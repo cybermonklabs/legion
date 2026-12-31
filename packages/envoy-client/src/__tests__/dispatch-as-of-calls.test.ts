@@ -322,7 +322,7 @@ const TABLE: readonly TableRow[] = [
     ],
     calledAtACutBy: ["doc-read: --version"],
   },
-  { routes: ["GET /api/v1/artifacts/{id}/events"], kind: "answers" },
+  { routes: ["GET /api/v2/artifacts/{id}/events"], kind: "answers" },
   { routes: ["GET /api/v1/events/log"], kind: "answers" },
   {
     routes: ["GET /api/v1/issues/{key}/comments"],
@@ -336,7 +336,7 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/artifacts/{id}/comments"],
+    routes: ["GET /api/v2/artifacts/{id}/comments"],
     kind: "answers",
     calledBy: [
       "read: a project document's comment by an id prefix",
@@ -403,7 +403,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["read: an issue's ask by an id prefix", "read: an issue's ask by its block id"],
   },
   {
-    routes: ["GET /api/v1/artifacts/{id}/asks"],
+    routes: ["GET /api/v2/artifacts/{id}/asks"],
     kind: "answers",
     calledBy: ["read: a project document's ask by an id prefix", "doc-read: a project document"],
   },
@@ -419,52 +419,34 @@ const TABLE: readonly TableRow[] = [
       "read: a part of an ask",
     ],
   },
-  { routes: ["GET /api/v1/issues/{key}/artifacts"], kind: "answers" },
   {
-    routes: ["GET /api/v1/issues/{key}/artifacts/{slug}"],
+    routes: ["GET /api/v2/issues/{key}/artifacts"],
     kind: "answers",
     calledBy: ["read: a picture at an issue address"],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts"],
-    kind: "answers",
-    calledAtACutBy: [
-      "read: --project",
-      "read: a project document's summary",
-      "doc-read: a project document",
-    ],
+    calledAtThePresentBy: ["read: a block of an issue document"],
   },
   {
     routes: ["GET /api/v2/projects/{key}/artifacts"],
-    kind: "no history",
-    calledAtThePresentBy: [
-      "read: --project",
-      "read: a project document's summary",
-      "doc-read: a project document",
-    ],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts/{slug}"],
     kind: "answers",
     calledBy: [
+      "read: --project",
       "read: a project document's ask by its whole id",
       "read: a project document's ask by an id prefix",
       "read: a project document's comment by its whole id",
       "read: a project document's comment by an id prefix",
       "read: a project document's summary",
       "read: a picture at a project address",
+      "read: a block of a project document",
       "doc-read: a project document",
     ],
-    calledAtACutBy: ["read: a block of a project document"],
   },
   {
-    routes: ["GET /api/v1/agents/{session_id}/artifacts/{slug}"],
+    routes: ["GET /api/v2/agents/{session_id}/artifacts"],
     kind: "answers",
     calledBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
   },
-  { routes: ["GET /api/v1/artifacts/{id}"], kind: "answers" },
   {
-    routes: ["GET /api/v1/artifacts/{id}/text"],
+    routes: ["GET /api/v2/artifacts/{id}"],
     kind: "answers",
     calledBy: [
       "doc-read: an issue's primary document",
@@ -475,7 +457,17 @@ const TABLE: readonly TableRow[] = [
     calledAtACutBy: ["read: a block of an issue document", "read: a block of a project document"],
   },
   {
-    routes: ["GET /api/v1/artifacts/{id}/versions/{number}"],
+    routes: ["GET /api/v2/artifacts/{id}/versions"],
+    kind: "answers",
+    calledBy: [
+      "read: a picture at an issue address",
+      "read: a picture at a project address",
+      "read: a picture at an agent address",
+      "doc-read: an agent's upload",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/artifacts/{id}/versions/{number}"],
     kind: "answers",
     calledBy: [
       "read: a picture at an issue address",
@@ -485,16 +477,6 @@ const TABLE: readonly TableRow[] = [
       "doc-read: an uploaded file",
       "doc-read: an agent's upload",
     ],
-  },
-  {
-    routes: ["GET /api/v1/issues/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of an issue document"],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of a project document"],
   },
   {
     routes: ["GET /api/v1/issues/{key}/results"],
@@ -739,6 +721,34 @@ function answer(found: unknown): Response {
   return found === undefined ? NOT_FOUND() : Response.json(found);
 }
 
+function page(items: readonly unknown[]): Response {
+  return Response.json({ items, limit: 200, offset: 0, total: items.length });
+}
+
+function listed(
+  artifacts: readonly (typeof AGENT_UPLOAD)[],
+  query: URLSearchParams,
+  block?: unknown
+): unknown[] {
+  const slug = query.get("slug");
+  const reference = query.get("reference");
+  return artifacts
+    .filter(
+      (artifact) =>
+        (slug === null || artifact.slug === slug || artifact.name === slug) &&
+        (reference === null || [artifact.id, artifact.slug, artifact.name].includes(reference))
+    )
+    .map(({ versions, ...artifact }) => ({
+      ...artifact,
+      latest_version: 1,
+      latest_version_at: AT,
+      latest_version_size: null,
+      version_count: versions.length,
+      unsettled: null,
+      ...(query.get("include") === "blocks" ? { blocks: [block] } : {}),
+    }));
+}
+
 function answerFor(
   route: string,
   params: Readonly<Record<string, string>>,
@@ -760,8 +770,8 @@ function answerFor(
     }
     case "GET /api/v1/issues/{key}/comments":
       return Response.json(ISSUE_COMMENTS);
-    case "GET /api/v1/artifacts/{id}/comments":
-      return Response.json(id === RUNBOOK ? [PROJECT_COMMENT] : []);
+    case "GET /api/v2/artifacts/{id}/comments":
+      return page(id === RUNBOOK ? [PROJECT_COMMENT] : []);
     case "GET /api/v1/comments/{id}": {
       const found = COMMENTS.find((candidate) => candidate.id === id);
       return answer(found === undefined ? undefined : { comment: found, replies: [] });
@@ -777,62 +787,36 @@ function answerFor(
       return answer(id === MESSAGE ? HISTORY : undefined);
     case "GET /api/v1/issues/{key}/asks":
       return Response.json([ISSUE_ASK]);
-    case "GET /api/v1/artifacts/{id}/asks":
-      return Response.json(id === RUNBOOK ? [PROJECT_ASK] : []);
+    case "GET /api/v2/artifacts/{id}/asks":
+      return page(id === RUNBOOK ? [PROJECT_ASK] : []);
     case "GET /api/v1/asks/{id}": {
       const found = ASKS.find((candidate) => candidate.id === id);
       return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
     }
-    case "GET /api/v1/issues/{key}/artifacts/{slug}":
-      return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params.slug));
-    case "GET /api/v1/projects/{key}/artifacts":
-      return Response.json(PROJECT_ARTIFACTS);
-    case "GET /api/v2/projects/{key}/artifacts": {
-      const reference = query.get("reference");
-      const matching = PROJECT_ARTIFACTS.filter(
-        (artifact) =>
-          reference === null ||
-          artifact.id === reference ||
-          artifact.slug === reference ||
-          artifact.name === reference
+    case "GET /api/v2/issues/{key}/artifacts":
+      return page(listed(ISSUE_ARTIFACTS, query, SPEC_BLOCK));
+    case "GET /api/v2/projects/{key}/artifacts":
+      return page(listed(PROJECT_ARTIFACTS, query, RUNBOOK_BLOCK));
+    case "GET /api/v2/agents/{session_id}/artifacts":
+      return page(params.session_id === AGENT_SESSION ? listed([AGENT_UPLOAD], query) : []);
+    case "GET /api/v2/artifacts/{id}/versions": {
+      const artifact = [...ISSUE_ARTIFACTS, ...PROJECT_ARTIFACTS, AGENT_UPLOAD].find(
+        (candidate) => candidate.id === id
       );
-      return Response.json({
-        items: matching.map(({ versions, ...artifact }) => ({
-          ...artifact,
-          latest_version: 1,
-          latest_version_at: AT,
-          latest_version_size: null,
-          version_count: versions.length,
-          unsettled: null,
-        })),
-        limit: 200,
-        offset: 0,
-        total: matching.length,
-      });
+      return artifact === undefined ? NOT_FOUND() : page(artifact.versions);
     }
-    case "GET /api/v1/projects/{key}/artifacts/{slug}":
-      return answer(
-        PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params.slug) ??
-          PROJECT_ARTIFACTS.find((candidate) => candidate.name === params.slug)
-      );
-    case "GET /api/v1/agents/{session_id}/artifacts/{slug}":
-      return answer(
-        params.session_id === AGENT_SESSION && params.slug === AGENT_UPLOAD.slug
-          ? AGENT_UPLOAD
-          : undefined
-      );
-    case "GET /api/v1/artifacts/{id}/text": {
+    case "GET /api/v2/artifacts/{id}": {
       const document = DOCUMENTS.get(id);
       if (document === undefined) return NOT_FOUND();
       const text = { markdown: document.markdown, token: `sha256:${id}`, version: 1 };
-      if (query.get("blocks") !== "true") return Response.json(text);
+      if (query.get("include") !== "text,blocks") return Response.json(text);
       if (!atACut) return Response.json({ ...text, blocks: document.blocks });
       const { blocks, absent } = blocksAtTheCut(document.blocks);
       const answered = Response.json({ ...text, blocks });
       answered.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, absent.join(","));
       return answered;
     }
-    case "GET /api/v1/artifacts/{id}/versions/{number}": {
+    case "GET /api/v2/artifacts/{id}/versions/{number}": {
       if (params.number !== "1") return NOT_FOUND();
       const document = DOCUMENTS.get(id);
       if (document !== undefined) {
@@ -848,12 +832,8 @@ function answerFor(
     }
     case "GET /api/v2/artifacts/{id}/reviews":
       return DOCUMENTS.has(id)
-        ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+        ? page([])
         : NOT_FOUND();
-    case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
-      return Response.json([SPEC_BLOCK]);
-    case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
-      return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
     case "GET /api/v1/search":

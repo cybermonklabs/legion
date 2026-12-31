@@ -449,6 +449,95 @@ test("a document's blocks under /api/v2 are the capture of the same encoded addr
   }
 });
 
+test("the document reads and writes of /api/v2 answer from the capture of /api/v1", async () => {
+  const listed = [
+    specArtifact,
+    { ...specArtifact, id: "art-22", name: "notes.md", primary: false, slug: "notes-md" },
+  ];
+  const comments = [{ id: "c-1", body: "A remark." }];
+  const reads = [
+    ...capture.filter(({ path }) => path !== "/api/v1/issues/DEMO-21/artifacts"),
+    capturedAnswer("/api/v1/issues/DEMO-21/artifacts", listed),
+    capturedAnswer("/api/v1/artifacts/art-21", specArtifact),
+    capturedAnswer("/api/v1/artifacts/art-21/comments", comments),
+  ];
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    issueReadCounts: true,
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: replay(reads, { at }),
+    onFault: unexpectedFault,
+  });
+  const ask = async (route: string, body?: unknown) => {
+    const response = await fetch(new URL(route, server.url), {
+      ...(body === undefined
+        ? {}
+        : {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const { versions, ...row } = specArtifact;
+  const v2Row = {
+    ...row,
+    latest_version: 1,
+    latest_version_at: versions[0]?.created_at,
+    latest_version_size: null,
+    version_count: 1,
+  };
+  try {
+    expect(await ask("/api/v2/artifacts/art-21?include=text")).toEqual(
+      await ask("/api/v1/artifacts/art-21/text")
+    );
+    expect(await ask("/api/v2/artifacts/art-21")).toEqual({ status: 200, body: v2Row });
+    expect(await ask("/api/v2/artifacts/art-21/versions?limit=200&offset=0")).toEqual({
+      status: 200,
+      body: { items: versions, limit: 200, offset: 0, total: 1 },
+    });
+    expect(await ask("/api/v2/artifacts/art-21/comments?limit=200&offset=0")).toEqual({
+      status: 200,
+      body: { items: comments, limit: 200, offset: 0, total: 1 },
+    });
+    expect(await ask("/api/v2/issues/DEMO-21/artifacts?limit=1&offset=1")).toEqual({
+      status: 200,
+      body: {
+        items: [{ ...v2Row, id: "art-22", name: "notes.md", primary: false, slug: "notes-md" }],
+        limit: 1,
+        offset: 1,
+        total: 2,
+      },
+    });
+    expect(
+      await ask("/api/v2/issues/DEMO-21/artifacts?slug=missing-md&limit=200&offset=0")
+    ).toEqual({ status: 200, body: { items: [], limit: 200, offset: 0, total: 0 } });
+
+    const edited = await ask("/api/v2/artifacts/art-21/edits", {
+      actor,
+      ops: [{ op: "replace", find: "first", with: "second" }],
+    });
+    expect(edited).toMatchObject({ status: 200, body: { applied: 1, version: { number: 2 } } });
+    expect(await ask("/api/v2/artifacts/art-21?include=text")).toMatchObject({
+      status: 200,
+      body: { markdown: "# Spec of DEMO-21\n\nThe second rule.\n", version: 2 },
+    });
+    const lines = await Bun.file(join(directory, "dispatch-writes.jsonl")).text();
+    expect(
+      lines
+        .trim()
+        .split("\n")
+        .map((line) => AnsweredWriteLine.parse(JSON.parse(line)).path)
+    ).toEqual(["/api/v2/artifacts/art-21/edits"]);
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {

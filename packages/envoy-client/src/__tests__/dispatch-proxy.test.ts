@@ -68,7 +68,7 @@ const COMMANDS = new Set(dispatchToolSpecs.map((spec) => commandName(spec.name))
 
 const COMMENTS = "/api/v2/issues/DSP-1/comments";
 const COMMENTS_V1 = "/api/v1/issues/DSP-1/comments";
-const BLOB_PATH = "/api/v1/artifacts/a-1/versions/1";
+const BLOB_PATH = "/api/v2/artifacts/a-1/versions/1";
 const DEAD_FIRST = "/api/v1/dead-first";
 const BLOB_BYTES = 1024 * 1024 + 7;
 
