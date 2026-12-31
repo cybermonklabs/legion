@@ -212,7 +212,11 @@ func (b *dispatchBuild) newBootstrap() error {
 	}
 	read, err := b.inlinePolicy("bootstrap-secrets-read", b.roles.bootstrap,
 		pulumi.All(b.db.masterSecretArn, b.credentials.Arn).ApplyT(func(v []any) string {
-			return secretReadPolicy(v[0].(string), v[1].(string))
+			masterARN := v[0].(string)
+			if parts := strings.SplitN(masterARN, ":", 8); len(parts) == 8 && parts[0] == "arn" && parts[2] == "secretsmanager" && parts[5] == "secret" {
+				masterARN = strings.Join(parts[:7], ":")
+			}
+			return secretReadPolicy(masterARN, v[1].(string))
 		}).(pulumi.StringOutput))
 	if err != nil {
 		return err

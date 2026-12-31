@@ -100,6 +100,7 @@ The new services wait for `/readyz` before they take traffic.
 Use `startService: false` while restoring data into a new stack, then turn it back on to migrate and start the servers.
 
 Set `databaseStandby: true` for an Aurora instance in a second Availability Zone. With `existingDatabaseServer`, supply the database server and let its owner manage failover. `databaseEngineVersion` selects the version of the managed cluster. `databaseClientImage` applies to bootstrap, dump and restore. For an external server newer than the default PostgreSQL 18 client, configure an Alpine client image at least as new as the server. `databaseConnectRoles` grants database connection permission to existing roles. Keep the database and storage resources in the preview when upgrading, and use the published restore task for recovery.
+If the existing database's master secret stores the password in a JSON field named `password`, append the ECS selector `:password::` to `existingDatabaseServer.masterSecretArn`.
 
 When Dispatch creates its VPC, each Availability Zone has its own NAT gateway.
 On upgrade, traffic from the second private zone starts using the Elastic IP of its new NAT gateway with the same subnet and route table association.

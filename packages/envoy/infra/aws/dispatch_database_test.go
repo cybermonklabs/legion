@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -125,6 +126,38 @@ func TestDispatchDatabaseBackupUsesTheExternalDatabaseClient(t *testing.T) {
 	for _, task := range []string{"dispatch-bootstrap-task", "dispatch-backup-task", "dispatch-restore-task"} {
 		container := containerDefinitions(t, children, task)[0]
 		require.Equal(t, "example.registry/pg:18-alpine", container["image"], task)
+	}
+}
+
+func TestDispatchExternalBootstrapKeepsTheSecretSelectorInTheTask(t *testing.T) {
+	const secretARN = "arn:aws:secretsmanager:us-west-2:123456789012:secret:rds!cluster-example-a1b2c3"
+	for _, row := range []struct {
+		name      string
+		valueFrom string
+	}{
+		{"plain password", secretARN},
+		{"JSON password field", secretARN + ":password::"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+			args.ExistingDatabaseServer.MasterSecretArn = pulumi.String(row.valueFrom)
+			m := newDispatchMocks(t, "oracle/dispatch.values.json")
+			require.NoError(t, runDispatch(t, m, args, false))
+			children := componentChildren(t, m)
+
+			bootstrap := containerDefinitions(t, children, "dispatch-bootstrap-task")[0]
+			require.Contains(t, bootstrap["secrets"].([]any), map[string]any{
+				"name": "DISPATCH_MASTER_PASSWORD", "valueFrom": row.valueFrom,
+			})
+
+			var policy struct {
+				Statement []struct{ Resource []string }
+			}
+			require.NoError(t, json.Unmarshal([]byte(inputsOf(t, children, "dispatch-bootstrap-secrets-read")["policy"].(string)), &policy))
+			require.Len(t, policy.Statement, 1)
+			require.Len(t, policy.Statement[0].Resource, 2)
+			require.Equal(t, secretARN, policy.Statement[0].Resource[0])
+		})
 	}
 }
 
