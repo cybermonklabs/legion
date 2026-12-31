@@ -1,3 +1,4 @@
+import { existsSync, watch } from "node:fs";
 import { open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -23,14 +24,14 @@ import { loopTimerExtension, overlaps } from "./loop-timer";
 export interface LongSessionWindows {
   readonly sendWindowMs: number;
   readonly sendIntervalMs: number;
-  readonly stopWatchMs: number;
+  readonly stopWatchMs?: number;
   readonly fillToMinSends: boolean;
 }
 
 export const SHORT_WINDOWS: LongSessionWindows = {
   sendWindowMs: 2_000,
   sendIntervalMs: 25,
-  stopWatchMs: 2_000,
+  stopWatchMs: 500,
   fillToMinSends: true,
 };
 
@@ -51,7 +52,10 @@ const STOP_LIMIT_MS = 2_000;
 
 const LONG_BLOCK_MS = 1_000;
 
-const LoopBlock = z.object({ at: z.number(), ms: z.number() });
+const LoopReport = z.object({
+  at: z.number(),
+  blocks: z.array(z.object({ at: z.number(), ms: z.number() })),
+});
 
 const TURN_END_MS = 400;
 
@@ -129,11 +133,11 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     fillToMinSends,
   }: LongSessionWindows): Promise<string[]> {
     const timerDirectory = extensionDirectory();
-    const blocksFile = join(timerDirectory, "loop-blocks.jsonl");
+    const loopReport = join(timerDirectory, "loop-report.json");
     const loopTimer = join(timerDirectory, "loop-timer.ts");
     await writeFile(
       loopTimer,
-      loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), blocksFile)
+      loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), loopReport)
     );
     const began = performance.now();
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
@@ -143,6 +147,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       const id = session.send(body);
       id.catch(() => undefined);
       sends.push({ body, id });
+      return id;
     };
     const read = [{ type: "text", text: "Read." }] as const;
 
@@ -262,24 +267,56 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         (error: unknown) => ({ error, ms: performance.now() - pressed })
       );
     await span(1_000, "a person's Send 1 s after the Stop");
-    sendNow("A Send one second after the Stop.");
+    const recoverySend = sendNow("A Send one second after the Stop.");
     const stopOutcome = await settled("the Stop's answer", stop);
+    if ("error" in stopOutcome) {
+      return [`the Stop had no answer in ${Math.round(stopOutcome.ms)} ms`];
+    }
+    if (!Bun.deepEquals(stopOutcome.answer, stopped)) {
+      return [`the Stop's answer was ${JSON.stringify(stopOutcome.answer)}`];
+    }
     const ids = await settled("every Send's frame", Promise.all(sends.map(({ id }) => id)));
     await session.observe("the session's accept of every Send", () =>
       ids.every((id) => session.accepted.has(id))
     );
-    await session.observe("the host to settle after the Stop", () => !runningTurn(session.frames));
-    const windowEnd = Date.now() + stopWatchMs;
-    const blocks = await session.observe(
-      "the loop timer to run past the observation window after the stopped turn's end",
-      async () => {
-        const logged = (await readFile(blocksFile, "utf8").catch(() => ""))
-          .split("\n")
-          .filter((line) => line !== "")
-          .map((line) => LoopBlock.parse(JSON.parse(line)));
-        return logged.some((block) => block.at > windowEnd) ? logged : undefined;
-      }
-    );
+    const recoveryId = await recoverySend;
+    await session.observe("the host to finish the Send after the Stop", async () => {
+      if (session.frames.at(-1)?.running !== false) return false;
+      const entries = await newestEntries(session.sessions);
+      const send = entries.findIndex(
+        (entry) => UserEntry.safeParse(entry).data?.message.tag === recoveryId
+      );
+      return (
+        send >= 0 &&
+        entries
+          .slice(send + 1)
+          .some((entry) => AssistantEntry.safeParse(entry).data?.message.stopReason === "stop") &&
+        session.frames.at(-1)?.running === false
+      );
+    });
+    const fullWindowEnd = stopWatchMs === undefined ? undefined : Date.now() + stopWatchMs;
+    if (stopWatchMs !== undefined) await span(stopWatchMs, "the full post-Stop observation");
+
+    const sampled = Promise.withResolvers<void>();
+    const watcher = watch(timerDirectory, { persistent: false }, () => {
+      if (existsSync(loopReport)) sampled.resolve();
+    });
+    watcher.on("error", sampled.reject);
+    try {
+      await settled(
+        "the host's loop sample after the Send following Stop",
+        Promise.race([
+          Promise.all([writeFile(`${loopReport}.request`, ""), sampled.promise]),
+          session.host.exited.then((code) => {
+            throw new Error(`omp exited with ${code} before reporting its loop sample`);
+          }),
+        ])
+      );
+    } finally {
+      watcher.close();
+    }
+    const { at, blocks } = LoopReport.parse(JSON.parse(await readFile(loopReport, "utf8")));
+    const windowEnd = fullWindowEnd ?? at;
     const longAfterStop = blocks.filter(
       (block) => block.ms >= LONG_BLOCK_MS && overlaps(block, pressedAt, windowEnd)
     );
@@ -316,15 +353,8 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       found.push(`the Sends' 90th percentile wait was ${Math.round(p90)} ms`);
     }
     if (!(longest < 3_000)) found.push(`a Send waited ${Math.round(longest)} ms`);
-    if ("error" in stopOutcome) {
-      found.push(`the Stop had no answer in ${Math.round(stopOutcome.ms)} ms`);
-    } else {
-      if (!Bun.deepEquals(stopOutcome.answer, stopped)) {
-        found.push(`the Stop's answer was ${JSON.stringify(stopOutcome.answer)}`);
-      }
-      if (!(stopOutcome.ms <= STOP_LIMIT_MS)) {
-        found.push(`the Stop's answer came after ${Math.round(stopOutcome.ms)} ms`);
-      }
+    if (!(stopOutcome.ms <= STOP_LIMIT_MS)) {
+      found.push(`the Stop's answer came after ${Math.round(stopOutcome.ms)} ms`);
     }
     if (!aborted) found.push("the session file holds no aborted reply");
     for (const block of longAfterStop) {
@@ -354,7 +384,7 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
         `plugin receipt to accept p90 ${Math.round(pluginP90)} ms, longest ${Math.round(pluginWaits.at(-1) ?? Number.NaN)} ms`,
         `Stop answered in ${Math.round(stopOutcome.ms)} ms`,
         `session loop blocks of 300 ms or more during the Sends: ${duringSends.length}, longest ${most(duringSends)} ms`,
-        `from the Stop to ${stopWatchMs} ms after the turn: ${afterStop.length}, longest ${most(afterStop)} ms`,
+        `from the Stop through ${stopWatchMs === undefined ? "recovery" : `${stopWatchMs} ms after recovery`}: ${afterStop.length}, longest ${most(afterStop)} ms`,
         `phases: start ${seconds(sessionStarted - began)} s (writing the transcript ${seconds(transcriptWriteMs)} s), card turn and Sends ${seconds(sendsDone - sessionStarted)} s, settle ${seconds(settledAfterSends - sendsDone)} s, Stop and watch ${seconds(performance.now() - settledAfterSends)} s`,
       ].join("; ")
     );
