@@ -97,10 +97,9 @@ function DetailsFill({ holdPanel }: { holdPanel: RefCallback<HTMLElement> }): nu
   const documentUp = useMargin().documentBridge !== undefined;
   const fill = useCallback(
     (conversation: ReactNode, recoveredReply: boolean) => (
-      <IssueMarginCards
-        conversation={documentUp || recoveredReply ? conversation : undefined}
-        panelHost={holdPanel}
-      />
+      <IssueMarginCards panelHost={holdPanel}>
+        {documentUp || recoveredReply ? conversation : undefined}
+      </IssueMarginCards>
     ),
     [documentUp, holdPanel]
   );

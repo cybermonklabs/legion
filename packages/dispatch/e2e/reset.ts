@@ -120,6 +120,7 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  "embedding_window_membership_owed",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "meaning_vectors_repeat_queue",
@@ -229,6 +230,7 @@ const tablesIfPresent = [
   "user_agent_unread",
   "question_document_removals",
   "session_tuple_marks",
+  "graph_copies_run",
   "github_repository_observations",
   "pull_request_item_claim_marks",
   "pull_request_item_heads",
@@ -349,7 +351,7 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_assets: keptBuildAssets,
   dashboard_build_assets: keptBuildAssets,
   server_processes:
-    "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+    "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v2/dashboard-builds reads the builds the live ones serve from it",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_fence_protocols:
@@ -362,6 +364,10 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it does search upkeep after the writer's commit (migration 20261224030139), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
   search_upkeep_window_slots:
     "one row for each slot that a writer of an issue or a window owner has taken, which it writes to hold the slot until it commits (search_upkeep_touch_slots): the rows name nothing a scenario wrote, and the reset's own deletes take slots again, so emptying them would only add a delete pass",
+  search_upkeep_switched:
+    "the permanent record that search upkeep was activated here, which a trigger writes with search_upkeep_state's activation (search_upkeep_has_switched): it says that an embedding or a coverage count of the older shape can lack later writes, which stays true after a reset, and a trigger writes it once",
+  embedding_window_membership_repair:
+    "the one progress row of the repair of inherited windows, which its migration inserts: the reset deletes each owner and its debt together, so a finished repair stays finished, and emptied, the repair would find no row to read",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
