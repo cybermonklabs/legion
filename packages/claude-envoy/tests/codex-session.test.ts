@@ -990,7 +990,7 @@ describe("the Codex router of a person's messages", () => {
     expect(session.warnings).toEqual([takeWithdrawn(MESSAGE)])
   })
 
-  const replyRoute = `https://dispatch.test/api/v1/messages/${MESSAGE}/reply`
+  const replyRoute = `https://dispatch.test/api/v2/messages/${MESSAGE}/replies`
   for (const [mode, stored, outcome] of [
     ["steer", "/model gpt-y", "answered-command"],
     ["btw", "unused", "answered-side-question"],

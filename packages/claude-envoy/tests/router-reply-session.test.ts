@@ -18,7 +18,7 @@ for (const host of ["Claude Code", "Codex"] as const satisfies readonly Host[]) 
       const requests: { readonly key: string | null; readonly body: unknown }[] = []
       const fetchImpl = (async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : input)
-        if (url.pathname === `/api/v1/comments/${DIRECT_POST}/direct-replies`) {
+        if (url.pathname === `/api/v2/comments/${DIRECT_POST}/direct-replies`) {
           const headers = input instanceof Request ? input.headers : new Headers(init?.headers)
           const text = input instanceof Request ? await input.clone().text() : String(init?.body)
           requests.push({ key: headers.get(IDEMPOTENCY_KEY_HEADER), body: JSON.parse(text) })
