@@ -49,6 +49,80 @@ func TestMergeBotLandsTheOthersWhenAMemberStopsBeingReadyAfterThePass(t *testing
 	}
 }
 
+// A landing whose members all left merged nothing, so its staging does not stand for them: they are
+// tested again at the same heads on the same base. After GitHub's refusal they first wait the cooldown
+// of a stalled staging, since the merge window still reads them ready.
+func TestALandingThatMergedNothingLetsItsMembersBeTestedAgain(t *testing.T) {
+	t.Parallel()
+	draft := func(t *testing.T, r *stagingRig, on bool) {
+		t.Helper()
+		r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 1 })].Draft = on
+		if _, err := r.p.Exec(t.Context(), `update pull_request_window_facts set draft=$2 where repo=$1 and number=1`, stagingRepo, on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name          string
+		leave, comes  func(*testing.T, *stagingRig, *landingGitHub)
+		reason        string
+		verdict       mergebot.StagingVerdict
+		waitsCooldown bool
+	}{
+		{"GitHub refused it", func(_ *testing.T, _ *stagingRig, g *landingGitHub) { g.refuse[1] = "Approval withdrawn" },
+			func(_ *testing.T, _ *stagingRig, g *landingGitHub) { delete(g.refuse, 1) }, mergebot.LeftRefused, mergebot.StagingStalled, true},
+		{"it was not ready", func(t *testing.T, r *stagingRig, _ *landingGitHub) { draft(t, r, true) },
+			func(t *testing.T, r *stagingRig, _ *landingGitHub) { draft(t, r, false) }, mergebot.LeftNotReady, mergebot.StagingNotReady, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r, g := newLandingRigWithSize(t, 1)
+			withLandingGit(r, g, nil)
+			row.leave(t, r, g)
+			for range 4 {
+				if !r.first(t).EndedAt.IsZero() {
+					break
+				}
+				r.step(t)
+			}
+			first := r.first(t)
+			if d := departures(t, r, first.ID); len(d) != 1 || d[1].reason != row.reason || first.EndedAt.IsZero() || first.Verdict != row.verdict || landed(t, r) {
+				t.Fatalf("departures %+v, staging %+v; want #1 out as %s and the staging ended %s\n%s", d, first, row.reason, row.verdict, r.logs.String())
+			}
+			row.comes(t, r, g)
+			r.step(t)
+			if row.waitsCooldown {
+				if n := len(r.all(t)); n != 1 {
+					t.Fatalf("%d stagings before the cooldown ended, want 1", n)
+				}
+				if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set ended_at=ended_at-interval '31 minutes' where repo=$1`, stagingRepo); err != nil {
+					t.Fatal(err)
+				}
+				r.step(t)
+			}
+			if again := r.all(t); len(again) != 2 || again[1].BaseSHA != first.BaseSHA || len(again[1].Members) != 1 || again[1].Members[0].Head != "head-1" {
+				t.Fatalf("stagings = %+v; want #1 tested again at the same head on the same base\n%s", again, r.logs.String())
+			}
+		})
+	}
+}
+
+// A landing whose every member left before the mode changed to stage merged nothing: the stop
+// discards it, and it does not end as landed.
+func TestALandingThatMergedNothingDoesNotEndAsLandedInStageMode(t *testing.T) {
+	t.Parallel()
+	r, _ := newLandingRigWithSize(t, 1)
+	first := r.first(t)
+	if err := r.s.RecordLandingDepartures(t.Context(), []mergebot.StagingLeft{{Repo: stagingRepo, Staging: first.ID, Number: 1, Head: "head-1", Reason: mergebot.LeftNotReady}}); err != nil {
+		t.Fatal(err)
+	}
+	holdNewStagings(r)
+	r.b.Modes[stagingRepo] = mergebot.ModeStage
+	r.step(t)
+	if landed(t, r) || !discarded(t, r) {
+		t.Fatalf("staging %+v, discarded %t; want the landing that merged nothing discarded, not landed\n%s", r.first(t), discarded(t, r), r.logs.String())
+	}
+}
+
 // A member that leaves a landing as `conflict` conflicted with main as it stood then. Readiness
 // keeps a head that conflicts with the current main out of a group, so once main no longer holds
 // the conflicting change the member enters the next group at the same head.
