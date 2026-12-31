@@ -34,7 +34,7 @@ import {
   prepareCodexHookNews,
   writeCodexObservedWait,
 } from "../src/legion/codex-phase-news"
-import { attachCodexEnvoyRole } from "../src/legion/codex-role-binding"
+import { attachCodexEnvoyRole, codexRoleAttachment } from "../src/legion/codex-role-binding"
 import {
   bootToken,
   childId,
@@ -617,6 +617,7 @@ test("the marked parent attaches its Envoy role when the bridge publishes the re
   const deps: Parameters<typeof attachCodexEnvoyRole>[0] = {
     marker,
     sessionID: () => sessionID,
+    ended: () => false,
     client: {
       async setRole(input) {
         requests.push(input)
@@ -721,6 +722,7 @@ test("the Codex server's stop cancels an outstanding Envoy role request", async 
   const attaching = attachCodexEnvoyRole({
     marker,
     sessionID: () => threadId,
+    ended: () => false,
     client,
     clientInstanceID: "active-envoy-instance",
     session: {
@@ -749,6 +751,7 @@ test("a Codex thread whose session cannot register until after the attachment de
   await attachCodexEnvoyRole({
     marker,
     sessionID: () => threadId,
+    ended: () => false,
     client: {
       async setRole() {
         steps.push("claim")
@@ -780,24 +783,28 @@ test("a Codex thread whose session cannot register until after the attachment de
   expect(lines).toEqual([expect.stringContaining("this session has no relay subject")])
 })
 
-test("a Codex thread that is left while its claim waits registers no more and claims nothing", async () => {
-  const marker = await publishedRole()
+async function claimThatWaits(whileItWaits: (thread: { id: string; ended: boolean }) => void) {
+  const thread: { id: string; ended: boolean } = { id: threadId, ended: false }
   const steps: string[] = []
-  let sessionID: string = threadId
-  await attachCodexEnvoyRole({
-    marker,
-    sessionID: () => sessionID,
+  const attach = codexRoleAttachment({
+    marker: await publishedRole(),
+    sessionID: () => thread.id,
+    ended: () => thread.ended,
     client: {
       async setRole() {
-        throw new Error("a thread that was left asked for its role")
+        steps.push("claim")
+        return {
+          claimed: true,
+          interest: { session_id: threadId, machine_id: "fixture", dir: "/work", topics: [] },
+          warnings: [],
+        }
       },
     },
     clientInstanceID: "active-envoy-instance",
     session: {
       async ensureRegistered() {
-        steps.push(`register ${sessionID}`)
-        if (steps.length > 1) return
-        throw new NoRelaySubjectError("this session has no relay subject")
+        steps.push("register")
+        if (steps.length === 1) throw new NoRelaySubjectError("this session has no relay subject")
       },
       async rememberRole() {
         steps.push("remember")
@@ -805,11 +812,43 @@ test("a Codex thread that is left while its claim waits registers no more and cl
       stopping: () => false,
     },
     signal: new AbortController().signal,
-    log: () => {
-      sessionID = childId
-    },
+    log: () => whileItWaits(thread),
   })
-  expect(steps).toEqual([`register ${threadId}`])
+  return { attach, steps, thread }
+}
+
+test("a Codex thread that is left while its claim waits registers no more and claims nothing", async () => {
+  const { attach, steps } = await claimThatWaits((thread) => {
+    thread.id = childId
+  })
+  await attach()
+  expect(steps).toEqual(["register"])
+})
+
+test("a Codex thread that ends while its claim waits registers no more and claims nothing until it is resumed, then claims once", async () => {
+  const { attach, steps, thread } = await claimThatWaits((waiting) => {
+    waiting.ended = true
+  })
+  await attach()
+  expect(steps).toEqual(["register"])
+
+  thread.ended = false
+  await attach()
+  await attach()
+  expect(steps).toEqual(["register", "register", "claim", "remember"])
+})
+
+test("a Codex thread that ends and is resumed while its claim waits goes on with that claim", async () => {
+  const ended = Promise.withResolvers<void>()
+  const { attach, steps, thread } = await claimThatWaits((waiting) => {
+    waiting.ended = true
+    ended.resolve()
+  })
+  const claiming = attach()
+  await settled("the thread to end while its claim waits", ended.promise)
+  thread.ended = false
+  await Promise.all([claiming, attach()])
+  expect(steps).toEqual(["register", "register", "claim", "remember"])
 })
 
 async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> {
