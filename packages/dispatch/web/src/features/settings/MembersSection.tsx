@@ -1,5 +1,4 @@
 import {
-  Button,
   Icon,
   Select,
   SelectItem,
@@ -16,8 +15,8 @@ import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
+import { ReadStepButton } from "../../components/ReadStepButton";
 import { RefreshFailed } from "../../components/RefreshFailed";
-import { useReadButton } from "../../components/read-button";
 import {
   TableBody,
   TableCell,
@@ -32,32 +31,6 @@ import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 
 const pageSize = 100;
-
-function MembersStep({
-  busy,
-  children,
-  onPress,
-  read,
-  refused,
-}: {
-  readonly busy: boolean;
-  readonly children: string;
-  readonly onPress: () => void;
-  readonly read: PageRead | undefined;
-  readonly refused: string | undefined;
-}): ReactNode {
-  const button = useReadButton({
-    held: busy || refused !== undefined,
-    reads: read === undefined ? [] : [read],
-    start: onPress,
-    words: { busy: "Loading members…", idle: children },
-  });
-  return (
-    <Button {...button.props} pending={busy || button.out} refused={refused}>
-      {button.label}
-    </Button>
-  );
-}
 
 const MEMBER_KINDS: Readonly<Record<Member["member_kind"], string>> = {
   full: "Full member",
@@ -200,18 +173,17 @@ export function MembersSection(): ReactNode {
             <div
               className={`mt-2 flex flex-wrap items-center gap-2 text-sm ${textSecondaryOnCanvas}`}
             >
-              <MembersStep
+              <ReadStepButton
                 busy={busy}
                 onPress={() =>
                   setPage({ offset: offset - pageSize, reading: true, step: "previous" })
                 }
                 read={step === "previous" ? stepRead : undefined}
                 refused={unread ?? (offset === 0 ? "This is the first page." : undefined)}
-              >
-                Previous members
-              </MembersStep>
+                words={{ busy: "Loading members…", idle: "Previous members" }}
+              />
               <span>Page {Math.floor(offset / pageSize) + 1}</span>
-              <MembersStep
+              <ReadStepButton
                 busy={busy}
                 onPress={() => setPage({ offset: offset + pageSize, reading: true, step: "next" })}
                 read={step === "next" ? stepRead : undefined}
@@ -219,9 +191,8 @@ export function MembersSection(): ReactNode {
                   unread ??
                   (offset + page.limit >= page.total ? "This is the last page." : undefined)
                 }
-              >
-                Next members
-              </MembersStep>
+                words={{ busy: "Loading members…", idle: "Next members" }}
+              />
             </div>
           ) : null}
         </>

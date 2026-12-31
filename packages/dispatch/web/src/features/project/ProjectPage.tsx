@@ -2,14 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError } from "../../api/client";
-import { type PageRead, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import {
   projectArchitectureSourcesQuery,
   projectAsksWaitingCountQuery,
   projectPlansQuery,
   projectsQuery,
 } from "../../api/queries";
-import { focusLost, focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
+import {
+  focusLost,
+  focusNoScroll,
+  focusOnMount,
+  useFocusLossOwner,
+} from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
@@ -98,7 +103,7 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
     const change = pageChange.current;
     if (change === null || query.data === undefined || heading.current === null) return;
     pageChange.current = null;
-    if (focusLost() || document.activeElement === change.from) focusNoScroll(heading.current);
+    if (focusLost() || document.activeElement === change.from) focusOnMount(heading.current);
   });
   const denied =
     read.replaced &&
@@ -114,17 +119,17 @@ function FinishedProjectPage({ project }: { project: string }): ReactNode {
   if (page === undefined) {
     return <p className={textMutedOnCanvas}>Loading project…</p>;
   }
-  const reading = query.data === undefined && query.fetchStatus !== "idle";
+  const step = asked.offset < page.offset ? "previous" : "next";
   return (
     <ProjectPageContent
       finishedPages={{
-        opening: reading ? (asked.offset < page.offset ? "previous" : "next") : null,
         page,
         read,
         setOffset: (offset) => {
           pageChange.current = { from: document.activeElement };
           setAsked({ id: crypto.randomUUID(), offset });
         },
+        step: query.data === undefined ? step : undefined,
       }}
       headingRef={heading}
     />
@@ -135,7 +140,7 @@ function ProjectPageContent({
   finishedPages,
   headingRef,
 }: {
-  finishedPages?: FinishedIssuePage & { readonly read: PageRead };
+  finishedPages?: FinishedIssuePage;
   headingRef?: RefObject<HTMLHeadingElement | null>;
 }): ReactNode {
   const address = usePageAddress();

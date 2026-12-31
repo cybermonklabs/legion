@@ -17,6 +17,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
+import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
@@ -25,6 +26,7 @@ import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
 import { accessSensitiveReads } from "../../api/event-refresh";
 import {
@@ -379,21 +381,32 @@ test("Finished stays when a later read gets no answer, and goes when Dispatch re
   }
 });
 
-test.each([403, 404])(
-  "Next page of Finished, refused with %d, gives the focus to Back to inbox",
-  async (refusedWith) => {
+test.each([
+  [403, 2],
+  [404, 2],
+  [403, 90],
+])(
+  "Next page of Finished, refused with %d after %d s, gives the focus to Back to inbox",
+  async (refusedWith, seconds) => {
     const { held, page } = finishedPages();
+    const answer = Promise.withResolvers<void>();
     const stopFixup = emulateChromiumFocusFixup();
     try {
       await screen.findByRole("link", { name: "CORE-1 Import statements" });
       act(() => screen.getByRole("button", { name: "Next page" }).focus());
+      held.answer = answer.promise;
       held.status = refusedWith;
-      await userEvent.setup().keyboard("{Enter}");
+      await onFakeClock(async () => {
+        await userOnFakeClock().keyboard("{Enter}");
+        await tick(seconds * 1_000, 1_000);
+      });
+      answer.resolve();
       const back = await screen.findByRole("link", { name: "Back to inbox" });
       await afterFrameAndTasks();
       expect(back).toHaveFocus();
       expect(screen.queryByRole("link", { name: /Import statements/u })).not.toBeInTheDocument();
     } finally {
+      answer.resolve();
       stopFixup();
       page.restore();
     }
