@@ -366,7 +366,7 @@ export async function envoySettings(
   if (options.nats === false) inbound = { off: NO_NATS_CONNECTION };
   else if (choice?.value === "off") {
     inbound = {
-      off: `${choice.source} is off: Envoy's program beside the agent receives them, and the envoy command follows topics and shows the inbox`,
+      off: `${choice.source} is off: Envoy's program beside the agent receives them, and the envoy command follows topics, takes a role and shows the inbox`,
       chosen: true,
     };
   } else if (choice !== undefined && choice.value !== "nats" && choice.value !== "listener") {
