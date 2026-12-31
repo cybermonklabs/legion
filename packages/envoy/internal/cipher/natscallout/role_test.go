@@ -112,6 +112,7 @@ func startChangedRoleHub(t *testing.T, change func(natsgrant.Permissions) natsgr
 	settings.Services = roleServices(t)
 	startServiceWith(t, settings, Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken},
 		func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+			time.Sleep(2500 * time.Millisecond)
 			decision, err := Decide(ctx, deps, services, req)
 			if err == nil {
 				decision.Grant = change(decision.Grant)
