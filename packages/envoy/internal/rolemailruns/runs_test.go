@@ -127,6 +127,9 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 	lost := func(call, how string) rolemailruns.At {
 		return rolemailruns.At{Call: call, Fault: runs.Faults[slices.IndexFunc(runs.Faults, func(f rolemailruns.Fault) bool { return f.Name == how })]}
 	}
+	of := func(name string) rolemailruns.Script {
+		return runs.Scripts[slices.IndexFunc(runs.Scripts, func(s rolemailruns.Script) bool { return s.Name == name })]
+	}
 	begins := rolemailruns.Step{Do: "start"}
 	for _, order := range []struct {
 		run    rolemailruns.Run
@@ -287,6 +290,24 @@ func TestOrdersThatTheFileDoesNotHave(t *testing.T) {
 		},
 		{
 			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup b 3", "request_lost")}, Script: rolemailruns.Script{Name: "a role comes back beside its open read", Steps: []rolemailruns.Step{begins, {At: 5, Do: "store", Role: "b", Messages: []string{"long"}}, {At: 10, Do: "store", Role: "b", Messages: []string{"plain"}}, {At: 11, Do: "host_release", Role: "b"}, {At: 12, Do: "host_claim", Role: "b"}}}},
+			[]string{"", quick, slow, beside},
+			nil,
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 5", "answer_unreadable")}, Script: of("two pages in a row show a new gap")},
+			[]string{"", quick, slow, beside},
+			[]string{"catchup a: an answer that cannot be read"},
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 2", "answer_lost")}, Script: of("the mail is lost while a message is put off")},
+			[]string{"", quick, slow, beside},
+			nil,
+			"", "",
+		},
+		{
+			rolemailruns.Run{Faults: []rolemailruns.At{lost("catchup a 2", "request_late")}, Script: of("a page shows a new gap, and the next one comes after a whole read")},
 			[]string{"", quick, slow, beside},
 			nil,
 			"", "",
@@ -467,6 +488,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"sorts by number across a loss of the mail", "the mail is lost while messages from before still wait in the library/as it stands", "order: the host gets * before *"},
 	{"gives a new gap before what was put off", "the mail is lost while a message is put off/as it stands", "order: the host gets a gap of a before *"},
 	{"reads from the start at once after a second dropped page", "two pages in a row show a new gap/as it stands", "no spin: the mail of a is read from its start again * before the pause after a second dropped page is over"},
+	{"counts two dropped pages as in a row whatever comes between them", "a page shows a new gap, and the next one comes after the end of the mail/as it stands", "only a new read: a page has shown a new gap of a, and * later the mail is not read from its start"},
 	{"waits for more than 30 seconds with a heartbeat", "the rights shrink/heartbeat 2, answer_unavailable", "heartbeat again: the * without an answer has not gone again after *"},
 	{"waits with the end as long as the service names", "the program ends/end 1, answer_unavailable", "heartbeat again: the * without an answer has not gone again after *"},
 	{"sends a heartbeat every 200 seconds", "gaps/as it stands", "heartbeat again: no heartbeat has gone out for *"},

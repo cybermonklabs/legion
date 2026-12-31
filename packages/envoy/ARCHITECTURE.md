@@ -2257,6 +2257,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   At full depth a search goes on after a complaint, since what lies behind the first one would else stay unplayed, and it names each kind of complaint once, with its shortest play.
   From the block `words` of the file it makes the runs of the host's words, such as a claim or a release, in every order, since no list of single orders is complete.
   The longer sequences are for the libraries: the sample client does not hold in all of them, so its own tests leave them out.
+  A play can also ask a role service in place of the model (`PlayOn`): the script then moves that service's stores, and the judge goes by what they show.
+  The library plays the runs so on the role service's own engine, with its stores in memory, and each call goes through the service's decoding and encoding (`server.AnswerCall`).
+  Its orders that end in `isOpenOnTheService` hold what the service does otherwise than its contract, so each fails in the build that repairs it.
 
 - `internal/sessionmailruns` does the same for a session's own mail (`packages/contracts/fixtures/envoy-native/session-mail-runs.json`), against a model of fan-out, of the read service's stores and calls, and of the host with what it saves.
   Each statement has two halves: what a library must not do, and what it has to do and by when, so the judge keeps a list of what is owed beside its refusals.

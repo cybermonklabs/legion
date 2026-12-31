@@ -114,6 +114,7 @@ type world struct {
 	run    Run
 	bound  time.Duration
 	make   Start
+	real   Service
 	client Client
 	log    []string
 	broken []string
@@ -124,6 +125,7 @@ type world struct {
 	ownUntil   time.Time
 	claimsWait time.Time
 	otherGone  bool
+	otherCame  bool
 	seq        uint64
 
 	calls     int
@@ -161,8 +163,8 @@ type world struct {
 }
 
 type role struct {
-	lease *lease
-	// written are the values that the lease has had, each as it was first written.
+	shown   Shown
+	lease   *lease
 	written []lease
 	mail    []*stored
 	gapAt   uint64
@@ -195,11 +197,9 @@ type reading struct {
 type namedGap struct {
 	after, bound uint64
 	came         bool
-	// isPassed says that the page which showed it, or a later one, was dropped: what that read brings comes behind it.
-	isPassed bool
+	isPassed     bool
 }
 
-// openClaim is a claim without a definite answer. told is when it was answered unavailable: the service can have stored it all the same.
 type openClaim struct{ at, told time.Time }
 
 type present struct {
@@ -248,8 +248,6 @@ type present struct {
 	isUp          bool
 	claimMode     string
 	claimsOut     []time.Time
-	// unsettled are the claims that can still win, whatever word, connection or rights they went out for. keptOpen says that one of them
-	// has kept the host's wish open.
 	unsettled     []openClaim
 	keptOpen      bool
 	askSent       bool
@@ -290,6 +288,7 @@ type present struct {
 	beatCauses         int
 	readCauses         int
 	droppedAt          time.Time
+	rowMayBeOver       bool
 	dropOpen           bool
 	startFrom          time.Time
 	idleAt             time.Time
@@ -668,6 +667,9 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 				delete(w.beat, key)
 			} else {
 				w.beat[key] = time.Now()
+			}
+			if w.real != nil {
+				w.real.Beat(o.env.Session, o.env.Process, end)
 			}
 		})
 	}

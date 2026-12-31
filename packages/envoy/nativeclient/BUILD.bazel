@@ -173,6 +173,10 @@ go_test(
         "mailjudge_test.go",
         "nats_live_test.go",
         "orders_test.go",
+        "real_claims_test.go",
+        "real_restored_test.go",
+        "real_runs_test.go",
+        "real_service_test.go",
         "rights_test.go",
         "role_mail_runs_test.go",
         "searches_test.go",
@@ -188,6 +192,7 @@ go_test(
         "session_mail_plays_test.go",
         "session_mail_rig_test.go",
         "session_mail_watch_test.go",
+        "session_mail_wire_test.go",
         "settling_test.go",
         "status_test.go",
         "wire_live_test.go",
@@ -198,6 +203,7 @@ go_test(
         anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS + EVENT_ORDERS + MAIL_ORDERS + MORE_MAIL_ORDERS + TOPIC_ORDERS + TOPIC_ANSWERS + MORE_TOPIC_ANSWERS + LEASE_ANSWERS + LEASE_FAULTS + LEASE_ORDERS),
     ],
     data = [
+        "testdata/mailbox-stream.json",  # keep
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
         "//packages/contracts:fixtures/native-session-grant.json",  # keep
     ],
@@ -208,12 +214,18 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailruns",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/roleservice/storetest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )

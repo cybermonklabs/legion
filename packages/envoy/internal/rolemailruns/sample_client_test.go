@@ -758,7 +758,12 @@ func (h *held) keptGap() (first kept, may bool) {
 	return first, (h.base|h.next >= first.after || h.readAll || h.c.breaks("gives a kept gap before the new read has come so far")) && (len(h.page) == 0 || h.place(h.page[0])/2 > first.after)
 }
 
-func (h *held) readsOn() bool { return !h.pausesRead && (len(h.page) == 0 && h.gave() || h.fromStart) }
+func (h *held) readsOn() bool {
+	if h.pausesRead || h.fromStart && h.c.breaks(slow) && len(h.put) > 0 {
+		return false
+	}
+	return h.fromStart || len(h.page) == 0 && h.gave()
+}
 
 func (h *held) place(m native.RoleMailCopy) uint64 {
 	if at, known := h.places[m.Copy]; known {
@@ -810,7 +815,7 @@ func (h *held) dropsPage(at, after uint64) {
 		h.read = false
 		return
 	}
-	isAgain := !h.droppedAt.IsZero() && time.Since(h.droppedAt) < time.Minute
+	isAgain := !h.droppedAt.IsZero() && (c.breaks(quick) || time.Since(h.droppedAt) < time.Minute)
 	h.droppedAt = time.Now()
 	if !isAgain || c.breaks("reads from the start at once after a second dropped page") {
 		h.drops, h.read, h.fromStart = 0, true, true
@@ -1204,7 +1209,9 @@ func (h *held) sendRead() {
 					h.dropsPage(a.GapAt, after)
 					break
 				}
-				h.next, h.readAll = a.Next, !a.More
+				if h.next, h.readAll = a.Next, !a.More; !c.breaks("counts two dropped pages as in a row whatever comes between them") && (after != 0 && !c.breaks(quick) || !a.More && c.breaks(quick)) {
+					h.droppedAt = time.Time{}
+				}
 				if after == 0 && !h.keepsPage && !c.breaks("gives again from memory after a loss") {
 					h.page = nil
 				}
@@ -1243,7 +1250,10 @@ func (h *held) give() {
 		if !h.toGive {
 			h.toGive = true
 			c.later(200*time.Millisecond, func() {
-				h.toGive, h.waited = false, true
+				if h.toGive = false; c.down {
+					return
+				}
+				h.waited = true
 				h.give()
 				h.waited = false
 			})

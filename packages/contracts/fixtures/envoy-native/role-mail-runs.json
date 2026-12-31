@@ -401,6 +401,44 @@
       "hit": ["catchup a 4", "catchup a 6", "receipt a 4"]
     },
     {
+      "name": "a page shows a new gap, and the next one comes after a whole read",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 1 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 50, "do": "gap", "role": "a" },
+        { "at": 51, "do": "store", "role": "a", "messages": ["plain"] }
+      ],
+      "seen": ["lose_mail a", "gap a"],
+      "hit": ["catchup a 3", "catchup a 4", "receipt a 2"]
+    },
+    {
+      "name": "a page shows a new gap, and the next one comes after the end of the mail",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 3 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain"], "count": 3 },
+        { "at": 50, "do": "gap", "role": "a" },
+        { "at": 51, "do": "store", "role": "a", "messages": ["plain"] }
+      ],
+      "seen": ["lose_mail a", "gap a"],
+      "hit": ["catchup a 3", "catchup a 5", "receipt a 4"]
+    },
+    {
+      "name": "a page shows a new gap, and two more pages follow before the next one",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 30, "do": "lose_mail", "role": "a", "count": 3 },
+        { "at": 31, "do": "store", "role": "a", "messages": ["plain"], "count": 12 },
+        { "at": 31.37, "do": "gap", "role": "a" }
+      ],
+      "seen": ["lose_mail a", "gap a"],
+      "hit": ["catchup a 4", "catchup a 6", "receipt a 5"]
+    },
+    {
       "name": "a claim without an answer can still win when its holder lets go",
       "steps": [
         { "at": 0, "do": "take", "role": "b" },

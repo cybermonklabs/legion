@@ -24,9 +24,8 @@ type stored struct {
 	copy       native.RoleMailCopy
 	ended      bool
 	missed     bool
-	// losses counts how often the role's mail had been lost when the message was stored: its number says nothing about those from before.
-	losses uint64
-	isLost bool
+	losses     uint64
+	isLost     bool
 }
 
 const lossBits = 40
@@ -35,7 +34,6 @@ func placeAfter(losses, seq uint64) uint64 { return losses<<lossBits | seq }
 
 func (m *stored) at() uint64 { return placeAfter(m.losses, m.copy.Seq) }
 
-// losesMail takes away what waits for the role. The next message gets the number next.
 func (w *world) losesMail(l string, next uint64) {
 	r := w.of[l]
 	for _, m := range r.mail {
@@ -47,16 +45,20 @@ func (w *world) losesMail(l string, next uint64) {
 
 func (w *world) push(l string) {
 	x := w.of[l].lease
-	if x == nil || x.released || x.session == otherSession || !w.live(x) {
+	if w.real != nil || x == nil || x.released || x.session == otherSession || !w.live(x) {
 		return
 	}
 	gap := time.Since(time.UnixMilli(int64(w.of[l].gapAt))) < gapPushes
 	if !gap && !slices.ContainsFunc(w.of[l].mail, func(m *stored) bool { return !m.ended && !m.isLost && w.sees(x.rights, l, m) }) {
 		return
 	}
-	f := w.fault("push", l)
 	body, _ := json.Marshal(map[string]any{"protocol": 1, "role": w.Named(l).Name, "holder_epoch": x.epoch})
-	rights, conn, out, client := x.rights, w.conn, w.out, w.client
+	w.sendPush(l, x.rights, body)
+}
+
+func (w *world) sendPush(l, rights string, body []byte) {
+	f := w.fault("push", l)
+	conn, out, client := w.conn, w.out, w.client
 	w.later(w.data.World.AnswerAfter.d()/2, func() {
 		w.mu.Lock()
 		ok := w.up && conn == w.conn && rights == w.rights && out == w.out && !w.meets(f, "push_lost")
@@ -100,14 +102,17 @@ func (w *world) writes(l string, x *lease) {
 	w.of[l].written = append(w.of[l].written, *x)
 }
 
-// comesBack gives the role the last older value of its lease that named this process, or one of another session: a damaged server can lose the newest one.
 func (w *world) comesBack(l string, isOwn bool) {
 	r := w.of[l]
 	for _, x := range slices.Backward(r.written) {
 		if own := x.session == w.session() && x.process == w.out.env.Process; own != isOwn || x.handedBack || r.lease != nil && x.epoch == r.lease.epoch && !r.lease.released && !r.lease.handedBack {
 			continue
 		}
-		if r.lease = &x; isOwn {
+		if r.lease = &x; w.real != nil {
+			w.real.LeaseBack(w.Named(l), x.epoch)
+			w.looks()
+		}
+		if isOwn {
 			r.goes, r.gone = 0, 0
 		}
 		delete(w.dead, fmt.Sprint(l, x.epoch))
@@ -125,6 +130,9 @@ func (w *world) nextEpoch() uint64 {
 }
 
 func (w *world) serve(c call, env Env, rights string, sentAt time.Time, misses func(*stored) bool) []byte {
+	if w.real != nil {
+		return w.askReal(c, env.Session, rights, sentAt)
+	}
 	now, l := time.Now(), c.l
 	x := w.of[l].lease
 	ends := func(result string) []byte {
@@ -249,6 +257,10 @@ func (w *world) store(l, kind string) {
 		seq, r.next = r.next, r.next+1
 	}
 	name := fmt.Sprintf("%s%d", l, n)
+	if w.real != nil {
+		w.sendReal(l, name, kind)
+		return
+	}
 	body := fmt.Sprintf(`{"event_id":%q,"source":"agent","source_event_id":%q,"topic":"notifications.role.reviewer","dedupe_key":%q,"issued_at":1,"payload_summary":%q,"trace_id":"trace","sender":{"session_id":"ses_a"}}`, name, name, name, name)
 	switch kind {
 	case "broken":

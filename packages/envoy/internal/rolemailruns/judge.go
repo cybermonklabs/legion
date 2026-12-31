@@ -266,30 +266,53 @@ func (w *world) isNewGap(l string, at, after uint64) bool {
 	return at != 0 && after > 0 && !slices.Contains(w.of[l].gapsShown, at)
 }
 
+// staysInRow notes whether two dropped pages are still in a row with this one between them, which went to the host. A page from the start
+// that says more lets the row stand, since it is never dropped itself. One from a later place at the end of the mail ends it, unless it
+// answers a call that a newer one has followed. With any other page a library may count either way.
+func (r *role) staysInRow(after uint64, more, isNewest bool) {
+	switch {
+	case after > 0 && !more && isNewest:
+		r.droppedAt, r.rowMayBeOver = time.Time{}, false
+	case after > 0, !more:
+		r.rowMayBeOver = true
+	}
+}
+
 // dropsPage takes note of a page that goes to nobody: it was not read from the start, and shows a gap that no page has shown.
 func (w *world) dropsPage(c call) {
 	r, l, now := w.of[c.l], c.l, time.Now()
 	w.say("     that page shows a new gap of %s: nothing of it goes to the host", l)
-	isAgain := !r.droppedAt.IsZero() && now.Sub(r.droppedAt) < dropsApart
-	r.droppedAt, r.dropOpen = now, true
+	isAgain := !r.droppedAt.IsZero()
+	either := isAgain && (r.rowMayBeOver || now.Sub(r.droppedAt) >= dropsApart)
+	r.droppedAt, r.dropOpen, r.rowMayBeOver = now, true, false
 	r.reading = reading{losses: r.losses}
 	for at, gap := range r.gapsKnown {
 		gap.isPassed = true
 		r.gapsKnown[at] = gap
 	}
-	if isAgain {
+	switch {
+	case either:
+		return
+	case isAgain:
 		r.startFrom = now.Add(firstWait)
 		return
 	}
-	out, begun := w.out, r.begun
-	w.later(soonWithin, func() {
+	out, begun, isOff := w.out, r.begun, false
+	var look func()
+	look = func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		waits := now.Before(w.mayWait[key(native.RoleCallVerbCatchup, l, "")])
-		if out == w.out && r == w.of[l] && begun == r.begun && r.dropOpen && r.droppedAt.Equal(now) && w.holds(l) && !w.stopping && !waits {
-			w.fail("only a new read", "a page has shown a new gap of %s, and %v later the mail is not read from its start", l, soonWithin)
+		if waits := now.Before(w.mayWait[key(native.RoleCallVerbCatchup, l, "")]); out != w.out || r != w.of[l] || begun != r.begun || !r.dropOpen || !r.droppedAt.Equal(now) || !w.holds(l) || w.stopping || waits {
+			return
 		}
-	})
+		if isOff || r.putOff != nil {
+			isOff = r.putOff != nil
+			w.later(soonWithin, look)
+			return
+		}
+		w.fail("only a new read", "a page has shown a new gap of %s, and %v later the mail is not read from its start", l, soonWithin)
+	}
+	w.later(soonWithin, look)
 }
 
 func (w *world) judgeCatchup(c call) {
@@ -646,7 +669,7 @@ func (r *role) begin() {
 		gap.isPassed = false
 		r.gapsKnown[at] = gap
 	}
-	r.reading = reading{}
+	r.reading = reading{losses: r.reading.losses}
 }
 
 func (r *role) readsOn(c call, page native.RoleCatchupAnswer) {
@@ -832,7 +855,8 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 			w.moves(l)
 		}
 		at := a.page.GapAt
-		drops := counts && w.isNewGap(l, at, c.after)
+		isNew := w.isNewGap(l, at, c.after)
+		drops := counts && isNew
 		if counts {
 			r.gapsShown = append(r.gapsShown, at)
 		}
@@ -842,7 +866,7 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		if counts && !drops {
 			w.owesPage(l, c.after, a.page.Copies)
 		}
-		if w.adopts(c) {
+		if w.adopts(c) && (counts || !isNew) {
 			w.firstPage(l, a.page)
 			if _, known := r.gapsKnown[at]; at != 0 && !known {
 				losses := r.reading.losses
@@ -855,6 +879,7 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		if drops {
 			w.dropsPage(c)
 		} else if w.adopts(c) {
+			r.staysInRow(c.after, a.page.More, counts)
 			r.readsOn(c, a.page)
 			for _, m := range a.page.Copies {
 				w.brought[m.Copy] = append(w.brought[m.Copy], m)
@@ -1248,7 +1273,7 @@ func (w *world) judgeTaken(l string, c *hostCall, a Answer) {
 		for _, m := range w.of[l].mail {
 			if m.name == c.what && c.begun != w.of[l].begun {
 				delete(w.brought, m.copy.Copy)
-				w.of[l].reading = reading{}
+				w.of[l].reading = reading{losses: w.of[l].reading.losses}
 				w.readsAnew(l)
 				w.moves(l)
 			}
