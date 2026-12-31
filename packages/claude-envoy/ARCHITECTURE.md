@@ -12,6 +12,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - The mod (`hooks/mod.ts`): a Claude Code mod the server reaches over a socket of the session's own, the only way a message reaches a terminal session's model.
   In a Legion pane, `legion claude-bridge` takes the deliveries instead.
   On the socket of its present session the mod takes any server, and on the socket of each older session only a server that names the present one.
+  After a `/clear` or a resume the server moves to the socket of the new session, and it closes the older one only once the mod polls at the new one, so no event of the mod meets a closed socket.
+  A second terminal that still has the older session open then gets that socket: its server tries again at each heartbeat, and its mod keeps looking.
 
 - The build makes each role's Claude Code plugin from the sources an Oh My Pi role uses: pi-shared's role skill table, pi-legion's `agents/` and the pinned community skill releases.
   `LEGION_HOOKS` and `writeLegionHooks` in `scripts/build.ts` write the Legion hooks to `legion/roles/<role>/legion/hooks/hooks.json`.

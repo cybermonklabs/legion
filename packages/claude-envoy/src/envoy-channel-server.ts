@@ -5457,24 +5457,36 @@ export async function runEnvoyChannelServer(): Promise<void> {
   process.once("SIGINT", stop)
   process.once("SIGHUP", stop)
   await server.connect(new StdioServerTransport())
-  const linking = startModLink({
-    sessionId: claudeRuntimeId,
-    env: process.env,
-    handoffFile: sessionHandoffFile(stateDirectory, process.ppid),
-    warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
-    attribute: (row) => claude.attributeRow(row),
-  }).then(
-    (link) => {
-      modLink = link
-      if (stopping) void link.close().catch(() => undefined)
-      else linked.resolve(link)
-    },
-    (error: unknown) => {
-      serverStderr(
-        `envoy-channel: no link to this session's Claude Code mod — ${messageFor(error)}; the session runs on without one\n`,
-      )
-    },
-  )
+  const startLink = async (): Promise<void> => {
+    const handoffFile = sessionHandoffFile(stateDirectory, process.ppid)
+    let sessionId = claudeRuntimeId
+    let isRefused = false
+    while (!stopping) {
+      try {
+        const link = await startModLink({
+          sessionId,
+          env: process.env,
+          handoffFile,
+          warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+          attribute: (row) => claude.attributeRow(row),
+        })
+        modLink = link
+        if (stopping) void link.close().catch(() => undefined)
+        else linked.resolve(link)
+        return
+      } catch (error) {
+        if (!isRefused) {
+          serverStderr(
+            `envoy-channel: no link to this session's Claude Code mod — ${messageFor(error)}; the session runs on without one and tries again at each heartbeat\n`,
+          )
+        }
+        isRefused = true
+      }
+      await delay(envoy.heartbeatMs, undefined, { signal: booting.signal }).catch(() => undefined)
+      sessionId = (await readSessionHandoff(handoffFile).catch(() => undefined)) ?? sessionId
+    }
+  }
+  const linking = startLink()
 
   const commandWaitingMs = shorterInterval(
     process.env,

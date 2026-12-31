@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { rmSync } from "node:fs"
 import { chmod, lstat, mkdir, stat, unlink } from "node:fs/promises"
 import {
   createServer,
@@ -8,6 +9,7 @@ import {
   type ServerResponse,
 } from "node:http"
 import { dirname } from "node:path"
+import { messageFor } from "@legion/envoy-client/errors"
 import { z } from "zod"
 import {
   MOD_APPEND_DOORS,
@@ -286,6 +288,14 @@ async function bind(server: Server, socketPath: string): Promise<void> {
   await chmod(socketPath, 0o600)
 }
 
+async function unbind(server: Server, socketPath: string): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  rmSync(socketPath, { force: true })
+  server.closeAllConnections()
+  server.close(() => resolve())
+  await promise
+}
+
 export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const warn =
     options.warn ??
@@ -296,7 +306,11 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   if (resolved.path === undefined) {
     throw new Error(`no socket path for this session: ${resolved.refusal}`)
   }
-  const socketPath = resolved.path
+  const places = new Map<string, Server>()
+  let present = resolved.path
+  let told = present
+  let refused: { readonly path: string; readonly retryAt: number } | undefined
+  let following: Promise<void> | undefined
 
   const stream = createEventStream(MOD_EVENT_BUFFER)
   const queued: ModRequest[] = []
@@ -306,6 +320,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   const connectedListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   let instance: string | undefined
+  const refusedMods = new Set<string>()
   let reportedSessionId: string | undefined
   let lastPollAt = 0
   let turnEndedAt = Number.NEGATIVE_INFINITY
@@ -324,6 +339,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     if (sessionId === reportedSessionId) return
     reportedSessionId = sessionId
     for (const listener of sessionIdListeners) listener(sessionId)
+    follow()
   }
 
   const takeQueued = (): readonly ModRequest[] => {
@@ -340,13 +356,66 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     poll.answer(takeQueued())
   }
 
-  const turnEnded = (): void => {
-    turnEndedAt = Date.now()
+  const answerHeld = (): void => {
     for (const poll of held) {
       clearTimeout(poll.timer)
       poll.answer([])
     }
     held.clear()
+  }
+
+  const turnEnded = (): void => {
+    turnEndedAt = Date.now()
+    answerHeld()
+  }
+
+  const presentSession = async (): Promise<string | undefined> =>
+    options.handoffFile === undefined
+      ? undefined
+      : await readSessionHandoff(options.handoffFile).catch(() => undefined)
+
+  const leaveOthers = (): void => {
+    for (const [path, server] of places) {
+      if (path === present) continue
+      places.delete(path)
+      void unbind(server, path).catch(() => undefined)
+    }
+  }
+
+  const move = async (): Promise<void> => {
+    const sessionId = await presentSession()
+    if (sessionId === undefined || closed) return
+    const { path } = resolveModSocketPath(sessionId, options.env)
+    if (path === undefined || (path === present && places.size === 1)) return
+    if (!places.has(path)) {
+      if (refused?.path === path && Date.now() < refused.retryAt) return
+      const server = serverAt(path)
+      try {
+        await bind(server, path)
+      } catch (error) {
+        if (refused?.path !== path) {
+          warn(
+            `the link to Claude Code stays at ${present}, the socket of an earlier session — ${messageFor(error)}`,
+          )
+        }
+        refused = { path, retryAt: Date.now() + MOD_POLL_HOLD_MS }
+        return
+      }
+      places.set(path, server)
+    }
+    refused = undefined
+    present = path
+    if (!isConnected()) leaveOthers()
+    else if (held.size > 0 && told !== path) {
+      told = path
+      answerHeld()
+    }
+  }
+
+  const follow = (): void => {
+    following ??= move().finally(() => {
+      following = undefined
+    })
   }
 
   const answerJson = (response: ServerResponse, status: number, body: unknown): void => {
@@ -370,14 +439,16 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     return promise
   }
 
-  const serve = async (incoming: IncomingMessage, response: ServerResponse): Promise<void> => {
+  const serve = async (
+    path: string,
+    incoming: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> => {
     const route = (incoming.url ?? "").split("?")[0]
     if (route === MOD_ROUTE_HEALTH && incoming.method === "GET") {
-      const sessionId =
-        options.handoffFile === undefined
-          ? undefined
-          : await readSessionHandoff(options.handoffFile).catch(() => undefined)
+      const sessionId = await presentSession()
       answerJson(response, 200, { link: MOD_HEALTH_MARKER, sessionId } satisfies ModHealthBody)
+      follow()
       return
     }
     if (
@@ -395,9 +466,12 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     if (mod !== undefined) {
       instance ??= mod
       if (instance !== mod) {
-        warn(
-          `a second Claude Code mod (${mod}) posted to a link mod ${instance} holds, so two processes booted on one session id; it is refused (${socketPath})`,
-        )
+        if (!refusedMods.has(mod)) {
+          refusedMods.add(mod)
+          warn(
+            `a second Claude Code mod (${mod}) posted to a link mod ${instance} holds, so two processes booted on one session id; it is refused (${path})`,
+          )
+        }
         answerJson(response, MOD_STATUS_TAKEN, {
           error: `this session's link belongs to mod ${instance}`,
         })
@@ -457,17 +531,26 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
       return
     }
     heard()
-    if (queued.length > 0 || closed) {
-      answerJson(response, 200, { requests: takeQueued() } satisfies ModRequestsBody)
+    follow()
+    if (path === present) leaveOthers()
+    const answer = (requests: readonly ModRequest[]): void =>
+      answerJson(response, 200, {
+        requests,
+        ...(path === present ? {} : { socketPath: present }),
+      } satisfies ModRequestsBody)
+    const isTelling = path !== present && told !== present
+    if (isTelling) told = present
+    if (queued.length > 0 || closed || isTelling) {
+      answer(takeQueued())
       return
     }
     const afterTurn = Date.now() - turnEndedAt < TURN_END_MS
     const poll: HeldPoll = {
-      answer: (requests) => answerJson(response, 200, { requests } satisfies ModRequestsBody),
+      answer,
       timer: setTimeout(
         () => {
           held.delete(poll)
-          answerJson(response, 200, { requests: [] } satisfies ModRequestsBody)
+          answer([])
         },
         afterTurn ? Math.min(holdMs, TURN_END_HOLD_MS) : holdMs,
       ),
@@ -479,17 +562,20 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     })
   }
 
-  const server = createServer((incoming, response) => {
-    void serve(incoming, response).catch(() => {
-      if (response.headersSent) response.end()
-      else answerJson(response, 500, { error: "the mod link failed" })
+  const serverAt = (path: string): Server =>
+    createServer((incoming, response) => {
+      void serve(path, incoming, response).catch(() => {
+        if (response.headersSent) response.end()
+        else answerJson(response, 500, { error: "the mod link failed" })
+      })
     })
-  })
-  await bind(server, socketPath)
+  const first = serverAt(present)
+  places.set(present, first)
+  await bind(first, present)
   if (resolved.passedOver.length > 0) {
     const passed = resolved.passedOver.map((path) => `${path} (${Buffer.byteLength(path)} bytes)`)
     warn(
-      `this session's mod socket is ${socketPath}, since ${passed.join(" and ")} would pass the ${MOD_SOCKET_PATH_MAX_BYTES} bytes Claude Code takes`,
+      `this session's mod socket is ${present}, since ${passed.join(" and ")} would pass the ${MOD_SOCKET_PATH_MAX_BYTES} bytes Claude Code takes`,
     )
   }
 
@@ -513,21 +599,18 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
     }
     pending.clear()
     queued.length = 0
-    for (const poll of held) {
-      clearTimeout(poll.timer)
-      poll.answer([])
-    }
-    held.clear()
+    answerHeld()
     stream.end()
-    server.closeAllConnections()
-    const { promise, resolve } = Promise.withResolvers<void>()
-    server.close(() => resolve())
-    await promise
-    await unlink(socketPath).catch(() => undefined)
+    await following
+    await Promise.all(
+      [...places].map(([path, server]) => unbind(server, path).catch(() => undefined)),
+    )
   }
 
   return {
-    socketPath,
+    get socketPath() {
+      return present
+    },
     events: stream.iterator,
     request<N extends ModCallName>(
       call: N,

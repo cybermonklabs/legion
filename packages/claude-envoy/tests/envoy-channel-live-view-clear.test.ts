@@ -2,10 +2,12 @@ import { expect, test } from "bun:test"
 import { agentStreamControlSubject } from "@legion/contracts"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { MOD_ROUTE_HEALTH, MOD_URL_BASE } from "../hooks/mod-protocol"
+import { type ModLink, startModLink } from "../src/mod-link"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { sessionModSocket } from "./mod-socket-scratch"
 import {
+  count,
   ROW_TIMEOUT_MS,
   type SessionBroker,
   sessionBroker,
@@ -75,6 +77,56 @@ test("after a /clear the server names Claude Code's own new session at its mod s
     { state: run.state, abandoned: UNCANCELLABLE },
   )
   expect(await (await probed()).json()).toMatchObject({ sessionId: AFTER })
+})
+
+test("a server that finds its mod socket in use says so once, gets it at a later heartbeat, and then offers its delivery modes", async () => {
+  useRowGuard(30_000)
+  const holders: ModLink[] = []
+  releases.push(async () => {
+    for (const holder of holders) await holder.close()
+  })
+  const run = await startReopenServer({
+    sessionId: BEFORE,
+    env: (stateDirectory) => ({
+      CLAUDE_CODE_SESSION_ID: BEFORE,
+      CLAUDE_PLUGIN_DATA: stateDirectory,
+    }),
+    prepare: async (stateDirectory) => {
+      const env = { XDG_RUNTIME_DIR: stateDirectory }
+      holders.push(await startModLink({ sessionId: BEFORE, env }))
+    },
+    releases,
+  })
+  const { registrations } = run
+  const beats = async (more: number, orSooner = async () => false): Promise<void> => {
+    const enough = registrations.length + more
+    await waitFor(
+      async () => (await orSooner()) || registrations.length >= enough,
+      `${more} more heartbeats`,
+      run.state,
+    )
+  }
+  const refusals = () => count(run.stderr(), "no link to this session's Claude Code mod")
+  await waitFor(async () => refusals() > 0, "the server to find its mod socket in use", run.state)
+  await beats(4)
+  for (const holder of holders) await holder.close()
+  const unix = sessionModSocket(BEFORE, { XDG_RUNTIME_DIR: run.stateDirectory })
+  let isServed = false
+  await beats(20, async () => {
+    const answer = await fetch(`${MOD_URL_BASE}${MOD_ROUTE_HEALTH}`, { unix }).catch(
+      () => undefined,
+    )
+    isServed = answer?.ok === true
+    return isServed
+  })
+  expect({ isServed, refusals: refusals() }).toEqual({ isServed: true, refusals: 1 })
+  const { mod } = await startSessionMod(run, BEFORE)
+  releases.push(mod.stop)
+  await waitFor(
+    async () => JSON.stringify(registrations.at(-1)?.["capabilities"] ?? []) !== "[]",
+    "the delivery modes of a session whose mod polls",
+    run.state,
+  )
 })
 
 test(

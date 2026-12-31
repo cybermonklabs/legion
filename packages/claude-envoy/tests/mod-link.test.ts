@@ -371,6 +371,8 @@ test("the liveness answer names the session of the handoff file at each probe, a
     await writeSessionHandoff(handoffFile, sessionId)
     expect(await probed()).toEqual({ status: 200, body: { link: MOD_HEALTH_MARKER, sessionId } })
   }
+  const next = sessionModSocket("s17", env)
+  await until("the link at the socket of its next session", () => link.socketPath === next)
   await rm(handoffFile)
   await mkdir(handoffFile)
   expect(await probed()).toEqual(unnamed)

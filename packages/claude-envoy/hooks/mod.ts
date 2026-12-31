@@ -50,6 +50,7 @@ import {
   type ModEvent,
   type ModEventsBody,
   type ModRequest,
+  type ModRequestsBody,
   type ModResult,
   type ModResultsBody,
   type ModResultValue,
@@ -196,21 +197,22 @@ function errorText(error: unknown): string {
   return message.slice(0, 500)
 }
 
-function readRequests(text: string): readonly ModRequest[] {
+function readPoll(text: string): ModRequestsBody {
   let body: unknown
   try {
     body = JSON.parse(text)
   } catch {
-    return []
+    return { requests: [] }
   }
-  if (typeof body !== "object" || body === null || !("requests" in body)) return []
-  const requests = body.requests
-  if (!Array.isArray(requests)) return []
-  return requests.filter((request: unknown): request is ModRequest => {
+  if (typeof body !== "object" || body === null || !("requests" in body)) return { requests: [] }
+  const listed: readonly unknown[] = Array.isArray(body.requests) ? body.requests : []
+  const requests = listed.filter((request): request is ModRequest => {
     if (typeof request !== "object" || request === null) return false
     if (!("id" in request) || !("call" in request)) return false
     return typeof request.id === "string" && typeof request.call === "string"
   })
+  const { socketPath } = "socketPath" in body ? body : { socketPath: undefined }
+  return { requests, ...(typeof socketPath === "string" ? { socketPath } : {}) }
 }
 
 function readAttributionAnswer(text: string): ModRowAttributionAnswer {
@@ -314,6 +316,7 @@ function createLink(): SessionLink {
   let ownSocket: string | undefined
   const sockets = new Set<string>()
   let socketPath: string | undefined
+  const running = new Set<Promise<unknown>>()
   let connected = false
   let isAway = false
   const sessionOver = new AbortController()
@@ -373,10 +376,10 @@ function createLink(): SessionLink {
     return false
   }
 
-  const fetch = async (
+  const exchange = async (
     route: string,
     body: string | undefined,
-    path = socketPath,
+    path: string | undefined,
   ): Promise<string | undefined> => {
     if (host === undefined || path === undefined) return undefined
     try {
@@ -402,6 +405,16 @@ function createLink(): SessionLink {
     }
   }
 
+  const fetch = (
+    route: string,
+    body: string | undefined,
+    path = socketPath,
+  ): Promise<string | undefined> => {
+    const sent = exchange(route, body, path)
+    running.add(sent)
+    return sent.finally(() => running.delete(sent))
+  }
+
   const probe = async (path?: string): Promise<{ readonly sessionId: unknown } | undefined> => {
     const text = await fetch(MOD_ROUTE_HEALTH, undefined, path)
     if (text === undefined) return undefined
@@ -421,8 +434,8 @@ function createLink(): SessionLink {
     for (const path of sockets) {
       const server = await probe(path)
       if (server === undefined) continue
-      if (server.sessionId === currentSessionId) return path
       if (path === ownSocket) found = path
+      else if (server.sessionId === currentSessionId) return path
     }
     return found
   }
@@ -462,7 +475,9 @@ function createLink(): SessionLink {
       const isReady = isSearching() && (!isAway || path === seen)
       seen = path
       if (path === undefined || !isReady || sessionId !== currentSessionId) return false
-      if (!(await tellsSession(path)) || sessionId !== currentSessionId) return false
+      const isTold = await tellsSession(path)
+      if (!sockets.has(path)) seen = undefined
+      if (!isTold || sessionId !== currentSessionId) return false
       socketPath = path
       connected = true
       let kept = queued.length
@@ -481,10 +496,7 @@ function createLink(): SessionLink {
       isAway = true
       let isCutOff = false
       while (!connected && isSearching()) {
-        if (sockets.size === 0) {
-          await nextEvent.promise
-          continue
-        }
+        if (ownSocket !== undefined) sockets.add(ownSocket)
         const hasWaited = await sleep(AWAY_PROBE_MS, signal)
         if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
         isCutOff = !hasWaited
@@ -869,8 +881,13 @@ function createLink(): SessionLink {
         connected = false
         continue
       }
-      const requests = readRequests(text)
+      const { requests, socketPath: moved } = readPoll(text)
       for (const request of requests) void answer(request).catch(() => undefined)
+      if (moved !== undefined && sockets.has(moved)) {
+        socketPath = moved
+        await Promise.allSettled(running)
+        continue
+      }
       if (requests.length === 0 && Date.now() - pollStartedAt < POLL_FLOOR_MS) {
         await sleep(POLL_FLOOR_MS)
       }

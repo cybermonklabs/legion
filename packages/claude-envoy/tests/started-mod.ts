@@ -209,7 +209,8 @@ interface ClaudeHooks {
   readonly run: (pattern: string, e: unknown) => Promise<unknown>
 }
 
-interface ModRig extends Pick<ModLinkOptions, "attribute"> {
+interface ModRig extends Pick<ModLinkOptions, "attribute" | "warn"> {
+  readonly beside?: { readonly directory: string; readonly server: ModLink }
   readonly sessionId?: () => string
   readonly version?: string
   readonly append?: (
@@ -230,16 +231,18 @@ export async function startMod({
   messages = () => Promise.reject(new Error("no call of this test")),
   observe = () => undefined,
   attribute,
+  warn,
+  beside,
   clock = startClock(),
 }: ModRig = {}) {
-  const directory = await modSocketScratch("mod-switch-")
+  const directory = beside?.directory ?? (await modSocketScratch("mod-switch-"))
   const servers: ModLink[] = []
   onTestFinished(async () => {
     for (const each of servers) await each.close()
     await rm(directory, { recursive: true, force: true })
   })
   const events: ModEvent[] = []
-  const handoffFile = join(directory, "session-id")
+  const handoffFile = join(directory, beside === undefined ? "session-id" : "session-id-beside")
   await writeSessionHandoff(handoffFile, STARTED_SESSION)
   const startServer = async (serves = sessionId(), file = handoffFile): Promise<ModLink> => {
     const started = await startModLink({
@@ -247,6 +250,7 @@ export async function startMod({
       env: { XDG_RUNTIME_DIR: directory },
       handoffFile: file,
       ...(attribute === undefined ? {} : { attribute }),
+      ...(warn === undefined ? {} : { warn }),
     })
     servers.push(started)
     void (async () => {
@@ -257,7 +261,7 @@ export async function startMod({
     })()
     return started
   }
-  const server = await startServer()
+  const server = beside?.server ?? (await startServer())
   const submits: PromptSubmitArgs[] = []
   const aborted: string[] = []
   let box: PromptBox = { text: "", cursor: 0 }

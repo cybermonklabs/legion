@@ -591,6 +591,7 @@ export interface ModRowAttributionAnswer {
 
 export interface ModRequestsBody {
   readonly requests: readonly ModRequest[]
+  readonly socketPath?: string
 }
 
 export interface ModAckBody {
