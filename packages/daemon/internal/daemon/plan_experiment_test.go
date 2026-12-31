@@ -165,6 +165,11 @@ type planAnswer struct {
 	failure api.Failure
 }
 
+type experimentWorker struct {
+	issue  string
+	source string
+}
+
 func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Time) []drawnIssue {
 	t.Helper()
 	logPhase := experimentPhaseLog(t, start)
@@ -179,7 +184,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 			slices.ContainsFunc(launch.Snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
 				return slot.Attempt != "" && !slot.Cancelled && slot.ClosedAt == nil && slot.ID == launch.Definition.ID
 			}) {
-			workers.Store(launch.WorkerIssue, true)
+			workers.Store(experimentWorker{issue: launch.WorkerIssue, source: launch.Snapshot.Plan.Source}, true)
 		}
 		return nil
 	}
@@ -376,10 +381,14 @@ func (r *personHandoverRig) givePlan(key, document string, grant func() string) 
 func (r *personHandoverRig) readDrawn(issue *drawnIssue, workers *sync.Map) {
 	r.t.Helper()
 	r.readGroup(issue)
+	worker := experimentWorker{issue: issue.key, source: record.PlanSourceDefault}
+	if slices.ContainsFunc(issue.answers, func(answer planAnswer) bool { return answer.status == http.StatusOK }) {
+		worker.source = record.PlanSourceOwner
+	}
 	var selected dispatch.WorkflowSnapshot
 	var started []string
 	testwait.Eventually(r.t, "Dispatch to start the first task of "+issue.key+"'s plan under its approved basis and Legion to launch its worker", func() bool {
-		if _, launched := workers.Load(issue.key); !launched {
+		if _, launched := workers.Load(worker); !launched {
 			return false
 		}
 		dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+issue.key+"/workflow", nil, &selected)
