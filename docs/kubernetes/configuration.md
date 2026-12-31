@@ -444,6 +444,7 @@ The Claude plugin's contract and build commit must match that release.
 Enable the helper after the affected pods pass these checks.
 A Claude role that resumes on an older pod still uses that pod's bridge and plugin.
 A bridge without the entry ignores the helper pointer and uses native Claude Code settings when there is no environment API key.
+The same holds for a role in `acp_roles` whose pod has a launcher older than this release: its agent starts without the credential, and its model calls fail until the pod is replaced.
 
 For an environment key, put `ANTHROPIC_API_KEY: <the providers Secret's key>` in `provider_keys`.
 Legion holds the configured route against repository settings for either form ([Phase workers on Claude Code](../deployment.md#phase-workers-on-claude-code)).
@@ -690,12 +691,21 @@ The broker takes the projects from the account's token-exchange entry, the same 
 Only a `daemon/-/-` entry gives the daemon its rights at the role service: for each of those projects, the send to a role, the question who holds one, and the replies.
 Keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
 Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+Then read the consumers of `ENVOY_NOTIFICATIONS` (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`), and look at each that has a delivery subject:
+the wide grant may create such a consumer under any name, and it goes on delivering after the entry is narrowed.
+Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
+Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
+The broker lets no login delete a consumer that has one of the daemon's own names (`packages/envoy/natsgrant/protected.go`), so such a one stays until a login from outside the broker that may delete it does so.
 Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
 Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
 the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
+`DaemonConsumers` gives `legion-go-<KEY>-github` no filter: only an earlier release opened that consumer, and the scoped grant lets the daemon read none of it.
 The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
 So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
 Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.
+A daemon of a release that opens `legion-go-<project>-github` does not start while the entry is `-`, so upgrade that daemon before the broker.
+With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
+So take `role_service` out before anything else that this section puts back.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
 Before disabling scoped intake, stop new events on the lanes the old client does not read and let the scoped daemon finish those lanes.
 Check that both pending and unacknowledged counts are zero.
@@ -710,7 +720,6 @@ Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof
 The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
 Keep it the only client of its account there: a second one could acknowledge the proof's wake in its place, so the proof then answers `UNKNOWN`.
-Run it with `consumer_names: fixed`, since with `fresh` a daemon opens a connection of its account for each generation of its consumers.
 The proof checks one of the daemon's two readers of its project's own wakes.
 Without `--private` that is `legion-go-<KEY>-wake-project`, and the candidate must be a release whose daemon opens that reader at each start.
 With `--private` it is `legion-go-<KEY>-private-wake`.
@@ -727,15 +736,16 @@ It must fail with exit 1 before the proof reports a pass.
 Run it while the old daemon is connected: a daemon that has left the hub gives `UNKNOWN`, which is not the control's failure.
 
 The narrower grant keeps the shared wake and the notices of repository changes, and hears no report of a role message that was not delivered.
-It reads public Dispatch issue and rank events and public GitHub events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
+Of GitHub's events it reads only those notices.
+It reads public Dispatch issue and rank events across projects, and private Dispatch and wake subjects, and the notices that Envoy stores for a daemon, only for the account's exchange projects.
 Each intake consumer has one filter.
 The scoped grant names two readers of a project's own wakes, one for each subject: `legion-go-<KEY>-wake-project` for the public `notifications.legion.<token>.wake`, and `legion-go-<KEY>-private-wake` for the private `private.<KEY>.notifications.legion.wake`.
 It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
-Each daemon opens both at each start, whatever its project's privacy, its grant and its `consumer_names`, beside `legion-go-<KEY>-wake` for the shared subject.
+Each daemon opens both at each start, whatever its project's privacy and its grant, beside `legion-go-<KEY>-wake` for the shared subject.
 A new or lost reader of a project's own wakes starts at the beginning of its subject, and a wake that the daemon applied or somebody discarded does nothing when it is read again.
 Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
 A daemon that has no old consumer starts them at the next message.
-Boot then updates the Dispatch and GitHub filters without changing their positions.
+Boot then updates the Dispatch filter without changing its position.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
 The grant still allows it to read the info of `ENVOY_NOTIFICATIONS`, which can disclose subject names and which the daemon never asks for, and to publish GitHub rate telemetry.
 Before turning private project intake on, move every daemon sharing the account off the `*` grant.
@@ -765,8 +775,10 @@ each refusal reaches the log at warn as `NATS reported an asynchronous error` na
 The hub ends each login at most 15 minutes after it began (`natscred.LoginLife`), however long the token lives, and NATS renews no login on a live connection.
 A hub that draws the length of each login can end one at seven tenths of that, or of the rest of the token when less is left (`natscred.ShortestCalloutLife`; all of it in the token's last two minutes).
 So the daemon starts to check the token file for its next login at a moment that it draws for each login, 2 minutes before that shortest end at the latest (`natscred.ServiceLoginRenewBefore`): 5 minutes 6 seconds to 8 minutes 30 seconds after a login on a token with 15 minutes or more left.
-From then it reads the file again a second after each attempt that finds no token it may take: a read that begins more than 10 minutes before the token it presented expires (`natscred.ServiceRenewBefore`) takes a token that expires no sooner than it, and a later read takes only a later token, one the kubelet has written.
-Once the file holds such a token and the hub would admit it, the daemon dials a throwaway connection with it, and only once the auth service admits that dial does it reconnect its own connection, which reads the file again and logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
+The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
+From that start it reads the file again a second after each attempt that finds no token it may take: a read that begins more than 10 minutes before the token it presented expires (`natscred.ServiceRenewBefore`) takes a token that expires no sooner than it, and a later read takes only a later token, one the kubelet has written.
+When the file holds such a token, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
+Only once the auth service admits that dial does the daemon reconnect its own connection, which reads the file again; a reconnect that succeeds logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
 A reconnect that nats.go makes by itself while the daemon dials counts as the new login, so the daemon does not reconnect again after it.
 While its own connection is down, the daemon dials no throwaway connection and waits for the reconnect nats.go makes by itself, so it adds no login to nats.go's tries during an outage.
 At boot the daemon logs `legion daemon connects to NATS user=<account> paneUser=false seed=service-token scopedIntake=true|false`, where `<account>` is the account the token names (`system:serviceaccount:<namespace>:<name>`, read without verifying the token, which the auth service verifies for itself), never the token;

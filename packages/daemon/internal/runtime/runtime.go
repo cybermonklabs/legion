@@ -257,7 +257,7 @@ type IssuePodReviewCommits interface {
 }
 
 // IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
-// of a SHA-256 repository's 64-digit head, so a review launch at such a head waits for its round.
+// of a SHA-256 repository's head, so a review launch at such a head waits for its round.
 type IssuePodSHA256ReviewHeads interface {
 	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
 }
@@ -607,6 +607,21 @@ type OrderProcessStart func(ctx context.Context, issue string, revoke func(conte
 type FinishProcessStart func(unresolved func(context.Context) error)
 
 var ErrProcessStartStopped = errors.New("the issue stopped before process creation")
+
+var ErrNoProcessStarted = errors.New("the launch returned before it started a process")
+
+type noProcessStarted struct{ error }
+
+func (e noProcessStarted) Unwrap() error { return e.error }
+
+func (e noProcessStarted) Is(target error) bool { return target == ErrNoProcessStarted }
+
+func NoProcessStarted(err error) error {
+	if err == nil || errors.Is(err, ErrNoProcessStarted) {
+		return err
+	}
+	return noProcessStarted{err}
+}
 
 // TaskWorktree names a local working copy and the revision from which to create it.
 type TaskWorktree struct {

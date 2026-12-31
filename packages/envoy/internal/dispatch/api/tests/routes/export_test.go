@@ -28,16 +28,21 @@ func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	return declared
 }
 
+// EveryEventStreamIsAsked is TestEveryEventStreamIsAskedForItsCaller's check.
+func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
+	everyEventStreamIsAsked(t, api.ComposedRoutesForTest(hooked, nil))
+}
+
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
 func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {
 	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
-// ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk.
-func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route) {
-	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil))
+// ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is the walk of
+// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends1 (half 0) and 2 (half 1).
+func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route, half int) {
+	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil), half)
 }
 
 // EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is
