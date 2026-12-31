@@ -36,7 +36,8 @@ import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:
 
 import { connect } from "@nats-io/transport-node";
 
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 
 const [dispatchUrl, natsUrl, listenerUrl] = process.argv.slice(2);
 const agentToken = process.env.DELIVERY_INTENTS_E2E_AGENT_TOKEN ?? "";
@@ -769,7 +770,7 @@ if (mode === "timing") {
         .toString("utf8")
         .split("\n")) {
         const request = dispatchRequestLine(line);
-        const elapsed = requestNumber(request?.elapsed_ms);
+        const elapsed = wholeNumber(request?.elapsed_ms);
         if (request?.route === agentMessageRoute && elapsed !== undefined) times.push(elapsed);
       }
       if (times.length >= count || Date.now() >= deadline) {
