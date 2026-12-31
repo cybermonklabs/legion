@@ -283,6 +283,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     now: Date.now,
     inOrder,
     saved: async () => savedFollows(await view()).state,
+    current: async () => savedFollows(await view()).state,
     append: (change) => save("follow-change", change),
     async appendIf(batch, may) {
       const { kind } = await settled<{ readonly kind: string }>(() =>

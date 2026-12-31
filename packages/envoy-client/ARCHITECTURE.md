@@ -185,6 +185,9 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A topic that the call left out keeps its debt.
   The saved list of owed unfollows also names the topics that only a running task subagent follows, since a crash would leave them at the listener.
   In memory the delivery ledger keeps the two apart (`relayedSubjects`), so the end of a subagent clears no unfollow that the session still owes.
+  Another process of the same session can end a topic that this process still follows.
+  So Claude Code saves a repeated follow with the time of that ask where the records no longer hold its topic (`followAgain`).
+  Oh My Pi reads only its own copy of the transcript and does not see that end, so its next start loses such a follow.
   A session takes the topics of its listener row into its follows only once, at its first start under this rule, since an older plugin did not save each follow.
   The saved list then has the mark `rowTaken`, and from then on a topic that only the row holds is no follow: the start takes it out, because a late call can have put it there.
   A running host takes such a topic out too: Claude Code compares the row at each heartbeat, and Oh My Pi looks for the topics that it removed itself.

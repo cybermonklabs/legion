@@ -374,12 +374,14 @@ export interface FollowRecords {
   readonly now: () => number;
   inOrder<T>(write: () => Promise<T>): Promise<T>;
   saved(): Promise<LedgerState | undefined>;
+  current(): Promise<LedgerState | undefined>;
   append(change: FollowPayload): Promise<unknown>;
   appendIf(records: readonly HostRecord[], may: MayWrite): Promise<RecordView | undefined>;
 }
 
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
+  followAgain(topics: readonly string[], named: readonly string[]): Promise<readonly string[]>;
   claim(removal: Removal): Promise<RecordView | undefined>;
   newest(): LedgerState | undefined;
   isSaved(): boolean;
@@ -410,6 +412,21 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
         return next === list ? undefined : next;
       });
     },
+    followAgain: (topics, named) =>
+      records.inOrder(async () => {
+        const held = new Set((await records.current())?.topics.map(normalizeSubscriptionTopic));
+        const left = topics.map(normalizeSubscriptionTopic).filter((topic) => !held.has(topic));
+        if (left.length === 0) return left;
+        const names = named.map(normalizeSubscriptionTopic).filter((topic) => left.includes(topic));
+        const change: FollowPayload = {
+          operation: "change",
+          added: { topics: left, ...(names.length === 0 ? {} : { asked: names }) },
+          removed: {},
+        };
+        await records.append(change);
+        follows = followsAfter(follows ?? (await records.saved()), change);
+        return left;
+      }),
     claim: (removal) =>
       records.inOrder(async () => {
         follows ??= await records.saved();
