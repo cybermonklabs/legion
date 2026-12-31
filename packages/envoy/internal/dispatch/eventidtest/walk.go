@@ -114,7 +114,7 @@ func (w *sqlWalker) sqlNodeReader(kind string) func(json.RawMessage) error {
 
 func (w *sqlWalker) readSQLFunction(body json.RawMessage) error {
 	fields, _ := objectFields(body)
-	name, _ := functionName(fields["funcname"])
+	name := functionName(fields["funcname"])
 	switch name {
 	case "ts_stat":
 		return w.readQueryArgument(fields, 0, name)
