@@ -814,6 +814,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 		}
 		expiries.ends[envelope] = keptDeliveryExpiryRow{
 			envelope: envelope, role: laterRole, kind: listenerwire.DispatchPostComment, post: post, forward: carried.forward,
+			cause: listenerwire.KeptExpiryCauseExpired,
 		}
 		behind := laterRoleDelivery{post: seedRolePost(t, db, carried.behind.post, laterRole)}
 		behindCopy := keepDelivery(t, rig, laterRole, behind.post)
@@ -824,6 +825,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 		seedRoleAttempts(t, db, behind.post, laterRole, behind.queued)
 		expiries.ends[behind.queued.envelope] = keptDeliveryExpiryRow{
 			envelope: behind.queued.envelope, role: laterRole, kind: behind.post.Kind, post: behind.post.ID,
+			cause: listenerwire.KeptExpiryCauseExpired,
 		}
 		notice := expiryNoticeOf(t, laterRole, kept)
 		notice.ForwardUnconfirmed = carried.forward

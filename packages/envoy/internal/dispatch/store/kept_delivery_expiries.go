@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const KeptDeliveryExpiryRetention = time.Hour + contracts.DeliveryDuplicateWindow
@@ -27,7 +28,9 @@ type KeptDeliveryEnd struct {
 	ForwardUnconfirmed bool
 	// Cause is the cause the expiry notice named (bus.KeptCopyExpiry.Cause): one of listenerwire's
 	// KeptExpiryCause values, "" where the notice named none, or KeptDeliveryUnknown where it named
-	// one this release does not know.
+	// one this release does not know. RecordKeptDeliveryExpiry records "" as expired, the end of the
+	// copy's keep time, which such a notice means. ReadKeptDeliveryExpiry reads "" only for a row
+	// that an earlier release recorded, which holds no cause.
 	Cause string
 	// Mode is the delivery mode a delivery_mode notice named, or "" where it named none, or a mode
 	// PostgreSQL does not store.
@@ -49,20 +52,27 @@ type KeptDeliveryEnd struct {
 const KeptDeliveryUnknown = "unknown"
 
 // RecordKeptDeliveryExpiry records end as the end of the copy expiry names, and answers the end
-// that the row holds after the write. One copy's end is recorded once. A repeated notice of the
-// copy keeps the cause, the mode and the keep time that the row holds, and adds only a forward that
-// may have reached the holder. A row recorded before Dispatch recorded keep times takes the keep
-// time of the repeat. The outbox words its settle of the copy's attempts by the end this answers,
-// as the API's settle of an attempt whose send reports later words it by the end it reads
-// (ReadKeptDeliveryExpiry), so both word one copy the same.
+// that the row holds after the write. It records a cause of "" as expired
+// (listenerwire.KeptExpiryCauseExpired), so every row that this release records holds a cause.
+// One copy's end is recorded once. A repeated notice of the copy keeps the cause, the mode and the
+// keep time that the row holds, also a mode of none, and adds only a forward that may have reached
+// the holder. A row that an earlier release recorded holds no cause, so it takes the cause and the
+// mode of the repeat, and a row that holds no keep time takes the keep time of the repeat. The
+// outbox words its settle of the copy's attempts by the end this answers, as the API's settle of an
+// attempt whose send reports later words it by the end it reads (ReadKeptDeliveryExpiry), so both
+// word one copy the same.
 func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy, end KeptDeliveryEnd) (KeptDeliveryEnd, error) {
+	if end.Cause == "" {
+		end.Cause = listenerwire.KeptExpiryCauseExpired
+	}
 	return scanKeptDeliveryEnd(tx.QueryRow(ctx, `
 		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed, cause, delivery_mode, keep_for)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), nullif($7, ''), nullif($8, ''))
+		values ($1, $2, $3, $4, $5, $6, nullif($7, ''), nullif($8, ''))
 		on conflict (envelope_id, role, post_kind, post_id) do update
 		set forward_unconfirmed = kept_delivery_expiries.forward_unconfirmed or excluded.forward_unconfirmed,
 			cause = coalesce(kept_delivery_expiries.cause, excluded.cause),
-			delivery_mode = coalesce(kept_delivery_expiries.delivery_mode, excluded.delivery_mode),
+			delivery_mode = case when kept_delivery_expiries.cause is null
+				then excluded.delivery_mode else kept_delivery_expiries.delivery_mode end,
 			keep_for = coalesce(kept_delivery_expiries.keep_for, excluded.keep_for)
 		returning forward_unconfirmed, cause, delivery_mode, keep_for
 	`, expiry.EnvelopeID, expiry.Role, expiry.PostKind, expiry.PostID, end.ForwardUnconfirmed, end.Cause, end.Mode, end.KeepFor))

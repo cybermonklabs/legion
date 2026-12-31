@@ -282,6 +282,38 @@ type KeptCopyExpiry struct {
 	Cause              string `json:"cause,omitempty"`
 	Mode               string `json:"mode,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+	// keepForEmpty is whether the decoded notice holds a keep_for that is empty or null, which
+	// KeepFor alone does not tell from a notice that holds no keep_for (NamesKeepFor).
+	keepForEmpty bool
+}
+
+// NamesKeepFor answers whether the notice holds a keep_for, also an empty one or null. Only a
+// notice that holds none was kept for the listener's default window. An empty or a null keep_for
+// names no keep time that ParseKeepFor reads.
+func (n KeptCopyExpiry) NamesKeepFor() bool {
+	return n.KeepFor != "" || n.keepForEmpty
+}
+
+// UnmarshalJSON decodes the notice's keys as encoding/json does, and records whether a keep_for
+// that it holds is empty or null (NamesKeepFor). A listener of another release can write such a
+// keep_for. This release's encoding omits an empty one, so a notice that it encodes decodes as it
+// was.
+func (n *KeptCopyExpiry) UnmarshalJSON(data []byte) error {
+	type keys KeptCopyExpiry
+	var decoded struct {
+		keys
+		KeepFor json.RawMessage `json:"keep_for"`
+	}
+	err := json.Unmarshal(data, &decoded)
+	*n = KeptCopyExpiry(decoded.keys)
+	if decoded.KeepFor == nil {
+		return err
+	}
+	if keepErr := json.Unmarshal(decoded.KeepFor, &n.KeepFor); err == nil {
+		err = keepErr
+	}
+	n.keepForEmpty = n.KeepFor == ""
+	return err
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {

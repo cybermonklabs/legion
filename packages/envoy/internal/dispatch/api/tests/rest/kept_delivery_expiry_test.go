@@ -369,7 +369,9 @@ func expireKeptAttemptThroughTheOutbox(t *testing.T, deps core.Deps, s *api.Serv
 // repeat, so the relay's settle reads the row (keptDeliveryEnded). The first end is recorded as
 // the outbox records it, before the repeat. With the outbox's settle worded by the repeat instead of
 // the row, every row of the send's report first whose repeat words its end otherwise fails, and
-// the rows of the repeat first pass.
+// the rows of the repeat first pass. A first end that names no cause is recorded as expired, and a
+// first end that names no mode keeps none, so the error names the attempt's own mode, steer. With
+// the repeat's cause or mode taking a first end's none, both orders of those two rows fail.
 func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrder(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -412,6 +414,10 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 			envoybustest.KeptCopyExpiry{Cause: "key_conflict", KeepFor: "1h0m0s"}, "2h0m0s", keptFor("two hours")},
 		{"the holder does not advertise aside, then steer", store.KeptDeliveryEnd{Cause: "delivery_mode", Mode: "aside", KeepFor: "1h0m0s"}, false,
 			envoybustest.KeptCopyExpiry{Cause: "delivery_mode", Mode: "steer"}, "1h0m0s", deliveryMode("aside")},
+		{"a notice that names no cause, then a key conflict", store.KeptDeliveryEnd{KeepFor: "1h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "key_conflict", KeepFor: "1h0m0s"}, "1h0m0s", keptFor("one hour")},
+		{"the holder does not advertise a mode the notice does not name, then aside", store.KeptDeliveryEnd{Cause: "delivery_mode", KeepFor: "1h0m0s"}, false,
+			envoybustest.KeptCopyExpiry{Cause: "delivery_mode", Mode: "aside"}, "1h0m0s", deliveryMode("steer")},
 		{"a forward not confirmed, then the end of two hours", store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "1h0m0s"}, false,
 			envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "2h0m0s"}, "1h0m0s", unconfirmed},
 		{"the end of two hours, then a forward not confirmed", store.KeptDeliveryEnd{Cause: "expired", KeepFor: "2h0m0s"}, false,

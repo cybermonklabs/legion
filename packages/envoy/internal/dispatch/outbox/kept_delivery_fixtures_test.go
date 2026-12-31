@@ -63,6 +63,15 @@ type roleAttempt struct {
 // keptEndedFailure is the error of an attempt whose copy the listener kept for keptFor, which
 // spells the keep time as the error names it ("one hour", "two hours", "90 minutes"), and which no
 // session took in that time.
+// recordedCause is the cause a kept_delivery_expiries row holds for a notice that names cause:
+// expired for a notice that names none (store.RecordKeptDeliveryExpiry).
+func recordedCause(cause string) string {
+	if cause == "" {
+		return listenerwire.KeptExpiryCauseExpired
+	}
+	return cause
+}
+
 func keptEndedFailure(role, keptFor string) string {
 	return "The listener deferred the message for " + keptFor + ", and no live session was the holder of role:" + role + " in that time."
 }

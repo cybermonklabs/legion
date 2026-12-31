@@ -45,6 +45,9 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 	case refusal != nil:
 	case notice.CopyKind() != bus.KeptCopyDispatchDelivery || !delivers:
 		refusal = fmt.Errorf("its dedupe key %q and its source event id %q name no delivery's copy", notice.DedupeKey, notice.SourceEventID)
+	case keptIdentityTooLong(notice.Role, notice.Session, notice.EventID):
+		refusal = fmt.Errorf("its role, its session or its envelope id is longer than %d bytes (%d, %d and %d bytes), which no copy or session Dispatch recorded has",
+			maxKeptNoticeIdentity, len(notice.Role), len(notice.Session), len(notice.EventID))
 	case !roles.Valid(notice.Role):
 		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case strings.TrimSpace(notice.Session) == "":

@@ -10,7 +10,8 @@
 --                                    2h0m0s; 1h0m0s, the listener's default window
 --                                    (roleholder.KeptRoleWindow), where the notice named none; and
 --                                    unknown (store.KeptDeliveryUnknown) where it named one that
---                                    bus.ParseKeepFor does not read, also one that holds text
+--                                    bus.ParseKeepFor does not read, also an empty one or null
+--                                    (bus.KeptCopyExpiry.NamesKeepFor) and one that holds text
 --                                    PostgreSQL does not store. A repeated notice of the copy
 --                                    keeps the keep time first recorded. Null on every row stored
 --                                    before this migration, and on a row the release before it

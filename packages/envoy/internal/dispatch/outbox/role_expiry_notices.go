@@ -187,6 +187,25 @@ func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.
 	return read.refusal.Error(), nil
 }
 
+// maxKeptNoticeIdentity bounds, in bytes, each identity that a notice of a kept copy names and the
+// outbox writes: an expiry notice's role, envelope id and dedupe key, and a forward notice's role,
+// session and envelope id. PostgreSQL refuses a btree index entry larger than 2704 bytes (SQLSTATE
+// 54000). The keys of kept_delivery_expiries and kept_delivery_forwards each hold a role and an
+// envelope id, and the key of outbox_role_copy_expiries holds a role, so the write of a notice past
+// the bound can fail and stop its cursor at the notice. The listener mints each identity far below
+// the bound, so a notice past it names no copy or session that Dispatch answers for.
+const maxKeptNoticeIdentity = 512
+
+// keptIdentityTooLong answers whether one of identities is longer than maxKeptNoticeIdentity bytes.
+func keptIdentityTooLong(identities ...string) bool {
+	for _, identity := range identities {
+		if len(identity) > maxKeptNoticeIdentity {
+			return true
+		}
+	}
+	return false
+}
+
 type expiryNotice struct {
 	bus.KeptCopyExpiry
 	post    listenerwire.DispatchPost
@@ -210,6 +229,9 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 	read.refusal = errors.Join(decodeErr, kindErr)
 	switch {
 	case read.refusal != nil:
+	case keptIdentityTooLong(notice.Role, notice.EventID, notice.DedupeKey):
+		read.refusal = fmt.Errorf("its role, its envelope id or its dedupe key is longer than %d bytes (%d, %d and %d bytes), which no copy Dispatch answers for has",
+			maxKeptNoticeIdentity, len(notice.Role), len(notice.EventID), len(notice.DedupeKey))
 	case !roles.Valid(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
@@ -524,12 +546,14 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 // expiry cursor at its record, and two notices that Dispatch reads alike are recorded alike:
 //
 //   - The keep time is the duration the notice names, as time.Duration.String gives it; 1h0m0s,
-//     the listener's default window (roleholder.KeptRoleWindow), where it names none; and
-//     store.KeptDeliveryUnknown where bus.ParseKeepFor does not read it.
+//     the listener's default window (roleholder.KeptRoleWindow), where the notice holds no keep_for
+//     (bus.KeptCopyExpiry.NamesKeepFor); and store.KeptDeliveryUnknown where bus.ParseKeepFor does
+//     not read the keep_for it holds, also an empty one or null.
 //   - The cause is the one the notice names where it is one the listener sends (listenerwire's
-//     KeptExpiryCause values); "" where it names none; and store.KeptDeliveryUnknown otherwise,
-//     which model.KeptDeliveryFailure and rolesend.TellKeptEnd word as the end of the copy's keep
-//     time, as they word any cause they do not know.
+//     KeptExpiryCause values); "" where it names none, which store.RecordKeptDeliveryExpiry records
+//     as expired; and store.KeptDeliveryUnknown otherwise, which model.KeptDeliveryFailure and
+//     rolesend.TellKeptEnd word as the end of the copy's keep time, as they word any cause they do
+//     not know.
 //   - The mode is the one the notice names where PostgreSQL stores it, and "" otherwise. The error
 //     of a delivery_mode cause then names the attempt's own delivery mode, as for a notice that
 //     names no mode.
@@ -537,7 +561,7 @@ func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
 	end := store.KeptDeliveryEnd{ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode, KeepFor: store.KeptDeliveryUnknown}
 	if keptFor, read := bus.ParseKeepFor(notice.KeepFor); read {
 		end.KeepFor = keptFor.String()
-	} else if notice.KeepFor == "" {
+	} else if !notice.NamesKeepFor() {
 		end.KeepFor = roleholder.KeptRoleWindow.String()
 	}
 	switch notice.Cause {

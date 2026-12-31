@@ -7,17 +7,22 @@
 --                                         key_conflict or too_large, or unknown
 --                                         (store.KeptDeliveryUnknown) for any other, also one that
 --                                         holds text PostgreSQL does not store
---                                         (keptDeliveryEndOf in internal/dispatch/outbox). Null on a
---                                         row whose notice named none, from a listener of an
---                                         earlier release, and on every row stored before this
---                                         migration; Dispatch reads a null, and unknown, as the end
---                                         of the copy's keep time.
+--                                         (keptDeliveryEndOf in internal/dispatch/outbox). A
+--                                         notice that named none, from a listener of an earlier
+--                                         release, is recorded as expired, the end of the copy's
+--                                         keep time, which it means
+--                                         (store.RecordKeptDeliveryExpiry). Null on every row
+--                                         stored before this migration, and on a row the release
+--                                         before it records; Dispatch reads a null, and unknown, as
+--                                         the end of the copy's keep time.
 --   kept_delivery_expiries.delivery_mode  for a delivery_mode cause, the delivery mode the
 --                                         role's holder does not advertise, where the listener
 --                                         read it and PostgreSQL stores it. Null otherwise; the
 --                                         attempt's error then names the attempt's own mode.
 --
--- A repeated notice of the copy keeps the cause and the mode first recorded. The API reads both
+-- A repeated notice of the copy keeps the cause and the mode first recorded, also a mode of none.
+-- A row that holds no cause, which an earlier release recorded, takes the cause and the mode of
+-- the repeat (store.RecordKeptDeliveryExpiry). The API reads both
 -- when it settles an attempt whose send reported after the outbox read the notice
 -- (keptDeliveryEnded in internal/dispatch/api), so the attempt's error names the same cause
 -- whichever came first.

@@ -19,9 +19,9 @@ body: |-
   and no live session was the holder of role:<token> in that time." The keep time is the one the
   notice names (`keep_for`), in hours where it is a whole number of hours ("for two hours") and in
   minutes otherwise ("for 90 minutes"), with counts up to thirteen in words, or "for one hour",
-  the listener's default window, where the notice names none. Where Dispatch does not know the
-  keep time - the notice names one no read takes, or the end was recorded before Dispatch recorded
-  keep times - the error names none: "The listener deferred the message. No live session was the
+  the listener's default window, where the notice holds no `keep_for`. Where Dispatch does not know
+  the keep time - the notice names one no read takes, also an empty or null `keep_for`, or the end
+  was recorded before Dispatch recorded keep times - the error names none: "The listener deferred the message. No live session was the
   holder of role:<token> before the message expired." A cause Dispatch does not know reads as
   such an end. Every other cause keeps its own text, which names no keep time: the role's live
   holder does not take the delivery mode (`delivery_mode`), the Envoy hub already stores another
@@ -46,15 +46,18 @@ body: |-
   which takes the same owner lock, reads that record before it writes `queued` and settles the
   attempt `failed` with the same error, its receipt saying so. The attempt ends settled in either
   order, and no pending attempt holds the outbox's cursor back. A repeated notice of the copy
-  keeps the end first recorded and adds only a forward not confirmed, and the outbox words its
+  keeps the end first recorded and adds only a forward not confirmed: a notice that names no cause
+  is recorded as `expired`, and a first notice that names no mode keeps none. An end the release
+  before recorded holds no cause and no keep time, and takes the repeat's. The outbox words its
   settle by the recorded end, as the API does, so one copy reads the same in either order also
   when a repeat names another keep time, cause or mode. The outbox records each text of the notice
   in one form that PostgreSQL stores: a keep time as a Go duration (`2h0m0s`), and a keep time no
   read takes, or a cause Dispatch does not know, as `unknown`; a mode PostgreSQL does not store
   (such as one that holds a NUL) as none, so the error names the attempt's own mode. A notice
   whose envelope id or dedupe key, or a forward notice whose session or envelope id, holds text
-  PostgreSQL does not store names no copy or session Dispatch recorded, and is passed over with one
-  Error line. So no notice stops the outbox's cursor. A row of that table is kept for 73 hours
+  PostgreSQL does not store, or is longer than 512 bytes, as is a role that long, names no copy or
+  session Dispatch recorded, and is passed over with one Error line: PostgreSQL holds no index
+  entry above 2704 bytes. So no notice stops the outbox's cursor. A row of that table is kept for 73 hours
   after the outbox recorded it.
   The 73 hours are the listener's default keep window of one hour (`roleholder.KeptRoleWindow`)
   plus a margin of 72 hours for a Dispatch outage, and they are the same for a copy of every keep
