@@ -231,7 +231,7 @@ function giveWay(
 
 const NO_PLACEMENTS: ReadonlyMap<string, MarkPlacement> = new Map();
 
-function samePlacements(
+export function samePlacements(
   held: ReadonlyMap<string, MarkPlacement>,
   next: ReadonlyMap<string, MarkPlacement>
 ): boolean {

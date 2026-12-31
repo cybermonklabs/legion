@@ -71,8 +71,8 @@ import type { AskAnswered } from "../ask-body/ask-writes";
 import { askCardWaits, useAskCardCode } from "../inbox/ask-card-code";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
-import { useMargin } from "../margin/margin-context";
-import type { MarginOwner } from "../margin/useMarginItems";
+import { samePlacements, useMargin } from "../margin/margin-context";
+import type { MarginOwner, MarkPlacement } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
 import { canOpenLink, useLinkOpener } from "../refs/link-open";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -98,6 +98,7 @@ import {
   HostedAskCard,
   keepCaretAboveCards,
   MARKS_HELD_ATTRIBUTE,
+  shownAboveCards,
 } from "./cards-wait";
 import { type ConnectionState, colorForLogin, type ShownPending } from "./connection";
 import { DocumentInsertions } from "./DocumentInsertions";
@@ -194,6 +195,8 @@ const SCHEMA_REFUSAL_DELAYS_MS = [0, 1_000, 2_000, 4_000, 8_000] as const;
 const NEWER_CONTENT_RELOAD_MS = 60_000;
 
 const FIRST_SYNC_WAIT_MS = 2_500;
+
+const NO_SHOWN_PLACES: ReadonlyMap<string, MarkPlacement> = new Map();
 function editorAccess(
   page: boolean,
   isClosed: boolean,
@@ -392,6 +395,7 @@ export function ProofDocument({
   const { createEditor, loadTransport } = useContext(DocumentRuntime);
   const margin = useMargin();
   const { blockPlacements } = margin;
+  const [shownBlockPlaces, setShownBlockPlaces] = useState(NO_SHOWN_PLACES);
   const marginRef = useRef(margin);
   marginRef.current = margin;
   const queryClient = useQueryClient();
@@ -953,13 +957,20 @@ export function ProofDocument({
         const report = window.__dispatchPlacementReport;
         const started = report === undefined ? 0 : performance.now();
         const reads = places.reads;
-        if (
-          handle.view.dom.getClientRects().length === 0 ||
-          handle.view.dom.closest(`[${CARDS_WAITING_ATTRIBUTE}]`) !== null
-        ) {
+        if (handle.view.dom.getClientRects().length === 0) {
           marginRef.current.withdrawPlacements();
           return;
         }
+        if (handle.view.dom.closest(`[${CARDS_WAITING_ATTRIBUTE}]`) !== null) {
+          marginRef.current.withdrawPlacements();
+          const shown = shownAboveCards(
+            handle.view.dom,
+            collectBlockPlacements(handle.view.state.doc, places.read())
+          );
+          setShownBlockPlaces((held) => (samePlacements(held, shown) ? held : shown));
+          return;
+        }
+        setShownBlockPlaces(NO_SHOWN_PLACES);
         const { doc } = handle.view.state;
         const marks = markPlacements(doc, handle.markOffsets());
         marginRef.current.setMarkPlacements(marks);
@@ -1546,6 +1557,8 @@ export function ProofDocument({
                 .filter((block) => block.references.comments + block.references.asks > 0)
                 .map((block) => {
                   const count = block.references.comments + block.references.asks;
+                  const place = blockPlacements.get(block.id) ?? shownBlockPlaces.get(block.id);
+                  if (place === undefined && cardsWait) return null;
                   return (
                     <li key={block.id}>
                       <button
@@ -1558,7 +1571,7 @@ export function ProofDocument({
                             editorRef.current?.focusBlock(block.id, { reveal })
                           );
                         }}
-                        style={{ top: `${blockPlacements.get(block.id)?.top ?? 0}px` }}
+                        style={{ top: `${place?.top ?? 0}px` }}
                         type="button"
                       >
                         {count}

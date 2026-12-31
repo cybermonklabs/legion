@@ -360,7 +360,7 @@ test("hidden text takes no focus and is not read, and a focus already in the tex
 test("the margin draws whole once the card's script is in, and the comment highlights above the question stay clear until then", async ({
   page,
 }) => {
-  const { issueKey } = await seed();
+  const { artifactId, issueKey } = await seed();
   await indexedBlockAsk(issueKey, QUESTION_BLOCK);
   await createComment(issueKey, {
     anchor: { artifact: "spec", quote: "reader starts here" },
@@ -374,10 +374,23 @@ test("the margin draws whole once the card's script is in, and the comment highl
   await expect(mark).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   const sheet = page.getByTestId("margin-sheet");
   await expect(sheet.getByText("Loading margin…")).toBeVisible();
+  const chip = page.locator(`[data-block-references="${await blockId(artifactId, ABOVE)}"]`);
+  await expect(chip).toBeVisible();
+  const waitingChip = await chip.boundingBox();
+  const above = await paragraph(page, ABOVE).boundingBox();
+  expect(
+    Math.abs((waitingChip?.y ?? 0) - (above?.y ?? 0)),
+    "the reference count sits beside its block while the document waits"
+  ).toBeLessThan(16);
 
   code.release();
   await expect(sheet.locator("[data-margin-item] [data-ask-card]").first()).toBeVisible();
   await expect(mark).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const drawnChip = await chip.boundingBox();
+  expect(
+    Math.abs((drawnChip?.y ?? 0) - (waitingChip?.y ?? 0)),
+    "the reference count stays"
+  ).toBeLessThan(2);
 });
 
 test("questions in a list, a quote and a folded section hide with what follows them, and the caret never goes into hidden text", async ({

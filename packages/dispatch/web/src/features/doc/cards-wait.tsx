@@ -36,6 +36,18 @@ function hiddenUntilCards(editorRoot: Element, target: Element | null): boolean 
   return false;
 }
 
+export function shownAboveCards<T>(
+  editorRoot: Element,
+  placements: ReadonlyMap<string, T>
+): Map<string, T> {
+  const shown = new Map<string, T>();
+  for (const [blockId, placement] of placements) {
+    const block = editorRoot.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`);
+    if (block !== null && !hiddenUntilCards(editorRoot, block)) shown.set(blockId, placement);
+  }
+  return shown;
+}
+
 function lastShownBlock(editorRoot: Element): Element | null {
   for (const block of editorRoot.children) {
     if (block.matches(ASK_BLOCK) || block.querySelector(ASK_BLOCK) !== null) {
