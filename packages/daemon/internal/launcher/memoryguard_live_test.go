@@ -541,7 +541,7 @@ func (r *controllerLiveRun) noteLine(line string) {
 	if off && r.guardOff == "" {
 		r.guardOff = line
 	}
-	if _, seen := r.ended[pid]; isEnded && !seen {
+	if isEnded {
 		if r.ended == nil {
 			r.ended = map[int]controllerLiveEnded{}
 		}
