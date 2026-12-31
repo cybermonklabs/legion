@@ -157,8 +157,7 @@ export function OutlineSheet({ slot }: { slot: SlotProps }): ReactNode {
               role="dialog"
               {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
             >
-              <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
-                <div className="flex-1" />
+              <div className="flex shrink-0 items-start justify-end px-3 pt-2">
                 <button
                   className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
                   onClick={() => setOpen(false)}

@@ -148,7 +148,7 @@ function WaitingCount({ count, issueKey }: { count: number; issueKey: string }):
   return (
     <PaletteScope name="page">
       <span
-        className={`inline-flex min-h-7 max-w-full shrink-0 rounded-full border text-xs font-semibold any-pointer-coarse:my-1 ${pageWaitingChip}`}
+        className={`inline-flex min-h-9 max-w-full shrink-0 rounded-full border text-xs font-semibold md:min-h-7 any-pointer-coarse:my-1 ${pageWaitingChip}`}
       >
         <TextButton
           corner="full"
@@ -383,7 +383,7 @@ export function HeaderLabels({
       </div>
       {left === 0 ? null : (
         <span
-          className={`inline-flex min-h-6 shrink-0 text-xs font-semibold tabular-nums ${pageInkText} ${measuring ? "invisible" : ""}`}
+          className={`inline-flex min-h-6 shrink-0 text-xs font-semibold tabular-nums any-pointer-coarse:my-2 md:any-pointer-coarse:my-1 ${pageInkText} ${measuring ? "invisible" : ""}`}
           data-testid="issue-labels-left"
           ref={count}
           style={drawn?.countWidth === undefined ? undefined : { minWidth: drawn.countWidth }}

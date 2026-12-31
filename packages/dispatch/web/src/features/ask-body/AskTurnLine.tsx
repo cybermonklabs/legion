@@ -63,8 +63,7 @@ export function AskTurnLine({
       {}
       {quiet || (turnLabel === null && !handedOn) ? null : (
         <p
-          // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
-          className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
+          className={`mt-1 flex min-w-0 items-center gap-x-1 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
         >
           {turnLabel === null ? null : (
             <span
@@ -88,12 +87,7 @@ export function AskTurnLine({
           ) : null}
         </p>
       )}
-      <HandOnOutcome
-        // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
-        className="mt-1.5"
-        marks={marks}
-        write={handOn}
-      />
+      <HandOnOutcome className="mt-1" marks={marks} write={handOn} />
     </>
   );
 }

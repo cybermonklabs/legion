@@ -257,7 +257,7 @@ export function DecisionCard({
       <div className="min-w-0 flex-1 space-y-2">
         <div className="flex flex-wrap items-start justify-start gap-x-3">
           <h3
-            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
+            // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its type of 15 px on lines of 24 px (INFRA-8370 R3)
             className={`min-w-0 basis-80 grow text-[15px] leading-6 font-medium @max-[32rem]/decision-card:basis-full ${tones.ink}`}
           >
             {paths.decision === undefined ? (

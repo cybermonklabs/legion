@@ -1575,6 +1575,7 @@ for (const width of [IPHONE_13.width, 1366]) {
         await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
         "UNKNOWN: the window has no touch screen, so no press area stands"
       ).toBe(true);
+      let near = 0;
       for (const [what, count] of [
         ["what waits on the reader", waitingCount(page)],
         ["the labels left", labelsLeft(page)],
@@ -1583,7 +1584,9 @@ for (const width of [IPHONE_13.width, 1366]) {
         await expect
           .poll(() => pressAreaOf(count), { message: `the press area of the count of ${what}` })
           .toEqual({ covered: [], missed: [], near: expect.any(Number) });
+        near += (await pressAreaOf(count)).near;
       }
+      expect(near, "UNKNOWN: no control stands over or under either count").toBeGreaterThan(0);
       await labelsLeft(page).tap();
       await expect(details(page), "a tap on the labels' count opened no Details").toBeVisible();
     } finally {

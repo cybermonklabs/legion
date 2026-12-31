@@ -139,8 +139,7 @@ function useDeliveryRetry(
   });
 }
 
-// biome-ignore lint/plugin/literal-style: this layer is the card's own, below every design layer: the mark lies over the card's edge
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
+const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap)";
 
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);

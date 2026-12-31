@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { handoffQuery } from "../../api/queries";
@@ -8,7 +9,6 @@ import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   dangerText,
-  linkText,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -115,35 +115,34 @@ export function HandoffTurn({
   const fieldsId = useId();
   const { author, phase, version } = item.handoff;
   const firstScreen = useTurnFirstScreen();
-  const text = (
-    <>
-      <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-        <AgentName actor={author} className="font-semibold" inline />
-        {}
-        <span {...firstScreen}>
-          <Timestamp at={item.handoff.created_at} />
-        </span>
-        <UnreadMark at={item.at} />
-      </p>
-      <p className={`font-medium ${textPrimaryOnSurface}`}>
-        {phase} handoff, version {version}
-      </p>
-      <button
-        aria-controls={expanded ? fieldsId : undefined}
-        aria-expanded={expanded}
-        className={`min-h-8 text-sm font-medium ${linkText}`}
-        onClick={() => setExpanded((open) => !open)}
-        type="button"
-      >
-        {expanded ? "Hide fields" : "Show fields"}
-      </button>
-      {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
-    </>
-  );
   return (
     <AvatarTurn current={current} id={item.id} register={register}>
       <AvatarTurnLine author={author}>
-        <AvatarTurnText>{text}</AvatarTurnText>
+        <AvatarTurnText>
+          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
+            <AgentName actor={author} className="font-semibold" inline />
+            {}
+            <span {...firstScreen}>
+              <Timestamp at={item.handoff.created_at} />
+            </span>
+            <UnreadMark at={item.at} />
+          </p>
+          <p className={`font-medium ${textPrimaryOnSurface}`}>
+            {phase} handoff, version {version}
+          </p>
+          <div className="flex min-h-8 any-pointer-coarse:min-h-11">
+            <Button
+              aria-controls={expanded ? fieldsId : undefined}
+              aria-expanded={expanded}
+              onClick={() => setExpanded((open) => !open)}
+              variant="link"
+              wrap
+            >
+              {expanded ? "Hide fields" : "Show fields"}
+            </Button>
+          </div>
+          {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
+        </AvatarTurnText>
         <TurnActions>
           <TurnPin onPin={onPin} pinned={pinned} />
         </TurnActions>
