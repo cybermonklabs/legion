@@ -65,19 +65,37 @@ func (p *windowReadinessMergeProjection) UnmarshalJSON(raw []byte) error {
 type windowReadinessRuleKey struct{ repo, branch string }
 
 type windowReadinessRuleResult struct {
-	rules    windowRulesRead
-	err      error
-	started  time.Time
-	policyAt time.Time
+	rules   mergewindow.GitHubReadinessRules
+	err     error
+	started time.Time
 }
 
-func (c *windowPassCost) rememberReadinessRules(repo windowRepo, rules windowRulesRead, err error, started, policyAt time.Time) windowReadinessRuleResult {
+func (c *windowPassCost) rememberReadinessRules(repo windowRepo, ref string, rules mergewindow.GitHubReadinessRules, err error, started time.Time) windowReadinessRuleResult {
 	if c.readinessRules == nil {
 		c.readinessRules = make(map[windowReadinessRuleKey]windowReadinessRuleResult)
 	}
-	result := windowReadinessRuleResult{rules: rules, err: err, started: started, policyAt: policyAt}
-	c.readinessRules[windowReadinessRuleKey{repo.full, rules.branch}] = result
+	result := windowReadinessRuleResult{rules: rules, err: err, started: started}
+	c.readinessRules[windowReadinessRuleKey{repo.full, ref}] = result
 	return result
+}
+
+// readinessRules answers the rules GitHub applies to ref of repo, read once a pass: the read cost
+// holds where this pass read them, else a read now, which cost then holds
+// (rememberReadinessRules). A failure to read the database clock answers its error and keeps
+// nothing, so a later call reads again.
+func (r *WindowReconcile) readinessRules(ctx context.Context, repo windowReadinessRepo, ref string, cost *windowPassCost) windowReadinessRuleResult {
+	if result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]; ok {
+		return result
+	}
+	started, err := r.windowClock(ctx)
+	if err != nil {
+		return windowReadinessRuleResult{err: err}
+	}
+	begin := r.clock.Now()
+	cost.readinessRuleReads++
+	rules, err := r.readRules(ctx, repo.windowRepo, ref)
+	cost.readinessRuleTime += r.clock.Now().Sub(begin)
+	return cost.rememberReadinessRules(repo.windowRepo, ref, rules, err, started)
 }
 
 func (r *WindowReconcile) readinessClassicOff(ctx context.Context, repo windowRepo, ref string, cost *windowPassCost) bool {
@@ -281,45 +299,32 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	if out.NonCandidate {
 		return out
 	}
+	// GitHub answered the facts, its review decision among them, under the rules it applied when
+	// their query ran. The facts keep rules read before that query (readReadinessBatch reads them
+	// first): rules read after it may be newer than the ones the facts answer, which would then
+	// pass as current, where older rules make the facts stale and owe them another read.
 	ref := windowReadinessRulesRef(p)
-	result, ok := cost.readinessRules[windowReadinessRuleKey{repo.full, ref}]
-	if !ok {
-		rulesStarted, err := r.windowClock(ctx)
-		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules clock", err, "github_readiness_rules")
-			return out
-		}
-		policies, policyAt, err := r.readReadinessPolicies(ctx, repo.full)
-		if err != nil {
-			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness policy", err, "github_readiness_policy")
-			return out
-		}
-		begin := r.clock.Now()
-		cost.readinessRuleReads++
-		rules, err := r.readRules(ctx, repo.windowRepo, ref)
-		rules.branch = ref
-		if err == nil {
-			err = r.verifyReadinessPolicies(ctx, repo.windowRepo, rules, ref == repo.trunk, policies)
-		}
-		cost.readinessRuleTime += r.clock.Now().Sub(begin)
-		result = cost.rememberReadinessRules(repo.windowRepo, rules, err, rulesStarted, policyAt)
-	}
+	result := r.readinessRules(ctx, repo, ref, cost)
 	if result.err != nil {
-		cost.leftUnreadError(repo.full, p.Number, "could not read or verify the readiness rules", result.err, "github_readiness_rules")
+		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness rules", result.err, "github_readiness_rules")
+		return out
+	}
+	if result.started.After(started) {
+		cost.leftUnread(repo.full, p.Number, "the rules of "+ref+" were read after the pull request's facts", "github_readiness_rules")
 		return out
 	}
 	rules := result.rules
-	out.Rules = &mergewindow.GitHubReadinessRules{Ref: ref, Required: rules.required, Reviews: rules.reviews, ReadAt: result.started, PolicyAt: result.policyAt,
-		Checks: mergewindow.BranchRules{Read: true, CheckApps: rules.checkApps, MergeQueue: rules.mergeQueue}}
+	rules.ReadAt = result.started
+	out.Rules = &rules
 	var err error
-	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.required)
+	out.HeadChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, p.ReadinessHead, p.Head, rules.Required)
 	if err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the readiness head checks", err, "github_readiness_head_checks")
 	} else if err := r.resolveReadinessRunApps(ctx, repo.windowRepo, p.Number, out, cost); err != nil {
 		cost.leftUnreadError(repo.full, p.Number, "could not read the Apps of the readiness head check runs", err, "github_readiness_head_checks")
 	}
 	if mergeMatches {
-		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.required)
+		out.MergeChecks, err = r.windowReadinessChecks(ctx, repo.windowRepo, cost, merge.Checks, merge.OID, rules.Required)
 		if err != nil {
 			cost.leftUnreadError(repo.full, p.Number, "could not read the readiness merge checks", err, "github_readiness_merge_checks")
 		}
@@ -328,6 +333,9 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 }
 
 func (r *WindowReconcile) resolveReadinessRunApps(ctx context.Context, repo windowRepo, number int, o *mergewindow.GitHubReadiness, cost *windowPassCost) error {
+	if len(o.Rules.Required) == 0 {
+		return nil // no stored run can be a required check without an App
+	}
 	var settlement []byte
 	err := r.pool.QueryRow(ctx, `select settlement from pull_request_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, o.Head).Scan(&settlement)

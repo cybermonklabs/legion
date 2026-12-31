@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -81,6 +82,12 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	if left.IssueKey == "" && left.Reason != mergebot.LeftFromFork {
 		return t.tellPullRequest(ctx, left)
 	}
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
+		return t.tellUnderSchema(ctx, left)
+	})
+}
+
+func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	s := t.s
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -240,7 +247,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftUnknown:
 		reason = "this unit failed, and no run proved its cause. It runs once more alone on main: it merges if that run passes, and leaves if it fails"
 	case mergebot.LeftStalled:
-		reason = "this staging did not finish within its time limit"
+		reason = "this staging ended without a result that lets it merge"
 	case mergebot.LeftStaleStack:
 		reason = "this stacked pull request does not include its current lower layer"
 	case mergebot.LeftNotReady:
@@ -333,7 +340,7 @@ func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
 	if left.RetryAfter.IsZero() {
 		return ""
 	}
-	return fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("The merge bot may test this pull request at this head again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 }
 
 func mergeBotTellEvidence(items []string, limit int) string {

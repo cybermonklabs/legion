@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -43,12 +45,12 @@ values ($1,$2,$3,'automation/merge-bot-build/test/1','first',clock_timestamp(),c
 	}
 	report := []byte(fmt.Sprintf(`{"run":%q,"commit":%q,"reports":[{"target":%q,"result":"PASSED","cached":false,"external":false,"cases":%s,"members":%s}],"selection":{"commit":%q,"base":%q,"reached":[%q],"universe":[%q],"not_selected":[],"members":%s}}`,
 		run, staging.SHA, target, caseJSON, members, staging.SHA, staging.BaseSHA, target, target, members))
-	client, err := bus.Connect([]string{r.natsURL}, bus.WithName("build-target-reports-proof"))
+	client, err := envoybustest.Connect([]string{r.natsURL}, envoybustest.WithName("build-target-reports-proof"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(client.Close)
-	before, err := r.js.StreamInfo(bus.Stream)
+	before, err := r.js.StreamInfo(consumernames.NotificationStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,21 +58,21 @@ values ($1,$2,$3,'automation/merge-bot-build/test/1','first',clock_timestamp(),c
 	if err := publisher.PublishBuildTargetReports(ctx, staging.Repo, run, staging.SHA, report); err != nil {
 		t.Fatal(err)
 	}
-	after, err := r.js.StreamInfo(bus.Stream)
+	after, err := r.js.StreamInfo(consumernames.NotificationStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if after.State.LastSeq <= before.State.LastSeq+1 {
 		t.Fatalf("the %d-byte report was not split across messages: before=%d after=%d", len(report), before.State.LastSeq, after.State.LastSeq)
 	}
-	r.awaitCIAck(bus.Stream, bus.DispatchCINotificationsDurable, after.State.LastSeq)
+	r.awaitCIAck(consumernames.NotificationStream, cievidence.NotificationsDurable, after.State.LastSeq)
 	records := mergebotstore.New(r.db.Pool)
 	if proof, err := records.GroupTargetReports(ctx, staging, push); err != nil || proof != nil {
 		t.Fatalf("the delivered batch is readable before the run is accepted: proof=%v error=%v", proof, err)
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(report))
 	if err := records.AppendBuildEvent(ctx, mergebot.BuildEvent{
-		Repo: staging.Repo, Staging: staging.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", TargetReportsDigest: digest,
+		Repo: staging.Repo, Staging: staging.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true, TargetReportsDigest: digest,
 		At: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)

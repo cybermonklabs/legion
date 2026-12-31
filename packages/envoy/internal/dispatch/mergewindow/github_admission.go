@@ -32,7 +32,9 @@ const (
 	RequireHeadCIOK
 )
 
-const unreadMergeability = "mergeable"
+// UnreadMergeability identifies a readiness answer whose facts GitHub answered at the head and
+// base, but with no conflict result: GitHub drops that answer at each push to the base.
+const UnreadMergeability = "mergeable"
 
 func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
@@ -53,7 +55,7 @@ func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, po
 func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 	o := pr.GitHubReadiness
 	if o == nil || pr.Head == "" || o.Head != pr.Head || o.BaseRef != pr.BaseRef ||
-		base == "" || o.Base != base || slices.Contains(pr.Unread, UnreadState) || pr.ReadOwedSince != nil {
+		base == "" || o.Base != base && !pr.ReadinessBeforePush || slices.Contains(pr.Unread, UnreadState) || pr.ReadOwedSince != nil {
 		return nil
 	}
 	return o
@@ -86,14 +88,15 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		return Readiness{Reason: "GitHub reports changes requested"}
 	}
 	if o.Conflict != MergeableYes {
-		return pr.unreadAs(unreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
+		return pr.unreadAs(UnreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
 	}
 	ref := pr.BaseRef
 	if pr.Stack != nil {
 		ref = pr.Stack.Trunk
 	}
 	rules := o.Rules
-	if rules == nil || !rules.Checks.Read || ref == "" || rules.Ref != ref || slices.Contains(pr.Unread, UnreadStack) {
+	if rules == nil || !rules.Checks.Read || ref == "" || rules.Ref != ref || slices.Contains(pr.Unread, UnreadStack) ||
+		slices.Contains(pr.Unread, UnreadReviewRules) {
 		return pr.unreadAs(UnreadReviewRules, fmt.Sprintf("the effective rules for #%d", pr.Number))
 	}
 	var basis string

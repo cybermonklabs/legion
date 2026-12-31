@@ -149,15 +149,17 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	r.baseFiles = nil
 	r.tester.Settings.Parts = 1
 	run := func(job string) jobRun {
-		return jobRun{upload: func() []byte {
+		return jobRun{upload: func(pod BuildPod, workerUID string) []byte {
 			ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
 			if ref != r.s.SHA || script == "" {
 				t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
 			}
 			uploads := t.TempDir()
+			temp := t.TempDir()
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
 			cmd.Dir = checkout
-			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+t.TempDir(), "FAKE_UPLOADS="+uploads)
+			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads)
+			cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
 			}
@@ -173,6 +175,7 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			if err := json.Unmarshal(data, &manifest); err != nil {
 				t.Fatal(err)
 			}
+			checkCommandManifest(t, temp, data)
 			for _, obj := range manifest.Objects {
 				r.bkt.writeGeneration(r.tester.Settings.object(job, obj.Name), obj.Generation, read(obj.Name))
 			}
@@ -200,8 +203,9 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 
 // The part copies every JUnit root the checker reads (internal/junit): one with a default
 // namespace, and one whose names have another case. It joins the retries of one run and shard
-// into one report, but not when a retry's suite list carries attributes: the joined root cannot
-// keep them, and the checker judges them. A report it drops leaves no result.
+// into one report. The joined root drops each retry's suite-list attributes, so it does not join
+// retries whose suite list carries an attribute the checker refuses; it drops any other, such as
+// the name and tests bun always writes. A report it drops leaves no result.
 func TestBuildPartExportsEveryJUnitRootTheCheckerReads(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -223,6 +227,9 @@ func TestBuildPartExportsEveryJUnitRootTheCheckerReads(t *testing.T) {
 		{"other_case", []string{`<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`}, []string{`<TestSuites><TestSuite><testcase name="good"/></TestSuite></TestSuites>`}},
 		{"retries_join", []string{first, `<testsuites><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`}, []string{`<testsuites>`, `name="first"`, `name="second"`}},
 		{"list_root_attributes", []string{`<testsuites status="notrun"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, nil},
+		{"list_root_unreadable_count", []string{`<testsuites skipped="some"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, nil},
+		{"list_root_true_nil", []string{`<testsuites xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, nil},
+		{"bun_list_root_joins", []string{`<testsuites name="bun test" tests="1" skipped="0"><testsuite name="second"><testcase name="good"/></testsuite></testsuites>`, first}, []string{`<testsuites>`, `name="first"`, `name="second"`}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -270,6 +277,7 @@ type planCommandCase struct {
 	wantArmPart       bool
 	wantDroppedTest   buildDropped
 	wantCoverageError string
+	missingPodUID     bool
 }
 
 func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
@@ -292,6 +300,7 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 			wantCoverageError: "test //r:arm_only_test has no compatible runner",
 		},
 		{name: "dirty checkout", fixture: "arm", dirty: true},
+		{name: "missing pod UID", fixture: "native", missingPodUID: true},
 		{
 			name:              "manual test makes coverage incomplete",
 			fixture:           "manual_test",
@@ -345,6 +354,9 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	cmd.Dir = checkout
 	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
 		"FAKE_PLAN_CASE="+tc.fixture)
+	if tc.missingPodUID {
+		cmd.Env = append(cmd.Env, "PROOF_POD_UID=")
+	}
 	output, err := cmd.CombinedOutput()
 	if tc.dirty {
 		if err == nil || !strings.Contains(string(output), "the checkout does not match the tree of "+commit) {
@@ -352,6 +364,18 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		}
 		if files, err := os.ReadDir(uploads); err != nil || len(files) != 0 {
 			t.Fatalf("published evidence from a dirty tree: %v, %v", files, err)
+		}
+		return
+	}
+	if tc.missingPodUID {
+		exit, ok := err.(*exec.ExitError)
+		if !ok || exit.ExitCode() != 2 || !strings.Contains(string(output), "pod identity") {
+			t.Fatalf("command without a pod UID = %v\n%s; want exit 2", err, output)
+		}
+		for _, file := range []string{filepath.Join(uploads, BuildManifestObject), filepath.Join(temp, "legion-remote-test-manifest.sha256")} {
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Fatalf("%s exists or could not be checked: %v", file, err)
+			}
 		}
 		return
 	}
@@ -384,9 +408,11 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		{Name: "plan.json", Size: int64(len(data)), Generation: 7, SHA256: sha256Hex(data)},
 	}
 	if err := json.Unmarshal(manifest, &m); err != nil || m.Commit != commit ||
-		m.TargetsSHA256 != p.TargetsSHA256 || !slices.Equal(m.Objects, expected) {
+		m.TargetsSHA256 != p.TargetsSHA256 || !slices.Equal(m.Objects, expected) ||
+		m.Pod != "fixture-pod" || m.PodUID != "fixture-pod-uid" || m.JobUID != "fixture-job-uid" {
 		t.Fatalf("manifest %s (%v)", manifest, err)
 	}
+	checkCommandManifest(t, temp, manifest)
 
 	wantTargets := []buildTarget{
 		{Label: "//a:a_test", Test: true},
@@ -467,5 +493,13 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	}
 	if got != tc.wantCoverageError {
 		t.Fatalf("checkPlan() = %q, want %q", got, tc.wantCoverageError)
+	}
+}
+
+func checkCommandManifest(t *testing.T, temp string, manifest []byte) {
+	t.Helper()
+	digest, err := os.ReadFile(filepath.Join(temp, "legion-remote-test-manifest.sha256"))
+	if err != nil || string(digest) != sha256Hex(manifest)+"\n" {
+		t.Fatalf("termination digest = %q (%v), want SHA-256 of the uploaded manifest and a newline", digest, err)
 	}
 }

@@ -17,7 +17,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	s := BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/", NativeJob: json.RawMessage(template), Deadline: time.Hour,
 		RemoteCache: "grpcs://cache.example.invalid", CacheCredentialHelper: "cache.example.invalid=/bin/cache-auth"}
 	commit := strings.Repeat("c", 40)
-	raw, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	raw, _, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +63,9 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 		m.Annotations["theorem.dev/run"] != "mbb-1-plan" || job.Spec.ActiveDeadlineSeconds != 3600 || job.Spec.Template.Metadata.Labels["legion-remote-test/run"] != "mbb-1-plan" {
 		t.Fatalf("metadata %+v, deadline %d", m, job.Spec.ActiveDeadlineSeconds)
 	}
+	if token := job.Spec.Template.Metadata.Labels["example.invalid/run-token"]; token != "token" {
+		t.Fatalf("pod template token = %q, want token", token)
+	}
 	claim := job.Spec.Template.Spec.InitContainers[0].Env
 	if claim[0].Value != "mbb-1-plan" || claim[1].Value != "out/legion/mbb-1-plan/one-shot-claim" {
 		t.Fatalf("the claim container's env %+v", claim)
@@ -80,7 +83,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	}
 	kata := strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"from-template"},{"name":"RT_STORE_KEY","value":"store-key"}`, 1)
 	s.KataJob = json.RawMessage(kata)
-	kataRaw, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
+	kataRaw, _, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
 		Commit: commit, Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64),
 		Labels: []string{"//p:userns_test", "//q:userns_test"}})
 	if err != nil {
@@ -128,7 +131,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 		t.Fatalf("the Kata Job's generateName is %q", kataJob.Metadata.GenerateName)
 	}
 	s.Deadline = 4 * time.Hour
-	raw, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	raw, _, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +159,7 @@ func TestBuildJobWithoutRemoteCacheCarriesNoCache(t *testing.T) {
 		{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata, Commit: commit,
 			Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64), Labels: []string{"//p:userns_test"}},
 	} {
-		raw, err := s.renderJob(req)
+		raw, _, err := s.renderJob(req)
 		if err != nil {
 			t.Fatal(err)
 		}

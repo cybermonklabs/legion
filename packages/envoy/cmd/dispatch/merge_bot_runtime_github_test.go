@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -286,6 +288,8 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	method := r.Method
 	permissions := map[string]string{"checks": "write", "contents": "write", "actions": "write", "metadata": "read", "pull_requests": "write", "merge_queues": "read"}
 	switch {
+	case path == "/test-token" && method == http.MethodPost:
+		return encode(map[string]any{"access_token": "runtime-google-token", "token_type": "Bearer", "expires_in": 3600})
 	case path == "/app/installations" || path == "/app/hook/deliveries":
 		return encode([]any{})
 	case path == "/app":
@@ -318,15 +322,26 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			return http.StatusNotFound, []byte(`{"message":"Not Found"}`)
 		}
 		return encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"type": "commit", "sha": sha}})
-	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/main..."):
-		head := strings.TrimPrefix(path, runtimeRepoPath+"/compare/main...")
-		command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "merge-base", "--", "refs/heads/main", head)
-		command.Env = h.origin.Environment()
-		base, err := command.Output()
-		if err != nil {
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/"):
+		from, head, _ := strings.Cut(strings.TrimPrefix(path, runtimeRepoPath+"/compare/"), "...")
+		if from == "main" {
+			from = "refs/heads/main"
+		}
+		base, baseErr := h.bareGit("rev-parse", "--verify", "--quiet", from+"^{commit}")
+		shared, err := h.bareGit("merge-base", "--", from, head)
+		if baseErr != nil || err != nil {
 			return http.StatusNotFound, []byte(`{"message":"cannot compare commits"}`)
 		}
-		return encode(map[string]any{"merge_base_commit": map[string]string{"sha": strings.TrimSpace(string(base))}})
+		comparison := "diverged"
+		switch {
+		case base == head:
+			comparison = "identical"
+		case shared == head:
+			comparison = "behind"
+		case shared == base:
+			comparison = "ahead"
+		}
+		return encode(map[string]any{"status": comparison, "merge_base_commit": map[string]string{"sha": shared}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/git/commits/"):
 		sha := strings.TrimPrefix(path, runtimeRepoPath+"/git/commits/")
 		tree, err := h.bareGit("rev-parse", "--verify", "--quiet", sha+"^{tree}")

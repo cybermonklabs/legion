@@ -336,7 +336,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 		}{
 			{"read ready", func(*mergewindow.PullRequest) {}, mergewindow.Held, "", []int{21}},
 			{"read not ready", changesRequested, mergewindow.Free, freeTitle(23), nil},
-			{"checks unread", checksUnread, mergewindow.NotJudged, "Not judged: #23 waits for the required checks of #22", nil},
+			{"checks unread", checksUnread, mergewindow.NotJudged, "Not judged: #23 waits for whether #21 holds it; the required checks of #22", nil},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				s := window(
@@ -380,6 +380,30 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 				requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Held, "", 21)
 			})
 		}
+		t.Run("the merge bot leaves out the layer below the holder", func(t *testing.T) {
+			s := window(pull(21, issueAt("ACME", 4), layerOf(9, "main")),
+				pull(22, issueAt("ACME", 5), layerOf(9, "b21")),
+				pull(23, issueAt("ACME", 20)))
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{21: {Take: true}, 22: {Take: true}, 23: {Take: true}}}
+			edges := conflictEdges("h23", "h22")
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Held, "", 22)
+			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
+		})
+		t.Run("the merge bot leaves out the layer below a holder whose check runs", func(t *testing.T) {
+			s := window(pull(21, issueAt("ACME", 4), layerOf(9, "main")),
+				pull(22, issueAt("ACME", 5), layerOf(9, "b21"), func(p *mergewindow.PullRequest) {
+					p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+					p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+				}),
+				pull(23, issueAt("ACME", 20)))
+			s.RunningHolderLimit = 90 * time.Minute
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{21: {Take: true}, 22: {Running: true}, 23: {Take: true}}}
+			edges := conflictEdges("h23", "h22")
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Held, "", 22)
+			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 21, Head: "h21"}}
+			requireKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 23, mergewindow.Free, freeTitle(23))
+		})
 		t.Run("the merge bot did not read an offer for the unread layer", func(t *testing.T) {
 			s := window(
 				pull(21, issueAt("ACME", 40), layerOf(9, "main")),
@@ -389,7 +413,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{21: {Take: true}, 23: {Take: true}}}
 			edges := conflictEdges(headOf(23), headOf(21))
 			heads := mergewindow.Evaluate(s, answer(s, edges...)).Heads
-			requireKind(t, heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for the required checks of #22")
+			requireKind(t, heads, 23, mergewindow.NotJudged, "Not judged: #23 waits for whether #21 holds it; the required checks of #22")
 			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 22, Head: headOf(22)}}
 			heads = mergewindow.Evaluate(s, answer(s, edges...)).Heads
 			requireKind(t, heads, 23, mergewindow.Free, freeTitle(23))
@@ -404,7 +428,7 @@ func TestUnreadReadinessVerdicts(t *testing.T) {
 			pull(12, issueAt("ACME", 3)),
 		)
 		edges := []edge{{"h1", "h12"}}
-		requireHeadKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, "action_required", mergewindow.NotJudged, "Not judged: #2 waits for the required checks of #3")
+		requireHeadKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, "action_required", mergewindow.NotJudged, "Not judged: #2 waits for whether #12 holds #11; the required checks of #3")
 		requireHeadKind(t, mergewindow.Evaluate(s, answer(s)).Heads, 2, "success", mergewindow.Free, freeTitle(11))
 		restoreChecks(&s.PullRequests[2])
 		requireHeadKind(t, mergewindow.Evaluate(s, answer(s, edges...)).Heads, 2, "failure", mergewindow.Held, "", 12)
@@ -689,6 +713,7 @@ func TestWindowHoldsOnlyConflictsAboveIt(t *testing.T) {
 		o.Review, o.Rules.Reviews = "NONE", mergewindow.ReviewRules{}
 		o.Rules.Required = append(o.Rules.Required, "dispatch-approval")
 		o.Rules.Checks.CheckApps["dispatch-approval"] = []int64{7}
+		o.Rules.Checks.Version = mergewindowtest.RulesVersion(*o.Rules)
 	}
 	checked := func(p *mergewindow.PullRequest) {
 		checkRules(p)
@@ -805,11 +830,11 @@ func TestADraftIsJudgedAndHoldsNobody(t *testing.T) {
 			if head, _ := verdictOf(t, e.Heads, 1); head.Conclusion != "success" {
 				t.Fatalf("the check at #1's head = %q, title %q; want success\nsummary:\n%s", head.Conclusion, head.Title, head.Summary)
 			}
-			requireKind(t, e.Heads, 1, mergewindow.Free, freeTitle(1))
+			requireHeadKind(t, e.Heads, 1, "success", mergewindow.Free, freeTitle(1))
 			if !slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool { return a.Number == 1 && a.Kind == mergewindow.Free }) {
 				t.Fatalf("the list does not free #1: %+v", e.Admissions)
 			}
-			requireKind(t, e.Heads, 2, mergewindow.Free, freeTitle(1))
+			requireHeadKind(t, e.Heads, 2, "success", mergewindow.Free, freeTitle(1))
 			notAdmitted(t, e, 2)
 		})
 		t.Run(mode+", a draft at a queued pull request's head under a queue cap", func(t *testing.T) {
@@ -1705,7 +1730,7 @@ func TestAConfirmedBaseConflictOutweighsAPeerNotRead(t *testing.T) {
 		requireKind(t, route(true, queueUnread), 2, mergewindow.NotJudged, "")
 	})
 	t.Run("its own queue place not read in print mode, on the bot's route without strict head checks", func(t *testing.T) {
-		requireKind(t, route(false, queueUnread), 2, mergewindow.ConflictsWithBase, "")
+		requireHeadKind(t, route(false, queueUnread), 2, "action_required", mergewindow.ConflictsWithBase, "")
 	})
 	t.Run("its queue place read outside the queue under strict head checks", func(t *testing.T) {
 		requireKind(t, route(true, asIs), 2, mergewindow.ConflictsWithBase, "")
@@ -2708,6 +2733,83 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 			t.Fatalf("#1 depends on %q; want only #2's unread queue place", hold.Unread)
 		}
 	})
+}
+
+// TestAKnownRefusalBesideAnUnreadAnswerHoldsNothing: #2 ranks above #1 and conflicts with it, and
+// GitHub's conflict result or review decision for #2 is unread. Where #2's required check failed or
+// has no run at its head, no answer makes #2 hold, so #1 is free. A check that still runs keeps #2
+// a possible holder only under a running-holder limit. A #2 with nothing else against it may be
+// ready, so #1 waits for it. Only the queue can still land a refused #2, so where its queue place is
+// unread, #1 waits for that place alone. The merge bot is off, not asked about #2 yet, or waits for
+// the same answer.
+func TestAKnownRefusalBesideAnUnreadAnswerHoldsNothing(t *testing.T) {
+	t.Parallel()
+	type change = func(*mergewindow.PullRequest)
+	// Every writer of GitHub's facts drops the test merge and its checks with an UNKNOWN answer.
+	conflictUnread := func(p *mergewindow.PullRequest) {
+		p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
+		p.GitHubReadiness.MergeCommit, p.GitHubReadiness.MergeChecks = "", nil
+	}
+	noRun := func(p *mergewindow.PullRequest) { p.GitHubReadiness.HeadChecks.Contexts = nil }
+	runs := func(p *mergewindow.PullRequest) {
+		p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+		p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	}
+	queuePlaceUnread := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+	const nothing, theAnswer, theQueue = "", "the unread answer", "the queue of #2"
+	for _, unread := range []struct {
+		name   string
+		change []change
+		fact   string
+	}{
+		{"conflict result", []change{conflictUnread}, "GitHub's conflict result for #2"},
+		{"review decision", []change{unreadReview}, "GitHub's review decision for #2"},
+		{"conflict result and review decision", []change{conflictUnread, unreadReview}, "GitHub's conflict result for #2"},
+	} {
+		for _, row := range []struct {
+			name   string
+			change []change
+			limit  time.Duration
+			cap    int
+			waits  string
+		}{
+			{"required check failed", []change{failedChecks}, 0, 0, nothing},
+			{"required check has no run", []change{noRun}, 0, 0, nothing},
+			{"required check runs, no running-holder limit", []change{runs}, 0, 0, nothing},
+			{"required check runs under a running-holder limit", []change{runs}, 90 * time.Minute, 0, theAnswer},
+			{"required check failed, queue place unread", []change{failedChecks, queuePlaceUnread}, 0, 0, theQueue},
+			{"required check failed, queue place unread under a queue cap", []change{failedChecks, queuePlaceUnread}, 0, 10, theQueue},
+			{"control: nothing else against it", nil, 0, 0, theAnswer},
+		} {
+			for _, bot := range []string{"off", "not asked", "waits too"} {
+				t.Run(unread.name+" unread, "+row.name+", bot "+bot, func(t *testing.T) {
+					t.Parallel()
+					s := window(pull(1, issueAt("ACME", 30)), pull(2, issueAt("ACME", 20), slices.Concat(row.change, unread.change)...))
+					s.RunningHolderLimit, s.QueueCap = row.limit, row.cap
+					if bot != "off" {
+						s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}}}
+					}
+					if bot == "waits too" {
+						s.Bot.Takes[2] = mergewindow.BotTake{Unread: unread.fact}
+					}
+					_, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+					if row.waits == nothing {
+						if v.Kind != mergewindow.Free || asks(s, headOf(1), headOf(2)) {
+							t.Fatalf("#1 = kind %v on %q, conflict asked %t; want it free, and no question about #2", v.Kind, v.Unread, asks(s, headOf(1), headOf(2)))
+						}
+						return
+					}
+					want := row.waits
+					if want == theAnswer {
+						want = unread.fact
+					}
+					if v.Kind != mergewindow.NotJudged || !slices.Contains(v.Unread, want) || want == theQueue && slices.Contains(v.Unread, unread.fact) {
+						t.Fatalf("#1 = kind %v on %q, want Not judged on %s", v.Kind, v.Unread, want)
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestMergeGroupNeedsNoRead(t *testing.T) {

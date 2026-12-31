@@ -33,7 +33,7 @@ func validBaseFiles(base []BaseFile) []BaseFile {
 		if !b.validRun() || b.Job == "" || b.File == nil || b.File.Version != FailedTargetsVersion || b.File.TargetsOnly || len(b.File.BazelOptions) == 0 {
 			continue
 		}
-		if FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil).Unknown == "" {
+		if cause := FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: b.File}}}, nil); cause.Unknown == "" && len(cause.NoResult) == 0 {
 			valid = append(valid, b)
 		}
 	}
@@ -75,6 +75,9 @@ func baseFailuresOf(job string, options []string, base []BaseFile) map[string][]
 			ref = baseRef{build: b.Build}
 		}
 		for _, target := range b.File.Targets {
+			if target.BuildServiceFailure() {
+				continue
+			}
 			failures[target.Label] = append(failures[target.Label], baseFailure{ref, target.Status, target.Records})
 		}
 	}

@@ -67,6 +67,16 @@ const (
 	CreateHeld  = createHeld
 )
 
+// AskedBySubject is every question a pass asks for each subject of s, those that a reading of its
+// unread facts would bring among them (window.completionIndex), by pull request number.
+func AskedBySubject(s Snapshot) map[int][]conflicts.Question {
+	asked := map[int][]conflicts.Question{}
+	for _, g := range newWindow(s).subjectSets() {
+		asked[g.number] = g.questions
+	}
+	return asked
+}
+
 type PreparedAsk struct {
 	base string
 	sets []subjectQuestions
@@ -156,7 +166,7 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 	w := newWindow(s)
 	var out []conflicts.Question
 	for i, p := range w.prs {
-		if p.Number != number {
+		if p.Number != number || !w.subject(i) {
 			continue
 		}
 		for _, q := range w.questions(i) {

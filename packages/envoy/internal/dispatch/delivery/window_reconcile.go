@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // WindowReconcileInterval is the ordinary repository reconcile's period.
@@ -42,6 +43,8 @@ const windowReplayHorizon = 72 * time.Hour
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
+	windowHooks
+
 	pool               *store.Pool
 	github             *githubapp.Client
 	ci                 cievents.Reader
@@ -53,10 +56,8 @@ type WindowReconcile struct {
 	attributor         *Attributor
 	broker             *events.Broker
 	clock              clock.Clock
-	waiting            func(at time.Time, ok bool)
-	waitingReadiness   func()
 	rulesMu            sync.Mutex
-	rulesCache         map[string]windowRulesRead
+	rules              *BranchRulesReader
 	events             WindowEventFeed
 	verdictAppID       string
 	refreshBranches    bool
@@ -105,14 +106,30 @@ func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile 
 	return r
 }
 
-func (r *WindowReconcile) WithClock(c clock.Clock) *WindowReconcile {
-	r.clock = c
-	return r
-}
-
+// WithGitHubReadiness records GitHub readiness for these repositories without changing
+// which pull requests the evaluator admits.
 func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
 	r.readiness = slices.Clone(repos)
 	return r
+}
+
+// WithBranchRules has the reconcile's reads of a branch's rules, its readiness reads and its pass's
+// read for its first check reads, read through rules, the reader that the window's decisions and
+// the merge bot share, so all of them share its validators.
+func (r *WindowReconcile) WithBranchRules(rules *BranchRulesReader) *WindowReconcile {
+	r.rulesMu.Lock()
+	r.rules = rules
+	r.rulesMu.Unlock()
+	return r
+}
+
+func (r *WindowReconcile) branchRules() *BranchRulesReader {
+	r.rulesMu.Lock()
+	defer r.rulesMu.Unlock()
+	if r.rules == nil {
+		r.rules = NewBranchRulesReader(r.github, r.clock)
+	}
+	return r.rules
 }
 
 type windowRepo struct{ full, owner, name string }
@@ -240,7 +257,7 @@ const (
 // or a refresh is fenced by its generation (duty.BeginFenced), so a holder that lost the lease
 // writes nothing once a later holder has taken it.
 //
-//   - A Repair at start and every interval after, under duty.ExclusiveFenced with that
+//   - A Sweep at start and every interval after, under duty.ExclusiveFenced with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
 //     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
@@ -278,7 +295,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {
-		whole, err := r.sweep(ctx, r.events == nil)
+		whole, err := r.Sweep(ctx, false)
 		refreshAfterPass = err != nil || !whole
 		if err != nil {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
@@ -303,10 +320,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		return due
 	}
 	duty.RunWoken(ctx, duty.WokenLoop{
-		Wake:    wake,
-		MinGap:  gap,
-		Clock:   r.clock,
-		Waiting: r.waiting,
+		Wake:   wake,
+		MinGap: gap,
+		Clock:  r.clock,
+		Hooks:  r.passLoopHooks(),
 		Pass: func(ctx context.Context) time.Time {
 			if now := r.clock.Now(); !now.Before(due) {
 				owed = due
@@ -400,11 +417,6 @@ func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, que
 	return errs
 }
 
-func (r *WindowReconcile) Pass(ctx context.Context) error {
-	_, err := r.sweep(ctx, true)
-	return err
-}
-
 func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, error) {
 	rows, err := r.pool.Query(ctx, `
 		select configured.repo
@@ -445,6 +457,10 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = $1`, full).Scan(&prior); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
+	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
+		r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and the read tries again once those reads succeed",
+			"repo", full, "error", err)
+	}
 	stage = "queue"
 	queue, err := r.readQueue(ctx, repo, cost)
 	if err != nil {
@@ -474,12 +490,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
 		return whole, err
 	}
+	// The pass records no rules on this row: each decision reads the rules GitHub applies to the
+	// default branch (mergewindow.Evaluator.ReadBranchRules) and records them there. The pass reads
+	// them only for its first check reads, whose required_check_started_at needs the required
+	// checks and their Apps at the moment of the read (withWindowCheckRules, windowCheckRulesOf).
 	stage = "branch rules"
 	rules, err := r.readRules(ctx, repo, queue.branch)
 	if err != nil {
 		return whole, err
 	}
-	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.required, apps: rules.checkApps})
+	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.Required, apps: rules.Checks.CheckApps})
 	keep := func(err error) error {
 		if moved {
 			return err
@@ -545,11 +565,6 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		full, queue.started, windowReplayHorizon); err != nil {
 		return whole, err
 	}
-	apps := rules.checkApps
-	if apps == nil {
-		apps = map[string][]int64{}
-	}
-	reviews := rules.reviews
 	stage = "record repository"
 	err = writeRepositoryBranch(ctx, r.pool, r.broker, full, queue.branch, queue.started, func(writeCtx context.Context, tx pgx.Tx) (bool, error) {
 		var changed bool
@@ -558,29 +573,26 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			select `+store.RepositoryDefaultBranch+` as effective
 			from (values ($1::text)) h(repo) `+store.PullRequestDefaultBranchJoins+`
 		), written as (
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
-			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read, private, complete_read_at)
-		values ($1, $2, $3, $4, coalesce($5, $15::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $16, case when $14 then $15::timestamptz end)
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, reviews_read, private, complete_read_at)
+		values ($1, $2, $3, '{}', coalesce($4, $7::timestamptz), false, $8, case when $6 then $7::timestamptz end)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
-			base_sha = case when merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch
+			base_sha = case when merge_window_repositories.base_sha = $5 or merge_window_repositories.default_branch <> excluded.default_branch
 				then excluded.base_sha else merge_window_repositories.base_sha end,
-			required_checks = excluded.required_checks, read_at = coalesce($5::timestamptz, merge_window_repositories.read_at),
-			required_check_apps = excluded.required_check_apps, merge_queue = excluded.merge_queue,
-			required_approving_review_count = excluded.required_approving_review_count,
-			require_code_owner_review = excluded.require_code_owner_review,
-			require_last_push_approval = excluded.require_last_push_approval,
-			required_review_thread_resolution = excluded.required_review_thread_resolution,
-			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private,
+			required_checks = case when merge_window_repositories.default_branch = excluded.default_branch
+				then merge_window_repositories.required_checks else '{}' end,
+			required_check_apps = case when merge_window_repositories.default_branch = excluded.default_branch
+				then merge_window_repositories.required_check_apps end,
+			merge_queue = case when merge_window_repositories.default_branch = excluded.default_branch
+				then merge_window_repositories.merge_queue end,
+			reviews_read = merge_window_repositories.reviews_read and merge_window_repositories.default_branch = excluded.default_branch,
+			read_at = coalesce($4::timestamptz, merge_window_repositories.read_at), private = excluded.private,
 			complete_read_at = coalesce(excluded.complete_read_at, merge_window_repositories.complete_read_at),
-			repair_passes = case when $14 then 0 else greatest(merge_window_repositories.repair_passes + 1, $17::bigint) end
+			repair_passes = case when $6 then 0 else greatest(merge_window_repositories.repair_passes + 1, $9::bigint) end
 		returning repo, default_branch, read_at
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
 		from prior cross join written r left join repository_default_branches b using (repo)`,
-			full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
-			reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers,
-			complete, queue.started, queue.private, forced).Scan(&changed)
+			full, queue.branch, queue.base, readAt, prior, complete, queue.started, queue.private, forced).Scan(&changed)
 		return changed, err
 	})
 	return whole, err
@@ -707,51 +719,10 @@ func (r *WindowReconcile) windowClock(ctx context.Context) (time.Time, error) {
 	return now, err
 }
 
-type windowRulesRead struct {
-	branch, scope, etag string
-	required            []string
-	checkApps           map[string][]int64
-	mergeQueue          bool
-	reviews             mergewindow.ReviewRules
-	byRuleset           map[int64][]githubapp.BranchRuleEvidence
-}
-
-func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (windowRulesRead, error) {
-	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
-	if err != nil {
-		return windowRulesRead{}, err
-	}
-	scope := r.github.TokenScope(token)
-	r.rulesMu.Lock()
-	cached := r.rulesCache[repo.full]
-	r.rulesMu.Unlock()
-	if scope == "" || scope != cached.scope || branch != cached.branch {
-		cached = windowRulesRead{}
-	}
-	result, err := r.github.BranchRuleChecks(ctx, token, repo.owner, repo.name, branch, windowRulePages, cached.etag, pageRetry(r.clock), func() {
-		r.rulesMu.Lock()
-		delete(r.rulesCache, repo.full)
-		r.rulesMu.Unlock()
-	})
-	if err != nil {
-		return windowRulesRead{}, err
-	}
-	if result.NotModified {
-		return cached, nil
-	}
-	read := windowRulesRead{branch: branch, scope: scope, etag: result.ETag, required: result.Required, checkApps: result.CheckApps,
-		mergeQueue: result.MergeQueue, reviews: mergewindow.ReviewRules(result.Reviews), byRuleset: result.ByRuleset}
-	r.rulesMu.Lock()
-	if scope != "" && result.ETag != "" {
-		if r.rulesCache == nil {
-			r.rulesCache = make(map[string]windowRulesRead, len(r.repos))
-		}
-		r.rulesCache[repo.full] = read
-	} else {
-		delete(r.rulesCache, repo.full)
-	}
-	r.rulesMu.Unlock()
-	return read, nil
+// readRules reads the rules GitHub applies to branch of repo through the shared reader, with the
+// reconcile's clock for its page retries.
+func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) (mergewindow.GitHubReadinessRules, error) {
+	return r.branchRules().read(ctx, repo, branch, r.clock)
 }
 
 const windowReviewArgs = `first:20,writersOnly:true`
@@ -1385,7 +1356,8 @@ const parkableLinkReads = `
 			where lower(h.repo) = l.repo and h.number = l.number and ` + linkReadHeadState + `)`
 
 func lockParkableLinkReadsOf(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	return store.ExecLockWait(ctx, tx, store.PullRequestHeadsLock, repo, numbers)
+	_, err := advisorystore.LockPullRequestLinkReads(repo, numbers).Exec(ctx, tx)
+	return err
 }
 
 func (r *WindowReconcile) parkLinkReads(ctx context.Context, repo windowRepo) error {

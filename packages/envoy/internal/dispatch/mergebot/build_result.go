@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,9 @@ const (
 type buildManifest struct {
 	Commit        string                `json:"commit"`
 	TargetsSHA256 string                `json:"targets_sha256"`
+	Pod           string                `json:"pod"`
+	PodUID        string                `json:"pod_uid"`
+	JobUID        string                `json:"job_uid"`
 	Objects       []buildManifestObject `json:"objects"`
 }
 
@@ -92,7 +96,117 @@ type buildJobResult struct {
 	objects  map[string][]byte
 }
 
-func (t *BuildTester) readJobResult(ctx context.Context, s Staging, j *buildJobState, need []string, budget *int64) (buildJobResult, string, error) {
+const maxBuildClaimBytes = 1024
+
+var buildTerminationDigest = regexp.MustCompile(`^LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=([0-9a-f]{64})\n(?:LEGION_REMOTE_TEST_DISPATCHED=1\n)?$`)
+
+type buildResultBinding struct {
+	pod    BuildPod
+	jobUID string
+	digest string
+}
+
+func (t *BuildTester) bindJobResult(ctx context.Context, j *buildJobState) (buildResultBinding, string, error) {
+	var jobUID string
+	for uid, name := range j.workerJobs[j.worker] {
+		if name != j.jobName || uid == "" {
+			continue
+		}
+		if jobUID != "" {
+			return buildResultBinding{}, fmt.Sprintf("Dispatch saw more than one UID for the Job on worker %s", j.worker), nil
+		}
+		jobUID = uid
+	}
+	if jobUID == "" {
+		return buildResultBinding{}, fmt.Sprintf("Dispatch saw no copy of the Job on worker %s", j.worker), nil
+	}
+	pod, why, err := t.buildRunPod(ctx, j, jobUID)
+	if why != "" || err != nil {
+		return buildResultBinding{}, why, err
+	}
+	end, found := pod.end(buildTestContainer)
+	match := buildTerminationDigest.FindStringSubmatch(end.Message)
+	if !found || end.ExitCode != 0 || match == nil {
+		return buildResultBinding{}, fmt.Sprintf("the termination message of container test of pod %s gives no manifest digest: %q",
+			pod.Name, end.Message[:min(len(end.Message), 200)]), nil
+	}
+	return buildResultBinding{pod: pod, jobUID: jobUID, digest: match[1]}, "", nil
+}
+
+func (t *BuildTester) buildRunPod(ctx context.Context, j *buildJobState, jobUID string) (BuildPod, string, error) {
+	var oneShot bool
+	if j.oneShot != nil {
+		oneShot = *j.oneShot
+	} else {
+		template, runner := t.Settings.jobTemplate(j.arch)
+		var job map[string]any
+		if err := json.Unmarshal(template, &job); err != nil {
+			return BuildPod{}, fmt.Sprintf("the deployment gives no readable %s Job template", runner), nil
+		}
+		test, err := testContainer(job)
+		if err != nil {
+			return BuildPod{}, err.Error(), nil
+		}
+		env, _ := test["env"].([]any)
+		oneShot = buildUsesOneShot(env)
+	}
+	if oneShot {
+		return t.buildClaimPod(ctx, j, jobUID)
+	}
+	var succeeded BuildPod
+	for _, pod := range j.workerPods[j.worker] {
+		end, found := pod.end(buildTestContainer)
+		if pod.OwnerUID != jobUID || !pod.ended || pod.Phase != "Succeeded" || !found || end.ExitCode != 0 {
+			continue
+		}
+		if succeeded.UID != "" {
+			return BuildPod{}, fmt.Sprintf("Dispatch recorded more than one successful pod of the %s part", j.arch), nil
+		}
+		succeeded = pod.BuildPod
+	}
+	if succeeded.UID == "" {
+		return BuildPod{}, fmt.Sprintf("Dispatch recorded no end of a pod of the %s part, owned by its worker Job, that succeeded", j.arch), nil
+	}
+	return succeeded, "", nil
+}
+
+func (t *BuildTester) buildClaimPod(ctx context.Context, j *buildJobState, jobUID string) (BuildPod, string, error) {
+	claim, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, "one-shot-claim"), 0, maxBuildClaimBytes)
+	if errors.Is(err, ErrBuildObjectTooLarge) {
+		return BuildPod{}, "the one-shot claim is too large", nil
+	}
+	if err != nil {
+		return BuildPod{}, "", err
+	}
+	fields := strings.Fields(string(claim.Data))
+	if !found || len(fields) == 0 {
+		return BuildPod{}, "the Job stored no pod name in its one-shot claim", nil
+	}
+	name := fields[0]
+	var chosen buildObservedPod
+	for _, pod := range j.workerPods[j.worker] {
+		if pod.Name != name {
+			continue
+		}
+		if chosen.UID != "" {
+			return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which Dispatch saw with more than one UID", name), nil
+		}
+		chosen = pod
+	}
+	switch {
+	case chosen.UID == "":
+		return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which Dispatch did not see on the worker", name), nil
+	case chosen.OwnerUID != jobUID:
+		return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, whose owner %s is not the worker copy %s of Dispatch's Job", name, chosen.OwnerUID, jobUID), nil
+	case !chosen.ended:
+		return BuildPod{}, fmt.Sprintf("Dispatch recorded no end of pod %s before cleanup", name), nil
+	case chosen.Phase == "Failed":
+		return BuildPod{}, fmt.Sprintf("the one-shot claim names pod %s, which ended Failed", name), nil
+	}
+	return chosen.BuildPod, "", nil
+}
+
+func (t *BuildTester) readJobResult(ctx context.Context, s Staging, j *buildJobState, binding buildResultBinding, need []string, budget *int64) (buildJobResult, string, error) {
 	raw, found, err := t.Bucket.Read(ctx, t.Settings.object(j.name, BuildManifestObject), 0, maxBuildManifestBytes)
 	if errors.Is(err, ErrBuildObjectTooLarge) {
 		return buildJobResult{}, fmt.Sprintf("the manifest is larger than %d bytes", maxBuildManifestBytes), nil
@@ -103,14 +217,25 @@ func (t *BuildTester) readJobResult(ctx context.Context, s Staging, j *buildJobS
 	if !found {
 		return buildJobResult{}, "the Job stored no manifest", nil
 	}
+	digest := sha256Hex(raw.Data)
+	if digest != binding.digest {
+		return buildJobResult{}, fmt.Sprintf("the manifest's digest %s is not the termination message's %s", digest, binding.digest), nil
+	}
 	var m buildManifest
 	if err := json.Unmarshal(raw.Data, &m); err != nil {
 		return buildJobResult{}, fmt.Sprintf("the manifest does not decode: %v", err), nil
 	}
+	if m.Pod != binding.pod.Name || m.PodUID != binding.pod.UID {
+		return buildJobResult{}, fmt.Sprintf("the manifest names pod %s (%s), and Dispatch's witness is pod %s (%s)",
+			m.Pod, m.PodUID, binding.pod.Name, binding.pod.UID), nil
+	}
+	if m.JobUID != binding.jobUID {
+		return buildJobResult{}, fmt.Sprintf("the manifest names worker Job %s, and Dispatch bound %s", m.JobUID, binding.jobUID), nil
+	}
 	if m.Commit != s.SHA {
 		return buildJobResult{}, fmt.Sprintf("the manifest names commit %s, not the staging commit %s", m.Commit, s.SHA), nil
 	}
-	result := buildJobResult{manifest: m, digest: sha256Hex(raw.Data), objects: map[string][]byte{}}
+	result := buildJobResult{manifest: m, digest: digest, objects: map[string][]byte{}}
 	for _, name := range need {
 		if !slices.ContainsFunc(m.Objects, func(o buildManifestObject) bool { return o.Name == name }) {
 			return buildJobResult{}, fmt.Sprintf("object %s is not in the manifest", name), nil

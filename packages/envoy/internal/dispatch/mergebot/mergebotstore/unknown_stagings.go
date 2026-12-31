@@ -80,7 +80,8 @@ func (s *Store) StagingUnitHold(ctx context.Context, repo string, members []merg
 // mergebot.Cause.UnknownNamesOnlyMembers of reason. Where it is false, as in a row stored without
 // it, UntoldLeft says that the pull requests the unit's notices name are not known. issues holds the
 // recipient of each member whose notice tells another issue than its staged claim; an empty
-// recipient tells none.
+// recipient tells none. The reason comes from push n's run, so a push with stored lost work does
+// not end.
 func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error) {
 	return s.endUnclassifiedStaging(ctx, repo, id, n, run, mergebot.StagingUnknown, reason, &namesOnlyMembers, mode, nil, issues)
 }
@@ -94,6 +95,9 @@ func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid
 		return false, errors.New("unclassified staging needs a reason")
 	}
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, n, verdict); err != nil || lost {
+			return false, err
+		}
 		if expected != nil {
 			matches, err := stagingProgressMatches(ctx, tx, repo, id, *expected)
 			if err != nil || !matches {

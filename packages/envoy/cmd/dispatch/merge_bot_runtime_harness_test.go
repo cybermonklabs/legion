@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -42,7 +44,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -203,23 +204,6 @@ func (h *mergeBotRuntime) writerApp() (int64, string) {
 		return brokertokens.WriterAppID, brokertokens.WriterAppSlug
 	}
 	return 1, "runtime"
-}
-
-func runtimeSource(t *testing.T) string {
-	t.Helper()
-	dir, err := testcheckout.Find()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return filepath.Clean(filepath.Join(dir, "../../../.."))
-}
-
-func runtimeFixture(t *testing.T, path string) string {
-	t.Helper()
-	if os.Getenv("TEST_SRCDIR") != "" {
-		return testcheckout.Runfile(path)
-	}
-	return filepath.Join(runtimeSource(t), path)
 }
 
 func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
@@ -627,7 +611,7 @@ func (h *mergeBotRuntime) acceptBuildPassForLanding() mergebot.Staging {
 	}
 	records := mergebotstore.New(h.database.Pool)
 	if err := records.AppendBuildEvent(ctx, mergebot.BuildEvent{
-		Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed",
+		Repo: s.Repo, Staging: s.ID, Push: push, Kind: mergebot.BuildResult, Result: "passed", Bound: true,
 		TargetReportsDigest: fmt.Sprintf("%x", sha256.Sum256(body)), At: time.Now().UTC(),
 	}); err != nil {
 		h.t.Fatalf("record the accepted build pass for %s: %v", batch.Run, err)

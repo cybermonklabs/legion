@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -71,7 +73,7 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) {", "if mode := b.Modes.Of(repo); mode != ModeStage && !finishesLanding(mode) && mode != ModePrint {"},
 		{"packages/envoy/cmd/dispatch/merge_bot_broker.go", "\tcase mergebot.ModeStage:\n\t\treturn mergeBotStageProfiles", "\tcase mergebot.ModeStage, mergebot.ModePrint:\n\t\treturn mergeBotStageProfiles"},
 	}},
-	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging.go", `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1)`, `conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+2)`}}},
+	"wrong-staging-ref": {"refs", "", "server", []runtimeMutation{{runtimeBot + "staging_refs.go", "return conflicts.GitHubStagingRefs", "return conflicts.BuildStagingRefs"}}},
 	"results-any-app": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "if name, ok := wanted[run.Name]; ok {",
 		"if name, ok := wanted[run.Name]; ok {\n\t\t\tapps := map[string]int64{}\n\t\t\tmaps.Copy(apps, ciMap.Apps)\n\t\t\tapps[name] = run.AppID\n\t\t\tciMap.Apps = apps"}}},
 	"results-no-map": {"results", "records", "server", []runtimeMutation{{runtimeResultsCI, "CiSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked",
@@ -199,8 +201,6 @@ var runtimeControls = map[string]runtimeControl{
 	"later-group-results-failing":          runtimeGroupResultsFault("results", "records", true),
 	"later-group-results-failing-event":    runtimeGroupResultsFault("results", "event", true),
 	"later-group-results-failing-branches": runtimeGroupResultsFault("results-branches", "", true),
-
-	"github-pass-keeps-land-mode": {"land", "github_passed_no_land", "server", []runtimeMutation{{runtimeBot + "staging.go", "if mode == ModeLand && s.Tester != TesterBuild && (verdict == StagingPassed || verdict == StagingLands) {", "if false {"}}},
 }
 
 var runtimeMergePath = regexp.MustCompile(`/pulls/[0-9]+/merge(-async)?$`)
@@ -359,23 +359,6 @@ func runtimeLand(t *testing.T) {
 		t.Run("gate-block", func(t *testing.T) {
 			t.Parallel()
 			runtimeLandOpenGatesOnly(t)
-		})
-	}
-	if runtimeSelect(t, "land", "github_passed_no_land") {
-		t.Run("github_passed_no_land", func(t *testing.T) {
-			t.Parallel()
-			h := startMergeBotRuntime(t, "land", runtimeScenario{Name: "github_passed_no_land"})
-			s := h.awaitStaging("the GitHub staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
-			var merges []runtimeHTTP
-			for _, call := range h.recorder.all() {
-				if call.Method == http.MethodPut && runtimeMergePath.MatchString(strings.SplitN(call.URL, "?", 2)[0]) {
-					merges = append(merges, call)
-				}
-			}
-			h.assert("github_passed_no_land", "c-writer", []string{"github-pass-keeps-land-mode"},
-				s.Tester == mergebot.TesterGitHub && s.StartedMode == mergebot.ModeLand &&
-					s.EndedMode == mergebot.ModeStage && s.Verdict == mergebot.StagingPassed && len(merges) == 0,
-				map[string]any{"staging": s, "merge_requests": merges})
 		})
 	}
 }
@@ -773,11 +756,11 @@ func runtimeRecoveryCase(t *testing.T, name string) {
 		return
 	}
 	s := h.awaitStaging("third cancellation or a fourth push", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() || len(s.Pushes) > 3 })
-	h.assert("third-cancel-stops", "c-recovery", []string{"fourth-retry", "reset-attempt"}, s.Verdict == mergebot.StagingCancelledThrice && len(s.Pushes) == 3, s)
-	h.assert("cancel-keeps-all-members", "c-recovery", []string{"drop-member"}, len(s.Members) == 3, s.Members)
+	h.assert("third-cancel-stops", "c-recovery", []string{"fourth-retry", "reset-attempt", "cancel-is-pass", "drop-member"}, s.Verdict == mergebot.StagingCancelledThrice && len(s.Pushes) == 3, s)
+	h.assert("cancel-keeps-all-members", "c-recovery", nil, len(s.Members) == 3, s.Members)
 	for _, p := range s.Pushes {
 		got := h.origin.Git(t, h.bare, "rev-parse", "refs/heads/"+p.Ref)
-		h.assert(fmt.Sprintf("cancel-push-%d-same-sha", p.N), "c-recovery", []string{"drop-member"}, got == s.SHA, got)
+		h.assert(fmt.Sprintf("cancel-push-%d-same-sha", p.N), "c-recovery", nil, got == s.SHA, got)
 		jobReads := 0
 		for _, request := range h.recorder.all() {
 			if strings.HasPrefix(request.URL, fmt.Sprintf("%s/actions/runs/%d/attempts/1/jobs?", runtimeRepoPath, p.Run)) {

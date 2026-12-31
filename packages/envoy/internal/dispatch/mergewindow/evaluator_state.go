@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
@@ -40,6 +40,8 @@ type passState struct {
 	observe            bool
 	watched            time.Time
 	decided            string
+	// judgement is the judgment recorded with decided (merge_window_decision_inputs), 0 where none.
+	judgement int64
 }
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
@@ -49,9 +51,10 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 		mint_retry_at, mint_give_way_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
-		coalesce((select input from merge_window_decision_inputs where repo=$1), '')
+		coalesce((select input from merge_window_decision_inputs where repo=$1), ''),
+		coalesce((select judgement from merge_window_decision_inputs where repo=$1), 0)
 		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
-		&mintRetry, &mintGiveWay, &s.observe, &s.decided)
+		&mintRetry, &mintGiveWay, &s.observe, &s.decided, &s.judgement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
 	}
@@ -156,7 +159,9 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	if err != nil {
 		return nil, err
 	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[model.StackLendingEdge])
+	stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (edge model.StackLendingEdge, err error) {
+		return edge, row.Scan(&edge.Lower, &edge.Lender, &edge.Stack, &edge.Trunk)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -195,7 +200,8 @@ func storeStackLending(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 }
 
 func lockPostBudget(ctx context.Context, tx pgx.Tx, installation string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1,hashtext($2))`, int32(0x4d575254), installation)
+	_, err := advisorystore.LockMergeWindowPostBudget(installation).Exec(ctx, tx)
+	return err
 }
 
 type repositoryToken struct {

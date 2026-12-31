@@ -140,6 +140,15 @@ type Bot struct {
 	// the tester of each new staging: TesterBuild from the cutover, else the GitHub tester.
 	BuildTester      *BuildTester
 	NewStagingTester string
+	// Rules reads the rules GitHub applies to a repository's default branch now. The bot reads them
+	// before it starts a staging, and again at each guard of a landing (before each post and each
+	// merge), and acts only where they are the rules the window judged under (Version). After a read
+	// fails, the bot asks again only at the retry time it stored (readRules). Where Rules is nil the
+	// rules are never current, so the bot starts and lands nothing.
+	Rules mergewindow.BranchRulesReader
+
+	rulesNoticed  map[string]string
+	rulesFailures map[string]rulesFailure
 
 	stagingLogs stagingLogState
 
@@ -248,6 +257,13 @@ func (b *Bot) OnEvaluation(_ context.Context, repo string, s mergewindow.Snapsho
 	b.nextEvaluation++
 	b.pending[repo] = append(queue, evaluated{at: at, sequence: b.nextEvaluation, snapshot: s, evaluation: e})
 	b.mu.Unlock()
+	b.Wake()
+}
+
+// Wake makes the bot's loop run a step, as a new evaluation does. The build tester's watch calls
+// it on a change of one of the bot's Jobs or pods.
+func (b *Bot) Wake() {
+	b.init()
 	select {
 	case b.wake <- struct{}{}:
 	default:
@@ -286,7 +302,8 @@ func (b *Bot) Run(ctx context.Context) {
 // Step records pending judged passes in order, retaining a pass on any failed record.
 // It rechecks the latest evaluation's issue results after a lease-held window
 // pass, which can see a retracted result without issuing a new judgement.
-// It also retries a group whose recorded decision contains unread results.
+// It also retries a group whose recorded decision contains unread results, and builds the group
+// again when a wait of one of its pull requests begins or ends (groupWaitsChanged).
 // Stage and land also advance staging work; only land advances tested-tree checks.
 func (b *Bot) Step(ctx context.Context) {
 	b.init()
@@ -347,7 +364,7 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if seen, held := b.latest[repo]; held && seen.refresh && !attempted[repo] {
+		if seen, held := b.latest[repo]; held && !attempted[repo] && (seen.refresh || b.groupWaitsChanged(ctx, repo, seen.snapshot)) {
 			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
 				seen.refresh = retry
 				b.latest[repo] = seen
@@ -391,7 +408,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 		log.Error("dispatch: merge bot: make a group id", "error", err)
 		return false, err
 	}
-	var excluded map[int][]string
+	var excluded, coolingDown map[int][]string
 	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
@@ -404,6 +421,17 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false, err
 		}
+		var cooldowns map[int]StagingCooldown
+		if cooldowns, err = b.Stagings.StagingMemberCooldowns(ctx, repo, candidates); err != nil {
+			log.Error("dispatch: merge bot: read the retry deadlines", "error", err)
+			return false, err
+		}
+		coolingDown = map[int][]string{}
+		for _, c := range candidates {
+			if cooldowns[c.Number].Active || windowLeavesOut(seen.snapshot, c) {
+				coolingDown[c.Number] = []string{c.Head}
+			}
+		}
 		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
 		if err != nil {
 			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
@@ -412,7 +440,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
+		CoolingDown: coolingDown, StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)
@@ -431,6 +459,45 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	log.Info("dispatch: merge bot: recorded the group it would build", "group", group.ID, "mode", group.Mode, "base", group.BaseSHA,
 		"members", members, "size", group.Size, "left_out", len(group.LeftOut), "waits", group.Waits)
 	return unreadResults, nil
+}
+
+// windowLeavesOut is whether the window judged s with m's head left out of what the bot takes. Such
+// a head held no other there, so a group of that judgment may hold what conflicts with it, and the
+// head waits for a judgment made after its deadline.
+func windowLeavesOut(s mergewindow.Snapshot, m Member) bool {
+	return s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: m.Number, Head: m.Head})
+}
+
+func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewindow.Snapshot) bool {
+	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand || b.Stagings == nil {
+		return false
+	}
+	group, found, err := b.Store.LastGroup(ctx, repo)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read the last group for its waits", "repo", repo, "error", err)
+	}
+	if err != nil || !found {
+		return false
+	}
+	members := slices.Clone(group.Members)
+	waited := map[int]bool{}
+	for _, l := range group.LeftOut {
+		if l.Reason == LeftOutCoolingDown || l.Reason == LeftOutBeyondSize {
+			members = append(members, Member{Number: l.Number, Head: l.Head})
+			waited[l.Number] = l.Reason == LeftOutCoolingDown
+		}
+	}
+	if len(members) == 0 {
+		return false
+	}
+	cooldowns, err := b.Stagings.StagingMemberCooldowns(ctx, repo, members)
+	if err != nil {
+		b.log().Warn("dispatch: merge bot: read the retry deadlines of the group", "repo", repo, "error", err)
+		return false
+	}
+	return slices.ContainsFunc(members, func(m Member) bool {
+		return (cooldowns[m.Number].Active || windowLeavesOut(judged, m)) != waited[m.Number]
+	})
 }
 
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {

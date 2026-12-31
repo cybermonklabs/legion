@@ -27,14 +27,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the "+
 			"issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers "+
 			"by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and "+
-			"notifies nobody; and "+
+			"notifies nobody; design_gates_open, beside design_gates alone, whether the gate those documents hold is "+
+			"open, or null where the daemon does not know, which Dispatch's merge bot reads: Dispatch stores it from "+
+			"the Legion daemon of the issue's own project alone, ignores it from any other caller, and keeps the "+
+			"stored value where it is left out; and "+
 			"refuse_open_foreign_children, true beside a status of "+
 			"retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open "+
 			"(any status but done, or, for retro, any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in "+
 			"issues, in key order, each such child but one of a private project that the "+
 			"request's credential, naming one project, does not name, so issues can be empty. A design_gates step "+
 			"named twice, "+
-			"or an empty artifact_id, and refuse_open_foreign_children beside any other status, are "+
+			"or an empty artifact_id, design_gates_open without design_gates or of another type, and "+
+			"refuse_open_foreign_children beside any other status, are "+
 			"400 INVALID_ISSUE. "+
 			core.LimitedAssigneeDescription+
 			issueFoldDescription+
@@ -122,7 +126,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				{Status: http.StatusForbidden, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusNotFound, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusUnprocessableEntity, Body: core.StatusChangeRefusal{}},
-				{Status: http.StatusRequestEntityTooLarge, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusTooManyRequests, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusInternalServerError, Body: core.StatusChangeRefusal{}},
 				{Status: http.StatusServiceUnavailable, Body: core.StatusChangeRefusal{}},
@@ -131,7 +134,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		KeyedFor: (&Server{Server: s}).patchIssueKeyedFor(),
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(issueFieldRefusals(
-			core.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, core.GraphMovedRefusal, core.IssueClosedRefusal, core.DocumentPastSizeBoundRefusal,
+			core.IssueMissingRefusal, ParentLoopRefusal, dependencyLoopRefusal, dependencyTreesRefusal, core.GraphMovedRefusal, core.IssueClosedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},

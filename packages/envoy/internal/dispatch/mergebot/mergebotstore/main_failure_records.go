@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func (s *Store) WithMainFailureWriter(write func(context.Context, mergebot.Staging, int, string, map[string]string) error) *Store {
@@ -35,6 +36,11 @@ const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements
 
 const groupMainFailureFrom = `from merge_bot_build_journal j
 	join merge_bot_stagings s on (s.repo,s.id)=(j.repo,j.staging)
+	join lateral (
+		select id,payload from merge_bot_build_journal r
+		where (r.repo,r.staging,r.push)=(j.repo,j.staging,j.push) and r.kind='result' and ` + replayableBuildResultSQL + `
+		order by r.id limit 1
+	) accepted on accepted.id<j.id and accepted.payload->>'Result'='failed'
 	cross join lateral (
 		select last_layer->>'commit' as commit, last_layer->>'tree' as tree
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
@@ -83,7 +89,7 @@ func (s *Store) AcknowledgeMainFailureRecord(ctx context.Context, repo string, r
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockStagingStarts(ctx, tx, repo); err != nil {
+	if _, err := advisorystore.LockMergeBotStagingStart(repo).Exec(ctx, tx); err != nil {
 		return err
 	}
 	var pending int

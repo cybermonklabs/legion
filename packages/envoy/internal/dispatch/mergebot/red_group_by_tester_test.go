@@ -243,6 +243,20 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 	})
 
+	t.Run("build_base_match_with_a_nul_lands", func(t *testing.T) {
+		withNUL := func() *mergebot.FailedTargetsFile {
+			file := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+			file.Targets[0].Records = []string{testerFailureRecord + "\x00 at a NUL"}
+			return file
+		}
+		r, g, _, finish := testerBuildStaging(t)
+		recordTesterBuildBase(t, r, withNUL())
+		r.step(t)
+		finish(r.first(t), withNUL())
+		r.landSteps(t, g, 6)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	})
+
 	t.Run("build_named_leaves", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		r.step(t)
@@ -326,11 +340,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 		tester := r.b.BuildTester
 		requireSubmittedMainPlan(t, r, main)
-		r.b.BuildTester = &mergebot.BuildTester{
-			Settings: tester.Settings, Manager: tester.Manager, Bucket: tester.Bucket,
-			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt, PredecessorRunAt: r.s.PredecessorBuildRunAt,
-			PublishTargetReports: tester.PublishTargetReports,
-		}
+		r.b.BuildTester = mergebot.RestartBuildTesterForTest(t, tester)
 		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
 		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase, Tree: main.MainTree,
 			Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: main.Push, SentAt: main.At, Ref: "refs/heads/main"}}}
@@ -880,7 +890,6 @@ func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainF
 	r.g.noRuns = true
 	tester, finish := mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget, testerUnrelatedTarget)
 	tester.MainRunsAt = r.s.MainBuildRunsAt
-	tester.PredecessorRunAt = r.s.PredecessorBuildRunAt
 	publish := tester.PublishTargetReports
 	tester.PublishTargetReports = func(ctx context.Context, repo, run, commit string, body []byte) error {
 		if err := publish(ctx, repo, run, commit, body); err != nil {
@@ -912,7 +921,7 @@ func recordTesterBuildBaseOn(t *testing.T, r *stagingRig, file *mergebot.FailedT
 		t.Fatal(err)
 	}
 	_, err = r.p.Exec(t.Context(), `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at)
-		values ($1,$2,1,$3,'first',now()-interval '2 days')`, stagingRepo, id, "automation/merge-bot/"+id.String()+"/1")
+		values ($1,$2,1,$3,'first',now()-interval '2 days')`, stagingRepo, id, "automation/merge-bot-build/"+id.String()+"/1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -930,7 +939,7 @@ func recordTesterBuildBaseOn(t *testing.T, r *stagingRig, file *mergebot.FailedT
 		t.Fatal(err)
 	}
 	result := intent
-	result.Kind, result.Result = mergebot.BuildResult, "failed"
+	result.Kind, result.Result, result.Bound = mergebot.BuildResult, "failed", true
 	result.FailedParts = []mergebot.BuildFailedPart{{Job: "base-p2", File: file}}
 	if err := r.s.AppendBuildEvent(t.Context(), result); err != nil {
 		t.Fatal(err)

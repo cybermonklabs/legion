@@ -415,7 +415,7 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	cost := &windowPassCost{}
-	cost.rememberReadinessRules(repo, windowRulesRead{branch: "main"}, nil, windowTestStart, time.Time{})
+	cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, nil, windowTestStart)
 	r := &WindowReconcile{}
 	got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
 	cause, unread := cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_head_checks"]
@@ -424,7 +424,7 @@ func TestReadinessRecordsWhyACheckRollupIsUnread(t *testing.T) {
 	}
 	pull.ReadinessHead = json.RawMessage("null")
 	cost = &windowPassCost{}
-	cost.rememberReadinessRules(repo, windowRulesRead{branch: "main"}, nil, windowTestStart, time.Time{})
+	cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, nil, windowTestStart)
 	got = r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
 	if got.HeadChecks == nil || len(got.HeadChecks.Contexts) != 0 || len(cost.unread) != 0 {
 		t.Fatalf("empty rollup: checks = %+v, unread causes = %v", got.HeadChecks, cost.unread)
@@ -465,7 +465,7 @@ func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 			if fact == "github_readiness_rules" {
 				ruleErr = upstream
 			}
-			cost.rememberReadinessRules(repo, windowRulesRead{branch: "main"}, ruleErr, windowTestStart, time.Time{})
+			cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, ruleErr, windowTestStart)
 			var logs logtest.Buffer
 			r := &WindowReconcile{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
 			if fact == "github_readiness_review" {
@@ -515,6 +515,40 @@ func TestReadinessUnreadLogsNoCredential(t *testing.T) {
 			if (fact == "github_readiness_rules" || fact == "github_readiness_review") &&
 				(diagnostic.UpstreamStatus != http.StatusForbidden || !strings.Contains(strings.Join(diagnostic.ErrorTypes, ","), "*githubapp.StatusError")) {
 				t.Fatalf("the unread diagnostic lost the upstream status or error type: %s", logs.String())
+			}
+		})
+	}
+}
+
+// A pull request's facts keep only rules read before GitHub answered them: rules read after them
+// may be newer than the rules the facts answer, and would let them pass as current. Such facts keep
+// no rules, and say why.
+//
+// Fails where a read keeps rules whose read started after the query of the facts.
+func TestReadinessKeepsNoRulesReadAfterThePullRequestFacts(t *testing.T) {
+	t.Parallel()
+	const name = "acme/widgets"
+	repo, err := settingRepo(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pull := readinessTestSubject(t, readinessTestPull("MERGEABLE", "base"))
+	for _, row := range []struct {
+		name  string
+		read  time.Time
+		rules bool
+	}{
+		{"rules read after the facts", windowTestStart.Add(time.Millisecond), false},
+		{"control: rules read before the facts", windowTestStart.Add(-time.Millisecond), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cost := &windowPassCost{}
+			cost.rememberReadinessRules(repo, "main", mergewindow.GitHubReadinessRules{Ref: "main", Checks: mergewindow.BranchRules{Read: true}}, nil, row.read)
+			r := &WindowReconcile{}
+			got := r.githubReadiness(t.Context(), windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, windowTestStart, cost)
+			cause := cost.unread[PullRequestKey{Repo: name, Number: 7}]["github_readiness_rules"]
+			if got == nil || (got.Rules != nil) != row.rules || row.rules == strings.Contains(cause.message, "read after the pull request's facts") {
+				t.Fatalf("facts %+v, unread cause %q; want rules kept %t", got, cause, row.rules)
 			}
 		})
 	}
@@ -642,7 +676,7 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			}
 		})
 	}
-	for _, kind := range []string{"status", "policy", "review_change"} {
+	for _, kind := range []string{"status", "review_change"} {
 		t.Run(kind, func(t *testing.T) { testRepairOfAnEventWhileCensusWaits(t, kind) })
 	}
 	t.Run("label_only", testLabelOnlyDeliveryKeepsTheObservation)
@@ -674,9 +708,6 @@ func testRepairOfAnEventWhileCensusWaits(t *testing.T, kind string) {
 			"id": 31, "sha": "head-7", "context": "ci-ok", "state": "pending", "created_at": "2026-09-03T12:03:00Z",
 			"repository": map[string]any{"full_name": "acme/widgets"},
 		})
-	case "policy":
-		unread = "rules"
-		e = readinessPolicy(t, "ci-new")
 	case "review_change":
 		unread = "review"
 		e = windowBodyEnvelope(t, "review", "pr.7.review", "pull_request_review",
@@ -772,6 +803,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 	const repo = "acme/widgets"
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h2")
+	seedWindowRepositoryRow(t, ctx, pool, "base", time.Now())
 	for n, head := range []string{"h1", "h2"} {
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "checks", "number": "7", "sha": head,
 			"check_runs": []any{map[string]any{"name": "ci-ok", "id": 100 * (n + 1), "conclusion": "success", "app_id": 15368}}})
@@ -815,7 +847,7 @@ func TestGitHubReadinessChecksEventAfterASweepLockWaitReadsTheNewHeadsChecks(t *
 		control <- fmt.Errorf("the checks event never queued behind the sweep backend: %w", deadline.Err())
 	})
 	writerPool, _ := windowChecksConnection(t, pool, gate)
-	writer := WindowReconcile{pool: writerPool}
+	writer := WindowReconcile{pool: writerPool, clock: clock.Real()}
 	parsed, err := settingRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -909,6 +941,7 @@ func TestGitHubReadinessChecksEventDuringASweepsFirstObservationReadsIt(t *testi
 func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *store.Pool) (*mergewindow.GitHubReadiness, string) {
 	t.Helper()
 	const repo = "acme/widgets"
+	seedWindowRepositoryRow(t, ctx, pool, "base", time.Now())
 	in := &Intake{pool: pool, attributor: NewAttributor(), windowRepos: []string{repo}, heldDurable: heldDurable{tuning: tuningFor(t)}}
 	rerun := &contracts.Envelope{EventID: "checks-h2", Source: "github", SourceEventID: "checks-h2",
 		Topic:   contracts.GithubTopicPrefix + "acme.widgets.pr.7.checks",
@@ -946,7 +979,7 @@ func raceChecksEventWithSweepCommit(t *testing.T, ctx context.Context, pool *sto
 			}
 		}
 	})
-	sweep := WindowReconcile{pool: writerPool}
+	sweep := WindowReconcile{pool: writerPool, clock: clock.Real()}
 	parsed, err := settingRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -1088,11 +1121,12 @@ func sweepCoversUnlessRecordWritten(t *testing.T, table string, record func(t *t
 func storeUnderANewerObservation(t *testing.T, ctx context.Context, pool *store.Pool, gate *storetest.StatementGate) (held, stored *mergewindow.GitHubReadiness, covered bool) {
 	t.Helper()
 	const repo = "acme/widgets"
+	seedWindowRepositoryRow(t, ctx, pool, "base", time.Now())
 	writerPool := pool
 	if gate != nil {
 		writerPool, _ = windowChecksConnection(t, pool, gate)
 	}
-	sweep := WindowReconcile{pool: writerPool}
+	sweep := WindowReconcile{pool: writerPool, clock: clock.Real()}
 	parsed, err := settingRepo(repo)
 	if err != nil {
 		t.Fatal(err)
@@ -1184,8 +1218,6 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	switch kind {
 	case "review_change":
 		fresh["reviewDecision"] = "CHANGES_REQUESTED"
-	case "policy":
-		fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	case "status":
 		fresh["statusCheckRollup"] = map[string]any{
 			"commit": map[string]any{"oid": "head-7"},
@@ -1196,12 +1228,12 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	}
 	fake.direct[7] = fresh
 	idle := make(chan struct{}, 1)
-	r.waitingReadiness = func() {
+	setWaitingReadiness(t, r, func() {
 		select {
 		case idle <- struct{}{}:
 		default:
 		}
-	}
+	})
 	hub := &pglisten.Hub{Owner: "readiness-held-census-test", Dial: r.pool.Listener}
 	notifications := hub.Wake(MergeWindowRefreshChannel)
 	hubDone := make(chan struct{})
@@ -1334,8 +1366,8 @@ func TestGitHubReadinessRecoversAfterApproval(t *testing.T) {
 	}
 }
 
-// TestGitHubReadinessBasePushPreservesHeadEvidence masks the test merge on a base
-// push without masking the head rollup, rules or review.
+// TestGitHubReadinessBasePushPreservesHeadEvidence keeps the whole observation on a base push, and
+// says that it was read before the push.
 func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1349,12 +1381,15 @@ func TestGitHubReadinessBasePushPreservesHeadEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := readGitHubReadinessTest(t, r); got["conflict"] != "MERGEABLE" || got["merge_checks"] == nil {
-		t.Fatalf("a default-base push rewrote the whole observation instead of masking it on read: %v", got)
+		t.Fatalf("a default-base push rewrote the observation: %v", got)
 	}
-	observation := windowFactsOf(t, r, 7).Facts.GitHubReadiness
+	facts := windowFactsOf(t, r, 7).Facts
+	observation := facts.GitHubReadiness
 	if observation == nil || observation.Review != "APPROVED" || observation.HeadChecks == nil ||
-		observation.Rules == nil || observation.Conflict != "UNKNOWN" || observation.MergeChecks != nil {
-		t.Fatalf("base push hid unchanged head evidence or kept the old merge: %+v", observation)
+		observation.Rules == nil || observation.Conflict != "MERGEABLE" || observation.MergeChecks == nil ||
+		observation.Base != "base" || !facts.ReadinessBeforePush {
+		t.Fatalf("base push hid the last observation, or did not say that it was read before the push (%t): %+v",
+			facts.ReadinessBeforePush, observation)
 	}
 	repo, err := settingRepo("acme/widgets")
 	if err != nil {
@@ -1603,7 +1638,7 @@ func TestGitHubReadinessDoesNotWriteAcrossASettlementChange(t *testing.T) {
 		changed <- err
 	})
 	pool, _ := windowChecksConnection(t, r.pool, gate)
-	writer := WindowReconcile{pool: pool}
+	writer := WindowReconcile{pool: pool, clock: r.clock}
 	repo, err := settingRepo(repoName)
 	if err != nil {
 		t.Fatal(err)

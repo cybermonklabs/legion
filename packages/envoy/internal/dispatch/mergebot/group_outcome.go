@@ -158,8 +158,12 @@ func (b *Bot) endRun(ctx context.Context, s Staging, r GroupResult) (bool, error
 
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
 	push := r.Push
+	reason := PushRunsAgain
+	if o.OutsideCancel {
+		reason = PushOutsideCancel
+	}
 	if o.Verdict == "" {
-		counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, o.RunAgain)
+		counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, o.RunAgain, o.RunAgainNamed, reason)
 		if err != nil {
 			return false, err
 		}
@@ -169,19 +173,20 @@ func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o
 		s.Cancels = counts
 		o = DecideGroupOutcome(s, r)
 	}
+	var ended bool
+	var err error
 	switch o.Verdict {
 	case "":
-		reason := PushRunsAgain
-		if o.OutsideCancel {
-			reason = PushOutsideCancel
-		}
 		return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 	case StagingUnknown:
-		return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s)))
+		ended, err = b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, o.Unknown, o.UnknownNamesOnlyMembers, b.endMode(s), b.departureIssueChanges(s))
 	case StagingStalled:
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), o.Stalled, b.endMode(s), b.departureIssueChanges(s)))
+		ended, err = b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), o.Stalled, b.endMode(s), b.departureIssueChanges(s))
+	default:
+		return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
 	}
-	return b.endStaging(ctx, s, push.N, push.Run, o.Verdict, o.Left, o.Halves)
+	b.retireBuild(s, ended, err)
+	return stagingCAS(ended, err)
 }
 
 func (b *Bot) cancelledOutside(ctx context.Context, s Staging, push StagingPush, works []string, named []int) (bool, error) {

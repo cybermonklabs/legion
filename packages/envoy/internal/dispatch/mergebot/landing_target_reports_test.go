@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergebot_test
 
 import (
@@ -90,9 +92,7 @@ func TestMergeBotPostsOnlyWhereTheGroupProvesTheIssuesChecks(t *testing.T) {
 			}
 			r, github, _ := newIssueLandingRig(t, 3)
 			staging := r.first(t)
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, stagingRepo, staging.ID); err != nil {
-				t.Fatal(err)
-			}
+			markBuildStaging(t, r, staging.ID)
 			resultsAt := r.b.Results
 			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				results, err := resultsAt(ctx, issue, head, repo, base, number)
@@ -315,7 +315,7 @@ The owner review is present.
 			}
 			digest := fmt.Sprintf("%x", sha256.Sum256(body))
 			if err := r.s.AppendBuildEvent(t.Context(), mergebot.BuildEvent{
-				Kind: mergebot.BuildResult, Repo: stagingRepo, Staging: other.ID, Push: 1, Result: "passed", TargetReportsDigest: digest,
+				Kind: mergebot.BuildResult, Repo: stagingRepo, Staging: other.ID, Push: 1, Result: "passed", Bound: true, TargetReportsDigest: digest,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -326,13 +326,21 @@ The owner review is present.
 		})
 	})
 
-	t.Run("github_passed_run_no_post", func(t *testing.T) {
+	t.Run("github_passed_run_no_success_without_its_required_checks", func(t *testing.T) {
 		r, g := testerGitHubStaging(t, "success")
 		r.b.Modes[stagingRepo] = mergebot.ModeLand
-		r.step(t)
-		r.step(t)
-		requirePassedPostRuleGitHubRun(t, r)
-		requireNoTesterGitHubWrites(t, g)
+		for range 3 {
+			r.step(t)
+		}
+		if s := r.first(t); s.Tester != mergebot.TesterGitHub || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+			t.Fatalf("staging = %+v; want the staging GitHub run 100 tested; logs=%s", s, r.logs.String())
+		}
+		if failure := landingFailure(t, r); !strings.Contains(failure, "did not pass at the staging commit") {
+			t.Fatalf("landing failure = %q; want the required check that did not pass at the staging commit; logs=%s", failure, r.logs.String())
+		}
+		if len(g.merges()) != 0 || hasPostRuleSuccess(g) || g.main != "base" {
+			t.Fatalf("a GitHub pass with no required check at its staging commit wrote %v", g.calls)
+		}
 	})
 
 	t.Run("build_unrelated_failure_posts", func(t *testing.T) {
@@ -579,6 +587,14 @@ func plantPostRuleReports(t *testing.T, r *stagingRig, alter func(*mergebot.Buil
 	}
 }
 
+func markBuildStaging(t *testing.T, r *stagingRig, id uuid.UUID) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `with s as (update merge_bot_stagings set tester='build' where repo=$1 and id=$2 returning repo,id)
+		update merge_bot_staging_pushes p set ref=replace(p.ref,'automation/merge-bot/','automation/merge-bot-build/') from s where p.repo=s.repo and p.staging=s.id`, stagingRepo, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func previousPostRuleStaging(t *testing.T, r *stagingRig, staging mergebot.Staging) mergebot.Staging {
 	t.Helper()
 	other := staging
@@ -590,7 +606,7 @@ func previousPostRuleStaging(t *testing.T, r *stagingRig, staging mergebot.Stagi
 		t.Fatal(err)
 	}
 	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_pushes (repo,staging,n,ref,reason,sent_at)
-		values ($1,$2,1,$3,'first',now()-interval '2 days')`, other.Repo, other.ID, "automation/merge-bot/"+other.ID.String()+"/1"); err != nil {
+		values ($1,$2,1,$3,'first',now()-interval '2 days')`, other.Repo, other.ID, "automation/merge-bot-build/"+other.ID.String()+"/1"); err != nil {
 		t.Fatal(err)
 	}
 	return other
@@ -645,15 +661,6 @@ func requirePostRuleWaiting(t *testing.T, r *stagingRig, staging mergebot.Stagin
 	}
 }
 
-func requirePassedPostRuleGitHubRun(t *testing.T, r *stagingRig) {
-	t.Helper()
-	s := r.first(t)
-	if s.Tester != mergebot.TesterGitHub || s.Verdict != mergebot.StagingPassed || s.EndedMode != mergebot.ModeStage ||
-		s.EndedAt.IsZero() || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 || s.Pushes[0].CompletedAt.IsZero() {
-		t.Fatalf("staging = %+v; want a recorded pass of GitHub run 100 in stage mode; logs=%s", s, r.logs.String())
-	}
-}
-
 func requirePostRuleNoBuildResult(t *testing.T, r *stagingRig, g *landingGitHub, staging mergebot.Staging, records *testerMainFailureStore) mergebot.BuildEvent {
 	t.Helper()
 	if len(records.targetReports) != 0 {
@@ -689,9 +696,7 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r, github, _ := newIssueLandingRig(t, 3)
 			staging := r.first(t)
-			if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set tester='build' where repo=$1 and id=$2`, stagingRepo, staging.ID); err != nil {
-				t.Fatal(err)
-			}
+			markBuildStaging(t, r, staging.ID)
 			testCase := "TestSpec"
 			resultsAt := r.b.Results
 			r.b.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {

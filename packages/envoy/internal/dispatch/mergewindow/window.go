@@ -25,9 +25,10 @@ import (
 // read a pull request still owes makes only that pull request unread (PullRequest.ReadOwedSince).
 // Published lists the heads whose queue place waits for a read and whose confirmed success the
 // queue cap can keep (keptAsRecorded). The evaluator excludes unread and unresolved results.
-// Rules is what the last complete read of the default
-// branch's rules found beside the names they require. Private is whether that read found the
-// repository private: false where it found it public or no read recorded it, so the check run
+// Rules is what the decision's read of the default branch's rules found beside the names they
+// require (Evaluator.ReadBranchRules), or the recorded rules where the evaluator has no reader.
+// Private is whether the last read of the repository found it private: false where it found it
+// public or no read recorded it, so the check run
 // writes rank text for every reader of a public repository (rankText). EventCIEvidence is whether
 // the read took the repository's CI evidence in the event serving mode (ci_lane_serving): that mode
 // is one for the whole read, so a repository with no pull request, or none whose facts were read,
@@ -56,19 +57,31 @@ type Snapshot struct {
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	readAt                       *time.Time
 	owedReadDue                  time.Time
-	Published                    []string
-	Bot                          *BotFacts `json:",omitempty"`
+	// rulesRead is whether the decision read the rules of the default branch (WithBranchRules),
+	// rulesRetryAt when a read that failed is tried again, and rulesWaiting whether the decision
+	// waits for that time without a read of its own (Evaluator.ReadBranchRules).
+	rulesRead    bool
+	rulesRetryAt time.Time
+	rulesWaiting bool
+	Published    []string
+	Bot          *BotFacts `json:",omitempty"`
 }
 
-// BranchRules is what a complete read of a branch's rules found beside the names they require: by
-// required status check, the integration_id of each App a rule takes it from alone (CheckApps, a
-// check no rule pins to an App absent), and whether a merge_queue rule applies (MergeQueue). Read
-// is false where no read recorded them, as a read of a release before them records neither; a
-// reader then knows neither which App a check needs nor whether a merge queue applies.
+// BranchRules is what a read of a branch's rules found beside the names they require: by required
+// status check, the integration_id of each App a rule takes it from alone (CheckApps, a check no
+// rule pins to an App absent), whether a merge_queue rule applies (MergeQueue), and the merge
+// methods every pull_request rule that names any allows (MergeMethods, nil where none names any,
+// and empty where the rules allow no method in common; its JSON keeps the two apart). Version names
+// what the read found (githubapp.BranchRulesOf): the same rules give the same Version whichever
+// token read them, so two reads with one Version found the same rules. Read is false where no read
+// of them answered; a reader then knows neither which App a check needs nor whether a merge queue
+// applies.
 type BranchRules struct {
-	Read       bool
-	CheckApps  map[string][]int64 `json:",omitempty"`
-	MergeQueue bool
+	Read         bool
+	CheckApps    map[string][]int64 `json:",omitempty"`
+	MergeQueue   bool
+	MergeMethods []string `json:",omitzero"`
+	Version      string   `json:",omitempty"`
 }
 
 // ConflictKey names one conflict question at one base: does landing Head, on top of Below landed
@@ -280,9 +293,9 @@ func newWindow(s Snapshot) *window {
 			p.Draft = false
 			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
 		}
-		if layer.Fact == UnreadReviews {
-			o := p.gitHubReadinessAt(w.bases[p.BaseRef])
-			if r := admissionChecks(p, o, s.Producer, s.Admission); r.Failed != "" {
+		if awaitsAnswer(layer) {
+			best, base := p.withBestAnswers(layer), w.bases[p.BaseRef]
+			if r := GitHubAdmission(best, base, s.Producer, s.Admission); r.Reason != "" && !runningHoldOf(s, best, base).ok {
 				layer = r
 				if QueuePlaceUnread(p) {
 					layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
@@ -293,7 +306,7 @@ func newWindow(s Snapshot) *window {
 			w.unreadLayer[i] = layer
 		}
 		w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
-			(s.Admission == RequireHeadCIOK || w.readiness[i].Fact == UnreadReviews)
+			(s.Admission == RequireHeadCIOK || awaitsAnswer(w.readiness[i]))
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
@@ -323,6 +336,23 @@ func (w *window) refreshRanks() {
 			}
 		}
 	}
+}
+
+func awaitsAnswer(r Readiness) bool {
+	return r.Fact == UnreadReviews || r.Fact == UnreadMergeability
+}
+
+// withBestAnswers is pull request p as GitHub's best answers would leave it, where unread waits for
+// its review or its conflict result: approved, with no conflict. GitHub's test merge comes with the
+// conflict result, so until that answer the checks at the head are taken for the ones that count.
+func (p PullRequest) withBestAnswers(unread Readiness) PullRequest {
+	best := *p.GitHubReadiness
+	best.Conflict, best.Review = MergeableYes, "APPROVED"
+	if unread.Fact == UnreadMergeability && best.MergeChecks == nil {
+		best.MergeChecks = &GitHubReadinessChecks{Commit: "unanswered"}
+	}
+	p.GitHubReadiness = &best
+	return p
 }
 
 func runningHoldOf(s Snapshot, p PullRequest, base string) runningHold {
@@ -559,9 +589,11 @@ func (w *window) readyOnDefault(i int) bool {
 	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 
+// mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
+// checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
-	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready ||
-		w.readiness[i].Unread != "" && (w.readiness[i].Fact != UnreadReviews || w.unreadLayer[i].Unread != ""))
+	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready || w.running[i].ok ||
+		w.readiness[i].Unread != "" && (!awaitsAnswer(w.readiness[i]) || w.unreadLayer[i].Unread != ""))
 }
 
 func (w *window) rankReady(i int) bool {
@@ -583,7 +615,7 @@ func (w *window) botTakes(i int) bool {
 	if w.s.Bot == nil || w.queued(i) {
 		return true
 	}
-	return w.s.Bot.Takes[w.prs[i].Number].Take
+	return w.s.Bot.Takes[w.prs[i].Number].Take && !w.botExcludes(i)
 }
 
 func (w *window) maySetRank(i int) bool {
@@ -603,7 +635,7 @@ func (w *window) runningHolder(i int) bool {
 	if w.s.Bot == nil {
 		return len(w.running[i].checks) > 0
 	}
-	return w.s.Bot.Takes[w.prs[i].Number].Running
+	return w.s.Bot.Takes[w.prs[i].Number].Running && !w.botExcludes(i)
 }
 
 func (w *window) botUnread(i int) string {
@@ -662,7 +694,13 @@ func (w *window) ruledOut(i int) bool {
 	return w.refusedOutsideQueue(i)
 }
 
+// refusedOutsideQueue is whether a refusal no read can clear keeps pull request i out of every
+// landing but the queue's. A required check that still runs is no such refusal: where only checks
+// that run keep i from ready (runningHoldOf), only the merge bot can rule it out.
 func (w *window) refusedOutsideQueue(i int) bool {
+	if w.running[i].ok {
+		return w.botLeavesOut(i)
+	}
 	p := outsideQueue(w.prs[i])
 	if r := GitHubAdmission(p, w.bases[p.BaseRef], w.s.Producer, w.s.Admission); !r.Ready && r.Unread == "" {
 		return true
@@ -686,8 +724,16 @@ func (w *window) botLeavesOut(i int) bool {
 	}
 	p := w.prs[i]
 	take, answered := w.s.Bot.Takes[p.Number]
-	return BotRefuses(p) != "" || answered && !take.Take && !take.Running && take.Unread == "" ||
-		slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
+	return BotRefuses(p) != "" || answered && !take.Take && !take.Running && take.Unread == "" || w.botExcludes(i)
+}
+
+// botExcludes is whether the bot takes neither pull request i nor, in its stack, a layer below it:
+// a layer lands only with or after the layers below it.
+func (w *window) botExcludes(i int) bool {
+	excluded := func(k int) bool {
+		return slices.Contains(w.s.Bot.Excluded, HeadRef{Number: w.prs[k].Number, Head: w.prs[k].Head})
+	}
+	return excluded(i) || slices.ContainsFunc(w.chain[i], excluded)
 }
 
 func (w *window) holderUnread(q int) bool {
@@ -1124,7 +1170,7 @@ func (w *window) addPeerUnread(f *facts, q question) string {
 	if !q.queueHead && !w.queueUnread(q.q) {
 		r := w.readiness[q.q]
 		switch r.Fact {
-		case UnreadState, UnreadChecks, unreadMergeability:
+		case UnreadState, UnreadChecks, UnreadMergeability:
 			peer = fact == r.Unread
 		default:
 			peer = p.Rank.LinkUnread && fact != "" && fact == w.botUnread(q.q)
@@ -1211,7 +1257,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && (!w.s.GiveWay || w.s.BotRoute) {
+	if w.s.Unread != "" && !w.s.GiveWay {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, "", 0), subjectUnread: true}
 	}
 	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {

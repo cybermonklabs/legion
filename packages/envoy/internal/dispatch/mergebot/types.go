@@ -22,7 +22,7 @@ import (
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
 // holds the mode the bot recorded the group in. Drain is the handover out of land, set with a
-// drain id of its own (Drain): it records no group, starts no staging and merges nothing; it reads
+// drain id of its own (drain:<id>): it records no group, starts no staging and merges nothing; it reads
 // each pending merge call until it settles, posts merge-bot failure on each head where a success
 // of the bot's stands and did not merge, keeps the success of each head that merged, and writes
 // the journal's drained row with its drain id once no call is pending and a read of each such head
@@ -110,8 +110,9 @@ type LandingWait string
 // WaitsRulesetNotCutOver is a land-mode group recorded while the rules GitHub applies to the
 // default branch, as the window last read them, do not require merge-bot from
 // mergewindow.MergeBotApp or still hold a merge_queue rule (rulesetCutOver). Its staging runs; once
-// it passes it stays in flight, and the bot posts no merge-bot check and merges nothing until the
-// rules are cut over.
+// it passes it stays in flight, and the bot posts no merge-bot success and merges nothing until the
+// rules are cut over. It still settles the merges it recorded and takes back the successes that no
+// merge holds.
 const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
@@ -180,9 +181,11 @@ const (
 	// each pass counts at that head or at an earlier head with a proved clean-base-merge-only suffix.
 	LeftOutIssueAcceptanceNotPassed LeftOutReason = "issue_acceptance_not_passed"
 	// LeftOutDesignGateNotOpen is a stage- or land-mode head of a Legion pull request whose Dispatch
-	// issue's design gate does not read open, whatever checks the base's ruleset requires: closed,
-	// unknown, not published, or published by a daemon older than the verdict. A gate read that
-	// fails leaves the issue's facts not read instead (LeftOutFactNotRead).
+	// issue's design is not ready, whatever checks the base's ruleset requires. An issue whose work
+	// runs as tasks is ready once its work has started and any required first approval exists. Any
+	// other issue is ready while its design gate reads open, and not while it reads closed, unknown,
+	// not published, or published by a daemon older than the verdict. A read that fails leaves the
+	// issue's facts not read instead (LeftOutFactNotRead).
 	LeftOutDesignGateNotOpen LeftOutReason = "design_gate_not_open"
 	// LeftOutBeyondSize is a ready pull request whose unit does not go into the group: past its
 	// room under Size, or after a unit that closed the group.
@@ -202,6 +205,11 @@ const (
 	LeftOutFactNotRead LeftOutReason = "fact_not_read"
 	// LeftOutLeftStaging is a head that left a staging for its own failure or a conflict.
 	LeftOutLeftStaging LeftOutReason = "left_staging"
+	// LeftOutCoolingDown is a ready pull request that waits out its retry deadline at its head after
+	// a staging that held it ended stalled or thrice cancelled. It takes no place in the group, each
+	// layer stacked on it is LeftOutWaitsForLayer, and the bot builds its group again when a wait
+	// begins or ends.
+	LeftOutCoolingDown LeftOutReason = "cooling_down"
 )
 
 // LeftOut.Fact names the unread pull request input, delivery rank or issue gate.
@@ -212,6 +220,7 @@ const (
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
+	LeftOutFactMergeable     = mergewindow.UnreadMergeability
 	LeftOutFactDefaultBranch = "default_branch"
 	LeftOutFactRank          = "rank"
 	LeftOutFactIssueResults  = "issue_results"
@@ -372,6 +381,19 @@ type Staging struct {
 	TestedAt            time.Time
 	RefsDeletedAt       time.Time
 	Tester              string
+
+	// HeldJudgement is the window's judgment that the bot starting the staging holds, the one whose
+	// rules it compared with the rules GitHub applies now. With RequireCurrentGroup, the start needs
+	// it to be the current judgment: a bot that holds an older one starts no group that a later
+	// judgment, judged under other rules, chose.
+	HeldJudgement int64 `json:"-"`
+
+	// HeldRulesRef and HeldRulesVersion are the branch and the Version of the rules that judgment
+	// was judged under. The window judges a member only where its GitHub facts were read under
+	// those rules (mergewindow.WithBranchRules), so the start needs each member's stored facts of
+	// that branch to be of that Version: facts that a readiness read stored again after a ruleset
+	// wake, under other rules, are not the facts the judgment chose the group by.
+	HeldRulesRef, HeldRulesVersion string `json:"-"`
 }
 
 // StagingHold is the bounded history of unknown results for one unit's exact heads since a run
@@ -389,16 +411,20 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N           int
-	Ref         string
-	Reason      string
-	IntendedAt  time.Time
-	SentAt      time.Time
-	CompletedAt time.Time
-	Run         int64
-	HasRetry    bool
-	Retry       []RetryPair
-	BaseRuns    []BaseRun
+	N            int
+	Ref          string
+	Reason       string
+	IntendedAt   time.Time
+	SentAt       time.Time
+	CompletedAt  time.Time
+	Run          int64
+	HasRetry     bool
+	Retry        []RetryPair
+	BaseRuns     []BaseRun
+	TimedOut     []string
+	Cancelled    []string
+	CancelReason string
+	CancelNamed  []int
 }
 
 func (p StagingPush) isKeyedRetry() bool {

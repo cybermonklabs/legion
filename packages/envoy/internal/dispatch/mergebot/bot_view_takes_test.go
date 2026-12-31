@@ -593,6 +593,71 @@ func TestWouldTakeRequiresEveryNonWaitingFactOfARunningHolder(t *testing.T) {
 	}
 }
 
+// GitHub drops its conflict result at each push to the base. A head that GitHub's other facts, its
+// own ci or its issue keep out is left out then too, so it does not become a possible holder of
+// every pull request ranked below it until GitHub answers again; only a head with nothing else
+// against it waits on that answer. Each row first checks its facts with GitHub's MERGEABLE answer,
+// then asks again with no answer.
+func TestWouldTakeLeavesOutAKnownRefusalWhileMergeabilityIsUnread(t *testing.T) {
+	t.Parallel()
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch}
+	passed := mergebot.OwnCI{State: mergebot.OwnCIPassed}
+	for _, row := range []struct {
+		name            string
+		results         mergebot.IssueResults
+		ownCI           mergebot.OwnCI
+		running, failed bool
+		pending         bool
+	}{
+		{name: "nothing else against it", results: acceptedIssueResults(), ownCI: passed, pending: true},
+		{name: "a required check still running", results: acceptedIssueResults(), ownCI: passed, running: true, pending: true},
+		{name: "its issue's results unread", ownCI: passed, pending: true},
+		{name: "its own CI unread", results: acceptedIssueResults(), ownCI: mergebot.OwnCI{State: mergebot.OwnCIUnread}, pending: true},
+		{name: "a required check failed", results: acceptedIssueResults(), ownCI: passed, failed: true},
+		{name: "a result of its issue failed", results: acceptedIssueResults("c1"), ownCI: passed},
+		{name: "its issue's acceptance not passed", results: mergebot.IssueResults{Read: true}, ownCI: passed},
+		{name: "its design gate not open", results: mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DesignGateNotOpen: true}, ownCI: passed},
+		{name: "its own CI failed", results: acceptedIssueResults(), ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint},
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return row.results, nil
+				},
+				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI { return row.ownCI },
+			}
+			view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+			candidate := readyPull(1, 1)
+			candidate.GitHubReadiness.Rules.Required = []string{mergebot.CIOKCheck}
+			check := observedCheck(&candidate, mergebot.CIOKCheck)
+			switch {
+			case row.running:
+				check.State, check.Conclusion = "IN_PROGRESS", ""
+			case row.failed:
+				check.State, check.Conclusion = "COMPLETED", "FAILURE"
+			}
+			if candidate.GitHubReadiness.Conflict != mergewindow.MergeableYes {
+				t.Fatalf("precondition: GitHub's conflict result for #1 is %q, want %q", candidate.GitHubReadiness.Conflict, mergewindow.MergeableYes)
+			}
+			answered := view.WouldTake(t.Context(), s, candidate, botBaseSHA)
+			if (answered.Take || answered.Running || answered.Unread != "") != row.pending {
+				t.Fatalf("precondition: WouldTake of a mergeable #1 = %+v, want a possible holder = %t", answered, row.pending)
+			}
+			// Every writer of GitHub's facts drops the test merge and its checks with an UNKNOWN
+			// answer, so the unanswered record holds neither.
+			unanswered := *candidate.GitHubReadiness
+			unanswered.Conflict = mergewindow.MergeableUnknown
+			unanswered.MergeCommit, unanswered.MergeChecks = "", nil
+			candidate.GitHubReadiness = &unanswered
+			got := view.WouldTake(t.Context(), s, candidate, botBaseSHA)
+			if got.Take || got.Running || got.ResultsUnread || (got.Unread != "") != row.pending {
+				t.Fatalf("WouldTake with GitHub's conflict result for #1 unread = %+v; want unread %t, and no take", got, row.pending)
+			}
+		})
+	}
+}
+
 func TestWouldTakeCountsOwnCIForRunningHoldersAfterCutover(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -677,5 +742,25 @@ func TestWouldTakeRefusesStandingGateFailureInBothCIModes(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestTheBotsKeptAnswerMovesWhenTheProjectGatesOtherSteps(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	w, asked := claimTakesWindow(t)
+	w.h.Pass()
+	w.requireHooked(t, "the first pass", 1)
+	before := asked()
+	if before != 1 {
+		t.Fatalf("setup: the first pass read #1's results %d times; want 1", before)
+	}
+	if tag := w.h.Exec(`update projects set gated_steps = array['spec'] where key = 'ACME'`); tag.RowsAffected() != 1 {
+		t.Fatalf("setup: updated %d projects, want ACME alone", tag.RowsAffected())
+	}
+	w.h.Pass()
+	w.requireHooked(t, "the pass after ACME gated its spec step", 2)
+	if got := asked(); got == before {
+		t.Fatalf("ACME's new gated steps left #1's kept WouldTake answer standing: %d results reads of #1, want a new read", got)
 	}
 }

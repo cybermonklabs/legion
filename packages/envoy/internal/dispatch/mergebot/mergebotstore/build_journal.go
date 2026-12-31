@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func stagingTester(tester string) string {
@@ -47,6 +48,16 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 // BuildEvents is every event of one run, in the order of their writes, each at its recorded time.
 func (s *Store) BuildEvents(ctx context.Context, repo string, staging uuid.UUID, push int) ([]mergebot.BuildEvent, error) {
 	return s.buildEvents(ctx, `where repo=$1 and staging=$2 and push=$3 order by id`, repo, staging, push)
+}
+
+// UnfinishedBuildIntents lists the Job intents of each run with no result whose staging is in
+// flight or whose main build is recorded, so a new process watches their Jobs from its start.
+func (s *Store) UnfinishedBuildIntents(ctx context.Context) ([]mergebot.BuildEvent, error) {
+	return s.buildEvents(ctx, `i where i.kind='job_intent'
+		and not exists (select 1 from merge_bot_build_journal r where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result')
+		and (exists (select 1 from merge_bot_stagings s where (s.repo,s.id)=(i.repo,i.staging) and s.ended_at is null)
+			or exists (select 1 from merge_bot_build_journal m where (m.repo,m.staging,m.push)=(i.repo,i.staging,i.push) and m.kind='main_intent'))
+		order by i.id`)
 }
 
 const landBuildStaging = `s.tester='build' and s.started_mode='land' and s.ended_mode='land'`
@@ -127,9 +138,13 @@ const mainBuildIntentFrom = `from merge_bot_build_journal i
 
 const mainBuildIntentScope = boundMainBuildIntent + ` and ` + landBuildStaging + ` and ` + everyStagingMemberSettled
 
+const replayableBuildResultSQL = `(coalesce(payload->>'Result', '') not in ('passed','failed')
+	or payload->'bound' is not distinct from 'true'::jsonb)`
+
 const acceptedMainBuildResult = `join lateral (
 	select r.id,r.job,r.payload from merge_bot_build_journal r
 	where (r.repo,r.staging,r.push)=(i.repo,i.staging,i.push) and r.kind='result'
+		and ` + replayableBuildResultSQL + `
 	order by r.id limit 1
 ) r on r.id>i.id and r.job='' and r.payload->>'Result' in ('passed','failed')
 	and r.payload->>'main_commit'=i.payload->>'main_commit' and r.payload->>'main_base'=i.payload->>'main_base'
@@ -171,24 +186,6 @@ func (s *Store) MainBuildRunsAt(ctx context.Context, repo, commit string) ([]mer
 	})
 }
 
-// PredecessorBuildRunAt reads the recorded chain edge and the commit the staging ahead tested;
-// an equal staging commit is not an edge.
-func (s *Store) PredecessorBuildRunAt(ctx context.Context, follower mergebot.Staging) (mergebot.BuildPredecessor, error) {
-	var predecessor mergebot.BuildPredecessor
-	err := s.pool.QueryRow(ctx, `select p.id,b.n,p.sha
-		from merge_bot_stagings f
-		join merge_bot_stagings p on p.repo=f.repo and p.id=(to_jsonb(f)->>'ahead')::uuid
-		join merge_bot_staging_pushes b on (b.repo,b.staging)=(p.repo,p.id)
-		where f.repo=$1 and f.id=$2 and f.base_sha=$3 and f.tester='build' and f.ended_at is null and f.discarded_at is null
-			and p.id<>f.id and p.sha=f.base_sha and p.tester='build' and p.ended_at is null and p.discarded_at is null
-			and b.n>0 and b.sent_at is not null and b.n=(select max(n) from merge_bot_staging_pushes where repo=p.repo and staging=p.id)
-		`, follower.Repo, follower.ID, follower.BaseSHA).Scan(&predecessor.Run.Staging, &predecessor.Run.Push, &predecessor.Commit)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return mergebot.BuildPredecessor{}, nil
-	}
-	return predecessor, err
-}
-
 // BuildJobEvents is every event of the Job the API server named name, by its create's run key,
 // and every event that names name itself, in the order of their writes.
 func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergebot.BuildEvent, error) {
@@ -196,20 +193,22 @@ func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergeb
  where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
-// RecordBuildCause returns the first cause recorded for an accepted failed run.
+// RecordBuildCause returns the first cause recorded for an accepted failed run, as the journal
+// keeps it, the first time too.
 func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (mergebot.Cause, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return mergebot.Cause{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockStagingStarts(ctx, tx, e.Repo); err != nil {
+	if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 		return mergebot.Cause{}, err
 	}
 	var result string
-	if err := tx.QueryRow(ctx, `select payload->>'Result' from merge_bot_build_journal
-		where repo=$1 and staging=$2 and push=$3 and kind='result' order by id limit 1`,
-		e.Repo, e.Staging, e.Push).Scan(&result); err != nil {
+	var resultID int64
+	if err := tx.QueryRow(ctx, `select id,payload->>'Result' from merge_bot_build_journal
+		where repo=$1 and staging=$2 and push=$3 and kind='result' and `+replayableBuildResultSQL+` order by id limit 1`,
+		e.Repo, e.Staging, e.Push).Scan(&resultID, &result); err != nil {
 		return mergebot.Cause{}, err
 	}
 	if result != "failed" || e.Cause == nil {
@@ -217,8 +216,8 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	}
 	var data []byte
 	err = tx.QueryRow(ctx, `select payload->'Cause' from merge_bot_build_journal
- where repo=$1 and staging=$2 and push=$3 and kind='evidence' and job='' and payload ? 'Cause' order by id limit 1`,
-		e.Repo, e.Staging, e.Push).Scan(&data)
+ where repo=$1 and staging=$2 and push=$3 and id>$4 and kind='evidence' and job='' and payload ? 'Cause' order by id limit 1`,
+		e.Repo, e.Staging, e.Push, resultID).Scan(&data)
 	if err == nil {
 		var cause mergebot.Cause
 		err = json.Unmarshal(data, &cause)
@@ -235,7 +234,11 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 	if _, err := tx.Exec(ctx, appendBuildEventSQL, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload); err != nil {
 		return mergebot.Cause{}, err
 	}
-	return *e.Cause, tx.Commit(ctx)
+	var journaled mergebot.BuildEvent
+	if err := json.Unmarshal(payload, &journaled); err != nil {
+		return mergebot.Cause{}, err
+	}
+	return *journaled.Cause, tx.Commit(ctx)
 }
 
 func (s *Store) buildEvents(ctx context.Context, where string, args ...any) ([]mergebot.BuildEvent, error) {

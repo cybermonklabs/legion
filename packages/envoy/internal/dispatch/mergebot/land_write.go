@@ -60,6 +60,9 @@ type LandReads interface {
 	Commit(ctx context.Context, repo, sha string) (Commit, error)
 	MergeBotCheck(ctx context.Context, repo, head string) (string, error)
 	CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error)
+	// ChecksAt reads, at the commit sha, the newest check run of each of names from each App, and
+	// the newest status of each context, for the GitHub tester's landing proof.
+	ChecksAt(ctx context.Context, repo, sha string, names []string) ([]mergewindow.CheckRun, []mergewindow.CommitStatus, error)
 }
 
 type HeadCheck struct {
@@ -210,6 +213,7 @@ type LandStore interface {
 	FinishLanding(context.Context, string, uuid.UUID) (bool, error)
 	NextMainBuild(context.Context, string) (BuildEvent, bool, error)
 	DiscardStaging(context.Context, string, uuid.UUID, string) (bool, error)
+	PauseLanding(context.Context, string, uuid.UUID, string) error
 	RecordLandingDepartures(context.Context, []StagingLeft) error
 	LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error)
 	BindLandingTargetChecks(ctx context.Context, staging Staging, push int, checks map[int][]GroupTargetCheck, first bool) (bool, error)

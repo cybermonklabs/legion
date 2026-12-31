@@ -571,7 +571,7 @@ func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.Sta
 		for _, l := range left {
 			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
 			select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-			on conflict do nothing`, l.Repo, l.Staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log, l.Named); err != nil {
+			on conflict do nothing`, stagingLeftRow(l.Repo, l.Staging, l)...); err != nil {
 				return err
 			}
 		}
