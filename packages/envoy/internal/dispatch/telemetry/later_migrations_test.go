@@ -33,7 +33,7 @@ func laterMigrations(t *testing.T, store *telemetrytest.Store) []pgmigrate.Migra
 	for index, migration := range later {
 		names[index] = migration.Name
 	}
-	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds none, or the run names no base, it lacks the base's two newest (docs/testing/bazel-test-services.md)", len(later), strings.Join(names, ", "))
+	t.Logf("%d later migrations: %s. The prepared store holds the files that the change's base has; where the change adds none, or the run names no base, it lacks the base's two newest", len(later), strings.Join(names, ", "))
 	return later
 }
 
