@@ -203,15 +203,19 @@ func TestEachProbeCountIsTheServersOwnCount(t *testing.T) {
 	}
 }
 
-// TestProbeCountsATotalAboveItsReadersCount: probe-a reads the labelled-issue total, which the
-// head leaks PROBEB's rows into, so it answers above probe-a's expected count and counts a leak.
+// TestProbeCountsATotalAboveItsReadersCount: probe-a's read of the labelled issues goes through a
+// front that sends it on as probe-ab, so the total that it is answered holds PROBEB's rows and
+// stands above probe-a's expected count, and the probe counts a leak.
 func TestProbeCountsATotalAboveItsReadersCount(t *testing.T) {
 	t.Parallel()
 	_, srv, pr := newProbeServer(t)
-	p := newTestProbe(t, probeModeOne, srv, pr)
+	labelled := func(req *http.Request) bool {
+		return req.URL.Path == "/api/v1/issues" && req.URL.Query().Has("label")
+	}
+	p := newTestProbe(t, probeModeOne, probeReaderABFront(t, srv, labelled), pr)
 	p.readFamilies(context.Background())
 	if other := p.results.get(familyOther); other.Leaks == 0 {
-		t.Errorf("probe-a counted no leak on the other family; the head leaks PROBEB's labelled issues and priority faults")
+		t.Errorf("probe-a counted no leak on the other family though its labelled total is probe-ab's")
 	}
 	if qm := p.results.get(familyQuestionMap); qm.Unmeasured != "" {
 		t.Errorf("question-map family is unmeasured: %s", qm.Unmeasured)
