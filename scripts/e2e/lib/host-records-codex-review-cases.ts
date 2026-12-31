@@ -643,10 +643,21 @@ export async function codexLegionRoleStays(scenarios: CodexScenarios, dir: strin
     port: Number(new URL(rig.listener).port),
   });
   let hasFailed = true;
+  /** The bridge clears its own turn a moment after the conversation shows its end, and refuses a prompt until then. */
+  const ask = async (message: string): Promise<void> => {
+    for (let tries = 0; ; tries += 1)
+      try {
+        await worker.ask(message);
+        return;
+      } catch (error) {
+        if (tries === 10 || !String(error).includes("already running a turn")) throw error;
+        await Bun.sleep(1_000);
+      }
+  };
   const comeBack = async (): Promise<void> => {
     const ended = worker.generation === 0 ? undefined : await registeredProcess(rig.listener, worker.thread);
     await asSetup(worker.launch(daemon));
-    await asSetup(worker.ask(marker("worker-start")));
+    await asSetup(ask(marker("worker-start")));
     await asSetup(worker.awaitRegistered(ended));
     await asSetup(worker.idle());
   };
@@ -661,7 +672,7 @@ export async function codexLegionRoleStays(scenarios: CodexScenarios, dir: strin
         session: worker.thread,
         dir: worker.dir,
         takes: async (role) => {
-          await worker.ask(`HOST-RECORDS-ROLE:${role}`);
+          await ask(`HOST-RECORDS-ROLE:${role}`);
           await worker.idle();
         },
         shown: async (words) => {
