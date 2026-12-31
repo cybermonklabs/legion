@@ -723,8 +723,8 @@ func TestRetirementOwnerRetriesATokenlessWriterHeldDirectory(t *testing.T) {
 			}
 			pending := retirePendingFile(c, checkout)
 			record, err := readJSONFile[pendingIndexDeletion](pending)
-			if err != nil || record.EligibleAt.IsZero() || record.Deadline.Sub(record.EligibleAt) != time.Hour {
-				t.Errorf("first enqueue did not durably schedule the retry and its deadline: %+v, %v", record, err)
+			if err != nil || record.QueuedAt.IsZero() || record.HolderObservedAt.Before(record.QueuedAt) {
+				t.Errorf("first enqueue did not durably record the retry's queue time and its exclusive holder: %+v, %v", record, err)
 			}
 			removal, witnessedTarget := record.Removals[filepath.Base(target)]
 			if witnessedTarget {
@@ -743,8 +743,8 @@ func TestRetirementOwnerRetriesATokenlessWriterHeldDirectory(t *testing.T) {
 			}
 			assertLegacyIndex(t, target, true)
 			held, err := readJSONFile[pendingIndexDeletion](pending)
-			if err != nil || !held.Deadline.Equal(record.Deadline) {
-				t.Errorf("held retry changed the deadline: %v, %v", held.Deadline, err)
+			if err != nil || !held.QueuedAt.Equal(record.QueuedAt) || held.HolderObservedAt.Before(record.HolderObservedAt) {
+				t.Errorf("held retry changed its queue time or lost its holder: %v, %v, %v", held.QueuedAt, held.HolderObservedAt, err)
 			}
 			if tc.replaced {
 				if err := os.Rename(target, filepath.Join(t.TempDir(), "parked")); err != nil {
@@ -773,7 +773,11 @@ func TestRetirementOwnerRetriesATokenlessWriterHeldDirectory(t *testing.T) {
 	}
 }
 
-func TestRetirementEnqueueStartsDeadlineAfterLastReaderClose(t *testing.T) {
+// TestRetirementEnqueueStartsDeadlineAtTheLastObservedReader checks ruling 198
+// items 1 and 2 and reviewer finding M2: the hour starts at the last lock attempt
+// that found the reader, and -wal and -shm files left after the last close do not
+// move the deadline to the first later attempt that finds the index free.
+func TestRetirementEnqueueStartsDeadlineAtTheLastObservedReader(t *testing.T) {
 	for _, tc := range []struct{ name, lock string }{
 		{"directory", "."},
 		{"sidecar", "codegraph.db.flock"},
@@ -810,24 +814,25 @@ esac
 					t.Fatal(err)
 				}
 				record := readReceipt()
-				if !record.EligibleAt.IsZero() || !record.Deadline.IsZero() {
-					t.Fatalf("enqueue started the deadline while a reader held the %s lock: eligible=%v deadline=%v", tc.name, record.EligibleAt, record.Deadline)
-				}
 				if len(record.Removals) != 1 || len(record.RetryTargets) != 0 {
 					t.Fatalf("expected one witnessed index while the reader held the %s lock: %+v", tc.name, record)
 				}
 				fake.Advance(time.Hour)
 			}
+			lastHeld := fake.Now()
 			if err := c.GC(t.Context(), strings.Repeat("a", 64)); err != nil {
 				t.Fatal(err)
 			}
-			if record := readReceipt(); !record.EligibleAt.IsZero() || !record.Deadline.IsZero() {
-				t.Fatalf("collection started the deadline while a reader held the %s lock: eligible=%v deadline=%v", tc.name, record.EligibleAt, record.Deadline)
+			if strings.Contains(log.String(), "still pending past its retirement deadline") {
+				t.Fatalf("the hour ran while a reader held the %s lock: %s", tc.name, &log)
 			}
 			assertLegacyIndex(t, index, true)
 			if err := reader.Close(); err != nil {
 				t.Fatal(err)
 			}
+			lifecycleWrite(t, filepath.Join(index, legacyDatabase+"-wal"), "left after the last close")
+			deadline := lastHeld.Add(time.Hour)
+			want := "still pending past its retirement deadline " + deadline.Format(time.RFC3339)
 
 			fake.Advance(15 * time.Minute)
 			collector := c
@@ -840,12 +845,6 @@ esac
 			checkReceipt := func(cursor string) {
 				t.Helper()
 				record := readReceipt()
-				if got := record.EligibleAt.UTC().Format(time.RFC3339); got != "2000-01-02T03:15:00Z" {
-					t.Errorf("first eligibility = %s, want 2000-01-02T03:15:00Z", got)
-				}
-				if got := record.Deadline.UTC().Format(time.RFC3339); got != "2000-01-02T04:15:00Z" {
-					t.Errorf("deadline = %s, want 2000-01-02T04:15:00Z", got)
-				}
 				if record.VerificationCheckpoint == nil || record.VerificationCheckpoint.Cursor != cursor {
 					t.Fatalf("retry did not persist checkpoint %q: %+v", cursor, record.VerificationCheckpoint)
 				}
@@ -855,17 +854,17 @@ esac
 			collector = Consumer{Root: c.Root, CodeGraph: c.CodeGraph, Log: &log, retirementClock: fake}
 
 			t.Setenv("R8_DEADLINE_TEST_CURSOR", "second-pass")
-			fake.Advance(59*time.Minute + 59*time.Second)
+			fake.Advance(deadline.Sub(fake.Now()) - time.Second)
 			collect()
 			checkReceipt("second-pass")
 			if strings.Contains(log.String(), "still pending past its retirement deadline") {
-				t.Fatalf("deadline reported before 2000-01-02T04:15:00Z: %s", &log)
+				t.Fatalf("deadline reported before %s: %s", deadline.Format(time.RFC3339), &log)
 			}
 
-			fake.Advance(2 * time.Second)
+			fake.Advance(time.Second)
 			collect()
-			if !strings.Contains(log.String(), "still pending past its retirement deadline 2000-01-02T04:15:00Z") {
-				t.Fatalf("overdue deadline did not report 2000-01-02T04:15:00Z: %s", &log)
+			if !strings.Contains(log.String(), want) {
+				t.Fatalf("overdue deadline did not report %q: %s", want, &log)
 			}
 			checkReceipt("second-pass")
 			assertLegacyIndex(t, index, true)
@@ -2015,8 +2014,8 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","conten
 			t.Fatal(err)
 		}
 		lifecycleRelease(t, reader)
-		if record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, entry.checkout)); err != nil || !record.QueuedAt.Equal(queued) || !record.Deadline.IsZero() {
-			t.Fatalf("premise: receipt queued at %s with deadline %s (%v), want 2026-12-31T03:00:00Z and none", record.QueuedAt, record.Deadline, err)
+		if record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, entry.checkout)); err != nil || !record.QueuedAt.Equal(queued) || !record.HolderObservedAt.Equal(queued) {
+			t.Fatalf("premise: receipt queued at %s with holder seen at %s (%v), want 2026-12-31T03:00:00Z for both", record.QueuedAt, record.HolderObservedAt, err)
 		}
 	}
 	previous := retirementCheckoutTimeout
@@ -2203,7 +2202,6 @@ func TestRetirementRetriesAReceiptRewrittenAfterItsAttempt(t *testing.T) {
 	}
 	lifecycleExists(t, pending+".attempt", true)
 	assertLegacyIndex(t, index, true)
-	lifecycleRelease(t, reader)
 	attempted, err := os.ReadFile(pending)
 	if err != nil {
 		t.Fatal(err)
@@ -2215,6 +2213,7 @@ func TestRetirementRetriesAReceiptRewrittenAfterItsAttempt(t *testing.T) {
 	if err != nil || bytes.Equal(rewritten, attempted) {
 		t.Fatalf("premise: the enqueue after the attempt did not rewrite the receipt: %v\n%s", err, rewritten)
 	}
+	lifecycleRelease(t, reader)
 	if err := os.Chtimes(pending, snapshot, snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -2235,7 +2234,7 @@ func TestRetirementReportsOverdueReceiptsAcrossQueueDepths(t *testing.T) {
 		pending := retirePendingFile(c, checkout)
 		record := pendingIndexDeletion{Checkout: checkout, QueuedAt: now.Add(-20 * time.Minute)}
 		if i == 20 {
-			record.Deadline = now.Add(-time.Minute)
+			record.QueuedAt = now.Add(-time.Hour - time.Minute)
 		}
 		if i == 0 {
 			if err := os.MkdirAll(filepath.Dir(pending), 0700); err != nil {
@@ -2252,7 +2251,7 @@ func TestRetirementReportsOverdueReceiptsAcrossQueueDepths(t *testing.T) {
 	if err := c.retryPendingRetirements(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("retire-index %q: still pending past its retirement deadline %s", last, now.Add(-time.Minute).UTC().Format(time.RFC3339))
+	want := fmt.Sprintf("retire-index %q: still pending past its retirement deadline %s, queue position 1 of 21", last, now.Add(-time.Minute).UTC().Format(time.RFC3339))
 	if strings.Count(log.String(), "past its retirement deadline") != 1 || !strings.Contains(log.String(), want) {
 		t.Fatalf("overdue and unproven receipts received the wrong diagnostics: %s", log.String())
 	}
@@ -2263,17 +2262,17 @@ func TestRetirementQueueOrderSurvivesAReceiptRewrite(t *testing.T) {
 	at := func(hour, minute, second int) time.Time {
 		return time.Date(2026, time.December, 31, hour, minute, second, 0, time.UTC)
 	}
-	type receipt struct{ queued, deadline, written time.Time }
+	type receipt struct{ queued, holder, written time.Time }
 	for _, row := range []struct {
 		name string
 		a, b receipt
 		want []string
 	}{
-		{"equal deadlines, the older receipt rewritten last", receipt{at(3, 0, 0), at(5, 0, 0), at(3, 0, 2)}, receipt{at(3, 0, 1), at(5, 0, 0), at(3, 0, 1)}, []string{"a", "b"}},
-		{"no deadlines, the older receipt rewritten last", receipt{at(3, 0, 0), time.Time{}, at(3, 0, 2)}, receipt{at(3, 0, 1), time.Time{}, at(3, 0, 1)}, []string{"a", "b"}},
-		{"no deadline yet, one hour after its queue time", receipt{at(3, 0, 0), time.Time{}, at(3, 0, 2)}, receipt{at(2, 59, 0), at(4, 0, 1), at(2, 59, 0)}, []string{"a", "b"}},
-		{"an earlier deadline before an earlier queue time", receipt{at(3, 0, 0), at(5, 0, 1), at(3, 0, 0)}, receipt{at(3, 0, 1), at(5, 0, 0), at(3, 0, 1)}, []string{"b", "a"}},
-		{"equal deadlines and queue times, receipt name order", receipt{at(3, 0, 0), at(5, 0, 0), at(3, 0, 1)}, receipt{at(3, 0, 0), at(5, 0, 0), at(3, 0, 2)}, []string{"b", "a"}},
+		{"equal deadlines, the older receipt rewritten last", receipt{at(3, 0, 0), at(4, 0, 0), at(3, 0, 2)}, receipt{at(3, 0, 1), at(4, 0, 0), at(3, 0, 1)}, []string{"a", "b"}},
+		{"no holders, the older receipt rewritten last", receipt{at(3, 0, 0), time.Time{}, at(3, 0, 2)}, receipt{at(3, 0, 1), time.Time{}, at(3, 0, 1)}, []string{"a", "b"}},
+		{"no holder, one hour after its queue time", receipt{at(3, 0, 0), time.Time{}, at(3, 0, 2)}, receipt{at(2, 59, 0), at(3, 0, 1), at(2, 59, 0)}, []string{"a", "b"}},
+		{"an earlier deadline before an earlier queue time", receipt{at(3, 0, 0), at(4, 0, 1), at(3, 0, 0)}, receipt{at(3, 0, 1), at(4, 0, 0), at(3, 0, 1)}, []string{"b", "a"}},
+		{"equal deadlines and queue times, receipt name order", receipt{at(3, 0, 0), at(4, 0, 0), at(3, 0, 1)}, receipt{at(3, 0, 0), at(4, 0, 0), at(3, 0, 2)}, []string{"b", "a"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			c := Consumer{Root: t.TempDir()}
@@ -2283,10 +2282,7 @@ func TestRetirementQueueOrderSurvivesAReceiptRewrite(t *testing.T) {
 			}
 			label := map[string]string{a: "a", b: "b"}
 			for checkout, saved := range map[string]receipt{a: row.a, b: row.b} {
-				record := pendingIndexDeletion{Version: pendingIndexDeletionVersion, Checkout: checkout, QueuedAt: saved.queued}
-				if !saved.deadline.IsZero() {
-					record.EligibleAt, record.Deadline = saved.deadline.Add(-time.Hour), saved.deadline
-				}
+				record := pendingIndexDeletion{Version: pendingIndexDeletionVersion, Checkout: checkout, QueuedAt: saved.queued, HolderObservedAt: saved.holder}
 				path := retirePendingFile(c, checkout)
 				if err := writeJSONFile(path, record); err != nil {
 					t.Fatal(err)
@@ -2302,9 +2298,9 @@ func TestRetirementQueueOrderSurvivesAReceiptRewrite(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !stored.QueuedAt.Equal(saved.queued) || !stored.Deadline.Equal(saved.deadline) || !info.ModTime().Equal(saved.written) {
-					t.Fatalf("premise: receipt %s holds queued %s, deadline %s, written %s; want %s, %s, %s", label[checkout],
-						stored.QueuedAt, stored.Deadline, info.ModTime().UTC(), saved.queued, saved.deadline, saved.written)
+				if !stored.QueuedAt.Equal(saved.queued) || !stored.HolderObservedAt.Equal(saved.holder) || !info.ModTime().Equal(saved.written) {
+					t.Fatalf("premise: receipt %s holds queued %s, holder %s, written %s; want %s, %s, %s", label[checkout],
+						stored.QueuedAt, stored.HolderObservedAt, info.ModTime().UTC(), saved.queued, saved.holder, saved.written)
 				}
 			}
 			pending, err := c.listPendingRetirements(filepath.Join(c.Root, pendingDeletions))
@@ -2432,34 +2428,48 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready"}\n' "$P
 			}
 			fake := clocktest.New(at(3, 0, 0))
 			c.retirementClock = fake
-			for _, entry := range []struct{ checkout, index string }{{high, highIndex}, {low, lowIndex}} {
-				reader := lifecycleFlock(t, filepath.Join(entry.index, legacyLock), unix.LOCK_SH)
-				if err := c.RetireIndex(t.Context(), entry.checkout); err != nil {
+			highReader := lifecycleFlock(t, filepath.Join(highIndex, legacyLock), unix.LOCK_SH)
+			if err := c.RetireIndex(t.Context(), high); err != nil {
+				t.Fatal(err)
+			}
+			highHolder := fake.Now()
+			if distinct {
+				lifecycleRelease(t, highReader)
+			}
+			fake.Advance(time.Second)
+			lowReader := lifecycleFlock(t, filepath.Join(lowIndex, legacyLock), unix.LOCK_SH)
+			if err := c.RetireIndex(t.Context(), low); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleRelease(t, lowReader)
+			if !distinct {
+				if err := c.RetireIndex(t.Context(), high); err != nil {
 					t.Fatal(err)
 				}
-				lifecycleRelease(t, reader)
-				fake.Advance(time.Second)
+				highHolder = fake.Now()
+				lifecycleRelease(t, highReader)
 			}
-			premise := func(when string, highDeadline, lowDeadline time.Time, highAttempt bool) {
+			fake.Advance(time.Second)
+			premise := func(when string, highAttempt bool) {
 				t.Helper()
 				for _, want := range []struct {
-					checkout         string
-					queued, deadline time.Time
-					attempt          bool
-				}{{high, at(3, 0, 0), highDeadline, highAttempt}, {low, at(3, 0, 1), lowDeadline, false}} {
+					checkout       string
+					queued, holder time.Time
+					attempt        bool
+				}{{high, at(3, 0, 0), highHolder, highAttempt}, {low, at(3, 0, 1), at(3, 0, 1), false}} {
 					pending := retirePendingFile(c, want.checkout)
 					record, err := readJSONFile[pendingIndexDeletion](pending)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !record.QueuedAt.Equal(want.queued) || !record.Deadline.Equal(want.deadline) {
-						t.Fatalf("premise %s: %s receipt queued at %s with deadline %s, want %s and %s",
-							when, label[want.checkout], record.QueuedAt, record.Deadline, want.queued, want.deadline)
+					if !record.QueuedAt.Equal(want.queued) || !record.HolderObservedAt.Equal(want.holder) {
+						t.Fatalf("premise %s: %s receipt queued at %s with holder seen at %s, want %s and %s",
+							when, label[want.checkout], record.QueuedAt, record.HolderObservedAt, want.queued, want.holder)
 					}
 					lifecycleExists(t, pending+".attempt", want.attempt)
 				}
 			}
-			premise("before pass 1", time.Time{}, time.Time{}, false)
+			premise("before pass 1", false)
 			checkoutBudget, passBudget := 5*time.Minute, time.Minute
 			if distinct {
 				checkoutBudget, passBudget = time.Minute, 90*time.Second
@@ -2486,11 +2496,7 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready"}\n' "$P
 			}
 			steps.expect(t, "pass 1, second step", "verify", low)
 			endRetirementPass(t, fake, remaining, done, "pass 1")
-			if distinct {
-				premise("after pass 1", at(4, 0, 2), at(4, 1, 2), true)
-			} else {
-				premise("after pass 1", at(4, 0, 2), at(4, 0, 2), false)
-			}
+			premise("after pass 1", distinct)
 			assertLegacyIndex(t, highIndex, true)
 			assertLegacyIndex(t, lowIndex, true)
 			done = pass()
@@ -2603,8 +2609,8 @@ func TestRetirementOwnerAdmitsAReceiptQueuedUnderAReaderInOneAttempt(t *testing.
 	}
 	lifecycleRelease(t, reader)
 	receipt := retirePendingFile(c, checkout)
-	if record, err := readJSONFile[pendingIndexDeletion](receipt); err != nil || !record.Deadline.IsZero() || record.QueuedAt.IsZero() {
-		t.Fatalf("premise: the receipt queued under a reader has a deadline or no queue time: %+v, %v", record, err)
+	if record, err := readJSONFile[pendingIndexDeletion](receipt); err != nil || record.HolderObservedAt.IsZero() || record.QueuedAt.IsZero() {
+		t.Fatalf("premise: the receipt queued under a reader has no holder time or no queue time: %+v, %v", record, err)
 	}
 	c.CodeGraph = lifecycleCLI(t, `
 if [ "$1" = retirement-verifier ]; then
@@ -2667,7 +2673,7 @@ func TestRetirementOwnerCanPassAnEarlierInvisibleMarkedReceipt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				record.Deadline = time.Now().Add(30 * time.Minute)
+				record.QueuedAt, record.HolderObservedAt = time.Now().Add(-30*time.Minute), time.Time{}
 				if err := writeJSONFile(olderReceipt, record); err != nil {
 					t.Fatal(err)
 				}
@@ -2753,7 +2759,7 @@ func TestRetirementOwnerCanPassAnEarlierDiscoveryTimeout(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			older.Deadline = time.Now().Add(20 * time.Minute)
+			older.QueuedAt, older.HolderObservedAt = time.Now().Add(-40*time.Minute), time.Time{}
 			if err := writeJSONFile(oldReceipt, older); err != nil {
 				t.Fatal(err)
 			}
@@ -2890,7 +2896,7 @@ func TestRetirementOwnerCanPassAnEarlierUnavailableCheckoutAtProbeCapacity(t *te
 				if err != nil {
 					t.Fatal(err)
 				}
-				record.Deadline = deadline.Add(time.Duration(i) * time.Second)
+				record.QueuedAt, record.HolderObservedAt = deadline.Add(time.Duration(i)*time.Second-time.Hour), time.Time{}
 				if err := writeJSONFile(receipt, record); err != nil {
 					t.Fatal(err)
 				}
@@ -3490,7 +3496,7 @@ func TestR175AliasCannotRetireAReplacementAfterRetryPreflight(t *testing.T) {
 		t.Fatal(err)
 	}
 	receipt, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || len(receipt.Removals) != 0 || len(receipt.RetryTargets) != 1 || receipt.Deadline.Sub(receipt.EligibleAt) != time.Hour {
+	if err != nil || len(receipt.Removals) != 0 || len(receipt.RetryTargets) != 1 || receipt.QueuedAt.IsZero() || receipt.HolderObservedAt.Before(receipt.QueuedAt) {
 		t.Fatalf("first enqueue did not save exactly one unwitnessed retry: %+v, %v", receipt, err)
 	}
 	lifecycleExists(t, filepath.Join(canonical, retirementDirectoryToken), false)
@@ -3730,8 +3736,8 @@ func TestR175DefaultCommandPersistsTokenlessExclusiveRetry(t *testing.T) {
 		t.Fatalf("default command left no retry that retired the database: legacy stat %v, first receipt %+v, read %v\n%s", err, record, receiptErr, &log)
 	}
 	if receiptErr != nil || len(record.RetryTargets) != 1 || len(record.Removals) != 0 ||
-		record.EligibleAt.IsZero() || record.Deadline.Sub(record.EligibleAt) != time.Hour {
-		t.Fatalf("default command did not durably save its first retry deadline: %+v, %v", record, receiptErr)
+		record.QueuedAt.IsZero() || record.HolderObservedAt.Before(record.QueuedAt) {
+		t.Fatalf("default command did not durably save its first retry queue time and holder: %+v, %v", record, receiptErr)
 	}
 	assertLegacyIndex(t, index, false)
 	lifecycleExists(t, pending, false)
@@ -3797,8 +3803,8 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 		t.Fatalf("retiring the visible retry rewrote the hidden recovery: was %s, got %s", before, after)
 	}
 	last, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || len(last.RetryTargets) != 0 || len(last.Removals) != 1 || !last.Deadline.Equal(first.Deadline) {
-		t.Fatalf("hidden sibling or initial deadline lost after scoped retry: %+v, %v", last, err)
+	if err != nil || len(last.RetryTargets) != 0 || len(last.Removals) != 1 || !last.QueuedAt.Equal(first.QueuedAt) || last.HolderObservedAt.Before(first.HolderObservedAt) {
+		t.Fatalf("hidden sibling, queue time or holder time lost after scoped retry: %+v, %v", last, err)
 	}
 }
 
@@ -3937,8 +3943,8 @@ func TestR175InterruptedRetryRollsBackDespiteRetargetedAlias(t *testing.T) {
 	restored, err := readJSONFile[pendingIndexDeletion](pending)
 	next := restored.Removals[filepath.Base(original)]
 	if err != nil || next.DirectoryToken != witness.DirectoryToken || next.RequiredAlias != witness.RequiredAlias ||
-		!restored.Deadline.Equal(interrupted.Deadline) {
-		t.Fatalf("rollback lost the original alias witness or deadline: %+v, %v", restored, err)
+		!restored.QueuedAt.Equal(interrupted.QueuedAt) || restored.HolderObservedAt.Before(interrupted.HolderObservedAt) {
+		t.Fatalf("rollback lost the original alias witness, queue time or holder time: %+v, %v", restored, err)
 	}
 }
 
@@ -4026,7 +4032,7 @@ func TestR175BusyReceiptWithoutRecordCannotAcknowledgeRetirement(t *testing.T) {
 			}
 			saved, err := readJSONFile[pendingIndexDeletion](pending)
 			if err != nil || len(saved.RetryTargets) != 1 || len(saved.Removals) != 0 ||
-				saved.Deadline.Sub(saved.EligibleAt) != time.Hour {
+				saved.QueuedAt.IsZero() || saved.HolderObservedAt.Before(saved.QueuedAt) {
 				t.Fatalf("released receipt lock did not allow the original durable retry: %+v, %v", saved, err)
 			}
 			assertLegacyIndex(t, original, true)
@@ -4191,8 +4197,8 @@ func TestR175DiscardedRetryPreservesItsSiblingRecovery(t *testing.T) {
 		t.Fatalf("replacement did not report UNKNOWN: %v", err)
 	}
 	after, err := readJSONFile[pendingIndexDeletion](pending)
-	if err != nil || len(after.RetryTargets) != 0 || len(after.Removals) != 1 || !after.Deadline.Equal(before.Deadline) {
-		t.Fatalf("discarding a replaced retry removed its sibling recovery or deadline: %+v, %v", after, err)
+	if err != nil || len(after.RetryTargets) != 0 || len(after.Removals) != 1 || !after.QueuedAt.Equal(before.QueuedAt) || after.HolderObservedAt.Before(before.HolderObservedAt) {
+		t.Fatalf("discarding a replaced retry removed its sibling recovery, queue time or holder time: %+v, %v", after, err)
 	}
 	if got := readRetirementRemovalBytes(t, pending, filepath.Base(sibling)); string(got) != string(originalRecovery) {
 		t.Fatalf("discarding a replaced retry rewrote the original recovery: %s", got)
@@ -4265,7 +4271,7 @@ func TestR175RetargetDuringFirstUnlinkKeepsRecovery(t *testing.T) {
 	lifecycleExists(t, filepath.Join(original, retirementMarker), true)
 	after, err := readJSONFile[pendingIndexDeletion](pending)
 	if err != nil || len(after.RetryTargets) != 0 || after.Removals[filepath.Base(original)].Marker == "" ||
-		!after.Deadline.Equal(before.Deadline) {
+		!after.QueuedAt.Equal(before.QueuedAt) || after.HolderObservedAt.Before(before.HolderObservedAt) {
 		t.Fatalf("retarget during the first unlink discarded the marked conversion receipt: %+v, %v", after, err)
 	}
 	if err := c.retryPendingRetirements(t.Context()); err != nil {

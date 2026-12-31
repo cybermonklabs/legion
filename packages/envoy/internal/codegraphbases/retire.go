@@ -59,6 +59,8 @@ func (m retirementMode) owner() bool {
 type retirementObservation struct {
 	opaque        bool
 	hidden        map[string]string
+	held          []string
+	holderSeen    time.Time
 	admitVerifier func(context.Context) (context.Context, func(), error)
 }
 
@@ -86,9 +88,6 @@ func (c Consumer) retireRequestedIndex(ctx context.Context, checkout string) err
 		return fmt.Errorf("open pending retirement directory %q: %w", queue, err)
 	}
 	defer unix.Close(queueDir)
-	if err := c.activateRetirementQueue(queueDir); err != nil {
-		c.log("retire-index: record activation of %q: %v", queue, err)
-	}
 	retry := time.NewTicker(25 * time.Millisecond)
 	defer retry.Stop()
 	for ctx.Err() == nil {
@@ -198,6 +197,8 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	} else if !record.validName(filepath.Base(pending)) {
 		return fmt.Errorf("%w: pending retirement %q does not match checkout %q", errRetirementUnknown, pending, checkout)
 	}
+	holderPending := record.observeHolder(observation.holderSeen)
+	dirty = dirty || holderPending
 	c.reportRetirementRollbacks(checkout, record.ConservativeRollbacks)
 	if len(record.UnwitnessedTargets) != 0 {
 		markOpaque()
@@ -436,11 +437,12 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			resume = nil
 		}
 		var progress *retirementVerificationYield
-		admit := func(persist func() error, closed time.Time) (context.Context, func(), error) {
-			if record.startDeadline(c.retirementNow(), c.retirementCloseTime(queueDir, closed)) {
+		admit := func(persist func() error) (context.Context, func(), error) {
+			if holderPending {
 				if err := persist(); err != nil {
 					return nil, nil, err
 				}
+				holderPending = false
 			}
 			if c.retirementMode == retirementEnqueue {
 				return nil, nil, errRetirementDeferred
@@ -460,6 +462,11 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			cancel: scope == nil && cancellation != nil, witnessedHistorical: witnessedHistorical,
 			resume: resume, remember: remember, admit: admit,
 		})
+		var holder *retirementHolder
+		if errors.As(err, &holder) {
+			dirty = record.observeHolder(holder.at) || dirty
+			observation.held = append(observation.held, holder.path)
+		}
 		var deferRetry *retirementDirectoryRetry
 		switch {
 		case errors.As(err, &deferRetry):
@@ -469,7 +476,6 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			canonical := filepath.Base(deferRetry.Path)
 			record.RetryTargets[canonical] = *deferRetry
 			targets.retries[deferRetry.Identity] = *deferRetry
-			record.startDeadline(c.retirementNow(), time.Time{})
 			if err := rememberReceipt(); err != nil {
 				failures = append(failures, err)
 			}

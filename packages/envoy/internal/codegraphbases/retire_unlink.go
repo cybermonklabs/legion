@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,7 +29,7 @@ type retirementDirectoryInput struct {
 	witnessedHistorical bool
 	resume              *retirementCheckpoint
 	remember            func(retirementRemoval) error
-	admit               func(func() error, time.Time) (context.Context, func(), error)
+	admit               func(func() error) (context.Context, func(), error)
 }
 
 func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInput) error {
@@ -196,9 +195,10 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 			}
 		}
 	}
+	observed := c.retirementNow()
 	if err := unix.Flock(dir, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			busy := fmt.Errorf("%w: canonical index directory %q", errLegacyBusy, path)
+			busy := &retirementHolder{path: path, at: observed, err: fmt.Errorf("%w: canonical index directory %q", errLegacyBusy, path)}
 			if token == "" && (retrying || in.status.Mode == "shared" && in.status.State == "ready") {
 				if err := unix.Flock(dir, unix.LOCK_SH|unix.LOCK_NB); err != nil {
 					if !errors.Is(err, unix.EWOULDBLOCK) {
@@ -213,7 +213,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 					if err := in.targets.checkDiscoveryAliases(in.checkoutDir, path, token, directory, true); err != nil {
 						return err
 					}
-					return &retirementDirectoryRetry{Path: path, Identity: directory, Alias: alias}
+					return &retirementHolder{path: path, at: observed, err: &retirementDirectoryRetry{Path: path, Identity: directory, Alias: alias}}
 				}
 				if err := checkDirectoryPath(); err != nil {
 					return err
@@ -237,7 +237,6 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 		}
 		return rememberTarget(fmt.Errorf("%w: lock canonical index directory %q: %v", errRetirementUnknown, path, err))
 	}
-	closed := retirementLastClose(dir)
 	if retrying || discovery {
 		if err := checkDirectoryPath(); err != nil {
 			return err
@@ -350,7 +349,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 	lock, err := lockRetirementEntry(dir, legacyLock, hasDatabase && !witnessed && removal.Database == nil)
 	if err != nil {
 		if errors.Is(err, errLegacyBusy) {
-			return rememberTarget(err)
+			return rememberTarget(&retirementHolder{path: path, at: observed, err: err})
 		}
 		return err
 	}
@@ -419,7 +418,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 	db, err := lockRetirementEntry(dir, dbName, false)
 	if err != nil {
 		if errors.Is(err, errLegacyBusy) {
-			return rememberTarget(err)
+			return rememberTarget(&retirementHolder{path: path, at: observed, err: err})
 		}
 		return err
 	}
@@ -657,7 +656,7 @@ func (c Consumer) retireDirectory(ctx context.Context, in retirementDirectoryInp
 	if c.retirementMode.owner() && target == "" {
 		target = in.status.IndexPath
 	}
-	ctx, releaseSlot, err := in.admit(func() error { return remember(removal) }, closed)
+	ctx, releaseSlot, err := in.admit(func() error { return remember(removal) })
 	if err != nil {
 		return err
 	}

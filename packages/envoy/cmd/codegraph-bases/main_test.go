@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-func TestRetireIndexAndGCStartTheDeadlineAtEligibility(t *testing.T) {
+func TestRetireIndexAndGCRecordTheQueueAndLastHolderTimes(t *testing.T) {
 	bin := t.TempDir()
 	driver := `#!/bin/sh
 case "$*" in
@@ -67,8 +67,8 @@ esac
 			collect := []string{"gc", "--store", store}
 			pending := filepath.Join(store, "pending-index-deletions", fmt.Sprintf("%x.json", sha256.Sum256([]byte(checkout))))
 			type receiptTimes struct {
-				EligibleAt time.Time `json:"eligibleAt"`
-				Deadline   time.Time `json:"deadline"`
+				QueuedAt         time.Time `json:"queuedAt"`
+				HolderObservedAt time.Time `json:"holderObservedAt"`
 			}
 			readReceipt := func() receiptTimes {
 				t.Helper()
@@ -89,7 +89,8 @@ esac
 					t.Fatalf("%v: %v\n%s", args, err, &diag)
 				}
 			}
-			firstEligible := retire
+			within := func(at, from, to time.Time) bool { return !at.Before(from) && !at.After(to) }
+			before := time.Now()
 			if name == "collector-after-close" {
 				reader, err := os.OpenFile(filepath.Join(index, "codegraph.db.flock"), os.O_CREATE|os.O_RDONLY, 0600)
 				if err != nil {
@@ -100,26 +101,25 @@ esac
 					t.Fatal(err)
 				}
 				invoke(retire)
+				collected := time.Now()
 				invoke(collect)
-				if held := readReceipt(); !held.EligibleAt.IsZero() || !held.Deadline.IsZero() {
-					t.Fatalf("retirement deadline started while a reader still held the index: %+v", held)
+				held := readReceipt()
+				if !within(held.QueuedAt, before, collected) || !within(held.HolderObservedAt, collected, time.Now()) {
+					t.Fatalf("a collection under the reader left %+v, want the queue time of the enqueue and the holder time of the collection", held)
 				}
 				if err := reader.Close(); err != nil {
 					t.Fatal(err)
 				}
-				firstEligible = collect
+			} else {
+				invoke(retire)
 			}
-			before := time.Now()
-			invoke(firstEligible)
 			first := readReceipt()
-			after := time.Now()
-			if first.EligibleAt.Before(before) || first.EligibleAt.After(after) || first.Deadline.Sub(first.EligibleAt) != time.Hour {
-				t.Fatalf("%s left deadline %v with eligibility %v, want one hour after eligibility observed during the command",
-					firstEligible[0], first.Deadline, first.EligibleAt)
+			if !within(first.QueuedAt, before, time.Now()) || name == "direct" && !first.HolderObservedAt.IsZero() {
+				t.Fatalf("%s left %+v, want the queue time of the command and no holder", name, first)
 			}
 			invoke(collect)
-			if again := readReceipt(); !again.EligibleAt.Equal(first.EligibleAt) || !again.Deadline.Equal(first.Deadline) {
-				t.Fatalf("retry changed the original deadline: first %+v, now %+v", first, again)
+			if again := readReceipt(); !again.QueuedAt.Equal(first.QueuedAt) || !again.HolderObservedAt.Equal(first.HolderObservedAt) {
+				t.Fatalf("a collection with no holder changed the stored times: first %+v, now %+v", first, again)
 			}
 			if body, err := os.ReadFile(database); err != nil || string(body) != "legacy index" {
 				t.Fatalf("UNKNOWN verifier result changed the legacy database: %q, %v", body, err)
