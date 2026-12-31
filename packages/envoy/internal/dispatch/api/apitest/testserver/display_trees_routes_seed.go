@@ -127,6 +127,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		apitest.DriveProject + "/artifact/" + w.Values["guideSlug"] + " says.\n\n" + apitest.SpecAskBlock}})
 	specAsk := w.askBlock(t, "/api/v1/issues/"+issue+"/asks", "spec-question")
 	w.seedStoredTextRewrite(t, specAsk)
+	w.seedDecisions(t)
 
 	write("a review asking for changes, with its reason", http.MethodPost, "/api/v1/artifacts/"+notes+"/reviews",
 		map[string]any{"state": "changes_requested", "reason": "The **rollback** step is missing."}, http.StatusCreated)
@@ -500,6 +501,16 @@ func (w *DriveWorld) seedRelatedQuestions(
 		}, http.StatusCreated))
 	write("the resolution that question carries", http.MethodPost, "/api/v1/asks/"+resolved.ID+"/resolve",
 		map[string]any{"kind": "resolved", "reason": "The ledger the **plan** names draws them."}, http.StatusOK)
+}
+
+func (w *DriveWorld) seedDecisions(t *testing.T) {
+	t.Helper()
+	issue := w.Values["issue"]
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "ledgers.md",
+		"# Ledgers\n\n:::callout{#one-table kind=\"note\" title=\"\"}\nThe ledger is **one** table.\n:::\n")
+	apitest.UploadDocument(t, w.Rig.Handler, "/api/v1/issues/"+issue, "choices.md",
+		"# Choices\n\n::::decision{#one-ledger shaped=\"dispatch://"+issue+"/spec#b-r1 dispatch://"+issue+"/artifact/ledgers-md#b-one-table\"}\n"+
+			"Keep **one** ledger.\n\n:::reading{#every-page}\nEvery page draws from the *one* ledger.\n:::\n::::\n")
 }
 
 func (w *DriveWorld) publishPersonWords(t *testing.T) {

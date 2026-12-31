@@ -21,6 +21,8 @@ const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 
+type DecisionReadingForTest = decisionReading
+
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
 
 type EntryJSONFieldsForTest struct {

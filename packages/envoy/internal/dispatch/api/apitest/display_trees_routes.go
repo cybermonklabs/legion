@@ -184,7 +184,15 @@ var textsNoReadFills = map[reflect.Type][]string{
 
 var readsNeverFill = map[string]bool{noTextOnACitedDocument: true}
 
+var nodeTextsAReadFills = map[string][]string{
+	"GET /api/v1/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "decisions.[].links.[].to.text"},
+	"GET /api/v2/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "items.[].links.[].to.text"},
+}
+
 func (path StoredTextPath) NoReadFills(route string) bool {
+	if slices.Contains(nodeTextsAReadFills[route], path.At()) {
+		return false
+	}
 	return slices.Contains(textsNoReadFills[reflect.TypeOf(path.Entry.Row)], path.Entry.Field) ||
 		readsNeverFill[NoTextAtPath[route][path.At()]]
 }
