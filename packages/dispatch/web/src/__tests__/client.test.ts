@@ -29,6 +29,7 @@ import {
   type UploadImplementation,
 } from "../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
+import type { BroadcastRead, BroadcastSummary } from "../api/types";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
 
@@ -1355,6 +1356,62 @@ test("API client reads the default assignee of every project, page by page", asy
   ]);
 });
 
+test("API client reads every agent token of the reader, page by page", async () => {
+  const tokens = Array.from({ length: 201 }, (_, index) => ({ id: `token-${index}` }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: tokens.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: tokens.length,
+    });
+  });
+
+  const listed = await createApiClient(stub.fetch).listAgentTokens();
+  expect(listed.map(({ id }) => id)).toEqual(tokens.map(({ id }) => id));
+  expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=0"],
+    ["GET", "/api/v2/me/agent-tokens?limit=200&offset=200"],
+  ]);
+});
+
+test("API client mints an agent token and sets its scopes on v2 under the write's key", async () => {
+  const stub = stubFetch(() => Response.json({ id: "token-1", token: "dsp_shown-once" }));
+  const api = createApiClient(stub.fetch);
+
+  const minted = await api.createAgentToken(
+    { name: "planner", projects: ["CORE"], scopes: ["person"] },
+    keyed("mint-1")
+  );
+  await api.setAgentTokenScopes("token-1", ["person", "approve"], keyed("scopes-1"));
+
+  expect(minted.token).toBe("dsp_shown-once");
+  expect(
+    stub.requests.map(({ body, init, path }) => ({
+      body: JSON.parse(body as string),
+      key: new Headers(init?.headers).get("Idempotency-Key"),
+      method: init?.method,
+      path,
+    }))
+  ).toEqual([
+    {
+      body: { name: "planner", projects: ["CORE"], scopes: ["person"] },
+      key: "mint-1",
+      method: "POST",
+      path: "/api/v2/me/agent-tokens",
+    },
+    {
+      body: { scopes: ["person", "approve"] },
+      key: "scopes-1",
+      method: "PATCH",
+      path: "/api/v2/me/agent-tokens/token-1",
+    },
+  ]);
+});
+
 test("API client sends inline artifacts as JSON", async () => {
   const stub = stubFetch(() => Response.json({ artifact: {}, version: {} }));
   const api = createApiClient(stub.fetch);
@@ -1554,6 +1611,31 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["POST", "/api/v1/agents/ses%2F1/artifacts"],
     ["GET", "/api/v1/agents/ses%2F1/artifacts/shot-png"],
+  ]);
+});
+
+test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
+  const sent = {
+    author: { id: "alice", kind: "user" },
+    body: "The build is green.",
+    created_at: "2026-09-10T00:00:00Z",
+    delivery: "steer",
+    id: "broadcast-1",
+  };
+  const listed: BroadcastSummary = { ...sent, recipients: 2, replies: 1 };
+  const opened: BroadcastRead = { ...sent, recipients: [] };
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === "/api/v2/broadcasts" ? { items: [listed], total: 1, limit: 50, offset: 0 } : opened
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listBroadcasts()).toEqual([listed]);
+  expect(await api.getBroadcast("broadcast-1")).toEqual(opened);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/broadcasts",
+    "/api/v2/broadcasts/broadcast-1",
   ]);
 });
 
@@ -2343,7 +2425,7 @@ test("API client keeps only small idempotent /me/ writes alive during navigation
   expect(unsnooze?.init).toMatchObject({ keepalive: true, method: "PATCH" });
 });
 
-test("API client sends an unsubscribe to v2 under its key, and every other DELETE without one", async () => {
+test("API client sends an unsubscribe and a token's revoke to v2 under their key, and every other DELETE without one", async () => {
   const stub = stubFetch(() => new Response(null, { status: 202 }));
   const api = createApiClient(stub.fetch);
 
@@ -2351,6 +2433,7 @@ test("API client sends an unsubscribe to v2 under its key, and every other DELET
   await api.unsubscribeArtifactSession("artifact-1", "planner/1", keyed("press-2"));
   await api.removeAskFollower("ask-1", "planner/1", keyed("press-3"));
   await api.disconnectGitHubAccount(keyed("press-4"));
+  await api.revokeAgentToken("token-1", keyed("press-5"));
 
   expect(
     stub.requests.map(({ init, path }) => ({
@@ -2379,6 +2462,12 @@ test("API client sends an unsubscribe to v2 under its key, and every other DELET
       path: "/api/v1/asks/ask-1/followers/planner%2F1",
     },
     { keepalive: true, key: null, method: "DELETE", path: "/api/v2/me/github-account" },
+    {
+      keepalive: true,
+      key: "press-5",
+      method: "DELETE",
+      path: "/api/v2/me/agent-tokens/token-1",
+    },
   ]);
 });
 
