@@ -167,8 +167,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	cluster := new(string)
 	p.cluster = cluster
 	p.clusterCheck = func(ctx context.Context) error {
-		read, err := boot.clusterCheck(ctx)
-		*cluster = read
+		_, err := boot.clusterCheck(ctx)
 		return err
 	}
 	p.claimsCheck = func(ctx context.Context, st *store.Store) error {
