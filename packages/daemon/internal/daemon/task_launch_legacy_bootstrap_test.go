@@ -165,6 +165,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "refused_restart_after_a_release_left_the_sandbox", refused: true, unproved: "left"},
 		{name: "live_continuation_after_same_session_advances", continuation: true, live: "advanced"},
 		{name: "live_continuation_after_another_session_takes_the_claim", continuation: true, live: "replaced"},
+		// The claim is at a generation below the captured process's, so it never held that process: the pending check
+		// and both imports decide alike that the import ends the captured launch and the claim's own launch goes on.
+		{name: "live_first_import_after_the_claim_fell_behind_the_captured_generation", live: "behind"},
+		{name: "live_continuation_after_the_claim_fell_behind_the_captured_generation", continuation: true, live: "behind"},
 		// A run's claim may be any role's: the import ends the captured launch of whichever claim moved on.
 		{name: "worker_live_first_import_after_same_session_advances", worker: true, live: "advanced"},
 		{name: "worker_live_first_import_after_another_session_takes_the_claim", worker: true, live: "replaced"},
@@ -210,6 +214,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if tc.unproved == "earlier" {
 				owner.Generation++
 			}
+			if tc.live == "behind" {
+				owner.Generation = 2
+			}
 			if tc.unproved == "left_unmarked" {
 				owner.ProjectReleaseStopped = false
 			}
@@ -229,13 +236,16 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			if tc.unproved == "unmarked" {
 				current.ProjectReleaseStopped = false
 			}
-			if tc.live == "advanced" || tc.live == "replaced" || tc.release != "" {
+			if tc.live != "" || tc.release != "" {
 				current.State, current.ProjectReleaseStopped = supervise.StateIdle, false
 				current.Locator = &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: owner.Token, Incarnation: "1234:5678",
 					Tmux: &runtime.TmuxLocator{Window: "@101", Pane: "%101"}}
 			}
 			if tc.live != "" {
 				current.Generation++
+				if tc.live == "behind" {
+					current.Generation = owner.Generation - 1
+				}
 				// The live process works in the task's repository, so the roster can give it the task.
 				working := ghrepo.MustParse(repository)
 				current.WorkingRepository = &working
@@ -462,6 +472,9 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				return
 			}
 			if tc.live != "" {
+				if pending, err := pendingArchitectTaskImport(ctx, st, machine.Claim()); err != nil || pending {
+					t.Fatalf("a claim that no longer answers for the captured process must not wait for its import: pending %t, %v", pending, err)
+				}
 				for range 2 {
 					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
 						t.Fatalf("import the captured launch while its claim serves another process: %v", err)
