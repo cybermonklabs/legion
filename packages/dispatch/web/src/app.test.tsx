@@ -1345,7 +1345,6 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "
       total: 0,
     }),
     spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
-    spyOn(api, "listArchitectureSources").mockResolvedValue([]),
     spyOn(api, "listAgentTokens").mockResolvedValue([]),
     spyOn(api, "getCredentialCapabilities").mockResolvedValue({
       dispatch_sign_in: false,
