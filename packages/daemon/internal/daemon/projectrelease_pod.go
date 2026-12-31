@@ -380,16 +380,12 @@ func (run *releaseRun) passBound(pod *releasePod) (dropped []claim.Token, kept b
 
 func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, pod *releasePod, last releaseRead) {
 	tokens := releaseStopTokens(pod.stop)
-	pending, err := r.stopClaims(ctx, run, pod.sandbox.Issue, tokens, "the project release stops it to delete its pod")
+	_, err := r.stopClaims(ctx, run, pod.sandbox.Issue, tokens, "the project release stops it to delete its pod")
 	if ctx.Err() != nil {
 		return
 	}
 	if err != nil {
 		r.recordLeftPod(ctx, run, pod, r.keepWhole(err.Error(), "release", run.id, "sandbox", pod.sandbox.Name))
-		return
-	}
-	if len(pending) > 0 {
-		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
 		return
 	}
 	if !last.read && run.unreached(pod) {
