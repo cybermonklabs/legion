@@ -557,7 +557,7 @@ func (v callerVary) Recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := api.ServerRecordedActorForTest(v.w.served, presented, actor, human, body.Actor); err == nil {
+	if written, _, err := v.w.served.ResolveRecordedActor(presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

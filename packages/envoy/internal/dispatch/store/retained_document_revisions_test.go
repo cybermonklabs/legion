@@ -242,6 +242,78 @@ func TestLegacyUnknownDocumentRevisionsRemainIncompleteAndCounted(t *testing.T) 
 	contentWant(t, database, `select count(*)::text from question_document_removals`, "0")
 }
 
+// A deletion before the release has left its event alone, and the payload of an event can hold any word.
+func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
+	t.Parallel()
+	const release = 20261229080024
+	const document = "a1000000-0000-4000-8000-000000000006"
+	database := openMigratedTestStore(t, release)
+	seedContentProjects(t, database)
+	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+		values ($1, 'KEYCASE-1', 'SEEDA', 'removed-document', 'Removed document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
+	contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	contentExec(t, database, `delete from artifact_versions where artifact_id = $1`, document)
+	contentExec(t, database, `delete from artifacts where id = $1`, document)
+	contentExec(t, database, `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'KEYCASE-1', 100 + place, 'artifact.removed', '{"kind":"user","id":"carol"}', payload, false
+		from unnest(array[jsonb_build_object('artifact', jsonb_build_object('id', $1::text)), '{"artifact":{"id":"no document"}}', '{}'])
+			with ordinality removed(payload, place)`, document)
+
+	migrateAbove(t, database, release, latestVersion)
+	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	retainedRevisionKeys(t, database, document, "", "deployment")
+}
+
+// TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
+// stored, one whose removal is recorded, or one that went before removals were recorded and left no event. Nobody can place
+// the last, and it is closed. None may stay without its keys, or the fill has ended and the row is still open.
+func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	const (
+		stored  = "a1000000-0000-4000-8000-000000000011"
+		removed = "a1000000-0000-4000-8000-000000000012"
+		lost    = "a1000000-0000-4000-8000-000000000013"
+	)
+	for _, document := range []string{stored, removed, lost} {
+		contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
+			values ($1::uuid, 'KEYCASE-1', 'SEEDA', 'document-' || right($1::uuid::text, 2), 'Document', 'doc', '{"kind":"user","id":"carol"}')`, document)
+		contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) values ($1, 1, '')`, document)
+		contentExec(t, database, `select question_document_bump($1::uuid), question_version_bump($1::uuid, 1), question_owner_bump(null, $1::uuid)`, document)
+	}
+	contentExec(t, database, `select question_owner_bump('KEYCASE-2', null)`)
+	contentExec(t, database, `delete from artifact_versions where artifact_id = any($1::uuid[])`, []string{removed, lost})
+	contentExec(t, database, `delete from artifacts where id = any($1::uuid[])`, []string{removed, lost})
+	contentExec(t, database, `delete from question_document_removals where artifact_id = $1`, lost)
+	for _, table := range retainedDocumentRevisionTables {
+		changeRow(t, database, `set session_replication_role = replica; update public.`+table+` set project_key = null, owner = null, parties = null; reset session_replication_role`)
+	}
+	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	retainedRevisionKeys(t, database, stored, "SEEDA", "")
+	retainedRevisionKeys(t, database, removed, "", "deployment")
+	retainedRevisionKeys(t, database, lost, NobodyTarget, "")
+	contentWant(t, database, `select string_agg(distinct coalesce(project_key, '-') || ' ' || coalesce(owner, '-'), ', ') from question_owner_revisions where issue_key = 'KEYCASE-2'`, "SEEDB -")
+	for _, table := range retainedDocumentRevisionTables {
+		_, check, found := RowSecurityKeyCheck(RowSecurityClasses, table)
+		if !found {
+			t.Fatalf("%s has no check of its keys", table)
+		}
+		contentWant(t, database, `select bool_and((`+check+`) is true)::text from public.`+table, "true")
+		contentWant(t, database, `select (done_at is not null and unsourced = (select count(*) from public.`+table+` where artifact_id = '`+lost+`') and unsourced > 0)::text
+			from key_fills where table_name = '`+table+`'`, "true")
+	}
+	if done, err := database.KeyFillsDone(t.Context()); err != nil || !done {
+		t.Errorf("KeyFillsDone answers %t (%v), want true", done, err)
+	}
+}
+
 func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)

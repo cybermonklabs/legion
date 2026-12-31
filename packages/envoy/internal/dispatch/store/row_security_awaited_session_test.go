@@ -115,6 +115,7 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"dispatch_recipient_keys":                  "the entries of messages reach it",
 	"dispatch_title_writer_keys":               "the agent's title reaches it",
 	"dispatch_writer_keys":                     "each entry with a writer reaches it",
+	"dispatch_stamp_search_record":             "TestASearchOfAnAgentWaitsForItsProject holds its own wait",
 }
 
 func (e sessionEntry) id(side, at int) string {
