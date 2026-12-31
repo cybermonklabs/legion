@@ -600,9 +600,6 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 	if refused := taskFakeExecutionStale(w.teams[key], row, observed); refused != "" {
 		return http.StatusConflict, refused, nil
 	}
-	if status, refused := taskFakeExecutionScopeRefusal(row.Session, observed.ScopeEnd); refused != "" {
-		return status, refused, nil
-	}
 	if proof := observed.ScopeEnd; proof != nil {
 		bound := *proof
 		bound.At, bound.Session = bound.At.UTC().Truncate(time.Microsecond), row.Session
