@@ -328,8 +328,11 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 				return
 			}
 		}
+		turn := l.begin("human", asked.Prompt)
 		l.turns.Go(func() {
-			turn := l.take("human", asked.Prompt)
+			if turn == nil {
+				turn = l.take("human", asked.Prompt)
+			}
 			if turn == nil {
 				return
 			}
@@ -434,6 +437,19 @@ func (l *live) take(origin string, prompt []acp.ContentBlock) *Turn {
 			return nil
 		}
 	}
+	return l.open(origin, prompt)
+}
+
+func (l *live) begin(origin string, prompt []acp.ContentBlock) *Turn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.turn != nil {
+		return nil
+	}
+	return l.open(origin, prompt)
+}
+
+func (l *live) open(origin string, prompt []acp.ContentBlock) *Turn {
 	l.idle = make(chan struct{})
 	l.turn = l.newTurn(origin, prompt)
 	return l.turn
