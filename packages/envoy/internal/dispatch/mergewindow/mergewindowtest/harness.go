@@ -1317,6 +1317,12 @@ func (h *Harness) forTest(reconcile *delivery.WindowReconcile) testWindow {
 	return window
 }
 
+// CaughtUp gives reconcile a feed whose events are all applied.
+func (h *Harness) CaughtUp(reconcile *delivery.WindowReconcile) *delivery.WindowReconcile {
+	h.t.Helper()
+	return h.forTest(reconcile).CaughtUp()
+}
+
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
 	if h.readsOnClock {
@@ -1335,7 +1341,8 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return h.reconcile().Repair(h.t.Context())
+	_, err := h.reconcile().Sweep(h.t.Context(), false)
+	return err
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
@@ -1351,7 +1358,7 @@ func (h *Harness) reconcile() *delivery.WindowReconcile {
 	if _, err := h.Store.Pool.Exec(h.t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, Repo); err != nil {
 		h.t.Fatalf("have %s owe a complete read: %v", Repo, err)
 	}
-	return h.forTest(h.windowReconcile()).CaughtUp()
+	return h.CaughtUp(h.windowReconcile())
 }
 
 func (h *Harness) refresh() {

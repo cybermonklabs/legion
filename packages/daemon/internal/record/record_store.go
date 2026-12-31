@@ -64,12 +64,15 @@ type Store interface {
 
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error
+	ConfirmPriority(ctx context.Context, tx pgx.Tx, shown Issue) (bool, error)
+	LockCurrentIssue(ctx context.Context, tx pgx.Tx, copied Issue) (bool, error)
+	KeepIssue(ctx context.Context, tx pgx.Tx, copied Issue) error
 
 	MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error)
 	MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error)
 	ClaimStopSeen(ctx context.Context, tx pgx.Tx, issue, by string, seq int64, at time.Time) (bool, error)
 	ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error)
-	ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string) ([]string, error)
+	ResumeOwnStop(ctx context.Context, tx pgx.Tx, key, actor string, seq int64) ([]string, error)
 	IssueStop(ctx context.Context, tx pgx.Tx, key string) (by, actor string, err error)
 	HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error)
 
@@ -105,7 +108,7 @@ type Store interface {
 	AbandonDispatchRecovery(ctx context.Context, tx pgx.Tx, project string) error
 	ReclaimDispatchRecovery(ctx context.Context, tx pgx.Tx, project string, limit int) (bool, error)
 
-	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
+	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string, listed map[string]int64) (removed []string, refilled bool, err error)
 
 	PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder string, seq int64) error
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
@@ -355,8 +358,6 @@ type Store interface {
 	OpenDefects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 	CarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]UnmergedHead, error)
 	ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, issue string, generation uint64, heads []string, at time.Time) error
-
-	OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error)
 
 	Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error)
 
@@ -682,6 +683,9 @@ type Store interface {
 
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
 	CloseRequestQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (bool, error)
+	NewestCloseRequest(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*QueuedCloseRequest, error)
+	CloseRequestBeside(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) (bool, error)
+	DropCloseRequestsBeside(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	UnfinishedLanes(ctx context.Context, tx pgx.Tx, project string) ([]LaneKey, error)
 
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)

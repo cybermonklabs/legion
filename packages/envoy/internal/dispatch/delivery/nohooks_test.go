@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const needsHooks = "this test sets a hook of the delivery package: run it with -tags testhooks"
@@ -155,4 +156,4 @@ func getSessionGroup(context.Context, store.Queryer, string) (SessionGroup, erro
 
 func lockSessionGroups(context.Context, pgx.Tx) error { return errNeedsTag }
 
-func queueLockChanges(*store.LockBatch) { panic(errNeedsTag) }
+func queueLockChanges(*pgx.Batch, *advisorystore.Batch) { panic(errNeedsTag) }

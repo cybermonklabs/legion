@@ -324,9 +324,6 @@ func TestAnIntakesStopDoesNotWaitOutAHeldHandshake(t *testing.T) {
 	}{
 		{"an acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.acknowledge(m.msg, eventline.AckAck) }},
 		{"a head-write hand-back begun before the stop", func(d *intakeDelivery, m intakeMessage) { d.handBackOwn(m.msg, headWriteRedeliverAfter) }},
-		{"a job acknowledgement begun before the stop", func(d *intakeDelivery, m intakeMessage) {
-			(&JobIntake{ctx: context.Background()}).deliver(d, m)
-		}},
 	} {
 		t.Run(answer.name, func(t *testing.T) {
 			entered := make(chan struct{}, 2)

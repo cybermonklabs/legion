@@ -82,7 +82,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or, in packages/envoy, go test -c -tags testhooks ./cmd/dispatch with the flags scripts/nats-server-stamp.sh prints)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     iap_env=(
@@ -280,6 +280,11 @@ if [ -n "${DISPATCH_TEST_DELIVERY_SHORT_HOLDS:-}" ]; then
   delivery_reconcile_env+=(DISPATCH_TEST_DELIVERY_SHORT_HOLDS="$DISPATCH_TEST_DELIVERY_SHORT_HOLDS")
 fi
 
+block_index_wake_env=()
+if [ -n "${DISPATCH_TEST_BLOCK_INDEX_WAKE:-}" ]; then
+  block_index_wake_env=(DISPATCH_TEST_BLOCK_INDEX_WAKE="$DISPATCH_TEST_BLOCK_INDEX_WAKE")
+fi
+
 process_heartbeat_env=()
 if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
   process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
@@ -452,6 +457,7 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${block_index_wake_env[@]}" \
   "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \

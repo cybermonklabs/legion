@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type Change struct {
@@ -42,6 +43,14 @@ const ChangesChannel = "delivery_changes"
 
 const drainBatch = 250
 
+const moveBatch = `delivery_changes_drain($1)`
+
+// DrainPending moves every waiting change into the change log, waiting its turn for the log's lock
+// for as long as ctx allows. It sends each batch's lock and move together, outside a transaction
+// block, so Postgres commits the move and frees the lock without waiting for this process. It queues
+// the statements of the lock wait itself, so the registry neither times this take nor records its
+// hold. pgx prepares every statement of a pipeline before the first one runs, so before the lift.
+// Neither the lock nor the move names a table, so neither waits for a lock there.
 func DrainPending(ctx context.Context, pool *store.Pool) (int64, error) {
 	var total int64
 	for {
@@ -60,7 +69,14 @@ func DrainPendingBatch(ctx context.Context, pool *store.Pool) (int64, bool, erro
 
 func drainOneBatch(ctx context.Context, pool *store.Pool) (int64, error) {
 	var moved int64
-	if err := pool.QueryRow(ctx, `select delivery_changes_drain($1)`, drainBatch).Scan(&moved); err != nil {
+	batch := &pgx.Batch{}
+	lock, args := advisorystore.LockDeliveryChangeLog().SQL()
+	batch.Queue(advisorystore.SaveStatementTimeout)
+	batch.Queue(advisorystore.LiftDefaultStatementTimeout)
+	batch.Queue(lock, args...)
+	batch.Queue(advisorystore.RestoreStatementTimeout)
+	batch.Queue(`select `+moveBatch, drainBatch).QueryRow(func(row pgx.Row) error { return row.Scan(&moved) })
+	if err := pool.SendBatch(ctx, batch).Close(); err != nil {
 		return 0, fmt.Errorf("move the pending delivery changes into the change log: %w", err)
 	}
 	return moved, nil

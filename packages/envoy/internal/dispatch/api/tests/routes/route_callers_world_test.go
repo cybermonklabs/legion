@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -61,6 +62,7 @@ const (
 	callerOutsider     = "outsider@example.com"
 	callerOtherProject = "OTHER"
 	callerOtherSession = "ses_caller_other0001"
+	callerSentSession  = "ses_caller_sent00001"
 )
 
 const callerArchRepo = "callers/arch"
@@ -198,6 +200,8 @@ type callerWorld struct {
 	tour                           *testserver.RouteTour
 	listener                       *httptest.Server
 	signIns                        map[string]*callerWorld
+	registry                       *metrics.Registry
+	upgradeDone                    chan struct{}
 }
 
 var callerQuiet = slog.New(slog.DiscardHandler)
@@ -212,6 +216,9 @@ const callerRosterService = "roster-reader"
 
 var callerExclusionRosterReaders = map[string]string{apitest.DriveProject: callerRosterService}
 
+var callerReadsSessions = strings.TrimSuffix(apitest.DriveSessionsJSON, "]") + `,{"session_id":"` + callerSentSession +
+	`","title":"The session of the broadcast","roles":[],"capabilities":["btw"],"state":"live","last_seen":1763600000000}]`
+
 func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceTokenIssuer, iap *callerIAP) *callerWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -225,9 +232,11 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	stream := agentstream.NewMemory()
 	stream.SetHistory(apitest.PlannerSessionID, contracts.AgentStreamHistoryProbe, agentstream.Frame(fmt.Sprintf(
 		`{"v":%d,"kind":"history","session_id":%q,"frames":[]}`, contracts.AgentStreamProtocol, apitest.PlannerSessionID)))
+	registry := metrics.New()
 	drive.Rig = testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register:                 apptest.RegisterModules,
 		Store:                    raw,
+		Metrics:                  registry,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
 		SearchItemsWorkerRuns:    true,
@@ -235,7 +244,7 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		GithubAPIBase:            callerReadsGitHub(t, githubBase),
 		Identity:                 signIn,
 		GithubOAuth:              githuboauth.New(apitest.DriveAppClientID, apitest.DriveAppClientSecret, githubBase, githubBase),
-		EnvoyURL:                 testserver.DriveListener(t, apitest.DriveSessionsJSON, map[string][]string{apitest.DriveSession: {"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}}),
+		EnvoyURL:                 testserver.DriveListener(t, callerReadsSessions, map[string][]string{apitest.DriveSession: {"notifications.dispatch.issue." + apitest.DriveProject + "-1.>", "notifications.dispatch.document." + apitest.DriveProject + ".>"}}),
 		MergeWindowRepos:         []string{apitest.DriveWindowRepo},
 		MergeWindowQueueCaps:     mergewindow.QueueCaps{apitest.DriveWindowRepo: apitest.DriveWindowCap},
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.DriveSourceMap),
@@ -260,6 +269,14 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	apitest.SeedPeople(t, raw, apitest.DrivePerson)
 	drive.MintTokens(t)
 	drive.Seed(t)
+	sent := apitest.PostBroadcast(t, drive.Rig.Handler, map[string]any{
+		"body": "Report your state.", "delivery": "btw", "session_ids": []string{callerSentSession},
+	}, apitest.DrivePerson)
+	if sent.Code != http.StatusCreated {
+		t.Fatalf("send the broadcast the callers read: status=%d body=%s", sent.Code, apitest.CutBody(sent.Body.String()))
+	}
+	testserver.AwaitBackgroundWrites(t, drive.Rig.Served)
+	drive.Values["broadcast"] = testserver.IdOf(t, "broadcast the callers read", sent)
 	drive.SeedReportReads(t)
 	apitest.SeedAsksAtOdds(t, drive.Rig.Handler, raw, apitest.DriveProject)
 	testserver.AwaitSettledDocuments(t, raw)
@@ -284,9 +301,13 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	}
 	world := &callerWorld{
 		server: server, handler: drive.Rig.Handler, database: raw, deps: drive.Rig.Deps, served: drive.Rig.Served,
-		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive,
+		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, registry: registry,
 	}
+	world.placeSession(t, callerSentSession, apitest.DriveProject)
 	world.equip(t, service, iap)
+	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
+	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
 	return world
 }
 
@@ -312,9 +333,11 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 		iap:    iap.identity(database),
 		header: &apitest.OnePrincipalIdentity{Header: apitest.HeaderIdentity(database), LoginField: apitest.TourPrincipalLogin, PrincipalField: apitest.TourPrincipal},
 	}
+	registry := metrics.New()
 	handler, traced, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Register:                 apptest.RegisterModules,
 		Store:                    database,
+		Metrics:                  registry,
 		TestHooks:                server.hooks,
 		IssueCreateScope:         server.issueCreateScope,
 		EnvoyURL:                 listenerURL,
@@ -361,7 +384,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *apitest.Service
 	}
 	world := &callerWorld{
 		server: server, handler: handler, database: traced, deps: deps, served: served,
-		broker: brokerTokens, key: testserver.NewBrokerCaller(t), session: apitest.TourSession, tour: tour,
+		broker: brokerTokens, key: testserver.NewBrokerCaller(t), session: apitest.TourSession, tour: tour, registry: registry,
 	}
 	world.equip(t, service, iap)
 	return world
@@ -387,11 +410,12 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 		if name == "iap" {
 			deps.Identity = identities.iap
 		}
+		deps.Metrics = metrics.New()
 		mux := http.NewServeMux()
 		served := apptest.RegisterModules(mux, (*api.ServerLifetimeForTest(w.served)), deps)
 		testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 		copy := *w
-		copy.handler, copy.served, copy.deps = mux, served, deps
+		copy.handler, copy.served, copy.deps, copy.registry = mux, served, deps, deps.Metrics
 		selected = &copy
 		w.signIns[name] = selected
 	}
@@ -489,7 +513,16 @@ func callerAppKey(t *testing.T) string {
 func (w *callerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, iap *callerIAP) {
 	t.Helper()
 	w.said, w.personalTokens = map[string]bool{}, map[string]string{}
-	w.listener = httptest.NewServer(w.handler)
+	w.upgradeDone = make(chan struct{}, 1)
+	w.listener = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		defer func() {
+			select {
+			case w.upgradeDone <- struct{}{}:
+			default:
+			}
+		}()
+		w.handler.ServeHTTP(rw, r)
+	}))
 	testcleanup.Add(t, w.listener.Close)
 	if created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": callerOtherProject, "name": "The other project",
@@ -546,6 +579,20 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 		})
 	}
 	return keys
+}
+
+func (w *callerWorld) placeSession(t *testing.T, session, project string) {
+	t.Helper()
+	apitest.SeedExec(t, w.database, "place "+session+" in "+project+" alone", `
+		with filled as (
+			insert into session_projects_filled default values on conflict do nothing
+		), left_before as (
+			delete from session_projects where session_id = $1 and project_key <> $2
+		)
+		insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
+	if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
+		t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
+	}
 }
 
 func (w *callerWorld) strings(t *testing.T, statement string, args ...any) []string {

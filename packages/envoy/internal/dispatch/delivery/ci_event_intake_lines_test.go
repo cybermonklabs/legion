@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/linequery"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsconn"
 )
@@ -354,5 +356,27 @@ func assertCIAnswerLines(t *testing.T, lines *eventlinetest.Lines, want []ciAnsw
 	}
 	for seq, unasked := range got {
 		t.Errorf("stream sequence %d, for which no answer of the row was sent, has the lines %q", seq, unasked)
+	}
+	assertCIAckCount(t, lines, want)
+}
+
+func assertCIAckCount(t *testing.T, lines *eventlinetest.Lines, answered []ciAnswers) {
+	t.Helper()
+	acked := 0
+	for _, message := range answered {
+		if slices.ContainsFunc(message.lines, func(line string) bool { return strings.HasPrefix(line, "github ack ") }) {
+			acked++
+		}
+	}
+	var want []string
+	if acked > 0 {
+		want = []string{fmt.Sprintf(`{"durable":%q,"subject_family":"github","acks":%d}`, ciIntakeDurable, acked)}
+	}
+	in := linequery.Input{WindowStart: time.Now().Add(-time.Hour), WindowEnd: time.Now().Add(time.Minute)}
+	for line := range strings.Lines(string(lines.Bytes())) {
+		in.Entries = append(in.Entries, linequery.Entry{Line: line})
+	}
+	if got := linequery.Run(t, "durable_acks.sql", in); !slices.Equal(got, want) {
+		t.Errorf("durable_acks.sql over the row's own lines answers %q, want %q", got, want)
 	}
 }

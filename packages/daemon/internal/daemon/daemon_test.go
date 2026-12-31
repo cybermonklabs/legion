@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -2163,6 +2164,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		moved = strings.Replace(moved, `{\"id\":15,`, `{\"id\":9015,`, 1)
 		moved = strings.Replace(moved, `\"labels\":[]`, `\"labels\":[\"legion\"]`, 1)
 		moved = strings.Replace(moved, `\"resolved_repo\":\"sjawhar/legion\"`, `\"resolved_repo\":\"acme/widgets\"`, 1)
+		moved = strings.Replace(moved, `\"status\":\"todo\",`, `\"status\":\"todo\",\"changed\":[\"status\"],\"ancestors\":[],\"thread_logins\":[],`, 1)
 		var envelope struct {
 			Payload string `json:"payload"`
 		}
@@ -2171,7 +2173,26 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		}
 		stored = envelope.Payload
 		key = project + "-3"
+		var move struct {
+			ID      int64 `json:"id"`
+			Seq     int64 `json:"seq"`
+			Payload struct {
+				Status string   `json:"status"`
+				Labels []string `json:"labels"`
+				Rank   string   `json:"rank"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(stored), &move); err != nil {
+			t.Fatalf("decode the move: %v", err)
+		}
+		board := newLiveDispatch(t, project)
+		board.storedPlansOnly = true
 		return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("after") {
+				w.Header().Set("Content-Type", "application/json")
+				board.logAfter(key, r, w)
+				return
+			}
 			if servedBootCall(t, w, r, project) {
 				return
 			}
@@ -2180,19 +2201,28 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				reads = append(reads, r.URL.Query().Get("ids"))
 				readsMu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Query().Get("ids") != "9015" {
-					_, _ = io.WriteString(w, `[]`)
-					return
-				}
-				_, _ = io.WriteString(w, "["+stored+"]")
+				board.readEvent(key, r, w)
 				return
 			}
 			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key && r.URL.RawQuery == "exclude=artifacts" {
+				board.mu.Lock()
+				view := board.issueBody(key)
+				board.mu.Unlock()
+				view["title"] = viewTitle
 				w.Header().Set("Content-Type", "application/json")
-				if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "project": project, "title": viewTitle,
-					"status": "todo", "rank": "UUU", "labels": []string{"legion"}, "last_seq": 2, "resolved_repo": "acme/widgets"}); err != nil {
+				if err := json.NewEncoder(w).Encode(view); err != nil {
 					t.Errorf("write Dispatch issue: %v", err)
 				}
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+				w.Header().Set("Content-Type", "application/json")
+				board.answerWorkflow(key, r, w)
+				return
+			}
+			if r.Method == http.MethodPatch && r.URL.Path == "/api/v1/issues/"+key {
+				w.Header().Set("Content-Type", "application/json")
+				board.takeStatusWrite(key, r, w)
 				return
 			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
@@ -2203,6 +2233,10 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				return
 			}
 			once.Do(func() {
+				board.place(key, move.Payload.Status, "", slices.Contains(move.Payload.Labels, dispatch.LegionLabel))
+				board.sequence(key, move.Payload.Rank, move.Seq)
+				board.feed(key, move.Seq)
+				board.storeEvent(key, move.ID, json.RawMessage(stored))
 				if _, err := js.Publish(r.Context(), "notifications.dispatch.issue."+key+".issue.updated", []byte(moved)); err != nil {
 					t.Errorf("publish the move: %v", err)
 				}
@@ -2528,7 +2562,7 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	}
 	var body any
 	switch {
-	case strings.HasPrefix(r.URL.Path, "/api/v1/github/app-installation/"):
+	case strings.HasPrefix(r.URL.Path, "/api/v2/repositories/") && strings.HasSuffix(r.URL.Path, "/app-installation"):
 		body = map[string]bool{"installed": true}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/artifacts/") &&
 		!strings.Contains(strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/"), "/"):

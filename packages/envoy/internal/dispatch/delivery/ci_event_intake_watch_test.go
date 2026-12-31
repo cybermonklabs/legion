@@ -329,7 +329,7 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := make(chan error, 1)
-	read := func(context.Context) (ciStreamReading, error) {
+	read := func(context.Context, ciPosition) (ciStreamReading, error) {
 		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
 		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
 		select {

@@ -213,13 +213,10 @@ func windowPullRequestEvents(e windowEnvelope, formerBase string, queueAt *time.
 		if kind == "push" {
 			event.id = head
 		}
-		_, queue := windowQueueEvents[kind]
-		if queue {
+		if _, queue := windowQueueEvents[kind]; queue {
 			event.at = queueAt
 		}
-		if !queue || queueAt != nil {
-			journal = append(journal, event)
-		}
+		journal = append(journal, event)
 	}
 	if base := e.p["base_ref"]; base != "" && formerBase != "" && base != formerBase {
 		journal = append(journal, windowEvent{number: number, head: head, kind: "base_ref_changed", at: at})
@@ -365,6 +362,7 @@ func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, 
 }
 
 func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windowEvent) error {
+	oncePerHead := event.kind == "check_run" || event.at == nil && event.id != ""
 	_, err := db.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as at)
 		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
@@ -373,6 +371,6 @@ func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windo
 		where not ($7::boolean and exists (select from merge_window_events e
 			where e.repo = $1 and e.source = 'github' and e.kind = $4 and e.number = $2 and e.head = $3 and e.source_id = $5))
 		on conflict do nothing`,
-		repo, event.number, event.head, event.kind, event.id, event.at, event.at == nil || event.kind == "check_run")
+		repo, event.number, event.head, event.kind, event.id, event.at, oncePerHead)
 	return err
 }

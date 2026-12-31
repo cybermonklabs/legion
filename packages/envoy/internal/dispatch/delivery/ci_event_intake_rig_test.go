@@ -75,8 +75,7 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	if !options.noDurable {
 		r.makeDurable()
 	}
-	r.tuning = newCIIntakeTuning()
-	r.tuning.fetchWait, r.tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	r.tuning = shortCIIntakeWaits()
 	r.tuning.retryLaterDelay, r.tuning.failureBackoff = time.Second, 10*time.Millisecond
 	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
 	fetched := func(int) { r.fetches.Add(1) }
@@ -84,6 +83,12 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	watched := func() { r.watches.Add(1) }
 	setWatched(t, r.tuning, &watched)
 	return r
+}
+
+func shortCIIntakeWaits() *ciIntakeTuning {
+	tuning := newCIIntakeTuning()
+	tuning.fetchWait, tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	return tuning
 }
 
 func (r *ciRig) makeStream() {

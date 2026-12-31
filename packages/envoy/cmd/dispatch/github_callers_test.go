@@ -27,7 +27,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	dispatchapp "github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -61,13 +62,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	database := storetest.Open(t)
 	cieventstest.ServeForTest(t, database.Pool)
 	seedDeliverySettings(t, database)
-	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
-	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
-		Repo: "acme/deploy", RunID: 9001, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha9001",
-		HeadCommitAt: started.Add(-time.Minute), StartedAt: started, URL: "https://github.com/acme/deploy/actions/runs/9001",
-	}); err != nil {
-		t.Fatalf("seed the running deploy run the job intake tracks: %v", err)
-	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		update delivery_settings set population_authors = array['octocat'];
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
@@ -144,7 +138,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 
 	_, pemText := githubtest.Key(t)
-	app := &auth.AppConfig{ID: 4242, ClientID: "Iv1.callers", PEM: pemText}
+	app := &auth.AppConfig{ID: 5151, ClientID: "Iv1.callers", PEM: pemText}
 	boot := resolveWith(t, map[string]string{"DISPATCH_GITHUB_API_BASE": server.URL})
 	broker := events.NewBroker()
 	attributor := delivery.NewAttributor()
@@ -274,9 +268,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		}
 		return info
 	}
-	testwait.Eventually(t, "both intakes' durables bound", func() bool {
-		events, jobs := consumer(consumernames.DispatchDeliveryDurable), consumer(consumernames.DispatchJobDurable)
-		return events != nil && events.PushBound && jobs != nil && jobs.PushBound
+	testwait.Eventually(t, "the GitHub intake's durable bound", func() bool {
+		events := consumer(consumernames.DispatchDeliveryDurable)
+		return events != nil && events.PushBound
 	})
 
 	callers, err := database.Pool.Leases()
@@ -418,8 +412,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 			loop.Pass(t.Context())
 		}},
-		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Pass)", "merge_window", func(t *testing.T) {
-			_ = window.Pass(t.Context())
+		{"merge_window_pass", "the merge window reconcile's complete pass (delivery.WindowReconcile.Sweep)", "merge_window", func(t *testing.T) {
+			_, _ = window.Sweep(t.Context(), true)
 		}},
 		{"merge_window_refresh", "the merge window reconcile's refresh (delivery.WindowReconcile.Refresh)", "merge_window", func(t *testing.T) {
 			_ = window.Refresh(t.Context())
@@ -458,15 +452,6 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			testwait.Eventually(t, "the GitHub intake to read the push run as far as its caller's file, and acknowledge it", func() bool {
 				events := consumer(consumernames.DispatchDeliveryDurable)
 				return ciResults.saw(callerFile) && events != nil && events.AckFloor.Consumer >= 2 && events.NumAckPending == 0
-			})
-		}},
-		{"job_intake", "the job intake's read of a tracked deploy run's jobs", "webhook_intake", func(t *testing.T) {
-			before := answered.Load()
-			publishGitHubEvent(t, eventPublisher, "notifications.github.acme.deploy.job.9001.completed", map[string]string{
-				"kind": "job", "repo": "acme/deploy", "run_id": "9001", "job_id": "1", "name": "production", "status": "completed", "conclusion": "success",
-			})
-			testwait.Eventually(t, "the job intake to read the run's jobs", func() bool {
-				return answered.Load() > before && kinds.rowTotal() > 0
 			})
 			stopIntakeCtx()
 			stopIntakes()
@@ -677,7 +662,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 		}},
 		{"merge_bot_results", func(t *testing.T) {
-			reader := api.NewGateReader(appCtx.APIDeps(), nil)
+			reader := apiMoveDelivery.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
 			answer, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4)
 			if err != nil || !answer.Read || len(answer.Failing) != 1 || answer.Failing[0] != "c2" {

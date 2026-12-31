@@ -393,7 +393,7 @@ func TestAStepOnBootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T)
 	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 {
 		t.Errorf("the step-on process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
-	if strings.Contains(process.Output.String(), gateOpenedLine) {
+	if process.loggedLine(gateOpenedLine) {
 		t.Errorf("the step-on process opened its readiness gate before it refused:\n%s", process.Output.String())
 	}
 	var kind string
@@ -412,18 +412,17 @@ func TestAStepOnProcessStartsTheDisplayTreeFillOnceReady(t *testing.T) {
 	version := migrateWithoutThisVersionsPartition(t, database, env)
 	process := stepProcess(t, database, env)
 	waitReadyz(t, process)
-	fillStarted := `msg="` + textTreeFillStartLine + `"`
-	process.WaitForOutput(t, fillStarted)
+	fillStarted := logLine(textTreeFillStartLine)
+	process.awaitLoggedLine(t, fillStarted)
 	testwait.Until(t, "the fill to make the partition of this version", func() (bool, bool) {
 		made := textTreePartitionOf(t, database, version)
 		return made, made
 	})
 	process.awaitLinesQueuedSoFar(t)
-	out := process.Output.String()
-	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, fillStarted); gate < 0 || start < gate {
-		t.Errorf("the display tree fill started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
+	if gate, start := process.logIndex(gateOpenedLine), process.logIndex(fillStarted); gate < 0 || start < gate {
+		t.Errorf("the display tree fill started at line %d of the log and the readiness gate opened at line %d; want the start after the gate", start, gate)
 	}
-	if n := strings.Count(out, fillStarted); n != 1 {
+	if n := len(process.linesMatching(fillStarted)); n != 1 {
 		t.Errorf("the display tree fill started %d times, want once", n)
 	}
 }
@@ -445,17 +444,16 @@ func TestABootOverTheTextTreesARevertLeftPlainRefusesToStart(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code == 0 {
 		t.Errorf("the process exited 0, want a refusal:\n%s", process.Output.String())
 	}
-	if refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start")); len(refused) != 1 || strings.Contains(refused[0].Raw, store.TextTreesRecoveryCommand) {
-		t.Errorf("control: the process wrote %d slog refusal lines, want one, with the command's quotes escaped:\n%s", len(refused), process.Output.String())
+	refused := process.linesMatching(logLine("dispatch: text_trees is not partitioned; refusing to start"))
+	if len(refused) != 1 {
+		t.Fatalf("the process wrote %d refusal lines, want one:\n%s", len(refused), process.Output.String())
 	}
-	var printed []string
-	for line := range strings.Lines(process.Output.String()) {
-		if strings.Contains(line, store.TextTreesRecoveryCommand) {
-			printed = append(printed, line)
-		}
+	const causeBegins = "text_trees is not partitioned (relkind "
+	if cause, _ := refused[0].Field("error"); !strings.HasPrefix(cause, causeBegins) || !strings.HasSuffix(cause, ", run: "+store.TextTreesRecoveryCommand) {
+		t.Errorf("the refusal's error is\n%s\nwant it to end with the command as written:\n%s", cause, store.TextTreesRecoveryCommand)
 	}
-	if len(printed) != 1 || !strings.HasPrefix(printed[0], "text_trees is not partitioned") {
-		t.Errorf("the process printed the command %q as written on %d lines, want once, on the refusal's own line:\n%s", store.TextTreesRecoveryCommand, len(printed), process.Output.String())
+	if written := strings.Count(process.Output.String(), causeBegins); written != 1 {
+		t.Errorf("the process wrote the refusal's cause %d times, want it in the log line alone:\n%s", written, process.Output.String())
 	}
 	var kind string
 	if err := database.Pool.QueryRow(ctx, `select relkind::text from pg_class where oid = 'public.text_trees'::regclass`).Scan(&kind); err != nil {

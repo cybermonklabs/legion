@@ -16,13 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type TaskSettlementFixture struct {
 	TaskWorkflowRig
-	Settler *api.CheckStatesSettlerForTest
+	Settler *delivery.CheckStatesSettlerForTest
 	Team    string
 }
 
@@ -38,7 +39,7 @@ func NewTaskSettlementFixture(t *testing.T, tasks ...map[string]any) TaskSettlem
 	}
 	apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", rig.Issue.Key)
 	apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	return TaskSettlementFixture{rig, api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, CheckStatesTestSchedule, core.CheckStatesHooksForTest{}), uuid.NewString()}
+	return TaskSettlementFixture{rig, delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, CheckStatesTestSchedule, core.CheckStatesHooksForTest{}), uuid.NewString()}
 }
 
 // holdSettlementRepository serves GitHub's reads of settlementRepo and of its pull settlementPull
@@ -68,25 +69,25 @@ func (f TaskSettlementFixture) LaunchAt(t *testing.T, attempt string, worker Tou
 	}), binding
 }
 
-func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *string, states ...api.CheckStateAtForTest) []model.Event {
+func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *string, states ...delivery.CheckStateAtForTest) []model.Event {
 	t.Helper()
-	set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: head, PullRequests: []int{apitest.SettlementPull}, States: states})
+	set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: head, PullRequests: []int{apitest.SettlementPull}, States: states})
 	for _, state := range states {
-		(*api.HeadStatesChecksForTest(&set)) = append((*api.HeadStatesChecksForTest(&set)), (*api.CheckStateAtCheckForTest(&state)))
+		(*delivery.HeadStatesChecksForTest(&set)) = append((*delivery.HeadStatesChecksForTest(&set)), (*delivery.CheckStateAtCheckForTest(&state)))
 	}
 	ctx := t.Context()
 	var before int
 	if err := f.Database.Pool.QueryRow(ctx, `select last_seq from issues where key = $1`, f.Issue.Key).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	settled, err := api.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, *api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{
-		Artifact: &f.Issue.Document, BasisOwed: basis, PullScopeOwed: f.ScopeMarks(t), Heads: []api.HeadStatesForTest{set},
+	settled, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, ctx, f.Issue.Key, nil, 0, *delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{
+		Artifact: &f.Issue.Document, BasisOwed: basis, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set},
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if api.CheckStatesSettledPartsForTest(&settled) != 1 {
-		t.Fatalf("task settlement committed %d parts, want one transaction", api.CheckStatesSettledPartsForTest(&settled))
+	if delivery.CheckStatesSettledPartsForTest(&settled) != 1 {
+		t.Fatalf("task settlement committed %d parts, want one transaction", delivery.CheckStatesSettledPartsForTest(&settled))
 	}
 	rows, err := f.Database.Pool.Query(ctx, `
 		select id, issue_key, type from events
@@ -104,8 +105,8 @@ func (f TaskSettlementFixture) PublishAt(t *testing.T, head string, basis *strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != api.CheckStatesSettledEventsForTest(&settled) {
-		t.Fatalf("task settlement published %d events but stored %d after sequence %d: %+v", api.CheckStatesSettledEventsForTest(&settled), len(events), before, events)
+	if len(events) != delivery.CheckStatesSettledEventsForTest(&settled) {
+		t.Fatalf("task settlement published %d events but stored %d after sequence %d: %+v", delivery.CheckStatesSettledEventsForTest(&settled), len(events), before, events)
 	}
 	return events
 }

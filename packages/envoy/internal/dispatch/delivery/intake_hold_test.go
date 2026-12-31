@@ -1422,6 +1422,9 @@ func bringCreateRetries(t *testing.T, holdClock *clocktest.Fake, start time.Time
 		if !retry.Before(finish) {
 			return try
 		}
+		if try == 1 {
+			holdClock.AwaitArmedCountAt(t, "the run loop's first check of the durable and the hold's first renewal", start.Add(intakeHoldRenew), 2)
+		}
 		holdClock.Set(retry)
 		at, wait = retry, min(2*wait, takeOverLastRetry)
 	}

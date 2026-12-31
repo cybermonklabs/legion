@@ -519,9 +519,9 @@ echo "ok prerequisites"
 begin build
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 note "built the listener, natsd and fixturebuckets from this checkout"
 if [ -n "$needs_dispatch" ]; then
@@ -1104,7 +1104,7 @@ check_role_route_reaches_its_holder() {
     "$(jq -cn --arg s "$omp_session" --arg r "$role" '{route:("role:" + $r),actor:{id:$s,kind:"session"}}')" ||
     refuse "routing $issue to role:$role answered $api_status: $(head -c 300 "$answer")" || return 1
   watch_role_forwards "$omp_session" || return 1
-  reached="(published_at is not null)::text || ' ' || ('notifications.role.$role' = any(published_destinations))::text"
+  reached="(published_at is not null)::text || ' ' || (published_destinations && array['notifications.role.$role', 'notifications.role._.$role'])::text"
   marker=ess-roleroute-$RANDOM$RANDOM
   note "$issue is routed to role:$role, whose holder is the live $omp_session"
   dispatch_person POST "/api/v1/issues/$issue/comments" \
