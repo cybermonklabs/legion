@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { gapIdOf, hexId } from "../../test/native/hex-id";
 import { Bench, copy, ID, NOW, page, read, receipt } from "../../test/native/session-judge/cases";
 import { SESSION } from "../../test/native/session-judge/context";
 import { gapName } from "../../test/native/session-judge/host";
@@ -158,10 +159,13 @@ test("the wait of a page counts where the page is dropped or answers another try
 test("a saved gap is never told again, and a receipt names it again when a page does", () => {
   const owed = "receipts: a gap that the host has saved does not go at once";
   const again = "3: a gap that the host has saved is told again";
-  const gap = { kind: "lost", session: SESSION, mailbox_id: "mailbox-1", since: NOW };
+  const gap_id = hexId("gap", 1);
+  const gap = { gap_id, kind: "lost", session: SESSION, mailbox_id: "mailbox-1", since: NOW };
   const none = receipt();
   const confirms: SessionRequest =
-    none.verb === "receipt" ? { verb: "receipt", request: { ...none.request, gaps: [gap] } } : none;
+    none.verb === "receipt"
+      ? { verb: "receipt", request: { ...none.request, gaps: [gapIdOf(gap)] } }
+      : none;
   const b = new Bench();
   b.signed();
   b.answer(b.send(read), { ...page(), gaps: [gap] });

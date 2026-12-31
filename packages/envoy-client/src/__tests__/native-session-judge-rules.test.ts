@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { encodeSessionMailRequest, sessionServiceSubject } from "@legion/contracts/envoy-native";
+import { hexId } from "../../test/native/hex-id";
 import { Bench, copy, ID, read, receipt, start } from "../../test/native/session-judge/cases";
 import { rightsAt, SESSION } from "../../test/native/session-judge/context";
 
@@ -67,7 +68,7 @@ test("whole: a whole list needs the service's no_list answer", () => {
   const b = new Bench();
   b.signed();
   if (start.verb !== "list" || "end" in start.request) throw new Error("wrong fixture");
-  b.send({ verb: "list", request: { ...start.request, whole: true } });
+  b.send({ verb: "list", request: { ...start.request, whole: true, last_write: null } });
   expect(has(b, "calls: whole")).toBe(true);
 });
 
@@ -81,7 +82,7 @@ test("gap_not_saved: a receipt cannot confirm a gap before its host saves it", (
     verb: "receipt",
     request: {
       ...request.request,
-      gaps: [{ kind: "lost", session: SESSION, mailbox_id: b.store, since: b.now }],
+      gaps: [{ session: SESSION, gap_id: hexId("gap", 1) }],
     },
   });
   expect(has(b, "gap_not_saved")).toBe(true);

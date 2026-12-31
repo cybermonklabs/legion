@@ -33,7 +33,7 @@ const changed: ListAnswer = (_change, service) => ({
   result: { status: "changed", context_id: OWN, list: service.grows() },
 });
 
-const noList: ListAnswer = () => ({ result: { status: "no_list" } });
+const noList: ListAnswer = () => ({ result: { status: "no_list", last_write: null } });
 
 const STATUSES: Readonly<Record<SessionListStatus, ListAnswer>> = {
   stored,

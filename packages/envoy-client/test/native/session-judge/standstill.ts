@@ -19,7 +19,8 @@ export const hostCall = (name: string): string => `host ${name}`;
  * before or, without that, from this one on. */
 export const CONNECTION = "connection";
 
-const isReadOwed = ({ highestHeard, page, pageThrough, reached, slept }: Facts): boolean =>
+const isReadOwed = ({ fullOn, highestHeard, page, pageThrough, reached, slept }: Facts): boolean =>
+  fullOn !== undefined ||
   pageThrough === undefined ||
   highestHeard > reached ||
   page?.page.more === true ||
@@ -50,7 +51,9 @@ function brings(
   answer: SessionAnswer
 ): "yes" | "perhaps" | "no" {
   if ("refusal" in answer) return "no";
-  const page = after.page?.call === call ? after.page.page : undefined;
+  const isFull = "gaps_full" in answer.result && answer.result.gaps_full === true;
+  const own = after.page?.call === call ? after.page.page : undefined;
+  const page = isFull && "copies" in answer.result ? answer.result : own;
   const known = page?.copies.map(({ message_id }) => before.taken.get(message_id)) ?? [];
   const hasNewGap = page?.gaps.some((gap) => {
     const name = gapName(gap);

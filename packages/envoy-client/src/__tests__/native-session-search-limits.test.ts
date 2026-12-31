@@ -7,7 +7,7 @@ test("search limit 56: gaps beside a lower list number demand a read without ano
   const rig = withOptions({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 90211n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 90211n, write: list.write }, topics: ["T"] },
   })
     .event({ kind: "up" })
     .run()
@@ -36,7 +36,7 @@ test("search limit 57: a null heartbeat queries the saved base without starting 
   const rig = withOptions({
     changes: [],
     isNew: false,
-    savedList: { at: { logId: "l1", listSeq: 90211n }, topics: ["T"] },
+    savedList: { at: { logId: "l1", listSeq: 90211n, write: list.write }, topics: ["T"] },
   })
     .event({ kind: "up" })
     .run()
@@ -47,10 +47,14 @@ test("search limit 57: a null heartbeat queries the saved base without starting 
     .event({
       kind: "heartbeat",
       fence: heartbeatFence(rig.state, rig.now),
-      mail: { ...known(), list_seq: null },
+      mail: { ...known(), list_seq: null, list_write: null },
     })
     .run();
   expect(rig.last("list").request).toMatchObject({
-    request: { start: false, whole: false, base: { log_id: "l1", list_seq: 90211n } },
+    request: {
+      start: false,
+      whole: false,
+      base: { log_id: "l1", list_seq: 90211n, write: list.write },
+    },
   });
 });

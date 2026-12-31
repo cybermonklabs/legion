@@ -1,12 +1,14 @@
+import { answerGapFaults, answerGapSaved } from "./answer-gaps";
 import { endedWith } from "./deferral";
 import type { Facts } from "./facts";
-import { type Host, removedBy } from "./host";
+import { endsMark, type Host, removedBy } from "./host";
 import { newsFaults } from "./news";
+import { lacksSaved, lacksUntold } from "./projects";
 import { tellsRefusals } from "./refusals";
 import { savedListFaults, tells } from "./removals";
 import { matches, restorationFaults, restoredTopics, tellsRestored } from "./restoration";
 import { takesWaiting } from "./taking";
-import type { SessionNews } from "./types";
+import { atOf, isAt, type SessionNews } from "./types";
 
 function gapFaults(facts: Facts, news: SessionNews, after: Host): readonly string[] {
   if (!news.listAskIsOver) return [];
@@ -26,9 +28,7 @@ function gapFaults(facts: Facts, news: SessionNews, after: Host): readonly strin
 }
 
 const isWaiting = ({ waitingList }: Facts, { list }: SessionNews): boolean =>
-  waitingList !== undefined &&
-  waitingList.list.log_id === list?.at.logId &&
-  waitingList.list.list_seq === list.at.listSeq;
+  waitingList !== undefined && isAt(list?.at, atOf(waitingList.list));
 
 export function savedFacts(
   facts: Facts,
@@ -41,9 +41,8 @@ export function savedFacts(
   const saves = facts.saves + 1;
   const told = tells(facts.removals, news, saves);
   const lists = savedListFaults(facts.expected, news);
-  const at = facts.expected.findIndex(
-    (one) => one.logId === news.list?.at.logId && one.listSeq === news.list.at.listSeq
-  );
+  const lacks = lacksSaved(facts.lacking, news);
+  const at = facts.expected.findIndex((one) => isAt(news.list?.at, one));
   const adopted = at === -1 ? [asked] : facts.expected.slice(0, at + 1).map((one) => one.changes);
   const list = facts.expected[at];
   const joined = facts.expected.slice(0, Math.max(0, at));
@@ -68,9 +67,13 @@ export function savedFacts(
     ...[...news.takenOff, ...answered].map(({ topic }) => topic),
   ]);
   const on = [...facts.toldOn, ...news.takenOn.map(({ topic }) => topic)];
+  const isOnNow = news.takenOn
+    .map(({ topic }) => topic)
+    .filter((topic) => news.list?.topics.includes(topic));
   const next: Facts = {
     ...facts,
     saves,
+    lacking: lacks.lacking,
     toldOn: new Set(on.filter((topic) => !gone.has(topic))),
     slept: news.listAskIsOver
       ? { ...slept, isLost: slept.isLost && !slept.isShown, from: undefined, isShown: false }
@@ -78,14 +81,19 @@ export function savedFacts(
     deferred: endedWith(facts.deferred, removedBy(news), after),
     toldOff: new Set(off),
     removals: told.removals,
-    expected: lists.expected,
+    expected: lists.expected.map((one) =>
+      isOnNow.length === 0 ? one : { ...one, promised: [...one.promised, ...isOnNow] }
+    ),
     refusals: refused.refusals,
     listObservations: facts.listObservations.map((one) =>
       matches(news, one) || tellsRestored(news, one) ? { ...one, wasSaved: true } : one
     ),
   };
   return {
-    facts: news.listAskIsOver && facts.waitingList?.isByMark ? takesWaiting(next, after) : next,
+    facts: answerGapSaved(
+      endsMark(news) && facts.waitingList?.isByMark ? takesWaiting(next, after) : next,
+      news
+    ),
     faults: [
       ...newsFaults(before, news, after, {
         asked,
@@ -93,9 +101,15 @@ export function savedFacts(
         toldOff: facts.toldOff,
         wasOff,
         wasOn,
-        ...(list && { later: list.later, isAddBack: list.isAddBack }),
+        ...(list && {
+          later: list.later,
+          isAddBack: list.isAddBack,
+          promised: new Set(list.promised.filter((topic) => before.topics.includes(topic))),
+        }),
       }),
       ...gapFaults(facts, news, after),
+      ...answerGapFaults(facts, news, at, before),
+      ...lacks.faults,
       ...restorationFaults(facts.listObservations, news, before),
       ...told.faults,
       ...(at === -1 && isWaiting(facts, news)
@@ -107,8 +121,9 @@ export function savedFacts(
 }
 
 /** @internal What an answer has said of the topics and no save has told the host. */
-export function untold({ refusals, removals }: Facts): readonly string[] {
+export function untold({ lacking, refusals, removals }: Facts): readonly string[] {
   return [
+    ...lacksUntold(lacking),
     ...(removals.due.length > 0
       ? ["removals: the host never hears that the service took a topic off"]
       : []),

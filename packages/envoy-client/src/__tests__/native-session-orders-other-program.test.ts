@@ -21,7 +21,10 @@ test("a remembered list that hears changed still owes its sign-in on the answere
     way.kind === "request" && way.verb === "list" ? [way.request.request] : []
   );
   expect(open).toEqual([
-    expect.objectContaining({ whole: true, base: { log_id: "log-1", list_seq: 3n } }),
+    expect.objectContaining({
+      whole: true,
+      base: expect.objectContaining({ log_id: "log-1", list_seq: 3n }),
+    }),
   ]);
   expect(play(world, "another program has stored a list")).toBe(true);
   expect(play(world, "list is answered")).toBe(true);
@@ -30,7 +33,7 @@ test("a remembered list that hears changed still owes its sign-in on the answere
     request: expect.objectContaining({
       start: true,
       whole: false,
-      base: { log_id: "log-1", list_seq: 5n },
+      base: expect.objectContaining({ log_id: "log-1", list_seq: 5n }),
     }),
   });
 });

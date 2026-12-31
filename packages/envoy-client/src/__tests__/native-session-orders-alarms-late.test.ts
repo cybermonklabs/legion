@@ -63,7 +63,7 @@ const orders = [
     name: "a follow after list adoption holds back no earlier difference notice",
     start: "a remembered list beside two unsaved ones",
     order:
-      "the rights shrink → another program has stored a list → another program ends a topic → a connection stands → list is answered, and its topics have to wait → the host follows its topic once more → all is healed",
+      "the host has saved → the rights shrink → another program has stored a list → another program ends a topic → a connection stands → list is answered, and its topics have to wait → the host changes another topic → all is healed",
   },
   {
     name: "the end waits when a page from the start takes the answered place back",

@@ -157,7 +157,7 @@ export function answersWith(world: World, i: number, answer: Answer): void {
   world.service.settings.isAway = false;
   if (way.kind !== "request" || way.verb === "heartbeat") throw new Error("no such call is out");
   const request_id = idOf(way.call);
-  const noList = { status: "no_list", last_write: null, came_by: null } as const;
+  const noList = { status: "no_list", last_write: null } as const;
   hearAnswer(
     world,
     way,
