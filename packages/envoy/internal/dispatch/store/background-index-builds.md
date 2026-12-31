@@ -104,6 +104,8 @@ Search, meaning-vector and retirement sessions carry `dispatch-index-build`, kee
 The concurrent executor classifies SQLSTATE 57014 using the effective `statement_timeout` and the elapsed time of that SQL operation before settings restore, never PostgreSQL's localized error text.
 Cancellation observed before a known bound, or with that bound disabled, is a give-way outcome, not a failure, and the task retries at its next pass.
 An unknown or reached bound remains a failure.
+The cancel can also land on a short statement of the task's session just before or after the build or drop, such as a `SET`, the delete of a first-try row or the read before a `bm25` build.
+The task then writes its own failure line once, and its next pass takes up what is still left.
 A delayed answer counts toward that elapsed time, so it can make an early cancellation a failure, never an own-bound failure a give-way.
 Each BM25 statement sets `dispatch-search-bm25-build` after its leftover's drop and before reading the migration-run key, then restores the job's name after the statement.
 A run holds that shared key on a connection outside the pool through every retry pause, renews it every 20 seconds, and sets a 60-second idle timeout.

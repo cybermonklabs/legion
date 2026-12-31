@@ -288,6 +288,12 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 				}
 				t.Logf("%s: %s", task, overdue[i].Raw)
 			}
+			for name, process := range map[string]*dispatchProcess{"first": first, "later": second} {
+				reports := linesHolding(process.serverLines(), overdueLineOf(index))
+				if age := lineTime(t, reports[0]).Sub(firstTry.Truncate(time.Millisecond)); age < overdueAfter {
+					t.Errorf("%s: the %s process first reported the index overdue %s after its first try, before %s:\n%s", task, name, age, overdueAfter, reports[0].Raw)
+				}
+			}
 			var heldTry dispatchlog.Line
 			for _, line := range second.serverLines() {
 				if line.Raw == overdue[0].Raw {
