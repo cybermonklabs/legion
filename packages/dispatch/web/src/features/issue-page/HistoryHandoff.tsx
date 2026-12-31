@@ -280,7 +280,7 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
   }
   if (Array.isArray(value)) {
     return (
-      <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-5" data-handoff-list="">
+      <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-6" data-handoff-list="">
         {value.map((item, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: a list can hold one value twice, so an item's place is its identity
           <li className="min-w-0" key={index}>

@@ -1,0 +1,14 @@
+# nats-mailrules-noted-write-takes-the-range-of-its-page: the write of one loss drops the range of another that the same page names, so that page is refused and the loss told again.
+# package: ./internal/catchup/mailrules/
+# must fail: TestARangeOnWhichThePageRestsStaysWhileTheSameCallNotesAnotherLoss
+--- a/packages/envoy/internal/catchup/mailrules/gap.go
++++ b/packages/envoy/internal/catchup/mailrules/gap.go
+@@ -251,7 +251,7 @@
+ 		return slices.ContainsFunc(named, func(lost NumberRange) bool { return lost.From <= each.To && each.From <= lost.To })
+ 	}
+ 	for _, older := range record.NotedLost {
+-		if older.To > place || f.First <= place || restsOn(older) {
++		if older.To > place || f.First <= place {
+ 			noted = append(noted, older)
+ 		}
+ 	}

@@ -1141,10 +1141,13 @@ test("an agent's row lists its conversation's documents, and a document pick is 
   await user.click(comment);
   await user.keyboard("@plann");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  expect(screen.getAllByRole("button", { name: "Documents" })).toHaveLength(1);
+  const documents = screen.getByRole("button", { name: "Documents" });
+  expect(within(documents).getByTitle("Documents")).toContainElement(
+    documents.querySelector("svg")
+  );
   expect(page.listAgentArtifacts).not.toHaveBeenCalled();
 
-  await user.click(screen.getByRole("button", { name: "Documents" }));
+  await user.click(documents);
 
   await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
   await waitFor(() =>

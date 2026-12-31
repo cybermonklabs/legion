@@ -202,11 +202,12 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, 3, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},
 	{"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.EventHorizon }},
+	{"event wakes", roles.All, false, "", 1, 0, nil},
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
@@ -222,7 +223,6 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"listener: hub", roles.All, false, "", 1, 0, nil},
 	{"listener: room-sync sender", roles.All, false, "", 1, 0, nil},
 	{"listener: event relay", roles.Set(roles.API), false, "", 1, 0, nil},
-	{"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, nil},
 	{"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, nil},
 }
 

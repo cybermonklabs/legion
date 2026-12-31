@@ -40,7 +40,8 @@ func TestAStartedServerDoesTheWorkOfItsKeptEvents(t *testing.T) {
 
 	var kept, due int
 	if err := database.Pool.QueryRow(testwait.Context(t), `select (select count(*) from delivery_owed_envelopes),
-		(select count(*) from architecture_sources where succeeded_at is null)`).Scan(&kept, &due); err != nil {
+		(select count(*) from architecture_sources where project_key = 'ARCH' and repo = 'acme/arch'
+		 and branch = 'main' and read_owed_at is not null and read_marks = 1)`).Scan(&kept, &due); err != nil {
 		t.Fatal(err)
 	}
 	if kept != 0 || due != 1 {
