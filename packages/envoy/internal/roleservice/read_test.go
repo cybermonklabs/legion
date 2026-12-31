@@ -1,6 +1,7 @@
 package roleservice_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,43 @@ func TestAnEventTellsItsReaderNoMoreThanTheListenerWould(t *testing.T) {
 			}
 			if read := string(frameprojects.Read([]byte(s.copies[0].Body)).Event["payload"]); read != row.want {
 				t.Errorf("the holder reads %s, want %s", read, row.want)
+			}
+		})
+	}
+}
+
+func TestWhileNoProjectIsPrivateAnEventIsReadWhole(t *testing.T) {
+	const (
+		results = `{"check":"b1","state":"passing","results":["r1","r2"],"roles":["tester","reviewer"]}`
+		step    = `{"step":"spec","session":"` + sessionB + `"}`
+	)
+	for _, row := range []struct {
+		what    string
+		private map[string]rolelease.Answer
+		want    []string
+	}{
+		{"no project was ever private", nil, []string{results, step}},
+		{"each project is public again", map[string]rolelease.Answer{"SECRET": rolelease.Yes, "OTHER": rolelease.Yes}, []string{results, step}},
+		{"one project is private", map[string]rolelease.Answer{"SECRET": rolelease.No, "OTHER": rolelease.Yes},
+			[]string{`{"check":"b1","state":"passing","results":[],"roles":[]}`, `{"step":"spec","session":""}`}},
+		{"nobody can say which projects are private", map[string]rolelease.Answer{"SECRET": rolelease.Unknown}, nil},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s, a := plainScene(t), agent(sessionA)
+			a.Projects = []string{"ACME"}
+			s.holds(a)
+			for project, public := range row.private {
+				s.world.Private(project, public)
+			}
+			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "check.state_changed", results))
+			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "step.recorded", step))
+			s.read(a)
+			var read []string
+			for _, c := range s.copies {
+				read = append(read, string(frameprojects.Read([]byte(c.Body)).Event["payload"]))
+			}
+			if !slices.Equal(read, row.want) {
+				t.Errorf("the holder reads %q, want %q", read, row.want)
 			}
 		})
 	}

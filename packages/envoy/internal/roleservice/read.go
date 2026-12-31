@@ -1,6 +1,7 @@
 package roleservice
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -28,8 +29,12 @@ type reader struct {
 	by    rolelease.Caller
 	epoch uint64
 	page  map[rolemailbox.ID]native.RoleMailCopy
-	every rolelease.Answer
-	asked bool
+	list  *privateList
+}
+
+type privateList struct {
+	projects []string
+	known    bool
 }
 
 // MayAct needs the role's project for a page alone. A holder that lost it hears that its receipt is
@@ -97,9 +102,12 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	sure = true
 	read := frameprojects.Read(body)
 	seesEvery := func() bool {
-		answer := r.seesEvery(ctx)
-		sure = sure && answer != rolelease.Unknown
-		return answer == rolelease.Yes
+		if r.by.SeesAll {
+			return true
+		}
+		list := r.private(ctx)
+		sure = sure && list.known
+		return list.known && !slices.ContainsFunc(list.projects, func(project string) bool { return !slices.Contains(r.by.Projects, project) })
 	}
 	text, err = read.Cut(frameprojects.Reader{
 		Session: r.by.Session,
@@ -114,6 +122,14 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 		},
 		KeepsUnsourced: r.by.SeesAll,
 	})
+	if err != nil || !bytes.Equal(text, body) {
+		switch list := r.private(ctx); {
+		case !list.known:
+			sure = false
+		case len(list.projects) == 0:
+			text, sure, err = body, true, nil
+		}
+	}
 	if err != nil {
 		return nil, sure, err
 	}
@@ -121,29 +137,30 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	return text, sure, err
 }
 
-func (r *reader) seesEvery(ctx context.Context) rolelease.Answer {
-	if !r.asked {
-		r.every, r.asked = r.judgeEvery(ctx), true
+func (r *reader) private(ctx context.Context) privateList {
+	if r.list == nil {
+		list := r.listPrivate(ctx)
+		r.list = &list
 	}
-	return r.every
+	return *r.list
 }
 
-func (r *reader) judgeEvery(ctx context.Context) rolelease.Answer {
-	if r.by.SeesAll {
-		return rolelease.Yes
-	}
+func (r *reader) listPrivate(ctx context.Context) privateList {
 	named, err := r.stores.Projects.Named(ctx)
 	if err != nil {
 		r.logger.WarnContext(ctx, "nobody can say which projects are private", "role", r.facts.Lease.Role.Key(), "error", err)
-		return rolelease.Unknown
+		return privateList{}
 	}
-	public := r.public(ctx)
+	list, public := privateList{known: true}, r.public(ctx)
 	for _, project := range named {
-		if answer := r.by.Sees(project, public); answer != rolelease.Yes {
-			return answer
+		switch public(project) {
+		case rolelease.Unknown:
+			return privateList{}
+		case rolelease.No:
+			list.projects = append(list.projects, project)
 		}
 	}
-	return rolelease.Yes
+	return list
 }
 
 // Page gives the holder of a role its unread messages in stored order.
