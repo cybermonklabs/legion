@@ -543,6 +543,9 @@ function heldSnoozeVerdicts(): Map<string, SnoozeVerdict> {
 const refusal = () =>
   new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is too far" });
 
+const refusalBeforeKey = () =>
+  new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, true);
+
 test("a snooze Dispatch refuses waits for no event, and the next snooze event ends the hold of the snooze pressed after it", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const verdicts = heldSnoozeVerdicts();
@@ -670,7 +673,7 @@ async function snoozeRefusedAfterLostAnswer(
     await retry(client);
     await waitFor(() => expect(verdicts.get("ask-1")).not.toBe(firstAttempt));
     await act(async () => {
-      verdicts.get("ask-1")?.reject(refusal());
+      verdicts.get("ask-1")?.reject(refusalBeforeKey());
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.failed).toBe(true));
@@ -709,11 +712,11 @@ async function snoozeRefusedAfterLostAnswer(
   }
 }
 
-test("a snooze refused after an attempt it had no answer to takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+test("a snooze refused before its key, after an attempt it had no answer to, takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
   await onFakeClock(() => snoozeRefusedAfterLostAnswer(() => jump(FIRST_BACKOFF_MS)));
 });
 
-test("a snooze refused after a lapse and a sign-in, its first attempt unanswered before the lapse, takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+test("a snooze refused before its key after a lapse and a sign-in, its first attempt unanswered before the lapse, takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
   await onFakeClock(() =>
     snoozeRefusedAfterLostAnswer(async (client) => {
       act(() => writesOf(client).signedIn(undefined));
@@ -1025,11 +1028,7 @@ test("a kept snooze's refused own Retry is the control's one alert, in Dispatch'
     const corner = screen.getByTestId("pending-writes");
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
-    expect(
-      within(corner).getByText(
-        `Not confirmed: Ask snoozed — it may have been saved. Dispatch's last answer: "${words}". ${sameKeyRetryNote("saved")}`
-      )
-    ).toBeInTheDocument();
+    expect(within(corner).getByText(`Not saved: Ask snoozed — ${words}`)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {
     second.unmount();
