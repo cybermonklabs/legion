@@ -24,7 +24,7 @@ const (
 	copyStepSearchFillFailed = "search-fill-failed"
 )
 
-var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, copyStepFileLeftOut}
+var copyStateSteps = []string{copyStepSearchServing, copyStepSearchFillFailed, copyStepFileLeftOut, copyStepCoverageAt}
 
 const copySearchFillDDL = `create schema if not exists loadtest_fills;
 create table if not exists loadtest_fills.search_items_fill (

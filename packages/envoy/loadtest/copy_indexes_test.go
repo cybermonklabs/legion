@@ -499,6 +499,9 @@ func TestTheCopyRefusesAnIndexThatIsNotTheOneItDropped(t *testing.T) {
 	if err != nil || len(dropped) < 2 {
 		t.Fatalf("the indexes left to build are %v, %v; want those the drop recorded", dropped, err)
 	}
+	if slices.ContainsFunc(dropped, func(build copyIndexBuild) bool { return build.bytes <= 0 }) {
+		t.Errorf("the indexes left to build are %+v, want each with the size it had", dropped)
+	}
 	mp.stopper = &copyStopper{left: len(dropped)}
 	if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, tuples); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the builds ended with %v, want errCopyStopped after the last one", err)

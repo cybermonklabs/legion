@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -478,7 +479,8 @@ func writeDumpOfIssues(t *testing.T, admin *pgx.Conn, server url.URL, policy boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	execute(conn, `create table issues (key text primary key)`, `insert into issues values ('RLS-1')`)
+	execute(conn, `create table issues (key text primary key)`, `insert into issues values ('RLS-1')`,
+		`create table projects (key text primary key, created_at timestamptz not null)`)
 	if policy {
 		execute(conn, `alter table issues enable row level security`, `create policy issue_viewer on issues for all to dispatch_app using (true)`)
 	}
@@ -651,6 +653,7 @@ func TestTheRestoreBuildsABM25IndexWhereNoParallelWorkerCanLaunch(t *testing.T) 
 	}
 	for _, stmt := range []string{
 		`create extension if not exists pg_textsearch`,
+		`create table projects (key text, created_at timestamptz)`,
 		`create table bm25_items (id integer, body text) with (parallel_workers = 2)`,
 		`insert into bm25_items select g, 'word' || (g % 97) from generate_series(1, 100000) g`,
 		`analyze bm25_items`,
@@ -764,6 +767,76 @@ func restoreRefusal(t *testing.T, snapshot, start time.Time, change func(dir str
 	}
 }
 
+type restoreTestProjects struct {
+	ReadAt    string            `json:"read_at"`
+	Keys      []string          `json:"public_projects"`
+	Count     int               `json:"count"`
+	CreatedAt map[string]string `json:"created_at"`
+}
+
+func restoreTestProjectsOf(t *testing.T, database pgSession, snapshot time.Time) restoreTestProjects {
+	t.Helper()
+	const microseconds = "2006-01-02T15:04:05.000000Z"
+	rows, err := database.Query(t.Context(), `select key, created_at from projects`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	times := map[string]string{}
+	var key string
+	var created time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&key, &created}, func() error {
+		times[key] = created.UTC().Format(microseconds)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return restoreTestProjects{ReadAt: snapshot.UTC().Format(microseconds), Keys: sortedKeys(times), Count: len(times), CreatedAt: times}
+}
+
+func keptRestoreTestProjects(t *testing.T, database pgSession) (restoreTestProjects, string) {
+	t.Helper()
+	var raw string
+	if err := database.QueryRow(t.Context(), `select projects::text from loadtest_restore.source`).Scan(&raw); err != nil {
+		t.Fatalf("read the projects that the restore kept: %v", err)
+	}
+	var kept restoreTestProjects
+	if err := json.Unmarshal([]byte(raw), &kept); err != nil {
+		t.Fatal(err)
+	}
+	return kept, raw
+}
+
+func requireRestoreProjectsWrittenOnce(t *testing.T, database pgSession, want restoreTestProjects, snapshot time.Time) {
+	t.Helper()
+	shifted := restoreTestProjectsOf(t, database, snapshot)
+	if reflect.DeepEqual(shifted, want) {
+		t.Fatalf("premise: the times in projects are still the source's: %+v", want)
+	}
+	if kept, _ := keptRestoreTestProjects(t, database); !reflect.DeepEqual(kept, want) {
+		t.Errorf("once the times in projects have shifted the restore's projects are %+v, want the source's %+v", kept, want)
+	}
+	write := func() restoreTestProjects {
+		t.Helper()
+		if err := writeRestoreProjects(t.Context(), database, snapshot); err != nil {
+			t.Fatal(err)
+		}
+		kept, _ := keptRestoreTestProjects(t, database)
+		return kept
+	}
+	if kept := write(); !reflect.DeepEqual(kept, want) {
+		t.Errorf("a second write left %+v, want the first one's %+v", kept, want)
+	}
+	if _, err := database.Exec(t.Context(), `alter table loadtest_restore.source drop column projects`); err != nil {
+		t.Fatal(err)
+	}
+	if _, recorded, err := readRestoreSource(t.Context(), database); err != nil || !recorded {
+		t.Errorf("a record without the column projects reads as recorded %t, %v", recorded, err)
+	}
+	if kept := write(); !reflect.DeepEqual(kept, shifted) {
+		t.Errorf("control: a first write after the shift gives %+v, want the shifted %+v, which the comparisons above tell from the source's", kept, shifted)
+	}
+}
+
 func restoreRecentSnapshot() time.Time { return time.Now().Add(-time.Hour).UTC() }
 
 func TestTheRestoreRefusesAManifestThatLacksAField(t *testing.T) {
@@ -840,7 +913,8 @@ func TestTheRestoreRefusesASnapshot25HoursBeforeItsStart(t *testing.T) {
 // carries the exception into each later copy, which names nothing, and a copy that names another
 // snapshot is refused; without that record the copy needs the exception itself. copy.json holds the
 // true age, the snapshot and the reason, and the judge reads that age as an accepted exception,
-// where the same copy with no exception fails.
+// where the same copy with no exception fails. The copy shifts the times in projects, and the projects
+// that the restore kept stand with the source's times.
 func TestAnOldDumpIsTakenByItsNamedSnapshotAloneThroughToTheReport(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -916,6 +990,7 @@ func TestAnOldDumpIsTakenByItsNamedSnapshotAloneThroughToTheReport(t *testing.T)
 	if _, err := copyDatabase(ctx, copies, copyOptions{CopyID: "aged", Multiple: 1, PrivateProjects: []string{}, PublicProjects: publicProjectsFile(t, time.Now(), "RST"), SkipMigrate: true, OutDir: out}); err != nil {
 		t.Fatalf("a copy with no exception of its own, of a dump whose restore records one: %v", err)
 	}
+	requireRestoreProjectsWrittenOnce(t, restored.Pool, restoreTestProjectsOf(t, dump.source.Pool, snapshot), snapshot)
 
 	facts, err := readStepCopyFacts(out)
 	if err != nil {

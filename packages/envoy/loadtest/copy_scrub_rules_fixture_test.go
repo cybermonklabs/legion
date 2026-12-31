@@ -36,6 +36,24 @@ func openScrubRulesCopy(t *testing.T) scrubRulesCopy {
 	}})}
 }
 
+// openProductionCopy is a dump of production in which PRVA was private at the recovery point.
+func openProductionCopy(t *testing.T) (scrubRulesCopy, copyOptions) {
+	t.Helper()
+	c := openScrubRulesCopy(t)
+	c.exec(`update projects set visibility = 'private' where key = 'PRVA'`)
+	c.exec(`insert into session_titles (session_id, title, titled_at) values ('titled', 'A titled session of the production copy', now())`)
+	conn, err := c.database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	now := time.Now().UTC()
+	if err := writeRestoreSource(t.Context(), conn.Conn(), copySource{Kind: copySourceDump, SnapshotTime: now.Add(-time.Minute), BuildStartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	return c, copyOptions{CopyID: "production", Multiple: 1, PrivateProjects: []string{}, SkipMigrate: true}
+}
+
 func (c scrubRulesCopy) exec(sql string, args ...any) {
 	c.Helper()
 	if _, err := c.database.Pool.Exec(c.Context(), sql, args...); err != nil {
