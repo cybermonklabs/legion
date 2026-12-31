@@ -912,3 +912,17 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_reads_soon",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a request that waits goes out at the next short look where another mod posts'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
