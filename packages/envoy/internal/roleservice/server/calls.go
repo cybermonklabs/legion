@@ -164,7 +164,7 @@ func callerOf(verified native.VerifiedDelegatedCaller, contextID string) rolelea
 	}
 	return rolelease.Caller{
 		Kind: rolelease.CallerKind(verified.Kind), Principal: principal, Session: verified.Session, Context: contextID,
-		Owner: verified.Scope.Owner, Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
+		Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
 	}
 }
 
