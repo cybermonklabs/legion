@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1140,4 +1141,156 @@ func replaceStream(t *testing.T, js natsgo.JetStreamContext) {
 	if _, err := js.AddStream(&info.Config); err != nil {
 		t.Errorf("create the stream again: %v", err)
 	}
+}
+
+func awayWithItsConsumer(t *testing.T) (rig *expiryRig, standIn *sessionStandIn, back expiryReturn) {
+	t.Helper()
+	url, clock := expiryURL(t), &stateClock{}
+	rig = expiryRigOn(t, newRelayRigUnownedOnAs(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax, nil,
+		session.WithSessionTTL(2*session.GoneHorizon), session.WithSessionClock(clock.Now)))
+	budgetsUntilTheDeadline(t, rig.deps)
+	rig.join(t, "ses_front_one_key")
+	standIn = rig.attach(t, answerDone)
+	var finished uint64
+	for range 2 {
+		rig.store(t, rig.inbox())
+		finished = rig.finish(t, standIn)
+	}
+	clock.advance(3 * session.GoneHorizon)
+	rig.harness.sessions.PruneLapsed()
+	testwait.Eventually(t, "the relay to end as the session's entry lapses", func() bool {
+		rig.relays.framesMu.Lock()
+		defer rig.relays.framesMu.Unlock()
+		for record := range rig.relays.records {
+			if record.sessionID == rig.sessionID && !record.ending && !record.ended {
+				return false
+			}
+		}
+		return true
+	})
+	clock.advance(-3 * session.GoneHorizon)
+	if _, err := rig.consumers.Info(testwait.Context(t), rig.sessionID); err != nil {
+		t.Fatalf("UNKNOWN: the consumer of %s after its entry lapsed: %v, want it standing", rig.sessionID, err)
+	}
+	return rig, standIn, expiryReturn{confirms: true, resume: &finished}
+}
+
+func (r *expiryRig) deleteThrough(t *testing.T, through uint64) {
+	t.Helper()
+	info, err := r.harness.client.JS().StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream's front: %v", err)
+	}
+	for sequence := info.State.FirstSeq; sequence <= through; sequence++ {
+		if err := r.harness.client.JS().DeleteMsg(bus.Stream, sequence); err != nil {
+			t.Fatalf("remove the message at %d from the stream's front: %v", sequence, err)
+		}
+	}
+}
+
+func (r *expiryRig) comeBackBeforeItsRelay(t *testing.T, back expiryReturn) expiryAnswer {
+	t.Helper()
+	r.relays.setOwned(false)
+	defer r.relays.setOwned(true)
+	return r.comeBack(t, back)
+}
+
+func (r *expiryRig) comeBackBehindItsRelay(t *testing.T, back expiryReturn, held, reported func()) expiryAnswer {
+	t.Helper()
+	holds, release := make(chan struct{}), make(chan struct{})
+	letAnswer := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letAnswer)
+	r.deps.consumers.beforeAnswer = sync.OnceFunc(func() {
+		close(holds)
+		<-release
+	})
+	front, body := session.FrontKeyStream(r.streamID(t)), r.registration(t, back)
+	answers := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answers <- r.send(t, body) }()
+	testwait.Receive(t, "the registration to come to its record's write", holds)
+	held()
+	testwait.Eventually(t, "the relay's report of its front gap to be on the record", func() bool {
+		record, known := r.deps.known.Get(r.sessionID)
+		return known && record.Expiry != nil && slices.ContainsFunc(record.Expiry.Reports, func(report session.ExpiryReport) bool {
+			return report.Key.StreamID == front
+		})
+	})
+	reported()
+	letAnswer()
+	return expiryAnswerOf(t, testwait.Receive(t, "the registration to answer", answers))
+}
+
+func requireOneFrontKey(t *testing.T, front session.ExpiryKey, answer expiryAnswer, frame relayedFrame) {
+	t.Helper()
+	header := frame.msg.Header
+	sequence, _ := strconv.ParseUint(header.Get(bus.RelayHeaderGapStreamSeq), 10, 64)
+	framed := session.ExpiryKey{StreamID: header.Get(bus.RelayHeaderGapStreamID), Sequence: sequence}
+	if answer.key == nil || session.ExpiryKey(*answer.key) != front || framed != front {
+		t.Fatalf("the front gap under %+v has the key %+v on the frame at %d, and its registration answers %s: a host shows one loss for each key", front, framed, frame.seq, answer.raw)
+	}
+}
+
+func TestAFrontGapHasOneKeyOnTheAnswerAndOnTheFrameThatTellIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		tell func(t *testing.T, rig *expiryRig, standIn *sessionStandIn, back expiryReturn) (answer expiryAnswer, frame relayedFrame)
+	}{
+		{"a message waits at the registration", func(t *testing.T, rig *expiryRig, standIn *sessionStandIn, back expiryReturn) (expiryAnswer, relayedFrame) {
+			rig.store(t, rig.inbox())
+			answer := rig.comeBackBeforeItsRelay(t, back)
+			return answer, standIn.receive(t, 1)[0]
+		}},
+		{"the next message comes after the answer", func(t *testing.T, rig *expiryRig, standIn *sessionStandIn, back expiryReturn) (expiryAnswer, relayedFrame) {
+			answer := rig.comeBackBeforeItsRelay(t, back)
+			rig.store(t, rig.inbox())
+			return answer, standIn.receive(t, 1)[0]
+		}},
+		{"the relay's report and its frame come before the answer", func(t *testing.T, rig *expiryRig, standIn *sessionStandIn, back expiryReturn) (answer expiryAnswer, frame relayedFrame) {
+			answer = rig.comeBackBehindItsRelay(t, back, func() {}, func() {
+				rig.store(t, rig.inbox())
+				frame = standIn.receive(t, 1)[0]
+			})
+			return answer, frame
+		}},
+		{"the relay's report comes before the answer, and its frame after it", func(t *testing.T, rig *expiryRig, standIn *sessionStandIn, back expiryReturn) (expiryAnswer, relayedFrame) {
+			answer := rig.comeBackBehindItsRelay(t, back, func() {}, func() {})
+			rig.store(t, rig.inbox())
+			return answer, standIn.receive(t, 1)[0]
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, standIn, back := awayWithItsConsumer(t)
+			rig.store(t, rig.inbox())
+			gone := rig.storeBeside(t)
+			rig.storeBeside(t)
+			rig.deleteThrough(t, gone)
+			answer, frame := row.tell(t, rig, standIn, back)
+			requireOneFrontKey(t, rig.frontKey(t, gone), answer, frame)
+			rig.store(t, rig.inbox())
+			next := standIn.receive(t, 1)[0]
+			requireFrameWithoutGap(t, next)
+			awaitAcked(t, rig.consumers, rig.sessionID, next.seq)
+			rig.requireNoLoss(t, "at the confirmation", back.confirming(answer.key))
+		})
+	}
+}
+
+func TestAFrontGapBehindTheOneThatTheRelayToldIsNotToldAfterIt(t *testing.T) {
+	t.Parallel()
+	rig, standIn, back := awayWithItsConsumer(t)
+	found, told := rig.storeBeside(t), rig.storeBeside(t)
+	rig.storeBeside(t)
+	rig.deleteThrough(t, found)
+	rig.relays.setOwned(false)
+	answer := rig.comeBackBehindItsRelay(t, back, func() {
+		rig.deleteThrough(t, told)
+		rig.relays.setOwned(true)
+	}, func() {})
+	rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	requireOneFrontKey(t, rig.frontKey(t, told), answer, frame)
+	awaitAcked(t, rig.consumers, rig.sessionID, frame.seq)
+	rig.requireNoLoss(t, "at the confirmation of the later gap, which covers the one that the registration found", back.confirming(answer.key))
 }
