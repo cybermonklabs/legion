@@ -10,7 +10,7 @@ fits() { local a=() x bad=0 need have m v e=$3/empty; need=$(( $(tail -1 $2 | aw
 # judged <differs.txt>: each difference by its kind. A setting of the log changes no answer and no plan: it is named and voids nothing. All else leaves the file VOID beside it, and the Job goes on, so the answers are compared all the same.
 judged() { local x light=0 heavy=0; while IFS= read -r x; do case $x in [\<\>]' SETTING log_'*) light=$((light + 1)); echo "NAMED DIFFERS, voids nothing: $x";; [\<\>]*) heavy=$((heavy + 1)); [ $heavy -gt 40 ] || echo "VOID: $x" | cut -c1-220;; esac; done < $1; echo "NAMED RESTORED: $light lines differ in the settings of the log, $heavy lines in anything else"; [ $heavy = 0 ] || echo $heavy > $(dirname $1)/VOID; }
 restored() { local name=$1 want=$2 d=${RESTORED:-/work/tmp/restored} p=${RESTORE_PORT:-5544} t0=$SECONDS a=() x n; RT_STORE=${RT_STORE:-/work/bin/rt-store}; export RT_STORE; mkdir -p $d
-  [ "$(declare -f img)" ] && [ -n "${LD:-}" ] || image $d/image || return 1
+  [ "$(declare -f img)" ] && [ -n "${IMG_LD:-}" ] || image $d/image || return 1
   "$RT_STORE" get $name/about.txt $d/about.txt >&2 && "$RT_STORE" get $name/state.tgz $d/state.tgz >&2 || { echo "PROVES NOTHING: $name is not in the store"; return 1; }
   [ "$(awk '$1 == "KEPT" {print $2}' $d/about.txt)" = "$want" ] || { echo "PROVES NOTHING: $name stands at $(awk '$1 == "KEPT" {print $2}' $d/about.txt) and not at $want"; return 1; }
   "$RT_STORE" get $name/parts.txt $d/parts.txt >&2 && fits $d/about.txt $d/parts.txt $d || return 1; rm -f $d/VOID
