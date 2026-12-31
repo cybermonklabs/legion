@@ -96,7 +96,6 @@ const BOTH_API_TEXT_FIELDS = [
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
   ["POST", "/me/agent-tokens", ["name"]],
-  ["POST", "/me/push-subscriptions", ["device_label"]],
   ["POST", "/priorities", ["description", "title"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
@@ -191,6 +190,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     ],
   ],
   ["PUT", "/api/v2/issues/{key}/workflow/waits/{id}", "none", ["task_wait.waiting_on"]],
+  ["POST", "/api/v2/me/push-subscriptions", "none", ["device_label"]],
   ["POST", "/api/v2/projects/{key}/legion-outages", "none", ["last_error"]],
   ["PUT", "/api/v2/results/{id}/state", "none", ["reason"]],
   [

@@ -28,7 +28,7 @@ func TestBrowserPrincipalCookieNamesItsRunOnlyBesideItsSessionUnderItsPurpose(t 
 		t.Errorf("the principal cookie is %+v, want %s HttpOnly, Secure, SameSite=Strict at / for the session cookie's %d seconds", principal, PrincipalCookieName, session.MaxAge)
 	}
 	runOf := func(cookies ...*http.Cookie) (string, bool) {
-		request := httptest.NewRequest(http.MethodGet, "https://dispatch.example/api/v1/me/github-account", nil)
+		request := httptest.NewRequest(http.MethodGet, "https://dispatch.example/api/v2/me/github-account", nil)
 		for _, cookie := range cookies {
 			request.AddCookie(cookie)
 		}

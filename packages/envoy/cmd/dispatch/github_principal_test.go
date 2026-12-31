@@ -116,7 +116,7 @@ func principalCookies(t *testing.T, handler http.Handler, b browser) browser {
 			continue
 		}
 		without := slices.Concat(b[:index], b[index+1:])
-		if ask(handler, http.MethodGet, "/api/v1/me/github-account", without).Code == http.StatusForbidden {
+		if ask(handler, http.MethodGet, githubAccountPath, without).Code == http.StatusForbidden {
 			binding = append(binding, cookie)
 		}
 	}
@@ -163,10 +163,8 @@ func ask(handler http.Handler, method, path string, b browser) *httptest.Respons
 
 func requirePrincipal(t *testing.T, what string, handler http.Handler, b browser) {
 	t.Helper()
-	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
-		if response := ask(handler, http.MethodGet, path, b); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":`) {
-			t.Errorf("%s: GET %s: %d %s, want 200 with the account's state for a verified browser principal", what, path, response.Code, response.Body.String())
-		}
+	if response := ask(handler, http.MethodGet, githubAccountPath, b); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":`) {
+		t.Errorf("%s: GET %s: %d %s, want 200 with the account's state for a verified browser principal", what, githubAccountPath, response.Code, response.Body.String())
 	}
 	start := ask(handler, http.MethodPost, "/auth/github/start", b)
 	location, err := url.Parse(onwardAddress(start))
@@ -208,10 +206,8 @@ func (s ordinarySession) statuses() []int {
 func requireNoPrincipal(t *testing.T, what string, handler http.Handler, b browser, s ordinarySession) {
 	t.Helper()
 	allowed := s.statuses()
-	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
-		if response := ask(handler, http.MethodGet, path, b); !slices.Contains(allowed, response.Code) {
-			t.Errorf("%s: GET %s: %d %s, want one of %v: no verified principal", what, path, response.Code, response.Body.String(), allowed)
-		}
+	if response := ask(handler, http.MethodGet, githubAccountPath, b); !slices.Contains(allowed, response.Code) {
+		t.Errorf("%s: GET %s: %d %s, want one of %v: no verified principal", what, githubAccountPath, response.Code, response.Body.String(), allowed)
 	}
 	start := ask(handler, http.MethodPost, "/auth/github/start", b)
 	if !strings.HasPrefix(onwardAddress(start), "/auth/start") && !slices.Contains(allowed, start.Code) {
@@ -226,7 +222,10 @@ func requireSignedIn(t *testing.T, what string, handler http.Handler, b browser,
 	}
 }
 
-const principalEmail = "alice@example.com"
+const (
+	principalEmail    = "alice@example.com"
+	githubAccountPath = "/api/v2/me/github-account"
+)
 
 func TestALegacySessionCookieAloneIsNoGitHubPrincipal(t *testing.T) {
 	t.Parallel()
@@ -462,7 +461,7 @@ func TestConcurrentSignInsUnderTwoSubjectsLeaveOnePrincipal(t *testing.T) {
 	wg.Wait()
 	principals := 0
 	for _, held := range browsers {
-		if held != nil && ask(handler, http.MethodGet, "/api/v1/me/github-account", held).Code == http.StatusOK {
+		if held != nil && ask(handler, http.MethodGet, githubAccountPath, held).Code == http.StatusOK {
 			principals++
 		}
 	}

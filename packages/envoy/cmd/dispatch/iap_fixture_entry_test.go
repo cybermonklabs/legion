@@ -84,10 +84,8 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 		return strings.Contains(onwardAddress(response), "/login/oauth/authorize")
 	}
 	valid := iapAssertionAs(t, keys, signing, oidc.IAPIssuer, testIAPAudience, subject, email, now.Add(9*time.Minute))
-	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
-		if response := ask(http.MethodGet, path, "", valid, nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"unlinked"`) {
-			t.Fatalf("GET %s with a valid assertion: %d %s, want 200 naming an unlinked account", path, response.Code, response.Body.String())
-		}
+	if response := ask(http.MethodGet, githubAccountPath, "", valid, nil); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"unlinked"`) {
+		t.Fatalf("GET %s with a valid assertion: %d %s, want 200 naming an unlinked account", githubAccountPath, response.Code, response.Body.String())
 	}
 	if start := ask(http.MethodPost, "/auth/github/start", origin, valid, nil); !startsGitHub(start) {
 		t.Errorf("a same-origin POST /auth/github/start with a valid assertion: %d to %q, want a page that goes on to GitHub's authorization", start.Code, onwardAddress(start))
@@ -113,10 +111,8 @@ func TestTheIAPFixtureRouterKeepsEveryIAPCheckAndNamesAVerifiedPrincipal(t *test
 		}},
 	}
 	for name, tc := range refused {
-		for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
-			if response := ask(http.MethodGet, path, "", tc.assertion, tc.headers); response.Code < 400 || response.Code >= 500 {
-				t.Errorf("%s at GET %s: %d %s, want a refusal that names no person", name, path, response.Code, response.Body.String())
-			}
+		if response := ask(http.MethodGet, githubAccountPath, "", tc.assertion, tc.headers); response.Code < 400 || response.Code >= 500 {
+			t.Errorf("%s at GET %s: %d %s, want a refusal that names no person", name, githubAccountPath, response.Code, response.Body.String())
 		}
 		start := ask(http.MethodPost, "/auth/github/start", origin, tc.assertion, tc.headers)
 		if signsIn := strings.HasPrefix(onwardAddress(start), "/auth/start"); !signsIn && (start.Code < 400 || start.Code >= 500) {

@@ -47,11 +47,10 @@ export interface GithubAccountStatus {
 
 export async function readGithubAccount(
   context: BrowserContext,
-  version: 1 | 2,
   options: { readonly origin?: string; readonly process?: DispatchProcess } = {}
 ): Promise<{ readonly status: number; readonly body: unknown; readonly text: string }> {
   const origin = options.origin ?? dispatchOrigin();
-  const response = await context.request.get(`${origin}/api/v${version}/me/github-account`, {
+  const response = await context.request.get(`${origin}/api/v2/me/github-account`, {
     headers: options.process === undefined ? {} : pinnedTo(options.process),
   });
   const text = await response.text();
@@ -68,14 +67,9 @@ export async function githubAccount(
   context: BrowserContext,
   options: { readonly origin?: string; readonly process?: DispatchProcess } = {}
 ): Promise<GithubAccountStatus> {
-  const [v1, v2] = await Promise.all([
-    readGithubAccount(context, 1, options),
-    readGithubAccount(context, 2, options),
-  ]);
-  expect(v1.status, `GET /api/v1/me/github-account: ${v1.text}`).toBe(200);
-  expect(v2.status, `GET /api/v2/me/github-account: ${v2.text}`).toBe(200);
-  expect(v2.body, "both API versions answer one account status").toEqual(v1.body);
-  return v1.body as GithubAccountStatus;
+  const account = await readGithubAccount(context, options);
+  expect(account.status, `GET /api/v2/me/github-account: ${account.text}`).toBe(200);
+  return account.body as GithubAccountStatus;
 }
 
 export async function expectLinked(

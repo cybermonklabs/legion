@@ -640,10 +640,7 @@ const SCOPED_BODY = [
     ),
   },
   {
-    match: routes([
-      ["POST", "/api/v1/me/push-subscriptions"],
-      ["POST", "/api/v2/me/push-subscriptions"],
-    ]),
+    match: routes([["POST", "/api/v2/me/push-subscriptions"]]),
     fields: exclusions([
       "endpoint keys.auth keys.p256dh",
       "the Web Push endpoint and keys the browser issued, not person-written prose",

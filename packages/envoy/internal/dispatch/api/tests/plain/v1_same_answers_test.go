@@ -640,14 +640,9 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 
 func v1HeaderIdentity(person string) string { return "header identity: " + person }
 
-var v1AnswerPrincipalStatus = map[string]int{"/api/v1/me/github-account": http.StatusOK}
-
 func checkV1AnswerStatus(t *testing.T, route core.ApiRouteForTest, drive apitest.RowDrive, credential apitest.DriveSend, path string, cut bool, response *httptest.ResponseRecorder) {
 	t.Helper()
 	want := drive.Status
-	if status, held := v1AnswerPrincipalStatus[route.Pattern]; held && credential.Who == v1HeaderIdentity(apitest.DrivePerson) {
-		want = status
-	}
 	if want == 0 {
 		want = http.StatusOK
 	}

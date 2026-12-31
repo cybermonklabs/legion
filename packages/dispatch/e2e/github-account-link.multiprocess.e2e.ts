@@ -487,14 +487,9 @@ test("email-only headers and owner-bearing machine tokens cannot link", async ({
       },
     };
     for (const [who, headers] of Object.entries(askers)) {
-      for (const version of [1, 2]) {
-        const status = await anonymous.get(`/api/v${version}/me/github-account`, { headers });
-        expect(
-          status.status(),
-          `${who}: GET /api/v${version}/me/github-account`
-        ).toBeGreaterThanOrEqual(400);
-        expect(status.status(), `${who}: GET /api/v${version}/me/github-account`).toBeLessThan(500);
-      }
+      const status = await anonymous.get("/api/v2/me/github-account", { headers });
+      expect(status.status(), `${who}: GET /api/v2/me/github-account`).toBeGreaterThanOrEqual(400);
+      expect(status.status(), `${who}: GET /api/v2/me/github-account`).toBeLessThan(500);
       const start = await anonymous.post("/auth/github/start", { headers, maxRedirects: 0 });
       expect(await start.text(), `${who}: POST /auth/github/start`).not.toContain(
         "/login/oauth/authorize"
@@ -954,8 +949,7 @@ async function expectTokensSealed(page: Page, traffic: PageTraffic) {
     "tables holding a token in the clear or merely encoded"
   ).toEqual([]);
   expect(logsHoldingTokens(tokens), "server logs holding a token").toEqual([]);
-  const status = await readGithubAccount(page.context(), 1);
-  const statusV2 = await readGithubAccount(page.context(), 2);
+  const status = await readGithubAccount(page.context());
   const content = await page.content();
   for (const token of tokens) {
     expect(
@@ -972,10 +966,7 @@ async function expectTokensSealed(page: Page, traffic: PageTraffic) {
       traffic.frames.filter((frame) => frame.includes(token)),
       "Dispatch socket frames carrying a token"
     ).toEqual([]);
-    expect(
-      status.text.includes(token) || statusV2.text.includes(token),
-      "the account status carries a token"
-    ).toBe(false);
+    expect(status.text.includes(token), "the account status carries a token").toBe(false);
     expect(content.includes(token), "the Settings page carries a token").toBe(false);
   }
   return tokens;
@@ -1181,7 +1172,7 @@ test("same subject reconnects after Dispatch logout", async ({ page }) => {
     .request.post("/auth/logout", { headers: { Origin: dispatchOrigin() } });
   expect(out.status(), "POST /auth/logout").toBe(200);
   expect(
-    (await readGithubAccount(page.context(), 1)).status,
+    (await readGithubAccount(page.context())).status,
     "the status after Dispatch sign-out: no session"
   ).toBe(401);
   await page.context().clearCookies();
@@ -1720,15 +1711,11 @@ iapTest.describe("signed IAP", () => {
               headers: { ...headers, ...pinnedTo(process) },
             });
             expect(whoami.status(), `${what} at IAP Dispatch ${process}: /auth/whoami`).toBe(401);
-            for (const version of [1, 2]) {
-              const status = await direct.get(`${origin}/api/v${version}/me/github-account`, {
-                headers,
-              });
-              expect(
-                status.status(),
-                `${what} at IAP Dispatch ${process}: /api/v${version}/me/github-account`
-              ).toBe(401);
-            }
+            const status = await direct.get(`${origin}/api/v2/me/github-account`, { headers });
+            expect(
+              status.status(),
+              `${what} at IAP Dispatch ${process}: /api/v2/me/github-account`
+            ).toBe(401);
             const start = await direct.post(`${origin}/auth/github/start`, {
               headers: { ...headers, Origin: iapPair.origin },
               maxRedirects: 0,
@@ -1740,7 +1727,7 @@ iapTest.describe("signed IAP", () => {
           }
         }
         const genuine = { "X-Goog-IAP-JWT-Assertion": await iapPair.mint("alice") };
-        const accepted = await direct.get(`${iapPair.processes.a}/api/v1/me/github-account`, {
+        const accepted = await direct.get(`${iapPair.processes.a}/api/v2/me/github-account`, {
           headers: genuine,
         });
         expect(accepted.status(), "the genuine assertion at the account status").toBe(200);

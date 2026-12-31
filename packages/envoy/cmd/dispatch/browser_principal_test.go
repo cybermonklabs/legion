@@ -24,10 +24,8 @@ func requireMachineRefused(t *testing.T, what string, handler http.Handler, b br
 		handler.ServeHTTP(response, request)
 		return response
 	}
-	for _, path := range []string{"/api/v1/me/github-account", "/api/v2/me/github-account"} {
-		if response := send(http.MethodGet, path); response.Code != http.StatusForbidden || errorCode(response) != "BROWSER_SIGN_IN_REQUIRED" {
-			t.Errorf("%s: GET %s: %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", what, path, response.Code, response.Body.String())
-		}
+	if response := send(http.MethodGet, githubAccountPath); response.Code != http.StatusForbidden || errorCode(response) != "BROWSER_SIGN_IN_REQUIRED" {
+		t.Errorf("%s: GET %s: %d %s, want 403 BROWSER_SIGN_IN_REQUIRED", what, githubAccountPath, response.Code, response.Body.String())
 	}
 	start := send(http.MethodPost, "/auth/github/start")
 	if start.Code != http.StatusForbidden || errorCode(start) != "BROWSER_SIGN_IN_REQUIRED" {
