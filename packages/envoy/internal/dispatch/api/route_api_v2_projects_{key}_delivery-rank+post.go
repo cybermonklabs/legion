@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -37,6 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.DeliveryRankOfAnotherProject, Code: apicode.ProjectScope},
 		},
 		RefusalForm: core.RefusalProblem,
+		Going:       goingapi.Declared{LeftOut: "it reads the delivery rank of the line its body names and changes nothing"},
 	}
 })
 

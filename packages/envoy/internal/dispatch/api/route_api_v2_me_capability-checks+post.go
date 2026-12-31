@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -61,6 +62,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal,
 			{Condition: apicode.CapabilityCallInvalid, Code: apicode.InvalidBody},
 		},
+		Going: goingapi.Declared{LeftOut: "it asks whether the caller's own credential may make a call and changes nothing"},
 	}
 })
 

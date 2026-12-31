@@ -522,3 +522,34 @@ func TestTheGoingCatalogueOffersNoRouteOnlyADaemonOrASessionMayWrite(t *testing.
 		t.Fatal("no served route refuses a caller for lack of an issue daemon's or a session's proof, so the walk checked nothing")
 	}
 }
+
+// TestTheGoingCatalogueOffersNoWriteOfARouteThatStoresNothing: a POST that computes an answer and
+// stores nothing changes nothing a person could approve, and the page's own record of a search hit
+// it opened is the page's to make, so the catalogue offers neither as a row of a plan. The walk
+// fails when no served route stores nothing, since it then checks nothing.
+func TestTheGoingCatalogueOffersNoWriteOfARouteThatStoresNothing(t *testing.T) {
+	t.Parallel()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	mounts := catalogue.Mounts()
+	walked := 0
+	for at := range served {
+		route := &served[at]
+		if route.Method == http.MethodGet || !core.ApiRouteStoresNothingForTest(route) {
+			continue
+		}
+		walked++
+		if mounts[[2]string{route.Method, route.Pattern}] {
+			t.Errorf("the catalogue offers %s %s as a write, which stores nothing", route.Method, route.Pattern)
+		}
+	}
+	if walked == 0 {
+		t.Fatal("no served route stores nothing, so the walk checked nothing")
+	}
+	if opened := [2]string{http.MethodPost, "/api/v2/search-records/{id}/opened-hits"}; mounts[opened] {
+		t.Errorf("the catalogue offers %s %s, the page's own record of a search hit it opened", opened[0], opened[1])
+	}
+}
