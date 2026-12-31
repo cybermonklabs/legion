@@ -40,6 +40,7 @@ func TestAPostThatWritesNothingStatesNoRequestKeyAndTakesNoKey(t *testing.T) {
 	t.Parallel()
 	readOnly := map[string]bool{
 		"POST /api/v2/projects/{key}/delivery-rank": false, "POST /api/v2/delivery-rank": false, "POST /api/v2/me/capability-checks": false,
+		"POST /api/v2/issues/{key}/asks/preflight": false, "POST /api/v2/artifacts/{id}/asks/preflight": false, "POST /api/v2/asks/{id}/preflight": false,
 	}
 	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		name := route.Method + " " + route.Pattern
