@@ -948,6 +948,26 @@ func (p *pod) sendBoth(t *testing.T, role string) {
 	p.tellRole(t, role)
 }
 
+// podWithRole starts an agent in its first turn with the role from Legion or, without one, a role that it takes, and
+// waits until the program has noted the role.
+func podWithRole(t *testing.T, legions string) (*pod, string) {
+	t.Helper()
+	p := newPodAs(t, legions, http.NotFoundHandler(), (*hub).begin)
+	testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
+	role := legions
+	if role == "" {
+		role = "lead"
+		var said map[string]any
+		require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
+	}
+	p.awaitRole(t, role)
+	testwait.Eventually(t, "the program to note that it has the role", func() bool {
+		own, err := readAsked(Settings{StateDir: p.state}.askedFile())
+		return err == nil && own.Session == hubSession
+	})
+	return p, role
+}
+
 // The program ended without a word. Messages come before the session's registration ends, and after it.
 func TestEachStartBringsTheWaitingMessages(t *testing.T) {
 	t.Parallel()
@@ -956,19 +976,7 @@ func TestEachStartBringsTheWaitingMessages(t *testing.T) {
 			for _, next := range []bool{false, true} {
 				t.Run(fmt.Sprintf("from Legion=%s, registration ended=%t, new conversation=%t", legions, ended, next), func(t *testing.T) {
 					t.Parallel()
-					p := newPodAs(t, legions, http.NotFoundHandler(), (*hub).begin)
-					testwait.Eventually(t, "the agent to be registered", func() bool { return p.registered(t).SessionID == hubSession })
-					role := legions
-					if role == "" {
-						role = "lead"
-						var said map[string]any
-						require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/role", map[string]any{"role": role}, &said))
-					}
-					p.awaitRole(t, role)
-					testwait.Eventually(t, "the program to note that it has the role", func() bool {
-						own, err := readAsked(Settings{StateDir: p.state}.askedFile())
-						return err == nil && own.Session == hubSession
-					})
+					p, role := podWithRole(t, legions)
 					p.killProgram(t)
 					p.sendBoth(t, role)
 					want := []string{"for the role", "for the session"}
@@ -998,6 +1006,35 @@ func TestEachStartBringsTheWaitingMessages(t *testing.T) {
 					require.Equal(t, want, waiting)
 				})
 			}
+		}
+	}
+}
+
+// The listener is killed and starts again while the program runs, or while the program is away too.
+func TestTheRoleAndTheMessagesStayWhenTheListenerRestarts(t *testing.T) {
+	t.Parallel()
+	for _, legions := range []string{"", legionsRole} {
+		for _, away := range []bool{false, true} {
+			t.Run(fmt.Sprintf("from Legion=%s, the program away=%t", legions, away), func(t *testing.T) {
+				t.Parallel()
+				p, role := podWithRole(t, legions)
+				if away {
+					p.killProgram(t)
+				}
+				p.sendBoth(t, role)
+				p.server.Restart(t)
+				p.sendBoth(t, role)
+				if away {
+					p.startProgram(t)
+				}
+				p.awaitWaiting(t, 4)
+				p.passes(t)
+				require.Equal(t, role, p.described(t).Role)
+				require.Equal(t, p.session, p.holder(t, role).Holder)
+				_, waiting := p.texts()
+				slices.Sort(waiting)
+				require.Equal(t, []string{"for the role", "for the role", "for the session", "for the session"}, waiting)
+			})
 		}
 	}
 }
