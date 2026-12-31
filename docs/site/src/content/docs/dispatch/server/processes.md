@@ -144,7 +144,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   Every login that can connect to the database can `LISTEN` to these channels.
   So such an answer holds only what the edits that are not stored yet delete, as numbers of a writer, a position and a length, and names who has the document open by kind and id alone.
   An answer that also said which block has an id now would carry typed words, because a writer can type an id (`:::ask{#some-words}`).
-  Only the count of the conditional edits that wait for one document takes the live processes from the named listener connections, not `server_processes`; it drops the rows of a process without such a connection.
+  The build before also finds the live processes by the names of their listener connections, so this build keeps those names.
 
 Awareness travels on both paths: a process sends each change on the bus and on `dispatch_doc_awareness`, so cursors cross to the build before, and between processes while the bus is down.
 A process numbers the states it sends (`n`), and a receiver drops one that it already heard from that sender, because a late copy could show a cursor again after its removal.
@@ -182,6 +182,7 @@ The maintenance sweep needs a timer because neither a deadline passing nor a pro
 
 **Each process holds its own database connections.**
 A process opens only the pools and listeners of its roles, at the default sizes or those its `DISPATCH_POOL_SIZE_*` settings give; [Roles](/legion/dispatch/running-dispatch/#roles) gives each pool's roles, default size and floor, and each role set's connections at the default sizes.
+A process with the `api` role also refuses to start where `DISPATCH_MEANING_SLOTS` gives it more [meaning slots](/legion/dispatch/server/search/#meaning-slots) than its shared pool has connections for; with that setting unset, such a process starts and logs a warning.
 The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the default pool sizes and the maximum connections of a process that runs all three roles.
 When clients leave while their requests' statements run, a process can hold more sessions than that until those statements end ([Dropped requests](/legion/dispatch/server/dropped-requests/)).
 
@@ -232,6 +233,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Routes.**
   Remove a route only in the release after the one that stops calling it, so callers still serving during a roll can use the previous build.
+  An `/api/v1` route is the exception: it may go in the release that moves its last caller.
+  A page loaded before that release then gets `410 API_V1_ENDED` for the route: it does not show what it reads there, and a write there is refused.
+  Such a page asks for a newer build when it gets the focus, and, until it has shown the notice, when it gets this answer: at most once a minute.
+  While both builds serve or the ask fails, a page that got this answer asks again each minute, ten times at most, and a later refusal starts ten more.
+  Once only the new build serves, the next ask shows the notice of a newer build.
+  `GET /api/v1/dashboard/builds` cannot go this way: a page of an earlier build that does not yet ask `GET /api/v2/dashboard-builds` reads it for the notice itself.
+  `packages/dispatch/e2e/two-builds.multiprocess.e2e.ts` excuses the content of such a visit alone, and only in an earlier release's page.
   A no-route answer closes its connection, because kube-proxy picks a process for each connection, not for each request: a retry on the same connection would reach the same build.
 
 - **Verified close.**
@@ -334,7 +342,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
 - **Stored documents: the room-state row.**
-  The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; this build's readers then read the stored history (`docs.ReadRoomHead` answers `Recorded` false).
+  The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; a reader must then read the stored history (`docs.ReadRoomHead`, which only a build with the tag `testhooks` holds, answers `Recorded` false).
   Keep the bounds rule (`historyReplaced`) beside the generation while such a build serves: it catches that build's rebuilds and history deletes, and its prunes while the head stays below a room's.
   One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell.
   `docs.ReadRoomHead` then answers `Recorded` true with the generation from before that prune, until this build prunes, rebuilds or deletes the history.

@@ -274,6 +274,7 @@ export type ModEvent =
       readonly kind: "rows-given-back"
       readonly uuids: readonly string[]
       readonly messageIds: readonly string[]
+      readonly tokens?: readonly string[]
     }
   | {
       readonly kind: "append"
@@ -556,6 +557,7 @@ export type ModResult =
 
 export interface ModHealthBody {
   readonly link: string
+  readonly sessionId?: string | undefined
 }
 
 export interface ModEventsBody {

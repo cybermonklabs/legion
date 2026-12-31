@@ -58,6 +58,7 @@ An external `DATABASE_URL` or `PLAYWRIGHT_BASE_URL` skips both rows.
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as
 `//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
+A spec of these groups that `browser-groups.bzl` does not list runs in the group that its name's hash, modulo the number of groups of its stack, picks: adding or deleting a real or stub group moves nearly every such spec of that stack to another group.
 
 `bazel build //packages/dispatch:e2e_population` writes `e2e_population.json`, the index that `e2e/tools/lane-cost.ts` and `e2e/tools/selection-replay.ts` read with `--population`: each target that runs a browser spec, with its label, identity tags, stack (`real` when its data holds the Dispatch server's binaries, else `stub`), Playwright projects and spec files, and each spec file with the targets that run it or the reason none does.
 `e2e/population.bzl` builds it from the rules the BUILD file has made, so it cannot drift from them, and `//packages/dispatch:e2e_all` is the test suite of every target that runs a spec.
@@ -121,6 +122,7 @@ For a historical head, run [`dispatch-doc-links.sh`](../../../scripts/e2e/docs/d
 
 `e2e/referenced-by-as-main.main-bundle.ts` draws each list of what references a node on this tree's dashboard and on the dashboard built at the merge base, on one seed against one server, and compares the two.
 No CI lane builds the merge base's dashboard, so no lane runs these rows and no listing of `e2e/playwright.config.ts` holds them; `e2e/main-bundle.config.ts` lists them.
+On a branch that removes a route that the merge base's dashboard still reads, that dashboard gets `410 API_V1_ENDED` and the rows cannot pass; they pass again once the removal is on `main`.
 Build the dashboard at the merge base in a worktree of its own (`bun install && bun run build:web` in its `packages/dispatch`), then run this from `packages/dispatch`:
 
 ```bash

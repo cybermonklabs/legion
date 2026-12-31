@@ -86,8 +86,8 @@ func TestTheDisplayWireOfAnImage(t *testing.T) {
 				t.Errorf("the display wire of %q in mode %d is\n\t%s\nwant\n\t%s", test.markdown, mode, encoded, test.want)
 			}
 		}
-		if wire := DisplayJSON(test.markdown, DisplayLatest); string(wire) != test.want {
-			t.Errorf("DisplayJSON(%q) = %s, want %s", test.markdown, wire, test.want)
+		if wire := DisplayJSONWithout(test.markdown, DisplayLatest, nil); string(wire) != test.want {
+			t.Errorf("DisplayJSONWithout(%q) = %s, want %s", test.markdown, wire, test.want)
 		}
 	}
 }
