@@ -141,7 +141,10 @@ func (e envoyEnvelope) valid() error {
 	return nil
 }
 
-const legionWakeSubject = "notifications.legion.wake"
+const (
+	legionSubjectPrefix = "notifications.legion."
+	legionWakeSubject   = legionSubjectPrefix + "wake"
+)
 
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {

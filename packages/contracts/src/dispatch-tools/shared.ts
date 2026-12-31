@@ -99,6 +99,17 @@ const ASK_OPTIONS_CONTRACT =
   "Offer only real choices within the constraints. Give each a label and consequence. Use no choices for a free-text question. " +
   "For a request for one action, you may offer Done and Can't as completion responses.";
 
+const ASK_BLOCK_FORM = `An ask block looks like this. The list at its end holds the options. Leave the list out if there are none.
+
+\`\`\`md
+:::ask{urgency="med"}
+The context, then the question.
+
+- First option: what it causes
+- Second option: what it causes
+:::
+\`\`\``;
+
 const RELEASE_ASK_OPTIONS = [
   {
     label: "Hold to Monday",
@@ -1578,6 +1589,7 @@ export {
   ARTIFACT_DOCUMENT_BYTES_ORDER,
   ARTIFACT_OWNER_AND_SOURCE_RULE,
   ARTIFACT_SOURCE_RULE,
+  ASK_BLOCK_FORM,
   ASK_BOUND_RULE,
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,
