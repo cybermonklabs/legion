@@ -1197,7 +1197,7 @@ func TestIssuePatchRefusesAnotherIssuesGitHubLinkRegardlessOfCase(t *testing.T) 
 		if response := patch(key, link); response.Code != http.StatusOK {
 			t.Fatalf("PATCH %s: status=%d body=%s, want 200", key, response.Code, response.Body.String())
 		}
-		links := apitest.ReadTestIssue(t, handler, key).ExternalLinks
+		links := apitest.ReadIssue(t, handler, key, "alice").ExternalLinks
 		if len(links) != 1 || links[0].URL != link {
 			t.Fatalf("%s links = %#v, want %s alone", key, links, link)
 		}
@@ -1219,7 +1219,7 @@ func TestIssuePatchRefusesAnotherIssuesGitHubLinkRegardlessOfCase(t *testing.T) 
 	} else if got := apitest.DecodeBody[struct{ Key string }](t, resolve); got.Key != keys[0] {
 		t.Errorf("resolve: got key %q, want %s", got.Key, keys[0])
 	}
-	if links := apitest.ReadTestIssue(t, handler, keys[1]).ExternalLinks; len(links) != 0 {
+	if links := apitest.ReadIssue(t, handler, keys[1], "alice").ExternalLinks; len(links) != 0 {
 		t.Errorf("%s links = %#v, want none after the refused patch", keys[1], links)
 	}
 	checkAccepted(keys[1], "https://github.com/Acme/Widgets/pull/201")
@@ -1275,7 +1275,7 @@ func TestIssuePatchKeepsItsOwnLinkWhenAnotherIssueHoldsAnOlderCaseVariant(t *tes
 		t.Fatalf("re-PATCH %s: status=%d body=%s, want 200", keys[0], response.Code, response.Body.String())
 	}
 	for i, want := range []string{held, other} {
-		links := apitest.ReadTestIssue(t, handler, keys[i]).ExternalLinks
+		links := apitest.ReadIssue(t, handler, keys[i], "alice").ExternalLinks
 		if len(links) != 1 || links[0].URL != want {
 			t.Errorf("%s links = %#v, want %s alone", keys[i], links, want)
 		}
@@ -1589,7 +1589,7 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 	}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("link %s to %s: status=%d body=%s", held, holder.Key, response.Code, response.Body.String())
 	}
-	sequence := apitest.ReadTestIssue(t, handler, patched.Key).LastSeq
+	sequence := apitest.ReadIssue(t, handler, patched.Key, "alice").LastSeq
 	for _, row := range []struct {
 		name       string
 		urls       []string
@@ -1607,10 +1607,10 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 		if code, text := testserver.RefusalOf(t, answer); answer.Code != row.status || code != row.code || text != row.text {
 			t.Errorf("%s: answered %d %s %q, want %d %s %q", row.name, answer.Code, code, text, row.status, row.code, row.text)
 		}
-		if after := apitest.ReadTestIssue(t, handler, patched.Key); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
+		if after := apitest.ReadIssue(t, handler, patched.Key, "alice"); len(after.ExternalLinks) != 0 || after.LastSeq != sequence {
 			t.Errorf("%s: %s holds links %#v at last_seq %d, want none at %d", row.name, patched.Key, after.ExternalLinks, after.LastSeq, sequence)
 		}
-		if links := apitest.ReadTestIssue(t, handler, holder.Key).ExternalLinks; len(links) != 1 || links[0].URL != held {
+		if links := apitest.ReadIssue(t, handler, holder.Key, "alice").ExternalLinks; len(links) != 1 || links[0].URL != held {
 			t.Errorf("%s: %s holds links %#v, want %s alone", row.name, holder.Key, links, held)
 		}
 	}

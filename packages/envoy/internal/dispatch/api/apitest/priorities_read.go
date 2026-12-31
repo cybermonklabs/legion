@@ -57,7 +57,7 @@ func SeedPriorityIssue(t *testing.T, handler http.Handler, project, title, statu
 	if len(advances) > 0 {
 		body["advances"] = advances
 	}
-	key := CreateAdvancingIssue(t, handler, body, "alice").Key
+	key := CreateIssue(t, handler, body, "alice").Key
 	if status != "" {
 		MoveTestIssue(t, handler, key, status, "alice")
 	}
