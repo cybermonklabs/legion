@@ -325,7 +325,8 @@ func ctxDelete(raw any, path string) bool {
 
 // subIssuesDelivery is a sub_issues delivery of the action, as GitHub sends one where both issues
 // are in the delivery's repository: octokit/webhooks holds no sub_issues example, so its parent is
-// the issue of octokit's issues opened example and its sub-issue that issue numbered 2.
+// the issue of octokit's issues opened example and its sub-issue that issue numbered 2. Its
+// installation is recordedInstallation's, as GitHub sends one to an App.
 func subIssuesDelivery(t *testing.T, action string) []byte {
 	t.Helper()
 	opened := githubFixtureBody(t, "recorded/issues-opened.json")
@@ -338,12 +339,25 @@ func subIssuesDelivery(t *testing.T, action string) []byte {
 	issue, _ := parent["issue"].(map[string]any)
 	body, err := json.Marshal(map[string]any{
 		"action": action, "parent_issue_id": issue["id"], "parent_issue": issue, "sub_issue_id": child["id"], "sub_issue": child,
-		"repository": parent["repository"], "sender": parent["sender"],
+		"repository": parent["repository"], "sender": parent["sender"], "installation": recordedInstallation(t),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return body
+}
+
+// recordedInstallation is the installation of octokit's recorded review comment example, as GitHub
+// sends one to an App. octokit's issue comment and issues examples hold none, and a check that an
+// envelope carries the delivery's installation.id cannot fail on a delivery without one.
+func recordedInstallation(t *testing.T) map[string]any {
+	t.Helper()
+	body, _ := decodeNumbers(t, githubFixtureBody(t, "recorded/pull_request_review_comment-created.json")).(map[string]any)
+	installation, ok := body["installation"].(map[string]any)
+	if !ok || installation["id"] == nil {
+		t.Fatal("octokit's recorded review comment holds no installation id")
+	}
+	return installation
 }
 
 type ctxKindRow struct {
@@ -357,7 +371,9 @@ type ctxKindRow struct {
 
 func ctxKindRows(t *testing.T) []ctxKindRow {
 	t.Helper()
-	comment := githubFixtureBody(t, "recorded/issue_comment-created.json")
+	comment := ctxVariant(t, githubFixtureBody(t, "recorded/issue_comment-created.json"), func(body map[string]any) {
+		body["installation"] = recordedInstallation(t)
+	})
 	return []ctxKindRow{
 		{"an issue opened", "issues", githubFixtureBody(t, "recorded/issues-opened.json"), "issues", []string{"issue.1"}, "issue.number", "issue.id"},
 		{"an issue comment", "issue_comment", comment, "issue_comment", []string{"issue.1.comment"}, "issue.number", "comment.id"},
@@ -449,8 +465,8 @@ func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 			case "sub_issue":
 				absent = append(absent, "parent_issue", "parent_issue_id")
 			}
-			// Unread fields that only some deliveries hold: the sub-issue's repository, and the
-			// variant's installation node id and pull request url.
+			// Unread fields that only some deliveries hold: the sub-issue's repository, the
+			// installation's node id, and an issue's pull request url.
 			for _, path := range []string{"sub_issue_repo", "installation.node_id", side + ".pull_request.url"} {
 				if _, ok := ctxPick(raw, path); ok {
 					absent = append(absent, path)
