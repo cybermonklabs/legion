@@ -2,6 +2,7 @@ package accountgate_test
 
 import (
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -227,7 +228,8 @@ func (s *stack) requireStillWaiting(now *clocktest.Fake, ended <-chan error, ser
 
 // A deploy waits for each server that nothing holds and that the StatefulSet still gives its pod template,
 // also for one without a pod. The proofs are gone before it waits. It does not wait for a server that the
-// setting holds. After ten minutes it fails, and the next deploy compares.
+// setting holds. An answer of the API server that says to ask again does not end the wait, and it goes on
+// while the controller has not seen the last write. After ten minutes it fails, and the next deploy compares.
 func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -247,7 +249,15 @@ func TestAccountGateCompareWaitsForTheServersThatNothingHolds(t *testing.T) {
 	s.Take(2, second)
 	now.Advance(time.Minute)
 	s.requireStillWaiting(now, ended, one, two)
+	s.Refuse("GET", "statefulsets", accountgatetest.Namespace, accountgatetest.StatefulSet, http.StatusServiceUnavailable)
+	now.Advance(time.Minute)
+	s.requireStillWaiting(now, ended, one, two)
+	s.Refuse("GET", "statefulsets", accountgatetest.Namespace, accountgatetest.StatefulSet, 0)
 	s.Take(1, second)
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Generation++ })
+	now.Advance(time.Minute)
+	s.requireStillWaiting(now, ended, one, two)
+	s.ChangeSet(func(set *appsv1.StatefulSet) { set.Status.ObservedGeneration = set.Generation })
 	now.Advance(time.Minute)
 	require.NoError(t, <-ended)
 	held := s.lines[len(s.lines)-1]
