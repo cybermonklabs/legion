@@ -256,7 +256,6 @@ func TestAPassLeavesAQueuedRootThatAStopMarksAfterItsRead(t *testing.T) {
 	}
 }
 
-// A paused project adopts nothing. Its resume settles the trees again, so nothing stays owed for the pause.
 type passAtTheDebt struct{ pass func() }
 
 func (p *passAtTheDebt) Owe(uint64) {
@@ -291,6 +290,7 @@ func TestAPassThatBeginsAsASettlementTellsItsDebtPaysForNoAdoption(t *testing.T)
 	}
 }
 
+// A paused project adopts nothing. Its resume settles the trees again, so nothing stays owed for the pause.
 func TestASettlementOfAPausedProjectOwesNoAdoption(t *testing.T) {
 	t.Parallel()
 	const root, tree = "LEGION-168", "LEGION-200"
