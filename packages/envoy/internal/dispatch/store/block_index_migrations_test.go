@@ -212,6 +212,9 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 		t.Fatalf("migrate through %d: %v", blockGrammarSeed, err)
 	}
 
+	if _, err := store.Pool.Exec(ctx, `delete from block_grammar_owed where kind = 'ask' and id = $1`, blockAsk); err != nil {
+		t.Fatalf("simulate the seed omitting one old ask: %v", err)
+	}
 	owed := assertOwedIn(t, store, "block_grammar_owed",
 		owedSource{"comment", blockComment}, owedSource{"comment", raced},
 		owedSource{"ask", blockAsk}, owedSource{"message", blockMessage})
