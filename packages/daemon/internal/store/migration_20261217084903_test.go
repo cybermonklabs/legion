@@ -164,8 +164,11 @@ func checkWaysBackLeaveTheReleaseBefore(t *testing.T, rolledBack *Store, head []
 	for _, line := range kept {
 		want[line] = true
 	}
-	got := slices.DeleteFunc(schemaShape(t, rolledBack), severalMergesRollbackResidue)
-	expected := slices.DeleteFunc(slices.Sorted(maps.Keys(want)), severalMergesRollbackResidue)
+	ignoreResidue := func(line string) bool {
+		return severalMergesRollbackResidue(line) && !made[line]
+	}
+	got := slices.DeleteFunc(schemaShape(t, rolledBack), ignoreResidue)
+	expected := slices.DeleteFunc(slices.Sorted(maps.Keys(want)), ignoreResidue)
 	if extra, missing := shapeDiff(got, expected); len(extra)+len(missing) != 0 {
 		t.Fatalf("the ways back above %d left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", below, extra, missing)
 	}
