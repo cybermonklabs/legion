@@ -4030,6 +4030,26 @@ test("a message that the launcher's agent has not taken says that it waits, unti
   expect(drawnTurns()[0]).toBe(history.message.id);
 });
 
+test.each([
+  ["reach back past it", 61_000, true],
+  ["start too close to it", 59_000, false],
+] as const)(
+  "a page that did not send a message to the launcher's agent says that it waits only when its loaded rows %s",
+  async (_, before, says) => {
+    const waits = "The agent has not read this yet. It waits until the agent can take it.";
+    const body = "Start an agent on the cache costs";
+    const { stored, view } = await steerBeforeLater("not-taken-elsewhere", body, {});
+    await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
+    await screen.findByText(waits);
+
+    const older = userFrame(1, stored - before, "An older message");
+    reloadWith(view, [older], { conversation: "reset:log-1" });
+    await screen.findByText("An older message");
+    await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryAllByText(waits)).toHaveLength(says ? 1 : 0));
+  }
+);
+
 test("a page whose loaded rows start after an accepted Send was stored claims nothing about its accept, and once its session is not listed says only that Dispatch does not know whether the agent read it", async () => {
   const id = "rows-after-send";
   const body = "Start an agent on the cache costs";
