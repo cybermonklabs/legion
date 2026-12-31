@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestParentApprovalNamesAnUnreadableStoredVersion(t *testing.T) {
@@ -33,8 +34,10 @@ func TestParentApprovalNamesAnUnreadableStoredVersion(t *testing.T) {
 // document, a request for one and a parent's approval each read the requirements that the tasks of
 // its selected plan name. A stored plan outside the document schema, here one nested too deep,
 // makes each 409 DOC_SCHEMA as a problem, and none leaves a review.
+//
+//nolint:paralleltest // it makes the process create what the manifest stages (pmdoc.CreateStagedForTest).
 func TestAnApprovalOverASelectedPlanOutsideTheSchemaIsRefused(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	f := testserver.NewParentApprovalFixture(t)
 	child := f.Child(t, f.ParentRequirementRef())
 	verification := f.Verification(t, child.Key, f.Check("carried", apitest.ParentApprovalReadCheck)).Artifact.ID

@@ -48,7 +48,7 @@ import (
 //
 // Red controls (approval-commit dir): rc0 returnUncarriedTaskHeads does nothing (the stale rows
 // and case 9b fail); rc0w the settler does not call it (the stale rows fail before the direct
-// call, and case 9b finds no retry mark); rc1 an APPROVED
+// call, and case 9b finds no waiting mark); rc1 an APPROVED
 // write-access review at the head keeps the pass (case 1 fails); rc2 a dismissal or a request for
 // changes at the head returns the delivery (cases 5 and 6 fail); rc3 a pull request off the
 // default branch returns the delivery (case 4 fails); rc4 every moved head counts as ordinary
