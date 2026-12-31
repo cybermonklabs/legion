@@ -467,8 +467,9 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // forms-index settle, the path of refs_result_forms_relay, runs with no error; the head
 // holds the block-index lease and the moved posts' (docs.MovedPostsLease) for a tick each, which log
 // no error; the only errors the head logs are the failed builds of the indexes that its set still
-// owes on a dropped message table (store.OwableIndexes), which a release before the deletion release
-// retires; and no undefined_table error for comment_block_texts_owed joins the test server's
+// owes on a dropped message table (store.OwableIndexes), and that such a build is overdue
+// (api.IndexBuildOverdueAfter), which a release before the deletion release retires; and no
+// undefined_table error for comment_block_texts_owed joins the test server's
 // Postgres log. Production changes that fail it: a copy pass that reads a message table before its
 // done record, whose step-off boot fails on the dropped schema; a read that gives less where no
 // message table stands.
@@ -589,7 +590,8 @@ func droppedSchemaOwedBuilds(t *testing.T, database *store.Store) []string {
 	var builds []string
 	for _, index := range owable {
 		if dropped.MatchString(index.Table) {
-			builds = append(builds, fmt.Sprintf("msg=%q index=%s table=%s.%s sqlstate=42P01 ", indexBuildFailedLine, index.Name(), index.Schema, index.Table))
+			build := fmt.Sprintf("index=%s table=%s.%s ", index.Name(), index.Schema, index.Table)
+			builds = append(builds, fmt.Sprintf("msg=%q %ssqlstate=42P01 ", indexBuildFailedLine, build), fmt.Sprintf("msg=%q %sowed_since=", indexBuildOverdueLine, build))
 		}
 	}
 	return builds

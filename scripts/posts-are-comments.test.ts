@@ -21,6 +21,12 @@ const MESSAGE_ROUTES = [
 const LEFT_OUT = {
   "e2e/daemon-writes.ts": ["dispatch_message"],
   "e2e/dispatch-historical-search-two-builds.sh": ["issues/$meaning_key/messages"],
+  "e2e/dispatch-references-two-builds.sh": [
+    "issues/$pub2_key/messages",
+    "issues/$pub2_key/messages",
+    "issues/$pub2_key/messages",
+    "issues/$pub1_key/messages",
+  ],
 };
 
 function messageRoutesIn(source: string): string[] {
@@ -28,7 +34,7 @@ function messageRoutesIn(source: string): string[] {
 }
 
 // If this test fails because it is brittle, delete it.
-test("no script posts at a message route, but the one that starts an older build", async () => {
+test("no script posts at a message route, but those that start an older build", async () => {
   const scripts = [...SOURCES.scanSync(SCRIPTS)].filter(
     (file) => !NO_SCRIPT.test(file) && resolve(SCRIPTS, file) !== import.meta.path
   );
