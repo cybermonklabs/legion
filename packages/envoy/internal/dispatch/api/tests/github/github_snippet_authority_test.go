@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -574,20 +575,15 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				rig.github.denied["ghs_authority"] = row.fail
 				rig.github.mu.Unlock()
 			}
-			joined := make(chan struct{}, 2)
+			lost := make(chan struct{}, 1)
 			if refreshJoined != nil {
 				refreshJoined.Armed.Store(true)
 			}
 			for _, served := range rig.servers {
-				(*core.GitHubSnippetFilesJoinedForTest(api.ServerGithubSnippetsForTest(served))) = func(key string) {
-					if strings.HasPrefix(key, "visibility ") {
-						joined <- struct{}{}
-					}
-				}
 				(*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(served))) = func(key string) {
 					if strings.HasPrefix(key, "visibility ") {
 						select {
-						case joined <- struct{}{}:
+						case lost <- struct{}{}:
 						default:
 						}
 					}
@@ -605,20 +601,22 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				elapsed  time.Duration
 			}
 			responses := make(chan result, 2)
-			start := func(process int) *core.AuthTimeForTest {
+			start := func(process int) (*core.AuthTimeForTest, uint64) {
 				request := apitest.NewDispatchRequest(t, http.MethodGet, apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12), nil, "alice")
 				carried := make(chan *core.AuthTimeForTest, 1)
 				handler := api.ServerTimeAuthForTest(rig.servers[process], func(w http.ResponseWriter, r *http.Request) {
 					carried <- core.AuthTimeOfForTest(r.Context())
 					rig.handlers[process].ServeHTTP(w, r)
 				})
+				readers := make(chan uint64, 1)
 				go func() {
+					readers <- goroutinetest.ID()
 					response := httptest.NewRecorder()
 					began := time.Now()
 					handler(response, request)
 					responses <- result{process, response, time.Since(began)}
 				}()
-				return testwait.Receive(t, "the request's access timer", carried)
+				return testwait.Receive(t, "the request's access timer", carried), <-readers
 			}
 			var arrived <-chan struct{}
 			var release func()
@@ -629,7 +627,8 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				arrived, release = rig.github.Hold(hold)
 			}
 			defer release()
-			timers := []*core.AuthTimeForTest{start(0)}
+			timer, _ := start(0)
+			timers := []*core.AuthTimeForTest{timer}
 			testwait.Receive(t, "the request's GitHub call or authority recheck statement", arrived)
 			want := []int64{1, 0}
 			if row.shared {
@@ -637,12 +636,21 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				if row.otherProcess {
 					process = 1
 				}
-				timers = append(timers, start(process))
+				timer, reader := start(process)
+				timers = append(timers, timer)
 				want[process]++
-				if refreshJoined != nil {
+				switch {
+				case refreshJoined != nil:
 					testwait.Receive(t, "the second request to await the held refresh", refreshJoined.Reached)
-				} else {
-					testwait.Receive(t, "the second request to join the held recheck", joined)
+				case row.otherProcess:
+					testwait.Receive(t, "the second process to lose the held recheck's claim", lost)
+				default:
+					apitest.AwaitParked(t, "the second request", reader, "select", "(*GitHubSnippetFiles).Shared", func() string {
+						if len(responses) > 0 {
+							return "a request was answered while GitHub held the recheck"
+						}
+						return ""
+					})
 				}
 			}
 			for _, served := range rig.servers {
