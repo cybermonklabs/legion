@@ -63,13 +63,18 @@ function readRepetition(cases: readonly PolicyCase[], repetition: number): Repet
     eligible++;
     if (attempt.agreed === false) disagreements++;
   }
-  return { repetition, eligible, disagreements, agreement: fraction(eligible - disagreements, eligible) };
+  return {
+    repetition,
+    eligible,
+    disagreements,
+    agreement: fraction(eligible - disagreements, eligible),
+  };
 }
 
 export function scorePolicyRound(
   input: readonly PolicyCase[],
   kind: RoundKind,
-  minimumAnswers: number,
+  minimumAnswers: number
 ): PolicyRound {
   if (!Number.isSafeInteger(minimumAnswers) || minimumAnswers < 1) {
     throw new RangeError("The configured minimum answer count must be a positive integer");
@@ -84,7 +89,9 @@ export function scorePolicyRound(
     }
     caseIds.add(row.caseId);
     if (repetitions < 3 || row.attempts.length !== repetitions) {
-      throw new Error(`${row.caseId}: expected the same three or more independent judgements per case`);
+      throw new Error(
+        `${row.caseId}: expected the same three or more independent judgements per case`
+      );
     }
     for (const attempt of row.attempts) {
       if (!attempt.sessionId || sessionIds.has(attempt.sessionId)) {
@@ -101,12 +108,14 @@ export function scorePolicyRound(
     }
   }
   const { eligible, disagreements, agreement } = readRepetition(cases, 0);
-  const upperDisagreement = eligible === 0 ? null : clopperPearsonUpper(disagreements, eligible, DEFAULT_CONFIDENCE);
-  const state: RoundState = eligible < minimumAnswers
-    ? "unmeasured"
-    : upperDisagreement !== null && upperDisagreement <= DISAGREEMENT_LIMIT
-      ? "met"
-      : "unmet";
+  const upperDisagreement =
+    eligible === 0 ? null : clopperPearsonUpper(disagreements, eligible, DEFAULT_CONFIDENCE);
+  const state: RoundState =
+    eligible < minimumAnswers
+      ? "unmeasured"
+      : upperDisagreement !== null && upperDisagreement <= DISAGREEMENT_LIMIT
+        ? "met"
+        : "unmet";
   const baselineCount = cases.filter((row) => row.baselineAgreed !== null).length;
   const baselineMatches = cases.filter((row) => row.baselineAgreed === true).length;
   return {
@@ -129,10 +138,19 @@ export function scorePolicyRound(
       absent: cases.length - baselineCount,
       agreement: fraction(baselineMatches, baselineCount),
     },
-    repeatSpread: Array.from({ length: repetitions }, (_, repetition) => readRepetition(cases, repetition)),
-    unstableCases: cases.filter(({ attempts: [first, ...rest] }) => rest.some((attempt) =>
-      attempt.verdict !== first.verdict || attempt.decision !== first.decision || attempt.agreed !== first.agreed
-    )).map((row) => row.caseId),
+    repeatSpread: Array.from({ length: repetitions }, (_, repetition) =>
+      readRepetition(cases, repetition)
+    ),
+    unstableCases: cases
+      .filter(({ attempts: [first, ...rest] }) =>
+        rest.some(
+          (attempt) =>
+            attempt.verdict !== first.verdict ||
+            attempt.decision !== first.decision ||
+            attempt.agreed !== first.agreed
+        )
+      )
+      .map((row) => row.caseId),
     sampledCases: cases.filter((row) => row.sampled).map((row) => row.caseId),
     cases,
   };

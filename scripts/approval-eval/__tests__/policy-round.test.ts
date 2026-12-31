@@ -43,7 +43,7 @@ describe("round outcomes", () => {
     const report = scorePolicyRound(
       [{ ...approvals(1)[0], attempts: [hold("first"), hold("second"), hold("third")] }],
       "approvals",
-      20,
+      20
     );
     expect(report.total).toBe(1);
     expect(report.eligible).toBe(0);
@@ -79,7 +79,13 @@ test("reports the question baseline and counts absent recommendations separately
     attempts: [act(`${index}:1`), act(`${index}:2`), act(`${index}:3`)],
   }));
   const report = scorePolicyRound(questions, "questions", 20);
-  expect(report.baseline).toEqual({ name: "recommendation", matched: 1, counted: 2, absent: 1, agreement: 0.5 });
+  expect(report.baseline).toEqual({
+    name: "recommendation",
+    matched: 1,
+    counted: 2,
+    absent: 1,
+    agreement: 0.5,
+  });
 });
 
 test("a failed or reused independent session cannot supply a measured round", () => {

@@ -87,9 +87,7 @@ export function c8UnknownCounts(
 }
 
 function atDecisionRequest(row: CaseRow): CaseRow {
-  return row.decisionRequestedAt
-    ? { ...row, answeredAt: row.decisionRequestedAt }
-    : row;
+  return row.decisionRequestedAt ? { ...row, answeredAt: row.decisionRequestedAt } : row;
 }
 
 /** Both the measured packet and its dating negative control enter this exact builder. */
@@ -326,7 +324,10 @@ export async function runC8(argv: string[]): Promise<number> {
     if (!row) throw new Error(`Draw names missing case ${id}`);
     if (Date.parse(row.answeredAt) < Date.parse(values.cut ?? ""))
       throw new Error(`Draw includes pre-cut case ${id}`);
-    if (!row.decisionRequestedAt || !(Date.parse(row.decisionRequestedAt) < Date.parse(row.answeredAt)))
+    if (
+      !row.decisionRequestedAt ||
+      !(Date.parse(row.decisionRequestedAt) < Date.parse(row.answeredAt))
+    )
       throw new Error(`Case ${id} has no dated request for this decision. Rebuild the corpus.`);
     return row;
   });
