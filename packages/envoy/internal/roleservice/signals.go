@@ -25,7 +25,7 @@ type Signals struct {
 	side                  *metrics.FixedGauge
 	passedOver, ended     *metrics.FixedCounter
 	unreadableRecords     *metrics.FixedCounter
-	foreign               *metrics.FixedCounter
+	foreign, unplaced     *metrics.FixedCounter
 }
 
 // NewSignals registers the series. A process calls it once.
@@ -52,6 +52,8 @@ func NewSignals(registry *metrics.Registry) *Signals {
 			}),
 		foreign: registry.NewFixedCounter("envoy_role_service_foreign_messages_total",
 			"Messages that are none of the service's: replaced by the last good value of a record, or deleted from a mailbox"),
+		unplaced: registry.NewFixedCounter("envoy_role_service_unplaced_messages_total",
+			"Role messages that were stored though their projects cannot be read, so that nobody gets them"),
 		unreadableRecords: registry.NewFixedCounter("envoy_role_service_unreadable_records_total",
 			"Reads of a record that the store cannot return, of which no good value is left, or that this release cannot decode, and of a lease or a group's record that is older than one that was seen"),
 	}

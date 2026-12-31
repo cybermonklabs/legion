@@ -17,6 +17,47 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
+func TestAStoredMessageThatNobodyMaySeeRaisesItsAlarmAtOnce(t *testing.T) {
+	const series = "envoy_role_service_unplaced_messages_total"
+	s := newPassScene(t)
+	const nobodys = `{"id":1,"type":"comment.created","actor":{"kind":"user","id":"alice"},"payload":{"body":"a private word"}}`
+	sends := func(engine *roleservice.Engine, id, payload, want string) {
+		t.Helper()
+		answer, err := engine.Send(t.Context(), dispatch, roleservice.SendRequest{
+			Role: "reviewer", Project: "ACME", ID: id, Origin: "envoy.roles.v1.send.dispatch.x", Mode: rolelease.ModeOrdinary,
+			Envelope: envelopeOf(t, func(item *contracts.Envelope) {
+				item.Source, item.SourceSession, item.EventID, item.Payload = "dispatch", "ses_of_dispatch", "event-of-"+id, payload
+			}),
+		})
+		if err != nil || answer.Result != want {
+			t.Fatalf("Send = %+v (%v), want %s", answer, err, want)
+		}
+	}
+	sends(s.engine, "placed", eventOn("ACME-4", "comment.created", `{}`), rolelease.SendStored)
+	full := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Mail.Put" {
+			return errors.New("the stream is full")
+		}
+		return do()
+	}))
+	sends(full, "unplaced", nobodys, rolelease.SendUnavailable)
+	s.wants(series, 0)
+	for range 2 {
+		sends(s.engine, "unplaced", nobodys, rolelease.SendStored)
+	}
+	s.wants(series, 1)
+	for _, word := range []string{"role=ACME.reviewer", "event_id=event-of-unplaced", "caller=ses_of_dispatch"} {
+		if n := strings.Count(s.log.String(), word); n != 1 {
+			t.Errorf("the log has %q %d times, want once:\n%s", word, n, &s.log)
+		}
+	}
+	for _, text := range []string{"private word", "please look"} {
+		if strings.Contains(s.log.String(), text) {
+			t.Errorf("the log shows the text of the message:\n%s", &s.log)
+		}
+	}
+}
+
 func plainScene(t *testing.T) *scene { return newScene(t, t.Name()) }
 
 func waiting(_ *testing.T, s *scene) int { return len(s.world.Mail.Stored()) }

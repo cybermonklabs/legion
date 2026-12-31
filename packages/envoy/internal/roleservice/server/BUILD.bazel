@@ -62,6 +62,7 @@ go_test(
         "-test.skip",
         anchored(PLAIN_CASES),
     ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":server"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -141,4 +142,10 @@ go_test_part(
         }.items()
     ])},
     services = ["postgres"],
+)
+
+# keep
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
 )
