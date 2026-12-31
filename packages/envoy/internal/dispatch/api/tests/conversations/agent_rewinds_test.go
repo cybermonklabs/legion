@@ -90,7 +90,7 @@ func TestAMarkThatDispatchCannotStoreIsSaid(t *testing.T) {
 	var gone []string
 	source := rewindSource{Source: agentstream.NewMemory(), takeBack: func(context.Context) ([]string, error) { return gone, nil }}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, EnvoyURL: withdrawalListenerURL(t)})
-	gone = []string{testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession)}
+	gone = []string{testserver.SendWithdrawalMessage(t, handler, "", apitest.InterruptTestSession).ID}
 	apitest.SeedExec(t, database, "refuse every mark", `alter table message_deliveries add check (withdrawn_at is null)`)
 	response := takeBack(t, handler, map[string]any{"cursor": "before:1", "seq": 1})
 	got := apitest.DecodeBody[conversations.AgentRewindResponseForTest](t, response)
