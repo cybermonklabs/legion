@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1032,11 +1033,15 @@ func busInRows(t *testing.T) (string, int) {
 // events.bus. Its one insert into events.bus_in of every case's messages reaches events.bus, each
 // row with one written_at, the store's clock at the insert, and reaches every typed table, through
 // views that insert as their definer; the same insert again is each row again, as a delivery the
-// bus made again must be. The sleep view on events.bus (Store.HoldAcks) still holds the reader's
-// insert, and so its acknowledgement, until the stream delivers the message again, and that second
-// delivery is a row too.
+// bus made again must be. Each view on that way, events.bus_in's and each into a typed table, is
+// stored as the migrations left it with the schema login as its definer: a view made without its
+// DEFINER clause is stored with no SQL SECURITY and still passes the insert, under no login's right
+// to insert, so the insert's arrival cannot show the missing clause. The sleep view on events.bus
+// (Store.HoldAcks) still holds the reader's insert, and so its acknowledgement, until the stream
+// delivers the message again, and that second delivery is a row too.
 // Control: events.bus_in's view given a definer that may not insert into events.bus refuses the
-// same insert (ACCESS_DENIED), so the definer's rights are what carry it.
+// same insert (ACCESS_DENIED), so the definer's rights are what carry it. The control sets the
+// view's definer itself, so the stored definers are read before it.
 func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()
@@ -1067,6 +1072,33 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 		if rows := count(t, store, "SELECT count() FROM events."+table+" WHERE written_at >= toDateTime64('"+began+"', 3, 'UTC')"); rows == 0 {
 			t.Errorf("events.%s holds no row of legion_bus_writer's insert into events.bus_in", table)
 		}
+	}
+	// The definers of the views on the insert's way, read as the migrations left them, before the
+	// control below sets one: events.bus_in's view into events.bus, and each view into a typed table.
+	definer := "DEFINER = " + telemetrytest.Schema.User + " SQL SECURITY DEFINER"
+	into := regexp.MustCompile("^CREATE MATERIALIZED VIEW \\S+ TO `?events`?\\.`?(\\w+)`?")
+	reached, undefined := map[string]bool{}, []string{}
+	for line := range strings.Lines(store.Query(t, telemetrytest.Admin, "SELECT name, create_table_query FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' ORDER BY name")) {
+		name, statement, _ := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		target := into.FindStringSubmatch(statement)
+		if target == nil {
+			continue
+		}
+		if _, typed := telemetrytest.TypedTables[target[1]]; !typed && target[1] != "bus" {
+			continue
+		}
+		reached[target[1]] = true
+		if !strings.Contains(statement, " "+definer+" ") {
+			undefined = append(undefined, name)
+		}
+	}
+	for _, table := range append([]string{"bus"}, slices.Sorted(maps.Keys(telemetrytest.TypedTables))...) {
+		if !reached[table] {
+			t.Errorf("UNKNOWN: no materialized view of events writes into events.%s, so the definers on legion_bus_writer's way there were not read", table)
+		}
+	}
+	if len(undefined) > 0 {
+		t.Errorf("of the views legion_bus_writer's insert passes through, these are not stored with %s: %v", definer, undefined)
 	}
 	// The same insert again, as the reader makes it for a batch the bus delivered again: each of its
 	// rows is a row of events.bus again, since no table of the store drops a block as a copy.

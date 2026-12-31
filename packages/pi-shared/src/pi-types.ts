@@ -63,6 +63,7 @@ export interface SessionContext {
     readonly getSessionFile: () => string | undefined;
     readonly ensureOnDisk: () => Promise<void>;
     readonly getBranch?: () => readonly unknown[];
+    readonly getBranchView?: () => readonly unknown[];
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
