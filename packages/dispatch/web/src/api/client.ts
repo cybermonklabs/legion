@@ -493,6 +493,10 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+export function isMissingOrForbidden(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.status === 404);
+}
+
 export function isRetryableQueryError(error: unknown): boolean {
   return (
     !isUnauthorized(error) &&

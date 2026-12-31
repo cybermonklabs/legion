@@ -2,18 +2,29 @@ import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { onFakeClock } from "../../__tests__/fake-clock";
 import { holdFrames, nextFrame } from "../../__tests__/frames";
-import { installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
+import { answerThreadReads } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
-import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
+import {
+  agentMessagesQuery,
+  askThreadQuery,
+  inboxQuery,
+  inboxThreadsQuery,
+  issueQuery,
+} from "../../api/queries";
 import type {
   Agent,
   Comment,
+  CommentRead,
   IssueDetails,
   Message,
   MessageRead,
@@ -31,13 +42,13 @@ import {
   PageReadTogether,
   usePageReadsPending,
 } from "../refs/reference-reads-together";
-import { commentQuery, useReferenceQuery } from "../refs/reference-target";
+import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { useSelectionBarKeys } from "../threads/quote-reply";
-import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { agentRow, plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
@@ -1540,6 +1551,84 @@ test("an Inbox message item reads its own conversation, not the issue's messages
   expect(wide).not.toHaveBeenCalled();
   expect(conversation.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", root.id]);
 });
+
+const LATE_REPLY = {
+  body: "A reply nobody has seen.",
+  created_at: "2026-10-12T01:00:00Z",
+} as const;
+
+const LATE_REPLY_READS = {
+  ask: (late: boolean) => ({
+    ...askRead(answeredAsk()),
+    replies: late ? [comment("late", LATE_REPLY.body, LATE_REPLY)] : [],
+  }),
+  comment: (late: boolean) => ({
+    comment: comment("comment-1", "The root."),
+    replies: late ? [comment("late", LATE_REPLY.body, LATE_REPLY)] : [],
+  }),
+  message: (late: boolean) => ({
+    message: message("message-1", "The root.", { issue_key: "CORE-1", target: null }),
+    replies: late ? [message("late", LATE_REPLY.body, { ...LATE_REPLY, issue_key: "CORE-1" })] : [],
+  }),
+} as const;
+
+test.each([
+  {
+    id: "comment-1",
+    kind: "comment",
+    queryKey: commentQuery("comment-1").queryKey,
+    read: "getComment",
+  },
+  {
+    id: "message-1",
+    kind: "message",
+    queryKey: messageQuery("CORE-1", "message-1").queryKey,
+    read: "getMessage",
+  },
+  { id: "ask-1", kind: "ask", queryKey: askThreadQuery("ask-1").queryKey, read: "getAsk" },
+] as const)(
+  "an Inbox $kind thread whose row has a reply that the page does not is marked read only once a read has brought the reply",
+  async ({ id, kind, queryKey, read }) => {
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    const reads = spyOn(api, read as "getComment");
+    const answer = (late: boolean) =>
+      reads.mockResolvedValue(LATE_REPLY_READS[kind](late) as unknown as CommentRead);
+    const mark = answerThreadReads().mockResolvedValue(undefined);
+    restores.push(reads, mark);
+    const sight = installIntersectionObserver();
+    const newest = () => {
+      const turn = [...document.querySelectorAll("[data-inbox-thread-turn]")].at(-1);
+      const drawn = turn?.parentElement ?? document.querySelector(`[data-inbox-thread="${id}"]`);
+      if (drawn === null) throw new Error("the thread is not on the page");
+      return drawn;
+    };
+    answer(false);
+    const rows = [replyRow(id)];
+    answerRequests(
+      http.get("/api/v1/me/replies", () =>
+        Response.json({ as_of: LATE_REPLY.created_at, limit: 200, offset: 0, rows, total: 1 })
+      )
+    );
+    const client = renderCard(commentRow({ kind, thread_id: id }));
+    try {
+      await waitFor(() => expect(newest()).toBeVisible());
+      await onFakeClock(() => dwellOn(sight, newest()));
+      expect(mark).not.toHaveBeenCalled();
+
+      answer(true);
+      await act(async () => client.invalidateQueries({ queryKey }));
+      await screen.findByText(LATE_REPLY.body);
+      await onFakeClock(() => dwellOn(sight, newest()));
+      await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+      expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([
+        id,
+        { read_through: LATE_REPLY.created_at },
+      ]);
+    } finally {
+      sight.restore();
+    }
+  }
+);
 
 test("opening earlier Inbox replies updates the button before drawing the replies", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);

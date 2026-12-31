@@ -1902,8 +1902,8 @@ test("Agents lists the issue's handoffs among its agent threads by time, opens o
   }
 });
 
-// SLOW(>=2s): it waits out the retries of a refused read.
-test("the focus on the Retry of a thread's failed read goes to the thread's first comment when a later reply reads the thread again @webkit @firefox", async ({
+// SLOW(>=2s): it waits out the retries of a refused read, and the dwell that marks a thread read.
+test("a reply that a thread's failed read leaves out is not marked read, and when a later reply reads the thread again the focus on the Retry goes to the first comment @webkit @firefox", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1915,6 +1915,12 @@ test("the focus on the Retry of a thread's failed read goes to the thread's firs
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
+    const marks: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "PUT" && request.url().endsWith(`/me/threads/${root.id}/read`)) {
+        marks.push(request.postDataJSON().read_through);
+      }
+    });
     await page.goto(threadsAt(issue.key, root.id));
     const first = pane(page).locator(`[data-inbox-thread-turn="${root.id}"]`);
     await expect(first).toBeVisible();
@@ -1931,12 +1937,16 @@ test("the focus on the Retry of a thread's failed read goes to the thread's firs
     await expect(retry).toHaveText("Retry");
     await retry.focus();
     await expect(retry).toBeFocused();
+    await page.waitForTimeout(DWELL_MS * 3);
+    await expect(pane(page).getByText("Mirror 2 is still behind.")).toHaveCount(0);
+    expect(marks, "nobody has seen the reply").toEqual([]);
 
     await page.unroute(read);
-    await reply("Mirror 2 caught up as well.");
+    const last = await reply("Mirror 2 caught up as well.");
     await expect(pane(page).getByText("Mirror 2 caught up as well.")).toBeVisible();
     await expect(retry).toHaveCount(0);
     await expect(first).toBeFocused();
+    await expect.poll(() => marks).toEqual([last.created_at]);
   } finally {
     await alice.close();
   }

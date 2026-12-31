@@ -59,6 +59,22 @@ function actionFailure(
   };
 }
 
+const NO_ACTIONS: readonly CommentAction[] = [];
+
+export function offeredActions(
+  { anchor, resolved, suggestion }: Pick<Comment, "anchor" | "resolved" | "suggestion">,
+  failure: CommentActionFailure | undefined
+): readonly CommentAction[] {
+  if (suggestion?.accepted === null) {
+    if (failure?.decided === true) return NO_ACTIONS;
+    if (!resolved && anchor?.orphaned !== true) {
+      return anchor === null ? ["reject"] : ["accept", "reject"];
+    }
+  }
+  if (!resolved) return ["resolve"];
+  return typeof suggestion?.accepted === "boolean" ? NO_ACTIONS : ["reopen"];
+}
+
 type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;
 
 const decided = ({ suggestion }: ActedComment) => typeof suggestion?.accepted === "boolean";

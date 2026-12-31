@@ -7,11 +7,13 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
+import { answerThreadReads } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { issueQuery, userStateQuery } from "../../api/queries";
+import { issueQuery, myRepliesOwnerQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Comment,
@@ -249,7 +251,7 @@ test("Pin on a handoff or an ask pins that item on the issue", async () => {
 
 function PaneWithActions({ thread }: { readonly thread: MyReplyThreadRow }): ReactNode {
   const actions = useThreadActions(ISSUE, thread);
-  return <ThreadPane thread={thread} turnActions={actions} />;
+  return <ThreadPane thread={thread} turnActions={actions} withinIssue={ISSUE} />;
 }
 
 const PANE_THREAD: MyReplyThreadRow = {
@@ -274,17 +276,29 @@ const PANE_THREAD: MyReplyThreadRow = {
   version: 1,
 };
 
-function drawPane(client: DispatchQueryClient) {
-  return render(
+function paneOf(client: DispatchQueryClient, thread: MyReplyThreadRow = PANE_THREAD): ReactNode {
+  return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
         <main tabIndex={-1}>
-          <PaneWithActions thread={PANE_THREAD} />
+          <PaneWithActions thread={thread} />
         </main>
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
+
+function drawPane(client: DispatchQueryClient, thread?: MyReplyThreadRow) {
+  return render(paneOf(client, thread));
+}
+
+const readAgain = (client: DispatchQueryClient, id = ROOT.id) =>
+  act(async () => client.invalidateQueries({ queryKey: commentQuery(id).queryKey }));
+
+const actionsOffered = () =>
+  [...document.querySelectorAll("[data-inbox-turn-actions] button")].map(
+    (button) => button.getAttribute("aria-label") ?? button.textContent
+  );
 
 const DECIDED_WORDS = "This suggestion was already decided.";
 const REJECTED: Comment = {
@@ -470,33 +484,193 @@ test("a refused Accept whose next read fails keeps the thread, its warning, and 
   expect(reply).toHaveValue("Keep this draft");
 });
 
+test("Enter on a Resolve that is saved offers no action but Pin while the read after it fails, and Reopen once a read brings the thread", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ROOT, { closed_at: null });
+  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const resolve = spyOn(api, "resolveComment").mockResolvedValue({ ...ROOT, resolved: true });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    drawPane(client);
+    const pressed = await screen.findByRole("button", { name: "Resolve" });
+    act(() => pressed.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByText(NOT_REFRESHED);
+    await act(afterFrameAndTasks);
+    expect(actionsOffered()).toEqual(["Pin"]);
+    expect(paneFocus().inPane).toBe(true);
+    await user.keyboard("{Enter}");
+    await act(afterFrameAndTasks);
+    expect(resolve).toHaveBeenCalledTimes(1);
+
+    read.mockResolvedValue({ ...READ, comment: { ...ROOT, resolved: true } });
+    await readAgain(client);
+    await waitFor(() => expect(actionsOffered()).toEqual(["Pin", "Reopen"]));
+  } finally {
+    stopFocusFixup();
+  }
+});
+
+test.each<{ after: string[]; answer: CommentRead | undefined; change: string }>([
+  { after: ["Pin"], answer: undefined, change: "a read of it fails" },
+  {
+    after: ["Pin", "Reopen"],
+    answer: { ...READ, comment: { ...ROOT, resolved: true } },
+    change: "another person resolves the thread",
+  },
+])(
+  "a focus on a Resolve that nobody pressed goes to the turn when $change",
+  async ({ after, answer }) => {
+    const client = seeded(ROOT, { closed_at: null });
+    const read = spyOn(api, "getComment");
+    if (answer === undefined) read.mockRejectedValue(new ApiError(503, { error: "down" }));
+    else read.mockResolvedValue(answer);
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      drawPane(client);
+      const resolve = await screen.findByRole("button", { name: "Resolve" });
+      const turn = resolve.closest<HTMLElement>("[data-inbox-thread-turn]");
+      act(() => resolve.focus());
+      await readAgain(client);
+      await waitFor(() => expect(actionsOffered()).toEqual(after));
+      await act(afterFrameAndTasks);
+      expect(turn).toHaveFocus();
+    } finally {
+      stopFocusFixup();
+    }
+  }
+);
+
+test("a suggestion that was already decided and could not be read again offers nothing to decide after an action on another thread", async () => {
+  const user = userEvent.setup();
+  const client = seeded(ANCHORED, { closed_at: null });
+  const other = { ...ROOT, id: "other-root" };
+  client.setQueryData(commentQuery(other.id).queryKey, { ...READ, comment: other });
+  spyOn(api, "getComment").mockImplementation(async (id) => {
+    if (id === ANCHORED.id) throw new ApiError(503, { error: "down" });
+    return { ...READ, comment: { ...other, resolved: true } };
+  });
+  const accept = spyOn(api, "acceptComment").mockRejectedValue(
+    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+  );
+  spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
+  const { rerender } = drawPane(client);
+  await user.click(await screen.findByRole("button", { name: "Accept suggestion" }));
+  await screen.findByText(NOT_REFRESHED);
+
+  rerender(paneOf(client, { ...PANE_THREAD, anchor: undefined, thread_id: other.id }));
+  await user.click(await screen.findByRole("button", { name: "Resolve" }));
+  await screen.findByRole("button", { name: "Reopen" });
+
+  rerender(paneOf(client));
+  await screen.findByText(NOT_REFRESHED);
+  expect(actionsOffered()).toEqual(["Pin"]);
+  expect(accept).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  { answer: "the thread is gone", status: 404 },
+  { answer: "the thread is not theirs any more", status: 403 },
+])(
+  "a read that answers that $answer takes the thread, its actions and its Retry away, and keeps the reply being written",
+  async ({ status }) => {
+    const user = userEvent.setup();
+    const client = seeded(ROOT, { closed_at: null });
+    const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(status, { error: "no" }));
+    drawPane(client);
+    await user.type(await screen.findByRole("textbox", { name: "Reply" }), "Keep this draft");
+    await readAgain(client);
+    expect(await screen.findByText("Could not load this thread.")).toBeVisible();
+    expect(document.querySelector("[data-inbox-thread-turn]")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+    for (const name of ["Resolve", "Pin", RETRY_READ]) {
+      expect(screen.queryByRole("button", { name }), name).toBeNull();
+    }
+
+    read.mockResolvedValue(READ);
+    await readAgain(client);
+    expect(await screen.findByRole("textbox", { name: "Reply" })).toHaveValue("Keep this draft");
+  }
+);
+
+test("a reply that came while the thread could not be read again is marked read only once a read has brought it to the page", async () => {
+  const reply: Comment = {
+    ...ROOT,
+    author: { id: "threads-planner", kind: "session" },
+    body: "Mirror 2 is still behind.",
+    created_at: "2026-11-26T12:00:00Z",
+    id: "late-reply",
+    reply_to: ROOT.id,
+  };
+  const unread: MyReplyThreadRow = {
+    ...PANE_THREAD,
+    anchor: undefined,
+    reply: { ...PANE_THREAD.reply, created_at: reply.created_at, id: reply.id, kind: "reply" },
+    unread: true,
+    unread_count: 1,
+  };
+  const client = seeded(ROOT, { closed_at: null });
+  client.setQueryData(commentQuery(ROOT.id).queryKey, { comment: ROOT, replies: [] });
+  client.setQueryData(myRepliesOwnerQuery({ issue: ISSUE }).queryKey, {
+    as_of: reply.created_at,
+    limit: 200,
+    offset: 0,
+    rows: [unread],
+    total: 1,
+  });
+  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const sight = installIntersectionObserver();
+  const lastTurn = () => {
+    const turn = [...document.querySelectorAll("[data-inbox-thread-turn]")].at(-1);
+    if (!(turn?.parentElement instanceof HTMLElement)) throw new Error("the thread has no turn");
+    return turn.parentElement;
+  };
+  try {
+    drawPane(client, unread);
+    await screen.findByRole("button", { name: "Resolve" });
+    await readAgain(client);
+    await screen.findByText(NOT_REFRESHED);
+    await onFakeClock(() => dwellOn(sight, lastTurn()));
+    expect(screen.queryByText(reply.body)).toBeNull();
+    expect(mark).not.toHaveBeenCalled();
+
+    read.mockResolvedValue({ comment: ROOT, replies: [reply] });
+    await readAgain(client);
+    await screen.findByText(reply.body);
+    await onFakeClock(() => dwellOn(sight, lastTurn()));
+    await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+    expect(mark.mock.calls[0]?.slice(0, 2)).toEqual([ROOT.id, { read_through: reply.created_at }]);
+  } finally {
+    sight.restore();
+  }
+});
+
 test.each([
   { by: "a read of its own", to: "the first turn" },
-  { by: "Enter", to: "the link in that turn" },
+  { by: "Enter", to: "its Pin" },
 ] as const)(
   "a focus on the Retry of a failed read goes to $to when $by brings the thread again",
   async ({ by, to }) => {
     const user = userEvent.setup();
     const client = seeded(ROOT, { closed_at: null });
     const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
-    const again = () =>
-      act(async () => client.invalidateQueries({ queryKey: commentQuery(ROOT.id).queryKey }));
     const stopFocusFixup = emulateChromiumFocusFixup();
     try {
       drawPane(client);
       await screen.findByRole("button", { name: "Resolve" });
-      await again();
+      await readAgain(client);
       const retry = await screen.findByRole("button", { name: RETRY_READ });
       act(() => retry.focus());
       read.mockResolvedValue(READ);
-      await (by === "Enter" ? user.keyboard("{Enter}") : again());
+      await (by === "Enter" ? user.keyboard("{Enter}") : readAgain(client));
       await waitFor(() => expect(retry.isConnected).toBe(false));
       await act(afterFrameAndTasks);
       expect(read).toHaveBeenCalledTimes(2);
       const turn = document.querySelector<HTMLElement>("[data-inbox-thread-turn]");
       if (turn === null) throw new Error("the thread has no turn");
-      const link = within(turn).getByRole("link", { name: "CORE-1 Mirror catch-up" });
-      expect(to === "the first turn" ? turn : link).toHaveFocus();
+      const pin = within(turn).getByRole("button", { name: "Pin" });
+      expect(to === "the first turn" ? turn : pin).toHaveFocus();
     } finally {
       stopFocusFixup();
     }

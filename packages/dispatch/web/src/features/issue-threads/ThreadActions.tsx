@@ -11,9 +11,8 @@ import {
 
 import { issueQuery, myRepliesKey, userStateQuery } from "../../api/queries";
 import type { Comment, MyReplyRow } from "../../api/types";
-import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { TurnPin } from "../conversation/ConversationCards";
@@ -27,8 +26,22 @@ import {
   isPinnedConversation,
   stateForIssue,
 } from "../issue/pins";
-import { type CommentAction, useCommentActionQueue } from "../margin/useCommentActionQueue";
+import {
+  type CommentAction,
+  offeredActions,
+  useCommentActionQueue,
+} from "../margin/useCommentActionQueue";
 import { commentQuery } from "../refs/reference-target";
+
+const ACTION_BUTTONS: Record<
+  CommentAction,
+  { readonly "aria-label"?: string; readonly children: string }
+> = {
+  accept: { "aria-label": "Accept suggestion", children: "Accept" },
+  reject: { "aria-label": "Reject suggestion", children: "Reject" },
+  reopen: { children: "Reopen" },
+  resolve: { children: "Resolve" },
+};
 
 const RETRY_NAMES: Record<CommentAction, string> = {
   accept: "Retry accepting the suggestion",
@@ -79,6 +92,7 @@ export function useThreadActions(
   const [pinned, togglePin] = usePin(issueKey, pinId);
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
+  const unread = read.isError;
   const closed = issue.data !== undefined && issue.data.closed_at !== null;
   const root = read.data?.comment;
   const reread = async (acted: string) => {
@@ -101,63 +115,29 @@ export function useThreadActions(
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
   const box = useRef<HTMLSpanElement>(null);
-  const failureLeft = useFocusHandOff((left) => {
-    const turn = box.current?.closest<HTMLElement>("[data-inbox-thread-turn]");
-    return turn === null || turn === undefined || causedByReader(left)
-      ? undefined
-      : ownStopOf(turn);
-  });
+  const controlLeft = useFocusHandOff((left) =>
+    stopUnlessPressed(left, box.current?.closest<HTMLElement>("[data-inbox-thread-turn]"))
+  );
   const threadActs = useCallback(
     (root: Comment): ReactNode => {
       const act = (kind: CommentAction) => (event: MouseEvent<HTMLElement>) => {
         armHeldClick(event);
         latest.current.mutateItem({ id: root.id, kind });
       };
-      const suggestion = root.suggestion;
-      const decided = suggestion !== null && suggestion.accepted !== null;
-      const decisionUnread = suggestion?.accepted === null && failure?.decided === true;
-      const actionable =
-        suggestion !== null &&
-        suggestion.accepted === null &&
-        !decisionUnread &&
-        !root.resolved &&
-        root.anchor?.orphaned !== true;
       return (
         <>
-          {actionable ? (
-            <>
-              {root.anchor === null ? null : (
-                <Button
-                  aria-label="Accept suggestion"
-                  onClick={act("accept")}
-                  pending={pending}
-                  variant="link"
-                >
-                  Accept
-                </Button>
-              )}
-              <Button
-                aria-label="Reject suggestion"
-                onClick={act("reject")}
-                pending={pending}
-                variant="link"
-              >
-                Reject
-              </Button>
-            </>
-          ) : decisionUnread ? null : root.resolved ? (
-            decided ? null : (
-              <Button key="reopen" onClick={act("reopen")} pending={pending} variant="link">
-                Reopen
-              </Button>
-            )
-          ) : (
-            <Button key="resolve" onClick={act("resolve")} pending={pending} variant="link">
-              Resolve
-            </Button>
-          )}
+          {(unread ? [] : offeredActions(root, failure)).map((kind) => (
+            <Button
+              {...ACTION_BUTTONS[kind]}
+              key={kind}
+              onClick={act(kind)}
+              pending={pending}
+              ref={controlLeft}
+              variant="link"
+            />
+          ))}
           {failure === undefined ? null : (
-            <span className="contents" ref={failureLeft}>
+            <span className="contents" ref={controlLeft}>
               <span className={`text-xs ${dangerText}`} role="alert">
                 {failure.message}
               </span>
@@ -178,7 +158,7 @@ export function useThreadActions(
         </>
       );
     },
-    [failure, failureLeft, pending]
+    [controlLeft, failure, pending, unread]
   );
   const actions = useCallback(
     (turn: ThreadTurn): ReactNode => {
