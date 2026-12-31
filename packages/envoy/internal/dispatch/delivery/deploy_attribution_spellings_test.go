@@ -207,6 +207,59 @@ func TestARowTakesTheDeployOfAnotherRowOnlyForTheLastMerge(t *testing.T) {
 	}
 }
 
+// TestAPassWaitsForAPullRequestHoldingNothingOfAnother: two pull requests have a deploy in one of their two
+// rows alone. A pass gives the first one's other row the deploy, and then waits for the second one, whose
+// second merge is being stored. The store's last write is to the change log. It ends, since the pass holds
+// nothing of the first pull request any more, and the pass ends after it.
+func TestAPassWaitsForAPullRequestHoldingNothingOfAnother(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merged := time.Now().Add(-48 * time.Hour)
+	for _, repo := range []string{"acme/widgets", "Acme/Widgets"} {
+		for number := range 2 {
+			rig.merged(t, repo, number+1, commitNumbered(101+number), merged)
+			rig.compares.answer(commitNumbered(1), commitNumbered(101+number), answerBehind)
+		}
+	}
+	deploy := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	rig.pass(t)
+	rig.leftWithDeploy(t, "Acme/Widgets", nil)
+
+	second, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Rollback(rig.ctx) }()
+	if err := lockPullRequestRows(rig.ctx, second, "acme/widgets", 2); err != nil {
+		t.Fatal(err)
+	}
+	pool, pid := oneConnectionPool(t, rig.pool)
+	taken := make(chan error, 1)
+	go func() { taken <- takeDeploysOfOtherRows(rig.ctx, pool) }()
+	if err, early := storetest.WaitForQueuedBehind(t, second, pid, taken); early {
+		t.Fatalf("the pass gave the deploys of other rows (%v) while a store held the second pull request: the two did not overlap", err)
+	}
+	if err := upsertPullRequestRow(rig.ctx, second, rowOfMerge("acme/widgets", 2, commitNumbered(202), merged.Add(2*time.Hour), nil), false, nil); err != nil {
+		t.Fatalf("store the second merge while the pass waits for its rows: %v", err)
+	}
+	if err := second.Commit(rig.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the pass to give the deploys of other rows", taken); err != nil {
+		t.Fatalf("the pass that waited for the store: %v", err)
+	}
+
+	for number, want := range map[int]int64{1: deploy, 2: 0} {
+		var deploys []int64
+		if err := rig.pool.QueryRow(rig.ctx, `select array_agg(coalesce(deploy_id, 0) order by repo collate "C") from delivery_pull_requests where number = $1`, number).Scan(&deploys); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(deploys, []int64{want, want}) {
+			t.Errorf("the rows of acme/widgets#%d have the deploys %v, want %d in both", number, deploys, want)
+		}
+	}
+}
+
 // TestEachRowWhoseDeployChangesIsInTheChangeLog: a pull request has a row for each spelling of its
 // repository. A pass finds the deploy for both. Then one row is left without it, and a pass gives it back.
 // Then the second merge, stored in the other row, clears both. Each time the row is in the change log, so
@@ -398,14 +451,17 @@ func TestAnIssueGetsTheEventOfADeployOnceUnderTwoSpellings(t *testing.T) {
 	}
 }
 
-// TestAPassThatLostItsLeaseAttributesNoDeploy: once another server holds the reconcile's lease, both
-// writes of the pass that held it before are refused, and no row takes a deploy.
+// TestAPassThatLostItsLeaseAttributesNoDeploy: one of a pull request's two rows has a deploy. Once another
+// server holds the reconcile's lease, both writes of the pass that held it before are refused, and the
+// other row takes no deploy.
 func TestAPassThatLostItsLeaseAttributesNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
 	merge, merged := commitNumbered(101), time.Now().Add(-48*time.Hour)
 	rig.merged(t, "acme/widgets", 1, merge, merged)
+	rig.merged(t, "Acme/Widgets", 1, merge, merged)
 	deploy := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	rig.leftWithDeploy(t, "Acme/Widgets", &deploy)
 	for name, write := range map[string]func(context.Context) error{
 		"the deploys of other rows": func(ctx context.Context) error { return takeDeploysOfOtherRows(ctx, rig.pool) },
 		"the deploy it found": func(ctx context.Context) error {

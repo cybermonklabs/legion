@@ -293,29 +293,30 @@ func listDeployCandidates(ctx context.Context, pool *store.Pool, pr unattributed
 }
 
 func takeDeploysOfOtherRows(ctx context.Context, pool *store.Pool) error {
-	return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, pullRequestsWithDeploysOfOtherRowsQuery)
-		if err != nil {
-			return err
-		}
-		type pullRequest struct {
-			Repo   string
-			Number int
-		}
-		listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pullRequest])
-		if err != nil {
-			return err
-		}
-		for _, pr := range listed {
+	rows, err := pool.Query(ctx, pullRequestsWithDeploysOfOtherRowsQuery)
+	if err != nil {
+		return err
+	}
+	type pullRequest struct {
+		Repo   string
+		Number int
+	}
+	listed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pullRequest])
+	if err != nil {
+		return err
+	}
+	for _, pr := range listed {
+		if err := duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 			if err := lockPullRequestRows(ctx, tx, pr.Repo, pr.Number); err != nil {
 				return err
 			}
-			if _, err := writeAttributions(ctx, tx, deployOfOtherRowQuery, pr.Repo, pr.Number); err != nil {
-				return err
-			}
+			_, err := writeAttributions(ctx, tx, deployOfOtherRowQuery, pr.Repo, pr.Number)
+			return err
+		}); err != nil {
+			return fmt.Errorf("%s#%d: %w", pr.Repo, pr.Number, err)
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributedPullRequest, deploy int64) (stored bool, err error) {
