@@ -169,6 +169,7 @@ export function liveFacts(
         signIn: current.signIn,
         isPutOff: false,
         isPast: false,
+        isBefore: false,
       },
     ],
   };
