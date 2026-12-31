@@ -433,8 +433,12 @@ func readinessEventsTimesTen(t *testing.T, share float64) []sweepEvent {
 
 func measuredSweepLoad(t *testing.T, share float64) sweepLoad {
 	t.Helper()
+	lasts := 3 * time.Hour
+	if partOfTheSweepsLoad(t) != 1 {
+		lasts = 2 * time.Hour
+	}
 	return sweepLoad{pulls: 4 * time.Second, pages: 4 * time.Second, others: 4 * time.Second, spread: 0.4,
-		events: readinessEventsTimesTen(t, share), lasts: 3 * time.Hour}
+		events: readinessEventsTimesTen(t, share), lasts: lasts}
 }
 
 // TestASweepTakesEachPullRequestInTurn sweeps the pull requests of the largest load, each asked before
@@ -486,7 +490,7 @@ func TestASweepWithFivePagesOfChecksTakesEachPullRequestInTurn(t *testing.T) {
 func TestASweepBesideASmallRepositoryTakesEachPullRequestInTurn(t *testing.T) {
 	t.Parallel()
 	load := measuredSweepLoad(t, 1)
-	load.small, load.lasts = true, time.Hour
+	load.small, load.lasts = true, 2*time.Hour
 	before := time.Hour / time.Duration(partOfTheSweepsLoad(t))
 	load.events = slices.DeleteFunc(load.events, func(event sweepEvent) bool { return event.at < before })
 	for i := range load.events {
@@ -765,8 +769,13 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 		}
 	}
 	end := clock.Now()
+	var unanswered []int
 	for number := 1; number <= waiting; number++ {
-		answer(number, end)
+		last, once := answered[number]
+		if !once {
+			unanswered, last = append(unanswered, number), start
+		}
+		turn = max(turn, end.Sub(last))
 	}
 	for number, owed := range unread {
 		if len(owed) != 0 {
@@ -787,6 +796,9 @@ func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
 	}
 	t.Logf("1/%d of the load, %d members, %d events reached them in the fullest %s, where the sweep sent %d queries and the repair %d, %.2f s a query: %s at most between two answers about one pull request, and an event waited %s at most (in the small repository %s). The run: %s, %d sweeps with %.1f queries each, %d events",
 		part, waiting, most, hour, inHour[true], inHour[false], (inBatches / time.Duration(batches)).Seconds(), turn, longest[false], longest[true], end.Sub(start), sweeps, float64(sent)/float64(sweeps), events)
+	if len(unanswered) != 0 {
+		t.Errorf("%d pull requests got no answer in the whole run of %s, first of them #%d", len(unanswered), end.Sub(start), unanswered[0])
+	}
 	if turn > turnWithin {
 		t.Errorf("a pull request waited %s for its turn, want %s at most: two hours for 1/%d of the load", turn, turnWithin, part)
 	}
