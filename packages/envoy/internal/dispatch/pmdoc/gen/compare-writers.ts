@@ -1,5 +1,6 @@
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -73,19 +74,21 @@ async function renderEach(
   return renderings;
 }
 
-const renderTest = "render_blocks_test.go";
-const ownRenderTest = join(import.meta.dir, "..", renderTest);
+const renderProgram = "gen/renderblocks";
+const ownRenderProgram = join(import.meta.dir, "renderblocks");
+const decoderFile = "from_json.go";
+const ownDecoder = join(import.meta.dir, "..", decoderFile);
 
 async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promise<Rendering[]> {
   const pmdoc = pmdocPath(checkout);
-  const test = join(pmdoc, renderTest);
+  const program = join(pmdoc, renderProgram);
+  const reader = join(pmdoc, decoderFile);
   const scratch = mkdtempSync(join(tmpdir(), "compare-writers-"));
-  let copied = false;
+  const copied: string[] = [];
   const cleanUp = () => {
-    if (copied) {
-      copied = false;
-      rmSync(test, { force: true });
-      console.error(`removed ${test}`);
+    for (const path of copied.splice(0)) {
+      rmSync(path, { recursive: true, force: true });
+      console.error(`removed ${path}`);
     }
     rmSync(scratch, { recursive: true, force: true });
   };
@@ -95,34 +98,28 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
   };
   process.once("SIGINT", interrupted).once("SIGTERM", interrupted);
   try {
-    if (!existsSync(test)) {
-      copyFileSync(ownRenderTest, test);
-      copied = true;
-      console.error(`copied ${ownRenderTest} to ${test} for this run`);
+    if (!existsSync(program)) {
+      cpSync(ownRenderProgram, program, { recursive: true });
+      copied.push(program);
+      console.error(`copied ${ownRenderProgram} to ${program} for this run`);
+      if (!existsSync(reader)) {
+        copyFileSync(ownDecoder, reader);
+        copied.push(reader);
+        console.error(`copied ${ownDecoder} to ${reader} for this run`);
+      }
     }
     const input = join(scratch, "documents.json");
     const output = join(scratch, "renderings.json");
     writeFileSync(input, JSON.stringify(documents));
-    const run = Bun.spawn(
-      ["go", "test", "-tags", "testhooks", "-count=1", "-run", "^TestRenderBlocks$", "."],
-      {
-        cwd: pmdoc,
-        env: {
-          ...process.env,
-          GOFLAGS: "-p=2",
-          GOMAXPROCS: "2",
-          PMDOC_RENDER_BLOCKS_IN: input,
-          PMDOC_RENDER_BLOCKS_OUT: output,
-        },
-        stdout: "pipe",
-        stderr: "inherit",
-      }
-    );
+    const run = Bun.spawn(["go", "run", `./${renderProgram}`, input, output], {
+      cwd: pmdoc,
+      env: { ...process.env, GOFLAGS: "-p=2", GOMAXPROCS: "2" },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
     const [log, status] = await Promise.all([new Response(run.stdout).text(), run.exited]);
     if (status !== 0)
-      throw new Error(
-        `go test -tags testhooks -run '^TestRenderBlocks$' in ${pmdoc} exited ${status}:\n${log}`
-      );
+      throw new Error(`go run ./${renderProgram} in ${pmdoc} exited ${status}:\n${log}`);
     const results: { markdown: string; error?: string }[] = JSON.parse(
       readFileSync(output, "utf8")
     );
