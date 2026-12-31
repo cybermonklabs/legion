@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func shipAsk(blockID string) string {
@@ -554,7 +555,7 @@ func TestPlacementQualificationKeepsItsWrappedRefusal(t *testing.T) {
 				{Op: "insert", After: "block:r1", Markdown: fragment}}
 			var wrapped error
 			err := joinedWrite(service, func(ctx context.Context) error {
-				return service.applyLiveOperation(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, liveWriteOptions{},
+				return service.applyLive(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
 					func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
 						_, err := applyBatch(validatedBatchTree(current), ops, nil, "", notInTransaction)
 						wrapped = errors.Join(errors.New("batch context"), err)
@@ -1177,6 +1178,7 @@ func unchangedAskDocument(t *testing.T, service *Service, artifactID, askBlock s
 func TestAReadingInAnAnsweredAskWhoseRowNamesNoNodeIsTaken(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ship")
+	facts.LetRowsDiffer(t, service.store.Pool)
 	ctx := context.Background()
 	if tag, err := service.store.Pool.Exec(ctx, `
 		update asks set node_kind = null, node_address = null where block_artifact_id = $1 and block_id = 'ship'

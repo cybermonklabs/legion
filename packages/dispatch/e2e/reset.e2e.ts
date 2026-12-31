@@ -68,6 +68,9 @@ const scenarioRows = [
   `insert into check_state_pull_scope_owed (issue_key, generation) values ('${pairsIssue}', pg_current_xact_id())`,
   "insert into delivery_rank_order_wakes (project_key, advanced) values ('RSET', true)",
   `insert into project_repository_ids (project, repo, repository_id) values ('RSET', '${scenarioRepo}', 1)`,
+  `insert into pull_request_heads (repo, number, head_sha, state)
+    values ('${scenarioRepo}', 7, repeat('a', 40), 'open')`,
+  `insert into pull_request_commit_read_heads (repo, number) values ('${scenarioRepo}', 7)`,
   `insert into repository_default_branch_read_retries (repo, retry_at) values ('${scenarioRepo}', now() + interval '1 hour')`,
   `insert into repository_default_branches (repo, default_branch, read_at) values ('${scenarioRepo}', 'main', now())`,
   `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
@@ -78,6 +81,8 @@ const scenarioTables = [
   "check_state_pull_scope_owed",
   "delivery_rank_order_wakes",
   "project_repository_ids",
+  "pull_request_commit_read_heads",
+  "pull_request_heads",
   "repository_default_branch_read_retries",
   "repository_default_branches",
   "workflow_task_readiness_base_tips",
