@@ -5,7 +5,8 @@
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on events and on issue_sessions. An append locks
 -- both too, so the first statement takes them at once, and the runner tries again after a refusal.
--- Appends wait from there to the commit.
+-- Appends wait from there to the commit. The fill reads session_projects once, by except: a
+-- subquery for each row would read the rows that the fill itself adds, again for every row.
 --
 -- The way back is an image rollback alone: the release before writes neither table.
 set local lock_timeout = '500ms';
@@ -52,14 +53,12 @@ create trigger issue_sessions_session_projects_inserted
   execute function public.issue_sessions_session_projects_inserted();
 
 insert into public.session_projects (session_id, project_key)
-select worked.session_id, worked.project_key
-  from (select distinct session_id, split_part(issue_key, '-', 1) as project_key
-          from public.issue_sessions
-         where session_id <> '') worked
-  join public.projects project on project.key = worked.project_key
- where not exists (
-   select from public.session_projects recorded
-    where recorded.session_id = worked.session_id and recorded.project_key = worked.project_key);
+select worked.session_id, project.key
+  from public.issue_sessions worked
+  join public.projects project on project.key = split_part(worked.issue_key, '-', 1)
+ where worked.session_id <> ''
+except
+select session_id, project_key from public.session_projects;
 
 insert into public.session_projects_filled
 select where not exists (select from public.session_projects_filled);
