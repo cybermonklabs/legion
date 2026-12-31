@@ -11,14 +11,15 @@ import (
 )
 
 type goingTestOptions struct {
-	Answerer    core.Answerer
-	AnswerModel string
-	PlanningOff bool
-	WebSearch   websearch.Provider
+	Answerer      core.Answerer
+	AnswerModel   string
+	PlanningOff   bool
+	WebSearch     websearch.Provider
+	GoingRunLease time.Duration
 }
 
 func goingTestInput(options goingTestOptions) api.GoingDepsInput {
-	input := api.GoingDepsInput{Answerer: options.Answerer, AnswerModel: options.AnswerModel, WebSearch: options.WebSearch}
+	input := api.GoingDepsInput{Answerer: options.Answerer, AnswerModel: options.AnswerModel, WebSearch: options.WebSearch, GoingRunLease: options.GoingRunLease}
 	if options.Answerer != nil && !options.PlanningOff {
 		input.Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second})
 	}

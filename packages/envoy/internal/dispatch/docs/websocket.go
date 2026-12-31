@@ -318,14 +318,13 @@ func decodeStoredState(doc *crdt.Doc, state []byte) error {
 }
 
 func (s *Service) bootstrapLoadedState(room string, doc *crdt.Doc, state []byte) (err error) {
+	doc.SetFormatCleanup(false)
 	if len(state) == 0 {
 		return nil
 	}
 	if s.bootstrapping != nil {
 		s.bootstrapping(room, state)
 	}
-	doc.SetFormatCleanup(false)
-	defer doc.SetFormatCleanup(true)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("decode room %q: %w: %v", room, errLoadPanic, recovered)

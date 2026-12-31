@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const goingRequestColumns = `id::text, author, project, words, created_at, ends_at`
@@ -65,7 +67,7 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 	}
 	defer tx.Rollback(ctx)
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now(), now() + make_interval(secs => $1)`,
-		contracts.GoingRunWindow.Seconds()).Scan(&run.ID, &run.At, &run.EndsAt); err != nil {
+		s.runLease().Seconds()).Scan(&run.ID, &run.At, &run.EndsAt); err != nil {
 		return goingRequest{}, err
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
@@ -96,7 +98,8 @@ func (s *server) readLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 	var stored []byte
 	var live bool
 	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select author, now() < ends_at from going_requests where id = $1::uuid
+		select author, now() < r.ends_at and `+graphstore.RunEndingSQL("r.id")+` is null
+		from going_requests r where r.id = $1::uuid
 	`, id).Scan(&stored, &live); err != nil {
 		return model.Actor{}, false, err
 	}
@@ -257,6 +260,59 @@ const goingEventsAfter = `
 	order by sequence`
 
 const goingRunEndingGrace = time.Second
+
+const goingRunLease = 30 * time.Second
+
+func (s *server) runLease() time.Duration {
+	return cmp.Or(s.Deps.GoingRunLease, goingRunLease)
+}
+
+var goingRunRenewal = `
+	update going_requests r set ends_at = clock_timestamp() + make_interval(secs => $2)
+	where r.id = $1::uuid and r.ends_at > clock_timestamp() and ` + graphstore.RunEndingSQL("r.id") + ` is null`
+
+func renewGoingRun(ctx context.Context, pool *store.Pool, id string, lease time.Duration) (bool, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `select from going_requests where id = $1::uuid for no key update`, id); err != nil {
+		return false, err
+	}
+	renewed, err := tx.Exec(ctx, goingRunRenewal, id, lease.Seconds())
+	if err != nil {
+		return false, err
+	}
+	return renewed.RowsAffected() == 1, tx.Commit(ctx)
+}
+
+func (s *server) keepGoingRunLeased(ctx context.Context, cancel context.CancelCauseFunc, id string) func() {
+	lease := s.runLease()
+	renewing, stop := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-renewing.Done():
+				return
+			case <-s.Clock().After(lease / 3):
+			}
+			renewed, err := renewGoingRun(renewing, s.Deps.Store.Pool, id, lease)
+			switch {
+			case renewing.Err() != nil:
+				return
+			case err != nil:
+				slog.Warn("dispatch going: renew the run's lease", "request", id, "error", err)
+			case !renewed:
+				cancel(going.Stop{Code: contracts.GoingErrorAnswerDidNotArrive})
+				return
+			}
+		}
+	}()
+	return func() { stop(); <-done }
+}
 
 func goingRunPastGrace(cut string) string {
 	return fmt.Sprintf("%s >= r.ends_at + interval '%d milliseconds'", cut, goingRunEndingGrace.Milliseconds())
@@ -421,6 +477,7 @@ var goingRunsPastTheHour = `
 	select r.id::text
 	from going_requests r
 	where r.created_at < coalesce($3::timestamptz, now()) - make_interval(secs => $1)
+	  and not (r.ends_at > coalesce($3::timestamptz, now()) and ` + graphstore.RunEndingSQL("r.id") + ` is null)
 	  and not exists (
 	        select 1 from graph_nodes n
 	        where n.kind = '` + graphstore.KindInteraction + `' and n.id = r.id::text

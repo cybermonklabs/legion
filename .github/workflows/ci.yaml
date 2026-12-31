@@ -607,6 +607,8 @@ jobs:
         if: >-
           success() || (!cancelled() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
+        env:
+          LEGION_BUILD_SERVICE: ${{ secrets.BUILD_SERVICE != '' }}
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -625,6 +627,9 @@ jobs:
             python3 -I "$GITHUB_WORKSPACE/.github/scripts/ci-required.py" "$LEGION_BASE_SHA" "$TESTED_SHA" "$LEGION_PACKAGE_TESTS" > "$selected"
             if [[ "$LEGION_PACKAGE_TESTS" == required ]]; then
               printf '%s\n' '//packages/envoy:edited_migrations' '//packages/envoy:squawk_migrations' >> "$selected"
+              if [[ ${LEGION_BUILD_SERVICE:-} == true ]]; then
+                printf '%s\n' '//docs/site:typecheck' '//docs/site:build' '//docs/site:build_keeps_no_remote_test' >> "$selected"
+              fi
               LC_ALL=C sort -u -o "$selected" "$selected"
             fi
             if [[ "$LEGION_PACKAGE_TESTS" == larger ]]; then
@@ -902,7 +907,7 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
-            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); test_sizes=small,medium; fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
@@ -962,7 +967,7 @@ jobs:
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
             fi
           fi
-          exit "$result"
+          ci_bazel_exit "$result" || exit "$result"
 
       - wait: inventory-beside-build
 

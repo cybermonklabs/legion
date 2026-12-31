@@ -190,13 +190,13 @@ test("a table in an answer's words lets each cell wrap down to 6em, so three col
   }
 });
 
-test("on a phone the bar's run head keeps its title readable: its buttons wrap under the title", async () => {
+test("on a phone the bar's run head gives its title the whole first line, and its buttons the line under it", async () => {
   const bar = openBar();
   try {
     await startRun(bar);
     const head = document.querySelector<HTMLElement>("[data-plan-head]");
     expect(head?.className.split(/\s+/u)).toContain("flex-wrap");
-    expect(head?.querySelector("h2")?.className.split(/\s+/u)).toContain("min-w-[min(100%,12rem)]");
+    expect(head?.querySelector("h2")?.className.split(/\s+/u)).toContain("max-md:basis-full");
   } finally {
     bar.restore();
   }

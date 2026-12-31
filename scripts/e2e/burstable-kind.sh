@@ -62,7 +62,7 @@ kind_sandbox_load_image "$image"
 pass
 
 begin launch
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/burstable.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/burstable.test" ./internal/daemon
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 result=$work/result
 docker run --rm --name "$cluster-driver" --cpus 2 --memory 2g --network kind --user "$(id -u):$(id -g)" \

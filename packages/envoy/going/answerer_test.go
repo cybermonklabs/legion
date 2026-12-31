@@ -893,6 +893,150 @@ func checkCallerDeadlineAtTheModel(t *testing.T) {
 	}
 }
 
+// TestAModelThatGoesQuietEndsItsCallAtProseTime holds a run whose caller set no deadline, as the
+// command bar's server answers it, against a model that never sends its reply: the call goes out
+// with no deadline of its own, and the run gives it up ProseTime after its last piece.
+func TestAModelThatGoesQuietEndsItsCallAtProseTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		model := inProcessModel(t, goingtest.Reply{Silent: true})
+		transport := &deadlineTransport{base: http.DefaultTransport}
+		http.DefaultTransport = transport
+		t.Cleanup(func() { http.DefaultTransport = transport.base })
+		answerer := testAnswerer(t, model, going.AnswererConfig{})
+		stream := &answerStream{}
+		started := time.Now()
+
+		ran := make(chan error, 1)
+		go func() {
+			ran <- answerer.Run(t.Context(), testReads().request("who owns the broadcast order", stream), stream.emit)
+		}()
+		synctest.Wait()
+		if deadlines, unbounded := transport.sent(); unbounded != 1 || len(deadlines) != 0 {
+			t.Fatalf("the model's call went out under deadlines %v (and %d with none), want one with no deadline: a run has no time limit",
+				deadlines, unbounded)
+		}
+		if err := <-ran; err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if quiet := time.Since(started); quiet != going.ProseTime {
+			t.Errorf("Run returned %v after a model that sent nothing was asked, want ProseTime, %v", quiet, going.ProseTime)
+		}
+		if got := stream.code(t); got != contracts.GoingErrorAnswerDidNotArrive {
+			t.Errorf("error code = %s, want %s", got, contracts.GoingErrorAnswerDidNotArrive)
+		}
+	})
+}
+
+// TestAnAnswerThatKeepsComingHasNoTimeLimit streams an answer whose pieces come three minutes
+// apart, so the whole answer takes longer than ProseTime and than the twenty minutes a run once
+// had: each piece gives the call its time again, and the answer is given whole.
+func TestAnAnswerThatKeepsComingHasNoTimeLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const words = "The ferry left at noon and the next one leaves at four"
+		reply := answer(words)
+		reply.Chunk, reply.Pause = 8, 3*time.Minute
+		model, transport := goingtest.NewStreamingInProcessModel(reply)
+		base := http.DefaultTransport
+		http.DefaultTransport = transport
+		t.Cleanup(func() { http.DefaultTransport = base })
+		answerer := testAnswerer(t, model, going.AnswererConfig{})
+		stream := &answerStream{}
+		started := time.Now()
+		if err := answerer.Run(t.Context(), testReads().request("when did the ferry leave", stream), stream.emit); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		took := time.Since(started)
+		if got := stream.terminal(t); got.Name != contracts.GoingEventEnd {
+			t.Fatalf("the answer that kept coming ended %v after it was asked with %+v, want its end", took, got.Data)
+		}
+		if took <= 20*time.Minute {
+			t.Fatalf("the answer took %v, want one past twenty minutes, so the test holds what it says", took)
+		}
+		if !strings.Contains(stream.text(), words) {
+			t.Errorf("the answer that kept coming for %v is %q, want %q whole", took, stream.text(), words)
+		}
+	})
+}
+
+// TestAPaceWaitPastProseTimeIsRefusedAtOnce holds a call whose share is spent past its quiet bound:
+// the pacer refuses it at once, before it sleeps or calls the model, where a caller gives the run
+// no deadline of its own, since the call would end with no piece of its reply before the share
+// served it. A wait inside ProseTime is served.
+func TestAPaceWaitPastProseTimeIsRefusedAtOnce(t *testing.T) {
+	const (
+		words     = "who owns the broadcast order"
+		written   = "Nobody owns the broadcast order yet."
+		perMinute = 60_000
+	)
+	for _, c := range []struct {
+		name   string
+		debt   time.Duration
+		served bool
+	}{
+		{name: "a wait past ProseTime", debt: going.ProseTime + time.Minute},
+		{name: "control: a wait inside ProseTime", debt: going.ProseTime - time.Minute, served: true},
+	} {
+		for _, prose := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, prose %v", c.name, prose), func(t *testing.T) {
+				var mu sync.Mutex
+				start, slept := time.Now(), time.Duration(0)
+				pace := modelpace.New(modelpace.Config{
+					Now: func() time.Time {
+						mu.Lock()
+						defer mu.Unlock()
+						return start.Add(slept)
+					},
+					Sleep: func(_ context.Context, d time.Duration) error {
+						mu.Lock()
+						defer mu.Unlock()
+						slept += d
+						return nil
+					},
+				}).Join(modelpace.Share{TokensPerMinute: perMinute})
+				spend, err := pace.Reserve(t.Context(), 0, 0)
+				if err != nil {
+					t.Fatalf("reserve nothing on the full share: %v", err)
+				}
+				spend.Settle(perMinute + int(c.debt/time.Minute)*perMinute)
+				reply := answer(written)
+				if prose {
+					reply = goingtest.Reply{Text: written}
+				}
+				model := goingtest.NewModel(t, reply)
+				answerer := testAnswerer(t, model, going.AnswererConfig{Pace: pace})
+				var refused bool
+				if prose {
+					_, err = answerer.Prose(t.Context(), going.Bound{OutputTokens: 4000, Effort: "low"}, "Answer the question.", words, func(string) error { return nil })
+					refused = errors.Is(err, modelpace.ErrPastDeadline)
+					if err != nil && !refused {
+						t.Fatalf("Prose: %v", err)
+					}
+				} else {
+					stream := &answerStream{}
+					if err := answerer.Run(t.Context(), testReads().request(words, stream), stream.emit); err != nil {
+						t.Fatalf("Run: %v", err)
+					}
+					if got := stream.terminal(t); got.Name != contracts.GoingEventEnd {
+						refused = stream.code(t) == contracts.GoingErrorServerBusy
+						if !refused {
+							t.Fatalf("the run ended with %+v, want its end or %s", got.Data, contracts.GoingErrorServerBusy)
+						}
+					}
+				}
+				mu.Lock()
+				waited := slept
+				mu.Unlock()
+				switch {
+				case c.served && (refused || model.Calls() != 1 || waited < c.debt):
+					t.Errorf("a call owing %v of its share was refused %v after %v with %d model calls, want it served after that wait", c.debt, refused, waited, model.Calls())
+				case !c.served && (!refused || model.Calls() != 0 || waited != 0):
+					t.Errorf("a call owing %v of its share was refused %v after %v with %d model calls, want it refused at once, past the %v a call may go without a piece of its reply", c.debt, refused, waited, model.Calls(), going.ProseTime)
+				}
+			})
+		}
+	}
+}
+
 func TestARunsWindowEndsItWithTheCodeOfWhatItWaitedOn(t *testing.T) {
 	const (
 		words      = "who owns the broadcast order"
