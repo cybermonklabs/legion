@@ -6,13 +6,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightUntilPrivateForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightUntilPrivate,
 	Description: fmt.Sprintf("Live sessions with roles, capabilities, open asks, and last activity, from "+
 		"Dispatch's shared copy of the Envoy listener's session list, at most %d s old. "+
 		"Includes only sessions the caller may read. "+core.AgentRosterScope+" "+
@@ -28,7 +29,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).listAgents(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/agents"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: []core.AgentResponse{},
 		TaggedAtV1: "A page that reads every session polls this list while it is open. Each row carries its " +

@@ -11,12 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-var referencedByRowsList = core.ListBoundsForAPI{Default: 20, Max: 200}
+var referencedByRowsList = routing.ListBounds{Default: 20, Max: 200}
 
 type referencedByFilter struct {
 	To       string   `query:"to" required:"true"`
@@ -101,7 +102,7 @@ func (s *Server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	for index, source := range page.Sources {
 		answer.Sources[index] = referencedBySourceRead{Key: source.Key, Nodes: source.Nodes, Rows: source.Rows}
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 var referenceSnapshot = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
@@ -145,7 +146,7 @@ func (s *Server) getReferenceRowCountV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, referencedByIssueMissing(filter.To))
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, referencedByCountV2{Count: count})
+	routing.WriteJSON(w, http.StatusOK, referencedByCountV2{Count: count})
 }
 
 func (s *Server) referencedByListing(w http.ResponseWriter, r *http.Request, filter referencedByFilter) (context.Context, refs.ReferencedByQuery, model.Actor, bool) {

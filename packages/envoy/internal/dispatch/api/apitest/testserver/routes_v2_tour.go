@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,9 +85,9 @@ func (missing TourMissing) Naming(t *testing.T, tour *RouteTour, route core.ApiR
 	return request
 }
 
-func JudgesItsWriterByBody(kind core.CallerKindForTest) bool {
+func JudgesItsWriterByBody(kind routing.CallerKind) bool {
 	switch kind {
-	case core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerStepWriterForTest, core.CallerIssuePlanForTest:
+	case routing.CallerLegionDaemon, routing.CallerRoleHolderDaemon, routing.CallerStepWriter, routing.CallerIssuePlan:
 		return true
 	}
 	return false
@@ -111,7 +112,7 @@ func (tour *RouteTour) Send(t *testing.T, route core.ApiRouteForTest, request To
 func (tour *RouteTour) Request(t *testing.T, route core.ApiRouteForTest, request TourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range core.PatternWildcards(route.Pattern) {
+	for _, name := range routing.PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)

@@ -16,18 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:       core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:       routing.SightPath,
 		Description: "Convert the issue's earlier daemon work under one import identity. The issue's daemon supplies its exact plan, attempts, launches, reports and pending work. An identical retry returns the saved import. A different import cannot replace converted work.",
-		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: core.KindItemForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskWorkflowImport{}},
+		Handler:     (&Server{Server: s}).importTaskWorkflow, Resource: "workflow-import", Kind: routing.KindItem,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: workflowstore.TaskWorkflowImport{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskWorkflowImportReceipt{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		NoCommand: "program-only:workflow-import",
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
 			core.RunReportConflictRefusal, core.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),

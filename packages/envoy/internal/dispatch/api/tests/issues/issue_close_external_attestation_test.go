@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -147,22 +148,22 @@ func TestExternallyMergedWorkClosesWithItsApprovedChecks(t *testing.T) {
 
 			repoPath := "/repos/" + apitest.SettlementRepo
 			f.Github.Answer(http.MethodGet, fmt.Sprintf("%s/pulls/%d", repoPath, apitest.SettlementPull), func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, apitest.AfterMergePull(f.Issue.Key, apitest.SettlementPull, apitest.TaskWorkflowHead, pull.HeadRef, "main", apitest.MergeCommit, mergedAt.Format(time.RFC3339Nano)))
+				routing.WriteJSON(w, http.StatusOK, apitest.AfterMergePull(f.Issue.Key, apitest.SettlementPull, apitest.TaskWorkflowHead, pull.HeadRef, "main", apitest.MergeCommit, mergedAt.Format(time.RFC3339Nano)))
 			})
 			f.Github.Answer(http.MethodGet, repoPath+"/compare/main..."+apitest.MergeCommit, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]string{"status": "identical"})
+				routing.WriteJSON(w, http.StatusOK, map[string]string{"status": "identical"})
 			})
 			f.Github.Answer(http.MethodGet, repoPath+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.MergeCommit}})
+				routing.WriteJSON(w, http.StatusOK, map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.MergeCommit}})
 			})
 			for _, commit := range []string{apitest.TaskWorkflowHead, apitest.MergeCommit} {
 				f.Github.Answer(http.MethodGet, repoPath+"/commits/"+commit, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": commit})
+					routing.WriteJSON(w, http.StatusOK, map[string]string{"sha": commit})
 				})
 			}
 			for _, comparison := range []string{"main..." + apitest.TaskWorkflowHead, apitest.TaskWorkflowHead + "..." + apitest.MergeCommit} {
 				f.Github.Answer(http.MethodGet, repoPath+"/compare/"+comparison, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"status": "diverged"})
+					routing.WriteJSON(w, http.StatusOK, map[string]string{"status": "diverged"})
 				})
 			}
 			testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, smoke, "tester", "pass", apitest.MergeCommit)

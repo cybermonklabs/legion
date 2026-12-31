@@ -11,6 +11,7 @@ import (
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -92,7 +93,7 @@ func (s *Server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	answer.LensKinds = core.ReadLensKinds(catalogue, reader)
 	_ = tx.Rollback(ctx)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getBlockSchemaBytes(w http.ResponseWriter, _ *http.Request) {

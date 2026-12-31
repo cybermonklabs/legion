@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -94,7 +95,7 @@ func requireReplacedMyReviews(t *testing.T, handler http.Handler, served *api.Se
 	for _, page := range pages {
 		query := at(page[0], page[1])
 		want := httptest.NewRecorder()
-		core.WriteJSON(want, http.StatusOK, replacedMyReviews(t, served, login, query))
+		routing.WriteJSON(want, http.StatusOK, replacedMyReviews(t, served, login, query))
 		got := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews"+query, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET /api/v1/me/reviews%s: status=%d\ngot  %s\nwant %s", login, query, got.Code, got.Body, want.Body)

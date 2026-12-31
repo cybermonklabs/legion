@@ -22,8 +22,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1029,8 +1030,8 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 
 func requireConflictProblem(t *testing.T, what string, response *httptest.ResponseRecorder) {
 	t.Helper()
-	if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("%s is answered under %q, want %s: %s", what, got, apirefusal.ProblemContentType, response.Body)
+	if got := response.Header().Get("Content-Type"); got != refusalform.ProblemContentType {
+		t.Errorf("%s is answered under %q, want %s: %s", what, got, refusalform.ProblemContentType, response.Body)
 	}
 	if problem := apitest.DecodeBody[dispatchwire.Problem](t, response); problem.Detail != problem.Error {
 		t.Errorf("%s has the detail %q, want its error %q: %s", what, problem.Detail, problem.Error, response.Body)
@@ -1063,7 +1064,7 @@ func TestKeptConflictMasksAnIssueNamedOnlyInItsReason(t *testing.T) {
 		t.Fatal("the generated fixture must carry the hidden address only in its reason")
 	}
 	route := core.NewMountForTest(core.MountFieldsForTest{Route: core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Shape: core.RouteShapeForTest{
-		Refusals: []core.RouteAnswerForTest{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.ParentStatusConflictBodyForTest{}}},
 	}}})})
 	ctx := context.WithValue(t.Context(), core.MountKeyForTest{}, route)
 	for _, authorized := range []bool{true, false} {

@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/settings/delivery", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight:       core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/settings/delivery", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight:       routing.SightUntilPrivate,
 		Read:        core.ReadNoHistory,
 		Description: "The delivery timeline's one configuration record (deploy repository, workflow paths, production job names, optional production apply step, population authors, excluded repositories, and the Pipeline page's optional staging end-to-end, staging deploy and PR-checks roll-up job names), or null when it has not been set.",
 		Handler:     (&Server{Server: s}).getDeliverySettings,
@@ -18,6 +19,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Status: http.StatusOK, Response: delivery.DeliverySettings{},
 			Nullable: true,
 		},
-		OfINFRA979: true,
+		Undecoded: true,
 	}
 })

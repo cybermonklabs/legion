@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func coveredRepos(answer core.PageForTest[delivery.CoveredRepositoryForTest]) []string {
@@ -132,7 +133,7 @@ func TestTheCoveredRepositoriesPageByLimitAndOffsetAndRefuseAnUnknownKey(t *test
 	for _, version := range []string{"/api/v2", "/api/v1"} {
 		target := version + "/covered-repositories?repo=acme/widgets"
 		response := apitest.AgentRequest(t, handler, http.MethodGet, target, nil, token)
-		refusal := apitest.DecodeBody[core.QueryKeyUnknownBody](t, response)
+		refusal := apitest.DecodeBody[routing.QueryKeyUnknownBody](t, response)
 		if response.Code != http.StatusBadRequest || refusal.Code != apicode.QueryKeyUnknown.Name() ||
 			refusal.Key != "repo" || !slices.Equal(refusal.Declared, []string{"limit", "offset", "session"}) {
 			t.Errorf("GET %s answered %d %s, want 400 QUERY_KEY_UNKNOWN naming repo and [limit offset session]",

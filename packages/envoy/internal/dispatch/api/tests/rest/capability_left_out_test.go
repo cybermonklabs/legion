@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -96,7 +97,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 		}
 		for state, decoded := range arms {
 			for _, member := range requiredMembers(decoded) {
-				if body.Kind == core.BodyStateUnionForTest && member == "state" {
+				if body.Kind == routing.BodyStateUnion && member == "state" {
 					continue
 				}
 				if !slices.Contains(covered[name+" "+state], member) {

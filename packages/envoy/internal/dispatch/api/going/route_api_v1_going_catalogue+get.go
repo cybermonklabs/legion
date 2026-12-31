@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/going/catalogue",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightDeploymentForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightDeployment,
 	Description: goingCatalogueDescription() +
 		" The catalogue uses Dispatch tool specs from packages/contracts/src/dispatch-tools.ts. The response " +
 		"lists the actions and returns their count as total, as does v2. The description lists excluded tools " +
@@ -27,6 +28,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).getGoingCatalogue(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/going-actions"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: goingCatalogueBody{}},
 })

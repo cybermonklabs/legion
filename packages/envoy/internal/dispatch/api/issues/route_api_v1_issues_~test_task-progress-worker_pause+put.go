@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/issues/_test/task-progress-worker/pause",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightDeploymentForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightDeployment,
 	Description: "Test hook: pause this process's task progress worker, answering its state once it holds at rest, after the round it ran has ended, with no transaction and no owner lock open; 409 PAUSE_ARMED where a pause is asked or held already." +
 		"\n\n" +
 		"The round the worker ran as the pause was asked may be its boot round. A held worker runs no round, whatever " +
@@ -24,6 +25,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).pauseTaskProgressWorker(arg0, arg1)
 	},
 	TestHook:   true,
-	WriteClass: core.ScopeDeploymentForAPI,
+	WriteClass: routing.ScopeDeployment,
 	Shape:      core.RouteShape{Status: http.StatusOK, Response: docs.TaskProgressWorkerState{}},
 })

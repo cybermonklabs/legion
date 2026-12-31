@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const heldGroups = 4
@@ -110,7 +111,7 @@ func holdStep(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTe
 			refuseHeld(t, tour, route, missing.Naming(t, tour, route, setup), missing.Code)
 		})
 	}
-	if route.Caller.Kind != core.CallerNoneForTest {
+	if route.Caller.Kind != routing.CallerNone {
 		t.Run("no credential", func(t *testing.T) {
 			request := setup
 			request.As = testserver.TourCaller{}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type workflowChangesQuery struct {
@@ -41,5 +42,5 @@ func (s *Server) getWorkflowChanges(w http.ResponseWriter, r *http.Request) {
 	for i := range changes {
 		changes[i].ChangedAt = changes[i].ChangedAt.UTC()
 	}
-	core.WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
+	routing.WriteJSON(w, http.StatusOK, workflowChangesV2{Changes: changes})
 }

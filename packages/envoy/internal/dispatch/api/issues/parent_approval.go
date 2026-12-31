@@ -143,7 +143,7 @@ func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
 	if answer.created {
 		status = http.StatusCreated
 	}
-	core.WriteJSON(w, status, answer)
+	routing.WriteJSON(w, status, answer)
 }
 
 func (s *Server) takeParentApproval(ctx context.Context, key, project string, actor model.Actor, input parentApprovalInput) (parentApprovalResponse, string, error) {

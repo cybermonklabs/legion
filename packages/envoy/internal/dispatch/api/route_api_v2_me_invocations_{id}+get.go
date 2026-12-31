@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:               core.SightOwnForAPI,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:               routing.SightOwn,
 		Read:                core.ReadNoHistory,
 		CallerIntrospection: true,
 		Description: "The caller's own named invocation {id}, scoped to its key owner (requestKeyLogin): " +
@@ -32,10 +33,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Idempotency-Key; an incomplete, duplicate or malformed combination is 400 KEY_INVALID. " +
 			"This read answers the present only and claims, resumes or replays nothing.",
 		Handler:  (&server{Server: s}).getInvocationV2,
-		Resource: "invocations", Kind: core.KindItemForAPI, Key: "{id}",
+		Resource: "invocations", Kind: routing.KindItem, Key: "{id}",
 		Query: invocationReadV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: invocations.Response{}},
-		IDs: &core.IdRoute{
+		IDs: &routing.IDRoute{
 			Opaque: true,
 			Reason: "an invocation id is opaque case-sensitive caller text, not a Dispatch UUID with a prefix table",
 		},

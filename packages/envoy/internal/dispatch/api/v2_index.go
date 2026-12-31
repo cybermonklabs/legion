@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type routeIndexV2Query struct {
@@ -49,5 +50,5 @@ func routeIndexV2Body(entries []core.RouteIndexV2Entry, query core.PageQuery) ro
 }
 
 func (s *server) getRouteIndexV2(w http.ResponseWriter, r *http.Request) {
-	core.WriteJSON(w, http.StatusOK, routeIndexV2Body(s.RouteIndexV2, core.V2Query[routeIndexV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, routeIndexV2Body(s.RouteIndexV2, core.V2Query[routeIndexV2Query](r).PageQuery))
 }

@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/github-account", Caller: core.CallerRule{Kind: core.CallerBrowserForAPI},
-		Sight: core.SightOwnForAPI,
+		Method: http.MethodGet, Pattern: "/me/github-account", Caller: routing.Caller{Kind: routing.CallerBrowser},
+		Sight: routing.SightOwn,
 		Read:  core.ReadNoHistory,
 		Description: "The GitHub account linked to the caller's verified browser principal: the immutable account " +
 			"(the sign-in issuer and its subject) that the browser's verified sign-in, or Identity-Aware Proxy's " +
@@ -23,9 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"verified principal (a session from before principals, or one a later sign-in of the address replaced) " +
 			"are 403 BROWSER_SIGN_IN_REQUIRED: sign in again to link.",
 		Handler:  (&Server{Server: s}).getGitHubAccount,
-		Resource: "github-account", Kind: core.KindSingletonForAPI,
+		Resource: "github-account", Kind: routing.KindSingleton,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: gitHubAccountStatus{}},
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, browserPrincipalMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

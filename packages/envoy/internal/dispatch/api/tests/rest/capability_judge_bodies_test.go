@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type judgedBodyRoute struct {
@@ -78,7 +79,7 @@ func requireJudgedBodyAsserts(t *testing.T, rig *testserver.PrivateProjectRig, r
 	}
 }
 
-func decodableBodies(body core.RequestBodyForTest) []any {
+func decodableBodies(body routing.RequestBody) []any {
 	var bodies []any
 	if body.Type != nil {
 		bodies = append(bodies, reflect.Zero(reflect.TypeOf(body.Type)).Interface())
