@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -59,6 +60,11 @@ type Config struct {
 	WatchmanDir                                       string
 	Pool                                              bool
 	selfPID                                           int
+
+	// ReapOrphans is for a launcher that has no namespaces for its role and is not the first process of
+	// a container. It becomes the parent of every orphan of what it starts, so that it can end all of
+	// an agent run, and can tell when nothing of it is left.
+	ReapOrphans bool
 
 	containerInit                                        func() bool
 	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
@@ -173,7 +179,12 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if os.Getpid() == 1 {
+	if cfg.ReapOrphans {
+		if err := adoptOrphans(); err != nil {
+			return fmt.Errorf("launcher: %w", err)
+		}
+	}
+	if os.Getpid() == 1 || cfg.ReapOrphans {
 		exits := make(chan os.Signal, 1)
 		signal.Notify(exits, syscall.SIGCHLD)
 		defer signal.Stop(exits)
@@ -360,7 +371,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -429,10 +440,17 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.stop(command)
 		case shimwire.LauncherRefreshGitHub:
 			answer = m.refreshGitHub(command)
+		case shimwire.AgentSecretsEnrollment:
+			answer = m.agentSecretsEnrollment(command)
+		case shimwire.AgentSecretsToken:
+			answer = m.agentSecretsToken(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
 			go m.readWorkspace(ctx, writer, command)
+			continue
+		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
+			go m.controllerOrder(ctx, writer, command)
 			continue
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
@@ -699,13 +717,14 @@ type child struct {
 	pid          int
 	agent        string
 	agentRun     *shimwire.LauncherAgent
+	orders       agentrun.Orders
 	agentSecrets *shimwire.AgentSecretsHello
 	login        *AgentLogin
-	agentStarted chan struct{}
 	agentSpawned chan struct{}
 	agentOpened  bool
 	runEnded     chan struct{}
 	endRun       context.CancelFunc
+	runOrdered   <-chan struct{}
 	forcedExit   *int
 	waited       func() error
 	cmd          *exec.Cmd
@@ -716,57 +735,77 @@ type child struct {
 	proxy        *sessionproxy.Proxy
 	keeper       *claudeKeeper
 	stopBy       time.Time
-	user         *os.File
-	userMu       sync.Mutex
+	space        *roleSpace
 	unheld       bool
 	unproven     chan struct{}
 	done         chan struct{}
 }
 
-func (c *child) sweep() error {
-	c.userMu.Lock()
-	defer c.userMu.Unlock()
-	if c.unheld {
-		user, err := holdRoleNamespace(c.pid)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errRoleMayRun, err)
+// A roleSpace is the user namespace of a role-init in a microVM, and so of every process that came from
+// it. Nothing else leads to these processes once role-init is dead, so the launcher holds the namespace
+// until it has seen that none is left.
+type roleSpace struct {
+	init int
+	user *os.File
+}
+
+// holdLocked holds the namespace of a role-init that has just started. m.mu is held since before the
+// start, so no look comes between the two. Without a hold it stops role-init, so that this starts
+// nothing more, and endSpaces has to get the hold.
+func (m *manager) holdLocked(roleInit int) (*roleSpace, error) {
+	space := &roleSpace{init: roleInit}
+	if m.spaces == nil {
+		m.spaces = map[*roleSpace]bool{}
+	}
+	m.spaces[space] = true
+	user, err := holdRoleNamespace(roleInit)
+	if err != nil {
+		_ = syscall.Kill(roleInit, syscall.SIGSTOP)
+		return space, fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
+	}
+	space.user = user
+	return space, nil
+}
+
+func (m *manager) letGoLocked(space *roleSpace) {
+	if !m.spaces[space] {
+		return
+	}
+	delete(m.spaces, space)
+	if space.user != nil {
+		_ = space.user.Close()
+	}
+}
+
+// awaitHold returns once the launcher holds space. Nobody may wait for role-init before: then its number
+// is gone, and with it the only way to its namespace.
+func (m *manager) awaitHold(space *roleSpace) {
+	for {
+		m.mu.Lock()
+		held := !m.spaces[space] || space.user != nil
+		m.mu.Unlock()
+		if held {
+			return
 		}
-		c.user, c.unheld = user, false
-		_ = c.process.Kill()
-	}
-	if c.user == nil {
-		return nil
-	}
-	return sweepUserNamespace(c.user)
-}
-
-func (c *child) awaitsHold() bool {
-	c.userMu.Lock()
-	defer c.userMu.Unlock()
-	return c.unheld
-}
-
-func (c *child) release() {
-	c.userMu.Lock()
-	defer c.userMu.Unlock()
-	if c.user != nil {
-		_ = c.user.Close()
-		c.user = nil
+		_ = m.endSpaces(space)
 	}
 }
 
 type manager struct {
-	cfg                Config
-	role               string
-	token              string
-	private            string
-	namespaced         bool
-	launcherID         string
-	stderr             io.Writer
-	log                *roleLog
-	writer             *shimwire.Writer
-	mu                 sync.Mutex
-	child              *child
+	cfg        Config
+	role       string
+	token      string
+	private    string
+	namespaced bool
+	launcherID string
+	stderr     io.Writer
+	log        *roleLog
+	writer     *shimwire.Writer
+	mu         sync.Mutex
+	stateSend  sync.Mutex
+	child      *child
+	// spaces are the namespaces of the role-inits of the run in a microVM.
+	spaces             map[*roleSpace]bool
 	lastExit           *shimwire.LauncherExit
 	lastStop           uint64
 	requests           map[string]request
@@ -799,6 +838,14 @@ type manager struct {
 	commandsEnded      map[uint64]bool
 	declaredWaits      bool
 	agentCalls         *agentCalls
+
+	// scope is the generation begun last. Only it can have a process below a launcher with
+	// Config.ReapOrphans. Both locks are held to change it.
+	scope   uint64
+	scopeMu sync.Mutex
+	// endOwed says that something of scope can be left although its end was ordered. Only a look that
+	// finds nothing clears it. scopeMu guards it.
+	endOwed bool
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
@@ -848,15 +895,24 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 	return nil
 }
 
+// state sends what is true now. Two calls send in the order in which they looked, because the daemon
+// believes the last state that it reads, and an agent at rest sends no other.
 func (m *manager) state() error {
+	m.stateSend.Lock()
+	defer m.stateSend.Unlock()
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
+	var login *AgentLogin
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid,
 			Agent: m.child.agentRun, AgentSecrets: m.child.agentSecrets}
+		login = m.child.login
 	}
 	writer := m.writer
 	m.mu.Unlock()
+	if login != nil {
+		state.Child.AgentSecrets = login.Identity()
+	}
 	if writer == nil {
 		return nil
 	}
@@ -906,6 +962,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return shimwire.LauncherStartResult{ID: command.ID, Error: fmt.Sprintf("generation %d was stopped", command.Generation)}
 	}
 	m.mu.Unlock()
+	if err := m.beginScope(command.Generation); err != nil {
+		return shimwire.LauncherStartResult{ID: command.ID, Error: err.Error()}
+	}
 	if command.Agent != nil {
 		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
 			return refuse(err)
@@ -929,9 +988,22 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
+	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		cause = errors.Join(cause, m.endScope(command.Generation))
+		login.Close()
 		keeper.close()
 		endSession(proxy, dir)
+		return refuse(cause)
+	}
+	// refuseUnheld ends, as a stop does, a program that has started and whose namespace is not held.
+	refuseUnheld := func(active *child, cause error) shimwire.LauncherStartResult {
+		go keeper.run()
+		go m.wait(active.cmd, active)
+		_ = m.state()
+		if err := m.end(active, command.Generation, 0); err != nil {
+			cause = fmt.Errorf("%w; end role-init and the processes it started: %w", cause, err)
+		}
 		return refuse(cause)
 	}
 	if err != nil {
@@ -993,8 +1065,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
+		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
-			unproven: make(chan struct{}), done: make(chan struct{}), agentStarted: make(chan struct{}),
+			login:    login,
+			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
 		stopped := ctx.Err() != nil || command.Generation <= m.lastStop
@@ -1006,13 +1080,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			m.childStarting(mark)
 		}
 		if err := m.startAgentRun(ctx, command, env, dir, active, mark); err != nil {
-			if active.awaitsHold() {
-				m.mu.Lock()
-				m.child = active
-				m.mu.Unlock()
-				go m.wait(active.cmd, active)
-				_ = m.state()
-				return refuse(err)
+			if active.unheld {
+				return refuseUnheld(active, err)
 			}
 			return abandon(err)
 		}
@@ -1058,27 +1127,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
 		unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
 	if m.namespaced && m.cfg.MicroVM {
-		user, err := holdRoleNamespace(active.pid)
-		if err != nil {
-			refusal := fmt.Errorf("hold role-init's user namespace, which the launcher ends the role's processes by: %w", err)
-			active.unheld = true
-			_ = active.process.Signal(syscall.SIGSTOP)
-			if ended := active.sweep(); ended != nil {
-				m.child = active
-				m.mu.Unlock()
-				go keeper.run()
-				go m.wait(process.cmd, active)
-				_ = m.state()
-				return refuse(fmt.Errorf("%w; end role-init and the processes it started: %w", refusal, ended))
-			}
-			active.release()
-			_ = process.cmd.Wait()
-			_ = process.status.Close()
-			flushRoleOutput(process.output)
+		if active.space, err = m.holdLocked(active.pid); err != nil {
+			active.cmd, active.unheld = process.cmd, true
+			m.child = active
 			m.mu.Unlock()
-			return abandon(refusal)
+			return refuseUnheld(active, err)
 		}
-		active.user = user
 	}
 	m.child = active
 	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
@@ -1232,10 +1286,7 @@ func shimFlagged(argv []string, flag string) []string {
 }
 
 func (m *manager) wait(cmd *exec.Cmd, active *child) {
-	for active.awaitsHold() {
-		time.Sleep(roleEndRetry)
-		_ = active.sweep()
-	}
+	m.awaitHold(active.space)
 	var reported *syscall.WaitStatus
 	if active.status != nil {
 		raw, _ := io.ReadAll(active.status)
@@ -1259,7 +1310,10 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if !m.namespaced {
 		m.cleanExitedGeneration()
 	}
-	sweepErr := active.sweep()
+	sweepErr := m.endScope(active.generation)
+	if sweepErr != nil && m.namespaced && m.letGoOfEnded(active.space, cmd.ProcessState) {
+		sweepErr = m.endScope(active.generation) // That leaves the commands.
+	}
 	if sweepErr != nil {
 		m.logf("launcher: generation %d of role %s: end what is left of the role: %v", active.generation, m.role, sweepErr)
 	}
@@ -1280,7 +1334,8 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if forced != nil {
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: *forced}
 	}
-	exit.ScopeEnded = active.taskScope && m.namespaced && cmd.ProcessState != nil && sweepErr == nil
+	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans) && cmd.ProcessState != nil
+	exit.ScopeEnded = seesScope && sweepErr == nil
 	m.mu.Lock()
 	end := active.stopBy
 	m.mu.Unlock()
@@ -1291,16 +1346,18 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
-	if sweepErr != nil && !roleInitEndedItsRole(cmd.ProcessState) {
+	if sweepErr != nil {
 		_ = rolefile.RemoveTree(active.dir)
+		unproven := exit
 		m.mu.Lock()
-		m.lastExit = &exit
+		m.lastExit = &unproven
 		m.mu.Unlock()
 		_ = m.state()
 		close(active.unproven)
-		m.sweepUntilEnded(active)
+		m.endScopeUntilSeen(active.generation)
+		exit.ScopeEnded = seesScope
 	}
-	active.release()
+	active.login.Close()
 	m.endRoleCommands(active.generation)
 	m.mu.Lock()
 	if m.child == active {
@@ -1328,17 +1385,14 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 		return result
 	}
 	active := m.child
-	if active == nil || active.generation != command.Generation && m.scopeEndedLocked(command) {
-		defer m.mu.Unlock()
-		return m.stopObeyedLocked(command, body)
+	if active != nil && active.generation > command.Generation {
+		active = nil
 	}
 	m.mu.Unlock()
-	if active.generation != command.Generation {
-		result := shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", active.generation, command.Generation)}
-		m.remember(command.ID, body, result)
-		return result
+	if active != nil && active.generation != command.Generation {
+		return shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", active.generation, command.Generation)}
 	}
-	if err := m.endGeneration(active, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
+	if err := m.end(active, command.Generation, time.Duration(command.GraceMs)*time.Millisecond); err != nil {
 		result := shimwire.LauncherStopResult{ID: command.ID, Error: err.Error()}
 		if !errors.Is(err, errRoleMayRun) {
 			m.remember(command.ID, body, result)
@@ -1347,44 +1401,133 @@ func (m *manager) stop(command shimwire.LauncherStop) shimwire.LauncherStopResul
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.stopObeyedLocked(command, body)
-}
-
-func (m *manager) stopObeyedLocked(command shimwire.LauncherStop, body []byte) shimwire.LauncherStopResult {
-	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: m.scopeEndedLocked(command)}
+	proven := m.seesTheEnd() ||
+		m.lastExit != nil && m.lastExit.Generation == command.Generation && m.lastExit.ScopeEnded
+	result := shimwire.LauncherStopResult{ID: command.ID, OK: true, ScopeEnded: command.ProveScope && proven}
 	m.lastStop = max(m.lastStop, command.Generation)
 	m.requests[command.ID] = request{body: body, result: result}
 	return result
 }
 
-func (m *manager) scopeEndedLocked(command shimwire.LauncherStop) bool {
-	return command.ProveScope && m.lastExit != nil && m.lastExit.Generation == command.Generation && m.lastExit.ScopeEnded
+// end ends generation and what it left. active is its program, if it has one.
+func (m *manager) end(active *child, generation uint64, grace time.Duration) error {
+	if active != nil {
+		if err := m.endGeneration(active, grace); err != nil {
+			return err
+		}
+	}
+	return m.endScope(generation)
 }
 
 func (m *manager) stopActive() {
 	m.mu.Lock()
 	active := m.child
 	m.mu.Unlock()
-	if active == nil {
-		return
-	}
-	if err := m.endGeneration(active, m.cfg.StopGrace); err != nil {
-		if !m.namespaced {
+	for {
+		err := m.end(active, m.scope, m.cfg.StopGrace)
+		switch {
+		case err == nil:
+			return
+		case !m.namespaced && !m.cfg.ReapOrphans:
 			panic(err)
 		}
 		m.logf("launcher: stop role %s: %v", m.role, err)
+		if !m.cfg.ReapOrphans {
+			return
+		}
+		// No container ends with this launcher, so what it leaves now goes on.
 	}
 }
 
 const roleEndRetry = time.Second
 
-func roleInitEndedItsRole(state *os.ProcessState) bool { return state != nil && state.ExitCode() == 0 }
+// letGoOfEnded lets go of a space whose role-init has seen itself, as its exit says, that nothing of it
+// is left. So the space needs no look of the launcher's.
+func (m *manager) letGoOfEnded(space *roleSpace, roleInit *os.ProcessState) bool {
+	if roleInit == nil || roleInit.ExitCode() != 0 {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.letGoLocked(space)
+	return true
+}
 
-func (m *manager) sweepUntilEnded(active *child) {
+// beginScope makes generation the one that can have processes below the launcher. It does so only
+// when nothing is left of the one before. It holds the lock from that look on, so an end that is owed
+// can never reach the new generation.
+func (m *manager) beginScope(generation uint64) error {
+	m.scopeMu.Lock()
+	defer m.scopeMu.Unlock()
+	if generation < m.scope {
+		return fmt.Errorf("generation %d is older than generation %d, which has begun", generation, m.scope)
+	}
+	if err := m.endScopeLocked(m.scope); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scope = generation
+	// A start that lost its connection comes again with the same generation.
+	delete(m.commandsEnded, generation)
+	return nil
+}
+
+// seesTheEnd says that the launcher sees by itself when nothing is left of a run. Elsewhere the end of a
+// PID namespace or of the container ends what is left.
+func (m *manager) seesTheEnd() bool { return m.cfg.ReapOrphans || m.namespaced && m.cfg.MicroVM }
+
+// endScope ends every process of the run, and returns nil only when it has seen that none is left. With
+// Config.ReapOrphans these are all below the launcher that it has not started for itself, and in a
+// microVM all in the namespaces it holds. Where the launcher sees the end, each of its words that a
+// generation has ended comes from here. An older generation than the one begun last has nothing: it
+// was looked for before that one began. After an error the launcher owes the end and goes on by itself,
+// so no caller has to ask again.
+func (m *manager) endScope(generation uint64) error {
+	m.scopeMu.Lock()
+	defer m.scopeMu.Unlock()
+	return m.endScopeLocked(generation)
+}
+
+func (m *manager) endScopeLocked(generation uint64) error {
+	if !m.seesTheEnd() || m.scope == 0 || generation < m.scope {
+		return nil
+	}
+	m.cancelRoleCommands(m.scope)
+	var err error
+	if m.cfg.ReapOrphans {
+		err = m.guard.endBelow(func() error { return takeOrphans([]*manager{m}, m.guard) })
+	} else {
+		m.mu.Lock()
+		spaces := slices.Collect(maps.Keys(m.spaces)) // No command that is not in it can start any more.
+		m.mu.Unlock()
+		err = m.endSpaces(spaces...)
+	}
+	if err != nil && !m.endOwed {
+		m.logf("launcher: end generation %d of role %s: %v; it goes on", m.scope, m.role, err)
+		go m.payOwedEnd()
+	}
+	m.endOwed = err != nil
+	return err
+}
+
+func (m *manager) payOwedEnd() {
+	for owed := true; owed; {
+		time.Sleep(roleEndRetry)
+		m.scopeMu.Lock()
+		if m.endOwed {
+			_ = m.endScopeLocked(m.scope)
+		}
+		owed = m.endOwed
+		m.scopeMu.Unlock()
+	}
+}
+
+func (m *manager) endScopeUntilSeen(generation uint64) {
 	for {
 		time.Sleep(roleEndRetry)
-		if active.sweep() == nil {
-			m.logf("launcher: generation %d of role %s: nothing is left of the role", active.generation, m.role)
+		if m.endScope(generation) == nil {
+			m.logf("launcher: generation %d of role %s: nothing is left of the role", generation, m.role)
 			return
 		}
 	}

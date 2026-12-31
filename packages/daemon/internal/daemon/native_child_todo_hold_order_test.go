@@ -79,7 +79,7 @@ func newHeldChildRig(t *testing.T, log []json.RawMessage, applied int64, seed fu
 
 func (r heldChildRig) event(status string, seq int64) {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.snaps.at(status, seq), nativeLifecycleHint(writeChild, seq)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.snaps.at(status, seq), nativeLifecycleHint(writeChild, seq), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the %s of %s at its own %d: %v", status, writeChild, seq, err)
 	}
 }
@@ -88,7 +88,7 @@ func (r heldChildRig) notice(seq int64) {
 	r.t.Helper()
 	r.snaps.at("todo", seq)
 	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1000 + seq, Revision: seq}
-	if err := r.queue.applyStopReached(r.t.Context(), hint); err != nil {
+	if err := r.queue.applyStopReached(r.t.Context(), hint, r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the notice at %d of the stop of %s that reached %s: %v", seq, writeRoot, writeChild, err)
 	}
 }
@@ -261,8 +261,9 @@ func TestARedeliveredTodoOlderThanTheAppliedNoticeLeavesTheHold(t *testing.T) {
 // or a walk mark whose own notice applied before the notice recorded its sequence, records 0. A todo
 // meets it, and the issue worker reads the issue's own log for the event that holds it: the issue's
 // newest issue.stopped notice of the stop that holds it, or its own newest stop event where it holds
-// itself. A todo after that event records it and resumes; a todo before it, or a log that shows none,
-// leaves the hold. The listing hands the todo to the issue worker, which proves it the same way.
+// itself. A notice with no source can be of any stop by an issue of another project. A todo after that
+// event records it and resumes; a todo before it, or a log that shows none, leaves the hold. The
+// listing hands the todo to the issue worker, which proves it the same way.
 func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T) {
 	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "a-person"}
@@ -270,6 +271,9 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 	todo := func(seq int64) json.RawMessage { return nativeStatusMove(writeChild, seq, person, "todo", fields()) }
 	notice := func(seq int64) json.RawMessage {
 		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"by": writeRoot, "by_seq": 8, "cause": "backlog"})
+	}
+	hidden := func(seq int64) json.RawMessage {
+		return issueEvent(writeChild, seq, intake.StopReachedEventType, person, map[string]any{"cause": "backlog"})
 	}
 	heldBy := func(by string) func(context.Context, pgx.Tx, *record.Postgres) error {
 		return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -300,6 +304,12 @@ func TestANativeHoldWithNoRecordedEventIsProvenFromTheIssuesOwnLog(t *testing.T)
 		{name: "no notice in its log", by: writeRoot, log: []json.RawMessage{todo(7)}, applied: 6, todo: 7},
 		{name: "no notice in its log, and the listing hands the todo over", by: writeRoot, log: []json.RawMessage{todo(7)},
 			applied: 6, todo: 7, listing: true},
+		{name: "a notice with no source below the todo, held by an issue of another project", by: "OTHER-1",
+			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7, resumes: true},
+		{name: "a notice with no source above the todo, held by an issue of another project", by: "OTHER-1",
+			log: []json.RawMessage{todo(5), hidden(6)}, applied: 4, todo: 5},
+		{name: "a notice with no source below the todo, held by an issue of its own project", by: writeRoot,
+			log: []json.RawMessage{hidden(6), todo(7)}, applied: 6, todo: 7},
 		{name: "its own backlog below the todo", by: writeChild,
 			log: []json.RawMessage{nativeStatusMove(writeChild, 3, person, "backlog", fields()), todo(4)}, applied: 3, todo: 4, resumes: true},
 	} {

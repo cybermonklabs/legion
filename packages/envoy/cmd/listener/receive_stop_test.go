@@ -240,44 +240,63 @@ func ackBoundSubscription(t *testing.T, uri string) *natsgo.Subscription {
 	return sub
 }
 
-func TestAStopHandsBackAnUndecidedMessagePastItsTwentiethDelivery(t *testing.T) {
+func TestAStoppedSessionsWakeIsStoredOnceWhenTheStandbyTakesItsWaitingCopy(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
+	harness := unplaceableHarness(t)
 	acks := watchAcks(t, uri)
-	pod := newUndecidedPod(t, uri, "pod-a")
-	pod.read(t, "session")
-	pod.ahead.Store(int64(2 * undecidedDelayMax))
-	inHand := make(chan struct{})
-	decide := pod.handler
-	pod.handler = func(ctx context.Context, msg *natsgo.Msg) {
-		meta, err := msg.Metadata()
-		if err != nil {
-			t.Errorf("read the delivery's metadata: %v", err)
-			return
-		}
-		if meta.NumDelivered <= consumerMaxDeliver {
-			if err := msg.Nak(); err != nil {
-				t.Errorf("send delivery %d back: %v", meta.NumDelivered, err)
-			}
-			return
-		}
-		close(inHand)
-		<-ctx.Done()
-		decide(ctx, msg)
+	const machineID, target = "box-waiting-wake", "ses_waiting_takeover"
+	const window = time.Hour
+	var ahead atomic.Int64
+	start := func(instance string) *receiverRig {
+		cfg := harness.config
+		cfg.unplaceableRetryWindow = window
+		cfg.deferredUnplaceable = newUnplaceableDeferrals(window)
+		cfg.undecided = newUndecidedMessages(&firstReadiness{})
+		cfg.now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+		timing := testReceiveTiming()
+		timing.settleCap = 100 * time.Millisecond
+		rig := newReceiverRig(t, uri, machineID, instance, jetStreamDeliveryHandler(cfg), timing, patientLeaseTiming())
+		rig.receiver.undecided = cfg.undecided
+		rig.lease.Start(t.Context(), nil)
+		rig.receiver.Start(nil)
+		return rig
 	}
-	pod.start(t)
-	handle, received := recordingHandler()
-	next := startReceiverRig(t, uri, undecidedMachine, "pod-b", handle, testReceiveTiming(), patientLeaseTiming())
-	waitFor(t, "the next pod to read the lease", func() bool { return next.lease.Status().ActiveInstance == "pod-a" })
-
-	sequence := pod.publish(t, followedTeamTopic, "past-20-at-the-stop")
-	testwait.Receive(t, "the pod to have the message's 21st delivery in hand", inHand)
-	stopReceiver(pod.receiverRig)
-	if answer := acks.answer(t, pod.consumer, sequence, consumerMaxDeliver+1); !answer.waited(handBackDelay) {
-		t.Fatalf("the stopping pod answered %s, want the message handed back for %s", answer, handBackDelay)
+	active := start("pod-a")
+	active.awaitState(t, receiveActive, 10*time.Second)
+	standby := start("pod-b")
+	waitFor(t, "the standby to read the active pod's lease", func() bool {
+		return standby.lease.Status().ActiveInstance == "pod-a"
+	})
+	item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "waiting-takeover")
+	stored, err := harness.client.PublishAckWithin(testwait.Context(t), item)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if message := awaitReceived(t, received, 2*consumerAckWait, "the next pod"); message.delivered < consumerMaxDeliver+2 {
-		t.Fatalf("the next pod received delivery %d, want delivery %d or later", message.delivered, consumerMaxDeliver+2)
+	first := acks.answer(t, active.consumer, stored.Sequence, 1)
+	if !first.waited(window) {
+		t.Fatalf("the active pod answered %s, want the agent wait %s", first, window)
+	}
+	if got := storedWakeCount(t, harness.client); got != 0 {
+		t.Fatalf("the stream holds %d wake reports while the message waits, want none", got)
+	}
+	stopReceiver(active)
+	standby.awaitState(t, receiveActive, 10*time.Second)
+	ahead.Store(int64(2 * window))
+	acks.redeliverNow(t, first)
+	if answer := acks.answer(t, standby.consumer, stored.Sequence, 2); !answer.acknowledged() {
+		t.Fatalf("the standby answered %s after the wait, want an acknowledgement", answer)
+	}
+	awaitDurableState(t, harness.client, standby.consumer, 0, stored.Sequence)
+	if got := storedWakeCount(t, harness.client); got != 1 {
+		t.Fatalf("the stream holds %d wake reports after the standby decided the waiting copy, want one", got)
+	}
+	cfg := harness.config
+	if err := cfg.wakeStore.storeAgentWake(cfg.clk(), cfg.client, cfg.logger, target, bus.MsgIDKey(item), wakeProject{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := storedWakeCount(t, harness.client); got != 1 {
+		t.Fatalf("the stream holds %d wake reports after the same message was decided again, want one", got)
 	}
 }
 
@@ -497,6 +516,7 @@ func TestACleanStopBoundsAHungRoleReceiptBeforeTheStandbyTakesOver(t *testing.T)
 	requireFrames(t, []relayedFrame{frame}, item)
 	standIn.reply(frame, bus.RelayReplyDone)
 	testwait.Receive(t, "the owed role receipt to block", writing)
+	awaitDurableState(t, receiver.client, receiver.consumer, 0, seq)
 	started := time.Now()
 	stopped := startStopWrites(t, receiver)
 	select {

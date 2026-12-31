@@ -209,7 +209,7 @@ test("a pointer press of the title form's Cancel, then of its Save, as Safari ma
 });
 
 // SLOW(>=2s): the document's live editor mounts on a closed issue.
-test("a document of a closed issue offers its Name version refused, on the Tab path and saying why, and a press opens nothing", async ({
+test("a document of a closed issue offers its Name version refused and out of the Tab order, saying why, and a press opens nothing", async ({
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -227,8 +227,13 @@ test("a document of a closed issue offers its Name version refused, on the Tab p
   await expect(nameVersion).toHaveAttribute("aria-disabled", "true");
   await expect(nameVersion).toHaveAccessibleDescription(reason);
   await expect(nameVersion).toHaveAttribute("title", reason);
-  await header.getByRole("button", { exact: true, name: "Delete" }).focus();
+  const remove = header.getByRole("button", { exact: true, name: "Delete" });
+  await remove.focus();
   await page.keyboard.press("Tab");
+  await expect(page.locator(":focus")).toHaveCount(1);
+  await expect(remove).not.toBeFocused();
+  await expect(nameVersion).not.toBeFocused();
+  await nameVersion.focus();
   await expect(nameVersion).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog")).toHaveCount(0);

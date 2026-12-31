@@ -18,24 +18,9 @@ workspace | released | graph | sums) ;;
 esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy.XXXXXX")
-trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
-modcache=$work/cache
-if [ "$mode" = graph ]; then
-  modcache=$out
-  download_args=(all)
-  if [ -n "$skeleton" ]; then
-    mkdir "$work/pristine"
-    cp -RL "$skeleton/." "$work/pristine/"
-    chmod -R u+w "$work/pristine"
-    cp -R "$tree/." "$work/pristine/"
-    chmod -R u+w "$work/pristine"
-  fi
-  if [ -n "$worker_drops" ]; then
-    cp -R "$tree" "$work/worker"
-  fi
-else
-  download_args=()
+if [ "$mode" != graph ]; then
   module_files_of() {
     (cd "$tree" && find . -name node_modules -prune -o \( -name go.mod -o -name go.work -o -name go.sum -o -name go.work.sum \) -print0 |
       LC_ALL=C sort -z | xargs -0 -r sha256sum)
@@ -45,12 +30,68 @@ else
     xargs -0 -r cat) > "$work/sums"
 fi
 
-export GOROOT="${go%/bin/go}" GOMODCACHE="$modcache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
+export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
   GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GONOSUMDB='' GONOPROXY='' GOPRIVATE='' \
-  GOINSECURE='' GOENV=off GOWORK='' HOME="$work/home" GOPATH="$work/path"
+  GOINSECURE='' GOENV=off GOWORK='' HOME="$work/home" GOPATH=''
 export XDG_CONFIG_HOME="$HOME/.config"
 mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
 echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
+
+if [ "$mode" = graph ]; then
+  : "${skeleton:?graph takes the import skeleton}" "${worker_drops:?graph takes the -dropuse flags}"
+  export GOCACHE="$work/gocache"
+  refuse() { echo "$who: $*" >&2; exit 1; }
+  uses_of() {
+    "$go" work edit -json go.work | sed -n 's/^[[:space:]]*"DiskPath": "\(.*\)",\{0,1\}$/\1/p'
+  }
+
+  cd "$tree"
+  mkdir -p "$out/root" "$out/worker" "$work/pristine" "$work/worker"
+  uses_of > "$out/root/uses"
+  while IFS= read -r dir; do
+    [[ $dir != /* && /$dir/ != */../* ]] || refuse "go.work: use path must stay inside the workspace: $dir"
+  done < "$out/root/uses"
+  cp -RL "$skeleton/." "$work/pristine/"
+  chmod -R u+w "$work/pristine"
+  cp -R . "$work/pristine/"
+  chmod -R u+w "$work/pristine"
+
+  cp go.work go.work.sum "$work/worker/"
+  mapfile -t drops < "$worker_drops"
+  (cd "$work/worker" && "$go" work edit "${drops[@]}" && uses_of) > "$out/worker/uses"
+  while IFS= read -r dir; do
+    mkdir -p "$work/worker/$dir"
+    cp "$dir/go.mod" "$work/worker/$dir/"
+    [ ! -f "$dir/go.sum" ] || cp "$dir/go.sum" "$work/worker/$dir/"
+  done < "$out/worker/uses"
+
+  download_all() {
+    cd "$1"
+    "$go" mod download all || refuse "go mod download all could not finish in the $2 workspace"
+    cp go.work.sum "$out/$2/"
+  }
+  (download_all "$tree" root)
+  (download_all "$work/worker" worker)
+
+  find . -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
+  while IFS= read -r dir; do
+    (cd "$dir" && GOWORK=off "$go" mod download all) || refuse "GOWORK=off go mod download all could not finish in $dir"
+  done < "$work/modules"
+  cd "$work/pristine"
+  while IFS= read -r dir; do
+    mkdir -p "$out/modules/$dir"
+    diff=$out/modules/$dir/tidy.diff
+    : > "$diff"
+    [ -f "$dir/go.sum" ] || continue
+    (cd "$dir" && GOWORK=off "$go" mod tidy -diff) > "$diff" || [ -s "$diff" ] ||
+      refuse "go mod tidy -diff in $dir failed with no diff"
+  done < "$work/modules"
+  "$go" work sync || refuse 'go work sync could not finish'
+  while IFS= read -r dir; do
+    cp "$dir/go.mod" "$out/modules/$dir/"
+  done < "$out/root/uses"
+  exit 0
+fi
 
 cd "$tree"
 if [ "$mode" = sums ]; then
@@ -66,7 +107,7 @@ if [ "$mode" = sums ]; then
   (cd "$work/sums-module" && GOWORK=off xargs -r "$go" list -m -json -- < "$work/mod-versions" > /dev/null)
 else
   if [ -f go.work ]; then
-    "$go" mod download "${download_args[@]}"
+    "$go" mod download
   fi
   if [ "$mode" = released ]; then
     "$go" list -m -f '{{.Dir}}' > "$work/modules"
@@ -74,79 +115,39 @@ else
     find . -name node_modules -prune -o -name go.mod -print | LC_ALL=C sort | sed 's|/go\.mod$||' > "$work/modules"
   fi
   while IFS= read -r mod; do
-    (cd "$mod" && GOWORK=off "$go" mod download "${download_args[@]}")
+    (cd "$mod" && GOWORK=off "$go" mod download)
   done < "$work/modules"
-  if [ -n "$worker_drops" ]; then
-    (
-      cd "$work/worker"
-      mapfile -t drops < "$worker_drops"
-      "$go" work edit "${drops[@]}"
-      "$go" mod download all
-    )
-  fi
 fi
 
 download=$GOMODCACHE/cache/download
-if [ "$mode" = graph ]; then
-  if [ -n "$skeleton" ]; then
-    cd "$work/pristine"
-    while IFS= read -r dir; do
-      [ -f "$dir/go.sum" ] || continue
-      code=0
-      (cd "$dir" && GOWORK=off GOCACHE="$work/gocache" "$go" mod tidy -diff) > "$work/tidy.diff" || code=$?
-      if [ "$code" != 0 ] && [ ! -s "$work/tidy.diff" ]; then
-        echo "$who: go mod tidy -diff in $dir failed with no diff" >&2
-        exit 1
-      fi
-    done < "$work/modules"
-    if [ -f go.work ]; then
-      GOCACHE="$work/gocache" "$go" work sync
-    fi
-  fi
-else
-  module_files_of > "$work/files-after"
-  if ! diff "$work/files-before" "$work/files-after" >&2; then
-    if [ "$mode" = workspace ]; then
-      echo "$who: go mod download added or changed the module files above; the tree holds only modules the checked-in go.mod, go.work, go.sum and go.work.sum files name and pin, so run go mod tidy and commit them" >&2
-      exit 1
-    fi
-    echo "$who: go mod download wrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
-  fi
-
-  mkdir -p "$download"
-  (cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
-  if [ "$mode" = sums ] && [ ! -s "$work/zips" ]; then
-    :
-  elif bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
-    :
-  elif [ "$mode" != released ] || [ ! -s "$work/unpinned" ]; then
-    echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
+module_files_of > "$work/files-after"
+if ! diff "$work/files-before" "$work/files-after" >&2; then
+  if [ "$mode" = workspace ]; then
+    echo "$who: go mod download added or changed the module files above; the tree holds only modules the checked-in go.mod, go.work, go.sum and go.work.sum files name and pin, so run go mod tidy and commit them" >&2
     exit 1
-  else
-    while IFS= read -r zip; do
-      rm -f "$download/$zip"
-    done < "$work/unpinned"
-    echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
   fi
+  echo "$who: go mod download wrote the module files above; this tree is a released commit, so the sums it carries are the pins, and the zips are held to those" >&2
 fi
 
 mkdir -p "$download"
-if [ "$mode" = graph ]; then
-  rm -f -- "$GOMODCACHE/cache/lock"
-  rm -rf -- "$download/sumdb"
-  partial=$(find "$download" -type f -name '*.partial' -print -quit)
-  if [ -n "$partial" ]; then
-    printf '%s: incomplete module extraction at %s\n' "$who" "${partial#"$download/"}" >&2
-    exit 1
-  fi
-  find "$download" -type f ! \( -name '*.mod' -o -name '*.zip' -o -name '*.ziphash' -o -name '*.info' -o -name list \) -delete
-  info_out=$download
+(cd "$download" && find . -path ./sumdb -prune -o -type f -name '*.zip' -print) > "$work/zips"
+if [ "$mode" = sums ] && [ ! -s "$work/zips" ]; then
+  :
+elif bash "$pinned" "$work/sums" "$work/zips" > "$work/unpinned"; then
+  :
+elif [ "$mode" != released ] || [ ! -s "$work/unpinned" ]; then
+  echo "$who: the tree holds only modules the checked-in sums pin, so run go mod tidy where those modules are required and commit the sums" >&2
+  exit 1
 else
-  mkdir -p "$out"
-  (cd "$download" && find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-    xargs -0 -r cp --parents -t "$out")
-  info_out=$out
+  while IFS= read -r zip; do
+    rm -f "$download/$zip"
+  done < "$work/unpinned"
+  echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
 fi
+
+mkdir -p "$out"
+(cd "$download" && find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
+  xargs -0 -r cp --parents -t "$out")
 cd "$download"
 find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
@@ -154,13 +155,6 @@ find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -
     echo "$who: $info names no Version" >&2
     exit 1
   }
-  mkdir -p "$info_out/${info%/*}"
-  if [ "$mode" = graph ]; then
-    printf '{"Version":"%s","Time":"0001-01-01T00:00:00Z"}' "$version" > "$info_out/$info"
-  else
-    printf '{"Version":"%s"}\n' "$version" > "$info_out/$info"
-  fi
+  mkdir -p "$out/${info%/*}"
+  printf '{"Version":"%s"}\n' "$version" > "$out/$info"
 done
-if [ "$mode" = graph ]; then
-  : > "$out/legion-module-cache"
-fi

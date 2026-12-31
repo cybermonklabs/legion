@@ -22,8 +22,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (s *server) authorizeGoingReversalKey(w http.ResponseWriter, r *http.Request) bool {
-	return s.authorizeGoingPlanKey(w, r) && requireAbsentReversalBody(w, r)
+func (s *server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.SignedRunGrant(w, r, core.CallerRule{Kind: core.CallerSignInPersonForAPI}); !ok {
+		return false
+	}
+	if _, ok := parseGoingRunID(w, r); !ok {
+		return false
+	}
+	return requireAbsentReversalBody(w, r)
 }
 
 func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Request, body []byte) bool {
@@ -67,6 +73,7 @@ func (s *server) authorizeStoredGoingReversal(w http.ResponseWriter, r *http.Req
 }
 
 func storedGoingReversalVisible(ctx context.Context, reader *core.PlanBackend, run string, held json.RawMessage, plans, rowNumbers []int32) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := reader.Q.Query(ctx, `select plan, row, effect, reversal
 		from going_plan_landings where run_id = $1::uuid and (plan, row) in
 		(select held.plan, held.row from unnest($2::integer[], $3::integer[]) as held(plan, row))
@@ -355,9 +362,14 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 				refused = err
 			}
 		} else {
-			answer := s.ServeGoingWrite(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			answer, err := s.ServeGoingReversal(ctx, core.GoingBarCaller(person, true, id), call, mutation)
+			if err != nil {
+				return line, false, err
+			}
 			code := core.GoingAnswerCode(answer)
 			switch {
+			case code == apicode.WriteConflict.Name():
+				refused = core.WriteConflictRefusal()
 			case answer.Status < http.StatusBadRequest || httpoutage.Is(answer.Status) || answer.Cut:
 				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
 			case code == apicode.KeyInFlight.Name():
@@ -416,6 +428,7 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *core.Goin
 }
 
 func goingEffectVisible(ctx context.Context, reader *core.PlanBackend, effect *goingplan.Effect) error {
+	defer core.AuthTimeOf(ctx).Span()()
 	if effect.Kind == "suggestion" {
 		if effect.Artifact == "" {
 			return core.PlanTargetRefusal()
