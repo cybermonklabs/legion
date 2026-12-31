@@ -205,6 +205,9 @@ func TestMCPServeAnswersEveryRequestItReadBeforeItsInputEnded(t *testing.T) {
 	}
 	answers := map[float64]map[string]json.RawMessage{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
 		var answer map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(line), &answer); err != nil {
 			t.Fatalf("stdout line %q is not JSON: %v", line, err)

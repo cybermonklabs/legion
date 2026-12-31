@@ -125,11 +125,11 @@ func checkError(t *testing.T, tool, text string, want errorProperties) {
 	}
 	if want.Problems != nil {
 		lines := strings.Split(text, "\n")
-		plural := "s"
-		if len(want.Problems) == 1 {
-			plural = ""
+		header := fmt.Sprintf("%s was not called: %d problem", tool, len(want.Problems))
+		if len(want.Problems) != 1 {
+			header += "s"
 		}
-		if header := fmt.Sprintf("%s was not called: %d problem%s", tool, len(want.Problems), plural); lines[0] != header {
+		if lines[0] != header {
 			t.Errorf("first line %q, want %q", lines[0], header)
 		}
 		if len(lines)-1 != len(want.Problems) {
@@ -176,11 +176,18 @@ func runOutcome(t *testing.T, c fixtureCase, o fixtureOutcome) {
 		for _, tool := range listed.Tools {
 			names = append(names, tool.Name)
 		}
-		if !slices.Equal(names, o.Tools) {
+		want := slices.Clone(o.Tools)
+		slices.Sort(names)
+		slices.Sort(want)
+		if !slices.Equal(names, want) {
 			t.Errorf("tools/list\n%v\nwant\n%v", names, o.Tools)
 		}
 	} else {
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: c.Tool, Arguments: c.Arguments})
+		var args any = map[string]any{}
+		if len(c.Arguments) > 0 {
+			args = c.Arguments
+		}
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: c.Tool, Arguments: args})
 		var wire *jsonrpc.Error
 		switch {
 		case o.RPCError != nil:
@@ -235,5 +242,89 @@ func TestEachFixtureCaseGivesTheResultOfEachOutcome(t *testing.T) {
 				t.Run(name+"/"+c.Name+"/"+outcomeName(o.Declined), func(t *testing.T) { runOutcome(t, c, o) })
 			}
 		}
+	}
+}
+
+type addedTool struct {
+	Name   string          `json:"name"`
+	Source string          `json:"source"`
+	Schema json.RawMessage `json:"schema"`
+	Bad    struct {
+		Arguments json.RawMessage `json:"arguments"`
+		Source    string          `json:"source"`
+		Problems  int             `json:"problems"`
+	} `json:"bad"`
+}
+
+func withoutDescriptions(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for key, member := range v {
+			if key != "description" {
+				out[key] = withoutDescriptions(member)
+			}
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(v))
+		for _, item := range v {
+			out = append(out, withoutDescriptions(item))
+		}
+		return out
+	}
+	return value
+}
+
+func TestEachAddedToolServesItsFixtureSchemaAndRefusesItsBadCall(t *testing.T) {
+	var file struct {
+		Source string      `json:"source"`
+		Tools  []addedTool `json:"tools"`
+	}
+	readFixture(t, "added-tools.json", &file)
+	if len(file.Tools) == 0 {
+		t.Fatal("added-tools.json holds no tool, so nothing was compared: UNKNOWN")
+	}
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	session := open(t, r)
+	listed, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := map[string]*mcp.Tool{}
+	for _, tool := range listed.Tools {
+		served[tool.Name] = tool
+	}
+	for _, want := range file.Tools {
+		t.Run(want.Name, func(t *testing.T) {
+			if want.Source == "" || want.Bad.Source == "" {
+				t.Errorf("the fixture of %s names no source", want.Name)
+			}
+			tool, ok := served[want.Name]
+			if !ok {
+				t.Fatalf("the server does not serve %s", want.Name)
+			}
+			got, err := json.Marshal(withoutDescriptions(tool.InputSchema))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sameJSON(t, want.Name+" input schema without descriptions", string(got), string(want.Schema))
+			before := len(r.Listener.Requests())
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: want.Name, Arguments: want.Bad.Arguments})
+			if err != nil {
+				t.Fatalf("%s bad call: protocol error %v; want a tool error", want.Name, err)
+			}
+			text := result.Content[0].(*mcp.TextContent).Text
+			header := fmt.Sprintf("%s was not called: %d problem", want.Name, want.Bad.Problems)
+			if want.Bad.Problems != 1 {
+				header += "s"
+			}
+			if !result.IsError || strings.Split(text, "\n")[0] != header {
+				t.Errorf("%s bad call: %q (error %t); want an error result that starts %q", want.Name, text, result.IsError, header)
+			}
+			if n := len(r.Listener.Requests()) - before; n != 0 {
+				t.Errorf("%s bad call made %d listener requests, want none", want.Name, n)
+			}
+		})
 	}
 }

@@ -94,7 +94,7 @@ func fixtureFiles(t *testing.T) []string {
 	}
 	var out []string
 	for _, name := range names {
-		if base := filepath.Base(name); base != "switches.json" {
+		if base := filepath.Base(name); base != "switches.json" && base != "added-tools.json" {
 			out = append(out, base)
 		}
 	}

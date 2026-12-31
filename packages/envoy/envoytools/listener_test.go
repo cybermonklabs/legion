@@ -663,7 +663,7 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 	}
 }
 
-var uuidText = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+var uuidText = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
 
 func TestAnIncompleteBroadcastShowsItsMintedIDAndEachUnsureStepsKeyInBothOutcomesOfP6a(t *testing.T) {
 	for _, tc := range []struct {
@@ -855,5 +855,37 @@ func TestACallCancelledWhileTheBearerCommandRunsLeavesTheNextCallItsBearer(t *te
 			}
 			return reads[len(reads)-1].Header.Get("Authorization")
 		}())
+	}
+}
+
+func TestABroadcastsUnknownSendIsRecoveredByOneSendWithItsKey(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionC)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Receipt: true}, listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Receipt: true})
+	session := open(t, r)
+	text := fail(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main"})
+	key := ""
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.Contains(line, sessionB) || !slices.Contains(strings.Fields(line), "unknown") {
+			continue
+		}
+		for _, id := range uuidText.FindAllString(line, -1) {
+			if !strings.Contains(sessionA+sessionB+sessionC, id) {
+				key = id
+			}
+		}
+	}
+	if key == "" {
+		t.Fatalf("%q has no line that names %s, its unknown outcome and its key", text, sessionB)
+	}
+	succeed(t, session, "envoy_send", map[string]any{"session_id": sessionB, "message": "rebase on main", "idempotency_key": key})
+	var stored []string
+	for _, effect := range r.Listener.Effects("/v1/messages/send") {
+		if body := decoded(t, effect.Body); body["target_session"] == sessionB {
+			stored = append(stored, fmt.Sprint(body["idempotency_key"]))
+		}
+	}
+	if !slices.Equal(stored, []string{key}) {
+		t.Errorf("%s holds the stored messages with keys %v; want one, under the broadcast's key %s", sessionB, stored, key)
 	}
 }
