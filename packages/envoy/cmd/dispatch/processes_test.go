@@ -29,6 +29,12 @@ import (
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.Start(t)
+	provisionNATS(t, url)
+	return server, url
+}
+
+func provisionNATS(t *testing.T, url string) {
+	t.Helper()
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
 	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
@@ -41,7 +47,6 @@ func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
-	return server, url
 }
 
 const multiprocessSigningKey = "multiprocess-signing-key"
@@ -77,7 +82,25 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 func newPairOn(t *testing.T, database *store.Store) *dispatchPair {
 	t.Helper()
 	server, url := multiprocessNATS(t)
+	return pairOver(database, server, url)
+}
+
+func pairOver(database *store.Store, server *testnats.Server, url string) *dispatchPair {
 	return &dispatchPair{database: database, natsServer: server, nats: url, proxies: map[*dispatchProcess]*testnats.Proxy{}}
+}
+
+func (p *dispatchPair) startProcess(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
+	return p.startProcessSettling(t, env, 0)
+}
+
+func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string, settle time.Duration) *dispatchProcess {
+	t.Helper()
+	proxy := testnats.StartProxy(t, p.nats)
+	process := startDispatchProcessWith(t, p.databaseURL(t),
+		dispatchOptions{NATSURL: proxy.URL(), SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle, Binary: p.binary})
+	p.proxies[process] = proxy
+	return process
 }
 
 func (p *dispatchPair) databaseURL(t *testing.T) string {

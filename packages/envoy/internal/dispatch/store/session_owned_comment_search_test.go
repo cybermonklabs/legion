@@ -69,7 +69,7 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 		t.Helper()
 		stored := storedSearchItems(t, store)
 		for id, wanted := range want {
-			if _, got := stored[searchItemKey{"comment", id}]; got != wanted {
+			if _, got := stored[SearchItemKey{"comment", id}]; got != wanted {
 				t.Errorf("%s search_items holds a row for comment %s: %v, want %v", when, id, got, wanted)
 			}
 		}
@@ -92,7 +92,7 @@ func TestASessionOwnedCommentStoresNoSearchVectorAndQueuesNoSearchItem(t *testin
 	t.Run("control: with search_items_comment_owner dropped, a base build's upsert writes the direct post's row", func(t *testing.T) {
 		seedSearchItemsExec(t, store, "the trigger dropped", `drop trigger search_items_comment_owner on search_items`)
 		seedSearchItemsExec(t, store, "a base build's upsert of the direct post's row", baseUpsert, direct)
-		if _, ok := storedSearchItems(t, store)[searchItemKey{"comment", direct}]; !ok {
+		if _, ok := storedSearchItems(t, store)[SearchItemKey{"comment", direct}]; !ok {
 			t.Errorf("with the trigger dropped a base build's upsert writes no row of the direct post: the test no longer shows that the trigger keeps it out")
 		}
 	})

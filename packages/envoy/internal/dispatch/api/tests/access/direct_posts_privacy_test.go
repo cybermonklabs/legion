@@ -481,6 +481,17 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 		}
 	})
 
+	ofHerOwn := []string{
+		"/api/v1/me/replies?kind=reply,agent&state=inbox", "/api/v2/me/threads?kind=reply,agent&state=inbox",
+		"/api/v1/me/agents/state", "/api/v2/me/marks?kind=agent",
+	}
+	t.Run("the outsider's replies, threads and marks hold no post to a hidden agent, not her own", func(t *testing.T) {
+		for _, path := range ofHerOwn {
+			answer := apitest.WantStatus(t, "GET "+path, f.get(t, path, apitest.SightOutsider), http.StatusOK)
+			requireDirectLacks(t, "GET "+path, answer, append(f.own.words(), f.own.id, f.own.answer, directHiddenAgent)...)
+		}
+	})
+
 	t.Run("while every project is public", func(t *testing.T) {
 		f.HiddenNoLonger(t)
 		outsider := func(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -488,6 +499,9 @@ func TestADirectPostOfAPrivateProjectsAgentReadsAsAPostNobodyHolds(t *testing.T)
 		}
 		requireListed(t, "the outsider", outsider)
 		requireRead(t, "the outsider", outsider)
+		for _, path := range ofHerOwn {
+			requireDirectHolds(t, "the outsider: GET "+path, outsider(t, path), directHiddenAgent)
+		}
 	})
 }
 

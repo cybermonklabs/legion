@@ -397,11 +397,7 @@ func (s *Server) claimCommentDeliveryAttempt(
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	var stored model.Comment
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		stored, _, err = s.lockedCommentAllowingClosed(ctx, tx, comment.ID)
-		return err
-	})
+	tx, stored, _, err := s.beginStoredCommentWrite(ctx, comment.ID, nil)
 	if err != nil {
 		return claimedCommentDelivery{}, err
 	}
@@ -1042,12 +1038,7 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var comment model.Comment
-	var lock store.OwnerLock
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		comment, lock, err = s.lockedCommentAllowingClosed(ctx, tx, r.PathValue("id"))
-		return err
-	})
+	tx, comment, lock, err := s.beginStoredCommentWrite(r.Context(), r.PathValue("id"), nil)
 	if err != nil {
 		if core.Unaddressed(err) {
 			if s.answerDefinitionFrame(w, r, actor, input.Body) {

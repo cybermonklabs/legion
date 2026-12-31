@@ -29,23 +29,53 @@ import (
 )
 
 func (s *Server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	_, open, err := s.lockOwnerOfComment(ctx, tx, id)
+	comment, _, open, err := s.lockOwnerOfComment(ctx, tx, id)
 	if err != nil {
 		return model.Comment{}, err
 	}
 	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
 		return model.Comment{}, err
 	}
-	return s.LoadComment(ctx, tx, id)
+	return comment, nil
 }
 
 func (s *Server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
-	lock, _, err := s.lockOwnerOfComment(ctx, tx, id)
-	if err != nil {
-		return model.Comment{}, store.OwnerLock{}, err
-	}
-	comment, err := s.LoadComment(ctx, tx, id)
+	comment, lock, _, err := s.lockOwnerOfComment(ctx, tx, id)
 	return comment, lock, err
+}
+
+// beginStoredCommentWrite opens a write of a stored comment, on a closed issue too, and answers the
+// comment as the write's locks hold it. A direct post has no owner to wait in turn for: its own row
+// is locked, and the post loaded again, once the opening is over, since an opening waits for no row.
+func (s *Server) beginStoredCommentWrite(
+	ctx context.Context, id string, alsoLock func(ctx context.Context, tx pgx.Tx, comment model.Comment) error,
+) (pgx.Tx, model.Comment, store.OwnerLock, error) {
+	var comment model.Comment
+	var lock store.OwnerLock
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, lock, err = s.lockedCommentAllowingClosed(ctx, tx, id)
+		if err == nil && alsoLock != nil {
+			err = alsoLock(ctx, tx, comment)
+		}
+		return err
+	})
+	if err != nil {
+		return nil, model.Comment{}, store.OwnerLock{}, err
+	}
+	if !hasOwner(comment) {
+		if err = core.LockDirectPost(ctx, tx, id); err == nil {
+			comment, err = s.LoadComment(ctx, tx, id)
+		}
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, model.Comment{}, store.OwnerLock{}, err
+		}
+	}
+	return tx, comment, lock, nil
+}
+
+func hasOwner(comment model.Comment) bool {
+	return comment.IssueKey != nil || comment.ArtifactID != nil
 }
 
 func (s *Server) requireCommentReads(w http.ResponseWriter, r *http.Request) bool {
@@ -53,14 +83,11 @@ func (s *Server) requireCommentReads(w http.ResponseWriter, r *http.Request) boo
 }
 
 func (s *Server) beginCommentCorrection(ctx context.Context, id string, actor model.Actor, verb string) (pgx.Tx, model.Comment, error) {
-	var comment model.Comment
-	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		comment, _, err = s.lockedCommentAllowingClosed(ctx, tx, id)
-		if err == nil && verb == "delete" {
-			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
-		}
-		return err
-	})
+	var alsoLock func(context.Context, pgx.Tx, model.Comment) error
+	if verb == "delete" {
+		alsoLock = core.LockSuggestionPlanHolder
+	}
+	tx, comment, _, err := s.beginStoredCommentWrite(ctx, id, alsoLock)
 	if err != nil {
 		return nil, model.Comment{}, err
 	}
@@ -97,17 +124,20 @@ func writerNamed(actor model.Actor) string {
 	return actor.Kind + " " + actor.ID
 }
 
-func (s *Server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (store.OwnerLock, bool, error) {
-	unlockedComment, err := s.LoadComment(ctx, tx, id)
+func (s *Server) lockOwnerOfComment(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, bool, error) {
+	comment, err := s.LoadComment(ctx, tx, id)
 	if err != nil {
-		return store.OwnerLock{}, false, err
+		return model.Comment{}, store.OwnerLock{}, false, err
 	}
-	owner := core.CommentOwner(unlockedComment)
-	if owner.IssueKey == nil && owner.ArtifactID == nil {
-		return store.OwnerLock{}, true, core.LockDirectPost(ctx, tx, id)
+	if !hasOwner(comment) {
+		return comment, store.OwnerLock{}, true, nil
 	}
-	lock, _, open, err := core.HoldOwner(ctx, tx, owner, core.ReadsDeleted)
-	return lock, open, err
+	lock, _, open, err := core.HoldOwner(ctx, tx, core.CommentOwner(comment), core.ReadsDeleted)
+	if err != nil {
+		return model.Comment{}, store.OwnerLock{}, false, err
+	}
+	comment, err = s.LoadComment(ctx, tx, id)
+	return comment, lock, open, err
 }
 
 func (s *Server) resolveComment(w http.ResponseWriter, r *http.Request) {
