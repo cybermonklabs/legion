@@ -208,21 +208,30 @@ func payOwedPasses(ctx context.Context, pool store.TxPool, handlers ...intake.Ha
 		if !ok {
 			continue
 		}
-		for applied := 0; ; applied++ {
-			owed, paid, last := a.OwedPasses()
-			if owed <= paid {
-				break
-			}
-			if applied == 3 {
-				return fmt.Errorf("owed passes did not settle: owed %d, paid %d", owed, paid)
-			}
-			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
-			if _, err := intake.ApplyFact(ctx, pool, owedPassSource, id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
-				return fmt.Errorf("apply %s: %w", id, err)
-			}
+		err := runFixtureOwedPasses(ctx, a, func(ctx context.Context, id string, fact intake.OwedPass) (intake.Result, error) {
+			return intake.ApplyFact(ctx, pool, owedPassSource, id, fact, handlers...)
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func runFixtureOwedPasses(ctx context.Context, a *admit.Admission, apply func(context.Context, string, intake.OwedPass) (intake.Result, error)) error {
+	for applied := 0; ; applied++ {
+		owed, paid, last := a.OwedPasses()
+		if owed <= paid {
+			return nil
+		}
+		if applied == 3 {
+			return fmt.Errorf("owed passes did not settle: owed %d, paid %d", owed, paid)
+		}
+		id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
+		if _, err := apply(ctx, id, intake.OwedPass{Since: last.Began}); err != nil {
+			return fmt.Errorf("apply %s: %w", id, err)
+		}
+	}
 }
 
 func startFixtureOwedPasses(t *testing.T, w *workflowRuntime) {

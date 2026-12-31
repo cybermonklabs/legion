@@ -64,7 +64,9 @@ func (r *issueReconcileRig) giveUp(t *testing.T, event intake.DispatchIssue, seq
 
 func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	r.deliverOnStream(t, event)
-	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	if r.client.native {
+		r.settleNativeAdmission(t)
+	}
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
 }
 
@@ -312,7 +314,7 @@ func (r *issueReconcileRig) finishCatchUp(t *testing.T) {
 	testwait.Eventually(t, "admission to release the held issue after Dispatch catches up", func() bool {
 		return !r.w.admission.HoldsIssue(reconcileRunning)
 	})
-	settleOwedPasses(t, r.w.pool, r.w.handlers...)
+	r.settleNativeAdmission(t)
 }
 
 func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
@@ -601,7 +603,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
 			rig.giveUp(t, later[read](t, rig), 12)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+			rig.settleNativeAdmission(t)
 			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
 				t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}
@@ -621,7 +623,7 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
 			laterEvent := later[read](t, rig)
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+			rig.settleNativeAdmission(t)
 			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
 				t.Fatalf("%s after the gap's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
 			}

@@ -367,6 +367,11 @@ func (reconcileTaskWorkflows) PutTaskPlan(_ context.Context, issue, _ string, _ 
 func newNativeIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	t.Helper()
 	r := newIssueReconcileRig(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(r.logs.String())
+		}
+	})
 	r.client.native = true
 	r.client.statusesByIssue = make(map[string]dispatch.WorkflowStatus)
 	r.client.logs = make(map[string][]json.RawMessage)
@@ -395,6 +400,13 @@ func newNativeIssueReconcileRig(t *testing.T) *issueReconcileRig {
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	return r
+}
+
+func (r *issueReconcileRig) settleNativeAdmission(t *testing.T) {
+	t.Helper()
+	if err := runFixtureOwedPasses(pg.Worker(t.Context(), pg.ClassSupervise), r.w.admission, r.w.applyOwedAdmissionPass); err != nil {
+		t.Fatalf("settle admission: %v\n%s", err, r.logs.String())
+	}
 }
 
 func (d *droppingDispatch) seedHistory(summary dispatch.IssueSummary) {
@@ -720,7 +732,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		rig.client.move(t, reconcileRunning, "status", todo)
 		for range 3 {
 			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+			rig.settleNativeAdmission(t)
 		}
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 		if _, _, logReads := rig.client.reads(); logReads[reconcileRunning] != 1 {
@@ -733,7 +745,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 			t.Fatalf("the boot's listing: %v", err)
 		}
-		settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+		rig.settleNativeAdmission(t)
 		kept(t, viewOf(t, rig.w.pool, reconcileRunning))
 	})
 }
@@ -776,7 +788,7 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 			}
 			for range reads {
 				rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-				settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+				rig.settleNativeAdmission(t)
 			}
 			out.read = readIssue(t, rig.w.pool, reconcileRunning)
 			if !givenUp {
@@ -930,7 +942,7 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 				edited := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = "in_progress" })
 				if read {
 					rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
-					settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+					rig.settleNativeAdmission(t)
 				}
 				rig.deliver(t, "controller-todo", todo)
 				rig.deliver(t, "person-in-progress", edited)
@@ -1174,7 +1186,7 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 			rig.client.rowErrs, rig.client.logErrs = nil, nil
 			if c.level {
 				rig.w.reconcileOwed(t.Context())
-				settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+				rig.settleNativeAdmission(t)
 			} else {
 				queue.retry(t.Context())
 			}
