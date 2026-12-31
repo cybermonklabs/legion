@@ -12,7 +12,9 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -91,14 +93,23 @@ func run(args []string, diagnostic io.Writer) error {
 	for _, line := range rewrite.requestTypeReport() {
 		fmt.Fprintln(diagnostic, line)
 	}
-	output, err := rewrite.prepare(root)
+	if dir, module, ok := moduleOf(p.apiDir(), p.apiPath()); ok {
+		if rewrite.callers, err = rewrite.rewriteCallers(dir, diagnostic); err != nil {
+			return err
+		}
+		if err := load.loadExportPaths([]string{module + "/..."}); err != nil {
+			return err
+		}
+		load.module = true
+	}
+	output, err := rewrite.prepare(p.apiDir())
 	for _, line := range rewrite.twinReport {
 		fmt.Fprintln(diagnostic, line)
 	}
 	if err != nil {
 		return err
 	}
-	if err := load.checkOutput(root, output); err != nil {
+	if err := load.checkOutput(p.apiDir(), output); err != nil {
 		return err
 	}
 	if *manifest != "" {
@@ -141,6 +152,12 @@ func (l *loader) program() (*pkg, error) {
 	if len(program) == 0 {
 		return nil, fmt.Errorf("no program files at %s", l.dir)
 	}
+	// The tests inside the package name its private declarations, so they move with these.
+	for _, f := range files {
+		if f.kind == "test" {
+			program = append(program, f)
+		}
+	}
 	if err := l.loadExports(program); err != nil {
 		return nil, err
 	}
@@ -154,31 +171,38 @@ func (l *loader) program() (*pkg, error) {
 	return p, nil
 }
 
+// prepare gives every file that the move changes, with its text after the move. root is the api
+// directory.
 func (rw *rewriter) prepare(root string) (fileChanges, error) {
-	result := fileChanges{}
+	result := maps.Clone(rw.callers)
+	if result == nil {
+		result = fileChanges{}
+	}
+	home := rw.p.home()
 	for _, f := range rw.p.files {
 		groups := make(map[string][]renderedDecl)
 		for _, d := range rw.p.decls {
 			if d.file != f {
 				continue
 			}
-			piece, err := rw.fragment(d)
-			if err != nil {
-				return nil, fmt.Errorf("%s:%d (%s): %w", f.name, rw.fset.Position(d.node.Pos()).Line, d.name(), err)
+			for _, name := range rw.destinations(d) {
+				piece, err := rw.fragment(d, name)
+				if err != nil {
+					return nil, fmt.Errorf("%s:%d (%s): %w", f.name, rw.fset.Position(d.node.Pos()).Line, d.name(), err)
+				}
+				groups[name] = append(groups[name], piece)
 			}
-			name := rw.dest[d]
-			groups[name] = append(groups[name], piece)
 		}
 		for _, name := range sorted(groups) {
-			if name == "api" && len(groups) == 1 && unchanged(groups[name]) {
+			if name == home && len(groups) == 1 && unchanged(groups[name]) {
 				continue
 			}
 			filename := filepath.Join(packageDir(root, name), f.name)
-			content, err := renderFile(rw.fset, f, name, groups[name])
+			content, err := renderFile(rw.fset, f, packageName(name), groups[name])
 			if err != nil {
 				return nil, fmt.Errorf("render %s: %w", filename, err)
 			}
-			if name != "api" {
+			if name != home {
 				if err := result.createOrMerge(filename, content); err != nil {
 					return nil, err
 				}
@@ -186,8 +210,8 @@ func (rw *rewriter) prepare(root string) (fileChanges, error) {
 				result[filename] = content
 			}
 		}
-		if _, stays := groups["api"]; !stays && len(groups) > 0 {
-			result[filepath.Join(root, f.name)] = nil
+		if _, stays := groups[home]; !stays && len(groups) > 0 {
+			result[filepath.Join(packageDir(root, home), f.name)] = nil
 		}
 	}
 	report, err := rw.moveTwinFiles(root, result)
@@ -222,25 +246,30 @@ func unchanged(parts []renderedDecl) bool {
 	return true
 }
 
-func packageDir(root, name string) string {
-	switch name {
+// packageDir is the directory of a label's package. root is the api directory.
+func packageDir(root, label string) string {
+	switch label {
 	case "api":
 		return root
 	case "app":
 		return filepath.Join(filepath.Dir(root), "app")
 	default:
-		return filepath.Join(root, name)
+		return filepath.Join(root, filepath.FromSlash(label))
 	}
 }
 
-func (rw *rewriter) packagePath(name string) string {
-	if name == "app" {
-		return strings.TrimSuffix(rw.p.path, "/api") + "/app"
+// packageName is the name that the package of a label declares.
+func packageName(label string) string { return path.Base(label) }
+
+func (rw *rewriter) packagePath(label string) string {
+	switch label {
+	case "api":
+		return rw.p.apiPath()
+	case "app":
+		return strings.TrimSuffix(rw.p.apiPath(), "/api") + "/app"
+	default:
+		return rw.p.apiPath() + "/" + label
 	}
-	if name == "api" {
-		return rw.p.path
-	}
-	return rw.p.path + "/" + name
 }
 
 func writeManifest(path string, rw *rewriter) error {
@@ -339,15 +368,12 @@ func (fc fileChanges) create(path string, content []byte) error {
 	return nil
 }
 
-// createOrMerge stages a file of moved declarations. Where an earlier move already wrote a file of
-// that name in the destination package, the declarations join that file.
+// createOrMerge stages a file of moved declarations. Where the destination package already has a
+// file of that name, on disk or as this move rewrites it, the declarations join that file.
 func (fc fileChanges) createOrMerge(path string, content []byte) error {
-	if _, staged := fc[path]; staged {
-		return fc.create(path, content)
-	}
-	prior, err := os.ReadFile(path)
+	prior, err := externalSource(path, fc)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, os.ErrNotExist) || err == nil && prior == nil:
 		fc[path] = content
 		return nil
 	case err != nil:
@@ -469,14 +495,14 @@ func buildConstraint(f *ast.File) string {
 // the names already declared there: package-level names under the package's own name, and the
 // methods and fields of each type T under "<package>.T". The methods of a package's Server also
 // count under "<package>.server", the namespace of the api server's methods that move there.
-func existingNames(apiDir string, placements map[*decl]string) (map[string]map[string]bool, error) {
+func existingNames(p *pkg, placements map[*decl]string) (map[string]map[string]bool, error) {
 	names := map[string]map[string]bool{}
-	if apiDir == "" {
+	if p.dir == "" {
 		return names, nil
 	}
 	packages := map[string]bool{}
 	for _, dest := range placements {
-		if dest != "api" && dest != "app" {
+		if dest != p.home() && dest != "api" && dest != "app" {
 			packages[dest] = true
 		}
 	}
@@ -494,7 +520,7 @@ func existingNames(apiDir string, placements map[*decl]string) (map[string]map[s
 		}
 	}
 	for _, pkg := range sorted(packages) {
-		dir := packageDir(apiDir, pkg)
+		dir := packageDir(p.apiDir(), pkg)
 		entries, err := os.ReadDir(dir)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -511,7 +537,7 @@ func existingNames(apiDir string, placements map[*decl]string) (map[string]map[s
 			if err != nil {
 				return nil, err
 			}
-			if file.Name.Name != pkg {
+			if file.Name.Name != packageName(pkg) {
 				continue
 			}
 			for _, d := range file.Decls {

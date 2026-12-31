@@ -212,7 +212,7 @@ func (f *fragmentRewrite) refusalWriter(name string) *types.Func {
 		writer, _ := scope.Lookup(name).(*types.Func)
 		return writer
 	}
-	server, ok := scope.Lookup("server").(*types.TypeName)
+	server, ok := scope.Lookup(f.p.serverName()).(*types.TypeName)
 	if !ok {
 		return nil
 	}

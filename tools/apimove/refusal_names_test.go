@@ -54,7 +54,7 @@ func handler(s *server) {
 	var parts []renderedDecl
 	for _, d := range p.decls {
 		if dest[d] == "core" {
-			part, err := rw.fragment(d)
+			part, err := rw.fragment(d, dest[d])
 			if err != nil {
 				t.Fatal(err)
 			}

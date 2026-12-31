@@ -44,7 +44,7 @@ func moveFixtureDecl(t *testing.T, p *pkg, name string) *decl {
 	return nil
 }
 
-func TestPlanMovesWarnsWhenALabelLosesToCore(t *testing.T) {
+func TestPlanMovesWarnsWhenALabelLosesToALowerUser(t *testing.T) {
 	const placements = "file\tname\tpackage\nfixture.go\tissueCount\tissues\nfixture.go\tlegionCount\tlegion\nfixture.go\tlegionName\tlegion\n"
 	const source = `package api
 
@@ -53,20 +53,25 @@ func issueCount() int { return legionCount() }
 func legionCount() int { return 1 }
 
 func legionName() string { return "legion" }
+
+func added() string { return legionName() }
 `
 	p, _ := loadMoveFixture(t, moveFixturePath, source)
 	plan, warnings, err := planMovesWithDiagnostics(p, strings.NewReader(placements), []string{"issues", "legion"})
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	for name, want := range map[string]string{"issueCount": "issues", "legionCount": "core", "legionName": "legion"} {
+	for name, want := range map[string]string{"issueCount": "issues", "legionCount": "issues", "legionName": "legion", "added": "api"} {
 		if got := plan[moveFixtureDecl(t, p, name)]; got != want {
 			t.Errorf("destination of %s = %q, want %q", name, got, want)
 		}
 	}
-	want := "placement row 3 labels fixture.go:legionCount legion, but it goes to core: fixture.go:issueCount (issues) uses fixture.go:legionCount"
-	if len(warnings) != 1 || warnings[0] != want {
-		t.Fatalf("warnings = %q, want only %q", warnings, want)
+	want := []string{
+		"placement row 3 labels fixture.go:legionCount legion, but it goes to issues: fixture.go:issueCount (issues) uses fixture.go:legionCount",
+		"unplaced declaration retained in api: fixture.go:added",
+	}
+	if !slices.Equal(warnings, want) {
+		t.Fatalf("warnings = %q, want %q", warnings, want)
 	}
 }
 
@@ -488,9 +493,9 @@ func (s *server) limit() int {
 	for file, want := range map[string][]string{
 		"issues/fixture.go":             {"func (s *Server) CountForAPI() int", "s.Server.Count", "." + limitName + " + s.Base()"},
 		"issues/server_embedding.go":    {"type Server struct", "*core.Server"},
-		"documents/fixture.go":          {"func (s *Server) Twice() int", "(&issues.Server{Server: s.Server}).CountForAPI()", "s.Bump()"},
+		"documents/fixture.go":          {"func (s *Server) Twice() int", "issues.Of(s.Server).CountForAPI()", "s.Bump()"},
 		"core/fixture.go":               {"func (s *Server) Bump() int", "return s.Count + 1"},
-		"fixture.go":                    {"(&documents.Server{Server: (&server{Server: c}).Server}).Twice()", "(&server{Server: c}).spec()"},
+		"fixture.go":                    {"documents.Of((&server{Server: c}).Server).Twice()", "(&server{Server: c}).spec()"},
 		"documents/server_embedding.go": {"type Server struct"},
 		"core/fixture_nohooks.go": {"//go:build !testhooks", "package core", "func (s *Server) Bump() int { return Zero }",
 			`_ "example.com/fixture/register"`, `. "example.com/fixture/shared"`},
@@ -524,7 +529,7 @@ func (s *server) limit() int {
 	for name, test := range map[string]struct{ source, want string }{
 		"parted_nohooks.go": {"func (s *server) bump() int { return 0 }\n\nfunc (s *server) count() int { return 0 }\n", "its twins go to core and to issues"},
 		"orphan_nohooks.go": {"func orphan() {}\n", "it declares orphan, which no file the tags admit declares"},
-		"calls_nohooks.go":  {"func (s *server) spec() int { return s.count() }\n", "it calls count, a method of the api server that goes to issues"},
+		"calls_nohooks.go":  {"func (s *server) spec() int { return s.count() }\n", "it calls count, a method of the server that goes to issues"},
 	} {
 		source := "//go:build !testhooks\n\npackage api\n\n" + test.source
 		if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o644); err != nil {

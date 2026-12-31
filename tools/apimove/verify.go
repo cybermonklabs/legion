@@ -57,13 +57,14 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 		return io.NopCloser(bytes.NewReader(src)), nil
 	}
 
+	apiPath := (&pkg{path: l.path}).apiPath()
 	check := &outputChecker{
-		apiPath: l.path, moduleDir: root, modulePath: l.path, ctx: ctx, fset: l.fset,
+		apiPath: apiPath, moduleDir: root, modulePath: apiPath, ctx: ctx, fset: l.fset,
 		staged: map[string][]string{l.path: nil}, changes: output,
 		overlay: map[string]*types.Package{}, unchanged: map[string]bool{}, moved: map[string]bool{}, failed: map[string]error{},
 	}
-	if module, ok := strings.CutSuffix(l.path, "/internal/dispatch/api"); ok {
-		check.moduleDir, check.modulePath = filepath.Join(root, "..", "..", ".."), module
+	if dir, module, ok := moduleOf(root, apiPath); ok {
+		check.moduleDir, check.modulePath = dir, module
 	}
 	existing := map[string]bool{}
 	for name := range output {
@@ -97,8 +98,22 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 	}
 
 	check.baseline, check.exports = l.importer(), l.exports
-	for _, path := range sorted(check.staged) {
-		if !check.inAPI(path) {
+	paths := map[string]bool{}
+	for path := range check.staged {
+		paths[path] = l.module || check.inAPI(path)
+	}
+	if l.module {
+		// A package that the move does not change can still use a name that is gone.
+		for path := range l.exports {
+			moved, err := check.importsMoved(path)
+			if err != nil {
+				return err
+			}
+			paths[path] = paths[path] || moved
+		}
+	}
+	for _, path := range sorted(paths) {
+		if !paths[path] {
 			continue // checked where a package of the API imports it
 		}
 		_, err := check.Import(path)
