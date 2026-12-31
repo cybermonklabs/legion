@@ -762,6 +762,36 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
+  test.each([
+    ["model_switch", "model_switch.instructions"],
+    ["personality_spec", "personality.spec_instructions"],
+  ])(
+    "developer text that opens with <%s> keeps its words where Codex marks it unknown",
+    (tag, kind) => {
+      const words = `<${tag}>These words stay in view.</${tag}>`
+      const read = transcriptReader(inboxDeliveries(inboxes()))
+      expect(read(hookLine(words, kind))).toEqual([
+        {
+          at,
+          eventKind: "notice",
+          id: "hook",
+          kind: "event",
+          origin: "Codex instructions changed",
+        },
+      ])
+      expect(read(hookLine(words, "unknown"))).toEqual([
+        {
+          at,
+          content: words,
+          id: "hook",
+          kind: "event",
+          origin:
+            "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+        },
+      ])
+    },
+  )
+
   test("a Send codex queue was handed keeps its Dispatch tag live and after a restart, and the same words typed at the terminal stay untagged", () => {
     const inbox = inboxes()
     recordQueued(

@@ -487,6 +487,7 @@ function holdsPrompt(role: "developer" | "user", words: string, kind: string | u
     kind === "model_switch.instructions" ||
     kind === "personality.spec_instructions" ||
     (role === "developer" &&
+      kind !== "unknown" &&
       (start.startsWith("<model_switch>") || start.startsWith("<personality_spec>")))
   )
 }
