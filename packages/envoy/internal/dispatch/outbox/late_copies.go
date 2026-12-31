@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -22,6 +23,7 @@ type lateCopyKey struct {
 
 type lateCopy struct {
 	subject   string
+	recipient *eventRecipient
 	delivered []graphstore.Tuple
 }
 
@@ -53,6 +55,11 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 				continue
 			}
 			late := lateCopy{subject: subject}
+			for _, row := range event.outcome.recipients {
+				if row.Kind == model.RecipientKindSession && row.Addressee == session {
+					late.recipient = &row
+				}
+			}
 			kind, id, delivers := deliveredItem(event.event)
 			if delivers && graphstore.AddressFits(id) && graphstore.AddressFits(session) {
 				late.delivered = []graphstore.Tuple{deliveredTo(kind, id, graphstore.KindSession, session, at, event.event.ID)}
@@ -122,6 +129,9 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	var named []int64
 	var subjects []string
 	var delivered []graphstore.Tuple
+	var listed, places []int64
+	var sessions, reasons []string
+	var follows []bool
 	var event int64
 	var gone bool
 	var published, refused []string
@@ -133,7 +143,15 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 		for _, key := range ofEvent[event] {
 			settled = append(settled, key)
 			late := kept[key]
-			if gone || recorded.has(late.subject) {
+			if gone {
+				continue
+			}
+			if row := late.recipient; row != nil {
+				listed, places = append(listed, event), append(places, int64(row.Place))
+				sessions, reasons = append(sessions, row.Addressee), append(reasons, row.Reason)
+				follows = append(follows, row.Follows)
+			}
+			if recorded.has(late.subject) {
 				continue
 			}
 			named, subjects = append(named, event), append(subjects, late.subject)
@@ -143,7 +161,7 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 	}); err != nil {
 		return nil, err
 	}
-	if len(named) == 0 {
+	if len(named)+len(listed) == 0 {
 		return settled, nil
 	}
 	if _, err := tx.Exec(ctx, `
@@ -152,6 +170,17 @@ func (l *lateCopies) nameSessions(ctx context.Context, kept map[lateCopyKey]late
 		)
 		where e.id = any($1)
 	`, named, subjects); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+		select e.id, $1, r.session, r.reason, r.place, true, false, e.created_at, r.follows_thread
+		from unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::boolean[]) as r(event, session, reason, place, follows_thread)
+		join events e on e.id = r.event
+		where `+model.PersonWordsSQL("e")+`
+		order by e.id, r.session
+		on conflict (event_id, addressee_kind, md5(addressee)) do nothing
+	`, model.RecipientKindSession, listed, sessions, reasons, places, follows); err != nil {
 		return nil, err
 	}
 	if len(delivered) != 0 {
