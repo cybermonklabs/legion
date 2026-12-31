@@ -32,7 +32,9 @@ func (state *startupState) startPrivateProjects() (closeBucket func()) {
 		Bucket: bucket, DB: state.database.Pool, Events: state.broker, Admins: state.boot.Admins,
 		Wake: state.wakes.privateProjects, Compared: compared,
 	}
-	state.runner.startJob(jobPrivateProjects, func() { state.privateProjects.Run(state.ctx) })
+	state.runner.startJob(jobPrivateProjects, func() {
+		state.privateProjects.Run(state.ctx)
+	})
 	return func() { closeNATSOnExit(clock.Real(), "private-projects", bucket.Close) }
 }
 
