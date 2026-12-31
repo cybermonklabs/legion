@@ -595,7 +595,6 @@ func (r *outbox) taskImportHoldsStart(ctx context.Context, token claim.Token) (s
 	if err != nil || !found {
 		return "", err
 	}
-	c.State, c.ProjectReleaseStopped, c.Locator = supervise.StateQueued, true, nil
 	pending, err := pendingArchitectTaskImport(ctx, r.taskStore, c)
 	if err != nil {
 		return "", fmt.Errorf("read whether a task import holds the start of %s: %w", token, err)
