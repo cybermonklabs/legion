@@ -4,6 +4,9 @@ title: Search
 ## Search
 
 Remove ask blocks before `search_text` breaks underscore runs: removing them afterward can join runs that PostgreSQL rescans from each letter.
+An ask block taken out of a text runs from a line that opens it, after any quote, list or footnote markers, to the next line that holds only three or more colons, so a fence or an opening that its question quotes or escapes does not end it, and an opening quoted inside a sentence or standing in a fenced code block is no ask.
+An ask that opens with four or more colons also ends at such a line, where the parser waits for as many colons as its opening; no stored document holds one, since the writer fences an ask with three, but an uploaded file can.
+A fenced code block ends at a fence of its own character at least as long as its opening, as the parser reads it, or at the end of the text; one that opens with five or more backticks or tildes ends at any fence of five or more of them, which cuts it short only where its code holds a line of five or more.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
 A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote or, for the colon, ends in `(` or `()`.
 PostgreSQL's query parser holds at most 32 pending operators, so a query with more than about 30 dashes outside a phrase before one word, standing apart from it, is refused.

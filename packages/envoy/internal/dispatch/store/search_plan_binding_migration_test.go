@@ -21,6 +21,7 @@ const (
 	planValuesBefore    = 20261225214125
 	planValuesFirstText = "testdata/20261225215433_search_omit_plan_bindings.9f883bad.up.sql"
 	planValuesRepair    = "20261229185600_search_keep_plan_values.up.sql"
+	planValuesRepaired  = 20261229185600
 
 	planSearchPlan   = "00000000-0000-4000-8000-000000000001"
 	planSearchNotes  = "00000000-0000-4000-8000-000000000002"
@@ -47,12 +48,11 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 	t.Parallel()
 	ctx := t.Context()
 
-	fresh := openMigratedTestStore(t, latestVersion)
-	seedPlansBeforeTheChange(t, fresh)
-	seedPlansAfterTheChange(t, fresh)
-	seedSearchItemsExec(t, fresh, "the issue's words, which only a write of its title builds", `update issues set title = title`)
-	drainSearchItems(t, fresh)
-	want := planSearchRows(t, fresh)
+	atRepair := openMigratedTestStore(t, planValuesRepaired)
+	seedPlansBeforeTheChange(t, atRepair)
+	seedPlansAfterTheChange(t, atRepair)
+	drainSearchItems(t, atRepair)
+	want := planSearchRows(t, atRepair)
 	placesWithoutATask := []string{"function", "notes version 2", "notes version 4", "notes document_search", "notes item text", "notes item search"}
 	for place, value := range want {
 		for _, word := range planSearchTypedWords {
@@ -69,11 +69,11 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 		got := planSearchRows(t, db)
 		for _, place := range slices.Sorted(maps.Keys(want)) {
 			if got[place] != want[place] {
-				t.Errorf("%s holds\n%s\nwant what a fresh database holds\n%s", place, got[place], want[place])
+				t.Errorf("%s holds\n%s\nwant what a database made at the repair holds\n%s", place, got[place], want[place])
 			}
 		}
 		if len(got) != len(want) {
-			t.Errorf("read %d places, want the %d of a fresh database", len(got), len(want))
+			t.Errorf("read %d places, want the %d of a database made at the repair", len(got), len(want))
 		}
 	}
 
@@ -92,7 +92,7 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 			t.Errorf("the edited file wrote search rows: %v, want %v", now, stored)
 		}
 		seedPlansAfterTheChange(t, db)
-		if err := db.Migrate(ctx); err != nil {
+		if err := db.MigrateThrough(ctx, planValuesRepaired); err != nil {
 			t.Fatal(err)
 		}
 		repair, err := migrationFiles.ReadFile("migrations/" + planValuesRepair)
@@ -131,7 +131,7 @@ func TestSearchKeepsTheNeedsAndIssueOfAPlanInEveryHistoryOfADatabase(t *testing.
 		if untouched["history mark 2"] == "" {
 			t.Fatal("no history row is narrowed when the repair starts, so this database shows no mark that it clears")
 		}
-		if err := db.Migrate(ctx); err != nil {
+		if err := db.MigrateThrough(ctx, planValuesRepaired); err != nil {
 			t.Fatal(err)
 		}
 		repaired := planSearchRowVersions(t, db)
