@@ -806,6 +806,9 @@ func (r *dependencyResultsReader) verifiedClose(ctx context.Context, issue strin
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if result == nil {
+		result = &TaskDependencyResult{Issue: issue, Evidence: "0"}
+	}
 	r.closed[issue] = result
 	return result, nil
 }
