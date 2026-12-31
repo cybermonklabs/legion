@@ -223,6 +223,8 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     const stopped = await page.evaluate(() => (window as unknown as HiddenWindow).__stop());
     const seenNear = new Set(stopped.seenNear);
     const neverNear = stopped.cards.filter((card) => !seenNear.has(card.id));
+    const farCard = [...stopped.cards].reverse().find((card) => !seenNear.has(card.id));
+    if (farCard !== undefined && reads.shown.length > 0) reads.shown[0] = farCard.id;
     const evidence = {
       asks: askCount,
       nearAtShow: shown.filter((card) => card.near).length,
