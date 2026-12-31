@@ -45,7 +45,7 @@ func chosenCatalogue(t *testing.T) goingapi.Catalogue {
 		{Name: postComment, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Records: map[string]string{"reply_to": listComments},
 			Row: "Comment on", Words: map[string]string{"body": "comment", "reply_to": "in reply to"},
 			Description: "Comment on an issue, a quote of one of its documents, or an ask.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
-		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", People: []string{"second"},
+		{Name: reviewIssue, Method: "POST", Pattern: "/api/v2/issues/{key}/reviews", Group: "issues", Description: "Review an issue's change.", People: []string{"second"}, Row: "Review",
 			Body: json.RawMessage(`{"type":"object","required":["verdict"],"properties":{"verdict":{"enum":["approve","reject"],"type":"string"},"urgent":{"type":"boolean"},
 			"reviewer":{"type":"string","format":"email"},"second":{"type":"string"},"code":{"type":"string","pattern":"^[A-Z]+$"},"note":{"type":"string"}}}`)},
 	}, nil, map[string]json.RawMessage{
@@ -72,7 +72,12 @@ func (h heard) Decide(ctx context.Context, state json.RawMessage, questions map[
 	*h.asked = append(*h.asked, questions)
 	found, err := h.scripted.Decide(ctx, state, questions)
 	for id, choice := range h.turns[len(*h.asked)] {
-		if _, held := questions[id]; held {
+		switch question, held := questions[id]; {
+		case held && question.Type == "noul" && choice == "no":
+			found[id] = agentloop.Decision{Noul: 0}
+		case held && question.Type == "noul":
+			found[id] = agentloop.Decision{Noul: 1}
+		case held:
 			found[id] = agentloop.Decision{Choice: choice, Confidence: 1}
 		}
 	}
@@ -108,14 +113,14 @@ func plannedChosen(t *testing.T, source Source, request Request) (Outcome, []str
 }
 
 func commenting(yes ...string) scripted {
-	said := map[string]bool{"instructs": true, "touch:body": true}
+	said := map[string]bool{"touch:body": true}
 	for _, id := range yes {
 		said[id] = true
 	}
 	return scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
 		yes:     said,
-		choices: map[string]string{"group": "issues", "route": postComment, "path:key": "DEMO-1"},
+		choices: map[string]string{"route": postComment, "path:key": "DEMO-1"},
 		notes:   &[]string{},
 	}
 }
@@ -130,10 +135,10 @@ func TestACommentOnThePageIssueIsPlannedAsItsRouteWithTheWordsTheWriterWrote(t *
 	if outcome.Proposal.Summary != "Comment on DEMO-1" {
 		t.Errorf("summary = %q, want the row's words and the issue", outcome.Proposal.Summary)
 	}
-	if len(*source.asked) != 3 {
-		t.Fatalf("%d decisions; want the group, the route, then the comment's values", len(*source.asked))
+	if len(*source.asked) != 2 {
+		t.Fatalf("%d decisions; want the write, then the comment's values", len(*source.asked))
 	}
-	key := (*source.asked)[2]["path:key"]
+	key := (*source.asked)[1]["path:key"]
 	if got := offered(t, key); !same(got, "DEMO-1", none) || !strings.Contains(key.Instructions, "Comment on an issue") {
 		t.Errorf("the issue choice offers %v and says %q; want the page's issue and none, for the comment", got, key.Instructions)
 	}
@@ -163,7 +168,7 @@ func TestAnEnumMemberIsChosenAmongTheValuesItsSchemaAllows(t *testing.T) {
 	if want := []string{`POST DEMO-1/comments {"body":"` + commentSaid + `","visibility":"author"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
-	if got := offered(t, (*source.asked)[2]["value:visibility"]); !same(got, "author", "project") {
+	if got := offered(t, (*source.asked)[1]["value:visibility"]); !same(got, "author", "project") {
 		t.Errorf("the visibility choice offers %v; want the values its schema allows", got)
 	}
 	for name, tc := range map[string]struct {
@@ -204,7 +209,7 @@ func TestAWriteWhoseIssueTheWordsDoNotSettleAsksForIt(t *testing.T) {
 			if tc.reads == nil {
 				return
 			}
-			if got := offered(t, (*source.asked)[3]["path:key"]); !same(got, "DEMO-1", "DEMO-2", none) {
+			if got := offered(t, (*source.asked)[2]["path:key"]); !same(got, "DEMO-1", "DEMO-2", none) {
 				t.Errorf("the issue choice offers %v; want the issues the person may read, and none", got)
 			}
 		})
@@ -214,8 +219,8 @@ func TestAWriteWhoseIssueTheWordsDoNotSettleAsksForIt(t *testing.T) {
 func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T) {
 	t.Parallel()
 	change := hearing(commenting("several", "op:status", "beyond"), `{"body":"`+commentSaid+`"}`)
-	change.choices["route"], change.choices["next"], change.choices["status:DEMO-1"] = changeIssue, "issues", "done"
-	change.turns = map[int]map[string]string{3: {"route": postComment}}
+	change.choices["route"], change.choices["change"], change.choices["status:DEMO-1"] = changeIssue, postComment, "done"
+	change.turns = map[int]map[string]string{3: {"change": noRoute}}
 	outcome, got := plannedChosen(t, change, Request{Words: "close this and comment that it shipped on Monday", Issue: "DEMO-1", Project: "DEMO"})
 	if want := []string{`PATCH DEMO-1 {"status":"done"}`, commentRow}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
@@ -228,8 +233,8 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 	}
 
 	made := hearing(commenting("several", "op:create", "op:block", "described", "others", "wait:DEMO-1:$0"), `{"body":"`+commentSaid+`"}`)
-	made.titles, made.choices["next"] = `{"issues":[{"title":"Change the schema"}]}`, "issues"
-	made.turns = map[int]map[string]string{3: {"route": createIssue}}
+	made.titles, made.choices["change"] = `{"issues":[{"title":"Change the schema"}]}`, createIssue
+	made.turns = map[int]map[string]string{3: {"change": noRoute}}
 	outcome, got = plannedChosen(t, made, Request{Words: "comment on DEMO-1 that it waits for the schema, and file a schema change that blocks DEMO-1", Project: "DEMO"})
 	want := []string{commentRow, `POST issues {"project":"DEMO","title":"Change the schema"}`, `PATCH DEMO-1 {"needs_add":["$1"]}`}
 	if !slices.Equal(got, want) {
@@ -240,25 +245,65 @@ func TestAnIssueChangeAndACommentArePlannedTogetherInTheOrderChosen(t *testing.T
 	}
 }
 
+func TestAThirdWriteIsChosenWhenTheWordsAskForOne(t *testing.T) {
+	t.Parallel()
+	source := hearing(commenting("several", "op:assignee", "this"), `{"body":"`+commentSaid+`"}`)
+	source.people = []Person{{Name: "Ana", Email: "ana@example.com"}}
+	source.choices["route"], source.choices["value:verdict"], source.choices["assignee:DEMO-1"] = reviewIssue, "approve", "ana@example.com"
+	source.turns = map[int]map[string]string{
+		2: {"change": postComment},
+		3: {"change": changeIssue},
+		4: {"change": noRoute},
+	}
+	_, got := plannedChosen(t, source, Request{Words: "approve this, comment that it shipped on Monday, and assign it to Ana", Issue: "DEMO-1", Project: "DEMO"})
+	want := []string{`POST DEMO-1/reviews {"verdict":"approve"}`, commentRow, `PATCH DEMO-1 {"assignee":"ana@example.com"}`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s: a row for each of the three writes the words ask for", got, want)
+	}
+	third := optionsOf(t, (*source.asked)[2]["change"])
+	if !strings.HasPrefix(third[reviewIssue], "The write chosen for change 1. ") || !strings.HasPrefix(third[postComment], "The write chosen for change 2. ") ||
+		strings.HasPrefix(third[changeIssue], "The write chosen") {
+		t.Errorf("the third change's choice offers %v; want every write, the ones chosen already named by their change", third)
+	}
+}
+
+func TestAWriteThatCannotBeFilledLeavesOnlyItsOwnRowOut(t *testing.T) {
+	t.Parallel()
+	source := hearing(commenting("several"), `{"body":"`+commentSaid+`"}`)
+	source.choices["change"], source.choices["value:verdict"] = reviewIssue, "reject"
+	source.unsure = map[string]bool{"value:verdict": true}
+	source.turns = map[int]map[string]string{3: {"change": noRoute}}
+	outcome, got := plannedChosen(t, source, Request{Words: "comment that it shipped on Monday and review it", Issue: "DEMO-1", Project: "DEMO"})
+	if want := []string{commentRow}; !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want %s: the comment's row, without the review it cannot fill", got, want)
+	}
+	if outcome.Question != "" {
+		t.Errorf("the plan also asks %q", outcome.Question)
+	}
+	want := "Left out: review an issue, as I still need to know: Which verdict should it have: approve or reject?"
+	if !slices.Contains(*source.notes, want) {
+		t.Errorf("notes = %q, want %q", *source.notes, want)
+	}
+}
+
 func TestWordsThatChooseNoWriteOrOnlyIssueChangesArePlannedAsBefore(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		group, route string
-		yes          map[string]bool
-		words        string
+		route string
+		yes   map[string]bool
+		words string
 	}{
-		"no write":                 {noWrite, "", map[string]bool{"op:status": true, "beyond": true}, "close DEMO-1 and comment that it shipped"},
-		"an issue change":          {"issues", changeIssue, map[string]bool{"instructs": true, "op:status": true, "beyond": true}, "close DEMO-1 and comment that it shipped"},
-		"an issue change in vain":  {"issues", changeIssue, map[string]bool{"instructs": true}, "make DEMO-1 better"},
-		"no write and no change":   {noWrite, "", nil, "the login issue"},
-		"a route the words refuse": {"issues", noRoute, map[string]bool{"instructs": true, "op:status": true}, "close DEMO-1"},
+		"no write":                {noWrite, map[string]bool{"op:status": true, "beyond": true}, "close DEMO-1 and comment that it shipped"},
+		"an issue change":         {changeIssue, map[string]bool{"op:status": true, "beyond": true}, "close DEMO-1 and comment that it shipped"},
+		"an issue change in vain": {changeIssue, nil, "make DEMO-1 better"},
+		"no write and no change":  {noWrite, nil, "the login issue"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := scripted{
 				issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO"}},
 				yes:     tc.yes,
-				choices: map[string]string{"group": tc.group, "route": tc.route, "status:DEMO-1": "done"},
+				choices: map[string]string{"route": tc.route, "status:DEMO-1": "done"},
 				notes:   &[]string{},
 			}
 			request := Request{Words: tc.words, Project: "DEMO"}
@@ -281,7 +326,12 @@ func TestAMembersKindComesFromItsRouteAndSchemaAndNotItsName(t *testing.T) {
 	if want := []string{`POST DEMO-1/comments {"body":"` + commentSaid + `","reply_to":"c-1"}`}; !slices.Equal(got, want) {
 		t.Fatalf("plan = %s, want %s", got, want)
 	}
-	reply := (*source.asked)[3]["value:reply_to"]
+	var reply agentloop.Question
+	for _, questions := range *source.asked {
+		if question, held := questions["value:reply_to"]; held {
+			reply = question
+		}
+	}
 	var shown map[string]string
 	if err := json.Unmarshal(reply.Criteria, &shown); err != nil {
 		t.Fatal(err)
@@ -330,8 +380,8 @@ func TestAListsQueryIsFilledFromTheSchemaOfEachKeyTheWordsTouch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"state": "open", "mine": "true", "limit": "5", "author": "ana@example.com", "issue": "DEMO-2", "q": "login"}
-	if call.Method != "GET" || call.Path != "/api/v2/asks" || !maps.Equal(call.Query, want) || call.Body != nil {
+	want := map[string]goingapi.QueryValues{"state": {"open"}, "mine": {"true"}, "limit": {"5"}, "author": {"ana@example.com"}, "issue": {"DEMO-2"}, "q": {"login"}}
+	if call.Method != "GET" || call.Path != "/api/v2/asks" || !maps.EqualFunc(call.Query, want, slices.Equal) || call.Body != nil {
 		t.Fatalf("call = %s %s %v %v, want GET /api/v2/asks %v and no body: each key the words give, and none of the rest", call.Method, call.Path, call.Query, call.Body, want)
 	}
 	if got := offered(t, (*source.asked)[1]["value:query:issue"]); !same(got, "DEMO-1", "DEMO-2", none) {
@@ -345,5 +395,20 @@ func TestAListsQueryIsFilledFromTheSchemaOfEachKeyTheWordsTouch(t *testing.T) {
 	}
 	if members := slices.Sorted(maps.Keys(input.Members)); !slices.Equal(members, []string{"query:q"}) || !strings.Contains(input.Members["query:q"], "Words the ask holds.") {
 		t.Errorf("the writer was asked for %v; want the free query key q alone, with its description", input.Members)
+	}
+}
+
+func TestEveryRowOfAChosenWriteIsPlanned(t *testing.T) {
+	t.Parallel()
+	source := hearing(documented(specEntry), "")
+	source.choices["edit:do:1"], source.choices["edit:do:3"], source.choices["edit:where"] = "change", "change", none
+	source.scores = map[string]float64{"edit:direct": 0, "edit:several": 1}
+	source.titles = `{"blocks":{"2":"The board shows its columns.","4":"Quick to read."},"summary":"Rewords two sentences."}`
+	want := []string{
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"The board shows columns."},"body":"Rewords two sentences.","suggestion":{"replace_with":"The board shows its columns."}}`,
+		`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"Rewords two sentences.","suggestion":{"replace_with":"Quick to read."}}`,
+	}
+	if _, got := plannedListed(t, source, Request{Words: "suggest rewording both sentences of the spec of DEMO-7", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+		t.Fatalf("plan = %s, want a row for each place of the suggestion: %s", got, want)
 	}
 }

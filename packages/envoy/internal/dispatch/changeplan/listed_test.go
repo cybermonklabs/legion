@@ -21,6 +21,10 @@ const (
 	specMarkdown      = "# Board columns\n\nThe board shows columns.\n\n## Goals\n\nFast to read.\n"
 	columnSentence    = "Column order is saved for each person."
 	specWords         = "In the spec of DEMO-7, add this sentence at its end: “" + columnSentence + "”"
+	issueSuggestion   = "POST /api/v2/issues/{key}/comments"
+	projectSuggestion = "POST /api/v2/artifacts/{id}/comments"
+	columnSummary     = "Adds at the end of the spec that column order is saved for each person."
+	columnWritten     = `{"insert":"` + columnSentence + `","summary":"` + columnSummary + `"}`
 )
 
 func listedCatalogue(t *testing.T) goingapi.Catalogue {
@@ -46,9 +50,16 @@ func listedCatalogue(t *testing.T) goingapi.Catalogue {
 			Body: json.RawMessage(`{"type":"object","required":["state"],"properties":{"state":{"type":"string","enum":["resolved"]}}}`)},
 		{Name: issueAsksList, Method: "GET", Pattern: "/api/v2/issues/{key}/asks", Group: "issues", Description: "List an issue's asks.",
 			Of: "/api/v2/asks/{id}", Noun: "ask", Label: "question"},
+		{Name: issueSuggestion, Method: "POST", Pattern: "/api/v2/issues/{key}/comments", Group: "issues", Row: "Comment on", Words: map[string]string{"body": "comment"},
+			Description: "Comment on an issue, a quote of one of its documents, or an ask.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
+		{Name: projectSuggestion, Method: "POST", Pattern: "/api/v2/artifacts/{id}/comments", Group: "artifacts", Row: "Comment on", Words: map[string]string{"body": "comment"},
+			Description: "Comment on a project document or one of its quotes.", Body: json.RawMessage(`{"$ref":"#/components/schemas/CommentInput"}`)},
 	}, nil, map[string]json.RawMessage{
-		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"}}}`),
+		"EditOp":           json.RawMessage(`{"type":"object","properties":{"op":{"type":"string"},"find":{"type":"string"},"with":{"type":"string"},"markdown":{"type":"string"},"after":{"type":"string"},"before":{"type":"string"},"occurrence":{"type":["integer","null"]}}}`),
 		"EditPrecondition": json.RawMessage(`{"type":"object","properties":{"document":{"type":"string"}}}`),
+		"CommentInput": json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"anchor":{"anyOf":[{"$ref":"#/components/schemas/AnchorInput"},{"type":"null"}]},` +
+			`"suggestion":{"type":["object","null"],"properties":{"replace_with":{"type":"string"}}}}}`),
+		"AnchorInput": json.RawMessage(`{"type":"object","required":["artifact"],"properties":{"artifact":{"type":"string"},"quote":{"type":["string","null"]},"occurrence":{"type":["integer","null"]}}}`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -62,14 +73,17 @@ const (
 )
 
 func documented(entries ...string) scripted {
+	return documentedAs(specMarkdown, entries...)
+}
+
+func documentedAs(markdown string, entries ...string) scripted {
 	return scripted{
-		issues: map[string]Issue{"DEMO-7": {Key: "DEMO-7", Project: "DEMO", Title: "Board columns"}},
-		yes:    map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "artifacts", "route": editDocument, editPlace: placeEnd,
-			editText: columnSentence},
+		issues:  map[string]Issue{"DEMO-7": {Key: "DEMO-7", Project: "DEMO", Title: "Board columns"}},
+		choices: map[string]string{"route": documentText, "edit:where": "end"},
+		titles:  columnWritten,
 		reads: map[string]string{
 			documentPath:               `{"items":[` + strings.Join(entries, ",") + `]}`,
-			"/api/v2/artifacts/a-spec": `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` + quotedJSON(specMarkdown) + `,"version":3}`,
+			"/api/v2/artifacts/a-spec": `{"id":"a-spec","issue_key":"DEMO-7","slug":"spec","name":"spec.md","kind":"doc","markdown":` + quotedJSON(markdown) + `,"version":3}`,
 			"/api/v2/artifacts/a-plan": `{"id":"a-plan","issue_key":"DEMO-7","slug":"plan","name":"plan.md","kind":"doc","markdown":"# Plan\n","version":1}`,
 		},
 		notes: &[]string{},
@@ -97,7 +111,8 @@ func plannedListed(t *testing.T, source Source, request Request) (Outcome, []str
 	return outcome, changes
 }
 
-const specAtEnd = `POST artifacts/a-spec/edits {"ops":[{"after":"end","markdown":"` + columnSentence + `","op":"insert"}]}`
+const specAtEnd = `POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Fast to read."},"body":"` + columnSummary +
+	`","suggestion":{"replace_with":"Fast to read.\n\n` + columnSentence + `"}}`
 
 func TestTheDocumentTheWordsNameIsFoundAmongTheDocumentsOfTheirIssue(t *testing.T) {
 	t.Parallel()
@@ -168,7 +183,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 	source := hearing(scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
 		yes:     map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "comments", "route": commentBody, "path:id": "c-2"},
+		choices: map[string]string{"route": commentBody, "path:id": "c-2"},
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/comments": comments},
 		notes:   &[]string{},
 	}, `{"body":"Ship it on Monday"}`)
@@ -181,7 +196,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 	resolve := hearing(scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
 		yes:     map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "asks", "route": resolveAsk, "path:id": "q-2"},
+		choices: map[string]string{"route": resolveAsk, "path:id": "q-2"},
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
@@ -191,7 +206,7 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 	unsure := hearing(scripted{
 		issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
 		yes:     map[string]bool{"instructs": true},
-		choices: map[string]string{"group": "asks", "route": resolveAsk},
+		choices: map[string]string{"route": resolveAsk},
 		reads:   map[string]string{"/api/v2/issues/DEMO-1/asks": asks},
 		notes:   &[]string{},
 	}, "")
@@ -230,7 +245,7 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 		"make the login worker follow the ask about the login provider on DEMO-1":           "PUT asks/q-2/followers/s-7",
 		"make the agent that writes docs follow the ask about the login provider on DEMO-1": "PUT asks/q-2/followers/s-8",
 	} {
-		source := following(map[string]string{"group": "asks", "route": follow, "path:id": "q-2", "path:session_id": "s-8"})
+		source := following(map[string]string{"route": follow, "path:id": "q-2", "path:session_id": "s-8"})
 		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Project: "DEMO"}, catalogue)
 		if err != nil || outcome.Proposal == nil {
 			t.Fatalf("%q: plan = %+v (%v), want the follow", words, outcome, err)
@@ -254,7 +269,7 @@ func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoList
 			t.Errorf("%q: a typed judgment chose among the agent sessions %t; want it only where the words do not name one by its title", words, judged)
 		}
 	}
-	unsure := following(map[string]string{"group": "asks", "route": follow, "path:id": "q-2"})
+	unsure := following(map[string]string{"route": follow, "path:id": "q-2"})
 	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Project: "DEMO"}, catalogue)
 	if want := "Which agent session: “Login worker” or “Docs writer”?"; err != nil || outcome.Question != want {
 		t.Errorf("plan = %+v (%v), want the question %q", outcome, err, want)

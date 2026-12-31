@@ -12,7 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -62,16 +63,16 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	}
 	m.publishHead = func(head, state, reason, conclusion string) {
 		t.Helper()
-		set := *api.NewHeadStatesForTest(api.HeadStatesFieldsForTest{
+		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
 			Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1,
 			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
-			States: []api.CheckStateAtForTest{*api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
+			States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
 			PullChecks: []workflowstore.PullCheckScope{{
 				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
 			}},
 		})
-		if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-			*api.NewCheckStatesComputedForTest(api.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []api.HeadStatesForTest{set}})); err != nil {
+		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -522,5 +523,32 @@ func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) 
 				t.Fatalf("expected one return of %s from receipt %s, no CI failures and no next-change defect: %+v", m.work, receipt.ID, after)
 			}
 		})
+	}
+}
+
+func TestAMergerRelaunchedAtAMovedHeadKeepsItsPullIdentity(t *testing.T) {
+	t.Parallel()
+	m := newBoundMergerFixtureAt(t, apitest.LifecycleNextHead, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	m.observeHead(t, apitest.TaskWorkflowHead)
+	m.publish("yes", "", "success")
+	apitest.WantStatus(t, "retire the merger's launch 1 at the old head", m.Call(t, http.MethodDelete,
+		"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+	relaunch := func(storedPullID int64) *httptest.ResponseRecorder {
+		t.Helper()
+		apitest.SeedExec(t, m.Database, "store the pull ID of the named pull request", `
+			update pull_request_heads set pull_request_id = $3 where repo = $1 and number = $2`,
+			apitest.SettlementRepo, apitest.SettlementPull, storedPullID)
+		worker := m.Worker(t, "session-relaunched-merger")
+		return m.Call(t, http.MethodPut, "/runs/"+m.merger+"/launches/2"+apitest.DurableReportBind, m.Daemon, report.Binding{
+			TeamRun: m.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+			Repository: apitest.SettlementRepo, PullRequest: apitest.SettlementPull, Revision: apitest.TaskWorkflowHead,
+			ReadinessRevision: m.LaunchRevision(t, m.merger),
+		})
+	}
+	apitest.WantStatus(t, "launch 2 on another pull request under the same name", relaunch(pullID+1), http.StatusConflict)
+	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "launch 2 on the delivery's own pull request", relaunch(pullID), http.StatusOK))
+	if p := confirmed.Placement; p == nil || p.RepositoryID != repositoryID || p.PullID != pullID || p.Revision != apitest.TaskWorkflowHead {
+		t.Fatalf("the merger's launch 2 is placed at %+v, want IDs %d/%d at %s", p, repositoryID, pullID, apitest.TaskWorkflowHead)
 	}
 }

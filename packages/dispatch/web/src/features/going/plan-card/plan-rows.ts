@@ -541,6 +541,38 @@ export function documentDiff(after: Values): readonly DiffLine[] {
   return lines;
 }
 
+interface CallDocument {
+  readonly diff: readonly DiffLine[];
+  readonly hidden: readonly string[];
+  readonly suggested: boolean;
+  readonly summary: string | undefined;
+}
+
+function callDocument(after: Values): CallDocument | undefined {
+  const anchor = valuesOf(after.anchor);
+  const suggested = valuesOf(after.suggestion).replace_with;
+  if (typeof suggested === "string" && typeof anchor.quote === "string") {
+    return {
+      diff: [...linesOf(anchor.quote, "removed"), ...linesOf(suggested, "added")],
+      hidden: ["anchor", "body", "suggestion"],
+      suggested: true,
+      summary: textOf(after.body),
+    };
+  }
+  const summary = textOf(after.summary);
+  if (!Array.isArray(after.ops) || summary === undefined) return undefined;
+  return {
+    diff: after.ops.flatMap((op: unknown, at: number) => {
+      const { find, markdown, with: now } = valuesOf(op);
+      const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
+      return [...gap, ...linesOf(find, "removed"), ...linesOf(now ?? markdown, "added")];
+    }),
+    hidden: ["ops", "summary"],
+    suggested: false,
+    summary,
+  };
+}
+
 function deliveryChip(value: unknown): readonly ValueChange[] {
   const mode = typeof value === "string" ? deliveryMode(value) : undefined;
   return mode === undefined
@@ -619,14 +651,28 @@ function classView(
               ? [text(target.shown)]
               : [];
       const edited = valueEdits[row.row] ?? {};
+      const document = callDocument(after);
+      const hidden = document?.summary === undefined ? [] : document.hidden;
+      const verb =
+        head !== undefined && document?.suggested === true
+          ? row.issue === undefined
+            ? "Suggest a change in"
+            : "Suggest a change in a document of"
+          : undefined;
       return {
         ...base,
+        diff: document?.diff ?? [],
         kept: row.undoable === false,
-        sentence: [text(head === undefined ? (row.says ?? "") : head || "Change"), ...named],
+        sentence: [
+          text(verb ?? (head === undefined ? (row.says ?? "") : head || "Change")),
+          ...named,
+        ],
+        summary: document?.summary,
         values: values
           .filter(
             (value) =>
               value !== target &&
+              !(value.in === "body" && hidden.includes(value.name)) &&
               (row.issue === undefined ||
                 named.length === 0 ||
                 value.in !== "path" ||

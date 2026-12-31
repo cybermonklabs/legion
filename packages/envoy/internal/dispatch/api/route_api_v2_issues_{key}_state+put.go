@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -25,11 +26,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"CAP_EXCEEDED; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
 			"the caller who set it with no relatives moving answers 200 and writes nothing. " +
-			childStatusRightsText + dependencyConflictText +
+			apiissues.ChildStatusRightsText + apiissues.DependencyConflictText +
 			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
-		Going:    goingapi.Declared{Row: "Set the state of", Words: map[string]string{"dry_run": "trial only", "expected_sequence": "sequence", "include_children": "with its sub-issues", "include_parent": "with its parent", "unlink_children": "unlinking its sub-issues"}},
+		Going:    goingapi.Declared{Row: "Set the state of", Words: map[string]string{"expected_sequence": "sequence", "include_children": "with its sub-issues", "include_parent": "with its parent", "unlink_children": "unlinking its sub-issues"}, Arms: []goingapi.Arm{{Value: "backlog", Example: "put this and its sub-issues back in the backlog"}, {Value: "done", Example: "close DEMO-12 and everything under it"}, {Value: "icebox", Example: "move this and everything under it to the icebox"}, {Value: "in_progress", Example: "start this along with its sub-issues"}, {Value: "needs_review", Example: "send this and its sub-issues for review"}, {Value: "retro", Example: "move this to retro with its parent"}, {Value: "testing", Example: "mark this and its sub-issues ready for testing"}, {Value: "todo", Example: "move this to todo and unlink its sub-issues"}, {Value: "triage", Example: "send this and everything under it back to triage"}}, Same: "PATCH /issues/{key}", Beyond: []string{"include_children", "include_parent", "unlink_children"}},
 		Handler:  (&server{Server: s}).putIssueStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: issueStateArms()},
@@ -40,8 +41,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Replay: core.ReplayRecovered(s, (&server{Server: s}).replayIssueState),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, parentLoopRefusal,
-			core.IssueStatusInvalidRefusal, core.ParentStatusConflictRefusal, graphMovedRefusal,
+			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, apiissues.ParentLoopRefusal,
+			core.IssueStatusInvalidRefusal, core.ParentStatusConflictRefusal, core.GraphMovedRefusal,
 			core.MessageInvalidRefusal, core.MessageInputRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},

@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -87,7 +87,7 @@ func (w CommandWitness) RequireRunOffersUndo(t *testing.T, path string) {
 	t.Helper()
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 	apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-	if run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res); !run.Undoable {
+	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res); !run.Undoable {
 		t.Fatalf("the run at %s offers no Undo, and a route it called declares one: %s", path, res.Body)
 	}
 }

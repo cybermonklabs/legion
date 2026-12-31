@@ -105,6 +105,16 @@ func (a artifactRead) title() string {
 	return a.Name
 }
 
+func (a artifactRead) about() string {
+	switch {
+	case a.Kind == "doc" && !a.Primary:
+		return fmt.Sprintf("document %q of %s", a.Name, a.owner())
+	case a.Primary:
+		return fmt.Sprintf("spec %q of %s", a.Name, a.owner())
+	}
+	return fmt.Sprintf("file %q of %s", a.Name, a.owner())
+}
+
 type commentRead struct {
 	ID        string    `json:"id"`
 	IssueKey  *string   `json:"issue_key"`

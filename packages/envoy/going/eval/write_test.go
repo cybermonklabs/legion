@@ -417,6 +417,110 @@ func TestASeededClaimNamesItsHolderByTitle(t *testing.T) {
 	}
 }
 
+func TestTheSeedPlacesEachSessionInTheProjectsItActedIn(t *testing.T) {
+	ctx := context.Background()
+	seed, err := LoadSeed(Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	database := storetest.Open(t)
+	if written, err := WriteSeed(ctx, database, seed); err != nil || !written {
+		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
+	}
+	var filled int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from session_projects_filled`).Scan(&filled); err != nil {
+		t.Fatal(err)
+	}
+	if filled != 1 {
+		t.Errorf("session_projects_filled holds %d rows, want 1: without it the roster of a deployment with a private project shows no other session", filled)
+	}
+	rows, err := database.Pool.Query(ctx, `select session_id, project_key from session_projects`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placed := map[string][]string{}
+	for rows.Next() {
+		var session, project string
+		if err := rows.Scan(&session, &project); err != nil {
+			t.Fatal(err)
+		}
+		placed[session] = append(placed[session], project)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	sessions := map[string]bool{}
+	for _, session := range seed.Sessions {
+		sessions[session.ID] = true
+	}
+	projects := map[string]bool{}
+	for _, project := range seed.Projects {
+		projects[project.Key] = true
+	}
+	for session, keys := range placed {
+		for _, key := range keys {
+			if !sessions[session] || !projects[key] {
+				t.Errorf("session_projects places %s in %s, which are not a session and a project of the seed", session, key)
+			}
+		}
+	}
+	claims := 0
+	for _, issue := range seed.Issues {
+		if issue.Claim == nil {
+			continue
+		}
+		claims++
+		if project := projectOf(issue.Key); !slices.Contains(placed[issue.Claim.Session], project) {
+			t.Errorf("session %s claims %s but session_projects places it in %v, not %s", issue.Claim.Session, issue.Key, placed[issue.Claim.Session], project)
+		}
+	}
+	if claims == 0 || len(placed) == 0 {
+		t.Fatalf("the seed holds %d claims and places %d sessions, so the test proves nothing", claims, len(placed))
+	}
+	for _, project := range seed.Projects {
+		if project.Visibility != ProjectPrivate {
+			continue
+		}
+		for session, keys := range placed {
+			if slices.Contains(keys, project.Key) && !actsIn(seed, session, project.Key) {
+				t.Errorf("session %s is placed in the private project %s, where it did nothing", session, project.Key)
+			}
+		}
+	}
+}
+
+func actsIn(seed *Seed, session, project string) bool {
+	for _, issue := range seed.Issues {
+		if projectOf(issue.Key) != project {
+			continue
+		}
+		if (issue.Claim != nil && issue.Claim.Session == session) || issue.Route == session {
+			return true
+		}
+		for _, holder := range issue.RoleHolders {
+			if holder.Session == session {
+				return true
+			}
+		}
+	}
+	for _, message := range seed.Messages {
+		if message.Author == session && projectOf(message.Issue) == project {
+			return true
+		}
+	}
+	for _, comment := range seed.Comments {
+		if comment.Author == session && projectOfReference(comment.Owner) == project {
+			return true
+		}
+	}
+	for _, ask := range seed.Asks {
+		if ask.AskedBy == session && projectOfReference(ask.Owner) == project {
+			return true
+		}
+	}
+	return false
+}
+
 func TestTheSeededServerServesThePicturesAndTheLargeFileFromTheirRows(t *testing.T) {
 	ctx := context.Background()
 	seed, err := LoadSeed(Files)

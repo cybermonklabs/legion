@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The persisted shapes of a run. A build claims the runs whose shape is at most its Shape.
@@ -34,8 +35,6 @@ const (
 
 	kept            = 7 * 24 * time.Hour
 	queuedPerPerson = 20
-	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
-	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
 	// Read paths use the same window as the sweep: seven days after the conversation's last saved
 	// turn, the newest words or result of any of its runs.
@@ -83,7 +82,8 @@ func Repeated(ctx context.Context, tx pgx.Tx, run NewRun, within time.Duration) 
 }
 
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
-	return store.ExecLockWait(ctx, tx, personLock, login)
+	_, err := advisorystore.LockGoingRuns(login).Exec(ctx, tx)
+	return err
 }
 
 // Context is what was on screen when the person asked: the page, its project and issue, the

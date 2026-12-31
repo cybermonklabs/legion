@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -313,3 +314,15 @@ var SubjectStateForTest = SubjectState
 var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
+
+func LiveCloseChecksForTest(ctx context.Context, q Queryer, documents docs.API, artifactID string) ([]displaymodel.CheckBlock, error) {
+	projection, err := liveVerification(ctx, documents, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	return projectedCheckBlocks(ctx, q, projection, nil)
+}
+
+func PreparedCloseChecksForTest(ctx context.Context, q Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
+	return projectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)
+}

@@ -375,10 +375,43 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		t.Errorf("%s answers the stored text %s and carries no %s under the header", read, place.Where, path.TreeMember())
 		return
 	}
-	if !bytes.Equal(place.Tree, want) {
+	tree := place.Tree
+	if strings.Contains(read, "/versions/{number}") {
+		tree = WithoutBlockIDs(t, tree)
+	}
+	if !bytes.Equal(tree, want) {
 		t.Errorf("%s %s %s is\n\t%s\nwant the tree of %q read as %s in %v\n\t%s",
 			read, place.Where, path.TreeMember(), place.Tree, place.Text, as, place.Mode, want)
 	}
+}
+
+func WithoutBlockIDs(t *testing.T, tree json.RawMessage) json.RawMessage {
+	t.Helper()
+	var root any
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the tree %s: %v", tree, err)
+	}
+	var strip func(value any)
+	strip = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if attrs, ok := value["attrs"].(map[string]any); ok {
+				delete(attrs, "blockId")
+				if len(attrs) == 0 {
+					delete(value, "attrs")
+				}
+			}
+			for _, member := range value {
+				strip(member)
+			}
+		case []any:
+			for _, member := range value {
+				strip(member)
+			}
+		}
+	}
+	strip(root)
+	return SameShape(t, MustEncode(t, root))
 }
 
 func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawMessage {

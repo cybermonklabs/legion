@@ -33,13 +33,24 @@ func (a *answer) kept() int {
 	return calls
 }
 
+func (a *answer) keptToFill() int {
+	if a.shaped || a.listed {
+		return a.kept()
+	}
+	return a.kept() - 1
+}
+
 func (a *answer) spare(kept int) bool {
 	left, bounded := a.run.CallsLeft()
 	return !bounded || left > kept
 }
 
 func (a *answer) decideRead(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question, doing string) (decisions, error) {
-	if !a.spare(a.kept()) {
+	return a.decideKeeping(ctx, state, questions, doing, a.kept())
+}
+
+func (a *answer) decideKeeping(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question, doing string, kept int) (decisions, error) {
+	if !a.spare(kept) {
 		a.uncalled = append(a.uncalled, doing)
 		return nil, errNoCall
 	}

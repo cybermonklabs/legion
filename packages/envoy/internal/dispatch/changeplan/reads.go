@@ -205,7 +205,7 @@ func (r reads) Fill(ctx context.Context, source question.ReadSource, operation s
 		return nil, "", nil, err
 	}
 	f := &filler{ctx: ctx, source: answerSource{source}, catalogue: r.catalogue, operation: read, request: request, said: said, latest: latest, page: page,
-		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]string{}, body: map[string]any{},
+		asks: chooser{ctx: ctx, source: source, state: state}, path: map[string]string{}, query: map[string]goingapi.QueryValues{}, body: map[string]any{},
 		issues: map[string]*Issue{}, read: true, optional: optional, known: source.Known}
 	err = f.fill()
 	if err == nil {
@@ -251,7 +251,7 @@ func (f *filler) pageSize() {
 			size = int(most)
 		}
 	}
-	f.query["limit"] = strconv.Itoa(max(size, 1))
+	f.query["limit"] = goingapi.QueryValues{strconv.Itoa(max(size, 1))}
 }
 
 func codeSet(field field) bool { return field.query && slices.Contains(codeSetKeys, field.name) }

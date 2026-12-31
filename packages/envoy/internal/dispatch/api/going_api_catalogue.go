@@ -158,6 +158,9 @@ func goingAPIOperations(
 		Noun:          route.Going.Noun,
 		Row:           route.Going.Row,
 		Words:         route.Going.Words,
+		Example:       route.Going.Example,
+		Same:          goingAPIName(route.Going.Same),
+		Beyond:        route.Going.Beyond,
 		Edits:         route.Going.Edits,
 	}
 	if len(route.Body.Arms) == 0 {
@@ -212,6 +215,7 @@ func goingAPIArms(
 		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto
 		operation.Row = cmp.Or(arm.Row, shared.Row)
+		operation.Example = cmp.Or(arm.Example, shared.Example)
 		operation.Undo = goingAPIUndo(arm.Undo)
 		if arm.Since.Kept() {
 			operation.Since = goingAPISince(arm.Since)
@@ -260,6 +264,14 @@ func goingAPISince(since goingapi.Since) goingapi.Since {
 		since.Read = method + " " + goingAPIServed(pattern)
 	}
 	return since
+}
+
+func goingAPIName(declared string) string {
+	method, pattern, cut := strings.Cut(declared, " ")
+	if !cut {
+		return declared
+	}
+	return method + " " + goingAPIServed(pattern)
 }
 
 func goingAPIRecords(records map[string]string) map[string]string {

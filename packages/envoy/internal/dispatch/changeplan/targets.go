@@ -60,6 +60,13 @@ func (p *planner) target(asked intent) error {
 			add(p.request.Issue)
 			return nil
 		}
+		if asked.this && !settled {
+			earlier, err := p.earlier()
+			if err != nil || earlier != "" {
+				add(earlier)
+				return err
+			}
+		}
 		if asked.this && p.request.Project != "" && !settled {
 			return ask("Which issue do you mean? Give its key, or ask from its page.")
 		}
@@ -367,4 +374,42 @@ func (p *planner) projectLabels() ([]string, error) {
 	}
 	p.labels = append([]string{}, slices.Sorted(maps.Keys(seen))...)
 	return p.labels, nil
+}
+
+func (p *planner) earlier() (string, error) {
+	var keys []string
+	for at := len(p.done) - 1; at >= 0; at-- {
+		for _, key := range issueKeys(p.done[at]) {
+			if slices.Contains(keys, key) {
+				continue
+			}
+			found, err := p.load(key)
+			if err != nil {
+				return "", err
+			}
+			if found {
+				keys = append(keys, key)
+			}
+		}
+	}
+	switch len(keys) {
+	case 0:
+		return "", nil
+	case 1:
+		return keys[0], nil
+	}
+	options := map[string]string{none: "None of these: `request` means another issue, or none."}
+	for _, key := range keys {
+		options[key] = key + ": " + p.issues[key].Title
+	}
+	found, err := p.decide(map[string]any{}, map[string]agentloop.Question{
+		"earlier": choice(options, "`request` speaks of an issue as it or this, names no key, and its page shows no issue. Which issue that `already_done` changed does it mean?"),
+	})
+	if err != nil {
+		return "", err
+	}
+	if pick := found["earlier"]; pick.Choice != none && chosenLikelihood(pick) > likely {
+		return pick.Choice, nil
+	}
+	return "", nil
 }

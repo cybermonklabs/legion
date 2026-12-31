@@ -49,11 +49,12 @@ func stagePublisherHold(t *testing.T, database *store.Store, holder uuid.UUID) {
 // standbyWaits counts waits reached after the LISTEN catch-up wake has drained. Read it
 // before moving a lapse timer: an earlier wait can be canceled and its timer re-armed
 // relative to the new fake time instead of firing at the deadline the test read.
-func standbyWaits(o *Outbox) func() int64 {
+func standbyWaits(t *testing.T, o *Outbox) func() int64 {
+	t.Helper()
 	var mu sync.Mutex
 	var listening bool
 	var waits atomic.Int64
-	o.afterListening = func() {
+	setAfterListening(t, o, func() {
 		mu.Lock()
 		defer mu.Unlock()
 		if !listening {
@@ -62,14 +63,14 @@ func standbyWaits(o *Outbox) func() int64 {
 			// this callback. Ensure it enters another wait after listening is recorded.
 			o.signalStandby()
 		}
-	}
-	o.afterStandbyWait = func() {
+	})
+	setBeforeStandbyWait(t, o, func() {
 		mu.Lock()
 		defer mu.Unlock()
 		if listening && len(o.standbyWake) == 0 {
 			waits.Add(1)
 		}
-	}
+	})
 	return waits.Load
 }
 
@@ -361,7 +362,7 @@ func waitForPublished(t *testing.T, database *store.Store, counter *sendCounter,
 // entered with the LISTEN connection already up: every catch-up scan - the hold's take and that
 // connection's - has run, and only a new event or a timer can wake the outbox again. Call it before
 // Run starts, so nothing races the hooks. A wait is a rest only while the outbox's NATS connection
-// is up (afterServeWait), so a test whose publisher reads disconnected cannot use it.
+// is up (beforeServeWait), so a test whose publisher reads disconnected cannot use it.
 //
 // restingAt is the claims the outbox had made when the holder last entered its wait with nothing
 // pending and the LISTEN connection already up, and -1 until it enters one. A wait entered with a
@@ -383,7 +384,7 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 	listening := false
 	var restingAt atomic.Int64
 	restingAt.Store(-1)
-	outbox.afterListening = func() {
+	setAfterListening(t, outbox, func() {
 		restMu.Lock()
 		defer restMu.Unlock()
 		listening = true
@@ -391,14 +392,14 @@ func restReading(t *testing.T, outbox *Outbox) func(what string) {
 		// OnConnected signals before it reports, so the holder may have taken that connection's
 		// own wake, scanned and parked again while the flag was still false.
 		outbox.signal()
-	}
-	outbox.afterServeWait = func() {
+	})
+	setBeforeServeWait(t, outbox, func() {
 		restMu.Lock()
 		defer restMu.Unlock()
 		if listening && len(outbox.wake) == 0 {
 			restingAt.Store(outbox.claims.Load())
 		}
-	}
+	})
 	return func(what string) {
 		t.Helper()
 		// restingAt is read first, so the claims it is compared with are never older than it: an
@@ -435,11 +436,11 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	}
 	var armedMu sync.Mutex
 	var armed []armedWait
-	outbox.afterRetryArmed = func(wait time.Duration) {
+	setAfterRetryArmed(t, outbox, func(wait time.Duration) {
 		armedMu.Lock()
 		defer armedMu.Unlock()
 		armed = append(armed, armedWait{wait: wait, claims: outbox.claims.Load()})
-	}
+	})
 	// armedWaits copies what has been armed so far, so nothing reads the slice unlocked.
 	armedWaits := func() []armedWait {
 		armedMu.Lock()
@@ -596,7 +597,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 			deps.Store = tracedStore(t, deps.Store, tracer)
 		}, func(o *Outbox) {
 			o.holdClock, o.clock = fake, fake
-			rests = standbyWaits(o)
+			rests = standbyWaits(t, o)
 		}, envoybustest.WithWindowClock(fake))
 		return p, rests
 	}
@@ -667,7 +668,7 @@ func TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce(t *testing.T) {
 	var waits func() int64
 	standby := startProcessWith(t, "second", storetest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
 		o.clock = timers
-		waits = standbyWaits(o)
+		waits = standbyWaits(t, o)
 	})
 	waitFor(t, "the standby resting after the LISTEN catch-up", func() bool { return waits() > 0 })
 	// The lapse timer is pending before release; the release wake stops it, not a clock move.
@@ -806,21 +807,25 @@ func (c *probeClock) flushingSince(at time.Time) bool {
 	return c.startedAt.Equal(at) && c.waits >= 2
 }
 
-func (c *probeClock) setOutbox(o *Outbox) {
+func (c *probeClock) setOutbox(t *testing.T, o *Outbox) {
+	t.Helper()
 	o.clock = c.fake
-	o.afterStandbyWait = func() {
+	setBeforeStandbyWait(t, o, func() {
 		// Keep the retry armed even if a queued release notification would cancel it.
 		if retry := c.retry.Load(); retry != nil && c.fake.Now().Equal(retry.at) {
 			<-retry.checked
 		}
-	}
+	})
 }
 
 // setOutboxWithHoldClock keeps probe waits on the fake but compares window deadlines on the
 // outbox's hold clock. startProcessWith calls it before starting the outbox.
-func (c *probeClock) setOutboxWithHoldClock(o *Outbox) {
-	c.holder.Store(o)
-	c.setOutbox(o)
+func (c *probeClock) setOutboxWithHoldClock(t *testing.T) func(o *Outbox) {
+	return func(o *Outbox) {
+		t.Helper()
+		c.holder.Store(o)
+		c.setOutbox(t, o)
+	}
 }
 
 // requireNoTakeBackWhileSilent follows the standby's failed probe after working stops. Until
@@ -879,7 +884,7 @@ func TestAnOutboxThatLosesNATSReleasesThePublisher(t *testing.T) {
 	var waits func() int64
 	working := startProcessWith(t, "working", storetest.SecondProcess(t, database), url, counter, nil, func(o *Outbox) {
 		o.clock = clocktest.New(time.Time{})
-		waits = standbyWaits(o)
+		waits = standbyWaits(t, o)
 	})
 	waitFor(t, "the working standby waiting for the release", func() bool { return waits() > 0 })
 
@@ -919,7 +924,7 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	fake := clocktest.New(time.Time{})
 	ack := clocktest.New(time.Time{})
 	probes := &probeClock{Clock: fake, fake: fake}
-	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock,
+	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock(t),
 		envoybustest.WithWindowClock(probes), envoybustest.WithPublishAcknowledgementClock(ack))
 	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
 	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
@@ -964,7 +969,7 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	})
 	timers := clocktest.New(time.Time{})
 	outbox.clock = timers
-	waits := standbyWaits(outbox)
+	waits := standbyWaits(t, outbox)
 	stop := runOn(t, outbox)
 	defer stop()
 	deadline := timers.Now().Add(stagedAhead)
@@ -1025,7 +1030,7 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 		Listen:    database.Pool.Listener,
 	})
 	standby.clock = clocktest.New(time.Time{})
-	waits := standbyWaits(standby)
+	waits := standbyWaits(t, standby)
 	t.Cleanup(runOn(t, standby))
 	waitFor(t, "the standby waiting with no LISTEN catch-up wake pending", func() bool { return waits() > 0 })
 	takes, reads := len(tracer.matching("insert into duty_holds")), len(tracer.matching("from duty_holds where name"))
@@ -1177,7 +1182,7 @@ func TestAHolderConnectedAgainWhenTheGraceEndsKeepsTheHold(t *testing.T) {
 	timers := clocktest.New(epoch)
 	outbox.clock = timers
 	waiting := make(chan struct{}, 1)
-	outbox.afterServeWait = notify(waiting)
+	setBeforeServeWait(t, outbox, notify(waiting))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	hold, _ := outbox.tryHold(ctx)
@@ -1275,7 +1280,7 @@ func TestAnEventWhoseSendFoundNoConnectionInTimeIsSentAgainWithoutAWake(t *testi
 	outbox := New(Deps{Store: database, Publisher: publisher})
 	outbox.clock, outbox.holdClock = timers, holdClock
 	waiting := make(chan struct{}, 1)
-	outbox.afterServeWait = notify(waiting)
+	setBeforeServeWait(t, outbox, notify(waiting))
 	hold := takeHold(t, outbox)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1514,7 +1519,7 @@ func TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop(t *testing.T) {
 		t.Fatal("the outbox did not take the publisher hold")
 	}
 	rested := make(chan struct{}, 1)
-	outbox.afterServeWait = notify(rested)
+	setBeforeServeWait(t, outbox, notify(rested))
 	ended := make(chan holdEnd, 1)
 	go func() { ended <- outbox.publish(ctx, hold) }()
 	testwait.Receive(t, "the turn's first scan at rest", rested)
@@ -1632,7 +1637,7 @@ func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T)
 		return nil, ctx.Err()
 	}})
 	waiting := make(chan struct{}, 1)
-	outbox.afterStandbyWait = notify(waiting)
+	setBeforeStandbyWait(t, outbox, notify(waiting))
 	stop := runOn(t, outbox)
 	defer stop()
 	defer change()

@@ -558,6 +558,95 @@ test("a document edit row names the document as a person sees it and shows the c
   expect(words).not.toMatch(/a-spec|\bops?\b|[{}[\]]/u);
 });
 
+test("a document change call row says what it changes first and keeps the lines it takes out and puts in under it", () => {
+  const suggested = callRow(
+    0,
+    "POST",
+    "/api/v2/issues/DEMO-1/comments",
+    [
+      { editable: false, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-1" },
+      {
+        editable: true,
+        in: "body",
+        label: "comment",
+        name: "body",
+        type: "string",
+        value: "Points step 4 at the current path.",
+      },
+      {
+        editable: false,
+        in: "body",
+        name: "anchor",
+        value: { artifact: "a-spec", quote: "Point it at /old." },
+      },
+      {
+        editable: false,
+        in: "body",
+        name: "suggestion",
+        value: { replace_with: "Point it at /current." },
+      },
+    ],
+    {
+      issue: "DEMO-1",
+      says: "Comment on: issue DEMO-1; comment Points step 4 at the current path.",
+    }
+  );
+  const view = rowView(suggested, changePlan([suggested]), {});
+  expect(partsText(view.sentence)).toBe(
+    "Suggest a change in a document of “Footnotes in documents” DEMO-1"
+  );
+  expect(view.summary).toBe("Points step 4 at the current path.");
+  expect(view.diff).toEqual([
+    { kind: "removed", text: "Point it at /old." },
+    { kind: "added", text: "Point it at /current." },
+  ]);
+  expect(view.values).toEqual([]);
+  const edited = callRow(
+    0,
+    "POST",
+    "/api/v2/artifacts/a-spec/edits",
+    [
+      {
+        editable: false,
+        in: "path",
+        label: "document",
+        name: "id",
+        shown: "the spec of DEMO-7",
+        type: "string",
+        value: "a-spec",
+      },
+      {
+        editable: false,
+        in: "body",
+        label: "change",
+        name: "ops",
+        value: [
+          { find: "Old.", op: "replace", with: "New." },
+          { after: "end", markdown: "Added.", op: "insert" },
+        ],
+      },
+      {
+        editable: true,
+        in: "body",
+        name: "summary",
+        type: "string",
+        value: "Rewords one sentence and adds one.",
+      },
+    ],
+    { says: "Edit: document the spec of DEMO-7; change Old." }
+  );
+  const direct = rowView(edited, changePlan([edited]), {});
+  expect(partsText(direct.sentence)).toBe("Edit the spec of DEMO-7");
+  expect(direct.summary).toBe("Rewords one sentence and adds one.");
+  expect(direct.diff).toEqual([
+    { kind: "removed", text: "Old." },
+    { kind: "added", text: "New." },
+    { kind: "same", text: "…" },
+    { kind: "added", text: "Added." },
+  ]);
+  expect(direct.values).toEqual([]);
+});
+
 test("a broadcast-like call row lists its recipients as items and its words as a body, and cannot be undone", () => {
   const view = rowView(broadcastCall, changePlan([broadcastCall]), {});
   expect(partsText(view.sentence)).toBe("Send a message to agent sessions");

@@ -334,7 +334,7 @@ func (proxy v1Proxy) roundTrips(t *testing.T) float64 {
 func startV1ListServer(t *testing.T, databaseURL, binary string, roster *v1Roster) *dispatchProcess {
 	t.Helper()
 	server := startDispatchProcessWith(t, databaseURL,
-		dispatchOptions{Binary: binary, SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
+		dispatchOptions{Binary: binary, EarlierBuild: binary == os.Getenv(v1TenfoldBaseServerEnv), SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}})
 	server.waitHealthy(t)
 	return server
 }
