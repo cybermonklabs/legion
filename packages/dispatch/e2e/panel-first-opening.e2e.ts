@@ -5,21 +5,20 @@ import type { Locator, Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { issueOption, issueSearchIn, setLiveSessions, shownAgentRows } from "./agents";
-import {
-  createAsk,
-  createComment,
-  createIssue,
-  createProject,
-  patchIssue,
-  userHeaders,
-} from "./api";
+import { createAsk, createIssue, createProject, patchIssue, userHeaders } from "./api";
 import { defineRule, selectWords } from "./ask-card";
 import { documentEditor, openSpec } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { control, controlRow, filterPicker } from "./filters";
 import { nextFrames } from "./frames";
 import { paneScroller, selectRow } from "./inbox-pane";
-import { agentRowId, holdReadMarks, seedAgentThread, THREAD_SESSION } from "./inbox-threads";
+import {
+  agentRowId,
+  holdReadMarks,
+  seedAgentThread,
+  seedCommentThread,
+  THREAD_SESSION,
+} from "./inbox-threads";
 import { issueRead, presetChooser, presetMenu } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -191,7 +190,7 @@ for (const { field, key, name } of [
     browser,
   }) => {
     const issue = await createIssue({ project: "CORE", title: "The issue under the dialog" });
-    await createComment(issue.key, { body: "A row for the page's focus." });
+    await seedCommentThread(issue.key, "A row for the page's focus.", "A reply.");
     const context = await asUser(browser, "alice");
     try {
       await withIssuePage(context, "alice");
