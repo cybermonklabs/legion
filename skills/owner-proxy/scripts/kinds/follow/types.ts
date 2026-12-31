@@ -76,6 +76,7 @@ export interface FollowWrite {
 
 export type FollowWriteResult =
   | { state: "pending" }
+  | { state: "unknown" }
   | { state: "committed_unattributed" }
   | { state: "confirmed"; receipt: FollowActionReceipt };
 

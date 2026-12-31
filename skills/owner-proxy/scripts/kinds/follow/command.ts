@@ -3,7 +3,7 @@ import { registerCommand } from "../../lib/cli.ts";
 import { effectiveMode, loadConfig, type ProxyConfig } from "../../lib/config.ts";
 import { recordDispatchCommittedUnattributed } from "../../lib/dispatch-committed-unattributed.ts";
 import { newEntry } from "../../lib/entry.ts";
-import { proxySession, report } from "../../lib/failure-report.ts";
+import { type ProxyFailure, proxySession, report } from "../../lib/failure-report.ts";
 import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
 import { actRunReportKeys, appendActRunReport } from "../../lib/run-report-file.ts";
@@ -32,6 +32,13 @@ async function followCommand(args: string[], configPath?: string) {
     return { current, records: await ledger.readDays() };
   }
 
+  async function reportOnce(failure: Omit<ProxyFailure, "at" | "session"> & { key: string }) {
+    const { current, records } = await readCurrent();
+    if (records.some((row) => row.type === "report" && row.failure_key === failure.key)) return;
+    if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
+    await report(current, { ...failure, at: new Date().toISOString(), session });
+  }
+
   let reportingCommittedWrite = false;
   try {
     return await followWorker(
@@ -56,18 +63,23 @@ async function followCommand(args: string[], configPath?: string) {
           if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
           await recordDispatchCommittedUnattributed(ledger, { ...write, session });
         },
-        async reportReadFailure({ decision, step }, error) {
-          const { current, records } = await readCurrent();
-          const failure = followReadFailure(
-            decision.kind,
-            decision.item,
-            JSON.stringify([decision.receipt, step]),
-            error
+        reportUnknown({ item, key }) {
+          return reportOnce({
+            type: "unknown_write",
+            key: `unknown_write:follow-through:${key}`,
+            item,
+            message: `The Dispatch follow-through write for ${item} has no confirmed transport outcome.`,
+          });
+        },
+        reportReadFailure({ decision, step }, error) {
+          return reportOnce(
+            followReadFailure(
+              decision.kind,
+              decision.item,
+              JSON.stringify([decision.receipt, step]),
+              error
+            )
           );
-          if (records.some((row) => row.type === "report" && row.failure_key === failure.key))
-            return;
-          if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
-          await report(current, { ...failure, at: new Date().toISOString(), session });
         },
         async append(fields, ifLatest) {
           if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);

@@ -4,6 +4,7 @@ import type { FollowRecord } from "../../../skills/owner-proxy/scripts/kinds/fol
 import type {
   FollowDue,
   FollowInspection,
+  FollowWrite,
 } from "../../../skills/owner-proxy/scripts/kinds/follow/types.ts";
 import { prepareFollowWork } from "../../../skills/owner-proxy/scripts/kinds/follow/wake.ts";
 import {
@@ -598,6 +599,49 @@ test("round four B4 exhausted KEY_IN_FLIGHT keeps the exact operation across ses
   expect(records.at(-1)?.action_key).toBe(checkpoint.action_key);
 });
 
+test.each([
+  ["missing response", undefined, true],
+  ["unrecognized response", { status: "unexpected" }, true],
+  ["explicit in-flight", { status: "in_flight" }, false],
+] as const)(
+  "a keyed Dispatch %s keeps its checkpoint and reports only an unknown write",
+  async (_case, outcome, unknown) => {
+    const { make, records } = workerFixture();
+    const reports: FollowWrite[] = [];
+    const reportUnknown = async (write: FollowWrite) => {
+      reports.push(write);
+    };
+    const first = fixture({ onPost: () => outcome });
+    await expect(followWorker({ ...make(first), reportUnknown }, "pending")).resolves.toMatchObject(
+      { state: "pending" }
+    );
+    const claim = records.at(-1);
+    expect(claim).toMatchObject({
+      type: "follow_claim",
+      state: "sending",
+      action_key: first.posted[0]?.key,
+    });
+    if (!claim) throw new Error("No keyed checkpoint to retry");
+    const second = fixture({ session: "agent-restarted", onPost: () => ({ status: "in_flight" }) });
+    await expect(
+      followWorker({ ...make(second, "2026-12-20T17:00:00.000Z"), reportUnknown }, claim.id)
+    ).resolves.toMatchObject({ state: "pending" });
+    expect(second.posted).toEqual(first.posted);
+    expect(records.some((row) => row.type === "followed")).toBe(false);
+    expect(reports).toEqual(
+      unknown
+        ? [
+            {
+              key: first.posted[0]?.key,
+              item: askRef,
+              operation: "follow_comment",
+            },
+          ]
+        : []
+    );
+  }
+);
+
 test.each(["replayed", "created"] as const)(
   "a restarted Dispatch worker attributes a %s receipt under the original key",
   async (status) => {
@@ -636,8 +680,18 @@ test.each([
   ["ownerless broker session", { kind: "session", id: "agent-proxy", proven: true }, askId, true],
   ["another session", cover, askId, false],
   ["detached session assertion", { ...proxyAuthor, proven: false }, askId, false],
-  ["conflicting session proof", { ...proxyAuthor, act: { ...proxyAuthor.act, session: "agent-cover" } }, askId, false],
-  ["personal token", { ...proxyAuthor, act: { ...proxyAuthor.act, token_id: "personal-token" } }, askId, false],
+  [
+    "conflicting session proof",
+    { ...proxyAuthor, act: { ...proxyAuthor.act, session: "agent-cover" } },
+    askId,
+    false,
+  ],
+  [
+    "personal token",
+    { ...proxyAuthor, act: { ...proxyAuthor.act, token_id: "personal-token" } },
+    askId,
+    false,
+  ],
   ["another ask", proxyAuthor, artifact, false],
   ["different marker", proxyAuthor, askId, false],
   ["two matching comments", proxyAuthor, askId, false],
@@ -902,7 +956,14 @@ test.each([
   ["pending reply without requester", "created", 2, undefined, undefined, false],
   ["same actor on a sweep of another request", "committed_no_receipt", 2, undefined, cover, false],
   ["direct reply skips the next attempt", "created", 3, proxyAuthor, undefined, false],
-  ["committed read-back skips the next attempt", "committed_no_receipt", 3, undefined, proxyAuthor, false],
+  [
+    "committed read-back skips the next attempt",
+    "committed_no_receipt",
+    3,
+    undefined,
+    proxyAuthor,
+    false,
+  ],
 ] as const)(
   "B3 own-name redelivery requires the stored requester on the exact attempt (%s)",
   async (scenario, status, attempt, replyRequester, readRequester, joined) => {
@@ -941,12 +1002,21 @@ test.each([
           });
         }
         if (scenario === "same actor on a sweep of another request") {
-          events.push(issueEvent(72, 12, "comment.delivery", after, {
-            ...reply,
-            ask_id: askId,
-            state: "failed",
-            error: "comment delivery expired",
-          }, proxyAuthor));
+          events.push(
+            issueEvent(
+              72,
+              12,
+              "comment.delivery",
+              after,
+              {
+                ...reply,
+                ask_id: askId,
+                state: "failed",
+                error: "comment delivery expired",
+              },
+              proxyAuthor
+            )
+          );
         }
         return status === "created" ? { status, receipt: reply } : { status };
       },
@@ -955,7 +1025,13 @@ test.each([
     expect(result.retries).toHaveLength(1);
     expect(await result.retries?.[0]?.send(mark)).toEqual(
       joined
-        ? { state: "confirmed", receipt: { ref: `${issueRef}/comment/${commentId}#delivery-attempt-2`, ...proxyAttribution } }
+        ? {
+            state: "confirmed",
+            receipt: {
+              ref: `${issueRef}/comment/${commentId}#delivery-attempt-2`,
+              ...proxyAttribution,
+            },
+          }
         : { state: "committed_unattributed" }
     );
     expect(source.posted).toHaveLength(1);

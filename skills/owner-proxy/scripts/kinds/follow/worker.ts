@@ -101,8 +101,16 @@ async function actOnClaim(
     } catch (error) {
       actionError = error instanceof Error ? error.message : String(error);
     }
-    if (typeof receipt === "object" && receipt.state === "pending")
+    if (
+      typeof receipt === "object" &&
+      (receipt.state === "pending" || receipt.state === "unknown")
+    ) {
+      if (receipt.state === "unknown" && write) {
+        const { key, item, operation } = write;
+        await runtime.reportUnknown?.({ key, item, operation });
+      }
       return { state: "pending", entry: leaving.id };
+    }
     if (typeof receipt === "object" && receipt.state === "committed_unattributed" && write) {
       const settled = await finishClaim(runtime, pending, leaving.id, {
         ...followFields(pending, active.mode),

@@ -28,7 +28,7 @@ export const ownNotification: DispatchNotification = {
     if (
       result.dispatchRefusal ||
       result.dispatchPostOmitted ||
-      result.code === 77 ||
+      result.code === 2 ||
       result.code === 127
     )
       throw new Error("Dispatch refused to run the follow-through write");
@@ -89,12 +89,13 @@ export function dispatchAction(
       const outcome = object(await notification.post(path, body, key));
       if (outcome?.status === "refused")
         throw new Error(`Dispatch refused the follow-through write (${String(outcome.code)})`);
+      if (outcome?.status === "in_flight") return { state: "pending" };
       if (
         outcome?.status !== "created" &&
         outcome?.status !== "replayed" &&
         outcome?.status !== "committed_no_receipt"
       )
-        return { state: "pending" };
+        return { state: "unknown" };
       const response = outcome.status === "committed_no_receipt" ? undefined : outcome.receipt;
       const receipt = await (retry
         ? confirmFollowDelivery(read, { scope, target, mark, ...retry }, writers, response)
