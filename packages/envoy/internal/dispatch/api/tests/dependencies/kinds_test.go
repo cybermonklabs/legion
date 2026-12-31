@@ -48,7 +48,7 @@ func newDependencyRig(t *testing.T) *dependencyRig {
 		}
 		deps := *api.ServerDepsForTest(tour.Served)
 		deps.ParentStatusRule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: []string{project}})
-		if _, err := api.RunParentStatusRepairAtBootForTest(r.Context(), deps); err != nil {
+		if err := api.RunParentStatusRepairAtBoot(r.Context(), deps); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
