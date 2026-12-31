@@ -514,6 +514,38 @@ The act `whole` asks for the host's topics, and it can come a second time in one
 The tests play the step without a connection, on answers that they write themselves (`test/native/session-bench.ts`).
 `test/native/session-record.ts` is a host's disk: only a write that ended counts there, and a program that starts again gets nothing else.
 
+The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).
+It takes encoded requests, gives encoded answers and imports nothing of `src/native`, so what the library decides is held against the words of the calls and not against itself.
+Both sides use the codecs of `packages/contracts`, whose own tests hold the wire.
+It says what the service answers and refuses, and never whether a caller did right: a judge reads each call, its arrivals and its answers in `asked`, and what is stored in `moment()`.
+Its state is plain data without a function, so a search can copy it at any moment and go on in two ways.
+`listInForce` (`view.ts`) alone says which stored list counts for service answers and writes, also before a call has repaired the stores.
+Fan-out's own store has its place in the log and the last list it read for each session.
+Fan-out copies by that list until the log gives it a later one; it does not infer the list from the service's answer.
+How late it reads changes nothing: what stood in the log before a message, and how old that list was when the message was stored, decide on its copy.
+After the log came back under a new identity it goes on at the lowest of its place and the ends that the log has had since; under its own identity it goes on at its place.
+Where a later one was not written on the list that fan-out had read, it puts a gap of its own before its first copy, and knows nothing of the service's gap for the same loss.
+It puts none where its row was taken under another identity of the log or the records, or where the list in that row had ended by its age.
+So one lost list can be told more than once, and fan-out tells it once.
+After a loss of fan-out's bucket, no old row counts: each is read again from the log without another fan-out gap, since the service tells the bucket's loss.
+A missing row under the same bucket is a loss only when its entry lies at or above that bucket's immutable first place, or that place cannot be compared.
+Each stored list has two numbers: the name that callers see, which a renewal keeps, and its own place in the log, by which the stores are compared.
+Each public list has its own write ID, kept by renewals and recovery, so an equal log number never proves that two lists are the same.
+Gaps have independent IDs: joining draws a new one even when the description is unchanged, and a receipt ends only the named IDs.
+Lists retain the rights that returned after an intervening loss, so a later program can hear what was missing even when the newest rights are whole.
+The fixture can name the move that began a stay, and the topics of the old path that its first list takes over (`moves.ts`), without modelling the move's inherited mail.
+`serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
+Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
+Both views only look.
+`Ledger.settle` writes what follows in the session's record at once, or nothing where no gap can be noted.
+A `list` is admitted before anything is written: one that is answered `unavailable` for want of a gap, a presence or fan-out's place changes no store.
+Fan-out's place in the log is one of the facts below which no list may be written, and no return of another store sets it back.
+The service knows that the log lacks the list in force only by the log's new identity, by fan-out's row, which names another list although fan-out has passed this one, by a newer entry that stands no higher than the number in the records, or by a write that the log refuses, a renewal included.
+Until then every call goes by the copy in the records.
+From then on the list goes back in with its gap, and no call is decided by it until it stands again and the log has reached the number on record for it.
+A heartbeat is also `unknown` while a topic of the list is closed and no list may go into the log, and that alone does not say that the log lacks a list.
+A receipt moves the session's place before a loss is noted, so a copy that it confirms owes no gap.
+
 ## Decisions
 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
