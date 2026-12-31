@@ -47,6 +47,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: core.AcceptedComment{}}},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},
+		Delegation: core.DelegationResolveForAPI, DelegationState: "resolved",
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {

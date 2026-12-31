@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that route's GET names this POST: the GET's query fields go in this route's JSON body.",
 			contracts.IssueTitleMax, relatedExcludeLimit, core.SearchOwnWindowBudgetDescription()),
 		Handler:  (&Server{Server: s}).postRelatedSearchV2,
-		Resource: "related-searches", Kind: core.KindComputationForAPI,
+		Resource: "related-searches", Kind: core.KindComputationForAPI, DelegationRead: true,
 		Query: relatedSearchV2Query{},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.RelatedRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.Suggestions{}},
