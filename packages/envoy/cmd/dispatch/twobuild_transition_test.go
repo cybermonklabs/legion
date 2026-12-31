@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -30,18 +29,15 @@ type schemaRecheckCounts struct {
 }
 
 func schemaRechecksOf(ctx context.Context, server *dispatchProcess) (schemaRecheckCounts, error) {
-	body, err := server.tryCallWithin(ctx, http.MethodGet, "/api/v1/artifacts/_test/schema-rechecks", "", http.StatusOK)
+	var fields map[string]int64
+	body, err := tryGetJSON(ctx, server, "/api/v1/artifacts/_test/schema-rechecks", &fields)
 	if err != nil {
 		return schemaRecheckCounts{}, err
-	}
-	var fields map[string]int64
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return schemaRecheckCounts{}, fmt.Errorf("read the schema re-check counts %s: %w", body, err)
 	}
 	passes, hasPasses := fields["passes"]
 	closed, hasClosed := fields["closed"]
 	if !hasPasses || !hasClosed {
-		return schemaRecheckCounts{}, fmt.Errorf("read the schema re-check counts %s: want both passes and closed", body)
+		return schemaRecheckCounts{}, answerError{fmt.Errorf("read the schema re-check counts %s: want both passes and closed", body)}
 	}
 	return schemaRecheckCounts{Passes: passes, Closed: closed}, nil
 }

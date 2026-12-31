@@ -3626,7 +3626,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	pair := newPair(t)
 	requireProductionPools(t, serverPoolBudget(t, pair.databaseURL(t)),
 		"this row holds four leased passes inside their leases at once while the other process tries for each lease")
-	waitOutABucketBoundary(t, time.Hour)
+	waitOutABucketBoundary(t)
 	fake := startGitHubFake(t)
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
@@ -3762,7 +3762,11 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	fake := startGitHubFake(t)
 	fake.Release()
 	env := githubAppEnv(t, fake.URL())
-	interval, began := redeliveryIntervalStartingAPeriod(t)
+	interval := 100 * 365 * 24 * time.Hour
+	if period := duty.LeasePeriod(interval); time.Since(time.Unix(0, 0)) >= period {
+		t.Fatalf("the webhook redelivery interval %v has a lease period of %v, shorter than the time since 1970, so its current period began after 1970 and the two processes' first passes may fall in two periods", interval, period)
+	}
+	t.Logf("the webhook redelivery interval is %v: its one lease period of %v began in 1970", interval, duty.LeasePeriod(interval))
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = interval.String()
 
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
@@ -3788,8 +3792,6 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Logf("the second process reported its first webhook-redelivery pass %v into the period of %v that began before the first started",
-		time.Since(began).Round(time.Millisecond), duty.LeasePeriod(interval))
 
 	requireLeasedOnce(t, pair, "webhook-redelivery")
 	if listed := fake.deliveryListings(); listed != listedByA {
@@ -3798,19 +3800,9 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	}
 }
 
-func redeliveryIntervalStartingAPeriod(t *testing.T) (time.Duration, time.Time) {
+func waitOutABucketBoundary(t *testing.T) {
 	t.Helper()
-	now := time.Now().UnixNano()
-	periods := now / duty.LeasePeriod(redeliver.Interval).Nanoseconds()
-	tenth := now / (9 * periods)
-	interval, began := time.Duration(10*tenth), time.Unix(0, 9*tenth*periods)
-	t.Logf("the webhook redelivery interval is %v: its period of %v began %v ago", interval, duty.LeasePeriod(interval), time.Since(began))
-	return interval, began
-}
-
-func waitOutABucketBoundary(t *testing.T, period time.Duration) {
-	t.Helper()
-	const margin = 45 * time.Second
+	const period, margin = time.Hour, 45 * time.Second
 	left := period - time.Duration(time.Now().UnixNano()%period.Nanoseconds())
 	if left >= margin {
 		return

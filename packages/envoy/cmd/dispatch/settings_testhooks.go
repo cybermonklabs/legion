@@ -154,7 +154,7 @@ var testSettingRows = []setting{
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", Default: "the live window, `" + processes.LiveWindow.String() + "`", Required: "no",
-		Description: "How often a test process re-checks its writable document sockets against the live fleet, in place of the live window a deployment re-checks them every. A positive Go duration at most the deployment's live window, for an end-to-end test only and never a real deployment."},
+		Description: "How often a test process re-checks its writable document sockets against the live fleet, in place of a deployment's period, the live window. A positive Go duration at most the live window, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
 		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
@@ -350,7 +350,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_INDEX_BUILD_RETRY", boot.IndexBuildRetry, platform.OwedIndexBuildRetry, "a deployment's pause between two rounds of the owed index build"},
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE", boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter, "the age past which a deployment's overdue check reports an owed index"},
 		{"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery, "a deployment's interval between two reads of the overdue check"},
-		{"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", boot.SchemaAdmissionInterval, processes.LiveWindow, "a deployment's re-check every live window"},
+		{"DISPATCH_TEST_SCHEMA_ADMISSION_INTERVAL", boot.SchemaAdmissionInterval, processes.LiveWindow, "a deployment's period, the live window"},
 	} {
 		if bound.value > bound.most {
 			problems.invalid(bound.name, fmt.Errorf("%s=%q (expected at most %s, %s: a test shortens it, never lengthens it)",
