@@ -177,14 +177,16 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	if refused := refusals.refusedProbesAfterMark(server, dispatch); refused != 1 {
 		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
 	}
+	refused := 0
 	testwait.Eventually(t, "an ask after an episode to reach the server", func() bool {
 		clock.advance(noGrantBackoff)
 		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 			t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 		}
-		return refusals.refusedProbesAfterMark(server, dispatch) > 1
+		refused = refusals.refusedProbesAfterMark(server, dispatch)
+		return refused > 1
 	})
-	if refused := refusals.refusedProbesAfterMark(server, dispatch); refused != 2 {
+	if refused != 2 {
 		t.Fatalf("the ask after the episode was refused %d times in all, want twice: it asks the server again", refused)
 	}
 
