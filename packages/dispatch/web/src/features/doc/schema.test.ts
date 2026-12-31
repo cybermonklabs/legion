@@ -65,7 +65,7 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
   return { creatable: element.creatable_since ?? 1, since: element.since ?? 1 };
 }
 
-test("the compiled manifest creates the image's link and link title from 26, and the task's size and issue, plan_role, ci_repo and branches from 19", () => {
+test("the compiled manifest reads the image's link and link title from 26 and creates them from 27, and creates the task's size and issue, plan_role, ci_repo and branches from 19", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -87,11 +87,11 @@ test("the compiled manifest creates the image's link and link title from 26, and
   }
   expect(versionsOf(image)).toEqual({ creatable: 1, since: 1 });
   expect(image.attribute_versions).toEqual({
-    link: { creatable_since: 26, since: 26 },
-    linkTitle: { creatable_since: 26, since: 26 },
+    link: { creatable_since: 27, since: 26 },
+    linkTitle: { creatable_since: 27, since: 26 },
   });
-  expect(schemaCreatable(compiledBlockSchema)).toBe(version);
-  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(25);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -154,7 +154,7 @@ test("the compiled manifest creates the image's link and link title from 26, and
     ]),
   ].map((element) => versionsOf(element).creatable);
   expect(creatableVersions.filter((creates) => creates > version)).toEqual(
-    Array.from({ length: 27 }, () => 27)
+    Array.from({ length: 34 }, () => 27)
   );
   const beforeDefectWriting = { ...compiledBlockSchema, version: 23 };
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
@@ -272,16 +272,16 @@ test("the creatable version of each manifest pmdoc holds SchemaCreatable to is G
   if (held === undefined) {
     throw new Error("the compiled manifest declares the image's attributes");
   }
-  const staged = Object.fromEntries(
-    Object.keys(held).map((name) => [name, { creatable_since: version + 1, since: version }])
+  const created = Object.fromEntries(
+    Object.keys(held).map((name) => [name, { creatable_since: version, since: version }])
   );
-  expect(Object.keys(staged).sort()).toEqual(["link", "linkTitle"]);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(26);
-  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(25);
-  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, staged))).toBe(25);
+  expect(Object.keys(created).sort()).toEqual(["link", "linkTitle"]);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, undefined))).toBe(18);
+  expect(schemaCreatable(withImageAttributes(compiledBlockSchema, created))).toBe(version);
 });
 
-test("the writer can create task attestations and defect references with other task fields staged", () => {
+test("the writer release keeps the task's attestations, defect reference and form staged", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   expect(task?.attributes.pull_request).toMatchObject({
     kind: "string",
@@ -293,7 +293,7 @@ test("the writer can create task attestations and defect references with other t
     scope: "document",
     targets: ["plan_task"],
     since: 20,
-    creatable_since: 25,
+    creatable_since: 27,
   });
   expect(task?.attributes.workspace).toEqual({
     kind: "enum",
@@ -304,12 +304,15 @@ test("the writer can create task attestations and defect references with other t
   expect(task?.attributes.fixes_defect).toEqual({
     kind: "string",
     since: 24,
-    creatable_since: 25,
+    creatable_since: 27,
   });
+  for (const field of ["role", "agent", "model"]) {
+    expect(task?.attributes[field]).toEqual({ kind: "string", since: 25, creatable_since: 27 });
+  }
   expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(18);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(25);
-  expect(schemaCreatable(compiledBlockSchema)).toBe(26);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 25 })).toBe(18);
+  expect(schemaCreatable(compiledBlockSchema)).toBe(18);
 });
 
 test("the writer release keeps the change request types and attributes staged", () => {

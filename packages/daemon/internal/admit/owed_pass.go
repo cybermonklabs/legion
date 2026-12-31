@@ -99,13 +99,30 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 	return a.store.LiveIssues(ctx, tx, a.project)
 }
 
-func (a *operation) beginPass() *passRun {
+func (a *Admission) keepUnadopted(ctx context.Context, roots []string) {
+	afterCommitBeforeNextFact(ctx, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.leftQueued = roots
+	})
+	if len(roots) != 0 {
+		a.oweOnce(ctx, false, false)
+	}
+}
+
+func (a *Admission) leftUnadopted() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.leftQueued
+}
+
+func (a *operation) beginPass(settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
 	}
 	a.mu.Lock()
 	seen, paidAtBegin, paysWrite, paysRepair := a.owed, a.paid, a.owedByWrite > a.paid, a.owedByRepair > a.paid
-	if len(a.retainedListings) != 0 {
+	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 {
 		seen = a.paid
 	}
 	a.mu.Unlock()
@@ -214,6 +231,14 @@ func (a *Admission) oweOnce(ctx context.Context, wrote, repairs bool) {
 	if !a.addDebt(ctx, wrote, repairs) {
 		afterCommitBeforeNextFact(ctx, func() { a.oweDebt(wrote, repairs) })
 	}
+}
+
+func (a *Admission) lockOrOwePass(ctx context.Context, tx pgx.Tx, copied record.Issue) (bool, error) {
+	stands, err := a.store.LockCurrentIssue(ctx, tx, copied)
+	if err == nil && !stands {
+		a.oweOnce(ctx, false, false)
+	}
+	return stands, err
 }
 
 func (a *Admission) settleDebt(ctx context.Context, tx pgx.Tx) {

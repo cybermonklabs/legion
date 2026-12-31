@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -87,6 +88,6 @@ func WithWatchNow(now func() time.Time) WatchOption {
 	return kvwatch.WithNow(now)
 }
 
-func WithWatchStreamProbeInterval(interval time.Duration) WatchOption {
-	return kvwatch.WithStreamProbeInterval(interval)
+func WithoutWatchStreamProbe() WatchOption {
+	return kvwatchtest.WithoutStreamProbe()
 }
