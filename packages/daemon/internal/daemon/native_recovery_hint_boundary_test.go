@@ -499,9 +499,9 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 	}
 }
 
-// On the issue, b needs and attests a, and only b merges, so a works on the issue's own branch and
-// its work reaches the base through b. A person approves Verification version 1, whose check c names
-// that branch: the architect gets one notice that names c and a. Version 2 changes only check d, and
+// On the issue, b needs and attests a, and only b merges, so a works on its own stable branch, the one
+// its id gives, and its work reaches the base through b. A person approves Verification version 1,
+// whose check c names that branch: the architect gets one notice that names c and a. Version 2 changes only check d, and
 // its approval tells the architect nothing new. Neither approval queues any other outbox row.
 func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 	t.Parallel()
@@ -526,10 +526,11 @@ func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 		}},
 		Tasks: []dispatch.WorkflowTaskSlot{{ID: "a", Key: "default/a", Role: "implementer"}, {ID: "b", Key: "default/b", Role: "implementer"}}}
 	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+	branch := taskbranch.Of(key, "a", snapshot.Plan.Generation)
 	for index, words := range []string{"The first words of d.", "Changed words of d."} {
 		seq := int64(index + 1)
 		board.blocks = []dispatch.DocumentBlock{
-			check("c", map[string]string{"branches": claim.IssueBranch(key)}),
+			check("c", map[string]string{"branches": branch}),
 			check("d", map[string]string{"run": words}),
 		}
 		snapshot.Revision = seq
@@ -551,7 +552,7 @@ func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := queued{kind: string(record.OutboxKindNotice), notice: string(record.VerificationBranchEntryNotice), role: string(claim.RoleArchitect),
-		reason: `A person approved Verification version 1 for LEGION-216. Check "c" names branch "legion/LEGION-216". Task "a" uses that branch and does not merge separately.`}
+		reason: `A person approved Verification version 1 for LEGION-216. Check "c" names branch "` + branch + `". Task "a" uses that branch and does not merge separately.`}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("outbox rows of %s after both approvals = %+v, want only %+v", key, got, want)
 	}
