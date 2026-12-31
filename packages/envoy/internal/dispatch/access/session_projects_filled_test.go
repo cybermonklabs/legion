@@ -75,6 +75,76 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		slices.Sort(visible)
 		return visible
 	}
+
+	type mutant struct{ name, from, to string }
+	arm := func(name, table, gate, from, to string) mutant {
+		start := strings.Index(RosterSessionsSQL, "from public."+table+"\n\t\t\t\twhere ("+gate)
+		if start < 0 {
+			t.Fatalf("%s: no arm of %s under %q", name, table, gate)
+		}
+		line := RosterSessionsSQL[strings.LastIndex(RosterSessionsSQL[:start], "\n")+1:]
+		end := strings.Index(line, "\n")
+		end += 1 + strings.IndexAny(line[end+1:], "\n")
+		whole := line[:end]
+		if !strings.Contains(whole, from) {
+			t.Fatalf("%s: the arm %q does not hold %q", name, whole, from)
+		}
+		return mutant{name, whole, strings.Replace(whole, from, to, 1)}
+	}
+	mutants := []mutant{
+		arm("long pairs left out", "session_projects", "select check_projects and long_roster", "select check", "select false and check"),
+		arm("short pairs left out", "session_projects", "select check_projects and not long_roster", "select check", "select false and check"),
+		arm("long agents left out", "agent_sessions", "select open_viewer and check_projects and long_roster", "select open", "select false and open"),
+		arm("short agents left out", "agent_sessions", "select open_viewer and check_projects and not long_roster", "select open", "select false and open"),
+		arm("long reached left out", "session_reached_projects", "select open_viewer and check_projects and long_roster", "select open", "select false and open"),
+		arm("short reached left out", "session_reached_projects", "select open_viewer and check_projects and not long_roster", "select open", "select false and open"),
+		arm("long agents for a limited member", "agent_sessions", "select open_viewer and check_projects and long_roster", "open_viewer and ", ""),
+		arm("short agents for a limited member", "agent_sessions", "select open_viewer and check_projects and not long_roster", "open_viewer and ", ""),
+		arm("long reached for a limited member", "session_reached_projects", "select open_viewer and check_projects and long_roster", "open_viewer and ", ""),
+		arm("short reached for a limited member", "session_reached_projects", "select open_viewer and check_projects and not long_roster", "open_viewer and ", ""),
+		arm("long reached counts as a record", "session_reached_projects", "select open_viewer and check_projects and long_roster", "[], false", "[], true"),
+		arm("short reached counts as a record", "session_reached_projects", "select open_viewer and check_projects and not long_roster", "[], false", "[], true"),
+		{"no listener", "where viewer.has_private and viewer.check_projects and (not", "where false and (not"},
+		{"listener without a private project", "where viewer.has_private and viewer.check_projects and (not", "where viewer.check_projects and (not"},
+		{"no owners", "or exists (\n\t\t\t\t\tselect 1 from public.session_owners", "or false and exists (\n\t\t\t\t\tselect 1 from public.session_owners"},
+		{"no fill mark", "exists (select 1 from session_projects_filled)", "true"},
+		{"no length", "octet_length(listed.id) <= 1024", "true"},
+		{"not the own session", "listed.id = viewer.session", "false"},
+		{"hidden pairs pass a limited member", "not viewer.has_private or not known.hidden", "true"},
+		{"hidden pairs stop without a private project", "not viewer.has_private or not known.hidden", "not known.hidden"},
+		{"unseen passes", "not coalesce(known.unseen, false)", "true"},
+		{"the listener's unseen passes", "and listener.id is null", ""},
+		{"a listed session with no project passes", "listener.placed and listener.seen", "listener.seen"},
+		{"a listed session with an unseen project passes", "listener.placed and listener.seen", "listener.placed"},
+		{"a listed session with an unseen pair passes", "viewer.has_private and known.id is null", "viewer.has_private"},
+		{"a listed session passes without a private project", "viewer.has_private and known.id is null", "known.id is null"},
+		{"nothing for an open viewer without a private project", "(viewer.open_viewer and not viewer.has_private)", "false"},
+		{"unseen public projects hide", "visibility = 'private' and key not in", "key not in"},
+		{"the session's own project left out", "?& (used_keys || project_key)", "?& used_keys"},
+		{"the credential's projects left out", "?& (used_keys || project_key)", "?& (null::text[] || project_key)"},
+	}
+	caught := map[string]int{}
+	defer func() {
+		for _, one := range mutants {
+			t.Logf("MUTANT %-60s red for %d comparisons", one.name, caught[one.name])
+			if caught[one.name] == 0 {
+				t.Errorf("SURVIVES %s", one.name)
+			}
+		}
+	}()
+	mutate := func(viewer model.Viewer) {
+		for _, one := range mutants {
+			if strings.Count(RosterSessionsSQL, one.from) != 1 {
+				t.Fatalf("%s: %q is there %d times", one.name, one.from, strings.Count(RosterSessionsSQL, one.from))
+			}
+			changed := strings.Replace(RosterSessionsSQL, one.from, one.to, 1)
+			for _, asked := range [][]string{ids, long} {
+				if !slices.Equal(rowsOf(t, changed, asked, viewer), rowsOf(t, RosterSessionsSQL, asked, viewer)) {
+					caught[one.name]++
+				}
+			}
+		}
+	}
 	for _, filled := range []bool{false, true} {
 		if filled {
 			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
@@ -86,6 +156,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 				for _, sees := range [][]string{nil, {"PUB"}, {"PUB", "PRIV"}} {
 					viewer := model.Viewer{Open: open, AnyPrivate: private, Session: "self", Sees: sees}
 					t.Run(fmt.Sprintf("filled=%t/open=%t/private=%t/sees=%v", filled, open, private, sees), func(t *testing.T) {
+						mutate(viewer)
 						want := rowsOf(t, scalar, ids, viewer)
 						if !slices.Contains(want, "self") {
 							t.Fatal("scalar control did not return the viewer's own session")
