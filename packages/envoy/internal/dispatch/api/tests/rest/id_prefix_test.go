@@ -14,7 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -106,7 +107,7 @@ func idPrefixRoutes() []idPrefixRoute {
 			kind: "message",
 			path: func(id string) string { return "/api/v1/messages/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
-				return apitest.DecodeBody[api.MessageReadForTest](t, response).Message.ID
+				return apitest.DecodeBody[conversations.MessageReadForTest](t, response).Message.ID
 			},
 			shortStatus:  http.StatusBadRequest,
 			shortCode:    "MESSAGE_ID_INPUT",
@@ -266,7 +267,7 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 	if candidate.FirstLine == "" || candidate.FirstLineTree == nil {
 		t.Fatalf("candidate %+v, want a first line with its tree", candidate)
 	}
-	want := apitest.SameShape(t, pmdoc.DisplayJSON(candidate.FirstLine, pmdoc.DisplayLatest))
+	want := apitest.SameShape(t, pmdoc.DisplayJSONWithout(candidate.FirstLine, pmdoc.DisplayLatest, nil))
 	if got := apitest.SameShape(t, json.RawMessage(candidate.FirstLineTree)); !bytes.Equal(got, want) {
 		t.Errorf("%s candidate %s: first_line_tree is\n\t%s\nwant the tree of %q\n\t%s", candidate.Kind, candidate.ID, got, candidate.FirstLine, want)
 	}
@@ -274,7 +275,7 @@ func requireFirstLineTree(t *testing.T, candidate refs.Candidate) {
 
 // TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader: the dashboard draws a
 // candidate's first line through the renderer, so a caller that sends `Dispatch-Trees: 1` is
-// given its tree beside it - the tree pmdoc.DisplayJSON makes of exactly that line - for an
+// given its tree beside it - the tree pmdoc.DisplayJSONWithout makes of exactly that line - for an
 // ask's question, a comment's body, a message's body and a block's text, and a caller that sends
 // none is given no tree. A document's first line is its file's name, drawn as the characters it
 // is, and carries no tree under the header either.
@@ -394,7 +395,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 }
 
 // TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo: the {id} of
-// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (parseArtifactID), which
+// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (ParseArtifactID), which
 // reads `urn:uuid:<uuid>` as the document it names, so the document a block prefix is matched
 // within is read the same way: that spelling answers exactly what the plain id answers - the 409
 // of a prefix two of its blocks carry and the route's own 404 for the one block the live
@@ -866,4 +867,22 @@ func TestAReferenceWritingAnIDAnotherWayIsNoFiveHundred(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestInvocationPathIDIsOpaqueAndCaseSensitive(t *testing.T) {
+	t.Parallel()
+	handler, _ := testserver.NewTestHandlerWithStore(t)
+	issue := testserver.CreateTestIssue(t, handler, "INVID", "Opaque invocation id")
+	const id = "ABCDEFAB-1234-4ABC-8ABC-ABCDEFABCDEF"
+	digest := strings.Repeat("a", 64)
+	first := apitest.InvocationRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+		map[string]any{"body": "The invocation id is not a UUID lookup."}, "alice", id, digest, "note")
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first invocation step: %d %s", first.Code, first.Body)
+	}
+	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+id, nil, "alice"),
+		id, &digest, []string{"note"}, []string{"answered"}, []*int{new(201)})
+	lower := strings.ToLower(id)
+	testserver.RequireInvocationRead(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/invocations/"+lower, nil, "alice"),
+		lower, nil, []string{}, []string{}, []*int{})
 }

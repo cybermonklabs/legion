@@ -16,7 +16,9 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -121,6 +123,39 @@ func TestAdmissionCheckReadsBothBlockersFromOneSnapshot(t *testing.T) {
 		rig.Serve(rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
 			testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true}}, "")),
 		http.StatusOK)
+}
+
+func TestACheckedAdmissionIsJudgedAsItsCall(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	key, blocker := rig.Issue.Key, testserver.NewRule7Issue(t, rig, "Open, then closed")
+	daemon := rig.Class("the project's daemon", rig.Daemon)
+	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "todo", "labels": []string{"legion"}, "blocked_by": []string{blocker}})
+	contract, route := testserver.NewTourContract(t), rig.RequireMounted(t, http.MethodPatch, "/issues/{key}")
+	judged := func(state string, want apitest.MatrixWant) {
+		t.Helper()
+		var sequence int64
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, key).Scan(&sequence); err != nil {
+			t.Fatal(err)
+		}
+		body := map[string]any{"expected_sequence": sequence, "check_admission": true}
+		step, call := rig.JudgedStep(t, daemon, "PATCH /api/v2/issues/{key}", key, body)
+		if step.Verdict != want.Verdict || step.Code != want.Code {
+			t.Errorf("%s: the step is %+v, want %s; its call answered %d %s", state, step, want, call.Status, call.Body)
+		}
+		apitest.RequireStepAsCall(t, state, step, call, want)
+		answer := apitest.WantStatus(t, state+", sent again", rig.Serve(daemon.Request(t, http.MethodPatch, "/api/v2/issues/"+key, body)), call.Status)
+		contract.HoldStatusOrDefault(t, route, answer)
+		if want.Verdict != "denied" {
+			return
+		}
+		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, answer); refusal.Code != want.Code || refusal.Error != step.Message {
+			t.Errorf("%s: the call was refused %+v, want %s with the step's words %q", state, refusal, want.Code, step.Message)
+		}
+	}
+	judged("an issue whose blocker is open", apitest.WantDenied("ISSUE_CHANGED"))
+	testserver.WriteRule7Issue(t, rig, blocker, map[string]any{"status": "done"})
+	judged("an issue whose blocker is closed", apitest.WantAllowed())
 }
 
 func TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt(t *testing.T) {
@@ -265,13 +300,13 @@ func checkAdmissionStatusReplay(t *testing.T, version string) {
 		where idempotency_key = $1`, requestKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	late := apitest.WantStatus(t, "recover the current checked reply after the ordinary key lifetime", send("in_progress", requestKey), http.StatusOK)
 	requireReceipt("long restart recovery", late)
 	testserver.WriteRule7Issue(t, rig, key, map[string]any{"status": "backlog"})
-	if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 		t.Fatal(err)
 	}
 	var kept bool
@@ -380,11 +415,11 @@ func TestWorkflowSnapshotKeepsTheSelectedCIFailureLogLink(t *testing.T) {
 				t.Helper()
 				result := apitest.PlacedResult("build", "ci", "fail", head)
 				result.ID = resultID
-				state := api.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{
+				state := delivery.StateAtSubjectForTest(apitest.StateCheckBlock("build", apitest.CheckStatesJob), *core.NewCheckStateSubjectForTest(core.CheckStateSubjectFieldsForTest{
 					Repo: apitest.SettlementRepo, Head: head, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: apitest.SettlementPull})},
 				}), *core.NewCheckStateCIForTest(core.CheckStateCIFieldsForTest{Ci: &model.CheckCI{Run: job, Result: result.ID, State: "fail", Case: "failure", URL: logURL}, Result: &result}),
 					true, []displaymodel.CheckResult{result})
-				if (*api.CheckStateAtStateForTest(&state)) != "no" || (*api.CheckStateAtReasonForTest(&state)) != "fail" || api.CheckStateAtCiCaseForTest(&state) != "failure" {
+				if (*delivery.CheckStateAtStateForTest(&state)) != "no" || (*delivery.CheckStateAtReasonForTest(&state)) != "fail" || delivery.CheckStateAtCiCaseForTest(&state) != "failure" {
 					t.Fatalf("the CI fixture did not derive a failed selected check: %+v", state)
 				}
 				f.PublishAt(t, head, nil, state)
@@ -415,7 +450,7 @@ func TestWorkflowTaskWakeCanBeExcludedWithoutLosingCheckState(t *testing.T) {
 	attempt := f.Take(t, "test", f.Team)
 	worker := f.Worker(t, "session-tester")
 	binding := f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead)
-	pass := *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
+	pass := *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: 1})
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, pass)
 	var basis string
 	if err := f.Database.Pool.QueryRow(t.Context(), `update check_state_serials set basis_owed = pg_current_xact_id()

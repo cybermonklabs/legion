@@ -1,18 +1,20 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/poolguard"
@@ -22,15 +24,12 @@ func (startup *startupState) buildAppContext() bool {
 	ctx, database := startup.ctx, startup.database
 	boot, built := startup.boot, startup.built
 	appCfg, natsClient := startup.appCfg, startup.natsClient
-	parentStatusRule, err := api.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
+	parentStatusRule, err := issues.NewParentStatusRule(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ParentStatusRuleProjects)
 	if err != nil {
 		slog.Error("dispatch: read the projects of the parent status rule", "error", err)
 		startup.exitBoot()
 	}
-	ciReconcileInterval := cireconcile.Interval
-	if boot.CIReconcileInterval > 0 {
-		ciReconcileInterval = boot.CIReconcileInterval
-	}
+	ciReconcileInterval := cmp.Or(boot.CIReconcileInterval, cireconcile.Interval)
 	ciPollingAvailable := natsClient != nil && appCfg != nil && appCfg.PEM != ""
 	windowRecords, settlerRecords := ciRecordReaders(natsClient)
 	if natsClient != nil {
@@ -42,6 +41,12 @@ func (startup *startupState) buildAppContext() bool {
 	built.ControllerFeedWrites = boot.ControllerFeedWrites
 	built.ControllerDeliveryGate = boot.ControllerDeliveryGate
 	built.StagedCI = true
+	processIDTestHook(func() string {
+		if registration := startup.registered.Load(); registration != nil {
+			return registration.ID
+		}
+		return ""
+	}, &built)
 	recipientDeps := startup.roleHolderDeps(database)
 	if reader, ok := recipientDeps.RoleClaims.(*roles.Buckets); ok {
 		built.ControllerHolders = reader.ReadControllerHolders
@@ -60,7 +65,7 @@ func (startup *startupState) buildAppContext() bool {
 	listenerHub := &pglisten.Hub{
 		Owner: "dispatch",
 		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+startup.documentService.ProcessID())
+			return database.Pool.Dedicated(ctx, store.ListenerApplicationPrefix+startup.documentService.ProcessID())
 		},
 	}
 	built.Notices = listenerHub

@@ -3,16 +3,18 @@
 package documents_test
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -28,12 +30,12 @@ func TestAProjectTokensWriteReadsTheProjectItNames(t *testing.T) {
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue the token writes on", nil)
 	rig.MakePrivate(t)
 	token := rig.NamingTokenOf(apitest.UnlistedPerson)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	invoked := rig.Send(t, token, http.MethodPost, path+"/lenses", map[string]any{
 		"on": "dispatch://" + issue, "kind": graphstore.LensKindPreMortem, "findings": []string{"The finding."},
 	})
 	apitest.RequireTaken(t, "the lens that the token writes", invoked, http.StatusCreated)
-	lens := apitest.DecodeBody[api.LensInvokedForTest](t, invoked)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked)
 	apitest.RequireTaken(t, "the state that the token writes on its lens", rig.Send(t, token, http.MethodPost, apitest.StatePath(issue, lens.Address, "state"),
 		map[string]any{"state": graphstore.StateOvertaken}), http.StatusOK)
 	apitest.RequireTaken(t, "the token's read of the lens", rig.Send(t, token, http.MethodGet, "/api/v1/references?to="+lens.Address, nil), http.StatusNotFound)
@@ -50,7 +52,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	apitest.CreateTestProject(t, rig.Handler, "HIDE")
 	hidden := apitest.CreatedIssue(t, "file the hidden child", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": "HIDE", "title": "A child in a hidden project", "parent": rig.Issue, "force": true}, "alice")).Key
-	recorded := apitest.WantStatus(t, "record the hidden issue's result", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+hidden+"/results",
+	recorded := apitest.WantStatus(t, "record the hidden issue's result", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+hidden+"/results",
 		map[string]any{"check": "k1", "verdict": "pass", "commit": strings.Repeat("a", 40), "negative_control": "Broke the write and the run failed."}, "alice"),
 		http.StatusCreated)
 	result := apitest.DecodeBody[struct {
@@ -63,7 +65,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 
 	proposed := func(login string) []string {
 		t.Helper()
-		return testserver.ProposedRefs(apitest.DecodeBody[api.IssueProposedForTest](t, apitest.WantStatus(t, login+" reads the proposed nodes",
+		return testserver.ProposedRefs(apitest.DecodeBody[issues.IssueProposedForTest](t, apitest.WantStatus(t, login+" reads the proposed nodes",
 			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/proposed", nil, login), http.StatusOK)))
 	}
 	rig.WriteState(lens.Address, graphstore.StateProposed)
@@ -75,7 +77,7 @@ func TestALensOnAHiddenResultIsNotPlacedOnItsIssue(t *testing.T) {
 	}
 
 	rig.WriteState(lens.Address, graphstore.StateGone)
-	testserver.RequireGoneRefused(t, "alice's write on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
+	apitest.RequireGoneRefused(t, "alice's write on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "alice"), lens.Address)
 	const nobodys = "dispatch://lens/6c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	apitest.RequireNobodysAnswer(t, "bob's write on the gone lens",
 		apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, graphstore.StateLive, "bob"),
@@ -109,22 +111,27 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		if err != nil {
 			t.Fatalf("give the issue to the model of %s's run: %v", login, err)
 		}
-		if _, err := api.AppendGoingEventForTest(ctx, database.Pool, asked.ID, going.Text(words)); err != nil {
+		if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, database.Pool, asked.ID, going.Text(words)); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := api.EndGoingRunForTest(ctx, database.Pool, asked.ID, going.End(1, 1)); err != nil {
+		if _, err := apiMoveGoing.EndGoingRunForTest(ctx, database.Pool, asked.ID, going.End(1, 1)); err != nil {
 			t.Fatal(err)
 		}
 		return asked.ID, bodies[hit.Key()].Fields
 	}
 	answers := func(run, login string) bool {
 		t.Helper()
-		node, found, err := refs.Node(context.Background(), database.Pool, apitest.RecordedReader(t, database.Pool, model.Actor{Kind: "user", ID: login}),
-			graphstore.KindInteraction, run, false)
+		reader := model.BrowserActor(login)
+		viewer, err := access.Resolve(ctx, database.Pool, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader.Viewer = &viewer
+		node, found, err := refs.Node(ctx, database.Pool, reader, graphstore.KindInteraction, run, false)
 		if err != nil || !found {
 			t.Fatalf("read %s's run: found %t, %v", login, found, err)
 		}
-		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
+		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return string(frame.Data["text"]) == `"`+words+`"` })
 	}
 	counts := func(who, given, want string) {
 		t.Helper()

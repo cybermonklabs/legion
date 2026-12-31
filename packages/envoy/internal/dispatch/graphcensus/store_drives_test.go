@@ -2,7 +2,6 @@ package graphcensus
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -367,7 +367,7 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 			ctx := t.Context()
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				_, err := goingrun.Create(ctx, tx, goingrun.NewRun{
-					ID: id, Login: login, Words: "What changed?", Level: "standard", Mode: "ask",
+					ID: id, Asker: model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}}, Words: "What changed?", Level: "standard", Mode: "ask",
 					Context: &goingrun.Context{Project: "RUNS"},
 				}, goingrun.Grant{Kind: "header", Login: login})
 				return err
@@ -404,91 +404,60 @@ func commandBarRunDrives(t *testing.T) []StoreDrive {
 	}}
 }
 
-// The drives of the boot step's ask passes (backfillAsks, backfillAskFollowers), each over the
-// rows a build before the store wrote.
-const (
-	askBatchDrive         = "graphcensus/backfill_asks.go#writeAskBatch"
-	askFollowerBatchDrive = "graphcensus/backfill_asks.go#writeAskFollowerBatch"
-)
-
-// askBackfillDrives are the drives of the boot step's two ask passes, over a database of their
-// own: an ask of ASKS-1 that a session asked and the person bob answered, written by a build
-// before the store, whose node the object pass writes first (backfillObjectNodes), as the boot
-// step's first phase runs it (BackfillAsks), and then a follow of it that build recorded. The asks
-// pass states who asked it, its answer and its answerer's node; the follower pass the follower's
-// node and its followed_by.
-func askBackfillDrives(t *testing.T) []StoreDrive {
+func lateCopyDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	var ask string
+	const site = "outbox/late_copies.go#nameSessions"
 	return []StoreDrive{{
-		Name: askBatchDrive, Sites: []string{askBatchDrive, "graphstore/write.go#Write"},
-		Database: database,
+		Name: site, Sites: []string{site, "graphstore/write.go#Write"}, Database: database,
 		Ready: func(t *testing.T) {
-			t.Helper()
-			text := "The node store."
-			answer, err := json.Marshal(model.AskAnswer{User: "bob", Selected: []string{}, Text: &text, At: time.Now().UTC()})
-			if err != nil {
-				t.Fatalf("encode bob's answer: %v", err)
+			if _, err := database.Pool.Exec(t.Context(), `
+				insert into projects (key, name, default_assignee) values ('LATE', 'Late copies', 'alice');
+				insert into issues (key, project_key, number, title, created_by, rank, route) values
+					('LATE-1', 'LATE', 1, 'One', '{"kind":"user","id":"alice"}', 'U', 'session:ses_late');
+				create sequence failed_records;
+				create function fail_the_record_while_routed() returns trigger language plpgsql as $$
+				begin
+					if new.published_at is not null and exists (select from issues where key = new.issue_key and route is not null) then
+						perform nextval('failed_records');
+						raise exception 'the record fails';
+					end if;
+					return new;
+				end $$;
+				create trigger fail_the_record_while_routed before update on events
+					for each row execute function fail_the_record_while_routed();
+			`); err != nil {
+				t.Fatalf("route an issue to a session and make its record fail: %v", err)
 			}
-			if err := database.Pool.QueryRow(ctx, `
-				with project as (
-					insert into projects (key, name, default_assignee) values ('ASKS', 'Asks', 'bob') returning key
-				), issue as (
-					insert into issues (key, project_key, number, title, created_by, rank)
-					select 'ASKS-1', key, 1, 'Asked', '{"kind":"user","id":"bob"}', 'U' from project
-					returning key
-				)
-				insert into asks (issue_key, author, question, state, answer)
-				select key, '{"kind":"session","id":"ses_asked"}', 'Which store?', 'answered', $1::jsonb from issue
-				returning id::text
-			`, answer).Scan(&ask); err != nil {
-				t.Fatalf("write the answered ask a build before the store wrote: %v", err)
-			}
-			if _, err := backfillObjectNodes(ctx, database); err != nil {
-				t.Fatalf("write the nodes of ASKS-1 and its ask: %v", err)
+			if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+				_, err := events.NewBroker().Append(t.Context(), tx, model.Event{
+					IssueKey: new("LATE-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-000000000195", Body: "A late copy."}},
+				})
+				return err
+			}); err != nil {
+				t.Fatalf("append the comment's event: %v", err)
 			}
 		},
 		Drive: func(t *testing.T) {
-			if done, err := backfillAsks(ctx, database); err != nil || done.Rows != 1 {
-				t.Fatalf("backfill the ask (%d rows): %v", done.Rows, err)
+			defer startOutbox(t, database)()
+			await := func(what, holds string) {
+				t.Helper()
+				testwait.Until(t, what, func() (bool, bool) {
+					var held bool
+					if err := database.Pool.QueryRow(t.Context(), holds).Scan(&held); err != nil {
+						t.Fatalf("read %s: %v", what, err)
+					}
+					return held, held
+				})
 			}
-		},
-		// Who asked the ask, which ask.opened states, the answer bob gave, and the nodes of the
-		// session that asked and of bob, each first recorded by this write.
-		Counts: map[StoredKind][]string{
-			{graphstore.KindAsk, graphstore.TupleAuthoredBy}:         {"ask_opened"},
-			{graphstore.KindAsk, graphstore.TupleAnswerState}:        {"answer"},
-			{graphstore.KindAsk, graphstore.TupleAnswer}:             {"answer"},
-			{graphstore.KindAsk, graphstore.TupleSelected}:           {"answer"},
-			{graphstore.KindAsk, graphstore.TupleAnsweredAt}:         {"answer"},
-			{graphstore.KindAsk, graphstore.TupleAnsweredBy}:         {"answer"},
-			{graphstore.KindAsk, graphstore.TupleDecidedBy}:          {"answer"},
-			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
-			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
-			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
-			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
-		},
-	}, {
-		Name: askFollowerBatchDrive, Sites: []string{askFollowerBatchDrive, "graphstore/write.go#Write"},
-		Database: database,
-		Ready: func(t *testing.T) {
-			t.Helper()
-			if _, err := database.Pool.Exec(ctx, `insert into ask_followers (ask_id, session_id) values ($1::uuid, 'ses_follows')`, ask); err != nil {
-				t.Fatalf("write the follow a build before the store recorded: %v", err)
+			await("the record of the session's copy to fail", `select is_called from failed_records`)
+			if _, err := database.Pool.Exec(t.Context(), `update issues set route = null where key = 'LATE-1'`); err != nil {
+				t.Fatalf("take the issue's route away: %v", err)
 			}
+			await("the event to name the session", `select 'notifications.agent.ses_late' = any(published_destinations) from events`)
 		},
-		Drive: func(t *testing.T) {
-			if done, err := backfillAskFollowers(ctx, database); err != nil || done.Rows != 1 {
-				t.Fatalf("backfill the follower (%d rows): %v", done.Rows, err)
-			}
-		},
-		Counts: map[StoredKind][]string{
-			{graphstore.KindAsk, graphstore.TupleFollowedBy}:         {"ask_follower"},
-			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
-			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
-		},
+		Counts: map[StoredKind][]string{{graphstore.KindComment, graphstore.TupleDeliveredTo}: {"bus_delivery"}},
 	}}
 }
 
@@ -609,9 +578,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},
-			{refs.BlockNodeKind, graphstore.AttributeVisibility}:      {"block"},
 			{refs.BlockNodeKind, graphstore.AttributeState}:           {"block"},
-			{refs.BlockNodeKind, graphstore.AttributeProject}:         {"block"},
 			{refs.BlockNodeKind, refs.TupleInDocument}:                {"block"},
 			{refs.BlockNodeKind, graphstore.TuplePartOf}:              {"block"},
 			{refs.BlockNodeKind, "mentions"}:                          {"block_ref"},

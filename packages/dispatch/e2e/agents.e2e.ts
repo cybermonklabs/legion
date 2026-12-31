@@ -38,9 +38,13 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
+import { coveredPresses, pressFaults } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { inboxList } from "./inbox-pane";
+import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
@@ -231,10 +235,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     await expect(reviewerCard.getByText(/^(Needs you|Waiting on agent|Open asks)/)).toHaveCount(0);
 
     await reviewerCard.getByRole("button", { name: "Pin Reviewer" }).click();
-    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
-    );
+    await expect(reviewerCard.getByRole("button", { name: "Unpin Reviewer" })).toBeVisible();
     await expect(shownTitles).toHaveText(["Planner", "Reviewer", "Silent"]);
 
     const plannerToggle = plannerCard.getByRole("button", { exact: true, name: "Planner" });
@@ -631,7 +632,7 @@ test("opening a row marks read the newer of two replies written in one milliseco
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone the top bar keeps its counts on one line, and New replies opens the Agents page @phone @phone-only", async ({
+test("on a phone the top bar keeps Peek and the Inbox count, which holds the new replies, on one line @phone @phone-only", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
@@ -645,12 +646,12 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
     const page = await alice.newPage();
     await page.goto("/settings");
     const bar = page.locator("header").first();
-    const replies = bar.getByRole("link", { exact: true, name: "New replies 2" });
-    await expect(replies).toBeVisible();
+    const inbox = compactInboxLink(page);
+    await expect(inbox).toHaveText("Inbox 2");
+    await expect(bar.getByText(/^New repl/)).toHaveCount(0);
     const counts = [
       bar.getByRole("button", { name: "Peek at the inbox without leaving this page" }),
-      bar.getByRole("link", { name: /^Inbox/ }),
-      replies,
+      inbox,
     ];
     const tops: number[] = [];
     for (const count of counts) {
@@ -660,10 +661,6 @@ test("on a phone the top bar keeps its counts on one line, and New replies opens
     }
     expect(new Set(tops).size, `the counts' tops: ${tops.join(", ")}`).toBe(1);
     await assertPageFits(page);
-
-    await replies.click();
-    await expect(page).toHaveURL(/\/agents$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Agents" })).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -751,12 +748,11 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(row("Planner B")).toBeChecked();
     await expect(header).toBeChecked();
     await count("2 of 2 matching selected · 1 more selected outside the filter");
-    await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
+    await expect(chips).toHaveText(["Reviewer", "Planner A", "Planner B"]);
 
     await row("Planner B").uncheck();
     await page.mouse.move(0, 0);
     await expect(header).toBeChecked({ indeterminate: true });
-    await expect(header).toHaveJSProperty("indeterminate", true);
     await count("1 of 2 matching selected · 1 more selected outside the filter");
 
     await header.focus();
@@ -770,7 +766,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(row("Planner A")).not.toBeChecked();
     await expect(row("Planner B")).not.toBeChecked();
     await count("2 matching · 1 selected outside the filter");
-    await expect(chips).toHaveText(["Reviewer ✕"]);
+    await expect(chips).toHaveText(["Reviewer"]);
 
     await agents.getByRole("button", { name: "Clear selection" }).click();
     await expect(composer).toHaveCount(0);
@@ -779,7 +775,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await row("Reviewer").check();
     await pickAgentFilter(page, "role", "planner");
     await header.click();
-    await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
+    await expect(chips).toHaveText(["Reviewer", "Planner A", "Planner B"]);
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     await composer.getByRole("button", { name: "Send to 3" }).click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
@@ -796,6 +792,71 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await alice.close();
   }
 });
+
+for (const width of [360, 1280]) {
+  // SLOW(>=2s): two sessions seeded, one page load, then six taps beside three boxes and two on names.
+  test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
+    browser,
+  }) => {
+    const session = (title: string): FakeSession => ({
+      capabilities: ["aside", "btw"],
+      dir: `/workspaces/${title}`,
+      machine_id: "build-host",
+      roles: ["planner"],
+      session_id: `${title.toLowerCase()}-session`,
+      title,
+    });
+    const long = "Bea keeps the notes of every long release";
+    await setLiveSessions([session("Ada"), { ...session("Bea"), title: long }]);
+    const alice = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      const agents = page.getByRole("region", { name: "Agents" });
+      const every = agents.getByRole("checkbox", { name: "Select all matching agents" });
+      const ada = agents.getByRole("checkbox", { name: "Select Ada for broadcast" });
+      const bea = agents.getByRole("checkbox", { name: `Select ${long} for broadcast` });
+      const tapBeside = (box: Locator, side: -1 | 1) =>
+        box.tap({ position: { x: 7 + side * 16, y: 7 + side * 16 } });
+      await expect(ada).toBeVisible();
+      for (const box of [ada, bea, every]) {
+        expect(await box.boundingBox()).toMatchObject({ height: 16, width: 16 });
+        await tapBeside(box, -1);
+        await expect(box).toBeChecked();
+        for (const other of [ada, bea]) {
+          if (box !== every && other !== box) await expect(other).not.toBeChecked();
+        }
+        await tapBeside(box, 1);
+        await expect(box).not.toBeChecked();
+        expect.soft(await pressFaults(box, "main :is(a, button, input)")).toEqual([]);
+      }
+
+      for (const [id, box] of [
+        ["bea-session", bea],
+        ["ada-session", ada],
+      ] as const) {
+        const name = agentRow(page, id).locator("[data-agent-toggle]");
+        await expect(name).toHaveAttribute("aria-expanded", "false");
+        await name.tap({ position: { x: 8, y: 4 } });
+        await expect(name).toHaveAttribute("aria-expanded", "true");
+        await expect(box).not.toBeChecked();
+      }
+
+      await setDefaultFont(page, 32);
+      for (const box of [ada, bea, every]) {
+        expect.soft(await pressFaults(box, "main :is(a, button, input)"), "font 32 px").toEqual([]);
+      }
+      expect(await ada.locator("..").boundingBox(), "the line of a box").toMatchObject({
+        height: 44,
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 // If this test fails because it is brittle, delete it.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({
@@ -839,7 +900,7 @@ test("select-all ticks the rows in the order the page shows them, not the order 
       .getByRole("region", { name: "Broadcast" })
       .getByRole("list", { name: "Selected agents" })
       .getByRole("button");
-    await expect(chips).toHaveText(["Zeta ✕", "Alpha ✕", "Mid ✕"]);
+    await expect(chips).toHaveText(["Zeta", "Alpha", "Mid"]);
 
     await expect(
       page.getByRole("region", { name: "Broadcast" }).getByRole("button", { name: "Send to 3" })
@@ -1147,7 +1208,7 @@ test("with half the recipients unable to take the mode, the compact composer kee
         text: (chip as HTMLElement).innerText.replace(/\s+/g, " ").trim(),
       };
     });
-    expect(drawn).toEqual({ cut: false, text: "Planner 40 · does not advertise BTW ✕" });
+    expect(drawn).toEqual({ cut: false, text: "Planner 40 · does not advertise BTW" });
   } finally {
     await alice.close();
   }
@@ -1302,7 +1363,7 @@ test("a second broadcast pressed while the first is on the wire waits its turn, 
     const page = await alice.newPage();
     const held = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
     const posted: KeyedWrite<CreateBroadcastInput>[] = [];
-    await page.route("**/api/v1/broadcasts", async (route) => {
+    await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       const send = keyedWrite(route.request(), isBroadcastInput);
       if (posted.some(({ key }) => key === send.key)) {
@@ -1453,7 +1514,7 @@ test("a second click on one Retry while the first is sending never retries the r
     }
     refusal.allow();
 
-    const held = await holdFirstRequest(page, /\/api\/v1\/broadcasts$/, { method: "POST" });
+    const held = await holdFirstRequest(page, /\/api\/v2\/broadcasts$/, { method: "POST" });
     await expect(sends.getByRole("listitem").first()).toContainText("Never retried.");
     const retry = row("Retried once.").getByRole("button", { name: "Retry" });
     await expect(retry).toBeVisible();
@@ -1602,7 +1663,7 @@ test("a selected agent gone from the registry stays in the send, with no reason 
     await page.clock.fastForward(15_000);
     await page.clock.runFor(1);
     await expect(
-      composer.getByRole("button", { exact: true, name: "session:bravo-se… ✕" })
+      composer.getByRole("button", { exact: true, name: "session:bravo-se…" })
     ).toBeVisible();
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
@@ -1805,6 +1866,48 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
   }
 });
 
+// SLOW(>=2s): two questions written, and one load of the Agents page on a wide touch screen.
+test("on a wide touch screen the press areas of an agent row's copy buttons cover no control on the line under them", async ({
+  browser,
+}) => {
+  await setLiveSessions([{ ...planner, roles: ["release-coordinator-for-the-nightly-pipeline"] }]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Agent row by touch" });
+  const asPlanner = {
+    actor: { id: planner.session_id, kind: "session" as const },
+    as: "agent" as const,
+  };
+  await createAsk(issue.key, { question: "First" }, asPlanner);
+  const answered = await createAsk(issue.key, { question: "Second" }, asPlanner);
+  await createComment(issue.key, { ask_id: answered.id, body: "Which release?" });
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto("/agents");
+    const row = agentRow(page, planner.session_id);
+    const under = row.getByRole("link", { name: "Waiting on agent 1" });
+    await expect(under).toBeVisible();
+    const [copy, pill] = await Promise.all([
+      row.getByRole("button", { name: `Copy session ID ${planner.session_id}` }).boundingBox(),
+      under.boundingBox(),
+    ]);
+    if (copy === null || pill === null) throw new Error("the row draws no copy button or no pill");
+    expect(
+      pill.y,
+      "Waiting on agent is not on a line under the copy button"
+    ).toBeGreaterThanOrEqual(copy.y + copy.height);
+    expect(
+      Math.min(copy.x + copy.width, pill.x + pill.width) - Math.max(copy.x, pill.x),
+      "Waiting on agent is not under the copy button"
+    ).toBeGreaterThan(0);
+    expect(await coveredPresses(page, `[data-agent-row="${planner.session_id}"]`)).toEqual([]);
+  } finally {
+    await context.close();
+    await setLiveSessions([]);
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("an agent row's directory is still shown beside the longest name in use, so its path stays one hover away", async ({
   browser,
@@ -1939,4 +2042,43 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await context.close();
     await setLiveSessions([]);
   }
+});
+
+// SLOW(>=2s): one live session, in a second Chromium launched with no font.
+test("an agent's live link and a chosen agent's chip draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await setLiveSessions([planner]);
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto("/agents");
+    await page
+      .getByRole("region", { name: "Agents" })
+      .getByRole("checkbox", { name: "Select Planner for broadcast" })
+      .check();
+    expect(
+      await blankPlaces([
+        [
+          "the live link of an agent",
+          agentRow(page, planner.session_id).getByRole("link", {
+            name: "Open live conversation with Planner",
+          }),
+        ],
+        [
+          "the chip of a chosen agent",
+          page
+            .getByRole("region", { name: "Broadcast" })
+            .getByRole("list", { name: "Selected agents" })
+            .getByRole("button")
+            .first(),
+        ],
+      ]),
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

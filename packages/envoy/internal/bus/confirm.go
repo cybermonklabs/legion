@@ -64,11 +64,7 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
-	if c != nil {
-		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
-			(*begins)(requestCtx)
-		}
-	}
+	c.beforeConfirmedPublishForTest(requestCtx)
 	publish := watch.conn.PublishMsg
 	if watch.beforePublish != nil || watch.onPublish != nil {
 		publish = func(msg *nats.Msg) error {
@@ -182,15 +178,17 @@ func errWindowElapsed(subject string) error {
 }
 
 type connState struct {
+	at         time.Time
 	lastError  error
 	connected  bool
 	reconnects uint64
 }
 
 func observe(conn *nats.Conn) connState {
+	at := time.Now()
 	lastError := conn.LastError()
 	connected := conn.IsConnected()
-	return connState{lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
+	return connState{at: at, lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
 }
 
 func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
@@ -213,8 +211,9 @@ func confirmedAcross(subject string, before, after connState) error {
 	if denied := publishDenial(after.lastError, subject); denied != nil {
 		return denied
 	}
-	return fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
-		ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))
+	return undecidedPublish{subject: subject, before: before, after: after,
+		error: fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
+			ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))}
 }
 
 func publishDenial(err error, subject string) error {

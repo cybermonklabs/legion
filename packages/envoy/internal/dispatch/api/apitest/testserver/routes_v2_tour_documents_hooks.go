@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -236,6 +237,10 @@ func documentsTourSteps() []TourStep {
 				return map[string]any{"state": "changes_requested", "reason": "The tour wants more.", "version": tour.latestVersion(t, issue.Document)}
 			}),
 			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}/spec-form", Status: http.StatusOK,
+			Setup: onSpec(url.Values{"version": {"1"}}, nil), Missing: documentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Status: http.StatusOK,
@@ -467,7 +472,7 @@ func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string
 	}
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
 	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{api.DocumentSubscriberBaseForTest(project, slug) + ".>"}
+	tour.Listener.Interests[session] = []string{contracts.DispatchDocumentSubject(project, slug, ">")}
 	tour.Listener.Mu.Unlock()
 	return session
 }

@@ -17,30 +17,33 @@ import (
 
 func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.Viewer) func() bool {
 	return sync.OnceValue(func() bool {
+		defer AuthTimeOf(ctx).Span()()
 		var all bool
 		err := s.Deps.Store.Pool.QueryRow(asof.WithoutCut(ctx), `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(viewer)).Scan(&all)
 		return err == nil && all
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer model.Viewer) error {
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
 	seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
+	hides, hidesInPlans := !access.SeesEveryRow(viewer), !access.SeesEveryRow(planViewer)
 	var plans []recordedPlan
 	for i := range events {
-		if events[i].Type != model.PlanRecordedEventType {
+		switch isPlan := events[i].Type == model.PlanRecordedEventType; {
+		case isPlan && hidesInPlans:
+			hideWorkflowEventActor(&events[i], planViewer)
+			plan, err := decodeRecordedPlan(&events[i])
+			if err != nil {
+				return err
+			}
+			plans = append(plans, plan)
+		case !isPlan && hides:
 			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
 				return err
 			}
-			continue
 		}
-		hideWorkflowEventActor(&events[i], viewer)
-		plan, err := decodeRecordedPlan(&events[i])
-		if err != nil {
-			return err
-		}
-		plans = append(plans, plan)
 	}
-	_, err := s.projectRecordedPlans(ctx, plans, viewer)
+	_, err := s.projectRecordedPlans(ctx, plans, planViewer)
 	return err
 }
 
@@ -53,7 +56,7 @@ func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Eve
 	if contracts.IsDispatchChildEvent(event.Type) {
 		return projectChildEventParent(event, viewer), nil
 	}
-	projection := contracts.ProjectableDispatchEvent(event.Type)
+	projection := contracts.ProjectableDispatchRelationships(event.Type)
 	if !projection.NeedsPayload() {
 		return actorHidden, nil
 	}
@@ -110,28 +113,25 @@ func (s *Server) projectRecordedPlan(ctx context.Context, event *model.Event, vi
 func (s *Server) projectRecordedPlans(ctx context.Context, plans []recordedPlan, viewer model.Viewer) (bool, error) {
 	var tasks []*workflowstore.PlanTask
 	for _, plan := range plans {
-		for i := range plan.definitions {
-			tasks = append(tasks, &plan.definitions[i])
-		}
+		tasks = append(tasks, plan.references()...)
 	}
 	changed, err := RedactVisiblePlanReferences(WithHeldViewer(asof.WithoutCut(ctx), viewer), s.Deps.Store.Pool, tasks)
 	if err != nil || !changed {
 		return false, err
 	}
 	for _, plan := range plans {
-		if err := plan.writeBack(); err != nil {
+		projected, err := plan.projected()
+		if err != nil {
 			return false, err
 		}
+		plan.event.Payload = projected
 	}
 	return true, nil
 }
 
 type recordedPlan struct {
-	event               *model.Event
-	payload             json.RawMessage
-	record              map[string]json.RawMessage
-	tasks               []json.RawMessage
-	before, definitions []workflowstore.PlanTask
+	event *model.Event
+	storedPlan
 }
 
 func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
@@ -139,27 +139,52 @@ func decodeRecordedPlan(event *model.Event) (recordedPlan, error) {
 	if !ok {
 		return recordedPlan{}, fmt.Errorf("event %d has no JSON payload to project", event.ID)
 	}
-	plan := recordedPlan{event: event, payload: payload}
-	if err := json.Unmarshal(payload, &plan.record); err != nil {
+	plan, err := decodeStoredPlan(payload)
+	if err != nil {
 		return recordedPlan{}, fmt.Errorf("decode plan event %d: %w", event.ID, err)
+	}
+	return recordedPlan{event: event, storedPlan: plan}, nil
+}
+
+// storedPlan is a plan as an event or a kept answer holds it: projected leaves every member that it doesn't cut as it
+// was stored.
+type storedPlan struct {
+	payload             json.RawMessage
+	record              map[string]json.RawMessage
+	tasks               []json.RawMessage
+	before, definitions []workflowstore.PlanTask
+}
+
+func decodeStoredPlan(payload json.RawMessage) (storedPlan, error) {
+	plan := storedPlan{payload: payload}
+	if err := json.Unmarshal(payload, &plan.record); err != nil {
+		return storedPlan{}, err
 	}
 	if plan.record["tasks"] == nil {
 		return plan, nil
 	}
 	if err := json.Unmarshal(plan.record["tasks"], &plan.tasks); err != nil {
-		return recordedPlan{}, fmt.Errorf("decode tasks of plan event %d: %w", event.ID, err)
+		return storedPlan{}, fmt.Errorf("its tasks: %w", err)
 	}
 	plan.definitions = make([]workflowstore.PlanTask, len(plan.tasks))
 	for i, raw := range plan.tasks {
 		if err := json.Unmarshal(raw, &plan.definitions[i]); err != nil {
-			return recordedPlan{}, fmt.Errorf("decode a task of plan event %d: %w", event.ID, err)
+			return storedPlan{}, fmt.Errorf("one of its tasks: %w", err)
 		}
 	}
 	plan.before = slices.Clone(plan.definitions)
 	return plan, nil
 }
 
-func (plan recordedPlan) writeBack() error {
+func (plan storedPlan) references() []*workflowstore.PlanTask {
+	tasks := make([]*workflowstore.PlanTask, len(plan.definitions))
+	for i := range plan.definitions {
+		tasks[i] = &plan.definitions[i]
+	}
+	return tasks
+}
+
+func (plan storedPlan) projected() (json.RawMessage, error) {
 	changed := false
 	for i, task := range plan.definitions {
 		prior := plan.before[i]
@@ -174,11 +199,11 @@ func (plan recordedPlan) writeBack() error {
 		var fields map[string]json.RawMessage
 		err := json.Unmarshal(plan.tasks[i], &fields)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if changedNeeds {
 			if fields["needs"], err = contracts.RetainDispatchPlanList(fields["needs"], *task.Needs); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if changedChild {
@@ -186,31 +211,26 @@ func (plan recordedPlan) writeBack() error {
 		}
 		if changedQualified {
 			if err := retainPlanEventList(fields, "qualified_needs", task.QualifiedNeeds); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if changedInputs {
 			if err := retainPlanEventList(fields, "dependency_inputs", task.DependencyInputs); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if plan.tasks[i], err = contracts.EncodeInStoredOrder(plan.tasks[i], fields); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if !changed {
-		return nil
+		return plan.payload, nil
 	}
 	var err error
 	if plan.record["tasks"], err = json.Marshal(plan.tasks); err != nil {
-		return err
+		return nil, err
 	}
-	projected, err := contracts.EncodeInStoredOrder(plan.payload, plan.record)
-	if err != nil {
-		return err
-	}
-	plan.event.Payload = projected
-	return nil
+	return contracts.EncodeInStoredOrder(plan.payload, plan.record)
 }
 
 func retainPlanEventList[T comparable](fields map[string]json.RawMessage, key string, kept []T) error {
@@ -247,7 +267,9 @@ func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool
 	return attribution.HiddenFrom(source, sees)
 }
 
-func visibleArtifactActor(ctx context.Context, source string, actor model.Actor) model.Actor {
+// VisibleActor is actor as the request's caller may see it in a row of the project source: an agent of a
+// private project that the caller does not see is shown as Dispatch itself.
+func VisibleActor(ctx context.Context, source string, actor model.Actor) model.Actor {
 	if ViewerHidesRows(ctx) && hidesDispatchActor(actor, source, ReferenceSeen(ctx)) {
 		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 	}
@@ -255,7 +277,7 @@ func visibleArtifactActor(ctx context.Context, source string, actor model.Actor)
 }
 
 func VisibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
-	if source == "" || !ViewerHidesRows(ctx) {
+	if !ViewerHidesRows(ctx) {
 		return authors
 	}
 	sees := ReferenceSeen(ctx)
@@ -267,28 +289,33 @@ func VisibleVersionAuthors(ctx context.Context, source string, authors []model.A
 	return slices.DeleteFunc(slices.Clone(authors), hidden)
 }
 
+func visibleArtifactVersion(ctx context.Context, project string, version model.Version) model.Version {
+	version.Authors = VisibleVersionAuthors(ctx, project, version.Authors)
+	return version
+}
+
 func VisibleArtifactAttribution(ctx context.Context, artifact model.Artifact) model.Artifact {
-	if artifact.Project == "" || !ViewerHidesRows(ctx) {
+	if !ViewerHidesRows(ctx) {
 		return artifact
 	}
-	artifact.CreatedBy = visibleArtifactActor(ctx, artifact.Project, artifact.CreatedBy)
+	artifact.CreatedBy = VisibleActor(ctx, artifact.Project, artifact.CreatedBy)
 	if artifact.DeletedBy != nil {
-		if deletedBy := visibleArtifactActor(ctx, artifact.Project, *artifact.DeletedBy); deletedBy != *artifact.DeletedBy {
+		if deletedBy := VisibleActor(ctx, artifact.Project, *artifact.DeletedBy); deletedBy != *artifact.DeletedBy {
 			artifact.DeletedBy = &deletedBy
 		}
 	}
 	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
 	var copied bool
 	for i, version := range artifact.Versions {
-		authors := VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
-		if len(authors) == len(version.Authors) {
+		visible := visibleArtifactVersion(ctx, artifact.Project, version)
+		if len(visible.Authors) == len(version.Authors) {
 			continue
 		}
 		if !copied {
 			artifact.Versions = slices.Clone(artifact.Versions)
 			copied = true
 		}
-		artifact.Versions[i].Authors = authors
+		artifact.Versions[i] = visible
 	}
 	return artifact
 }
@@ -300,13 +327,13 @@ func visibleArtifactApproval(ctx context.Context, source string, stored *model.A
 	approval := *stored
 	changed := false
 	if approval.By != nil {
-		if by := visibleArtifactActor(ctx, source, *approval.By); by != *approval.By {
+		if by := VisibleActor(ctx, source, *approval.By); by != *approval.By {
 			approval.By = &by
 			changed = true
 		}
 	}
 	if approval.RequestedBy != nil {
-		if by := visibleArtifactActor(ctx, source, *approval.RequestedBy); by != *approval.RequestedBy {
+		if by := VisibleActor(ctx, source, *approval.RequestedBy); by != *approval.RequestedBy {
 			approval.RequestedBy = &by
 			changed = true
 		}

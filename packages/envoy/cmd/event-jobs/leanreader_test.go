@@ -11,7 +11,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/procgroup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const readerFixtures = "leanreader/testdata"
@@ -319,9 +321,14 @@ func runLeanReader(t *testing.T, toolchain, project, file string) readerAnswer {
 
 func fixtureLeanCommand(t *testing.T, lean, project, command string, args ...string) *exec.Cmd {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	t.Cleanup(cancel)
+	ctx := t.Context()
+	if deadline, bounded := t.Deadline(); bounded {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-testwait.CleanupShare()))
+		t.Cleanup(cancel)
+	}
 	cmd := exec.CommandContext(ctx, command, args...)
+	procgroup.Prepare(cmd)
 	cmd.Dir = project
 	cmd.Env = []string{
 		"PATH=" + filepath.Dir(lean) + ":/usr/bin:/bin",

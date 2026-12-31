@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Codex live view gives each tool call its kind (execute, edit, plan, subagent, search, fetch, read or other) and what its arguments say it runs: a command and its working directory, the file a patch edits, the plan, a subagent's task.
+  A result carries an end time: the time Codex finished the call, else the time of the result's own row. It carries a command's exit code and the hunks a patch applied when Codex records them before the result, and what a plan update changed. Replays and earlier pages also carry the time the call started.
+  These facts are kept for the newest 16,384 calls, the hunks and plan changes for the newest 256 patches and plan updates.
+  A subagent's pages carry the same for that subagent's own calls, from its own rollout only.
+time: 2026-12-29T23:16:28Z
+custom:
+  Issue: LINUX-2501

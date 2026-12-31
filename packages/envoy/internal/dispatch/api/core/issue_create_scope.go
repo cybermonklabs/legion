@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func IssueCreateScopeRefusal(message string) *ApiError {
+func IssueCreateScopeRefusal(message string) *apicode.Refused {
 	refusal := MissingScopeError(model.ScopeIssueCreate, message)
 	refusal.Code = apicode.IssueCreateScopeRequired
 	return refusal
@@ -35,9 +35,9 @@ func refuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string, 
 			project + "'s outage issue only where DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS names " + project + ", and it does not")
 	case !gated && !writer.Credential.Holds(model.ScopeIssueCreate):
 		return IssueCreateScopeRefusal(IssueCreateNeitherScopeText)
-	case writer.CallerProject != "" && writer.CallerProject != project:
-		refusal := IssueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
-			writer.CallerProject + " and cannot create issues in another project")
+	case !writer.CallerProject.Allows(project):
+		refusal := IssueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to " +
+			writer.CallerProject.Named() + " and cannot create issues in another project")
 		refusal.Input = "project"
 		return refusal
 	}

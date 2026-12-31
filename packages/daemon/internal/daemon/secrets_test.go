@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -166,6 +168,14 @@ func TestAPanesWorkerSettingsSurviveBootAndLeaveOnRelease(t *testing.T) {
 			stateDir := t.TempDir()
 			capture := filepath.Join(stateDir, "overlay-path")
 			bin := filepath.Join(stateDir, "tmux")
+			paneProcess := exec.Command("sh", "-c", "while kill -0 "+strconv.Itoa(os.Getpid())+" 2>/dev/null; do sleep 0.05; done")
+			if err := paneProcess.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = paneProcess.Process.Kill()
+				_ = paneProcess.Wait()
+			})
 			script := fmt.Sprintf(`#!/bin/sh
 shift 2
 case "$1" in
@@ -178,7 +188,7 @@ case "$1" in
     ;;
   *) exit 2 ;;
 esac
-`, shellprefix.Word(capture), os.Getpid())
+`, shellprefix.Word(capture), paneProcess.Process.Pid)
 			if err := execfile.Write(bin, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}

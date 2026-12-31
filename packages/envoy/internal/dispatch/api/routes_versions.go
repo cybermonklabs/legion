@@ -2,56 +2,13 @@ package api
 
 import (
 	"slices"
-	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
-
-var (
-	handoffBodyLimit = core.BodyLimitOf(handoffRequestLimit, errHandoffTooLarge)
 )
 
 const (
 	PartPath core.RequestPart = "path"
 )
-
-func v1Route(s *server, declaration core.RouteDecl) core.ApiRoute {
-	row := core.RouteRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Caller: declaration.Caller, Sight: declaration.Sight,
-		Description: declaration.Description,
-		Scope:       declaration.WriteClass, WritesContent: declaration.WritesContent, Shape: declaration.Shape,
-		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
-		DelegationRead: declaration.DelegationRead, VariesOnAsks: declaration.VariesOnAsks, HidesRow: declaration.HidesRow, BodyLimit: declaration.BodyLimitForAPI(),
-		RefusesClosedOwner: declaration.RefusesClosedOwner, Resumes: declaration.Resumes,
-		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
-		StatusChangeForm: declaration.StatusChangeForm, AnswersLatency: declaration.AnswersLatency,
-		AbsentFields: declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
-		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-		TargetsPathIssue: declaration.TargetsPathIssue, SendsOnLaterPost: declaration.SendsOnLaterPost, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
-	}
-	switch {
-	case declaration.HandlerKey != "":
-		row.Handler = s.Deps.BoundHandlers[declaration.HandlerKey]
-	case declaration.Handler != nil:
-		row.Handler = s.bound(declaration.Handler)
-	}
-	if strings.Contains(row.Pattern, "{session_id}") {
-		row.SessionPath = "session_id"
-	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s.Server)
-	}
-	row.RefuseKey = declaration.RefuseKey
-	row.DocumentOwner = core.DocumentOwnerOf(row.Pattern)
-	if declaration.ResolvesQueryIDPrefix {
-		row.Refusals = []apicode.Refusal{core.RefPrefixAmbiguousRefusal}
-	}
-	return core.ApiRoute{
-		RouteRow: row, Version: core.ApiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,
-		HandlerKey: declaration.HandlerKey,
-	}
-}
 
 func mountRow(row core.RouteRow) []core.ApiRoute {
 	row.ProjectOf = core.ProjectPathOf(row.ProjectOf, row.Pattern)
@@ -70,16 +27,6 @@ func mountRow(row core.RouteRow) []core.ApiRoute {
 		routes = append(routes, mounted)
 	}
 	return routes
-}
-
-func testHookRoutes(s *server, hook core.RouteDecl) []core.ApiRoute {
-	atV1 := v1Route(s, hook)
-	atV1.TestHook = true
-	atV2 := atV1
-	atV2.Pattern = core.TestHookV2Pattern(hook.Pattern)
-	atV2.Version = core.ApiV2
-	atV1.Successor = core.Successor{Method: hook.Method, Pattern: strings.TrimPrefix(atV2.Pattern, "/api/v2")}
-	return []core.ApiRoute{atV1, atV2}
 }
 
 func servedAt(version core.ApiVersion, routes []core.ApiRoute) []core.ApiRoute {

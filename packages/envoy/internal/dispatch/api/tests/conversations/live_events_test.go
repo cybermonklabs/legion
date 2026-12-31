@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -101,7 +102,7 @@ func TestTheGlobalReadsLeaveControllerCopiesOnTheirRoleRoute(t *testing.T) {
 	}
 	checkSocket := func(client *testserver.SocketClient, sub string) {
 		t.Helper()
-		for range api.MaxLiveReplayForTest {
+		for range access.MaxLiveReplayForTest {
 			_, event := testserver.NextEvent(t, client, sub)
 			if event.ID == controlID {
 				return
@@ -189,12 +190,12 @@ func TestTheEventFeedSaysWhenItsReplayCoversTheGap(t *testing.T) {
 	for _, subscription := range []struct {
 		name  string
 		since *int64
-		want  api.LiveEventsStart
+		want  access.LiveEventsStart
 	}{
-		{name: "cold", since: nil, want: api.LiveEventsStartForTest("feed", head, false)},
-		{name: "resuming below the head", since: new(head - 1), want: api.LiveEventsStartForTest("feed", head-1, true)},
-		{name: "resuming at the head", since: new(head), want: api.LiveEventsStartForTest("feed", head, true)},
-		{name: "since above the head", since: new(head + 100), want: api.LiveEventsStartForTest("feed", head, false)},
+		{name: "cold", since: nil, want: access.LiveEventsStartForTest("feed", head, false)},
+		{name: "resuming below the head", since: new(head - 1), want: access.LiveEventsStartForTest("feed", head-1, true)},
+		{name: "resuming at the head", since: new(head), want: access.LiveEventsStartForTest("feed", head, true)},
+		{name: "since above the head", since: new(head + 100), want: access.LiveEventsStartForTest("feed", head, false)},
 	} {
 		t.Run(subscription.name, func(t *testing.T) {
 			client := rig.Dial(t, apitest.WithBearer("agent-token"))
@@ -212,11 +213,11 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 	since := apitest.EventHead(t, rig.Database)
-	backlog := apitest.SeedEvents(t, rig.Database, issue, api.MaxLiveReplayForTest, 0)
+	backlog := apitest.SeedEvents(t, rig.Database, issue, access.MaxLiveReplayForTest, 0)
 
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
-	if start := testserver.SubscribeEventsStart(t, client, "events", &since); start != api.LiveEventsStartForTest("events", since, true) {
-		t.Fatalf("events_start = %+v on a resume %d events behind, want it complete from %d", start, api.MaxLiveReplayForTest, since)
+	if start := testserver.SubscribeEventsStart(t, client, "events", &since); start != access.LiveEventsStartForTest("events", since, true) {
+		t.Fatalf("events_start = %+v on a resume %d events behind, want it complete from %d", start, access.MaxLiveReplayForTest, since)
 	}
 	for want := since + 1; want <= backlog; want++ {
 		if id := testserver.NextEventID(t, client, "events"); id != want {
@@ -240,8 +241,8 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 	t.Parallel()
 	for name, backlog := range map[string]struct{ count, pad int }{
-		"past the event bound": {count: api.MaxLiveReplayForTest + 1},
-		"past the byte bound":  {count: api.MaxLiveReplayForTest, pad: api.MaxLiveReplayBytesForTest / api.MaxLiveReplayForTest},
+		"past the event bound": {count: access.MaxLiveReplayForTest + 1},
+		"past the byte bound":  {count: access.MaxLiveReplayForTest, pad: access.MaxLiveReplayBytesForTest / access.MaxLiveReplayForTest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -251,7 +252,7 @@ func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 			head := apitest.SeedEvents(t, rig.Database, issue, backlog.count, backlog.pad)
 
 			client := rig.Dial(t, apitest.WithBearer("agent-token"))
-			if start := testserver.SubscribeEventsStart(t, client, "events", &since); start != api.LiveEventsStartForTest("events", head, false) {
+			if start := testserver.SubscribeEventsStart(t, client, "events", &since); start != access.LiveEventsStartForTest("events", head, false) {
 				t.Fatalf("events_start = %+v on a resume %s, want nothing replayed from %d", start, name, head)
 			}
 			apitest.RenameIssue(t, rig.Handler, issue, "Renamed "+name)
@@ -277,7 +278,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
 			issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 			since := apitest.EventHead(t, rig.Database)
-			if posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			if posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 				"body": "**Replay** every byte of this.",
 			}, "alice"); posted.Code != http.StatusCreated {
 				t.Fatalf("post the comment: status=%d body=%s", posted.Code, posted.Body.String())
@@ -286,7 +287,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			head := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			encoded := func() int {
 				t.Helper()
-				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, t.Context(), model.Actor{}, since, head, api.MaxLiveReplayForTest)
+				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, t.Context(), model.Actor{}, since, head, access.MaxLiveReplayForTest)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}
@@ -300,7 +301,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 				}
 				return total
 			}
-			want := api.MaxLiveReplayBytesForTest + past
+			want := access.MaxLiveReplayBytesForTest + past
 			pad := want - encoded()
 			if pad < 0 {
 				t.Fatalf("the backlog's encodings are %d bytes past %d before the last event's pad", -pad, want)
@@ -317,11 +318,11 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			client := rig.Dial(t, apitest.WithBearer("agent-token"))
 			start := testserver.SubscribeEventsStart(t, client, "events", &since)
 			if past > 0 {
-				if start != api.LiveEventsStartForTest("events", head, false) {
+				if start != access.LiveEventsStartForTest("events", head, false) {
 					t.Fatalf("events_start = %+v on a backlog of %d bytes, want nothing replayed from %d", start, want, head)
 				}
 			} else {
-				if start != api.LiveEventsStartForTest("events", since, true) {
+				if start != access.LiveEventsStartForTest("events", since, true) {
 					t.Fatalf("events_start = %+v on a backlog of exactly %d bytes, want it complete from %d", start, want, since)
 				}
 				sent, trees := 0, 0
@@ -404,7 +405,7 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
-	fake := newRelayClock(t, (*api.ServerEventRelayForTest(rig.Served)))
+	fake := newRelayClock(t, (*api.ServerEventRelayForTest(rig.Served)), rig.Database)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 
 	testserver.SubscribeEvents(t, rig.Dial(t, apitest.WithBearer("agent-token")), "cold", nil)
@@ -426,7 +427,7 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 		case got = <-arrived:
 			return true
 		default:
-			fake.stepOwn()
+			fake.StepOwn()
 			return false
 		}
 	})
@@ -564,8 +565,8 @@ func TestTheEventFeedMarksARestoreErasedResumeIncompleteEvenPastAHighEvent(t *te
 	}
 
 	client := rig.Dial(t, apitest.WithBearer("agent-token"))
-	if start := testserver.SubscribeEventsStart(t, client, "events", new(erased)); start != api.LiveEventsStartForTest("events", head, false) {
-		t.Fatalf("erased resume %d: events_start = %+v, want %+v", erased, start, api.LiveEventsStartForTest("events", head, false))
+	if start := testserver.SubscribeEventsStart(t, client, "events", new(erased)); start != access.LiveEventsStartForTest("events", head, false) {
+		t.Fatalf("erased resume %d: events_start = %+v, want %+v", erased, start, access.LiveEventsStartForTest("events", head, false))
 	}
 	apitest.RenameIssue(t, rig.Handler, other, "Live after restore")
 	if _, event := testserver.EventOfType(t, client, "events", "issue.updated"); !strings.Contains(string(event.Payload), "Live after restore") {
@@ -573,8 +574,8 @@ func TestTheEventFeedMarksARestoreErasedResumeIncompleteEvenPastAHighEvent(t *te
 	}
 
 	zero := rig.Dial(t, apitest.WithBearer("agent-token"))
-	if start := testserver.SubscribeEventsStart(t, zero, "events", new(int64(0))); start != api.LiveEventsStartForTest("events", 0, true) {
-		t.Fatalf("zero resume after restore: events_start = %+v, want %+v", start, api.LiveEventsStartForTest("events", 0, true))
+	if start := testserver.SubscribeEventsStart(t, zero, "events", new(int64(0))); start != access.LiveEventsStartForTest("events", 0, true) {
+		t.Fatalf("zero resume after restore: events_start = %+v, want %+v", start, access.LiveEventsStartForTest("events", 0, true))
 	}
 }
 
@@ -604,16 +605,16 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	relay := (*api.ServerEventRelayForTest(served))
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool { return testserver.RelaySubscribers(relay) == 1 })
 
-	head := apitest.SeedEvents(t, database, issue, api.LiveEventsBufferForTest+10, 0)
-	if head > api.MaxLiveReplayForTest {
-		t.Fatalf("the backlog of %d events is past the replay's bound of %d", head, api.MaxLiveReplayForTest)
+	head := apitest.SeedEvents(t, database, issue, access.LiveEventsBufferForTest+10, 0)
+	if head > access.MaxLiveReplayForTest {
+		t.Fatalf("the backlog of %d events is past the replay's bound of %d", head, access.MaxLiveReplayForTest)
 	}
 	horizontest.PollInProcess(t, "the relay drops the subscription that fell behind", database, func() bool {
 		return testserver.RelaySubscribers(relay) == 0
 	})
 
 	close(stream.Gate)
-	if start, ok := stream.FeedNext(t, database, "feed's events_start").(api.LiveEventsStart); !ok || start.Sub != "feed" || start.Since != "0" {
+	if start, ok := stream.FeedNext(t, database, "feed's events_start").(access.LiveEventsStart); !ok || start.Sub != "feed" || start.Since != "0" {
 		t.Fatalf("first frame = %+v, want feed's events_start from 0", start)
 	}
 	for last := int64(0); last < head; {
@@ -653,7 +654,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	relay := (*api.ServerEventRelayForTest(served))
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool { return testserver.RelaySubscribers(relay) == 1 })
 
-	seeded := apitest.SeedEvents(t, database, issue, api.LiveEventsBufferForTest+api.MaxLiveReplayForTest+2, 0)
+	seeded := apitest.SeedEvents(t, database, issue, access.LiveEventsBufferForTest+access.MaxLiveReplayForTest+2, 0)
 	horizontest.PollInProcess(t, "the relay drops the subscription that fell behind", database, func() bool {
 		return testserver.RelaySubscribers(relay) == 0
 	})
@@ -662,7 +663,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	})
 
 	close(stream.Gate)
-	if start, ok := stream.FeedNext(t, database, "feed's events_start").(api.LiveEventsStart); !ok || start.Sub != "feed" || start.Since != "0" {
+	if start, ok := stream.FeedNext(t, database, "feed's events_start").(access.LiveEventsStart); !ok || start.Sub != "feed" || start.Since != "0" {
 		t.Fatalf("first frame = %+v, want feed's events_start from 0", start)
 	}
 	var last int64
@@ -674,7 +675,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 				t.Fatalf("event frame %+v after %d, want feed's next", frame, last)
 			}
 			last = id
-		case api.LiveEnded:
+		case access.LiveEnded:
 			if frame.Sub != "feed" || frame.Reason != "behind" {
 				t.Fatalf("ended = %+v, want feed's, behind", frame)
 			}
@@ -686,13 +687,13 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	if head := apitest.EventHead(t, database); last >= head {
 		t.Fatalf("the subscription sent through %d before it ended, want less than the head %d it could not catch up to", last, head)
 	}
-	testwait.Receive(t, "the dropped subscription's goroutine to return after its end", api.RunningSubscriptionDoneForTest(running.(*api.RunningSubscriptionForTest)))
+	testwait.Receive(t, "the dropped subscription's goroutine to return after its end", access.RunningSubscriptionDoneForTest(running.(*access.RunningSubscriptionForTest)))
 
 	again := testserver.NewGatedStream()
 	close(again.Gate)
 	resubscribed := api.ServerStartEventsSubscriptionForTest(served, ctx, again, "feed", new(last))
 	stopOnCleanup(t, "resubscribed events", resubscribed)
-	start, ok := again.FeedNext(t, database, "the resubscribe's events_start").(api.LiveEventsStart)
+	start, ok := again.FeedNext(t, database, "the resubscribe's events_start").(access.LiveEventsStart)
 	if since, err := strconv.ParseInt(start.Since, 10, 64); !ok || err != nil || since < last || start.ReplayComplete {
 		t.Fatalf("the resubscribe's first frame = %+v, want its events_start at or above %d, not complete", start, last)
 	}
@@ -721,7 +722,7 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	}
 	stream := testserver.NewGatedStream()
 	close(stream.Gate)
-	retry := fake.Now().Add(core.EventRelayRetryForTest)
+	retry := fake.Now().Add(events.EventRelayRetry)
 	running := api.ServerStartEventsSubscriptionForTest(served, ctx, stream, "feed", nil)
 	stopOnCleanup(t, "events", running)
 	fake.AwaitArmedAt(t, "the failed subscription's retry", retry)
@@ -734,7 +735,7 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 		t.Fatal("the subscription whose read failed logged no warning that it could not read")
 	}
 	fake.Set(retry)
-	ended, ok := stream.Next(t, "feed's end").(api.LiveEnded)
+	ended, ok := stream.Next(t, "feed's end").(access.LiveEnded)
 	if !ok || ended.Sub != "feed" || ended.Reason != "behind" {
 		t.Fatalf("the first frame of a subscription whose read failed = %+v, want its end, behind", ended)
 	}
@@ -769,7 +770,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	apitest.RenameIssue(t, handler, issue, "Renamed during the catch-up")
 	head := apitest.EventHead(t, database)
 	hold.release()
-	if start, ok := stream.FeedNext(t, database, "feed's events_start").(api.LiveEventsStart); !ok || start.Since != "0" {
+	if start, ok := stream.FeedNext(t, database, "feed's events_start").(access.LiveEventsStart); !ok || start.Since != "0" {
 		t.Fatalf("first frame = %+v, want feed's events_start from 0", start)
 	}
 	seen := map[int64]bool{}
@@ -841,7 +842,7 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 		return n, n == 1
 	})
 
-	client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: "feed"})
+	client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: "feed"})
 	testwait.Until(t, "the unsubscribed subscription leaves the relay", func() (int, bool) {
 		n := testserver.RelaySubscribers(relay)
 		return n, n == 0
@@ -865,12 +866,12 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	for _, test := range []struct {
 		name  string
-		frame api.LiveSubscribe
+		frame access.LiveSubscribe
 	}{
-		{"a window", testserver.LiveSubscribe("a", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest, Window: &core.DeliveryLiveWindow{Preset: &preset}}}, "")},
-		{"a query", testserver.LiveSubscribe("b", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest, Query: &query}}, "")},
-		{"an at", testserver.LiveSubscribe("c", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest, At: &at}}, "")},
-		{"a session", testserver.LiveSubscribe("d", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: api.LiveEventsViewForTest}, SessionID: &session}, "")},
+		{"a window", testserver.LiveSubscribe("a", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest, Window: &core.DeliveryLiveWindow{Preset: &preset}}}, "")},
+		{"a query", testserver.LiveSubscribe("b", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest, Query: &query}}, "")},
+		{"an at", testserver.LiveSubscribe("c", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest, At: &at}}, "")},
+		{"a session", testserver.LiveSubscribe("d", core.LiveView{DeliveryLiveView: core.DeliveryLiveView{Kind: access.LiveEventsViewForTest}, SessionID: &session}, "")},
 		{"a since that is not a number", testserver.LiveSubscribe("e", testserver.EventsView(), `{"since":"seven"}`)},
 		{"a negative since", testserver.LiveSubscribe("f", testserver.EventsView(), `{"since":"-1"}`)},
 		{"an empty since", testserver.LiveSubscribe("g", testserver.EventsView(), `{"since":""}`)},
@@ -882,10 +883,7 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 		t.Fatalf("after every refused events view: the socket ended (%v)", client.Err)
 	}
 	relay := (*api.ServerEventRelayForTest(rig.Served))
-	core.EventStreamRelayMuForTest(relay).Lock()
-	starting := core.EventStreamRelayStartingForTest(relay) != nil
-	core.EventStreamRelayMuForTest(relay).Unlock()
-	if starting {
+	if relay.StateForTest().Starting {
 		t.Fatal("the relay is starting a generation after every events view was refused")
 	}
 	if subscribers := testserver.RelaySubscribers(relay); subscribers != 0 {
@@ -921,7 +919,7 @@ func TestALiveEventFrameCarriesItsTrees(t *testing.T) {
 	if !held {
 		t.Fatalf("the frame carries trees %v, want one at payload.body", carried.Trees)
 	}
-	want := pmdoc.DisplayJSON(apitest.LiveFixtureEventBody, pmdoc.DisplayLatest)
+	want := pmdoc.DisplayJSONWithout(apitest.LiveFixtureEventBody, pmdoc.DisplayLatest, nil)
 	if !bytes.Equal(tree, want) {
 		t.Errorf("payload.body tree\n\t%s\nwant ReadForDisplay's\n\t%s", tree, want)
 	}
@@ -942,7 +940,7 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the event: %v", err)
 	}
-	frame := api.LiveEventFrameForTest("events-1", core.RelayedEventForTest{Event: event, Encoded: encoded})
+	frame := access.LiveEventFrameForTest("events-1", events.RelayedEvent{Event: event, Encoded: encoded})
 	if frame.Type != "event" || frame.Sub != "events-1" || frame.ID != "42" {
 		t.Fatalf("frame = %+v, want events-1's event 42", frame)
 	}

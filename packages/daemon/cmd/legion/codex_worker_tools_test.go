@@ -34,6 +34,7 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	root, write := codexFixtureRoot(t)
+	requireCodexSandbox(t, ctx, binary, []string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp"})
 	manifest, err := os.ReadFile(filepath.Join(testcheckout.RepositoryRoot(t), "packages/claude-envoy/codex/.codex-plugin/plugin.json"))
 	if err != nil {
 		t.Fatal(err)

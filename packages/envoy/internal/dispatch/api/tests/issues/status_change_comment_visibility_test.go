@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -121,7 +122,7 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 	bodyPath := "/api/v2/comments/" + id + "/body"
 	blockResponse := rig.AsPerson(t, http.MethodGet, bodyPath, nil)
 	apitest.RequireTaken(t, "read the indexed comment", blockResponse, http.StatusOK)
-	indexed := apitest.DecodeBody[api.CommentBodyV2ForTest](t, blockResponse)
+	indexed := apitest.DecodeBody[conversations.CommentBodyV2ForTest](t, blockResponse)
 	if len(indexed.Blocks) != 2 {
 		t.Fatalf("expected the summary and its list as separate blocks: %s", blockResponse.Body)
 	}
@@ -279,6 +280,34 @@ func TestGeneratedStatusReferenceExcerptUsesVisibleSource(t *testing.T) {
 	}
 }
 
+func TestAQueuedCommentNamesAnIssueThatItsTransactionCreates(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "The issue of the comment", "Context\n")
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	_, ledger := deps.Docs.Join(t.Context(), tx)
+	defer ledger.Discard()
+	if err := core.LockPatchOwnersForTest(t.Context(), tx, issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	ledger.RegisterPendingIssue("TEST-99")
+	event, _, err := api.ServerQueueIssueCommentForTest(served, t.Context(), tx, ledger, core.IssueOwnerForTest(issue.Key), core.ParentStatusRuleActorForTest, "It follows dispatch://TEST-99.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	changed := event.Payload.(model.CommentEventPayload).ReferencesChanged
+	if !slices.ContainsFunc(changed, func(target model.ChangedReference) bool { return target.Kind == "issue" && target.ID == "TEST-99" }) {
+		t.Errorf("the comment's event names the changed references %+v, want the issue that the same transaction creates", changed)
+	}
+}
+
 func TestCommentEventsProjectTheGeneratedSourceNotTheEventActor(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -291,7 +320,7 @@ func TestCommentEventsProjectTheGeneratedSourceNotTheEventActor(t *testing.T) {
 	rig.MakePrivate(t)
 	bodyResponse := rig.AsPerson(t, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil)
 	apitest.RequireTaken(t, "read the generated comment's blocks", bodyResponse, http.StatusOK)
-	blocks := apitest.DecodeBody[api.CommentBodyV2ForTest](t, bodyResponse).Blocks
+	blocks := apitest.DecodeBody[conversations.CommentBodyV2ForTest](t, bodyResponse).Blocks
 	if len(blocks) != 2 {
 		t.Fatalf("want the generated move in its own block: %s", bodyResponse.Body)
 	}

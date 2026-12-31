@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -80,7 +81,10 @@ func replayRequiredSetJSON(t *testing.T, b []byte, flags ...string) (int, string
 }
 
 func withCI(text string) func(*requiredSetRecord) {
-	return func(r *requiredSetRecord) { r.CIWorkflow.Text, r.CIWorkflow.SHA = text, gitBlobSHA(text) }
+	return func(r *requiredSetRecord) {
+		r.CIWorkflow.Text = text
+		r.CIWorkflow.SHA = fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(text), text)))
+	}
 }
 
 // withCIJobSteps replaces the ci job's steps with one step, keeping the fixture's triggers and
@@ -310,6 +314,12 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"ci-other-path", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Path = ".github/workflows/unrelated.yaml" }, 3, "holds .github/workflows/unrelated.yaml at main, not .github/workflows/ci.yaml at main"},
 		{"ci-other-ref", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.Ref = "refs/heads/not-main" }, 3, "holds .github/workflows/ci.yaml at refs/heads/not-main, not .github/workflows/ci.yaml at main"},
 		{"ci-sha-mismatch", "cutover", func(r *requiredSetRecord) { r.CIWorkflow.SHA = "0000000000000000000000000000000000000001" }, 3, "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
+		{"ci-sha256-repository", "cutover", func(r *requiredSetRecord) {
+			r.CIWorkflow.SHA = "3b8edf27639f1e0493633fa5c3e0839473b2d454a9d6fb97049992bfb9e4266e"
+		}, 0, ""},
+		{"ci-sha256-mismatch", "cutover", func(r *requiredSetRecord) {
+			r.CIWorkflow.SHA = "0000000000000000000000000000000000000000000000000000000000000001"
+		}, 3, "whose git blob hash is 3b8edf27639f1e0493633fa5c3e0839473b2d454a9d6fb97049992bfb9e4266e, not its sha 0000000000000000000000000000000000000000000000000000000000000001"},
 		{"ci-block-scalar", "cutover", withCI("on: |\n  merge_group\njobs: {}"), 3, "names an event as a block scalar"},
 		{"ci-no-triggers", "cutover", withCI("name: ci\njobs: {}"), 3, "has no on: key"},
 		{"ci-not-yaml", "cutover", withCI("on: [pull_request\njobs: {}"), 3, "not YAML"},
@@ -455,7 +465,7 @@ jobs:
 func TestRequiredSetPackageJobs(t *testing.T) {
 	t.Parallel()
 	const prepare = `  prepare-packages:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') && (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')
     runs-on: ubuntu-24.04
     steps: [{run: 'prepare'}]
 `
@@ -805,7 +815,6 @@ func TestRequiredSetReadsAnAbsentKeyAsUnknown(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRequiredSetLiveRead(t *testing.T) {
 	t.Parallel()
 	const notProtected = `{"message":"Branch not protected","status":"404"}`
@@ -822,7 +831,8 @@ func TestRequiredSetLiveRead(t *testing.T) {
 	}{
 		{name: "push trigger", edit: withCI("on: [pull_request, push]" + ciJobs), protectionStatus: http.StatusNotFound, protection: notProtected, code: 1, want: "has a push trigger"},
 		{name: "contents GitHub did not send", contents: `{"path":".github/workflows/ci.yaml","sha":"abc123","encoding":"none","content":""}`, protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "ci.yaml"},
-		{name: "text that does not hash to its sha", sha: "abc123", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha abc123"},
+		{name: "text that does not hash to its sha", sha: "0000000000000000000000000000000000000001", protectionStatus: http.StatusNotFound, protection: notProtected, code: 3, want: "whose git blob hash is 6cf76a90494465bc909eefd83adb9aa64044bcdc, not its sha 0000000000000000000000000000000000000001"},
+		{name: "a SHA-256 repository's ci.yaml at its 64-digit sha", sha: "3b8edf27639f1e0493633fa5c3e0839473b2d454a9d6fb97049992bfb9e4266e", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: `classic branch protection: HTTP 404 "Branch not protected"`},
 		{name: "main not protected", protectionStatus: http.StatusNotFound, protection: notProtected, code: 0, want: `classic branch protection: HTTP 404 "Branch not protected"`},
 		{name: "404 contradicts its status checks", protectionStatus: http.StatusNotFound, protection: `{"message":"Branch not protected","required_status_checks":{"contexts":["ci-ok"],"checks":[]}}`, code: 3, want: `HTTP 404 "Branch not protected" conflicts with main_protection.required_status_checks`},
 		{name: "protection the token cannot read", protectionStatus: http.StatusForbidden, protection: `{"message":"Resource not accessible by integration","status":"403"}`, code: 3, want: "main's classic branch protection is unreadable: HTTP 403"},

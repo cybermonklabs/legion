@@ -377,7 +377,11 @@ func roundTripTextSums(kind, body string) []string {
 		}
 		return []string{parts[0].Hash, itemblocks.BodySHA256(strings.Join(hashes, "\n"))}
 	}
-	return []string{itemblocks.BodySHA256(body)}
+	sums := []string{itemblocks.BodySHA256(body)}
+	for _, block := range itemblocks.Split(body) {
+		sums = append(sums, block.Hash)
+	}
+	return sums
 }
 
 func roundTripJSONRows(t *testing.T, tx pgx.Tx, statement string, args ...any) []map[string]any {

@@ -35,7 +35,7 @@ const (
 	consumerPluginMinimumVersion = "14.1.0"
 )
 
-const sessionConsumerCallTimeout = 5 * time.Second
+const sessionConsumerCallTimeout = bus.SessionConsumerCallTimeout
 
 // noGrantBackoff is how long, after a consumer call the server refused for want of a grant, every
 // registration that asks for a consumer is refused no_grant without a call to the server; the next
@@ -71,6 +71,7 @@ type sessionDeliveryOutcome struct {
 	// tells no resume point's gap.
 	toldResume *session.ToldResumePoint
 	creating   bool
+	made       bool
 	wasStopped bool
 	warnings   []string
 }
@@ -172,20 +173,50 @@ type sessionDelivery struct {
 	kept      map[string]keptCreate
 }
 
-// admitHeld records the admission of r, sessionID's registration or role-claim refresh, that an
-// edge listener's relay holds the session's frames to: the projects of its broker token
-// (edgeAdmissions.admit), so its relay holds its frames to those projects and relays nothing to a
-// session it admitted none of. A registration and a role-claim refresh each record the admission
-// of their own token so the relay they start here has it before the session's next registration.
-// It records nothing on every other listener, whose relay reads the session's replicated entry
-// (privateWithholds), and nothing for a nil delivery (a listener built without one).
-func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
-	if d == nil {
-		return
+func (d *listenerDeps) admitHeld(r *http.Request, sessionID string) (ended func()) {
+	projects, held := heldProjects(r)
+	if !held || d.consumers == nil {
+		return func() {}
 	}
-	if projects, held := heldProjects(r); held {
-		d.admissions.admit(sessionID, projects)
+	registered := d.consumers.admissions.admitUnstored(sessionID, projects)
+	return func() {
+		registered()
+		if d.consumers.admissions.admitClaimedMeanwhile(sessionID, func(projects []string) (uint64, bool) { return d.storedWith(sessionID, projects) }) {
+			d.consumers.resumeHeld(r, sessionID)
+		}
 	}
+}
+
+func (d *listenerDeps) withdrawHeld(r *http.Request, sessionID string) {
+	if _, held := heldProjects(r); held && d.consumers != nil {
+		d.consumers.admissions.withdrawUnstored(sessionID)
+	}
+}
+
+func (d *listenerDeps) admitStored(r *http.Request, sessionID string) {
+	if projects, revision, stored := d.storedAsHeld(r, sessionID); stored {
+		d.consumers.admissions.admitAt(sessionID, projects, revision)
+	}
+}
+
+func (d *listenerDeps) admitClaimant(r *http.Request, sessionID string, landed bool) {
+	if projects, revision, stored := d.storedAsHeld(r, sessionID); stored {
+		d.consumers.admissions.admitClaim(sessionID, projects, revision, landed)
+	}
+}
+
+func (d *listenerDeps) storedAsHeld(r *http.Request, sessionID string) (projects []string, revision uint64, stored bool) {
+	projects, held := heldProjects(r)
+	if !held || d.consumers == nil {
+		return nil, 0, false
+	}
+	revision, stored = d.storedWith(sessionID, projects)
+	return projects, revision, stored
+}
+
+func (d *listenerDeps) storedWith(sessionID string, projects []string) (revision uint64, stored bool) {
+	entry, revision, found := d.sessions.CachedWithRevision(sessionID)
+	return revision, found && sameProjects(entry.TokenProjects().Received(), projects)
 }
 
 func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
@@ -201,14 +232,23 @@ var sessionAckWaitBuild string
 
 var listenerSessionAckWait = listenerBuildDuration("sessionAckWaitBuild", sessionAckWaitBuild, 0)
 
+var sessionPullStallBuild string
+
+var listenerSessionPullStall = listenerBuildDuration("sessionPullStallBuild", sessionPullStallBuild, 0)
+
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
-		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
 		return nil, err
 	}
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
+	}
+	if listenerSessionPullStall > 0 {
+		consumers.SetPullStall(listenerSessionPullStall)
+	}
+	if stream != nil {
+		stream.ReadSessionConsumersThrough(consumers)
 	}
 	consumers.SetNarrowed(func(sessionID string, dropped []string, confirmed bool) {
 		attrs := []slog.Attr{slog.String("session_id", sessionID), slog.Any("topics", dropped),
@@ -937,6 +977,7 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 		creating:      creating,
+		made:          start.Created && !start.Adopted && !creating,
 		toldResume:    toldResume,
 	}
 }
@@ -1090,7 +1131,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
 				created = false
 			}
-			landed.Created = created
+			landed.Created, landed.Adopted = created, true
 		}
 	}
 	m.createsMu.Lock()
@@ -1439,13 +1480,13 @@ func (m *sessionDelivery) refollowStrict(ctx context.Context, d *listenerDeps, s
 }
 
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, logger *logging.Logger) {
-	if err := writeFollowedTopics(ctx, d, sessionID, sent, false); err != nil {
+	if err := writeFollowedTopics(ctx, d, sessionID, storedTopics, sent, false); err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
 }
 
-func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, refusal bool) error {
+func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, read topicsReader, sent bus.Sent, refusal bool) error {
 	var entry session.SessionEntry
 	if !refusal {
 		var err error
@@ -1454,15 +1495,15 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 			return nil
 		}
 	}
-	topics, _, err := storedTopics(ctx, d.registry, sessionID)
+	topics, _, err := read(ctx, d.registry, sessionID)
 	if errors.Is(err, errInterestRowMissing) {
-		var read rebuildRead
+		var judged rebuildRead
 		var cause, delivery string
-		topics, _, read, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
+		topics, _, judged, cause, delivery, err = d.consumers.judgeMissingRow(ctx, d.registry, d.sessions, sessionID)
 		switch {
-		case read == rebuildSessionGone:
+		case judged == rebuildSessionGone:
 			return nil
-		case read == rebuildHeld:
+		case judged == rebuildHeld:
 			err = &interestRowHeldError{cause: cause, delivery: delivery}
 		}
 	}
@@ -1594,7 +1635,7 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 //     hold one until a write of the row drops it. A literal topic is never of this kind, so a
 //     controller notice lane the session holds stays;
 //   - a topic that does not begin with the literal bus.NotificationTopicPrefix: a literal one
-//     matches nothing the stream stores, and one with a wildcard first token, such as
+//     names no canonical topic, and one with a wildcard first token, such as
 //     *.team.foo, which matches notifications.team.foo too, would merge with a notification topic
 //     it overlaps (notifications.team.*) into a filter over every subject;
 //   - every wildcard topic that fed a filter of the reduction of the rest
@@ -1721,7 +1762,7 @@ func (l filterLeftOut) equal(other filterLeftOut) bool {
 func (l filterLeftOut) warning(sessionID string) string {
 	switch {
 	case l.merged == "":
-		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since the stream stores nothing outside it and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
+		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since every topic a session follows has its canonical name there and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
 			l.topic, sessionID, bus.NotificationTopicPrefix, bus.NotificationTopicPrefix)
 	case len(l.mates) == 0:
 		return fmt.Sprintf("%s was not registered: the consumer filter of %s would carry it as %s, which reaches another session's private stream subjects",

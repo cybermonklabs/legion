@@ -7,6 +7,7 @@ import { Link, MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { tabComesBackTo } from "../../__tests__/held-press";
 import { details } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -107,6 +108,7 @@ test("Name version says it is busy while the version is named, and a press then 
     await user.click(opener);
     await user.keyboard("{Enter}");
     expect(requestNamedVersion).toHaveBeenCalledTimes(1);
+    expect(await tabComesBackTo(user, opener)).toBe(true);
   } finally {
     view.unmount();
   }
@@ -132,6 +134,7 @@ test("on a closed issue Name version takes the focus and says why it is refused,
       requestNamedVersion,
       "a refused press asked for the naming dialog"
     ).not.toHaveBeenCalled();
+    expect(await tabComesBackTo(user, opener)).toBe(false);
   } finally {
     view.unmount();
   }
@@ -567,7 +570,7 @@ test("a refused delete shows the server's own sentence in the dialog and the doc
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
     expect(screen.getByRole("dialog", { name: "Delete Lauch notes?" })).toBe(dialog);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -590,7 +593,7 @@ test("a delete refused as deleted shows the server's words in the dialog", async
     const dialog = await deleteThrough(user);
 
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(refusal);
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -976,7 +979,7 @@ test("a delete the reader stopped says Delete makes it again, not that it failed
         stopped: new SendStoppedError(),
       })
     );
-    expect(screen.getByRole("heading", { name: "Lauch notes" })).not.toBeNull();
+    expect(screen.getByRole("heading", { hidden: true, name: "Lauch notes" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

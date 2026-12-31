@@ -3,6 +3,7 @@ package journal
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -106,6 +107,60 @@ func (r *rig) wantSaved(when string, end End, want ...string) {
 	}
 }
 
+func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	wants := func(when string, want bool) {
+		t.Helper()
+		r.reopen()
+		if got := r.WantsTask(); got != want {
+			t.Errorf("%s: WantsTask = %t, want %t", when, got, want)
+		}
+	}
+	wants("in a new journal", false)
+	r.must(r.SetLaunch(launch(1)))
+	r.must(r.SetWantsTask())
+	wants("after a question without a may-start", true)
+	r.must(r.ClearLaunch())
+	r.must(r.NewRun("run-2"))
+	wants("in the next run", true)
+	r.must(r.SetLaunch(launch(1)))
+	wants("after a may-start", false)
+}
+
+func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		next func(r *rig, turn string) error
+		want bool
+	}{
+		"the end of the turn": {func(r *rig, turn string) error {
+			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
+			return err
+		}, true},
+		"a new try":   {func(r *rig, _ string) error { return r.Save() }, true},
+		"a may-start": {func(r *rig, _ string) error { return r.SetLaunch(launch(2)) }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.must(r.SetLaunch(launch(1)))
+			turn := r.begin("")
+			create := r.disk.create
+			r.disk.create = func(*os.File) (*os.File, error) { return nil, errors.New("the disk is full") }
+			if err := r.SetWantsTask(); err == nil {
+				t.Fatal("the disk took the question, so this test shows nothing")
+			}
+			r.disk.create = create
+			r.must(tc.next(r, turn))
+			r.reopen()
+			if got := r.WantsTask(); got != tc.want {
+				t.Errorf("WantsTask = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func turnsOf(ends []End) []string {
 	var turns []string
 	for _, end := range ends {
@@ -156,6 +211,42 @@ func TestTheRecordsAreThereAfterAReopen(t *testing.T) {
 	if got, known := r.LastEnd(); !known || !reflect.DeepEqual(got, wantEnd) {
 		t.Errorf("LastEnd = %+v, %v, want %+v", got, known, wantEnd)
 	}
+}
+
+func TestAHeldJobStaysUntilItIsReleasedOrTheConversationChanges(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	want := func(when string, want ...Held) {
+		t.Helper()
+		if got := r.Held(); !slices.Equal(got, want) {
+			t.Errorf("%s: Held = %+v, want %+v", when, got, want)
+		}
+	}
+	first := Held{ID: "job:call_1", Name: "command `make`", State: HeldRuns}
+	second := Held{ID: "job:call_2", Name: `subagent "Look" (thread-2)`, State: HeldStopped}
+	third := Held{ID: "job:call_3", Name: strings.Repeat("é", 300), State: HeldEnded}
+	r.must(r.Runs([]Held{{ID: "job:call_0", Name: "command `ls`", State: HeldRuns}, first}))
+	r.must(r.Hold(second, third))
+	r.must(r.Runs([]Held{first}))
+	third.Name = strings.Repeat("é", 200)
+	r.reopen()
+	want("after a reopen", first, second, third)
+	first.State = HeldEnded
+	r.must(r.Hold(first))
+	// A turn can end between the end of a job and the new list of those that run.
+	r.must(r.Runs([]Held{{ID: "job:call_1", Name: "command `make`", State: HeldRuns}}))
+	r.must(r.Runs(nil))
+	want("after a job that ran has ended", first, second, third)
+	r.must(r.Hold(second))
+	r.Held()[0] = Held{ID: "changed"}
+	want("after a change of an answer", first, second, third)
+	r.must(r.Release("job:call_1", "job:call_3"))
+	r.reopen()
+	want("after a release", second)
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	want("after the same conversation again", second)
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	want("in a new conversation, where the job is not known")
 }
 
 func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
@@ -772,11 +863,11 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	r.at = at(1)
 	r.end(first, launcherwire.EndReasonInterrupted)
 	r.must(r.NewRun("run-2"))
-	want("before a later turn", "message-1", Window{Conversation: "conversation-1"})
+	want("before a later turn", "message-1", Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond)})
 	r.at = at(2)
 	own, err := r.BeginTurn(KindProgram, "")
 	r.must(err)
-	closed := Window{Conversation: "conversation-1", Until: at(2)}
+	closed := Window{Conversation: "conversation-1", Since: start.Add(-time.Millisecond), Until: at(2)}
 	want("in a turn of the program", "message-1", closed)
 	want("without a turn of its own", "message-2", Window{})
 	r.busy("message-1")
@@ -800,7 +891,7 @@ func TestAPromptHasItsWindowBetweenTwoTurns(t *testing.T) {
 	}
 	r.at = at(5)
 	r.begin("message-3")
-	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5)})
+	want("when the end before is dropped", "message-3", Window{Conversation: "conversation-1", Since: at(5).Add(-time.Millisecond)})
 }
 
 func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
@@ -974,6 +1065,35 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 		"failed for good, and the program completes a turn":       {first: Ending{Reason: failed}, kind: KindProgram, then: Ending{Reason: completed}},
 		"completed, and a turn of the program fails":              {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Due: later}, noCalls: true},
 		"completed, and a turn of the program is interrupted too": {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: interrupted}, owed: "second"},
+		"failed, and a compaction completes": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction is interrupted": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: interrupted}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction is stopped": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a report is saved during a compaction": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, keys: []string{"report-1"},
+		},
+		"failed, and a report is saved during a compaction that fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, keys: []string{"report-1"},
+			retry: Retry{Failures: 1, Due: due},
+		},
+		"failed for good, and a compaction is stopped": {
+			first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: stopped}, retry: Retry{Failures: 1},
+		},
+		"failed for good, and a compaction completes": {first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: completed}},
+		"completed, and a compaction fails":           {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: failed}},
+		"completed, and a compaction is interrupted":  {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: interrupted}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1022,5 +1142,26 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 	r.fail(own.ID, start.Add(time.Minute))
 	if debt, _ := r.Owed(); debt.End.Turn != own.ID {
 		t.Fatalf("Owed = %+v, want the failed turn %s of this conversation", debt, own.ID)
+	}
+}
+
+func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.Read("turn-1", "read"))
+	for _, message := range []string{"read", "new", "new"} {
+		r.must(r.Owe(message))
+	}
+	r.wantMessage("after Owe", "read", Message{State: MessageStarted, Turn: "turn-1", Proof: launcherwire.ProofRead})
+	r.wantMessage("after Owe", "new", Message{State: MessageOwed})
+
+	r.at = start.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-2"))
+	r.wantMessage("in a new run after the life of a message", "new", Message{State: MessageOwed})
+	r.end(r.begin("new"), launcherwire.EndReasonInterrupted)
+	r.at = r.at.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-3"))
+	if got := r.Message("new").State; got != MessageOwed {
+		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
 	}
 }

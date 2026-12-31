@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,6 +20,7 @@ type issueFold struct {
 	target      string
 	reason      string
 	expectedSeq int64
+	unseen      bool
 }
 
 func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, error) {
@@ -56,15 +56,20 @@ func parseIssueFold(input UpdateIssueInput, issue, status string) (*issueFold, e
 	return &issueFold{target: target, reason: reason, expectedSeq: *input.ExpectedSeq}, nil
 }
 
+const foldTargetNotFoundText = "fold target %s not found"
+
+func (fold issueFold) seesTarget(ctx context.Context, q Queryer, writer IssueWriter) (bool, error) {
+	visible, err := IssuesVisibleTo(ctx, q, writer.CallerProject, []string{fold.target})
+	return visible[fold.target], err
+}
+
 func (fold issueFold) verifyTarget(ctx context.Context, q Queryer, writer IssueWriter) error {
-	found, err := readDependencyKeys(ctx, q, []string{fold.target})
+	sees, err := fold.seesTarget(ctx, q, writer)
 	if err != nil {
 		return err
 	}
-	target := found[0]
-	if target.project == "" || !ReferenceSeen(ctx)(target.project) ||
-		(writer.CallerProject != "" && !access.CredentialCovers(ListedCredential(ctx, writer.CallerProject), target.project, target.private)) {
-		return Errorf(apicode.InvalidIssue, "fold target %s not found", fold.target)
+	if fold.unseen || !sees {
+		return Errorf(apicode.InvalidIssue, foldTargetNotFoundText, fold.target)
 	}
 	return nil
 }
@@ -77,7 +82,7 @@ func (fold issueFold) mark(actor model.Actor) *model.IssueCloseMark {
 func authorizeChildFold(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep) (statusAuthorization, error) {
 	refusal := fmt.Sprintf("%s stays %s: folding a child needs the current parent's proven architect.", step.Key, step.StatusBefore)
 	if step.ParentBefore == nil || !provenFoldActor(writer) ||
-		(writer.CallerProject != "" && writer.CallerProject != step.Project) {
+		!writer.CallerProject.Allows(step.Project) {
 		return statusAuthorization{}, statusWriteRefusal(refusal)
 	}
 	scope, err := readChildStatusScope(ctx, q, step.Key, step.ParentBefore, nil, writer.Credential.Session, true)

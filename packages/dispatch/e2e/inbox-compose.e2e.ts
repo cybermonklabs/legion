@@ -35,10 +35,11 @@ import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { refPicker } from "./ref-picker";
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const ABSENCE_MARGIN_MS = 150;
@@ -136,7 +137,7 @@ function watchAgentWrites(page: Page, includeComments = false): Request[] {
     const path = new URL(request.url()).pathname;
     if (
       request.method() === "POST" &&
-      (path === "/api/v1/broadcasts" ||
+      (path === "/api/v2/broadcasts" ||
         /^\/api\/v1\/agents\/[^/]+\/messages$/.test(path) ||
         (includeComments && /^\/api\/v1\/issues\/[^/]+\/comments$/.test(path)))
     ) {
@@ -330,7 +331,8 @@ test("releasing a recipient while the secondary button is held ends the broadcas
     const point = await pressRecipient(page, checkbox);
     await page.mouse.down({ button: "right" });
     const before = await page.evaluate(() => window.scrollY);
-    const top = () => checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
+    const top = () =>
+      checkbox.evaluate((node) => node.getBoundingClientRect().top + window.scrollY);
     const beforeTop = await top();
     try {
       await page.mouse.move(point.x + 80, point.y);
@@ -344,7 +346,7 @@ test("releasing a recipient while the secondary button is held ends the broadcas
       await page.mouse.up({ button: "right" });
     }
     await expect(checkbox).not.toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
   } finally {
@@ -409,10 +411,10 @@ test("a live fold drops the press on a connected broadcast recipient row", async
     );
     expect(afterFold, "scroll while the pressed row is folded").toBe(before);
     expect(await page.evaluate(() => window.scrollY), "scroll after the row returns").toBe(before);
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(0);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(0);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
   } finally {
     await alice.close();
   }
@@ -449,10 +451,10 @@ test("a fresh broadcast press works when a send moves Checker beyond the pressed
       await page.mouse.up();
     }
     await expect(checkbox).not.toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(1);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(1);
     await checkbox.click();
     await expect(checkbox).toBeChecked();
-    await expect(page.locator("[data-agent-select]:checked")).toHaveCount(2);
+    await expect(page.locator('[data-agent-select][aria-checked="true"]')).toHaveCount(2);
   } finally {
     await alice.close();
   }
@@ -522,7 +524,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill(many);
     const agentsMany = page.waitForRequest(
       (request) =>
-        request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/broadcasts"
+        request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/broadcasts"
     );
     await composer.getByRole("button", { name: "Send to 3" }).click();
     const agentsManyInput = keyedWrite(await agentsMany).input;
@@ -587,7 +589,7 @@ test("the n key opens a message to one or more agents from the Inbox", async ({ 
     expect(
       writes.map((request) => new URL(request.url()).pathname),
       `the writes the dialog sent for three recipients:\n${described(writes)}`
-    ).toEqual(["/api/v1/broadcasts"]);
+    ).toEqual(["/api/v2/broadcasts"]);
     await expect(outcomes).toBeVisible();
     const [broadcastWrite] = writes;
     if (broadcastWrite === undefined) throw new Error("the dialog sent no broadcast");
@@ -855,11 +857,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await expect(broadcastBox, "the message after they were added back").toHaveValue(body);
 
     const { promise: readHeld, resolve: releaseRead } = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/broadcasts\/[^/]+$/, async (route) => {
+    await page.route(/\/api\/v2\/broadcasts\/[^/]+$/, async (route) => {
       await readHeld;
       await route.continue();
     });
-    const answer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const answer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 3" }).click();
     const created = (await (await answer).json()) as BroadcastCreated;
     await expect(dialog).toBeVisible();
@@ -870,11 +872,11 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
       );
     }
     const broadcastRead = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === `/api/v1/broadcasts/${created.id}`
+      (response) => new URL(response.url()).pathname === `/api/v2/broadcasts/${created.id}`
     );
     releaseRead();
     await broadcastRead;
-    await page.unroute(/\/api\/v1\/broadcasts\/[^/]+$/);
+    await page.unroute(/\/api\/v2\/broadcasts\/[^/]+$/);
     await expect(outcomeOf(page, running.session_id)).toContainText("Sent");
     await expect(outcomeOf(page, stalled.session_id)).toContainText(
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
@@ -903,11 +905,14 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
 
     await pickUnknownAlone();
     const reads = await holdRequests(page, "GET", /\/api\/v1\/messages\/[^/]+$/);
-    const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
-    const queuedReadAnswer = nextMessageRead(page);
-    await dialog.getByRole("button", { name: "Send" }).click();
-    const queuedMessage = (await (await queuedAnswer).json()) as Message;
+    let queuedMessage: Message;
+    let queuedReadAnswer: Promise<Response>;
     try {
+      const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
+      queuedReadAnswer = nextMessageRead(page);
+      void queuedReadAnswer.catch(() => undefined);
+      await dialog.getByRole("button", { name: "Send" }).click();
+      queuedMessage = (await (await queuedAnswer).json()) as Message;
       await expect
         .poll(
           async () => {
@@ -918,6 +923,9 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
           { message: "the server never settled the message", timeout: 20_000 }
         )
         .not.toBe("pending");
+      await expect
+        .poll(reads.count, { message: "the hold caught no read of the message by the page" })
+        .toBeGreaterThan(0);
     } finally {
       await reads.release();
     }
@@ -1127,13 +1135,13 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
       .fill("Freeze at five, please.");
     const mode = listTrigger(dialog, "Delivery mode");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
-    await page.route("**/api/v1/broadcasts", async (route) => {
+    await page.route("**/api/v2/broadcasts", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
       const response = await route.fetch();
       await sleep(2_000);
       await route.fulfill({ response });
     });
-    const broadcastAnswer = answerTo(page, "POST", "/api/v1/broadcasts");
+    const broadcastAnswer = answerTo(page, "POST", "/api/v2/broadcasts");
     await dialog.getByRole("button", { name: "Send to 2" }).click();
     await expect(mode).toHaveAttribute("aria-disabled", "true");
     await mode.click({ force: true });
@@ -1146,7 +1154,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
     ).toBe("false");
     await expect(mode).toHaveAccessibleName("Delivery mode BTW");
     await (await broadcastAnswer).finished();
-    await page.unroute("**/api/v1/broadcasts");
+    await page.unroute("**/api/v2/broadcasts");
 
     await done.click();
     await page.mouse.move(0, 0);
@@ -1364,3 +1372,122 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
     held.release();
   }
 });
+
+// SLOW(>=2s): its own signed-in context and the Inbox's first draw take about 1.8 s before the dialog opens.
+test("while New message is open a screen reader reaches only it, and Escape or a press outside asks before it drops a typed message", async ({
+  browser,
+}) => {
+  await setLiveSessions([builder]);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto("/");
+    const opener = newMessage(page);
+    await expect(opener).toBeVisible();
+    await blurFocus(page);
+    await page.keyboard.press("n");
+    const dialog = composeDialog(page);
+    await expect(dialog).toBeVisible();
+    await expect(opener, "the Inbox's New message behind the dialog").toHaveCount(0);
+
+    await pickRecipients(page, [builder.title]);
+    const box = dialog.getByRole("textbox", { name: "Comment" });
+    await box.fill("Status, please.");
+    const ask = dialog.getByRole("alert");
+    await page.keyboard.press("Escape");
+    await expect(ask).toContainText("Discard draft?");
+    await ask.getByRole("button", { name: "Keep" }).click();
+    await expect(box).toHaveValue("Status, please.");
+    await page.mouse.click(8, 8);
+    await expect(ask).toContainText("Discard draft?");
+    await ask.getByRole("button", { name: "Keep" }).click();
+    await expect(box).toHaveValue("Status, please.");
+
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await ask.getByRole("button", { name: "Discard" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(opener).toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
+const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
+
+for (const end of ["comes", "is refused"] as const) {
+  // SLOW(>=2s): the Inbox is drawn with a held script, and a message is written and dropped.
+  test(`New message opened with n before the panels' script has come keeps its recipient, its text and the focus when the script ${end} @webkit @firefox`, async ({
+    browser,
+  }) => {
+    const named = session("planner", "nibs jokes");
+    await setLiveSessions([named]);
+    const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+    try {
+      const page = await context.newPage();
+      const asked = Promise.withResolvers<string>();
+      const ended = Promise.withResolvers<void>();
+      await page.route(PANELS, async (route) => {
+        asked.resolve(route.request().url());
+        await ended.promise;
+        await (end === "comes" ? route.continue() : route.fulfill({ status: 404 }));
+      });
+      await page.goto("/", { waitUntil: "commit" });
+      await expect(newMessage(page)).toBeVisible();
+      const panels = await asked.promise;
+
+      await blurFocus(page);
+      await page.keyboard.press("n");
+      const dialog = composeDialog(page);
+      await expect(dialog.getByRole("button", { name: "Recipients" })).toBeFocused();
+      await page.keyboard.type(named.title);
+      const search = page.getByRole("combobox", { name: "Search agents" });
+      await expect(search).toHaveValue(named.title);
+      await expect(
+        recipientsList(page).getByRole("option", { exact: true, name: named.title })
+      ).toBeVisible({ timeout: REGISTRY_MS });
+      await page.keyboard.press("Enter");
+      await closeRecipients(page);
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+
+      const box = dialog.getByRole("textbox", { name: "Comment" });
+      await box.click();
+      await page.keyboard.type("Status, @nibs");
+      const references = refPicker(page);
+      await expect(references).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(references).toHaveCount(0);
+      const ask = dialog.getByRole("alert");
+      await expect(ask).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expect(ask).toContainText("Discard draft?");
+
+      const drawn = await dialog.elementHandle();
+      const before = { focus: await describeFocus(page), place: await dialog.boundingBox() };
+      ended.resolve();
+      await page.evaluate(
+        (url) =>
+          import(url).then(
+            () => undefined,
+            () => undefined
+          ),
+        panels
+      );
+      await frameAndTask(page);
+      expect(await drawn?.evaluate((node) => node.isConnected), "the dialog was drawn anew").toBe(
+        true
+      );
+      expect({ focus: await describeFocus(page), place: await dialog.boundingBox() }).toEqual(
+        before
+      );
+      await expect(stateOf(page, named.session_id)).toBeVisible();
+      await expect(ask).toContainText("Discard draft?");
+      await ask.getByRole("button", { name: "Keep" }).click();
+      await expect(box).toBeFocused();
+      await page.keyboard.type("!");
+      await expect(box).toHaveValue("Status, @nibs!");
+    } finally {
+      await context.close();
+    }
+  });
+}

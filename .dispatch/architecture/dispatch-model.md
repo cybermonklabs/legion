@@ -2,10 +2,13 @@
 title: Shared domain model
 parent: dispatch-server
 depends_on:
+  clock: build
   contracts: build
+  dispatch-github: build
   dispatch-lib: build
+  dispatch-posts: build
   dispatch-text: build
   envoy: build
   envoy-listener: build
-paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/modeltest, packages/envoy/internal/dispatch/displaymodel, packages/envoy/internal/dispatch/specsource]
+paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch/modeltest, packages/envoy/internal/dispatch/displaymodel]
 ---

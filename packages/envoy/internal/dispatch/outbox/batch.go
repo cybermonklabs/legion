@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -27,6 +26,8 @@ import (
 // subject itself.
 type destination struct {
 	subject                string
+	topic                  string
+	unnamed                error
 	label                  string
 	id                     string
 	role                   string
@@ -85,6 +86,15 @@ func recordedKeyLane(key string) string {
 	return key
 }
 
+// key is the destination's key (destinationKey). A role route's forward goes to its holder, so its
+// key is the holder's agent subject, the key of every other route to the same session: a role
+// forward and a session, author or follower route to one session share one chain, and an earlier
+// event whose role route has not reached the holder holds the holder's later events back. What the
+// role route records once reached is its role topic, not the holder's subject: a role route reached
+// is reached for good, so a retry of its event skips the forward even when the role has moved to
+// another holder since, and the role topic is the one subject every later read of the event knows
+// that route by (planChains, resolveRoleHolders). A role route with no holder known - its claim
+// could not be read, or churned - is keyed on its role topic.
 func (d destination) key() string {
 	if d.intent != nil {
 		return intentKey(*d.intent, d.intentHolder)
@@ -108,7 +118,8 @@ func (d destination) orderKey(event *batchEvent) string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
+	copyForm subjectnames.SessionCopyForm
+	item     contracts.Envelope
 	// delivered is the set of the event's published_destinations and of its refused_destinations
 	// (recordedSet): every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -168,7 +179,7 @@ const (
 	// of the window's own (its stop, the hold's deadline, a connection it could not use, the reply
 	// path's fence) or the fast batch it was in ended before the bus handed it to NATS
 	// (bus.ErrUnsent), or, behind an unsent or lost send of its chain, its relay answered that it
-	// made no listener send (model.ErrRelayUnsent, relayIntentDestination).
+	// made no send, or that the role service made none (model.ErrRelayUnsent, relayIntentDestination).
 	unsent sendState = iota
 	reached
 	// refused: NATS refused the envelope in a way no retry changes (bus.ErrRefused), and then
@@ -207,8 +218,9 @@ const (
 // settles (sendChains): state, and the facts the batch reads back - fenced, the send refused for
 // the publisher hold's deadline (bus.ErrWindowDeadline), connection, the send failed for the
 // connection, lost to it (bus.ErrUnavailable) or not acknowledged on it (bus.ErrNotAcknowledged),
-// and handedOff, a fast batch of the pass handed the send to NATS, which the send's own answer from
-// that batch says (busHandedOff).
+// and handedOff, the send went or may have gone though its state does not say so: a fast batch of the
+// pass handed it to NATS, which the send's own answer from that batch says (busHandedOff), or its
+// relay, launched ahead of a chain that was then held back, answered so (answerSaysSent).
 type chainSend struct {
 	event              *batchEvent
 	dest               destination
@@ -277,16 +289,16 @@ func (s *chainSend) useStandIn(item contracts.Envelope) error {
 	return nil
 }
 
-func controllerFeedNeedsManifest(publisher Publisher, holder string, item contracts.Envelope) bool {
+func controllerFeedNeedsManifest(publisher Publisher, form subjectnames.SessionCopyForm, project, holder string, item contracts.Envelope) bool {
 	sizer, ok := publisher.(interface {
 		RelayFrameTooLarge(string, contracts.Envelope, string, bus.Keep) error
 	})
 	if !ok {
 		return false
 	}
-	subject := contracts.LegacyAgentSubject(holder)
+	placed, _ := form.Place(project, holder)
 	item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
-	return sizer.RelayFrameTooLarge(subject, item, bus.ForwardMsgID(item.DedupeKey, subject), bus.Keep{}) != nil
+	return sizer.RelayFrameTooLarge(placed.Subject, item, bus.ForwardMsgID(item.DedupeKey, contracts.LegacyAgentSubject(holder)), bus.Keep{}) != nil
 }
 
 // chainRelayWindow is how many intents of one chain relay at once, in a batch's chain of one
@@ -298,11 +310,15 @@ func controllerFeedNeedsManifest(publisher Publisher, holder string, item contra
 // transaction at a time, and never while it waits for its turn.
 const chainRelayWindow = 4
 
+func answerSaysSent(err error) bool {
+	return busHandedOff(err) && !errors.Is(err, errIntentSettledUnsent) && !errors.Is(err, model.ErrRelayUnsent)
+}
+
 func (s *chainSend) sent() bool {
 	if s.handedOff {
 		return true
 	}
-	if !busHandedOff(s.err) || errors.Is(s.err, errIntentSettledUnsent) || errors.Is(s.err, model.ErrRelayUnsent) {
+	if !answerSaysSent(s.err) {
 		return false
 	}
 	if s.dest.forward != nil && s.dest.forward.skip != "" || s.heldByHolder() != nil {
@@ -583,13 +599,14 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		routed := routedEnvelope(send)
 		switch forward := send.dest.forward; {
 		case forward == nil:
-			if bus.RequiresControllerDeliveryClass(routed.Topic, routed) {
+			subject := send.dest.subject
+			if bus.RequiresControllerDeliveryClass(subject, routed) {
 				if !validOutboxDeliveryClass(routed.ControllerDelivery) {
-					send.answer = failedAnswer(bus.ControllerDeliveryClassError(routed.Topic, routed))
+					send.answer = failedAnswer(bus.ControllerDeliveryClassError(subject, routed))
 					break
 				}
 				if ordinaryOutboxDelivery(routed) {
-					sessionID, _ := subjectnames.AgentSession(routed.Topic)
+					sessionID, _ := subjectnames.AgentSession(subject)
 					controllers := readControllerRecipients(ctx, deps)
 					if controllers.unread != nil {
 						send.answer = failedAnswer(controllers.unread)
@@ -603,16 +620,16 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 						break
 					}
 					old := routed
-					old.Topic = subjectnames.OldForm(routed.Topic)
+					old.Topic = subjectnames.OldForm(subject)
 					messageID := bus.StoredMsgID(old)
 					if copy := send.dest.architectReoffer; copy != nil {
 						messageID = fmt.Sprintf("%s:returned:%s:%d", messageID, copy.StreamID, copy.Sequence)
 					}
-					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, messageID, nil), plainSendKind(routed.Topic)
+					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, subject, routed, messageID, nil), plainSendKind(subject)
 					break
 				}
 			}
-			send.answer, send.published = publishCopy(sender, routed), plainSendKind(routed.Topic)
+			send.answer, send.published = publishCopy(sender, subject, routed), plainSendKind(subject)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -629,7 +646,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				send.state, send.answer = skipped, failedAnswer(nil)
 			default:
 				if send.event.event.Type == model.ControllerFeedEventType && send.standIn == nil &&
-					controllerFeedNeedsManifest(deps.Publisher, forward.holder, routed) {
+					controllerFeedNeedsManifest(deps.Publisher, deps.SessionCopyForm, forward.project, forward.holder, routed) {
 					if err := send.useStandIn(routed); err != nil {
 						send.answer = failedAnswer(err)
 						break
@@ -847,6 +864,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.launchedAhead = false
 		if err == nil && send.published != "" {
 			deps.observeSend(send.published, eventCreatedAt(send.event.item), deps.now())
+			if send.dest.unnamed != nil {
+				warnNoForm(send.event.item.EventID, send.dest.subject, send.dest.unnamed)
+			}
 		}
 		settle(index, err)
 	}
@@ -890,12 +910,14 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 	// send, or it sends and settles, or ctx's end ends it. One the stop found still running was
 	// waited for there. Each is read here, so no relay launched ahead outlives the batch, and the
 	// owner whose early settle it held off (settleOwner, in publishBatch) is settled at the batch's
-	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, and changes
-	// no state: its chain was held back, so the loop settles nothing from it.
+	// end, after it. Its answer is kept on the send (err), as settle keeps each answer, with whether
+	// it went (handedOff), and changes no state: its chain was held back, so the loop settles nothing
+	// from it.
 	for _, c := range chains {
 		for _, send := range c.sends {
 			if send.launchedAhead {
 				send.err = <-send.answer
+				send.handedOff = answerSaysSent(send.err)
 				send.launchedAhead = false
 			}
 		}
@@ -919,10 +941,21 @@ func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
 }
 
-func publishCopy(sender bus.Sender, item contracts.Envelope) <-chan error {
-	old := item
-	if old.Topic = subjectnames.OldForm(item.Topic); old.Topic != item.Topic {
-		return sender.PublishStoredAsync(item.Topic, item, bus.StoredMsgID(old))
+func publishCopy(sender bus.Sender, subject string, item contracts.Envelope) <-chan error {
+	if subjectnames.OldForm(subject) == subject {
+		return sender.PublishAsync(item)
 	}
-	return sender.PublishAsync(item)
+	stored := storedCopy(subject, item)
+	return sender.PublishStoredAsync(stored.Subject, stored.Item, stored.MsgID, nil)
+}
+
+func storedCopy(subject string, item contracts.Envelope) bus.BatchItem {
+	old := item
+	old.Topic = subjectnames.OldForm(subject)
+	return bus.BatchItem{Subject: subject, Item: item, MsgID: bus.StoredMsgID(old)}
+}
+
+func warnNoForm(eventID, subject string, err error) {
+	slog.Warn("dispatch outbox: a copy stays on the session's agent subject, since Dispatch's form cannot name it",
+		"event_id", eventID, "subject", subject, "error", err)
 }

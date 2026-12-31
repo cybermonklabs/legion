@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7486
 package main
 
 import (
@@ -58,7 +57,8 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
-	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Broker: broker}
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}, Instance: database.Pool.Identity(), Broker: broker,
+		SessionCopyForm: startup.boot.SessionCopyForm, Events: startup.wakes.outboxEvents}
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
 	}
@@ -75,7 +75,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
 		deps.ReadMarkedExpiries = startup.natsClient.ReadMarkedExpiries
-		deps.QueueUndelivered = startup.background.QueueUndelivered
+		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures

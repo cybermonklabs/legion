@@ -10,11 +10,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -31,18 +33,24 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 		f.RequireReview(t, artifactID, version)
 	}
 	f.RequireReviewHistory(t, child.Key, wantVersions)
-	for _, event := range apitest.IssueEvents(t, f.Rig.Handler, child.Key) {
+	events := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/events", nil, "alice")
+	apitest.RequireTaken(t, "read the child's events", events, http.StatusOK)
+	for _, event := range apitest.DecodeBody[[]core.ScopedEvent](t, events) {
 		if event.Type != "artifact.approved" {
 			continue
 		}
+		served, err := json.Marshal(event.Payload)
+		if err != nil {
+			t.Fatalf("encode the served approval event: %v", err)
+		}
 		var payload model.ArtifactReviewEventPayload
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		if err := json.Unmarshal(served, &payload); err != nil {
 			t.Fatalf("read approval event: %v", err)
 		}
 		if want, ok := wantVersions[payload.ArtifactID]; !ok || payload.Version != want ||
 			payload.Kind != "parent_owner" || payload.Actor.Kind != "session" || payload.Actor.ID != apitest.BrokerTestSession ||
-			payload.ContentSHA256 == nil || payload.ParentIssueKey == nil || *payload.ParentIssueKey != f.Parent.Key {
-			t.Fatalf("unexpected approval event: %s", event.Payload)
+			payload.ContentSHA256.Value == nil || payload.ParentIssueKey == nil || *payload.ParentIssueKey != f.Parent.Key {
+			t.Fatalf("unexpected approval event: %s", served)
 		}
 		delete(wantVersions, payload.ArtifactID)
 	}
@@ -55,16 +63,16 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 	if draft.Artifact.ID != verification.Artifact.ID || draft.Version.Number != 3 {
 		t.Fatalf("later draft = %s v%d, want %s v3", draft.Artifact.ID, draft.Version.Number, verification.Artifact.ID)
 	}
-	approval := apitest.ReadApproval(t, f.Rig.Handler, draft.Artifact.ID).Approval
+	document := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+draft.Artifact.ID, nil, "alice")
+	apitest.RequireTaken(t, "read the drafted document", document, http.StatusOK)
+	approval := apitest.DecodeBody[core.ArtifactRead](t, document).Approval
 	if approval == nil || approval.State != "stale" || approval.LatestVersion != 3 || approval.Version == nil || *approval.Version != 2 {
 		t.Fatalf("approval after the draft = %+v, want approved v2 beneath draft v3", approval)
 	}
 	f.RequireReview(t, draft.Artifact.ID, 2)
 	f.RequireNoAsk(t, child.Key)
 
-	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/results", nil, "alice")
-	apitest.RequireTaken(t, "read the child's checks", read, http.StatusOK)
-	checks := apitest.DecodeBody[core.IssueCheckResultsForTest](t, read).Checks
+	checks := testserver.ReadChecksV2(t, f.Rig.Handler, child.Key).Checks
 	if len(checks) != 1 || checks[0].BlockID != "carried" || checks[0].Version != 2 || checks[0].Text != apitest.ParentApprovalReadCheck {
 		t.Fatalf("checks after the draft = %+v, want only the approved v2 check", checks)
 	}
@@ -86,15 +94,71 @@ func TestTheFormerParentApprovalDoesNotAuthorizeTheChild(t *testing.T) {
 	newParent := apitest.AsOfIssue(t, f.Rig.Handler, map[string]any{"project": apitest.BrokerTestProject, "title": "Report the archive location"})
 	changed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": newParent.Key}, "alice")
 	apitest.RequireTaken(t, "move the approved child under a different parent", changed, http.StatusOK)
-	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/issues/"+child.Key+"/results", nil, "alice")
-	apitest.RequireTaken(t, "read checks after changing the parent", read, http.StatusOK)
-	checks := apitest.DecodeBody[core.IssueCheckResultsForTest](t, read).Checks
+	checks := testserver.ReadChecksV2(t, f.Rig.Handler, child.Key).Checks
 	if len(checks) != 1 || checks[0].Version != 2 || checks[0].Text != parentApprovalDraftCheck {
 		t.Fatalf("checks after changing the parent = %+v, want latest v2, not the former parent's v1", checks)
 	}
 	ask := apitest.RequestApproval(t, f.Rig.Handler, child.PrimaryArtifactID)
 	if ask.Approval.Version != 1 || ask.Approval.RequestedVersion != 1 {
 		t.Fatalf("approval request after changing the parent = %+v, want a person to review spec v1", ask)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestAnApprovalThatWaitedIsJudgedByTheParentThatItsIssueHasThen(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewParentApprovalFixture(t)
+	child := f.Child(t, f.ParentRequirementRef())
+	verification := f.Verification(t, child.Key, f.Check("new-check", apitest.ParentApprovalReadCheck))
+	newParent := apitest.AsOfIssue(t, f.Rig.Handler, map[string]any{"project": apitest.BrokerTestProject, "title": "Report the archive location"})
+	f.PublishArchitect(t, newParent.Key, apitest.ParentApprovalChildSession)
+	holder := apitest.HoldKeyOwner(t, f.Rig.Database, child.Key)
+	defer holder.Release()
+	wait := func(what string, send func(handler http.Handler) *httptest.ResponseRecorder) <-chan *httptest.ResponseRecorder {
+		t.Helper()
+		handler, pid := testserver.OneConnectionHandler(t, f.Rig.Deps)
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- send(handler) }()
+		if answer, early := storetest.WaitForQueuedBehind(t, holder.Tx, pid, answered); early {
+			t.Fatalf("%s answered %d %s before it waited for %s", what, answer.Code, answer.Body, child.Key)
+		}
+		return answered
+	}
+	approval := func(token string) func(handler http.Handler) *httptest.ResponseRecorder {
+		return func(handler http.Handler) *httptest.ResponseRecorder {
+			beside, rig := f, *f.Rig
+			rig.Handler, beside.Rig = handler, &rig
+			return beside.Approve(t, child.Key, token, map[string]any{"verification_version": 1})
+		}
+	}
+
+	moved := wait("the move under another parent", func(handler http.Handler) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"parent": newParent.Key}, "alice")
+	})
+	former := wait("the approval by the former parent's architect", approval(apitest.ParentApprovalOwnerToken))
+	present := wait("the approval by the new parent's architect", approval(apitest.ParentApprovalChildToken))
+	holder.Release()
+
+	apitest.RequireTaken(t, "the move under another parent", testwait.Receive(t, "the move under another parent", moved), http.StatusOK)
+	refused := testwait.Receive(t, "the approval by the former parent's architect", former)
+	apitest.RequireTaken(t, "the approval by the former parent's architect", refused, http.StatusForbidden)
+	if code, _ := testserver.RefusalOf(t, refused); code != "PARENT_APPROVER_REQUIRED" {
+		t.Errorf("the former parent's architect is refused with %q, want PARENT_APPROVER_REQUIRED", code)
+	}
+	apitest.RequireTaken(t, "the approval by the new parent's architect",
+		testwait.Receive(t, "the approval by the new parent's architect", present), http.StatusCreated)
+	reviews := apitest.ListReviews(t, f.Rig.Handler, verification.Artifact.ID)
+	if len(reviews) != 1 || reviews[0].Actor.ID != apitest.ParentApprovalChildSession || reviews[0].ParentIssueKey == nil || *reviews[0].ParentIssueKey != newParent.Key {
+		t.Errorf("the reviews of the child's Verification are %+v, want only the one by the architect of %s", reviews, newParent.Key)
+	}
+	approved := 0
+	for _, event := range apitest.IssueEvents(t, f.Rig.Handler, child.Key) {
+		if event.Type == "artifact.approved" {
+			approved++
+		}
+	}
+	if approved != 1 {
+		t.Errorf("the child has %d artifact.approved events, want one: a refused approval stores nothing", approved)
 	}
 }
 
@@ -360,6 +424,106 @@ func TestRestoringApprovedTextDoesNotCarryAParentReview(t *testing.T) {
 	f.RequireReview(t, first.Artifact.ID, 1)
 }
 
+const parentApprovalQueueNote = "Queue the pull request once the check passes.\n"
+
+// requireParentApprovalCarried asserts that the document reads approved at version, by the
+// parent's approval of approvedVersion carried to it, with no ask and no review asked of anyone.
+func requireParentApprovalCarried(t *testing.T, handler http.Handler, parent, artifactID string, approvedVersion, version int) {
+	t.Helper()
+	approval := apitest.ReadApproval(t, handler, artifactID).Approval
+	if approval == nil || approval.State != "approved" || approval.LatestVersion != version || approval.Version == nil || *approval.Version != version {
+		t.Fatalf("approval of %s = %+v, want approved at its latest version %d", artifactID, approval, version)
+	}
+	reviews := apitest.ListReviews(t, handler, artifactID)
+	if len(reviews) == 0 {
+		t.Fatalf("%s holds no review, want the parent's approval carried to v%d", artifactID, version)
+	}
+	carried := reviews[0]
+	if carried.Version != version || carried.State != "approved" || carried.Kind != "parent_owner" || carried.AskID != nil ||
+		carried.CarriesVersion == nil || *carried.CarriesVersion != approvedVersion ||
+		carried.ParentIssueKey == nil || *carried.ParentIssueKey != parent {
+		t.Fatalf("newest review of %s = %+v, want the parent's approval of v%d carried to v%d", artifactID, carried, approvedVersion, version)
+	}
+}
+
+func TestAParentApprovalCarriesOverARenamedTestAndMovedQueueInstructions(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewParentApprovalFixture(t)
+	child := f.Child(t, f.ParentRequirementRef())
+	approved := f.Check("read-check", apitest.ParentApprovalReadCheck)
+	renamed := strings.Replace(approved, `run="Read the archive entry."`, `run="Run the renamed archive entry test."`, 1)
+	if renamed == approved {
+		t.Fatalf("the fixture check holds no run to rename: %s", approved)
+	}
+	first := f.Verification(t, child.Key, parentApprovalQueueNote+"\n"+approved)
+	apitest.RequireTaken(t, "parent approves the Verification", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken,
+		map[string]any{"verification_version": 1}), http.StatusCreated)
+
+	for _, edit := range []struct {
+		name, text string
+		version    int
+	}{
+		{"the check's run names a renamed test", parentApprovalQueueNote + "\n" + renamed, 2},
+		{"the queue instructions move below the check", renamed + "\n" + parentApprovalQueueNote, 3},
+	} {
+		next := f.Verification(t, child.Key, edit.text)
+		if next.Artifact.ID != first.Artifact.ID || next.Version.Number != edit.version {
+			t.Fatalf("%s: upload = %s v%d, want %s v%d", edit.name, next.Artifact.ID, next.Version.Number, first.Artifact.ID, edit.version)
+		}
+		requireParentApprovalCarried(t, f.Rig.Handler, f.Parent.Key, first.Artifact.ID, 1, edit.version)
+		if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != edit.version {
+			t.Fatalf("%s: reviews = %+v, want the parent's approval and one carry for each later version", edit.name, reviews)
+		}
+		f.RequireNoAsk(t, child.Key)
+	}
+
+	weaker := f.Verification(t, child.Key, strings.Replace(f.Check("read-check", parentApprovalDraftCheck), `run="Read the archive entry."`, `run="Run the weaker test."`, 1)+"\n"+parentApprovalQueueNote)
+	approval := apitest.ReadApproval(t, f.Rig.Handler, first.Artifact.ID).Approval
+	if weaker.Version.Number != 4 || approval == nil || approval.State != "stale" || approval.Version == nil || *approval.Version != 3 {
+		t.Fatalf("approval after a version that renames the test and changes the check's words = %+v (v%d), want v3 approved beneath v4", approval, weaker.Version.Number)
+	}
+	response := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 4})
+	apitest.RequireTaken(t, "a changed check still needs a person beside a renamed test", response, http.StatusConflict)
+	if code, _ := testserver.RefusalOf(t, response); code != "PARENT_APPROVAL_NEEDS_PERSON" {
+		t.Fatalf("parent approval of the changed check returned %q, want PARENT_APPROVAL_NEEDS_PERSON", code)
+	}
+	if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 3 || reviews[0].Version != 3 {
+		t.Fatalf("reviews after the refusal = %+v, want the parent's approval carried to v3 alone", reviews)
+	}
+}
+
+func TestAParentApprovalCarriesOverMovedSpecProseAndNotAChangedRequirement(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewParentApprovalFixture(t)
+	child := f.Child(t, f.ParentRequirementRef())
+	requirement := fmt.Sprintf(":::requirement{#read-title}\nRead the title of an archive entry. [Parent requirement](%s)\n:::\n", f.ParentRequirementRef())
+	const prose = "## Queue\n\nQueue the pull request once its checks pass.\n"
+	upload := func(text string, version int) {
+		t.Helper()
+		next := apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, "spec.md", text)
+		if next.Artifact.ID != child.PrimaryArtifactID || next.Version.Number != version {
+			t.Fatalf("spec upload = %s v%d, want %s v%d", next.Artifact.ID, next.Version.Number, child.PrimaryArtifactID, version)
+		}
+	}
+	upload(prose+"\n"+requirement, 2)
+	apitest.RequireTaken(t, "parent approves the spec", f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{
+		"spec_version": 2, "divides": map[string]string{"read-title": f.ParentRequirementRef()},
+	}), http.StatusCreated)
+
+	upload(requirement+"\n"+prose, 3)
+	requireParentApprovalCarried(t, f.Rig.Handler, f.Parent.Key, child.PrimaryArtifactID, 2, 3)
+	f.RequireNoAsk(t, child.Key)
+
+	upload(strings.Replace(requirement, "Read the title of an archive entry.", "Read the title and the date of an archive entry.", 1)+"\n"+prose, 4)
+	approval := apitest.ReadApproval(t, f.Rig.Handler, child.PrimaryArtifactID).Approval
+	if approval == nil || approval.State != "stale" || approval.LatestVersion != 4 || approval.Version == nil || *approval.Version != 3 {
+		t.Fatalf("approval after a changed requirement = %+v, want v3 approved beneath v4", approval)
+	}
+	if reviews := apitest.ListReviews(t, f.Rig.Handler, child.PrimaryArtifactID); len(reviews) != 2 {
+		t.Fatalf("reviews after a changed requirement = %+v, want the parent's approval and its carry to v3 alone", reviews)
+	}
+}
+
 func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewParentApprovalFixture(t)
@@ -398,7 +562,10 @@ func TestParentApprovalJSONRequiresAValidShape(t *testing.T) {
 
 func TestParentApprovalOpenAPIDescribesItsRequiredShape(t *testing.T) {
 	t.Parallel()
-	schema := testserver.NewTourContract(t).SchemaAt(t, "components", "schemas", "ParentApprovalInput")
+	schema, err := testserver.NewTourContract(t).CompileAt("components", "schemas", "ParentApprovalInput")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		body string
 		want bool
@@ -635,7 +802,7 @@ func TestParentApprovalLeavesBothPersonsApprovalRequestsOpen(t *testing.T) {
 		"divides": map[string]string{"read-title": f.ParentRequirementRef()},
 	})
 	apitest.RequireTaken(t, "record reviews without resolving either person's request", response, http.StatusCreated)
-	recorded := apitest.DecodeBody[api.ParentApprovalResponseForTest](t, response).Reviews
+	recorded := apitest.DecodeBody[issues.ParentApprovalResponseForTest](t, response).Reviews
 	if len(recorded) != 2 || recorded[0].ArtifactID != child.PrimaryArtifactID ||
 		recorded[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("response reviews = %+v, want one review of each submitted document", recorded)

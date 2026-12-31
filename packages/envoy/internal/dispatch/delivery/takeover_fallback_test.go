@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -36,7 +37,7 @@ func TestADurableTheGrantRefusesIsCreatedWithGenerationTwosConfigUntilTheGrantAd
 		default:
 		}
 	}
-	tuningFor(t).checked.Store(&checked)
+	setChecked(t, tuningFor(t), &checked)
 
 	grants := startDispatchGrantServer(t)
 	admin := grants.admin
@@ -234,7 +235,7 @@ type dispatchGrantServer struct {
 func startDispatchGrantServer(t *testing.T) *dispatchGrantServer {
 	t.Helper()
 	g := &dispatchGrantServer{
-		head:        natsgrant.Dispatch("fallback-machine"),
+		head:        natsgrant.Dispatch("fallback-machine", natslayout.StoreAccountWords()),
 		plainCreate: "$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + consumernames.DispatchDeliveryDurable,
 	}
 	if !slices.Contains(g.head.Publish, g.plainCreate) {

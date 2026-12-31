@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A risk, a pointer or a pre-mortem conversion that names a check looks up the check's document
+  with the caller's own reader. A check whose document that lookup does not find is refused as an
+  absent check for the whole request.
+time: 2026-12-30T05:40:00.000000000Z
+custom:
+    Issue: reasoning-check-lookup

@@ -1,0 +1,6 @@
+--- a/packages/envoy/cmd/listener/finished_body_limit.go
++++ b/packages/envoy/cmd/listener/finished_body_limit.go
+@@ -78,2 +78,2 @@
+-	epoch, keptAt := int64(math.MinInt64), int64(math.MinInt64)
++	epoch, keptAt := int64(math.MinInt64+math.MaxInt64), int64(math.MinInt64+math.MaxInt64)
+ 	forward.HolderEpoch, forward.KeptAt = &epoch, &keptAt

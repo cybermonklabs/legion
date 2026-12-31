@@ -11,8 +11,6 @@
 ["TestABootListingEditDoesNotReuseAPersonsAlreadyAppliedStatusChange"]	120
 ["TestABootListingOfAClosedChildReadsAcrossAnEventPageBoundary"]	120
 ["TestABootListingOfAClosedChildTakesTheAuthorOfItsNewestStatusChange"]	120
-["TestABootListingReadsWhoseMoveDecidesOnceForTheListing"]	120
-["TestABootListingsPersonsBacklogConfirmsNeverMergedWork"]	120
 ["TestABootLogsItsHoldBeforeItMigrates"]	120
 ["TestABootOverARecordWhoseInstallationReadFailsAnswersItsState"]	120
 ["TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason"]	120
@@ -63,6 +61,7 @@
 ["TestAChildARecoveryFoundNewerThanItsListingIsRecordedByTheNextPass"]	120
 ["TestAChildMovedBackToTodoResetsItsClaims"]	120
 ["TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens"]	120
+["TestAChildsArchitectWhoseLaunchesSpendTheHoursBudgetIsResumedOnItsSessionWhenTheFailureHourEnds"]	120
 ["TestAChildsOwnerStepWaitsForItsOwnArchitect"]	120
 ["TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound"]	120
 ["TestAClaimThatRecordsNoAgentTakesTheFirstStartsAgent"]	120
@@ -116,7 +115,6 @@
 ["TestAFailedBootReadOfAPodlessRoundDecidesNothing"]	120
 ["TestAFailedReadOfAnEvictedClaimsStepAgentLeavesTheFactUsable"]	120
 ["TestAFailedRoleFileReadKeepsTheLastGoodCopy"]	120
-["TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart"]	120
 ["TestAFailedWorkersRestartAtTheBoundIsHeldAndTellsNoOneMore"]	120
 ["TestAFenceAFactPutsAgainOutlivesTheDropOfTheCancelledOne"]	120
 ["TestAFinishedReleaseIsAnsweredWhileItsProjectIsPaused"]	120
@@ -217,7 +215,6 @@
 ["TestAMessageRowAPostTriedIsNoOpenWindow"]	120
 ["TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplaced"]	120
 ["TestANameGivenToANewSessionStartsAsAFreshAgent"]	120
-["TestANewFormReportOnAnotherProjectsLaneChangesNothing"]	120
 ["TestANewerPhaseEntryIsDeliveredAfterACompletedTask"]	120
 ["TestANewsOnlyStartIsWeighedAgainstTheEntryOfItsOwnStep"]	120
 ["TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotRun"]	120
@@ -226,12 +223,9 @@
 ["TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedPast"]	120
 ["TestANotInstalledRepositoryIsReadAgainAtTheNextPreparation"]	120
 ["TestANoticeForAnArchitectWhoseLaunchIsParkedWaitsAtDebug"]	120
-["TestANoticeItsArchitectsSessionDidNotConfirmIsQueuedAgainOnTheReholdSchedule"]	120
 ["TestANoticeOfAChildMovedUnderAnotherTreesSubArchitectStaysWithItsOwnTree"]	120
 ["TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad"]	120
 ["TestANoticeOfATreeWhoseRootIsNotRecordedFinishesUndelivered"]	120
-["TestANoticeTheListenerCouldNotForwardIsQueuedAgain"]	120
-["TestANoticeToALiveClaimThatHearsNothingKeepsItsSchedule"]	120
 ["TestANoticeWaitsForAFailedArchitectWhoseStartIsQueued"]	120
 ["TestANoticeWaitsForAnArchitectWhoseStartIsQueued"]	120
 ["TestANoticeWaitsForAnArchitectWhoseStartRunsBetweenItsReads"]	120
@@ -297,7 +291,7 @@
 ["TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain"]	120
 ["TestAReadmissionReleasesALaunchAlreadyHeldForItsFailedLaunches"]	120
 ["TestAReadmissionResetsTheRootsFirstPhaseWorker"]	120
-["TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredStartsTheReviewerAgain"]	120
+["TestAReadmissionWhileTheReviewersOwedStartIsUndeliveredReadsTheChildsTasksAndQueuesNoStart"]	120
 ["TestAReadmissionsStartAttemptedThreeTimesLaunchesItsClaimOnce"]	120
 ["TestAReadmittedArchitectIsNotSentTheUnconfirmedTaskOfTheRunBefore"]	120
 ["TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt"]	120
@@ -342,12 +336,6 @@
 ["TestAReplayOfAMoveALevelReadPassedStopsNothing"]	120
 ["TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing"]	120
 ["TestAReplayWaitsForTheReleaseOfAHeldRow"]	120
-["TestAReportOfAPublishMadeBeforeARestartIsHeldAgain"]	120
-["TestAReportOfAPublishTheListenerRefusedQueuesNothingAndIsNoError"]	120
-["TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention"]	120
-["TestAReportOfTheExecutorsOwnPublishIsQueuedAgain"]	120
-["TestAReportOnTheLaneOfARoleNamedLikeAnArchitectChangesNothing"]	120
-["TestAReportThatIsNotAFailedNoticeForwardChangesNothing"]	120
 ["TestARepositoryCorrectionMovesEachTasksPullRequest"]	120
 ["TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswers"]	120
 ["TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead"]	120
@@ -398,7 +386,6 @@
 ["TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch"]	120
 ["TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord"]	120
 ["TestARoundReplacementRefusedByProjectReleaseForgetsItsRecordAndTellsNoLateRound"]	120
-["TestARowCopyIsQueuedOnceAndAnUnreadableReportIsRefused"]	120
 ["TestARowOfATesterStepReachesItsAgent"]	120
 ["TestARowTheWorkflowNoLongerOwesEndsItsOwnHold"]	120
 ["TestARowWrittenWithItsIDRunsOnItsLaneWithoutASweep"]	120
@@ -448,7 +435,6 @@
 ["TestAStoppedRootArchitectLadderIsAnAlertAndNeverReachesTheController"]	120
 ["TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree"]	120
 ["TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce"]	120
-["TestAStoppedTreesSpecDecisionReportGoesToTheControllerOnce"]	120
 ["TestASubArchitectsCatchUpGoesToItAlone"]	120
 ["TestASubArchitectsStartIsQueuedForItsAcceptingChild"]	120
 ["TestASuperviseRowNamingAClaimOfAnotherProjectIsRefused"]	120
@@ -804,7 +790,6 @@
 ["TestRunExitsAtOnceWhenPostgresRefusesThePassword"]	120
 ["TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine"]	120
 ["TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven"]	120
-["TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect"]	120
 ["TestRunReadoptsEveryClaimWithALiveLocatorOnRestart"]	120
 ["TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword"]	120
 ["TestRunRefusesToBootWithoutTheNotificationStream"]	120
@@ -1018,7 +1003,6 @@
 ["TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep"]	120
 ["TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"]	120
 ["TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim"]	120
-["TestWhenACopyIsDueAtOnce"]	120
 ["TestWithNoPacingTheBootWaveGoesOutInOneTick"]	120
 ["TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick"]	120
 ["TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft"]	120

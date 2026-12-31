@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -93,7 +94,7 @@ func roundTripGroupOf(read roundTripRead, atCut bool) roundTripGroup {
 		return roundTripInboxGroup
 	}
 	switch read.row.pattern {
-	case apitest.SingleAskRoute, apitest.V2AskRoute, apitest.IssueAsksRoute, apitest.V2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute:
+	case apitest.SingleAskRoute, v2AskRoute, apitest.IssueAsksRoute, apitest.V2IssueAsksRoute, artifactAsksRoute, v2ArtifactAsksRoute:
 		return roundTripAskGroup
 	default:
 		return roundTripThreadGroup
@@ -141,7 +142,7 @@ func TestTheInboxReadsSendEachStageInOneRoundTrip(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheFirstPartOfTheRoundTripCorpusHoldsItsRepliesAndWordingsAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, 1)
-	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
 	apitest.RequireSeedCount(t, "long-ask replies", len(read.Replies), 1000)
 	apitest.RequireSeedCount(t, "long-ask edits", len(read.Edits), 1000)
 	comments := apitest.RoundTripSeedRead[core.CommentReadForTest](t, handler, at("/api/v1/comments/"+corpus.comment))
@@ -164,7 +165,7 @@ func TestTheSecondPartOfTheRoundTripCorpusHoldsItsAsksAtACut(t *testing.T) {
 //nolint:paralleltest // a parallel case would wait for the serial ones, and the fill would land in the first of them.
 func TestTheThirdPartOfTheRoundTripCorpusHoldsItsAnswersAtACut(t *testing.T) {
 	handler, corpus, at := openRoundTripCorpusPartAtACut(t, 1000, len(roundTripCorpusParts))
-	read := apitest.RoundTripSeedRead[core.AskReadForTest](t, handler, at("/api/v1/asks/"+corpus.ask))
+	read := apitest.RoundTripSeedRead[askroutes.AskRead](t, handler, at("/api/v1/asks/"+corpus.ask))
 	apitest.RequireSeedCount(t, "long-ask answers", len(read.Answers), 1000)
 }
 
@@ -313,8 +314,7 @@ func testRoundTripReads(t *testing.T, atCut bool, group roundTripGroup) {
 					})
 				case roundTripNoReplies:
 					t.Run(string(read.extra), func(t *testing.T) {
-						seed, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
-						testRoundTripAsksWithoutReplies(t, rig, seed, n, when, table, counts)
+						testRoundTripAsksWithoutReplies(t, rig, n, when, table, counts)
 					})
 				case roundTripDeletedPosts:
 					t.Run(string(read.extra), func(t *testing.T) {
@@ -362,11 +362,13 @@ func testRoundTripLimitedMember(t *testing.T, rig testserver.ReadWireRig, corpus
 	}
 }
 
-func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, seed http.Handler, n int, when string, table *strings.Builder, counts map[string]readCounts) {
+func testRoundTripAsksWithoutReplies(t *testing.T, rig testserver.ReadWireRig, n int, when string, table *strings.Builder, counts map[string]readCounts) {
 	t.Helper()
+	seed, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: rig.Database, Settle: time.Hour})
 	question := func(i int) []string { return []string{fmt.Sprintf("Question %04d without a reply?", i)} }
 	issue := apitest.CreateInteractionIssue(t, seed, "RBARE", "Asks without replies", "Scale fixture.").Key
 	ask := apitest.CreateAnswerListAsk(t, seed, issue, question(0)[0])
+	testserver.AwaitBackgroundWrites(t, served)
 	copyRoundTripUnit(t, rig.Database, roundTripUnit{ids: []string{ask.ID}, tokens: question(0)}, 1, n, question)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	names, descriptions := testserver.RoundTripStatementNames(t, cut)

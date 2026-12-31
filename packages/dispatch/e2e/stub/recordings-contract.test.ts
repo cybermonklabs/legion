@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   AskResolutionSchema,
@@ -12,16 +13,20 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { TREE_HOLDERS, TREE_PAIR_KINDS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
-  captureReads,
+  type CapturedReads,
+  capturedReads,
   type Har,
   type HarEntry,
   normalise,
+  READS_ROUTE,
+  type ReplayedAnswer,
+  readAloneFromItsBatch,
   recordable,
   recordedWrite,
+  retargeted,
 } from "../stub/recording";
 import {
   familyOf,
@@ -29,6 +34,148 @@ import {
   recordingsDirectory,
   recordingsUnder,
 } from "../stub/recordings";
+
+const SHARED_TREE_PAIRS: readonly string[] = [
+  "AcceptSuggestionResponse.body",
+  "AgentConversationMessage.body",
+  "ArchitectureComponentRead.prose",
+  "ArchitectureTreeNoneRead.reason",
+  "ArtifactApprovalWithTrees.reason",
+  "ArtifactReviewRead.reason",
+  "ArtifactVersionText.markdown",
+  "AskAnswerWithTrees.selected",
+  "AskAnswerWithTrees.text",
+  "AskEditPreviousWithTrees.question",
+  "AskOptionWithTrees.description",
+  "AskOptionWithTrees.label",
+  "AskResolutionWithTrees.reason",
+  "BlockPinRead.text",
+  "BroadcastCreated.body",
+  "BroadcastRead.body",
+  "BroadcastSummary.body",
+  "Candidate.first_line",
+  "CheckResult.observed",
+  "CommentWithTrees.body",
+  "CommentWriteResponse.body",
+  "Decision.text",
+  "DecisionEntry.answer",
+  "DecisionEntry.text",
+  "GraphExcerptWithTrees.text",
+  "GraphNodeRead.text",
+  "IssueMessageResponse.body",
+  "ItemBlock.text",
+  "LensFinding.text",
+  "LensFindingRead.text",
+  "LensInvoked.verdict",
+  "LensKindRead.words",
+  "LensKindSourceRead.reference",
+  "LensKindSourceRead.standard",
+  "LensRead.verdict",
+  "LensReadKind.words",
+  "MessageReplyResult.body",
+  "MessageWithTrees.body",
+  "MyAnswerReply.body",
+  "MyAnswerRow.question",
+  "MyReplyReply.first_line",
+  "MyReplyRow.subject",
+  "MyReviewRow.reason",
+  "PersonNode.title",
+  "Priority.description",
+  "PriorityAct.value",
+  "PriorityRow.description",
+  "ReferenceTarget.name",
+  "ReferenceTargetPin.text",
+  "ReplyBlockWithTrees.text",
+  "RequirementCoverage.text",
+  "RiskRead.early_warning",
+  "RiskRead.heading",
+  "RiskRead.prevention",
+  "SearchResult.snippet",
+  "SessionAnswer.selected",
+  "SessionAnswer.text",
+  "SessionAnswerAsk.question",
+  "TextAsk.answer",
+  "TextAsk.selected",
+  "TextWordingWithTrees.body",
+  "WriteSuggestion.snippet",
+];
+
+const V1_ONLY_TREE_PAIRS: readonly string[] = [
+  "ArtifactText.markdown",
+  "AskMentionResponse.question",
+  "AskThreadRow.question",
+  "AskWithTrees.question",
+  "CheckBlock.text",
+  "ConstraintRead.measurement",
+  "ConstraintRead.reference",
+  "ConstraintRead.standard",
+  "ConstraintRead.taken_where",
+  "ConstraintRead.value",
+  "GraphExcerpt.text",
+  "InboxRow.question",
+  "IssueAskRow.question",
+  "IssueOpenAsk.question",
+  "OpenAsk.question",
+  "PostHistoryEntry.body",
+  "PremortemLens.verdict",
+  "PremortemRisk.early_warning",
+  "PremortemRisk.heading",
+  "PremortemRisk.prevention",
+  "ReferenceLink.name",
+  "ReferencedBy.excerpt",
+  "RiskWritten.early_warning",
+  "RiskWritten.heading",
+  "RiskWritten.prevention",
+];
+
+const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentMessageV2.body",
+  "ArtifactReferenceV2.excerpt",
+  "ArtifactV2.markdown",
+  "AskCreatedV2.question",
+  "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "AskThreadV2.question",
+  "AskV2.question",
+  "AskWriteV2.question",
+  "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
+  "CheckV2.text",
+  "CommentReadV2.body",
+  "CommentThreadLogItemV2.body",
+  "CommentWriteResponseWithWriteAdvice.body",
+  "GoingRequest.words",
+  "IssueMessageResponseWithWriteAdvice.body",
+  "IssueTreeAnswer.text",
+  "IssueTreeNode.text",
+  "MeInboxAsk.question",
+  "MessageReadV2.body",
+  "MessageThreadLogItemV2.body",
+  "MessageThreadV2.body",
+  "PostCorrectionV2.body",
+  "ReferenceRowV2.name",
+  "WorkflowAskRead.question",
+  "WorkflowIssueAskRead.question",
+];
+
+const TREE_PAIRS = {
+  dispatch: [...SHARED_TREE_PAIRS, ...V1_ONLY_TREE_PAIRS].sort(),
+  "dispatch-v2": [...SHARED_TREE_PAIRS, ...V2_ONLY_TREE_PAIRS].sort(),
+};
+
+const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
+  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
+};
+
+const TREE_HOLDERS: Readonly<Record<string, readonly string[]>> = {
+  answer: ["asks", "entries"],
+  description: ["options", "priorities"],
+  label: ["options"],
+  name: ["description_references", "linked_from", "links", "targets"],
+  reference: ["constraints", "sources"],
+  title: ["rows"],
+  value: ["constraints"],
+  verdict: ["lens", "lenses"],
+  words: ["kind", "lens_kinds"],
+};
 
 interface OpenApiDocument {
   components?: { schemas?: Record<string, unknown> };
@@ -641,6 +788,50 @@ const MINTED = {
   token: "dsp_planted_0123456789abcdef",
 };
 
+async function capturing(quietMs?: number, captured: CapturedReads = capturedReads(quietMs)) {
+  let handle: ((route: Route) => Promise<unknown>) | undefined;
+  const page = {
+    route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+      handle = handler;
+    },
+  };
+  await captured.capture(page as unknown as Pick<Page, "route">);
+  const send = async (method: string, url: string, answer: unknown, answeredAt?: Promise<void>) => {
+    let outcome = "";
+    const route = {
+      abort: async () => {
+        outcome = "abort";
+      },
+      continue: async () => {
+        outcome = "continue";
+      },
+      fetch: async () => {
+        await answeredAt;
+        return {
+          body: async () => Buffer.from(JSON.stringify(answer)),
+          headers: () => ({ "content-type": "application/json" }),
+          headersArray: () => [{ name: "content-type", value: "application/json" }],
+          status: () => 200,
+          statusText: () => "OK",
+        };
+      },
+      fulfill: async () => {
+        outcome = "fulfill";
+      },
+      request: () => ({
+        headersArray: async () => [],
+        headerValue: async () => "application/json",
+        method: () => method,
+        postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+        url: () => url,
+      }),
+    };
+    await handle?.(route as unknown as Route);
+    return outcome;
+  };
+  return { captured, send };
+}
+
 describe("every committed recording answers what the generated contract declares", () => {
   test("there is at least one recording to check", () => {
     expect(files.length).toBeGreaterThan(0);
@@ -738,6 +929,12 @@ describe("every committed recording answers what the generated contract declares
       ],
       ["a check state's reason word", changed, "payload.reason", true],
       [
+        "an empty check state reason",
+        { ...changed, payload: { reason: "" } },
+        "payload.reason",
+        true,
+      ],
+      [
         "a check state's written reason",
         { ...changed, payload: { reason: "the runner lost its disk" } },
         "payload.reason",
@@ -746,6 +943,12 @@ describe("every committed recording answers what the generated contract declares
       [
         "a check state word on a claim",
         { ...changed, type: "issue.claimed" },
+        "payload.reason",
+        false,
+      ],
+      [
+        "a check state word on a comment",
+        { ...changed, type: "comment.created" },
         "payload.reason",
         false,
       ],
@@ -759,15 +962,13 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("no layout recording replays an answer whose body it never read", () => {
-    const layout = [
-      "layout.stub.e2e.ts",
-      "issue-header-layout.stub.e2e.ts",
-      "inbox-approval-layout.stub.e2e.ts",
-    ].flatMap((spec) => {
-      const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
-      expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
-      return family;
-    });
+    const layout = ["issue-header-layout.stub.e2e.ts", "inbox-approval-layout.stub.e2e.ts"].flatMap(
+      (spec) => {
+        const family = files.filter((file) => recordingFamily(file) === familyOf(spec));
+        expect(family.length, `recordings for ${spec}`).toBeGreaterThan(0);
+        return family;
+      }
+    );
     const unread = layout.flatMap((file) =>
       (JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har).log.entries
         .filter(bodyUnread)
@@ -834,13 +1035,7 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("a recording run sends a mint and a /api/v2 write on unkept, and keeps the rest", async () => {
-    let handle: ((route: Route) => Promise<unknown>) | undefined;
-    const page = {
-      route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
-        handle = handler;
-      },
-    };
-    const captured = await captureReads(page as unknown as Pick<Page, "route">);
+    const { captured, send } = await capturing();
     const live = "http://127.0.0.1:4319";
     const done: string[] = [];
     for (const [method, path] of [
@@ -851,27 +1046,8 @@ describe("every committed recording answers what the generated contract declares
       ["GET", "/api/v1/me/agent-tokens"],
       ["PATCH", "/api/v1/issues/CORE-1"],
     ] as const) {
-      const answer = Buffer.from(JSON.stringify(method === "POST" ? MINTED : {}));
-      const route = {
-        abort: async () => done.push(`abort ${method} ${path}`),
-        continue: async () => done.push(`continue ${method} ${path}`),
-        fetch: async () => ({
-          body: async () => answer,
-          headers: () => ({ "content-type": "application/json" }),
-          headersArray: () => [{ name: "content-type", value: "application/json" }],
-          status: () => 200,
-          statusText: () => "OK",
-        }),
-        fulfill: async () => done.push(`fulfill ${method} ${path}`),
-        request: () => ({
-          headersArray: async () => [],
-          headerValue: async () => "application/json",
-          method: () => method,
-          postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
-          url: () => `${live}${path}`,
-        }),
-      };
-      await handle?.(route as unknown as Route);
+      const outcome = await send(method, `${live}${path}`, method === "POST" ? MINTED : {});
+      done.push(`${outcome} ${method} ${path}`);
     }
     expect(done).toEqual([
       "fulfill GET /api/v2/projects/CORE/issues?status=todo",
@@ -882,7 +1058,7 @@ describe("every committed recording answers what the generated contract declares
       "fulfill PATCH /api/v1/issues/CORE-1",
     ]);
     expect(
-      captured.log.entries.map(
+      captured.har.log.entries.map(
         ({ request }) => `${request.method} ${request.url.slice(live.length)}`
       )
     ).toEqual([
@@ -890,7 +1066,49 @@ describe("every committed recording answers what the generated contract declares
       "GET /api/v1/me/agent-tokens",
       "PATCH /api/v1/issues/CORE-1",
     ]);
-    expect(JSON.stringify(captured)).not.toContain(MINTED.token);
+    expect(JSON.stringify(captured.har)).not.toContain(MINTED.token);
+  });
+
+  test("a recording settles once the request a row left out as it ended is answered and kept", async () => {
+    const { captured, send } = await capturing(1);
+    const answer = Promise.withResolvers<void>();
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, answer.promise);
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries).toHaveLength(1);
+  });
+
+  test("a recording holds what each page of its row read, and settles once the last page is answered", async () => {
+    const { captured, send } = await capturing(1);
+    const another = await capturing(1, captured);
+    const answer = Promise.withResolvers<void>();
+    expect(await send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {})).toBe("fulfill");
+    const left = another.send(
+      "GET",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+      {},
+      answer.promise
+    );
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v1/issues/CORE-1",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+    ]);
+  });
+
+  test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {
+    const { captured, send } = await capturing(200);
+    const kept = captured.settled().then(() => captured.har.log.entries.length);
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, sleep(20));
+    expect(await kept).toBe(1);
+    expect(await left).toBe("fulfill");
   });
 
   test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {
@@ -909,6 +1127,75 @@ describe("every committed recording answers what the generated contract declares
         ({ request }) => `${request.method} ${new URL(request.url).pathname}`
       )
     ).toEqual(["GET /api/v2/projects/CORE/issues", "PATCH /api/v1/issues/CORE-1"]);
+  });
+
+  test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
+    const [ask, other] = ["/api/v1/asks/a", "/api/v1/asks/b"];
+    const batch = (...members: { body?: unknown; read: string; status: number }[]): HarEntry => {
+      const query = new URLSearchParams(members.map(({ read }) => ["read", read]));
+      const entry = answered("GET", `${recordedOrigin}${READS_ROUTE}?${query}`, 200, {
+        items: members,
+        limit: 50,
+        offset: 0,
+        total: members.length,
+      });
+      entry.response.headers = [
+        { name: "Content-Type", value: "application/json" },
+        { name: "Link", value: '<?offset=0>; rel="first"' },
+      ];
+      return entry;
+    };
+    const paged = (entry: HarEntry, page: string): HarEntry => ({
+      ...entry,
+      request: { ...entry.request, url: `${entry.request.url}&${page}` },
+    });
+    const failed = (entry: HarEntry): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, status: 500 },
+    });
+    const answering = (entry: HarEntry, items: unknown[]): HarEntry => ({
+      ...entry,
+      response: { ...entry.response, content: { text: JSON.stringify({ items }) } },
+    });
+    const alone = (path: string, entries: HarEntry[], method = "GET", origin = recordedOrigin) =>
+      readAloneFromItsBatch({ log: { entries } }, method, `${origin}${path}`);
+    const open = { body: { id: "a", state: "open" }, read: ask, status: 200 };
+    const gone = { body: { code: "NOT_FOUND" }, read: other, status: 404 };
+    const lost = { ...gone, read: ask };
+
+    expect(alone(ask, [batch(open, gone), batch(open)])).toEqual({
+      body: JSON.stringify(open.body),
+      headers: [{ name: "Content-Type", value: "application/json" }],
+      status: 200,
+    });
+    expect(alone(ask, [batch({ ...open, body: null })])?.body).toBe("null");
+    const unread = [paged(batch(gone), "limit=1"), batch(gone, gone), failed(batch(gone))];
+    expect(alone(ask, [batch(open), ...unread])?.body).toBe(JSON.stringify(open.body));
+    const settled = { ...open, body: { id: "a", state: "answered" } };
+    const [both, last] = [`${ask}\n${other}`, "/api/v1/asks/c"];
+    const crossed = answering(batch(open, { ...gone, read: both }, { ...gone, read: last }), [
+      open,
+      lost,
+      { ...gone, read: `${other}\n${last}` },
+    ]);
+    const refused: [string, ReplayedAnswer | undefined][] = [
+      ["members that match the names asked only when joined", alone(ask, [crossed])],
+      ["two batches that answer it differently", alone(ask, [batch(open), batch(settled)])],
+      ["a member the server refused", alone(other, [batch(open, gone)])],
+      ["a member the server answered, then refused", alone(ask, [batch(open), batch(lost)])],
+      ["a refusal beside a read named twice", alone(ask, [batch(open), batch(lost, gone, gone)])],
+      ["a refusal in a page by limit", alone(ask, [batch(open), paged(batch(lost), "limit=1")])],
+      ["a page that agrees", alone(ask, [batch(open), paged(batch(open), "offset=0")])],
+      ["a batch that failed whole", alone(ask, [batch(open), failed(batch(open, gone))])],
+      ["a member with no body", alone(ask, [batch({ read: ask, status: 200 })])],
+      ["a read no batch holds", alone("/api/v1/asks/c", [batch(open)])],
+      ["the same path with a query", alone(`${ask}?at=1`, [batch(open)])],
+      ["the same path with a bare question mark", alone(`${ask}?`, [batch(open)])],
+      ["a bare question mark before a fragment", alone(`${ask}?#top`, [batch(open)])],
+      ["a write", alone(ask, [batch(open)], "PATCH")],
+      ["a read of another origin", alone(ask, [batch(open)], "GET", "http://other.stub")],
+    ];
+    for (const [what, answer] of refused) expect(answer, what).toBeUndefined();
   });
 
   test("a recorded write answers only the body it was recorded with, each body its own answer", () => {
@@ -953,6 +1240,41 @@ describe("every committed recording answers what the generated contract declares
     expect(recordedWrite(har, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
     expect(recordedWrite(har, "PUT", url, bytes)?.status).toBe(200);
     expect(recordedWrite(har, "PUT", url, Buffer.from(postData.text))).toBeUndefined();
+  });
+
+  test("retargeting a recorded write preserves its literal request bytes", () => {
+    const live = "http://replay.example";
+    const path = "/api/v1/me/threads/thread-1/read";
+    const recordedUrl = `${recordedOrigin}${path}`;
+    const unrelatedUrl = `${recordedOrigin}.example${path}`;
+    const literal = JSON.stringify({ text: recordedOrigin });
+    const changed = JSON.stringify({ text: live });
+    const write = answered("PUT", recordedUrl, 202, { accepted: true });
+    const har: Har = {
+      log: {
+        entries: [
+          {
+            ...write,
+            request: {
+              ...write.request,
+              postData: { mimeType: "application/json", text: literal },
+            },
+          },
+          answered("DELETE", recordedUrl, 204, {}),
+          answered("DELETE", unrelatedUrl, 200, {}),
+        ],
+      },
+    };
+    const replayed = retargeted(JSON.stringify(har), live);
+    const url = `${live}${path}`;
+
+    expect(recordedWrite(replayed, "PUT", url, Buffer.from(changed))).toBeUndefined();
+    const answer = recordedWrite(replayed, "PUT", url, Buffer.from(literal));
+    expect(answer?.status).toBe(202);
+    expect(answer?.body.toString("utf8")).toBe('{"accepted":true}');
+    expect(recordedWrite(replayed, "DELETE", url, null)?.status).toBe(204);
+    expect(recordedWrite(replayed, "DELETE", url, Buffer.from("{}"))).toBeUndefined();
+    expect(recordedWrite(replayed, "DELETE", unrelatedUrl, null)?.status).toBe(200);
   });
 
   for (const file of files) {

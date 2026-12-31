@@ -3,7 +3,8 @@
 //
 // The runner is the program's client. It opens the agent's conversation, starts and stops its turns,
 // answers the Envoy plugin and the dispatch command on one Unix socket (package launcherwire), and
-// tells the daemon how each turn ended. The launcher, the program, the daemon and the network can
+// tells the daemon how each turn ended. More ACP clients join the conversation on a socket of their
+// own (package acphub). The launcher, the program, the daemon and the network can
 // each end at any moment. What must survive that is in the agent's journal and in the directory of
 // its saved requests, and the runner saves it there before it acts on it.
 //
@@ -21,24 +22,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
+	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 const (
 	retryDelay   = 5 * time.Second
 	killTimeout  = 10 * time.Second
+	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
+	savedTimeout = 4 * time.Second
+	leaveTimeout = 5 * time.Second
 )
 
 // Run runs the agent until ctx or the program ends, and returns when no process of the program is
@@ -46,6 +54,10 @@ const (
 // ErrProgramEnded when the program ended by itself, and does not start it again. Each other error is
 // from before the first call of Daemon.Changed: the agent did not start. It is journal.ErrInUse when
 // another launcher runs this agent. That one keeps its socket and its program.
+//
+// When the program ended by itself, Run returns only after each report that the agent saved has its
+// final answer, however long that takes: the next agent would do the work of such a report again. The
+// end of ctx also ends that wait, because Dispatch must not hold back an order to end the agent.
 //
 // When the journal could not be saved in time, the error also says of how many turns it lacks the end,
 // and Run returns that error after the end of ctx too. The next run ends the turn whose start is in the
@@ -55,21 +67,25 @@ const (
 // lives can write its prompt into the conversation after the runner has looked for it, and then the
 // message of that prompt is there twice.
 //
-// The socket listens before the program starts, and answers not-open until the conversation is open.
+// The agent's socket listens before the program starts, and answers not-open until the conversation is
+// open. The socket of the clients also listens then, and answers when the conversation is open. Both
+// files stay after Run: the caller removes the agent's with the directory of the start, and the next Run
+// replaces the clients'.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
-	return run(ctx, settings, program, host, daemon, func() (net.Listener, error) {
-		if err := os.Remove(settings.Socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
+		if err := rolefile.Remove(socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("remove the old socket: %w", err)
 		}
-		listener, err := net.Listen("unix", settings.Socket)
+		listener, err := net.Listen("unix", socket)
 		if err != nil {
-			return nil, fmt.Errorf("listen for the agent: %w", err)
+			return nil, fmt.Errorf("listen for the agent and its clients: %w", err)
 		}
+		listener.(*net.UnixListener).SetUnlinkOnClose(false)
 		return listener, nil
 	}, time.Now)
 }
 
-func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func() (net.Listener, error), now func() time.Time) error {
+func run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon, listen func(socket string) (net.Listener, error), now func() time.Time) error {
 	kept, err := journal.Open(settings.Journal, now)
 	if err != nil {
 		return err
@@ -82,16 +98,20 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if !kept.Locked() {
 		settings.Log.Warn("the file system has no locks, so nothing keeps a second launcher away from the journal", "journal", settings.Journal)
 	}
-	listener, err := listen()
+	listener, err := listen(settings.Socket)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("make the directory of the saved requests: %w", err)
+	var clients net.Listener = nobody{}
+	if settings.Clients != "" {
+		if clients, err = listen(settings.Clients); err != nil {
+			return err
+		}
 	}
-	if err := syncDirectory(filepath.Dir(settings.Saved)); err != nil {
-		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	defer func() { _ = clients.Close() }()
+	if err := makeSaved(settings.Saved); err != nil {
+		return err
 	}
 	r := &runner{
 		settings: settings,
@@ -103,10 +123,17 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		changed:  make(chan struct{}),
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
+		inserted: make(map[string]bool),
+		passed:   make(map[string]bool),
+		gotAt:    make(map[string]time.Time),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
-	err = r.run(ctx, listener)
+	if held, known := kept.Conversation(); known && held.ID == settings.Conversation {
+		r.items = r.heldItems()
+	}
+	r.hub = acphub.New(filepath.Dir(settings.Journal), asked{r}, settings.Log)
+	err = r.run(ctx, listener, clients)
 	return errors.Join(err, r.unsaved())
 }
 
@@ -117,6 +144,7 @@ type runner struct {
 	daemon   Daemon
 	log      *slog.Logger
 	journal  *journal.Journal
+	hub      *acphub.Hub
 	life     context.Context
 	poked    chan struct{}
 	lost     chan error
@@ -133,8 +161,10 @@ type runner struct {
 	session      *acpclient.Session
 	calls        calls
 	owed         string
+	wantsTask    bool
 	closing      bool
 	turn         *turn
+	past         int
 	queue        []*turn
 	work         *turn
 	unread       []*turn
@@ -143,16 +173,29 @@ type runner struct {
 	ended        []journal.End
 	unshown      map[string]*turn
 	untaken      map[string]bool
+	items        []*item
+	inserted     map[string]bool
+	running      []journal.Held
+	cut          []journal.Held
+	dead         bool
+	passed       map[string]bool
+	gotAt        map[string]time.Time
 }
 
-func (r *runner) run(ctx context.Context, listener net.Listener) error {
+func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
 	life, end := context.WithCancel(context.WithoutCancel(ctx))
 	r.life = life
 	defer r.watchers.Wait()
 	var work sync.WaitGroup
 	defer work.Wait()
 	defer func() { _ = listener.Close() }()
+	defer func() { _ = clients.Close() }()
 	defer end()
+	left := make(chan struct{})
+	work.Go(func() {
+		defer close(left)
+		r.hub.Serve(life, clients)
+	})
 
 	if err := r.recover(ctx); err != nil {
 		return err
@@ -162,10 +205,14 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	work.Go(func() { r.tell(telling) })
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
+	work.Go(func() { r.insert(life) })
+	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
-	if err == nil {
+	ran := err == nil
+	if ran {
+		work.Go(func() { r.ask(conn, r.session) })
 		err = r.watch(ctx, conn, exited)
 	}
 
@@ -174,7 +221,7 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	r.notify()
 	r.mu.Unlock()
 	if process != nil {
-		r.kill(process)
+		r.kill(process, conn)
 	}
 	if conn != nil {
 		_ = conn.Close()
@@ -183,12 +230,55 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 	time.AfterFunc(closeTimeout, end)
 	r.prompts.Wait()
 	r.interrupt()
+	saved, stopWaiting := context.WithTimeout(life, savedTimeout)
+	defer stopWaiting()
+	r.caughtUp(saved)
+	r.letGo(ctx, clients)
+	leave := time.After(leaveTimeout)
 	r.caughtUp(life)
 	r.tellOnce(life)
+	if ran {
+		r.tellReports(ctx)
+	}
+	select {
+	case <-left:
+	case <-leave:
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
 	return err
+}
+
+func (r *runner) letGo(ctx context.Context, clients net.Listener) {
+	reason := legionacp.EndedProgram
+	if ctx.Err() != nil {
+		reason = legionacp.EndedStopped
+	}
+	r.hub.Close(reason)
+	_ = clients.Close()
+}
+
+func (r *runner) tellReports(ctx context.Context) {
+	for failures := 1; r.owesReport(); failures++ {
+		if backoff.Sleep(ctx, backoff.Wait(retryDelay, failures)) != nil {
+			return
+		}
+		r.tellOnce(ctx)
+		r.telling.Lock()
+		r.passRefusalsOn(ctx)
+		r.telling.Unlock()
+	}
+}
+
+func (r *runner) owesReport() bool {
+	r.telling.Lock()
+	defer r.telling.Unlock()
+	requests, _ := r.savedRequests()
+	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
+		_, wait := saved.request.(launcherwire.SavedWait)
+		return !wait && !saved.answered || r.unheard(saved)
+	})
 }
 
 func (r *runner) recover(ctx context.Context) error {
@@ -205,6 +295,7 @@ func (r *runner) recover(ctx context.Context) error {
 			started:      open.Started,
 			shown:        r.journal.Message(open.Message).State == journal.MessageStarted,
 			ending:       &journal.Ending{Reason: launcherwire.EndReasonInterrupted},
+			told:         true,
 			done:         make(chan struct{}),
 		}
 		r.catchUp(ctx)
@@ -215,6 +306,7 @@ func (r *runner) recover(ctx context.Context) error {
 	} else {
 		r.calls = nil
 	}
+	r.wantsTask = r.journal.WantsTask()
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
@@ -250,10 +342,13 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	exited := make(chan error, 1)
 	go func() { exited <- process.Wait() }()
 
+	capabilities := r.program.Capabilities()
+	capabilities.Session = &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
-		Client:  acp.Implementation{Name: "legion", Version: "1"},
-		Handler: handler{r},
-		Log:     r.log,
+		Client:       acp.Implementation{Name: "legion", Version: "1"},
+		Capabilities: capabilities,
+		Handler:      handler{r},
+		Log:          r.log,
 	})
 	if err != nil {
 		return process, nil, exited, fmt.Errorf("connect to the agent program: %w", err)
@@ -262,7 +357,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
-	session, err := r.program.Open(ctx, conn, r.settings.Conversation, r.owes())
+	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
 	}
@@ -275,8 +370,13 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
+	r.daemon.Opened(r)
+	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions())
+	if !r.owes() {
+		r.calls = nil
+	}
 	for i := range r.calls {
-		r.calls[i].owed = r.owes()
+		r.calls[i].owed = true
 	}
 	if !r.owes() || !r.free() {
 		r.announce()
@@ -288,7 +388,7 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin("", interruptedPrompt(r.calls.open(), r.hasTask()))
+	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }
@@ -316,7 +416,7 @@ func (r *runner) gone(reason error) {
 	}
 }
 
-func (r *runner) kill(process Process) {
+func (r *runner) kill(process Process, conn *acpclient.Conn) {
 	for failures := 1; ; failures++ {
 		attempt, done := context.WithTimeout(r.life, killTimeout)
 		err := process.End(attempt)
@@ -326,6 +426,13 @@ func (r *runner) kill(process Process) {
 		}
 		r.log.Error("a process of the agent program is still there", "error", err)
 		_ = backoff.Sleep(r.life, backoff.Wait(time.Second, failures))
+	}
+	if conn != nil {
+		select {
+		case <-conn.Drained():
+		case <-time.After(drainTimeout):
+			r.log.Warn("the output of the agent program did not end with it, so its last lines can be missing")
+		}
 	}
 	if err := process.Close(); err != nil {
 		r.log.Debug("close the pipes of the agent program", "error", err)
@@ -342,7 +449,7 @@ func (r *runner) announce() {
 	if r.conversation == "" {
 		return
 	}
-	state := State{Conversation: r.conversation}
+	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
 	if r.turn != nil {
 		state.Turn = r.turn.id
 	}

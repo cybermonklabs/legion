@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type CommentCreatedState struct {
@@ -34,22 +34,18 @@ func CommentCreatedRow(t *testing.T, database *store.Store, commentID string) Co
 
 type ClaimedRole struct{}
 
-func (ClaimedRole) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "role-holder"}, nil
-}
-
-func (ClaimedRole) ReleaseExpiredRoleClaim(context.Context, string, string, time.Duration) (envoystore.ExpiredRoleClaimRelease, error) {
-	return envoystore.ExpiredRoleClaimSuperseded, nil
+func (ClaimedRole) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: "role-holder"}, nil
 }
 
 // Holder, EntryState and LastSeen are roles.SessionLookup: the holder is always a session that
 // registered just now, so every role route this fixture resolves reaches a live holder.
-func (ClaimedRole) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (ClaimedRole) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (ClaimedRole) EntryState(entry session.SessionEntry) session.State {
-	return session.StateOf(entry, time.Now(), session.LiveWindow, session.GoneHorizon)
+func (ClaimedRole) EntryState(entry roleresolution.SessionEntry) listenerwire.SessionState {
+	return roleresolution.Windows{}.EntryState(entry)
 }
 
 func (ClaimedRole) LastSeen(string) int64 { return time.Now().UnixMilli() }
@@ -77,7 +73,7 @@ func (p *RecordingOutboxPublisher) Probe(time.Duration) error { return nil }
 // PublishStoredAsync records the copy the outbox keeps on a role's kept lane as a published one:
 // the envelope's topic is the role's there too, so a keep shows as that role's topic. These
 // tests' roles are all held (claimedRole), so no copy of theirs is kept.
-func (p *RecordingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (p *RecordingOutboxPublisher) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(item)
 }
 

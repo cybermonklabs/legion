@@ -9,19 +9,20 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEvent, error) {
-	rows, err := db.Query(ctx, `
+func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, error) {
+	rows, err := deps.Store.Pool.Query(ctx, `
 		select e.id, e.issue_key, e.artifact_id::text, e.project_key,
 		       coalesce(e.project_key, i.project_key, ar.project_key, ''),
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
+		       `+access.AnyPrivateProjectSQL+`,
 		       coalesce(e.owed_keys = `+architectFactOnly+`, false)
 		from events e
 		left join issues i on i.key = e.issue_key
@@ -38,33 +39,46 @@ func readEvents(ctx context.Context, db store.Queryer, ids []int64) ([]*batchEve
 		var actor, payload []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.architectOnly); err != nil {
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.anyPrivate, &item.architectOnly); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-			return nil, err
-		}
-		item.reachesNobody = events.ReachesNobody(item.event.Type, payload)
+		item.event.Payload = storedPayload(deps, item.event, payload)
+		item.reachesNobody = events.ReachesNobody(item.event)
 		item.event, item.asksUnfollow = asPublished(item.event)
 		return item, nil
 	})
 }
 
-// SelectWriteDestinations reads where the stored events go, without publishing them.
-// It uses ctx for database reads and starts the caller's Envoy budget when it needs
-// session or role information.
+func storedPayload(deps Deps, event model.Event, stored []byte) any {
+	payload, err := model.DecodeEventPayload(event.Type, stored)
+	if err != nil {
+		deps.log().Error("dispatch outbox: decode event payload", "event_id", event.ID, "event_type", event.Type, "error", err)
+		return model.UndecodedEventPayload(stored)
+	}
+	return payload
+}
+
+// SelectWriteDestinations reads where the stored events ids go, without publishing them. It reads
+// session and role information within the context that envoy returns, and the database within
+// ctx. It asks for that context only when it needs session or role information. An event whose
+// payload does not decode gives an error beside the destinations that are known, its own and those
+// of the other events.
 func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, deps Deps, ids []int64) ([]model.WriteEventDestinations, error) {
-	items, err := readEvents(ctx, deps.Store.Pool, ids)
+	items, err := readEvents(ctx, deps, ids)
 	if err != nil {
 		return nil, err
 	}
 	if len(items) != len(ids) {
 		return nil, fmt.Errorf("read %d of %d write events", len(items), len(ids))
 	}
+	var failures []error
 	for _, item := range items {
+		if _, undecoded := item.event.Payload.(model.UndecodedEventPayload); undecoded {
+			failures = append(failures, fmt.Errorf("the payload of event %d (%s) does not decode, so whom else it reaches is unknown", item.event.ID, item.event.Type))
+		}
 		if item.event.Type == model.ControllerFeedEventType {
 			continue
 		}
@@ -99,7 +113,6 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 	}
 	resolved := prepareRecipientRoles(roleCtx, deps, want, found)
 	selected := make([]*destinations, len(items))
-	var failures []error
 	var routed []string
 	for index, item := range items {
 		if item.owner == "" {
@@ -157,7 +170,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				continue
 			}
 			resolution := resolved[dest.role]
-			forward := eventRoleForward(deps, item.event, dest.role, item.item, resolution)
+			forward := eventRoleForward(deps, item, dest.role, resolution)
 			recipient := model.WriteRecipient{Kind: "role", ID: dest.role, State: "routed"}
 			if forward.holder != "" {
 				recipient.SessionID = new(forward.holder)

@@ -14,9 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-var errMergeGroupNotRecorded = errors.New("the merge group event was not recorded for the merge-group cancel")
-
-func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contracts.Envelope, payload map[string]string) error {
+func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contracts.Envelope, payload map[string]string) (failures []error) {
 	repo := payload["repo"]
 	listed := func(entry cancel.Entry) bool { return strings.EqualFold(entry.Repo, repo) }
 	if !slices.ContainsFunc(in.cancels, listed) {
@@ -29,8 +27,8 @@ func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contract
 		return nil
 	}
 	if envelope.DedupeKey == "" || envelope.SourceEventID == "" {
-		return fmt.Errorf("the merge group envelope of %s names no dedupe key or no delivery GUID (dedupe_key %q, source_event_id %q), so the merge-group cancel cannot record it",
-			repo, envelope.DedupeKey, envelope.SourceEventID)
+		return []error{fmt.Errorf("%w: the merge group envelope of %s names no dedupe key or no delivery GUID (dedupe_key %q, source_event_id %q), so the merge-group cancel cannot record it",
+			errMalformedPayload, repo, envelope.DedupeKey, envelope.SourceEventID)}
 	}
 	receivedAt := time.Now()
 	for _, entry := range in.cancels {
@@ -43,19 +41,20 @@ func (in *Intake) recordMergeGroupCancel(ctx context.Context, envelope *contract
 			Reason: payload["reason"], IssuedAt: time.UnixMilli(envelope.IssuedAt),
 		}, receivedAt)
 		if err != nil {
-			return fmt.Errorf("%w: %w", errMergeGroupNotRecorded, err)
+			failures = append(failures, fmt.Errorf("record the merge group event for %s of %s: %w", entry.Workflow, entry.Repo, err))
+			continue
 		}
 		in.tuning.log.Info("dispatch delivery: recorded a merge group event for the merge-group cancel",
 			"record", recorded.String(), "repo", entry.Repo, "workflow", entry.Workflow, "action", action, "head_ref", headRef,
 			"head_sha", headSHA, "reason", payload["reason"], "delivery_guid", envelope.SourceEventID)
 	}
-	return nil
+	return failures
 }
 
-func (in *Intake) recordMergeGroupCancelRun(ctx context.Context, payload map[string]string) {
+func (in *Intake) recordMergeGroupCancelRun(ctx context.Context, payload map[string]string) (failures []error) {
 	repo, branch := payload["repo"], payload["head_branch"]
 	if !strings.HasPrefix("refs/heads/"+branch, cancel.QueueRefPrefix) {
-		return
+		return nil
 	}
 	file := path.Base(payload["path"])
 	for _, entry := range in.cancels {
@@ -66,17 +65,15 @@ func (in *Intake) recordMergeGroupCancelRun(ctx context.Context, payload map[str
 		attempt, attemptErr := strconv.ParseInt(payload["run_attempt"], 10, 32)
 		updated, updatedErr := time.Parse(time.RFC3339, payload["updated_at"])
 		if err := errors.Join(idErr, attemptErr, updatedErr); err != nil {
-			in.tuning.log.Warn("dispatch delivery: a workflow run's payload names no run, attempt or update time the merge-group cancel can record",
-				"repo", repo, "workflow", entry.Workflow, "run_id", payload["run_id"], "run_attempt", payload["run_attempt"],
-				"updated_at", payload["updated_at"], "error", err)
-			return
+			return []error{fmt.Errorf("%w: a workflow run of %s names no run, attempt or update time that the merge-group cancel can record: %w",
+				errMalformedPayload, repo, err)}
 		}
 		if _, err := cancel.RecordRun(ctx, in.pool, cancel.RunRecord{
 			Repo: entry.Repo, Workflow: entry.Workflow, ID: runID, Attempt: int(attempt), Event: payload["event"],
 			HeadBranch: branch, HeadSHA: payload["head_sha"], Status: payload["status"], UpdatedAt: updated,
 		}, time.Now()); err != nil {
-			in.tuning.log.Warn("dispatch delivery: a workflow run was not recorded for the merge-group cancel",
-				"repo", entry.Repo, "workflow", entry.Workflow, "run_id", runID, "status", payload["status"], "error", err)
+			failures = append(failures, fmt.Errorf("record run %d of %s of %s for the merge-group cancel: %w", runID, entry.Workflow, entry.Repo, err))
 		}
 	}
+	return failures
 }

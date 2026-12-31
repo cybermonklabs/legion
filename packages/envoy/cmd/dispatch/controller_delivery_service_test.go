@@ -8,14 +8,15 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func TestControllerDeliveryService(t *testing.T) {
@@ -43,7 +44,9 @@ func TestControllerDeliveryService(t *testing.T) {
 	gate := store.NewControllerDeliveryGate(database.Pool)
 	_, url := testnats.Start(t)
 	server := connectDispatchPublisher(t, url, url)
-	client, err := bus.Connect([]string{url}, serverClient(bus.WithEnvironment(bootEnvironment(nil).lookup), bus.WithName("controller-delivery-test"))...)
+	options, err := serverClient("controller-delivery-test", bootEnvironment(nil).lookup, natscred.Credential{})
+	require.NoError(t, err)
+	client, err := bus.Connect([]string{url}, options...)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 
@@ -54,7 +57,7 @@ func TestControllerDeliveryService(t *testing.T) {
 	_, err = gate.State(ctx, oldHolder)
 	require.ErrorIs(t, err, store.ErrControllerDeliveryUninitialized)
 
-	conn := bustest.Connect(t, url)
+	conn := envoybustest.ConnectFixture(t, url)
 	t.Cleanup(conn.Close)
 	streams, err := jetstream.New(conn)
 	require.NoError(t, err)

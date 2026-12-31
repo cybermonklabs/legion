@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -45,10 +47,10 @@ const (
 	killAtFirstRelay       = "the relay's first call"
 	killAfterFirstTryStamp = "after the first-try stamp committed"
 	// killAfterSend: the listener has answered the relay's send, and its settle has not run
-	// (Outbox.afterIntentSend).
+	// (depsHooks.afterIntentSend).
 	killAfterSend = "afterIntentSend"
 	// killAfterSettle: the relay's settle has committed, and the batch's record has not run
-	// (Outbox.afterIntentSettle).
+	// (depsHooks.afterIntentSettle).
 	killAfterSettle = "afterIntentSettle"
 )
 
@@ -303,9 +305,9 @@ func relayUntilKilled(t *testing.T, encoded string) {
 	})
 	switch marker.Point {
 	case killAfterSend:
-		outbox.afterIntentSend = kill
+		outbox.deps.afterIntentSend = kill
 	case killAfterSettle:
-		outbox.afterIntentSettle = kill
+		outbox.deps.afterIntentSettle = kill
 	}
 	t.Cleanup(runOn(t, outbox))
 	testwait.Receive(t, "the copy's relay to reach its kill point, "+marker.Point, make(chan struct{}))
@@ -330,4 +332,20 @@ func (tr firstTryKillTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, dat
 	if ctx.Value(firstTryKillQuery{}) == true && data.Err == nil && data.CommandTag.RowsAffected() == 1 {
 		tr.kill()
 	}
+}
+
+// diedOfSIGKILL reports whether the process exit names ended on SIGKILL.
+func diedOfSIGKILL(exit *exec.ExitError) bool {
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
+}
+
+// markedLine is the rest of the first line of output that starts with prefix, and whether one does.
+func markedLine(output, prefix string) (string, bool) {
+	for line := range strings.Lines(output) {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			return strings.TrimSuffix(rest, "\n"), true
+		}
+	}
+	return "", false
 }

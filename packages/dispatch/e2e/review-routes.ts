@@ -10,6 +10,7 @@ export interface ReviewSeed {
   readonly broadcast: string;
   readonly projectDocumentSlug: string;
   readonly issueArtifactSlug: string;
+  readonly issueVideo?: { readonly issue: string; readonly slug: string };
   readonly priority: string;
   readonly readMarks: SeededReadMarks;
 }
@@ -50,10 +51,19 @@ function wideLayout(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= WIDE_LAYOUT_MIN_PX;
 }
 
-export function inboxApprovalDrawn(page: Page): Locator {
+export function inboxAnswerFootDrawn(page: Page): Locator {
   return page
     .getByTestId("inbox-pane")
-    .filter({ has: page.getByTestId("pane-approval-question") })
+    .locator("[data-held-foot]")
+    .filter({ has: page.locator("[data-ask-answer], [data-ask-box-controls]") });
+}
+
+export function inboxApprovalCardDrawn(page: Page): Locator {
+  return page
+    .getByTestId("inbox-pane")
+    .locator("article[data-ask-card]")
+    .filter({ has: page.locator("[data-ask-question]") })
+    .locator("[data-inbox-approval-content]")
     .getByRole("article", { exact: true, name: "Document" })
     .filter({ hasText: /\S/ });
 }
@@ -68,6 +78,18 @@ function documentDrawn(page: Page): readonly Locator[] {
   ];
 }
 
+export const issueFileVideoRoute = {
+  kind: "reviewed",
+  layers: ["scan"],
+  name: "issue-file-video",
+  path: (seed) => {
+    if (seed.issueVideo === undefined) throw new Error("the review corpus has no video issue");
+    return `/issues/${seed.issueVideo.issue}/artifacts/${seed.issueVideo.slug}`;
+  },
+  pattern: "/issues/:key/*",
+  ready: (page) => [page.locator("video[data-file-view-drawn]")],
+} satisfies ReviewRoute;
+
 export const reviewRoutes: readonly ReviewRoute[] = [
   {
     kind: "reviewed",
@@ -79,10 +101,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
       const heading = page.getByRole("heading", { level: 1, name: /^Inbox( \d+)?$/ });
       const wideEnoughForPane = wideLayout(page);
       return wideEnoughForPane
-        ? [
-            heading,
-            page.getByRole("button", { name: "Skip to the answer" }).or(inboxApprovalDrawn(page)),
-          ]
+        ? [heading, inboxAnswerFootDrawn(page).first().or(inboxApprovalCardDrawn(page).first())]
         : [
             heading
               .or(page.getByRole("button", { exact: true, name: "Back to the Inbox list" }))
@@ -199,6 +218,7 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     pattern: "/issues/:key/*",
     ready: (page) => [page.getByTestId("artifact-spec")],
   },
+  issueFileVideoRoute,
   {
     kind: "reviewed",
     layers: bothLayers,
@@ -576,6 +596,7 @@ function feedsInboxCount(url: string): boolean {
   const { pathname } = new URL(url);
   return (
     pathname === "/api/v1/credential-requests" ||
+    pathname === "/api/v2/me/inbox" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")
   );

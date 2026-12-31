@@ -7,12 +7,12 @@ import type {
 } from "@legion/contracts";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentProps, ReactNode } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { ActivityPane } from "./ActivityPane";
-import { ActivityPills } from "./ActivityPills";
+import { ActivityPills, PillSheet } from "./ActivityPills";
 import { ranWords } from "./activity";
 import { SubagentOpener } from "./subagent-opener";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
@@ -520,5 +520,63 @@ describe("the pills", () => {
   test("they give their room to the phone's keyboard", () => {
     render(pillsPage({ plan: PLAN }));
     expect(screen.getByTestId("agent-activity-pills")).toHaveClass(HIDDEN_WITH_KEYBOARD);
+  });
+
+  function SheetView({
+    wide = false,
+    ...props
+  }: Partial<ComponentProps<typeof ActivityPills>> & { wide?: boolean }): ReactNode {
+    const [view, setView] = useState<HTMLDivElement | null>(null);
+    return (
+      <MemoryRouter>
+        <div data-testid="narrow-view" ref={setView}>
+          <PillSheet.Provider value={wide ? null : view}>
+            <ActivityPills paneShown={false} {...props} />
+          </PillSheet.Provider>
+        </div>
+      </MemoryRouter>
+    );
+  }
+
+  test.each([
+    ["To-do", /1\/4 done/u],
+    ["Subagents", /1 subagent/u],
+  ] as const)(
+    "in a narrow view the %s list opens in a sheet that takes the focus, its × and Escape close it and give the focus back to its pill, and a press outside closes it",
+    async (list, name) => {
+      render(<SheetView plan={PLAN} subagents={subagentsOf([child("A")])} />);
+      const pill = screen.getByRole("button", { name });
+      for (const close of ["×", "Escape", "outside"] as const) {
+        const sheet = await openPill(name, list);
+        await waitFor(() => expect(sheet).toHaveFocus());
+        expect(sheet).toHaveAttribute("data-sheet");
+        if (close === "×") {
+          await userEvent.click(within(sheet).getByRole("button", { name: `Close ${list}` }));
+        } else if (close === "Escape") {
+          await userEvent.keyboard("{Escape}");
+        } else {
+          await userEvent.click(screen.getByTestId("narrow-view"));
+        }
+        await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+        if (close !== "outside") expect(pill).toHaveFocus();
+      }
+    }
+  );
+
+  test("a narrow view that grows past the sheet's width while the focus is on its × moves the focus to the open list", async () => {
+    const { rerender } = render(<SheetView plan={PLAN} />);
+    const sheet = await openPill(/1\/4 done/u, "To-do");
+    act(() => within(sheet).getByRole("button", { name: "Close To-do" }).focus());
+    rerender(<SheetView plan={PLAN} wide />);
+    const list = screen.getByRole("dialog", { name: "To-do" });
+    expect(list).not.toHaveAttribute("data-sheet");
+    await waitFor(() => expect(list).toHaveFocus());
+  });
+
+  test("outside a narrow view a pill opens its list in a popover with no ×", async () => {
+    render(pillsPage({ plan: PLAN }));
+    const popover = await openPill(/1\/4 done/u, "To-do");
+    expect(popover).not.toHaveAttribute("data-sheet");
+    expect(within(popover).queryByRole("button", { name: "Close To-do" })).toBeNull();
   });
 });
