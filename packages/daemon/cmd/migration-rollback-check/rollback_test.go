@@ -1793,6 +1793,55 @@ func TestTheReplayRefusesARunWhoseHookWroteFewerNamesThanItsMigratedTemplates(t 
 	}
 }
 
+// TestEachPackageProcessJudgesItsOwnNamesFile runs runReplayTests over a stand-in test binary for
+// each replayed package. Each prints testdb's migrated-template line for its package. The store binary
+// appends its template's name and fifty clone names to its own names file; the record binary appends
+// nothing in the first case. The record package's file is judged on its own, before the replay merges
+// the packages, so the run says UNKNOWN for it. With both files full, the run reads every name cleanly.
+func TestEachPackageProcessJudgesItsOwnNamesFile(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		recordNames bool
+		wantUnknown string
+	}{
+		{"one package's file is empty, the other's is full", false,
+			"UNKNOWN: the database hook wrote 0 legion_record_test_template_ names for 1 migrated legion_record_test templates on the untouched schema"},
+		{"both packages' files are full", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree, build := t.TempDir(), t.TempDir()
+			for _, pkg := range replayPackages {
+				short := filepath.Base(pkg)
+				if err := os.MkdirAll(filepath.Join(tree, strings.TrimPrefix(pkg, replayModule)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				script := "#!/bin/sh\n"
+				if short == "store" || tc.recordNames {
+					script += "printf '%s\\n' legion_" + short + "_test_template_0000000000000000"
+					for i := range 50 {
+						script += fmt.Sprintf(" legion_%s_test_%016x", short, i+1)
+					}
+					script += ` >> "$` + replayDatabases + `"` + "\n"
+				}
+				script += "echo 'testdb: migrated template legion_" + short + "_test in 1.2s'\n" +
+					"echo '=== RUN   TestOldRead'\necho '--- PASS: TestOldRead (0.00s)'\necho PASS\n"
+				if err := os.WriteFile(filepath.Join(build, short+".test"), []byte(script), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			suite, err := runReplayTests(io.Discard, tree, build, "", "", 0)
+			if tc.wantUnknown == "" && err != nil || tc.wantUnknown != "" && (err == nil || !strings.Contains(err.Error(), tc.wantUnknown)) {
+				t.Errorf("runReplayTests = %v, want it to hold %q", err, tc.wantUnknown)
+			}
+			if want := map[bool]int{false: 51, true: 102}[tc.recordNames]; len(suite.databases) != want {
+				t.Errorf("runReplayTests read %d names, want %d", len(suite.databases), want)
+			}
+		})
+	}
+}
+
 // TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites reads the file that rollbackReplayDatabase
 // appends to. Each line must be one name that testdb.RandomName draws; any other content, a last
 // line without its newline, or a missing file stops the replay.
