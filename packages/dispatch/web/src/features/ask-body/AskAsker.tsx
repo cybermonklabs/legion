@@ -26,13 +26,13 @@ const ON_PAGE = {
 
 export function AskAsker({
   ask,
-  label,
+  children,
   onOpenChange,
   open,
   thread,
 }: {
   ask: Ask;
-  label: ReactNode;
+  children: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   thread: AskRead | undefined;
@@ -63,7 +63,7 @@ export function AskAsker({
             </CopyButton>
           )}
           {tmuxTarget === undefined ? null : (
-            <CopyButton value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
+            <CopyButton showsValue value={tmuxTarget} what={ASK_CARD_WORDS.copy_tmux_what}>
               <code className="font-mono">{tmuxTarget}</code>
             </CopyButton>
           )}
@@ -91,7 +91,7 @@ export function AskAsker({
       }}
       label={
         <>
-          {label}
+          {children}
           <ChevronIcon expanded={open} />
         </>
       }

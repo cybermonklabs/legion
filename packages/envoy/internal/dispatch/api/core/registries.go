@@ -76,7 +76,7 @@ func (pair RouteRegistries) declarations() []RouteDecl {
 }
 
 func DeclareRoute(route RouteDecl) RouteRef {
-	if route.TestHook {
+	if route.TestHook.Marked() {
 		return apiRegistry.declare(route)
 	}
 	return v1LegacyRegistry.declare(route)

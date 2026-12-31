@@ -66,8 +66,8 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				if wake := decodeWake(t, row); !row.nextAt.Equal(rig.now.Add(CheckLookBound)) || !wake.RecheckHold || wake.Look != 1 || !wake.OpenedAt.Equal(first.OpenedAt) {
 					t.Fatalf("the check_wake row = %+v due %s, want the first check's hold recheck due at %s", wake, row.nextAt, rig.now.Add(CheckLookBound))
 				}
-				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 1 {
-					t.Fatalf("%s controller notices = %d, want one", record.ProductionCheckHeldNotice, got)
+				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 0 {
+					t.Fatalf("%s controller notices = %d, want none: the controller gets no notice of a held production check", record.ProductionCheckHeldNotice, got)
 				}
 				unchanged(t, rig, second)
 			}},
@@ -147,6 +147,7 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				child := rig.issue(waitRoot)
 				child.Tree, child.Parent = root.Key, &root.Key
 				seedIssue(t, rig.pool, child)
+				child = rig.issue(waitRoot)
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 					return rig.engine.ReenterChild(ctx, tx, child, intake.DispatchIssue{Key: child.Key, Parent: root.Key, Status: "todo", Title: child.Title, Seq: 2, StatusChanged: true})
 				})
