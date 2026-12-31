@@ -35,7 +35,7 @@ func composedRig(t *testing.T, board *scratchDispatch) *personHandoverRig {
 		t.Fatal("the composed-workflows driver requires its real NATS server")
 	}
 	if board == nil {
-		board = startScratchDispatchOn(t, scratchDispatchOptions{root: liveCLICheckout(t), natsURL: nats,
+		board = startScratchDispatchOn(t, scratchDispatchOptions{root: liveCLICheckout(t), natsURL: nats, env: createsStaged,
 			log: evidenceFile(t, filepath.Join(composedEvidence(t), "dispatch.log"))})
 	}
 	rig := newProjectRigOn(t, board, nats, "ACME", "acme/widgets", 4)

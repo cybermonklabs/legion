@@ -61,7 +61,7 @@ func TestAnUntriedIntentPastItsBoundGivesUpAndTheLaterOnesGoOn(t *testing.T) {
 	var arms atomic.Int64
 	outbox := New(rig.deps(t))
 	outbox.clock = timers
-	outbox.afterIntentPassArmed = func(time.Duration) { arms.Add(1) }
+	setAfterIntentPassArmed(t, outbox, func(time.Duration) { arms.Add(1) })
 	t.Cleanup(runOn(t, outbox))
 
 	awaitFailedTry(t, rig.database, tickIntent.ID, 1)
