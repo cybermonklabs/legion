@@ -325,6 +325,9 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 	if err := lockSettlementFence(ctx, tx, room); err != nil {
 		return st.abandon(err)
 	}
+	if err := oweDocumentWindows(ctx, tx, room); err != nil {
+		return st.abandon(err)
+	}
 	if st.stamp != nil {
 		if step, outcome := st.storeStamp(ctx); step != settleOn {
 			return outcome
@@ -472,9 +475,6 @@ func (st *settlement) overtaken(by error) settleOutcome {
 func (st *settlement) storeStamp(ctx context.Context) (settleStep, settleOutcome) {
 	if err := st.ledger.storeRepair(ctx, st.tx, st.room, st.cursor, st.stamp); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("store the block ids alone: %w", err))
-	}
-	if err := oweDocumentWindows(ctx, st.tx, st.room); err != nil {
-		return settleDone, st.abandon(err)
 	}
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
