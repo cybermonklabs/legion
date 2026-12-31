@@ -86,7 +86,7 @@ func (s *Store) TurnEndOf(ctx context.Context, session, turn string) (ended shim
 			return nil, err
 		}
 		err = tx.QueryRow(ctx, `select record, generation from taskway_turn_ends where session = $1 and
-			case when $2 = '' then not coalesce((record->>'compaction')::boolean, false) else turn = $2 end
+			case when $2 = '' then true else turn = $2 end
 			order by recorded_at desc, number desc limit 1`, session, turn).Scan(&record, &generation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil

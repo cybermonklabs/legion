@@ -77,7 +77,7 @@ func (s *state) lastTurn() (End, bool) {
 		case end.Conversation != s.Conversation.ID:
 		case end.Number != number:
 			return End{}, false
-		case !end.Compaction:
+		case true:
 			return end, true
 		default:
 			number--
