@@ -865,12 +865,6 @@ func TestFillBesideRepairControls(t *testing.T) {
 	t.Run("without the triggers", func(t *testing.T) {
 		rig := openBeside(t, 30, 50, 20)
 		stale := 0
-		for at := range 3 {
-			for _, owner := range rig.owners {
-				rig.plant(t, owner, besideChanges[at])
-			}
-			rig.reset(t)
-		}
 		storetest.StopMeaningVectorSync(t, rig.database)
 		for at := range 3 {
 			tally, atEnd, after, _ := rig.round(t, rand.New(rand.NewPCG(7, uint64(at))), besideRound{fillLimit: 200, fillHold: 50 * time.Millisecond, fillPause: 100 * time.Millisecond})
