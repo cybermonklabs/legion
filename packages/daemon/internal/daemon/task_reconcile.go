@@ -520,7 +520,7 @@ func (q *taskIssueQueue) stopNoticeWaits(recipient record.Issue, by string, seq,
 			return err
 		}
 		current, err := q.work.records.Issue(ctx, tx, recipient.Key)
-		if err != nil || current == nil || !current.Behind(through) {
+		if err != nil || current == nil || current.Generation != recipient.Generation || !current.Behind(through) {
 			return err
 		}
 		if _, raises := stopNoticeRaisesHold(*current, by); raises {
