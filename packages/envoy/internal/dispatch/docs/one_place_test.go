@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -578,5 +579,63 @@ func TestAnOrphanStandsAgainWhereAnUndoBringsItsMarkBack(t *testing.T) {
 			{[]onePlaceEdit{deleteWords(1, "b")}, orphanOf("b")},
 			{[]onePlaceEdit{typeMarked(1, "Alpha ", "beta", &letters)}, onWord("beta")},
 		}},
+	})
+}
+
+func putBetween(at int, after string, node func(tree *pmdoc.Node) *pmdoc.Node) onePlaceEdit {
+	return func(t *testing.T, tree *pmdoc.Node) {
+		putRuns(t, onePlaceTextblocks(tree)[at], after, []*pmdoc.Node{node(tree)})
+	}
+}
+
+func takeInline(kind string) func(tree *pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		for _, block := range onePlaceTextblocks(tree) {
+			for index, node := range block.Children {
+				if node.Type == kind {
+					block.Children = slices.Delete(slices.Clone(block.Children), index, index+1)
+					return node
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func TestAnAcceptRemovesNothingThatStandsUnmarkedBetweenTheWords(t *testing.T) {
+	t.Parallel()
+	const text = "Intro.\n\nA blue sky.\n\nOther ![a](https://example.com/a.png) and <kbd> and[^1] too.\n\n[^1]: Note.\n"
+	bob := model.Actor{Kind: "user", ID: "bob"}
+	for _, suggestion := range []onePlaceKind{onePlaceReplace, onePlaceDelete} {
+		for _, inline := range []string{"image", "html", "footnote_reference"} {
+			t.Run(suggestion.name+" around a node "+inline, func(t *testing.T) {
+				t.Parallel()
+				d := newOnePlaceDocument(t, newOnePlaceService(t), text, "blue sky", suggestion)
+				d.peerEdits(t, putBetween(1, "blue", takeInline(inline)))
+				requireKept := func(when string) {
+					t.Helper()
+					d.requireRefusedAccept(t, bob)
+					if kept := takeInline(inline)(liveTree(t, d.service, d.artifactID)); kept == nil {
+						t.Fatalf("%s the refused accept left no node %s in the document", when, inline)
+					}
+				}
+				requireKept("before a settlement")
+				d.settle(t)
+				requireKept("after a settlement")
+			})
+		}
+	}
+	t.Run("a line break is white space", func(t *testing.T) {
+		t.Parallel()
+		d := newOnePlaceDocument(t, newOnePlaceService(t), text, "blue sky", onePlaceReplace)
+		d.peerEdits(t, putBetween(1, "blue", func(*pmdoc.Node) *pmdoc.Node {
+			return &pmdoc.Node{Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(false)}}}
+		}))
+		if err := d.accept(bob); err != nil {
+			t.Fatalf("accept over a line break: %v", err)
+		}
+		if drawn := drawPlaces(liveTree(t, d.service, d.artifactID), "", ""); !strings.Contains(drawn, "A green.") {
+			t.Errorf("the accept left\n\t%s\nwant %q in it", drawn, "A green.")
+		}
 	})
 }
