@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -239,6 +240,12 @@ func nearCopyPlanWordSQL(k string) string {
 	return "('wq' || chr(97 + (" + k + ") % 26) || chr(97 + (" + k + ") / 26) || 'x')"
 }
 
+var nearCopyPlanUnreadTriggers = []string{
+	"issues_embeddings_enqueue", "issues_issue_resolved_insert", "meaning_vectors_issue_insert", "search_coverage_issues_rows",
+	"artifacts_question_revisions_inserted", "artifacts_scope_marks", "search_coverage_artifacts_rows",
+	"artifact_versions_issue_embeddings_enqueue", "artifact_versions_question_revisions_written", "search_coverage_artifact_versions_rows",
+}
+
 func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	t.Helper()
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
@@ -246,13 +253,8 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
 	word := nearCopyPlanWordSQL
+	resume := pauseTriggers(t, database, nearCopyPlanUnreadTriggers)
 	for _, step := range []struct{ what, statement string }{
-		{"the issues with the triggers off whose tables no plan here reads", `alter table issues disable trigger issues_embeddings_enqueue,
-			disable trigger issues_issue_resolved_insert, disable trigger meaning_vectors_issue_insert, disable trigger search_coverage_issues_rows`},
-		{"the specs with the triggers off whose tables no plan here reads", `alter table artifacts disable trigger artifacts_question_revisions_inserted,
-			disable trigger artifacts_scope_marks, disable trigger search_coverage_artifacts_rows`},
-		{"the specs' text with the triggers off whose tables no plan here reads", `alter table artifact_versions disable trigger artifact_versions_issue_embeddings_enqueue,
-			disable trigger artifact_versions_question_revisions_written, disable trigger search_coverage_artifact_versions_rows`},
 		{"the projects", `insert into projects (key, name, default_assignee)
 			select 'GATE', 'Gate', 'alice' union all select 'OTH' || n, 'Other ' || n, 'alice' from generate_series(1, 60) n`},
 		{"the issues", `insert into issues (key, project_key, number, title, status, created_by, rank)
@@ -272,7 +274,38 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
+	resume()
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
+}
+
+func pauseTriggers(t *testing.T, database *store.Store, names []string) (resume func()) {
+	t.Helper()
+	type trigger struct{ Table, Name, State string }
+	rows, err := database.Pool.Query(context.Background(), `
+		select tgrelid::regclass::text, tgname::text, tgenabled::text from pg_catalog.pg_trigger where tgname = any($1) order by 1, 2`, names)
+	if err != nil {
+		t.Fatalf("read the triggers to switch off: %v", err)
+	}
+	paused, err := pgx.CollectRows(rows, pgx.RowToStructByPos[trigger])
+	if err != nil {
+		t.Fatalf("read the triggers to switch off: %v", err)
+	}
+	if len(paused) != len(names) {
+		t.Fatalf("the schema holds %v of the triggers %v, want each once", paused, names)
+	}
+	set := func(state func(trigger) string) {
+		t.Helper()
+		for _, trigger := range paused {
+			SeedExec(t, database, "set "+trigger.Name, "alter table "+trigger.Table+" "+state(trigger)+" trigger "+trigger.Name)
+		}
+	}
+	set(func(trigger) string { return "disable" })
+	return func() {
+		t.Helper()
+		set(func(was trigger) string {
+			return map[string]string{"O": "enable", "A": "enable always", "R": "enable replica", "D": "disable"}[was.State]
+		})
+	}
 }
 
 type ReportedPlans struct {

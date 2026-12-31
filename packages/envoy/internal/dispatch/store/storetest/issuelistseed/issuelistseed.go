@@ -347,6 +347,20 @@ func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
 		return nil
 	}
+	tables, names := make([]string, len(derivedTriggers)), make([]string, len(derivedTriggers))
+	for index, trigger := range derivedTriggers {
+		tables[index], names[index] = trigger.table, trigger.name
+	}
+	if err := tx.QueryRow(ctx, `
+		select count(*) = cardinality($1::text[])
+		from unnest($1::text[], $2::text[]) wanted(relation, name)
+		join pg_catalog.pg_trigger t on t.tgrelid = to_regclass('public.' || wanted.relation) and t.tgname = wanted.name`,
+		tables, names).Scan(&l.derivedInBatches); err != nil {
+		return fmt.Errorf("read which of the derived tables' triggers the schema has: %w", err)
+	}
+	if !l.derivedInBatches {
+		return nil
+	}
 	return setDerivedTriggers(ctx, tx, "disable")
 }
 

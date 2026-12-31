@@ -896,3 +896,29 @@ func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
 		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
 	}
 }
+
+// A schema from before 20261205103100 has no issue_resolved, so neither its two triggers nor the
+// function that writes it in batches. There the seed leaves the other triggers on, and they write
+// priority_members and session_titles.
+func TestTheSeedLeavesTheDerivedTablesToTheTriggersOfASchemaWithoutIssueResolved(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(context.Background(), `
+		drop trigger issues_issue_resolved_insert on issues;
+		drop trigger issue_components_issue_resolved on issue_components;
+		drop function issue_resolved_recompute(text[], boolean)`); err != nil {
+		t.Fatalf("drop the triggers and the function that write issue_resolved: %v", err)
+	}
+	corpus, err := Seed(context.Background(), database.Pool, Tenth)
+	if err != nil {
+		t.Fatalf("seed Tenth on a schema without the triggers of issue_resolved: %v", err)
+	}
+	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
+		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
+	}
+	for _, table := range []string{"priority_members", "session_titles"} {
+		if rows := number(t, database, "the rows of "+table, `select count(*) from `+table); rows == 0 {
+			t.Errorf("%s is empty, so its trigger was off while the seed wrote", table)
+		}
+	}
+}
