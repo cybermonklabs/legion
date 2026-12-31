@@ -267,6 +267,35 @@ func HiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	return hidden, nil
 }
 
+// HiddenPullRequests answers which of repository's pull requests belong to an issue that viewer does
+// not see, by the issue of the stored head or of the delivery row. A pull request that neither gives
+// an issue is not among them. It reads nothing for a viewer who sees every project.
+func HiddenPullRequests(ctx context.Context, q store.Queryer, viewer model.Viewer, repository string, numbers []int) (map[int]bool, error) {
+	hidden := map[int]bool{}
+	if access.SeesEveryRow(viewer) || len(numbers) == 0 {
+		return hidden, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, `select pull.number from (
+			select repo, number, issue_key from pull_request_heads
+			union all
+			select repo, number, issue_key from delivery_pull_requests
+		) pull
+		where pull.number = any($2::integer[]) and lower(pull.repo) = lower($1) and `+access.IssueKeyHiddenClause("pull.issue_key", "$3"),
+		repository, numbers, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which pull requests the caller does not see: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, fmt.Errorf("read which pull requests the caller does not see: %w", err)
+	}
+	for _, number := range found {
+		hidden[number] = true
+	}
+	return hidden, nil
+}
+
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
