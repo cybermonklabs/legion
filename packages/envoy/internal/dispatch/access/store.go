@@ -225,14 +225,21 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // takes the person's row for share, held until tx ends, so a change of their kind (SetMemberKind,
 // which takes the row for update and then reads what they own) waits for the write that makes them
 // an owner and refuses them, or commits first and is read here. It takes that row as a lock wait
-// (store.ExecLockWait): a passkey sign-in (PrepareInvitedMember) holds it for update through its
-// own link's and sessions' lock waits, which wait past the role's default statement_timeout. The
+// (store.ExecLockWaitTag): a passkey sign-in (PrepareInvitedMember) holds it for update through its
+// own link's and sessions' lock waits, which wait past the role's default statement_timeout. A
+// login whose row the lock found none of is refused before the read, as where one statement locked
+// and read the row: a first sign-in that commits the row between the two would be read without its
+// lock, and a change of their kind could then make them restricted before this write commits. The
 // access migration's fill stored a default assignee as owner without it, so the access routes,
 // which read the owner, hold what they read to it too: a stored owner who is not a full member does
 // not act as one (api's project_access.go).
 func OwnerAllowed(ctx context.Context, tx pgx.Tx, owner string) (string, error) {
-	if err := store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for share`, model.CanonicalLogin(owner)); err != nil {
+	locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for share`, model.CanonicalLogin(owner))
+	if err != nil {
 		return "", fmt.Errorf("lock a person's row: %w", err)
+	}
+	if locked.RowsAffected() == 0 {
+		return "", errOwnerNotAllowed
 	}
 	return ownerAllowed(ctx, tx, owner, `select member_kind from people where email = $1`)
 }
