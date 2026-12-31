@@ -131,8 +131,6 @@ func (*serviceSeams) runBeforeRowsBehindRead(string) {}
 
 func (*serviceSeams) runBeforeRowsBehindDecode(string) {}
 
-func (*serviceSeams) runAfterConditionalEditAdmission(string) {}
-
 func (*serviceSeams) runAfterNew(*Service) {}
 
 func (*serviceSeams) leavesOwedAtStop() bool { return false }

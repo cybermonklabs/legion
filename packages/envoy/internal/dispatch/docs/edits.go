@@ -565,8 +565,6 @@ func (e *ErrInvalidPrecondition) Error() string {
 	return "invalid document edit precondition: " + e.Reason
 }
 
-var ErrPreconditionBusy = errors.New("document conditional edit queue is full")
-
 var ErrPreconditionUnavailable = errors.New("an upload repairing a document outside the Proof schema must name no token, since such a document has none")
 
 type ErrPreconditionFailed struct {

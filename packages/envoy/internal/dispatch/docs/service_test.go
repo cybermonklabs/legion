@@ -5771,6 +5771,14 @@ func joinedWriteContext(ctx context.Context, service *Service, write func(ctx co
 	return ledger.Commit(ctx)
 }
 
+func loadEdit(ctx context.Context, service *Service, artifactID string) (context.Context, error) {
+	loaded, load := service.LoadBeforeLock(ctx, artifactID, store.ArtifactOwner(artifactID))
+	if !load.Needed() {
+		return loaded, nil
+	}
+	return loaded, load.Load(ctx)
+}
+
 func replacementPrecondition(ctx context.Context, service *Service, artifactID string) (*model.EditPrecondition, error) {
 	token, err := documentTokenForReplacement(ctx, service, artifactID)
 	if errors.Is(err, ErrDocOutsideSchema) || errors.Is(err, ErrDocSchema) {
