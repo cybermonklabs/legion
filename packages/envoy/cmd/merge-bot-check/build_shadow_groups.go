@@ -311,9 +311,9 @@ func (j *shadowGroupJudge) pull(number int) (shadowPull, bool) {
 	return p, ok
 }
 
-// merges holds each member of the record to GitHub: a merge it gives is GitHub's merge of its
-// tested head, with GitHub's merge commit and that commit's first parent, and a merge of the
-// tested head that it leaves out is not one.
+// merges holds each member of the record that a staging of its group tested to GitHub: a merge it
+// gives is GitHub's merge of its tested head, with GitHub's merge commit and that commit's first
+// parent, and a merge of the tested head that it leaves out is not one.
 func (j *shadowGroupJudge) merges(groups []*shadowJudged) {
 	if j.pulls == nil {
 		for _, g := range groups {
@@ -326,6 +326,11 @@ func (j *shadowGroupJudge) merges(groups []*shadowJudged) {
 	}
 	for _, g := range groups {
 		for _, m := range g.members {
+			// A member no staging of the group tested fails as such, and GitHub's pull request of
+			// one that no stage-mode staging of the window tested is not read.
+			if !g.testedBy(m) {
+				continue
+			}
 			p, ok := j.pull(m.Number)
 			if !ok {
 				g.unread = true

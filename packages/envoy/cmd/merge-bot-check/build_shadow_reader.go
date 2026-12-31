@@ -21,15 +21,15 @@ import (
 )
 
 // readShadowRecordEvidence reads what the record's groups, its planted fault and its reader are
-// judged against: GitHub's pull request of each member the record names or a stage-mode staging
-// tested, the merge commit of each one that the record and GitHub give as merged, the planted
+// judged against: GitHub's pull request of each member a stage-mode staging of the window tested
+// (a member of the record that none tested fails without one), the merge commit of each one that
+// the record and GitHub give as merged, the planted
 // fault's comment, the comments of --record-issue that name a version of --record-artifact, and
 // GitHub's releases.
 func (c *apiClient) readShadowRecordEvidence(ctx context.Context, r *buildShadowRecord, w shadowWindow) error {
 	numbers, merged := map[int]bool{}, map[int]bool{}
 	for _, g := range r.Session.Groups {
 		for _, m := range g.Members {
-			numbers[m.Number] = true
 			merged[m.Number] = merged[m.Number] || m.Merged
 		}
 	}
