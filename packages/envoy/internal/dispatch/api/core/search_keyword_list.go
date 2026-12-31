@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -21,6 +22,7 @@ const (
 	SearchKeywordListRows     = 300
 	SearchKeywordListWideRows = 100000
 	searchKeywordListScan     = searchTotalCap + 1
+	searchKeywordListShort    = SearchKeywordListRows + 1
 	SearchKeywordListMatches  = 120
 	searchKeywordListDeeper   = 4
 )
@@ -34,7 +36,7 @@ const (
 
 type searchKeywordListDepths struct {
 	rows, scan, kindRows, kindScan int
-	again                          bool
+	again, counted                 bool
 }
 
 var searchKeywordListProductionDepths = searchKeywordListDepths{
@@ -42,6 +44,12 @@ var searchKeywordListProductionDepths = searchKeywordListDepths{
 	scan:     searchKeywordListScan,
 	kindRows: contracts.SearchKindDepth,
 	kindScan: contracts.SearchKindDepth,
+}
+
+var searchKeywordListCountedDepths = searchKeywordListDepths{
+	rows:    SearchKeywordListRows,
+	scan:    searchKeywordListShort,
+	counted: true,
 }
 
 func (d searchKeywordListDepths) deeper() searchKeywordListDepths {
@@ -203,6 +211,7 @@ type searchKeywordListSources struct {
 	ofKind        bool
 	rows          int
 	guesses       bool
+	counted       bool
 }
 
 func (from searchKeywordListSources) among(row string) string {
@@ -214,7 +223,7 @@ func (from searchKeywordListSources) among(row string) string {
 
 func searchKeywordListCandidates(from searchKeywordListSources) string {
 	uncounted := ""
-	if !from.ofKind {
+	if !from.ofKind && !from.counted {
 		uncounted = fmt.Sprintf("w.scanned <= %d or ", searchTotalCap)
 	}
 	candidates := fmt.Sprintf(`select w.*, case when w.known is null and w.alike > 1 then `+searchKeywordListWords()+` end as words,
@@ -321,7 +330,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
                          from search_items s
                         where s.kind = u.kind and s.id = u.id and ` + everyRow + `
                        offset 0) noted)`}
-	from := searchKeywordListSources{ofKind: true, rows: depths.kindRows, guesses: path == searchBM25Wide}
+	from := searchKeywordListSources{ofKind: true, rows: depths.kindRows, guesses: path == searchBM25Wide, counted: depths.counted}
 	if from.guesses && kinds == 0 {
 		from.ofKind, from.rows = false, depths.rows
 		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", rows: depths.scan, unseen: searchKeywordListUnseen(searchBM25ProbeName),
@@ -389,7 +398,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	if kinds != 0 {
 		among, rows = "partition by r.kind ", depths.kindRows
 	}
-	counts, projected, whole, projectedCount := searchKeywordListCounts(kinds, missing, path), "", "", ""
+	counts, projected, whole, projectedCount := searchKeywordListCounts(kinds, missing, path) && !depths.counted, "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
 		projected = "status_comments"
 		limit := rows
@@ -564,6 +573,59 @@ func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projec
 	return searchBM25Narrow, nil
 }
 
+func searchWordRowsSQL(projects searchProjectScope) string {
+	const viewer = "$3"
+	return `with asked_projects as materialized (
+  select kept.project_key
+    from search_word_projects kept
+   where ` + projects.of("kept.project_key") + ` and ` + access.ProjectClause("kept.project_key", viewer) + `),
+     status_rows as materialized (
+  select s.search
+    from public.comments c
+   cross join lateral (select status_item.search, status_item.project_key
+                         from search_items status_item
+                        where status_item.kind = 'comment' and status_item.id = c.id::text
+                       offset 0) s
+   where ` + refs.ViewerHidesProjectsSQL(viewer) + ` and ` + refs.StatusCommentAuthorSQL("c.author") + `
+     and s.project_key in (select asked_projects.project_key from asked_projects))
+select asked.word, counted.items - (select count(*) from status_rows
+                                     where status_rows.search @@ array_to_tsvector(array[asked.word])::text::tsquery) as items
+  from unnest(tsvector_to_array(to_tsvector('english', $1))) asked(word)
+ cross join lateral (select coalesce(sum(kept.items), 0)::bigint as items
+                       from asked_projects
+                       join search_word_counts kept on kept.project_key = asked_projects.project_key and kept.word = asked.word) counted`
+}
+
+var searchWordRowsRead = [searchSeveralProjects + 1]string{searchWordRowsSQL(searchOneProject), searchWordRowsSQL(searchSeveralProjects)}
+
+type searchWordRows struct {
+	Word string
+	Rows int64
+}
+
+func readSearchWordRows(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine) ([]searchWordRows, error) {
+	rows, err := tx.Query(ctx, searchWordRowsRead[parameters.projectScope()], engine.ranked, parameters.projectArgument(), access.VisibilityArgument(parameters.Viewer))
+	if err != nil {
+		return nil, fmt.Errorf("count the readable rows of each word of the search: %w", err)
+	}
+	words, err := pgx.CollectRows(rows, pgx.RowToStructByPos[searchWordRows])
+	if err != nil {
+		return nil, fmt.Errorf("count the readable rows of each word of the search: %w", err)
+	}
+	return words, nil
+}
+
+func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path) (statement string, err error) {
+	if p.lists != searchOneKeywordList || engine.parts() != searchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
+		return "", nil
+	}
+	words, err := readSearchWordRows(ctx, tx, p, engine)
+	if err != nil || !slices.ContainsFunc(words, func(word searchWordRows) bool { return word.Rows > searchTotalCap }) {
+		return "", err
+	}
+	return p.statements().keywordListCounted[p.projectScope()], nil
+}
+
 type searchKeywordLists uint8
 
 const (
@@ -604,6 +666,14 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	arguments := searchBM25ReadArguments(parameters, read.engine, names)
 	depths := searchKeywordListProductionDepths
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
+	counted, err := parameters.keywordListCounted(ctx, tx, read.engine, path)
+	if err != nil {
+		return searchBM25Read{path: read.path}, err
+	}
+	if counted != "" {
+		statement, depths = counted, searchKeywordListCountedDepths
+		read.matched = new(int64(searchTotalCap + 1))
+	}
 	for {
 		rows, err := tx.Query(ctx, statement, arguments...)
 		if err != nil {
