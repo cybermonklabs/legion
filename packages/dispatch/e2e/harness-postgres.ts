@@ -126,7 +126,11 @@ function privatePostgresRootFor(stackDir: string): string {
 
 async function serverSettings(env: NodeJS.ProcessEnv): Promise<string[]> {
   maxConnections ??= readMaxConnections(env);
-  return [`max_connections=${await maxConnections}`, ...settings];
+  const configured = [`max_connections=${await maxConnections}`, ...settings];
+  if (env.DISPATCH_E2E_LEG_NAME === "full-shard-2020") {
+    configured.push("track_wal_io_timing=on");
+  }
+  return configured;
 }
 const socketPort = 5432;
 const socketPathLimit = 107;
