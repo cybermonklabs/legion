@@ -502,17 +502,22 @@ type decision struct {
 	why              string
 }
 
-// prober asks a holder to admit one credential every 100 ms and keeps each decision.
+// prober asks a holder to admit one credential every 100 ms and keeps each decision. After a refusal it
+// waits for afterRefusal, where that is set.
 type prober struct {
-	decide func(ctx context.Context) (bool, string)
+	decide       func(ctx context.Context) (bool, string)
+	afterRefusal time.Duration
+
 	mu     sync.Mutex
 	seen   []decision
 }
 
-// run probes every 100 ms until ctx ends.
+const probeEvery = 100 * time.Millisecond
+
+// run probes until ctx ends.
 func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 	defer done.Done()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	ticker := time.NewTicker(probeEvery)
 	defer ticker.Stop()
 	for {
 		started := time.Now()
@@ -523,6 +528,12 @@ func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 		p.mu.Lock()
 		p.seen = append(p.seen, decision{started: started, decided: time.Now(), admitted: admitted, why: why})
 		p.mu.Unlock()
+		if p.afterRefusal > 0 {
+			ticker.Reset(probeEvery)
+			if !admitted {
+				ticker.Reset(p.afterRefusal)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
