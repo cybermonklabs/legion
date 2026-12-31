@@ -29,6 +29,7 @@ const (
 	pastMovedSession = "session-that-moves-to-hidden-0001"
 	pastHiddenTitle  = "The title of a hidden agent's session"
 	pastMovedTitle   = "The title of an agent that moves"
+	pastRemark       = "The hidden agent's remark."
 )
 
 type pastRead struct {
@@ -86,6 +87,9 @@ func (w *pastWorld) read(t *testing.T, reader eventReader, read pastRead) *httpt
 func pastLeaves(document any, at string, into map[string]bool) {
 	switch value := document.(type) {
 	case map[string]any:
+		if len(value) == 0 {
+			into[at+" = {}"] = true
+		}
 		for name, member := range value {
 			if at == "" && name == "as_of" {
 				continue
@@ -93,6 +97,9 @@ func pastLeaves(document any, at string, into map[string]bool) {
 			pastLeaves(member, at+"/"+name, into)
 		}
 	case []any:
+		if len(value) == 0 {
+			into[at+" = []"] = true
+		}
 		for index, element := range value {
 			place := fmt.Sprint(index)
 			if row, ok := element.(map[string]any); ok {
@@ -168,7 +175,7 @@ func seedPastWorld(t *testing.T, w *pastWorld) {
 	w.hiddenAsk = taken("the hidden agent asks", w.agent(http.MethodPost, on+"/asks", map[string]any{"question": "Which way, asks the hidden agent? " + link}))
 	ask := taken("a person asks", f.Rig.AsPerson(t, http.MethodPost, on+"/asks", map[string]any{"question": "Which way, asks a person?"}))
 	taken("the hidden agent replies to the ask", w.agent(http.MethodPost, on+"/comments", map[string]any{"body": "The hidden agent's reply. " + link, "ask_id": ask}))
-	w.hiddenRemark = taken("the hidden agent comments", w.agent(http.MethodPost, on+"/comments", map[string]any{"body": "The hidden agent's remark. " + link}))
+	w.hiddenRemark = taken("the hidden agent comments", w.agent(http.MethodPost, on+"/comments", map[string]any{"body": pastRemark + " " + link}))
 	remark := taken("a person comments", f.Rig.AsPerson(t, http.MethodPost, on+"/comments", map[string]any{"body": "A person's remark. " + link}))
 	taken("the hidden agent replies", w.agent(http.MethodPost, on+"/comments", map[string]any{"body": "The hidden agent's answer.", "reply_to": remark}))
 	mention := taken("a person names agents", f.Rig.AsPerson(t, http.MethodPost, on+"/comments", map[string]any{"body": "A remark to agents."}))
@@ -317,8 +324,8 @@ func checkPastReasons(t *testing.T, what, body string, sees bool) {
 // in a quote of one, its results, and deliveries that its agent and its role refused. It records what each read answers each reader
 // while the project is hidden. Rows then change, and an agent whose title they hold moves into the hidden project. Each read at a cut,
 // also at one from before the project was hidden, gives a reader no value that a live read did not, and none of the agent that moved
-// that the live read now lacks. No answer holds the title of the hidden agent's session, and a delivery that it refused gives no
-// reason. A hidden document and a hidden agent's file answer at each cut as one that nobody holds. Control: a member on the project's
+// that the live read now lacks. No past answer holds the title of the hidden agent's session, and a delivery that it refused gives no
+// reason. A hidden document, a hidden agent's file and a hidden issue answer at each cut as one that nobody holds. Control: a member on the project's
 // list gets at the cut each value that the live reads kept from the others, but the text of a quoted block, which no past read gives.
 func TestAReadAtAPastTimeShowsNoMoreThanTheLiveReadShowed(t *testing.T) {
 	t.Parallel()
@@ -374,7 +381,7 @@ func TestAReadAtAPastTimeShowsNoMoreThanTheLiveReadShowed(t *testing.T) {
 			if read.keeps && len(hidden) == 0 {
 				t.Errorf("the live read of %s keeps no value from %s that %s gets, so the comparison proves nothing there", read.what, reader.name, control.name)
 			}
-			kept[read.what] = hidden
+			kept[read.what] = append(kept[read.what], hidden...)
 		}
 	}
 	whilePrivate := pastCut(t, w)
@@ -388,6 +395,9 @@ func TestAReadAtAPastTimeShowsNoMoreThanTheLiveReadShowed(t *testing.T) {
 	}
 	moved := func(leaf string) bool {
 		return strings.Contains(leaf, pastMovedTitle) || strings.Contains(leaf, pastMovedSession)
+	}
+	gone := func(leaf string) bool {
+		return moved(leaf) || strings.Contains(leaf, "/project = ") || strings.Contains(leaf, pastRemark)
 	}
 
 	for _, read := range reads {
@@ -423,7 +433,7 @@ func TestAReadAtAPastTimeShowsNoMoreThanTheLiveReadShowed(t *testing.T) {
 				is := key{reader.name, read.what}
 				var more []string
 				for leaf := range pastLeavesOf(t, what, answer) {
-					if !now[is][leaf] && (!then[is][leaf] || moved(leaf)) || strings.Contains(leaf, pastHiddenTitle) {
+					if !now[is][leaf] && (!then[is][leaf] || gone(leaf)) || strings.Contains(leaf, pastHiddenTitle) {
 						more = append(more, leaf)
 					}
 				}
@@ -445,32 +455,43 @@ func TestAReadAtAPastTimeShowsNoMoreThanTheLiveReadShowed(t *testing.T) {
 				t.Errorf("%s says that it answers for %q, want %q", what, got, at.cut)
 			}
 			leaves := pastLeavesOf(t, what, past)
-			lost := slices.DeleteFunc(slices.Clone(kept[read.what]), func(leaf string) bool { return leaves[leaf] || strings.Contains(leaf, "/reply_block/text") })
+			slices.Sort(kept[read.what])
+			lost := slices.DeleteFunc(slices.Compact(slices.Clone(kept[read.what])), func(leaf string) bool { return leaves[leaf] || strings.Contains(leaf, "/reply_block/text") })
 			if len(lost) > 0 {
 				t.Errorf("%s lacks %d of the %d values that the live read keeps from the others, so the comparison proves less there:\n%s", what, len(lost), len(kept[read.what]), strings.Join(lost[:min(len(lost), 6)], "\n"))
 			}
 		}
 	}
 
+	issueComments := func(issue string) pastRead {
+		return pastRead{what: "the comments", path: "/api/v2/issues/" + issue + "/comments?limit=100"}
+	}
 	missing := uuid.NewString()
-	for what, hidden := range map[string]string{"document": f.Hidden.Document, "conversation's file": f.HiddenFile} {
-		for _, read := range pastDocumentReads(hidden, 1) {
+	for _, target := range []struct {
+		what, hidden, missing string
+		reads                 []pastRead
+	}{
+		{"document", f.Hidden.Document, missing, pastDocumentReads(f.Hidden.Document, 1)},
+		{"conversation's file", f.HiddenFile, missing, pastDocumentReads(f.HiddenFile, 1)},
+		{"issue", f.Hidden.Issue, f.Hidden.Key + "-999999", []pastRead{issueComments(f.Hidden.Issue)}},
+	} {
+		for _, read := range target.reads {
 			absent := read
-			absent.path = strings.Replace(read.path, hidden, missing, 1)
+			absent.path = strings.Replace(read.path, target.hidden, target.missing, 1)
 			held := http.StatusOK
-			if hidden == f.HiddenFile && slices.Contains([]string{"the document's asks", "the document's comments", "the document's events"}, read.what) {
+			if target.hidden == f.HiddenFile && slices.Contains([]string{"the document's asks", "the document's comments", "the document's events"}, read.what) {
 				held = http.StatusBadRequest
 			}
 			for _, at := range cuts {
 				for _, reader := range unseen {
 					got, want := w.read(t, reader, read.at(at.cut)), w.read(t, reader, absent.at(at.cut))
-					if got.Code != http.StatusNotFound || got.Code != want.Code || strings.ReplaceAll(got.Body.String(), hidden, missing) != want.Body.String() {
-						t.Errorf("%s of a hidden %s, %s, as %s: %d %s, and of one that nobody holds %d %s", read.what, what, at.name, reader.name,
+					if got.Code != http.StatusNotFound || got.Code != want.Code || strings.ReplaceAll(got.Body.String(), target.hidden, target.missing) != want.Body.String() {
+						t.Errorf("%s of a hidden %s, %s, as %s: %d %s, and of one that nobody holds %d %s", read.what, target.what, at.name, reader.name,
 							got.Code, apitest.AbbreviateAnswer(got.Body.Bytes()), want.Code, apitest.AbbreviateAnswer(want.Body.Bytes()))
 					}
 				}
 				if past := w.read(t, control, read.at(at.cut)); past.Code != held {
-					t.Errorf("%s of a hidden %s, %s, as %s: %d %s, want %d", read.what, what, at.name, control.name, past.Code, apitest.AbbreviateAnswer(past.Body.Bytes()), held)
+					t.Errorf("%s of a hidden %s, %s, as %s: %d %s, want %d", read.what, target.what, at.name, control.name, past.Code, apitest.AbbreviateAnswer(past.Body.Bytes()), held)
 				}
 			}
 		}
