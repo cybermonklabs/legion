@@ -1158,9 +1158,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return fmt.Errorf("start %s: %w", worker, runtime.ErrAwaitingPodRound)
 		}
 		// The issue's pod refused this start for want of its slot, and only the pod's update round replaces
-		// that pod, so a start now meets the same refusal. The round's end asks for this task again; the
-		// bounded reoffer stays for a pod that goes without a round.
-		if w.taskIssues != nil {
+		// that pod, so a start now meets the same refusal. The round's end asks for this task again; a
+		// production start keeps its bounded reoffer too.
+		if productionInPod && !outsideTask && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
@@ -1689,9 +1689,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	awaits := errors.Is(err, runtime.ErrAwaitingPodRound) && start == supervise.EndsWithIssue || errors.Is(err, runtime.ErrReportsWait)
-	if errors.Is(err, runtime.ErrTaskPodHeld) || awaits {
-		if (productionInPod && !outsideTask || awaits) && w.taskIssues != nil {
+	podRound := errors.Is(err, runtime.ErrAwaitingPodRound) && start == supervise.EndsWithIssue
+	reportsWait := errors.Is(err, runtime.ErrReportsWait)
+	if errors.Is(err, runtime.ErrTaskPodHeld) || podRound || reportsWait {
+		// A start that waits for its pod's update round is read again when that round ends (supervise
+		// endPodUpdate), not at each paced read. A production start keeps its bounded reoffer too, and so do a
+		// wait the claim does not record, which no round's end would reach, and a start that waits for its reports.
+		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound) && m.View().Claim.AwaitsPod == nil || reportsWait) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil
@@ -1780,6 +1784,8 @@ func taskRecoveryEndGeneration(c supervise.Claim, ended store.SavedTaskLaunch, n
 
 // waitsForTheSamePod says whether the claim's start waits for the update round of the issue's pod, and that pod
 // is still the issue's live pod: a pod gets its slots when it is built, so a start now meets the same refusal.
+// The start also waits while the claim is in the update round over the pod that refused it: the round's end
+// reads the start again, and a start before it is refused by that pod again and spends a generation.
 // A start that only the pod's unsent reports hold back waits for no round: it replaces the pod itself, once they
 // have an answer.
 func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Claim) bool {
@@ -1787,8 +1793,14 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
 		return false
 	}
 	awaited, _ := m.AwaitsPod()
+	if awaited == nil || m.AwaitsReports() {
+		return false
+	}
+	if pod := podOf(awaited); pod != "" && c.UpdateRound == supervise.PodRound(pod) {
+		return true
+	}
 	pods, ok := rt.(runtime.IssuePodReader)
-	if awaited == nil || !ok || m.AwaitsReports() {
+	if !ok {
 		return false
 	}
 	live, read := pods.IssuePod(c.Issue)
