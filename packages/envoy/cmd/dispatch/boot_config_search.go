@@ -23,6 +23,7 @@ type searchBootConfig struct {
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     core.MeaningVectorPrewarm
 	SearchCoverageWindow     embedqueue.CoverageWindow
+	Reranker                 core.SearchReranking
 }
 
 func collectBootSearchHedge(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -56,6 +57,11 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
 	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
+	return boot
+}
+
+func collectBootSearchReranker(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	boot.Reranker = collectReranker(env, problems)
 	return boot
 }
 

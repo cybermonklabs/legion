@@ -41,6 +41,7 @@ type SearchParameters struct {
 	WaitForMeaning bool        `json:"-" dispatch:"private"`
 	Trees          bool        `json:"-" dispatch:"private"`
 	VectorArms     bool        `json:"-" dispatch:"private"`
+	RerankAsked    bool        `json:"-" dispatch:"private"`
 	Display        bool        `json:"-" dispatch:"private"`
 	ownKeys        []string
 	stopWordsOnly  bool
@@ -49,6 +50,7 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
+	rerank         bool
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`
 	LogKey         string       `json:"-" dispatch:"private"`
@@ -234,22 +236,9 @@ func SearchKeyProjectsSQL(words string) string {
 
 func searchKeysIn(words []string) []string {
 	var keys []string
-	continues := func(r rune) bool {
-		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
-	}
 	for _, word := range words {
-		for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
-			before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
-			rest := word[at[1]:]
-			after, _ := utf8.DecodeRuneInString(rest)
-			version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
-			if at[0] > 0 && continues(before) || rest != "" && continues(after) || version {
-				continue
-			}
+		for _, at := range searchKeyMatches(word) {
 			number, _ := strconv.Atoi(word[at[4]:at[5]])
-			if number == 0 {
-				continue
-			}
 			key := fmt.Sprintf("%s-%d", strings.ToUpper(word[at[2]:at[3]]), number)
 			if slices.Contains(keys, key) {
 				continue
@@ -260,6 +249,59 @@ func searchKeysIn(words []string) []string {
 		}
 	}
 	return keys
+}
+
+func searchKeyMatches(word string) [][]int {
+	var matches [][]int
+	continues := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || unicode.Is(unicode.Pc, r)
+	}
+	for _, at := range searchIssueKeyInWordPattern.FindAllStringSubmatchIndex(word, -1) {
+		before, _ := utf8.DecodeLastRuneInString(word[:at[0]])
+		rest := word[at[1]:]
+		after, _ := utf8.DecodeRuneInString(rest)
+		version := len(rest) > 1 && rest[0] == '.' && rest[1] >= '0' && rest[1] <= '9'
+		if at[0] > 0 && continues(before) || rest != "" && continues(after) || version {
+			continue
+		}
+		if number, _ := strconv.Atoi(word[at[4]:at[5]]); number == 0 {
+			continue
+		}
+		matches = append(matches, at)
+	}
+	return matches
+}
+
+func searchKeyProjectsAlone(text string) []string {
+	var projects []string
+	for _, word := range strings.Fields(text) {
+		last := 0
+		for _, at := range searchKeyMatches(word) {
+			if searchHasWordRune(word[last:at[0]]) {
+				return nil
+			}
+			if project := strings.ToUpper(word[at[2]:at[3]]); !slices.Contains(projects, project) {
+				projects = append(projects, project)
+			}
+			last = at[1]
+		}
+		if searchHasWordRune(word[last:]) {
+			return nil
+		}
+	}
+	return projects
+}
+
+func searchKeyCredential(ctx context.Context) []byte {
+	lazy, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if !ok {
+		return nil
+	}
+	credential, err := access.CredentialArgument(lazy.Caller)
+	if err != nil {
+		return nil
+	}
+	return credential
 }
 
 func searchOwnIssueKeys(ctx context.Context, q store.Queryer, text, scope string, viewer model.Viewer) ([]string, error) {

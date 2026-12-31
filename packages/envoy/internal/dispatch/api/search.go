@@ -213,6 +213,7 @@ func searchQueryTooComplex(err error) bool {
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters core.SearchParameters) (displaymodel.SearchResponse, error) {
 	parameters.VectorArms = parameters.Versions == nil && r.Header.Get(core.MeaningVectorArmsHeader) == "on"
+	parameters.RerankAsked = r.Header.Get(core.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := s.SearchSpan(ctx)
 	parameters, err := s.StartSearch(ctx, parameters)
@@ -220,7 +221,7 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	reads := s.SearchReads(parameters)
-	engine, err := core.ReadSearchEngine(asof.WithoutCut(ctx), reads, parameters.Text)
+	engine, err := s.ReadSearchEngineOf(asof.WithoutCut(ctx), reads, parameters)
 	if searchQueryTooComplex(err) {
 		return displaymodel.SearchResponse{}, core.Errorf(apicode.InvalidQuery,
 			"q holds more operators before one word than Postgres's query parser can hold; one dash excludes a word, and two cancel")

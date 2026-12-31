@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -1277,6 +1278,35 @@ const SearchStepSlowestWalkForTest = searchStepSlowestWalk
 type SearchWindowForTest = searchWindow
 
 var DuplicateLatestDocumentVectorSQLForTest = duplicateLatestDocumentVectorSQL
+
+const SearchStepRerankForTest = searchStepRerank
+
+type SearchPageForTest = searchPage
+
+type SearchPageFieldsForTest struct {
+	SearchResponse displaymodel.SearchResponse
+	Inputs         []rerank.Input
+	PassageIDs     []string
+	Leads          int
+}
+
+func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
+	return &searchPage{SearchResponse: f.SearchResponse, inputs: f.Inputs, passageIDs: f.PassageIDs, leads: f.Leads}
+}
+
+func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
+
+var SearchRerankingFinishPageForTest = SearchReranking.finishPage
+
+var (
+	BestRerankPassageForTest             = bestRerankPassage
+	RerankOpeningForTest                 = rerankOpening
+	RerankPassagesForTest                = rerankPassages
+	RerankTermsForTest                   = rerankTerms
+	SearchPageExcerptRerankInputsForTest = (*searchPage).excerptRerankInputs
+)
+
+var SearchKeyProjectsAloneForTest = searchKeyProjectsAlone
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

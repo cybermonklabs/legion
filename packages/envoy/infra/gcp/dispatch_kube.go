@@ -886,6 +886,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			appEnv = append(appEnv, corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureEmbedKeepWarmDeployment, dispatch, "azureEmbedKeepWarmDeployment")})
 		}
 	}
+	if s.azure.rerankTimeout > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_RERANKER", "azure"),
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_RERANK_ENDPOINT"), Value: refuseDispatchSeed(args.AzureRerankEndpoint, dispatch, "azureRerankEndpoint")},
+			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_AZURE_RERANK_DEPLOYMENT"), Value: refuseDispatchSeed(args.AzureRerankDeployment, dispatch, "azureRerankDeployment")},
+			valueEnv("DISPATCH_RERANK_TIMEOUT", s.azure.rerankTimeout.String()))
+		if s.azure.rerankEvery != nil {
+			every := "off"
+			if *s.azure.rerankEvery {
+				every = "on"
+			}
+			appEnv = append(appEnv, valueEnv("DISPATCH_RERANK_EVERY_SEARCH", every))
+		}
+	}
 	if key, ok := secrets.byVolume(dispatchAzureKeyVolume); ok {
 		appEnv = append(appEnv, valueEnv("DISPATCH_AZURE_EMBED_KEY_FILE", "/var/run/secrets/azure-embed/key"))
 		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String(key.volume), MountPath: pulumi.String("/var/run/secrets/azure-embed"), ReadOnly: pulumi.Bool(true)})

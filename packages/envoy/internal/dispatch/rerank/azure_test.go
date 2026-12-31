@@ -1,6 +1,7 @@
 package rerank
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,11 +9,18 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -149,7 +157,7 @@ func TestSelectedProviderResponsePermutationAndFailures(t *testing.T) {
 	}{
 		{name: "a complete order", status: http.StatusOK, body: string(rerankAnswer(2, 0, 3, 1)), want: []int{2, 0, 3, 1}},
 		{name: "a partial order", status: http.StatusOK, body: string(rerankAnswer(3, 1)), want: []int{3, 1, 0, 2}},
-		{name: "an empty results list", status: http.StatusOK, body: `{"results":[]}`, want: []int{0, 1, 2, 3}},
+		{name: "an empty results list", status: http.StatusOK, body: `{"results":[]}`, err: "no results"},
 		{name: "a duplicate index", status: http.StatusOK, body: string(rerankAnswer(1, 0, 1)), err: "index 1 twice"},
 		{name: "an index past the inputs", status: http.StatusOK, body: string(rerankAnswer(0, 4)), err: "index 4 for 4 documents"},
 		{name: "a negative index", status: http.StatusOK, body: string(rerankAnswer(-1)), err: "index -1 for 4 documents"},
@@ -311,6 +319,92 @@ func TestSelectedProviderCancellationAndRedirectRefusal(t *testing.T) {
 			t.Fatalf("Rerank = %v, %v; want no order and the 307 refused", order, err)
 		}
 	})
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestASignInSlowerThanTheTimeoutIsSharedAndServesTheLaterSearches(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("assertion"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const timeout, signIn = 200 * time.Millisecond, 300 * time.Millisecond
+	for _, tc := range []struct {
+		name          string
+		refused, want int64
+		next          []string
+	}{
+		{"the sign-in succeeds", 0, 1, nil},
+		{"the first sign-in is refused", 1, 2, []string{"HTTP 503", "context deadline exceeded"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var exchanges, calls atomic.Int64
+				service := &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+					status, body := http.StatusOK, rerankAnswer(1, 0, 2, 3)
+					if strings.HasSuffix(r.URL.Path, "/oauth2/v2.0/token") {
+						n := exchanges.Add(1)
+						select {
+						case <-time.After(signIn):
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						}
+						body = []byte(`{"access_token":"` + testToken + `","expires_in":3600}`)
+						if n <= tc.refused {
+							status, body = http.StatusServiceUnavailable, nil
+						}
+					} else {
+						calls.Add(1)
+						if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+							t.Errorf("Authorization = %q, want the exchanged token", got)
+						}
+					}
+					return &http.Response{StatusCode: status, Status: strconv.Itoa(status), Header: http.Header{}, Body: io.NopCloser(bytes.NewReader(body)), Request: r}, nil
+				})}
+				tokens, err := embed.NewEntraTokenSource(embed.EntraConfig{
+					TenantID: "test-tenant", ClientID: "test-client", TokenFile: tokenFile, Scope: embed.DefaultEntraScope, HTTPClient: service,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				client, err := NewAzure(AzureConfig{Endpoint: "https://rerank.example.com", Deployment: "example-rerank", Tokens: tokens, HTTPClient: service})
+				if err != nil {
+					t.Fatal(err)
+				}
+				search := func() ([]int, error) {
+					ctx, cancel := context.WithTimeout(t.Context(), timeout)
+					defer cancel()
+					return client.Rerank(ctx, "q", fourInputs("text"))
+				}
+				var early sync.WaitGroup
+				for range 5 {
+					early.Go(func() {
+						began := time.Now()
+						order, err := search()
+						if waited := time.Since(began); !errors.Is(err, context.DeadlineExceeded) || order != nil || waited != timeout {
+							t.Errorf("a search during the sign-in = %v, %v after %s; want no order and its deadline after %s", order, err, waited, timeout)
+						}
+					})
+				}
+				early.Wait()
+				for i, want := range tc.next {
+					if order, err := search(); err == nil || order != nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("search %d after the refusal = %v, %v; want no order and %q", i+1, order, err, want)
+					}
+				}
+				for i := range 3 {
+					if order, err := search(); err != nil || !reflect.DeepEqual(order, []int{1, 0, 2, 3}) {
+						t.Errorf("later search %d = %v, %v; want [1 0 2 3]", i+1, order, err)
+					}
+				}
+				if e, c := exchanges.Load(), calls.Load(); e != tc.want || c != 3 {
+					t.Errorf("%d sign-ins and %d rerank calls, want %d and 3", e, c, tc.want)
+				}
+			})
+		})
+	}
 }
 
 func TestAzureRerankPrintsNoTokenOfTheEndpointOnAFailedCall(t *testing.T) {

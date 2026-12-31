@@ -525,7 +525,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	for _, step := range []string{core.SearchStepIndexesForTest, core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepMeaningSlotForTest, core.SearchStepEmbedForTest, core.SearchStepBM25ReadForTest, core.SearchStepEmbedWait,
 		core.SearchStepCountForTest, core.SearchStepRound1ForTest, core.SearchStepSlowestWalkForTest, core.SearchStepSlowestExactForTest, core.SearchStepRound2ForTest, core.SearchStepPageForTest, core.SearchStepHelpersForTest, core.SearchStepStatementForTest,
-		core.SearchStepKeywordFallbackForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
+		core.SearchStepKeywordFallbackForTest, core.SearchStepRerankForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest} {
 		switch step {
 		case core.SearchStepIndexesForTest:
 			core.SearchStepClockEndForTest(core.SearchTraceStartForTest(trace, step), contracts.SearchDegradedIndexesBuilding)
@@ -563,6 +563,14 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		{Name: core.SearchStepFilteredPassForTest, US: math.MaxInt64, Outcome: widest.String(), Path: "comment"},
 	}
 	core.AppendSearchTraceStepsForTest(trace, passes...)
+	for index, step := range core.SearchTraceStepsForTest(trace) {
+		switch {
+		case step.Name == core.SearchStepStatementForTest:
+			core.SearchTraceStepsForTest(trace)[index].US = int64(core.SearchStatementBound/time.Microsecond) - 1 - random.Int64N(1_000)
+		case step.US < int64(10*time.Millisecond/time.Microsecond):
+			core.SearchTraceStepsForTest(trace)[index].US = int64(10*time.Millisecond/time.Microsecond) + random.Int64N(int64(990*time.Millisecond/time.Microsecond))
+		}
+	}
 	core.SearchTraceNoteShapeForTest(trace, core.SearchShapeMeaningAsOfScopedForTest)
 	core.SearchTraceNoteVectorSetForTest(trace, embed.BedrockModel)
 	core.SearchTraceSettleForTest(trace, context.Background(), answered, nil)

@@ -10,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/gcp"
@@ -586,6 +587,65 @@ func TestConstructRendersTheHedgeAndTheKeepWarmOnlyWhenSet(t *testing.T) {
 	})
 }
 
+func TestConstructTakesRerankerInputsFromAnotherResource(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	plain, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	plainEnv := appEnv(t, plain)
+	for _, key := range []string{"DISPATCH_RERANKER", "DISPATCH_AZURE_RERANK_ENDPOINT", "DISPATCH_AZURE_RERANK_DEPLOYMENT", "DISPATCH_RERANK_TIMEOUT", "DISPATCH_RERANK_EVERY_SEARCH"} {
+		require.NotContains(t, plainEnv, key)
+	}
+	require.NotContains(t, appEnv(t, plain), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+
+	for key, value := range map[string]string{
+		"azureRerankEndpoint": "https://rerank.example.com", "azureRerankDeployment": "example-rerank",
+		"azureTenantId": azureTenantID, "azureClientId": azureClientID,
+	} {
+		inputs[key] = property.New(value).WithDependencies([]resource.URN{upstream})
+	}
+	inputs["rerankTimeout"] = property.New("500ms")
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	env := appEnv(t, m)
+	require.Equal(t, "azure", env["DISPATCH_RERANKER"])
+	require.Equal(t, "https://rerank.example.com", env["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "example-rerank", env["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
+	require.Equal(t, "500ms", env["DISPATCH_RERANK_TIMEOUT"])
+	require.NotContains(t, env, "DISPATCH_RERANK_EVERY_SEARCH")
+	require.Equal(t, "/var/run/secrets/azure-federation/token", env["DISPATCH_AZURE_FEDERATED_TOKEN_FILE"])
+	require.NotContains(t, env, "DISPATCH_AZURE_EMBED_KEY_FILE")
+	require.NotContains(t, env, "DISPATCH_EMBEDDER")
+
+	preview := newMocks()
+	preview.Preview = true
+	for _, key := range []string{"azureRerankEndpoint", "azureRerankDeployment"} {
+		inputs[key] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
+	}
+	_, err = constructDispatchOnMocks(t, preview, inputs)
+	require.NoError(t, err)
+	previewEnv := appEnv(t, preview)
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_ENDPOINT"])
+	require.Equal(t, "<unknown>", previewEnv["DISPATCH_AZURE_RERANK_DEPLOYMENT"])
+}
+
+func TestRerankEverySearchRendersOnOrOff(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[bool]string{true: "on", false: "off"} {
+		args := dispatchArgs()
+		setAzureSignIn(args)
+		args.AzureRerankEndpoint = pulumi.String("https://rerank.example.com")
+		args.AzureRerankDeployment = pulumi.String("example-rerank")
+		args.RerankTimeout = pulumi.StringRef("1s")
+		args.RerankEverySearch = pulumi.BoolRef(value)
+		m, err := runDispatch(t, args, true)
+		require.NoError(t, err)
+		env := appEnv(t, m)
+		require.Equal(t, want, env["DISPATCH_RERANK_EVERY_SEARCH"], "rerankEverySearch %t", value)
+		require.Equal(t, "azure", env["DISPATCH_RERANKER"])
+	}
+}
+
 func TestConstructAcceptsUnknownAzureInputsUnderPreview(t *testing.T) {
 	t.Parallel()
 	for _, form := range azureConstructForms {
@@ -635,6 +695,8 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 		{"a seed inside the Azure key secret id", "key", "azureEmbedKeySecret", "projects/example-project/secrets/" + seed},
 		{"a seed as the Azure tenant", "federation", "azureTenantId", seed},
 		{"a seed as the Azure client", "federation", "azureClientId", lower},
+		{"a seed inside the rerank endpoint", "federation", "azureRerankEndpoint", "https://" + lower + ".services.ai.azure.com"},
+		{"a seed as the rerank deployment", "federation", "azureRerankDeployment", seed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
@@ -645,6 +707,11 @@ func TestConstructRefusesASeedInAnAzureInput(t *testing.T) {
 						inputs[key] = property.New(value)
 					}
 				}
+			}
+			if row.form == "federation" {
+				inputs["azureRerankEndpoint"] = property.New("https://rerank.example.com")
+				inputs["azureRerankDeployment"] = property.New("example-rerank")
+				inputs["rerankTimeout"] = property.New("500ms")
 			}
 			inputs[row.input] = property.New(row.value).WithDependencies([]resource.URN{upstream})
 			m, _, err := constructDispatch(t, inputs, false)

@@ -4,7 +4,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 104,
 	Settings: []setting{
 		{Name: "DISPATCH_EMBEDDER", Default: "`bedrock`", Required: "no",
-			Description: "Where meaning search reaches Cohere Embed v4: `bedrock` (AWS Bedrock, on the AWS SDK's own region and credentials; with no region, search is keyword-only) or `azure` (Azure AI Foundry, configured by the `DISPATCH_AZURE_EMBED_*` settings, each of which `bedrock` refuses, and by the shared Azure sign-in, which an `azure` model group reads too)." +
+			Description: "Where meaning search reaches Cohere Embed v4: `bedrock` (AWS Bedrock, on the AWS SDK's own region and credentials; with no region, search is keyword-only) or `azure` (Azure AI Foundry, configured by the `DISPATCH_AZURE_EMBED_*` settings, each of which `bedrock` refuses, and by the shared Azure sign-in, which an `azure` reranker and an `azure` model group read too)." +
 				" Different processes can use different embedder settings during a release. Only processes configured " +
 				"for the active embedder identity run the embedding queue. If the model service or Entra does not " +
 				"answer, Dispatch still starts. Search returns keyword results and marks the fallback. The embedding " +
@@ -29,11 +29,11 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_EMBED_KEEP_WARM_DEPLOYMENT", Default: "`DISPATCH_AZURE_EMBED_DEPLOYMENT`", Required: "no",
 			Description: "The one deployment the keep-warm (`DISPATCH_EMBED_KEEP_WARM_INTERVAL`) calls: the value of `DISPATCH_AZURE_EMBED_DEPLOYMENT`, which warms the deployment a query's first call goes to, or of `DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT`, which keeps the endpoint's host busy while that deployment idles." +
 				" A value naming neither is refused, and so is any value under another place than `DISPATCH_EMBEDDER=azure`. With the interval unset or `0` it is checked and unused."},
-		{Name: "DISPATCH_AZURE_TENANT_ID", Required: "when `DISPATCH_EMBEDDER` is `azure`, except with `DISPATCH_AZURE_EMBED_KEY` set, and when `DISPATCH_REWRITE_DEFINE_MODEL_KIND` is `azure`",
-			Description: "Microsoft Entra tenant of the identity Dispatch signs in to Azure as, the keyless form of credential: it, `DISPATCH_AZURE_CLIENT_ID` and `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` are set together or not at all. Its readers share the three: the embedder when it is `azure`, and Rewrite and Define's model group when its kind is `azure`. A deployment that embeds on Bedrock sets them for an `azure` model group; with no reader of them set, they are refused."},
-		{Name: "DISPATCH_AZURE_CLIENT_ID", Required: "when `DISPATCH_EMBEDDER` is `azure`, except with `DISPATCH_AZURE_EMBED_KEY` set, and when `DISPATCH_REWRITE_DEFINE_MODEL_KIND` is `azure`",
+		{Name: "DISPATCH_AZURE_TENANT_ID", Required: "when `DISPATCH_EMBEDDER` is `azure`, except with `DISPATCH_AZURE_EMBED_KEY` set, when `DISPATCH_RERANKER` is `azure`, and when `DISPATCH_REWRITE_DEFINE_MODEL_KIND` is `azure`",
+			Description: "Microsoft Entra tenant of the identity Dispatch signs in to Azure as, the keyless form of credential: it, `DISPATCH_AZURE_CLIENT_ID` and `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` are set together or not at all. Its readers share the three: the embedder when it is `azure`, the reranker (`DISPATCH_RERANKER`) when it is `azure`, and Rewrite and Define's model group when its kind is `azure`. A deployment that embeds on Bedrock sets them for an `azure` reranker or model group; with no reader of them set, they are refused."},
+		{Name: "DISPATCH_AZURE_CLIENT_ID", Required: "when `DISPATCH_EMBEDDER` is `azure`, except with `DISPATCH_AZURE_EMBED_KEY` set, when `DISPATCH_RERANKER` is `azure`, and when `DISPATCH_REWRITE_DEFINE_MODEL_KIND` is `azure`",
 			Description: "Client ID of that identity, whose federated credential trusts the token `DISPATCH_AZURE_FEDERATED_TOKEN_FILE` holds."},
-		{Name: "DISPATCH_AZURE_FEDERATED_TOKEN_FILE", Required: "when `DISPATCH_EMBEDDER` is `azure`, except with `DISPATCH_AZURE_EMBED_KEY` set, and when `DISPATCH_REWRITE_DEFINE_MODEL_KIND` is `azure`",
+		{Name: "DISPATCH_AZURE_FEDERATED_TOKEN_FILE", Required: "when `DISPATCH_EMBEDDER` is `azure`, except with `DISPATCH_AZURE_EMBED_KEY` set, when `DISPATCH_RERANKER` is `azure`, and when `DISPATCH_REWRITE_DEFINE_MODEL_KIND` is `azure`",
 			Description: "Path of the federated token (a Kubernetes projected service-account token) Dispatch exchanges with Entra for an Azure access token; re-read on every exchange, since the token rotates."},
 	},
 })

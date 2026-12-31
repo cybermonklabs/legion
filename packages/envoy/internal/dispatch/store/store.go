@@ -879,7 +879,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 				return executeError{err}
 			}
 		}
-		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
+		if err := quietly(ctx, tx, migration.Version, func() error {
+			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
+		}); err != nil {
 			return executeError{err}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)

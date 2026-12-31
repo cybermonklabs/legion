@@ -418,6 +418,8 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		{"azureChatEndpoint", "string"}, {"azureChatDeployment", "string"},
 		{"azureChatApiVersion", "string"}, {"azureChatScope", "string"},
 		{"azureChatTokensPerMinute", "integer"},
+		{"azureRerankEndpoint", "string"}, {"azureRerankDeployment", "string"}, {"rerankTimeout", "string"},
+		{"rerankEverySearch", "boolean"},
 		{"chatEndpoint", "string"}, {"chatModel", "string"}, {"chatTokenSecret", "string"},
 	} {
 		require.Equal(t, input.typ, dispatch.InputProperties[input.name].Type, input.name)
