@@ -716,8 +716,10 @@ staging ID alone does not reset the level.
 A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
 layer stacked on it as `waits_for_layer` behind the layer below it, and gives its place to the
 next ready pull request. At each step the bot reads the waits of its last group's members and of
-the pull requests that group leaves out as `cooling_down`, and when a wait begins or ends it
-builds the group again, without waiting for the window's next pass. A start of a staging reads
+the pull requests that group leaves out as `cooling_down` or `beyond_size`, and when a wait
+begins it builds the group again, without waiting for the window's next pass. The window takes a
+waiting pull request as one that the bot will not take, so it holds no other pull request. When
+the wait ends, the pull request returns with the window's next judgment. A start of a staging reads
 its members' waits again in its own transaction. Each member's issue notice includes its own
 database-derived retry deadline; the current staging API schema does not expose that deadline.
 
@@ -906,9 +908,9 @@ in a later group, before which no success stands on its head.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
-success (spec R21). The list leaves out `Dispatch verification`, and leaves out `merge-bot` and the
-deployment's approval check unless the rules also take them from an App other than the one
-Dispatch posts them with: Dispatch posts these on pull request heads alone. Where a check is
+success (spec R21). The list leaves out `Dispatch verification`, and leaves out `merge-bot` unless
+the rules also take it from an App other than the one Dispatch posts it with: Dispatch posts these
+on pull request heads alone. Where a check is
 missing, still running or pending, failed or cancelled, or none ended with success, the landing
 stops with a reason that names the check and the staging commit. The staging then ends `stalled`,
 not `not_ready`, and the bot stores that before the landing fails, so a rollback that takes

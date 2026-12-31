@@ -364,7 +364,7 @@ func (b *Bot) Step(ctx context.Context) {
 		if mode == ModeOff || now.Sub(b.lastSeen[repo]) > ActiveFor {
 			continue
 		}
-		if seen, held := b.latest[repo]; held && !attempted[repo] && (seen.refresh || b.groupWaitsChanged(ctx, repo)) {
+		if seen, held := b.latest[repo]; held && !attempted[repo] && (seen.refresh || b.groupWaitsChanged(ctx, repo, seen.snapshot)) {
 			if retry, err := b.recordGroup(ctx, repo, seen); err == nil {
 				seen.refresh = retry
 				b.latest[repo] = seen
@@ -428,7 +428,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 		}
 		coolingDown = map[int][]string{}
 		for _, c := range candidates {
-			if cooldowns[c.Number].Active {
+			if cooldowns[c.Number].Active || windowLeavesOut(seen.snapshot, c) {
 				coolingDown[c.Number] = []string{c.Head}
 			}
 		}
@@ -461,7 +461,14 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) (unr
 	return unreadResults, nil
 }
 
-func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
+// windowLeavesOut is whether the window judged s with m's head left out of what the bot takes. Such
+// a head held no other there, so a group of that judgment may hold what conflicts with it, and the
+// head waits for a judgment made after its deadline.
+func windowLeavesOut(s mergewindow.Snapshot, m Member) bool {
+	return s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: m.Number, Head: m.Head})
+}
+
+func (b *Bot) groupWaitsChanged(ctx context.Context, repo string, judged mergewindow.Snapshot) bool {
 	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand || b.Stagings == nil {
 		return false
 	}
@@ -475,9 +482,9 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
 	members := slices.Clone(group.Members)
 	waited := map[int]bool{}
 	for _, l := range group.LeftOut {
-		if l.Reason == LeftOutCoolingDown {
+		if l.Reason == LeftOutCoolingDown || l.Reason == LeftOutBeyondSize {
 			members = append(members, Member{Number: l.Number, Head: l.Head})
-			waited[l.Number] = true
+			waited[l.Number] = l.Reason == LeftOutCoolingDown
 		}
 	}
 	if len(members) == 0 {
@@ -488,7 +495,9 @@ func (b *Bot) groupWaitsChanged(ctx context.Context, repo string) bool {
 		b.log().Warn("dispatch: merge bot: read the retry deadlines of the group", "repo", repo, "error", err)
 		return false
 	}
-	return slices.ContainsFunc(members, func(m Member) bool { return cooldowns[m.Number].Active != waited[m.Number] })
+	return slices.ContainsFunc(members, func(m Member) bool {
+		return (cooldowns[m.Number].Active || windowLeavesOut(judged, m)) != waited[m.Number]
+	})
 }
 
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
