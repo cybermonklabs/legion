@@ -7,7 +7,6 @@ import (
 	"os"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -32,32 +31,6 @@ var (
 	builtServicesMu sync.Mutex
 	builtServices   []builtService
 )
-
-func init() { newServiceHook = recordBuiltService }
-
-func recordBuiltService(service *Service) {
-	entry := builtService{service: weak.Make(service), test: buildingTest()}
-	builtServicesMu.Lock()
-	defer builtServicesMu.Unlock()
-	builtServices = append(builtServices, entry)
-}
-
-func buildingTest() string {
-	var pcs [64]uintptr
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
-	for {
-		frame, more := frames.Next()
-		if name := frame.Function; strings.Contains(name, "docs.Test") {
-			if cut := strings.LastIndex(name, "/"); cut >= 0 {
-				name = name[cut+1:]
-			}
-			return name
-		}
-		if !more {
-			return "an unnamed caller"
-		}
-	}
-}
 
 type liveService struct {
 	test     string
@@ -129,6 +102,10 @@ type leakCheck struct {
 func (c leakCheck) fails(start time.Time) bool {
 	var live []liveService
 	told := false
+	var expired <-chan time.Time
+	if c.bounded {
+		expired = time.After(time.Until(c.deadline))
+	}
 	for {
 		flushStoppedTimers()
 		runtime.GC()
@@ -147,7 +124,10 @@ func (c leakCheck) fails(start time.Time) bool {
 		if c.bounded && !time.Now().Before(c.deadline) {
 			break
 		}
-		time.Sleep(leakWaitStep)
+		select {
+		case <-time.After(leakWaitStep):
+		case <-expired:
+		}
 	}
 	fmt.Fprintf(c.out, "docs: %d services built, %d still alive after %s\n",
 		len(c.built), len(live), time.Since(start).Round(time.Millisecond))

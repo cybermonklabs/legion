@@ -1,0 +1,16 @@
+# nats-loss-deleted-group-writes-none: the people of a deleted group lose its projects, and the broker is told of none
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_group_is_deleted
+--- a/packages/envoy/internal/dispatch/access/groups_testhooks.go
++++ b/packages/envoy/internal/dispatch/access/groups_testhooks.go
+@@ -241,10 +241,5 @@
+ 	if err := accessrule.RecordReachedProjects(ctx, tx, projects, admitted); err != nil {
+ 		return nil, err
+ 	}
+-	for _, project := range projects {
+-		if err := noteLostProject(ctx, tx, project, admitted); err != nil {
+-			return nil, err
+-		}
+-	}
+ 	return appended, nil
+ }

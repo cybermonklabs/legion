@@ -203,6 +203,21 @@ test("the change form opens with the caret in its field", async () => {
   }
 });
 
+test("Cancel gives the focus back to Change", async () => {
+  const user = userEvent.setup();
+  const { unmount } = renderActions();
+  try {
+    const change = await screen.findByRole("button", { name: CONTROL_LABELS.change_decision });
+    await user.click(change);
+    const field = screen.getByLabelText(CONTROL_LABELS.your_change);
+    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.cancel }));
+    expect(field.isConnected).toBe(false);
+    expect(change).toHaveFocus();
+  } finally {
+    unmount();
+  }
+});
+
 test("a Keep marks the decision's entry in the decisions read kept and no longer waiting", async () => {
   const user = userEvent.setup();
   const client = new QueryClient({

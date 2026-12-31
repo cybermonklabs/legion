@@ -1,0 +1,10 @@
+# nats-mailrules-same-entry-backup-skips-whole-mark: matching restored row and copy hide a loss of both stores.
+# package: ./internal/catchup/mailrules/
+# must fail: TestABackupAndNewLogAlwaysWantTheWholeList
+--- a/packages/envoy/internal/catchup/mailrules/reconcile.go
++++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
+@@ -142,3 +142,3 @@
+-	if f.BothStoresChanged {
++	if f.BothStoresChanged && (f.Finished == nil || f.RowID != f.Finished.WriteID) {
+ 		if !f.NewestRead {
+ 			out.Status = "read_last"

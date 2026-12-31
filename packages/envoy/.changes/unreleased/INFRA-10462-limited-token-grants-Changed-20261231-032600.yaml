@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Each Dispatch `/api/v2` route that an approve-only or a delegation-only token may call now declares
+  that itself. Until now the grant came from the `/api/v1` route that the `/api/v2` route replaces, so
+  removing the `/api/v1` route would have closed the `/api/v2` route to the token. The routes and
+  states each token may use are unchanged at both versions.
+time: 2026-12-31T03:26:00Z
+custom:
+  Issue: INFRA-10462

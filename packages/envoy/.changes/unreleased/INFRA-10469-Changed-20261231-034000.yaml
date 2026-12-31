@@ -1,0 +1,7 @@
+kind: Changed
+body: >-
+  In the web app, a snooze goes to `PATCH /api/v2/me/marks/ask/{id}` under an idempotency key, and so does an
+  un-snooze. When its answer is lost, the page asks for that answer again and does not repeat the change.
+time: 2026-12-31T03:40:00Z
+custom:
+  Issue: INFRA-10469

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -73,7 +74,7 @@ func (c interactionCredential) Request(t *testing.T, handler http.Handler, metho
 
 func (c interactionCredential) references(t *testing.T, handler http.Handler, direction, address string) *httptest.ResponseRecorder {
 	t.Helper()
-	return c.Request(t, handler, http.MethodGet, "/api/v1/references?"+direction+"="+url.QueryEscape(address), nil, "")
+	return c.Request(t, handler, http.MethodGet, "/api/v2/references?limit=200&"+direction+"="+url.QueryEscape(address), nil, "")
 }
 
 func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
@@ -108,7 +109,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	issue := testserver.CreateTestIssue(t, handler, "ICR", "The issue a token's run writes on")
 	resolved := func(credential interactionCredential) interactionCredential {
 		t.Helper()
-		actor, _, err := api.ServerOptionalActorForTest(server, credential.newRequest(t, http.MethodGet, "/api/v1/references", nil, ""))
+		actor, _, err := api.ServerOptionalActorForTest(server, credential.newRequest(t, http.MethodGet, "/api/v2/references", nil, ""))
 		if err != nil {
 			t.Fatalf("resolve %s: %v", credential.name, err)
 		}
@@ -154,7 +155,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	testserver.GoingRoutesRig{Handler: handler, Server: server, Database: database}.AwaitTerminal(t, run)
 	apitest.RunWindowAhead(t, database, run)
 	requireTheRowProjectsTheNode(t, database, "the run alice's token recorded", run, alice.actor)
-	written := alice.Request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	written := alice.Request(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "The comment alice's token wrote for its run.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
 	if written.Code != http.StatusCreated {
@@ -179,7 +180,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s reads the comment's references: status=%d body=%s", who.name, response.Code, response.Body.String())
 		}
-		edges := slices.DeleteFunc(apitest.DecodeBody[model.GraphReferences](t, response).Edges, func(edge model.GraphEdge) bool {
+		edges := slices.DeleteFunc(apitest.DecodeBody[core.Page[model.GraphEdge]](t, response).Items, func(edge model.GraphEdge) bool {
 			return edge.Kind != graphstore.TupleChangedByRun && edge.Node.Kind != graphstore.KindInteraction
 		})
 		return edges, response.Body.String()
@@ -266,7 +267,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		return count
 	}
 	heldComments, heldTuples := comments(), apitest.TuplesIntoRun(t, database, run)
-	refused := bob.Request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	refused := bob.Request(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "Bob's comment for alice's run.", "actor": map[string]any{"kind": "session", "id": "bob-agent"},
 	}, run)
 	streams := map[string]*httptest.ResponseRecorder{
@@ -287,8 +288,8 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 				bob.name, refused.Code, refused.Body.String(), stream.Code, stream.Body.String(), name)
 		}
 	}
-	if refused.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.GoingRequestNotFound.V1Name() {
-		t.Errorf("%s's comment under alice's run answers %d %s, want 404 %s", bob.name, refused.Code, refused.Body.String(), apicode.GoingRequestNotFound.V1Name())
+	if refused.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, refused).Code != apicode.GoingRequestNotFound.Name() {
+		t.Errorf("%s's comment under alice's run answers %d %s, want 404 %s", bob.name, refused.Code, refused.Body.String(), apicode.GoingRequestNotFound.Name())
 	}
 	if count := comments(); count != heldComments {
 		t.Errorf("%s's refused comment left the issue with %d comments, want the %d it held", bob.name, count, heldComments)
@@ -304,7 +305,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 	if changed.Code != http.StatusOK {
 		t.Fatalf("write the comment's state under the run with alice's personal token: status=%d body=%s", changed.Code, changed.Body.String())
 	}
-	if moved := apitest.DecodeBody[api.NodeStateWrittenForTest](t, changed); moved.Previous != graphstore.StateLive || moved.Node.State != graphstore.StateProposed {
+	if moved := apitest.DecodeBody[issues.NodeStateWrittenForTest](t, changed); moved.Previous != graphstore.StateLive || moved.Node.State != graphstore.StateProposed {
 		t.Fatalf("the second write of the comment answers %+v, want it moved from live to proposed", moved)
 	}
 	if held := apitest.ChangedByRunCount(t, database, graphstore.KindComment, comment, run); held != 1 {
@@ -323,7 +324,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	body := map[string]any{"body": words, "actor": map[string]any{"kind": "session", "id": "alice-agent"}}
 	keyed := func(run string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := alice.newRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", body, run)
+		request := alice.newRequest(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", body, run)
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -346,7 +347,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	comment := apitest.DecodeBody[apitest.WrittenRecord](t, first).ID
 	const editKey = "a-comment-edit-repeated-once-its-reader-lost-the-row"
 	agent := map[string]any{"kind": "session", "id": "alice-agent"}
-	toEdit := alice.Request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	toEdit := alice.Request(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "A comment alice's run edits under a key.", "actor": agent,
 	}, run)
 	if toEdit.Code != http.StatusCreated {
@@ -355,7 +356,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	edited := apitest.DecodeBody[apitest.WrittenRecord](t, toEdit).ID
 	editKeyed := func(id string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := alice.newRequest(t, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": "Edited under the run.", "actor": agent}, run)
+		request := alice.newRequest(t, http.MethodPatch, "/api/v2/comments/"+id, map[string]any{"body": "Edited under the run.", "actor": agent}, run)
 		request.Header.Set(contracts.IdempotencyKeyHeader, editKey)
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
@@ -367,12 +368,12 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	if _, err := database.Pool.Exec(ctx, `update going_requests set ends_at = now() - interval '1 second' where id = $1::uuid`, run); err != nil {
 		t.Fatalf("end run %s: %v", run, err)
 	}
-	fresh := alice.Request(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	fresh := alice.Request(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "A comment written for the run once it ended.", "actor": map[string]any{"kind": "session", "id": "alice-agent"},
 	}, run)
-	if fresh.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, fresh).Code != apicode.GoingRequestNotFound.V1Name() {
+	if fresh.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, fresh).Code != apicode.GoingRequestNotFound.Name() {
 		t.Fatalf("a fresh comment under the ended run answers %d %s, want 404 %s: the run check must refuse the run before its replay is read",
-			fresh.Code, fresh.Body.String(), apicode.GoingRequestNotFound.V1Name())
+			fresh.Code, fresh.Body.String(), apicode.GoingRequestNotFound.Name())
 	}
 
 	repeated := keyed(run)
@@ -413,7 +414,7 @@ func requireARepeatAfterItsRunEndedReadsTheWrite(t *testing.T, handler http.Hand
 	})
 	hidden := editKeyed(edited)
 	absent := uuid.NewString()
-	missing := alice.Request(t, handler, http.MethodPatch, "/api/v1/comments/"+absent, map[string]any{"body": "Edited under the run.", "actor": agent}, "")
+	missing := alice.Request(t, handler, http.MethodPatch, "/api/v2/comments/"+absent, map[string]any{"body": "Edited under the run.", "actor": agent}, "")
 	t.Logf("the keyed edit under the ended run once alice no longer reads the comment: status=%d replayed=%q body=%s; an edit of an id no comment holds: status=%d body=%s",
 		hidden.Code, hidden.Header().Get(contracts.IdempotencyReplayedHeader), hidden.Body.String(), missing.Code, missing.Body.String())
 	if want := strings.ReplaceAll(missing.Body.String(), absent, edited); hidden.Code != http.StatusNotFound ||

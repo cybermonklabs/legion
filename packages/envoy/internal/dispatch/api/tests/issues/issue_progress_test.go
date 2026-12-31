@@ -310,7 +310,7 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 
 // A read at a cut counts the spec's version at the cut again whenever the stored count names a
 // later version, whatever the stamp of that later version says: the stamp table is read as it
-// stands now (asof.MachineryTables), and a stamp vouches for the count of the version it names
+// stands now, and a stamp vouches for the count of the version it names
 // alone. The present read and list give the count the upload stored and stamped of the spec's
 // version after the cut; the read and list at the cut give the count of the version at the cut,
 // which is not zero and differs from it.
@@ -325,7 +325,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "CUTP"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "Progress at a cut"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Counted at the cut", "spec": "- [x] one\n- [ ] two\n",
 	})

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In a Claude Code terminal without host records, a message that no request of the model has carried is
+  no longer answered as delivered when a person presses Escape. The plugin went by the message's line
+  in the conversation, which Claude Code also keeps where an Escape ends a compaction, or a step that
+  has only begun. Such a message now ends with the next request.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-8612

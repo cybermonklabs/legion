@@ -225,12 +225,11 @@ async function writeTestHandoff(): Promise<{ run: DispatchRun; tookMs: number }>
 }
 
 async function testHandoffs(): Promise<{ id: string; version: number }[]> {
-  const listed = (await asSession("GET", issuePath("/handoffs"))) as {
-    id: string;
-    phase: string;
-    version: number;
-  }[];
-  return listed.filter((handoff) => handoff.phase === "test");
+  const page = (await asSession(
+    "GET",
+    `/api/v2/issues/${encodeURIComponent(issue)}/handoffs?phase=test&limit=200`
+  )) as { items: { id: string; version: number }[] | null };
+  return page.items ?? [];
 }
 
 async function newTestHandoff(
@@ -251,12 +250,12 @@ async function checkNoSerial(id: string): Promise<void> {
   const stored = await sql(
     `select coalesce(check_states_serial::text, 'null') from handoffs where id = '${id}'`
   );
-  const read = (await asSession("GET", `/api/v1/handoffs/${encodeURIComponent(id)}`)) as Json;
+  const read = (await asSession("GET", `/api/v2/handoffs/${encodeURIComponent(id)}`)) as Json;
   const carried = Object.hasOwn(read, "check_states_serial")
     ? `carries check_states_serial ${JSON.stringify(read.check_states_serial)}`
     : "";
   note(
-    `handoff ${id}: stored check_states_serial ${stored === "" ? "(no row)" : stored}; GET /api/v1/handoffs/${id} ${carried === "" ? "has no check_states_serial member" : carried}`
+    `handoff ${id}: stored check_states_serial ${stored === "" ? "(no row)" : stored}; GET /api/v2/handoffs/${id} ${carried === "" ? "has no check_states_serial member" : carried}`
   );
   if (stored !== "null") {
     failLater(
@@ -264,7 +263,7 @@ async function checkNoSerial(id: string): Promise<void> {
     );
   }
   if (carried !== "") {
-    failLater(`GET /api/v1/handoffs/${id} ${carried}, want no such member`);
+    failLater(`GET /api/v2/handoffs/${id} ${carried}, want no such member`);
   }
 }
 
@@ -639,7 +638,10 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
 
 async function retract(ids: readonly string[], what: string, reason: string): Promise<void> {
   for (const id of ids) {
-    await asSession("POST", `/api/v1/results/${encodeURIComponent(id)}/retract`, { reason });
+    await asSession("PUT", `/api/v2/results/${encodeURIComponent(id)}/state`, {
+      reason,
+      state: "retracted",
+    });
     note(`retracted ${what} (${id})`);
   }
 }
@@ -695,10 +697,10 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
   if (!seeded.ok) setupFailed("fake GitHub seed", `${seeded.status} ${await seeded.text()}`);
 }
 
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Check states" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Check states" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
-await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
+await asPerson("PATCH", `/api/v2/projects/${project}`, { default_repository: repo }).catch(
   (error: unknown) => setupFailed(`default repository ${repo} of ${project}`, error)
 );
 const recordedRepository = await sql(

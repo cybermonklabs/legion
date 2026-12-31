@@ -37,8 +37,8 @@
 -- Where nothing refuses, the way back also deletes the kept approvals of the step decisions, which no
 -- release asks for any more.
 --
--- Run it with every daemon of the database stopped, in one grouped transaction with each way back printed
--- before it ("The ways back a rollback runs", docs/kubernetes/the-ways-back-a-rollback-runs.md), as the
+-- Run it with every daemon of the database stopped, in one grouped transaction with each way back
+-- before it, as the
 -- header of 20261228153509_issue_stopped_by says: a refusal then puts back what those ways back changed.
 --
 -- begin;
@@ -58,7 +58,7 @@
 --           and coalesce(queued.payload->>'resend_of', queued.id::text) = split_part(gone.part[1], ':', 2))
 --         or exists (select from processed_events sent where sent.source = 'outbox-notice-published'
 --           and (sent.event_id = gone.part[1]
---             or starts_with(sent.event_id, gone.part[1] || ':') and sent.processed_at >= now() - interval '7 days')))
+--             or starts_with(sent.event_id, gone.part[1] || ':') and sent.processed_at >= now() - interval '168 hours')))
 --       and not exists (select from (select string_to_array(event_id, ' ') as part from processed_events
 --           where source = 'kept-approval-decided') decided
 --         where decided.part[1] = root.key and decided.part[2] = gone.part[4]

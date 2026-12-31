@@ -1,0 +1,5 @@
+kind: Fixed
+body: The connection of an open document closes within ten seconds for a reader who can no longer open its project. The server asks for each open document every 6 seconds, with one statement.
+time: 2026-12-31T14:00:00Z
+custom:
+  Issue: INFRA-10021

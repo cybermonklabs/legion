@@ -4,10 +4,10 @@
 --- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 +++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
 @@ -103,6 +103,7 @@
- 		return false, nil
+ 	if err != nil || len(losses) == 0 {
+ 		return false, err
  	}
- 	s.since.Store(&losses[0].RecordedAt)
 +	defer s.since.Store(&readAt)
- 	if s.broker == nil {
- 		return false, nil
+ 	if err := s.broker.TellLosses(ctx, cipherwire.AccessLosses{Losses: losses}); err != nil {
+ 		return false, err
  	}
