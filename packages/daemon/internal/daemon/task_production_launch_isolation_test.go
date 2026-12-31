@@ -146,7 +146,7 @@ func testNativeProductionLaunch(t *testing.T, cut string, joined bool) {
 	offered := make(chan error, 1)
 	newQueue := func() *taskIssueQueue {
 		t.Helper()
-		queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+		queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
 			err := w.launchSelectedTask(ctx, read, read.Tasks[0])
 			offered <- err
 			return err

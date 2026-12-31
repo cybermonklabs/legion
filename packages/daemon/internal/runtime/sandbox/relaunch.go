@@ -72,6 +72,12 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 }
 
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
+	issued := false
+	defer func() {
+		if failed != nil && !issued {
+			failed = runtime.NoProcessStarted(failed)
+		}
+	}()
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -707,6 +713,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if spec.OrderProcessStart != nil && !taken.CompareAndSwap(false, true) {
 		return fail("start through its authenticated launcher", runtime.ErrProcessStartStopped)
 	}
+	issued = true
 	if err := r.launchers.Start(starting, spec.Claim, session, command); err != nil {
 		var notWritten launcherconn.RequestNotWritten
 		if !taskPod && spec.PrepareTaskPodStart != nil && errors.As(err, &notWritten) {
