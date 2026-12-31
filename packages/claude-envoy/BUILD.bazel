@@ -894,3 +894,15 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "proof_goes_back_before",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=15000", "-t", "'hears again, itself'"],
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)

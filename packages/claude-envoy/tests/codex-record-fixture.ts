@@ -598,7 +598,8 @@ exit "$(cat "$call/exit")"
 
     const subscribed = (of: string = session()): boolean =>
       hub.openSubscribers(deliverSubject(of)).length > 0
-    const logs = (text: string): boolean => stderr?.text().includes(text) === true
+    const timesLogged = (text: string): number => (stderr?.text().split(text).length ?? 1) - 1
+    const logs = (text: string): boolean => timesLogged(text) > 0
     const takesNoMail = (): boolean => logs("durable delivery is disconnected")
     const waitsForRecords = (): boolean => logs("durable delivery waits for this session's records")
 
@@ -1157,6 +1158,7 @@ Date.now = () => now() + (existsSync(${JSON.stringify(jumped)}) ? 120_000 : 0)
       end,
       subscribed,
       logs,
+      timesLogged,
       takesNoMail,
       recordOutage: (of: string = session()) => codexRecordOutage(codexHostRecordsFile(state, of)),
       cannotRead: (left: string): boolean => logs(`Codex session ${left} cannot be read`),
