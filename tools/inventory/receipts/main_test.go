@@ -1113,7 +1113,7 @@ func wantCurrentOmission(t *testing.T, row map[string]any, name string, files []
 	}
 }
 
-func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorSkips(t *testing.T) {
+func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorEnds(t *testing.T) {
 	const leaf = "TestGate/leaf"
 	const selectsLeaf = "^TestGate$/^leaf$"
 	const excludesLeaf = "^TestGate$/^other$"
@@ -1128,9 +1128,16 @@ func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorSkips(t *testin
 		{"excluded-after-parent-pass", "pass", excludesLeaf, "PASS", "passed", false},
 		{"selected-missing-after-parent-pass", "pass", selectsLeaf, "UNKNOWN", "ambiguous-observation", false},
 		{"lone-selected-ancestor-skip", "skip", selectsLeaf, "UNKNOWN", "missing-start", true},
+		{"excluded-after-parent-fail", "fail", excludesLeaf, "PASS", "passed", false},
+		{"selected-ancestor-fail", "fail", selectsLeaf, "UNKNOWN", "ambiguous-observation", false},
+		{"lone-selected-ancestor-fail", "fail", selectsLeaf, "UNKNOWN", "missing-start", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logs := []string{packageLog(newPackage, "pass", caseLog(newPackage, "TestGate", tc.terminal))}
+			packageTerminal := "pass"
+			if tc.terminal == "fail" {
+				packageTerminal = "fail"
+			}
+			logs := []string{packageLog(newPackage, packageTerminal, caseLog(newPackage, "TestGate", tc.terminal))}
 			if !tc.lone {
 				logs = append(logs, passed)
 			}
@@ -1154,11 +1161,12 @@ func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorSkips(t *testin
 			if tc.verdict == "UNKNOWN" {
 				wantCurrentOmission(t, rows[0], leaf, files)
 			}
-			if tc.terminal == "skip" && tc.verdict == "UNKNOWN" {
-				want := []any{map[string]any{"test": "TestGate", "verdict": "SKIP", "file": files[0], "line": float64(4)}}
+			if (tc.terminal == "skip" || tc.terminal == "fail") && tc.verdict == "UNKNOWN" {
+				verdict := strings.ToUpper(tc.terminal)
+				want := []any{map[string]any{"test": "TestGate", "verdict": verdict, "file": files[0], "line": float64(4)}}
 				if tc.lone {
-					if rows[0]["observed_current_verdict"] != "SKIP" {
-						t.Fatalf("receipt lost the observed ancestor skip: %v", rows[0])
+					if rows[0]["observed_current_verdict"] != verdict {
+						t.Fatalf("receipt lost the observed ancestor verdict %s: %v", verdict, rows[0])
 					}
 				} else {
 					want = append(want, map[string]any{"test": leaf, "verdict": "PASS", "file": files[1], "line": float64(5)})
