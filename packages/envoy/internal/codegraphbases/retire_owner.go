@@ -250,7 +250,7 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 		if sweepStart.IsZero() {
 			sweepStart = snapshot
 		}
-		version, err := retirementQueueVersion(dir)
+		generation, err := retirementQueueGeneration(dir)
 		if err != nil {
 			return err
 		}
@@ -304,8 +304,8 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 					if err != nil {
 						return -1, err
 					}
-					latest, err := retirementQueueVersion(dir)
-					if err != nil || latest != version {
+					latest, err := retirementQueueGeneration(dir)
+					if err != nil || latest != generation {
 						unix.Close(slot)
 						if err != nil {
 							return -1, err
@@ -327,11 +327,11 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			case <-probeWait.C():
 			}
 			probeWait.Stop()
-			latest, err := retirementQueueVersion(dir)
+			latest, err := retirementQueueGeneration(dir)
 			if err != nil {
 				return err
 			}
-			if latest != version {
+			if latest != generation {
 				changed = true
 				break
 			}
@@ -350,11 +350,11 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 		}
 		mu.Unlock()
 		if sweepComplete {
-			latest, err := retirementQueueVersion(dir)
+			latest, err := retirementQueueGeneration(dir)
 			if err != nil {
 				return err
 			}
-			if latest != version {
+			if latest != generation {
 				continue
 			}
 			if !discovering {
@@ -385,12 +385,20 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 	return nil
 }
 
-func retirementQueueVersion(dir int) ([2]unix.Timespec, error) {
-	var info unix.Stat_t
-	if err := unix.Fstat(dir, &info); err != nil {
-		return [2]unix.Timespec{}, err
+func retirementQueueGeneration(dir int) ([sha256.Size]byte, error) {
+	fd, err := unix.Openat(dir, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return [sha256.Size]byte{}, err
 	}
-	return [2]unix.Timespec{info.Mtim, info.Ctim}, nil
+	listing := os.NewFile(uintptr(fd), "retirement queue")
+	defer listing.Close()
+	names, err := listing.Readdirnames(-1)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	receipts := slices.DeleteFunc(names, func(name string) bool { return !retirementReceiptName(name) })
+	slices.Sort(receipts)
+	return sha256.Sum256([]byte(strings.Join(receipts, "\x00"))), nil
 }
 
 type retirementQueueWatch struct {

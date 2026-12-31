@@ -2,6 +2,7 @@ package codegraphbases
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -68,6 +69,7 @@ const pendingIndexDeletionVersion = 1
 
 type pendingIndexDeletion struct {
 	Version                int                                 `json:"version,omitempty"`
+	Revision               uint64                              `json:"revision,omitempty"`
 	Checkout               string                              `json:"checkout"`
 	CheckoutToken          string                              `json:"checkoutToken,omitempty"`
 	ReceiptOrigin          string                              `json:"receiptOrigin,omitempty"`
@@ -865,7 +867,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	newReceipt := errors.Is(err, os.ErrNotExist)
 	dirty := newReceipt
 	if dirty {
-		record = pendingIndexDeletion{Version: pendingIndexDeletionVersion, Checkout: checkout, QueuedAt: time.Now()}
+		record = pendingIndexDeletion{Version: pendingIndexDeletionVersion, Checkout: checkout, QueuedAt: c.retirementNow()}
 	} else if err != nil {
 		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, privateRetirementError(err))
 	} else if !record.validName(filepath.Base(pending)) {
@@ -1025,6 +1027,11 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 		}
 		if !bytes.Equal(persisted, body) {
+			record.Revision++
+			if body, err = json.Marshal(record); err != nil {
+				return err
+			}
+			body = append(body, '\n')
 			if err := atomicWriteInDirectory(receiptPath, body, 0600); err != nil {
 				persisted = nil
 				return err
@@ -2882,9 +2889,21 @@ func (c Consumer) collectPendingRetirements(ctx context.Context, workers int) er
 
 type pendingRetirement struct {
 	name     string
-	modified time.Time
 	checkout string
+	queued   time.Time
 	deadline time.Time
+}
+
+func (p pendingRetirement) due() time.Time {
+	if !p.deadline.IsZero() {
+		return p.deadline
+	}
+	return p.queued.Add(retirementDeadline)
+}
+
+func retirementReceiptName(name string) bool {
+	hash, ok := strings.CutSuffix(name, ".json")
+	return ok && ValidEngineHash(hash)
 }
 
 func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error) {
@@ -2893,30 +2912,19 @@ func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error
 		return nil, err
 	}
 	var failures []error
-	canonical := func(name string) bool {
-		hash, ok := strings.CutSuffix(name, ".json")
-		return ok && ValidEngineHash(hash)
-	}
 	for _, name := range entries.names {
-		if canonical(name) {
+		if retirementReceiptName(name) {
 			failures = append(failures, fmt.Errorf("%w: pending retirement %s is not a regular file", ErrObjectIntegrity, filepath.Join(dir, name)))
 		}
 	}
 	var pending []pendingRetirement
 	for _, entry := range entries.skipped {
-		if !canonical(entry.Name()) {
+		if !retirementReceiptName(entry.Name()) {
 			continue
 		}
 		filename := filepath.Join(dir, entry.Name())
 		if !entry.Type().IsRegular() {
 			failures = append(failures, fmt.Errorf("%w: pending retirement %s is not a regular file", ErrObjectIntegrity, filename))
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			if !errors.Is(err, os.ErrNotExist) {
-				failures = append(failures, fmt.Errorf("%w: inspect pending retirement %q: %v", errRetirementUnknown, filename, err))
-			}
 			continue
 		}
 		record, err := readJSONFile[pendingIndexDeletion](filename)
@@ -2930,23 +2938,10 @@ func (c Consumer) listPendingRetirements(dir string) ([]pendingRetirement, error
 			failures = append(failures, fmt.Errorf("pending retirement %q does not match its checkout (%s)", filename, retirementPrivatePaths([]string{record.Checkout})))
 			continue
 		}
-		order := info.ModTime()
-		if latest := retirementAttemptForOrder(filename + ".attempt"); latest.After(order) {
-			order = latest
-		}
-		pending = append(pending, pendingRetirement{entry.Name(), order, record.Checkout, record.Deadline})
+		pending = append(pending, pendingRetirement{entry.Name(), record.Checkout, record.QueuedAt, record.Deadline})
 	}
-	slices.SortStableFunc(pending, func(a, b pendingRetirement) int {
-		order := func(entry pendingRetirement) time.Time {
-			if !entry.deadline.IsZero() {
-				return entry.deadline
-			}
-			return entry.modified.Add(retirementDeadline)
-		}
-		if comparison := order(a).Compare(order(b)); comparison != 0 {
-			return comparison
-		}
-		return a.modified.Compare(b.modified)
+	slices.SortFunc(pending, func(a, b pendingRetirement) int {
+		return cmp.Or(a.due().Compare(b.due()), a.queued.Compare(b.queued), strings.Compare(a.name, b.name))
 	})
 	now := c.retirementNow()
 	for _, entry := range pending {
@@ -3011,37 +3006,34 @@ func (w *retirementLog) Write(body []byte) (int, error) {
 	return w.Writer.Write(body)
 }
 
-func readRetirementAttempt(path string) (time.Time, error) {
+type retirementAttempt struct {
+	At       time.Time `json:"at"`
+	Revision uint64    `json:"revision"`
+}
+
+func readRetirementAttempt(path string) (retirementAttempt, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return time.Time{}, nil
+		return retirementAttempt{}, nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return retirementAttempt{}, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return time.Time{}, err
+		return retirementAttempt{}, err
 	}
 	if !info.Mode().IsRegular() || info.Size() > 128 {
-		return time.Time{}, fmt.Errorf("invalid retirement attempt entry %q", path)
+		return retirementAttempt{}, fmt.Errorf("invalid retirement attempt entry %q", path)
 	}
 	body, err := io.ReadAll(io.LimitReader(file, 129))
 	if err != nil {
-		return time.Time{}, err
+		return retirementAttempt{}, err
 	}
-	var stamp time.Time
+	var stamp retirementAttempt
 	err = decodeStoreRecord(body, &stamp)
 	return stamp, err
-}
-
-func retirementAttemptForOrder(path string) time.Time {
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return time.Time{}
-	}
-	return info.ModTime()
 }
 
 func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, pending string, snapshot time.Time, admit func() (int, error), hidden map[string]string) error {
@@ -3067,15 +3059,9 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 	if stampReadErr != nil {
 		stampReadErr = fmt.Errorf("%w: read completed attempt %q: %v", errRetirementUnknown, attemptPath, privateRetirementError(stampReadErr))
 	}
-	if stampReadErr == nil && !last.IsZero() && !last.Before(snapshot) && !last.After(time.Now()) {
-		current, err := os.Lstat(pending)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !current.ModTime().After(last) {
+	if stampReadErr == nil && !last.At.IsZero() && !last.At.Before(snapshot) && !last.At.After(time.Now()) {
+		current, err := readJSONFile[pendingIndexDeletion](pending)
+		if errors.Is(err, os.ErrNotExist) || err == nil && current.Revision == last.Revision {
 			return nil
 		}
 	}
@@ -3125,94 +3111,21 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 		err = c.retireCheckedOutIndex(bounded, checkout, pending, queueDir, "", observation)
 	}
 	if (!verificationStarted || observation.opaque) && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return errors.Join(err, stampReadErr, advanceRetirementOrder(queueDir, pending))
+		return errors.Join(err, stampReadErr)
 	}
 	observed := !observation.opaque && (err == nil || errors.Is(err, context.DeadlineExceeded))
 	err = errors.Join(err, stampReadErr)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || !observed {
 		return err
 	}
-	if !observed {
-		// A resolved attempt can advance queue order without giving another
-		// checkout view permission to skip its own verification.
-		if c.checkRetirementVisibility(bounded, checkout, pending) == nil {
-			err = errors.Join(err, advanceRetirementOrder(queueDir, pending))
-		}
+	current, readErr := readJSONFile[pendingIndexDeletion](pending)
+	if errors.Is(readErr, os.ErrNotExist) {
 		return err
+	} else if readErr != nil {
+		return errors.Join(err, fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, privateRetirementError(readErr)))
 	}
-	if _, statErr := os.Lstat(pending); errors.Is(statErr, os.ErrNotExist) {
-		return err
-	} else if statErr != nil {
-		return errors.Join(err, statErr)
-	}
-	if stampErr := writeJSONFile(attemptPath, time.Now()); stampErr != nil {
+	if stampErr := writeJSONFile(attemptPath, retirementAttempt{At: time.Now(), Revision: current.Revision}); stampErr != nil {
 		err = errors.Join(err, fmt.Errorf("record completed attempt in %q: %w", attemptPath, stampErr))
 	}
 	return err
-}
-
-func advanceRetirementOrder(queueDir int, pending string) error {
-	times := []unix.Timespec{{Nsec: unix.UTIME_OMIT}, unix.NsecToTimespec(time.Now().UnixNano())}
-	if err := unix.UtimesNanoAt(queueDir, filepath.Base(pending), times, unix.AT_SYMLINK_NOFOLLOW); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("record queue order for %q: %w", pending, err)
-	}
-	return nil
-}
-
-// Give each view a chance to try the witnessed directories it can see.
-// retireDirectory checks each directory again and records opaque outcomes.
-func (c Consumer) checkRetirementVisibility(ctx context.Context, checkout, pending string) error {
-	record, err := readJSONFile[pendingIndexDeletion](pending)
-	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: pending receipt disappeared", errRetirementUnknown)
-	}
-	if err != nil {
-		return fmt.Errorf("%w: read pending retirement %q: %w", errRetirementUnknown, pending, privateRetirementError(err))
-	}
-	if !record.validName(filepath.Base(pending)) || len(record.Removals) == 0 {
-		return fmt.Errorf("%w: no original checkout and index identities could be verified", errRetirementUnknown)
-	}
-	if record.legacyCheckout() {
-		if checkout != record.Checkout {
-			return fmt.Errorf("%w: old retirement receipt %q needs its original checkout path %q", errRetirementUnknown, pending, record.Checkout)
-		}
-		root, err := retirementCheckoutRoot(ctx, checkout)
-		if err != nil || root != checkout {
-			return fmt.Errorf("%w: original checkout path %q for old retirement receipt: %v", errRetirementUnknown, checkout, err)
-		}
-		return nil
-	}
-	if !validRetirementDirectoryToken(record.CheckoutToken) {
-		return fmt.Errorf("%w: no original checkout and index identities could be verified", errRetirementUnknown)
-	}
-	root, err := record.resolveCheckout(ctx, checkout)
-	if err != nil {
-		return err
-	}
-	checkout = root.path
-	checkoutDir, err := unix.Open(checkout, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("%w: open checkout %q: %v", errRetirementUnknown, checkout, err)
-	}
-	defer unix.Close(checkoutDir)
-	identity, err := openIndexIdentity(unix.AT_FDCWD, checkout, checkoutDir, unix.S_IFDIR)
-	if err != nil {
-		return err
-	}
-	token, err := readRetirementDirectoryToken(checkoutDir)
-	if err != nil || token != root.token || identity != root.identity {
-		return fmt.Errorf("%w: checkout directory token for %q changed during visibility check: %v", errRetirementUnknown, checkout, err)
-	}
-	var opaque error
-	for name, removal := range record.Removals {
-		if name == "." || name == ".." || filepath.Base(name) != name || name == "" {
-			return fmt.Errorf("%w: invalid pending retirement directory (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
-		}
-		if _, _, err := retirementIndexPath(checkout, name, removal, !removal.legacyFormat()); err != nil {
-			opaque = fmt.Errorf("%w: lookup pending index directory (%s): %v", errRetirementUnknown, retirementPrivatePaths([]string{name}), err)
-			continue
-		}
-		return nil
-	}
-	return opaque
 }

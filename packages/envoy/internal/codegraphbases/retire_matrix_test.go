@@ -354,16 +354,28 @@ func matrixOwnerAdmission(t *testing.T, owner Consumer, checkout, pending string
 		t.Fatal(err)
 	}
 	unix.Close(slot)
-	before, err := retirementQueueVersion(queue)
+	before, err := retirementQueueGeneration(queue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := os.ReadFile(pending)
 	if err != nil {
 		t.Fatal(err)
 	}
 	admit := func() (int, error) {
-		after, err := retirementQueueVersion(queue)
+		after, err := retirementQueueGeneration(queue)
+		if err != nil {
+			return -1, err
+		}
+		current, err := os.ReadFile(pending)
 		if err != nil {
 			return -1, err
 		}
 		if after != before {
+			t.Error("the queue generation changed before verifier admission")
+			return -1, errLegacyBusy
+		}
+		if !bytes.Equal(current, receipt) {
 			t.Error("unchanged directory rewrote its receipt before verifier admission")
 			return -1, errLegacyBusy
 		}
