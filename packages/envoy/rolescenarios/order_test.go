@@ -102,6 +102,46 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 	}
 }
 
+func TestAClaimAndASendAtTheSameMoment(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	sender, a, b := r.agent("ses_sender").by, r.agent("ses_a"), r.agent("ses_b")
+	a.beat()
+	b.beat()
+	early := 0
+	for round := range 40 {
+		role := rolelease.Role{Project: reviewer.Project, Name: fmt.Sprintf("role-%02d", round)}
+		store := func(id string) {
+			if got := r.send(sender, role, id, id); got.Outcome != rolelease.SendDelivered && got.Outcome != rolelease.SendStored {
+				t.Fatalf("the sender of %s hears %+v", id, got)
+			}
+		}
+		for _, claim := range []struct {
+			what, mode string
+			by         *agent
+		}{{"first", native.RoleClaimModeSoft, a}, {"takeover", native.RoleClaimModeHard, b}} {
+			before, during := fmt.Sprintf("%02d-%s-before", round, claim.what), fmt.Sprintf("%02d-%s-during", round, claim.what)
+			claim.by.role = role
+			store(before)
+			var sending sync.WaitGroup
+			sending.Go(func() { store(during) })
+			got := claim.by.claim(claim.mode)
+			if got.Result != native.RoleClaimResultHeld {
+				t.Fatalf("%s claims %s and hears %+v", claim.by.by.identity, role.Name, got)
+			}
+			handled := claim.by.handles()
+			if len(handled) == 2 {
+				early++
+			}
+			sending.Wait()
+			if handled = append(handled, claim.by.handles()...); !slices.Equal(handled, []string{before, during}) {
+				t.Errorf("%s reads %q, want the message from before its claim and then the one that came with it", claim.by.by.identity, handled)
+			}
+		}
+	}
+	t.Logf("the first page has both messages in %d of 80 claims", early)
+}
+
 // A page leaves one copy out, as a page does whose list came from a moment before the copy was stored. The
 // holder reads on after the last one that it got. The next push comes from a pass, and it reads from the
 // start.
