@@ -157,6 +157,9 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
 			}
 			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
+			if status, _ := issues.Issue(t, child); status != "done" {
+				t.Fatalf("first close of %s left it %s, want done", child, status)
+			}
 			closed := []string{child}
 			if under != parent {
 				closed = append(closed, under)
@@ -167,10 +170,7 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			closeTree := func(t *testing.T) {
 				t.Helper()
 				for _, key := range closed {
-					var status string
-					if err := rig.Database.Pool.QueryRow(t.Context(), "select status from issues where key = $1", key).Scan(&status); err != nil {
-						t.Fatalf("read status of %s before closing the tree: %v", key, err)
-					}
+					status, _ := issues.Issue(t, key)
 					if status != "done" {
 						apitest.SetIssueStatus(t, rig.Handler, key, "done")
 					}
