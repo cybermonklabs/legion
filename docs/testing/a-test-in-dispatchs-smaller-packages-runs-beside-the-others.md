@@ -5,14 +5,14 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
   `internal/dispatch/mergebot/mergebotstore`,
-  `internal/dispatch/processes`, `internal/dispatch/redeliver`,
+  `internal/dispatch/processes`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
   `internal/dispatch/store/dpopreplay`, `internal/dispatch/store/peoplestore`,
   `internal/dispatch/store/projectowners`,
   `internal/dispatch/textversions`;
 
 - `internal/contracts`, `internal/integration`, `internal/pglisten`,
-  `internal/textcheck`;
+  `internal/redeliver`, `internal/textcheck`;
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 

@@ -576,8 +576,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "inbox stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "inbox stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver/", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "inbox stands below going"}
@@ -672,8 +672,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "graph stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "graph stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "graph stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "graph stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver$", desc: "graph stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver/", desc: "graph stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "graph stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "graph stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "graph stands below going"}
@@ -961,8 +961,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergebot/", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose$", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/prclose/", desc: "asks/rows stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver$", desc: "asks/rows stands below delivery"}
-            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver/", desc: "asks/rows stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver$", desc: "asks/rows stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/redeliver/", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens$", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/brokertokens/", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/goingrun$", desc: "asks/rows stands below going"}

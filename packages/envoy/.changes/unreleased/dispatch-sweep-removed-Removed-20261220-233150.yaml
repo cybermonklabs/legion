@@ -7,14 +7,13 @@ body: |-
   Dispatch reads `DISPATCH_REDELIVERY_HOOK` only to carry that hook's rate-limit hold (see the
   change note on the hold's handoff). Dispatch no longer reads `ENVOY_NATS_REPLICAS`, since
   it creates and raises no bucket, and warns at start when it is set.
-  `DISPATCH_TEST_REDELIVERY_INTERVAL` is gone. `GET /healthz`'s `github` member no
-  longer names `webhook_redelivery`; it names `architecture_import`, `delivery_reconcile` and
-  `ci_reconcile`. The `github_read_attempts` table's check still admits `webhook_redelivery`, so a
-  build before this one can record its row while it serves beside this one or after a rollback.
+  `DISPATCH_TEST_REDELIVERY_INTERVAL` is gone. `GET /healthz`'s `github` member keeps
+  `webhook_redelivery`: the listener sends each sweep's attempt to Dispatch over NATS, and
+  Dispatch records it in `github_read_attempts`; the entry is `off` on a server without NATS.
   The lease pool keeps the sweep's connection for the webhook redelivery gate, which holds the
   sweep's lease (see the change note on the hold's handoff), so removing the sweep lowers neither
-  `store.LeasePoolSize` (38), nor the 130 connections a serving process opens to Postgres at most
-  (`store.ConnectionsPerProcess`), nor envoy-infra's `dispatchConnectionsPerPod` (130), which
+  `store.LeasePoolSize` (50), nor the 142 connections a serving process opens to Postgres at most
+  (`store.ConnectionsPerProcess`), nor envoy-infra's `dispatchConnectionsPerPod` (142), which
   matches it. envoy-infra's `gcp:Dispatch` renders
   `ENVOY_NATS_REPLICAS` from `natsReplicas` on the listener's `envoy-listener` alone, no longer on
   the app's `envoy-dispatch`.

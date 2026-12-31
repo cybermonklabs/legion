@@ -707,10 +707,11 @@ and the auto-deployer, and for the five-second default of an Application Load Ba
 
 `github` is `null` when Dispatch has no GitHub App configured or the server has no `worker` role.
 
-`github` reports three background reads, in the order below.
-Each runs under a lease, so one server makes the read in each period.
-The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) runs in the Envoy listener and has no Dispatch health entry.
+`github` reports four background reads, in the order below.
+The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) runs in the Envoy listener; each of the other three runs under a lease, so one server makes the read in each period.
 
+- `webhook_redelivery`: the redelivery sweep. The listener sends each sweep's attempt to Dispatch
+  over NATS, and Dispatch records it.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour, and one whose latest sync refused the source's notes (below).
@@ -730,7 +731,8 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
   - `off`: this server does not run the read.
-    All three are `off` without the App's private key.
+    `architecture_import`, `delivery_reconcile` and `ci_reconcile` are `off` without the App's private key.
+    `webhook_redelivery` is `off` without NATS, since the server then keeps no webhook redelivery gate.
     `ci_reconcile` is also `off` without NATS or when Dispatch serves the event-fed record.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`. Judge by it how old the
