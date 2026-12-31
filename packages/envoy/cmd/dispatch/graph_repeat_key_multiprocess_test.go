@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const (
@@ -228,32 +229,23 @@ func (r *repeatKeyRace) round(ctx context.Context, recorded map[string]string, e
 	return stated.facts, longest, err
 }
 
-func (r *repeatKeyRace) awaitRounds(t *testing.T, phase repeatKeyPhase, least int) {
+func (r *repeatKeyRace) await(t *testing.T, what string, done func() bool) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d events %s", least, phase), func() (int, bool) {
+	testwait.Eventually(t, what, func() bool {
 		select {
 		case err := <-r.done:
-			t.Fatalf("the race ended: %v", err)
+			t.Fatalf("the race ended before %s: %v", what, err)
 		default:
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		return r.rounds[phase], r.rounds[phase] >= least
+		return done()
 	})
 }
 
-func (r *repeatKeyRace) awaitWrites(t *testing.T, least int) {
+func (r *repeatKeyRace) awaitRounds(t *testing.T, phase repeatKeyPhase, least int) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("%d writes", least), func() (int, bool) {
-		select {
-		case err := <-r.done:
-			t.Fatalf("the race ended: %v", err)
-		default:
-		}
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return r.writes, r.writes >= least
-	})
+	r.await(t, fmt.Sprintf("%d events %s", least, phase), func() bool { return r.rounds[phase] >= least })
 }
 
 func (r *repeatKeyRace) end(t *testing.T) {
@@ -301,10 +293,18 @@ func putTheOlderRepeatKeysBack(t *testing.T, database *store.Store) {
 	}
 }
 
+func requireNoWriteWaitsForTheBuild(t *testing.T, database *store.Store, build int32) {
+	t.Helper()
+	if waiting := migrateRead[int](t, database, `select count(*) from pg_stat_activity a
+		where a.datname = current_database() and a.`+lockwaittest.WaitingOn("relation")+` and $1 = any(pg_blocking_pids(a.pid))`, build); waiting != 0 {
+		t.Fatalf("%d sessions wait for the build of %s", waiting, smallRepeatKey)
+	}
+}
+
 // Eight sessions state the same facts of one event at one time, four with the statements of the release before. They go on
 // from before the build of the small repeat key until it stands alone. Servers of this build make the key, also after the
-// test cancels its build, and drop the two older ones. No write fails, and each fact is stored once.
-// The flag -repeat-key-writes sets the least number of writes.
+// test cancels its build, and drop the two older ones. No write waits for a build or fails, and each fact is stored
+// once. The flag -repeat-key-writes sets the least number of writes.
 func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing.T) {
 	t.Parallel()
 	const events = 5
@@ -325,7 +325,8 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	}
 	withoutTheBuildJob := startDispatchProcessWith(t, rig.url, noJobProcessEnv(env))
 	waitReadyz(t, withoutTheBuildJob)
-	withoutTheBuildJob.awaitLoggedLine(t, logLine("dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later"))
+	deferred := logLine("dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later")
+	race.await(t, "the retirement to be deferred", func() bool { return withoutTheBuildJob.loggedLine(deferred) })
 	requireTheOlderKeys("before a build,", false)
 	withoutTheBuildJob.Terminate(t)
 	withoutTheBuildJob.WaitExit(t, "SIGTERM")
@@ -334,12 +335,18 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	waitReadyz(t, builds)
 	pid := waitForBuild(t, rig.database, smallRepeatKey)
 	requireBuiltByTheJob(t, rig.database, pid)
+	requireNoWriteWaitsForTheBuild(t, rig.database, pid)
 	if _, err := rig.database.Pool.Exec(testwait.Context(t), `select pg_cancel_backend($1)`, pid); err != nil {
 		t.Fatalf("cancel the build: %v", err)
 	}
 	testwait.Eventually(t, "the cancelled build to end", func() bool { return !slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid) })
 	requireTheOlderKeys("after the cancelled build,", true)
 
+	looks, pid := 0, waitForBuild(t, rig.database, smallRepeatKey)
+	for ; slices.Contains(buildsOf(t, rig.database, smallRepeatKey), pid); looks++ {
+		requireNoWriteWaitsForTheBuild(t, rig.database, pid)
+	}
+	t.Logf("%d looks at the second build", looks)
 	awaitValidIndex(t, rig.database, smallRepeatKey)
 	race.awaitRounds(t, withAllThree, events)
 	builds.Terminate(t)
@@ -348,7 +355,7 @@ func TestNoWriteFailsWhileTheSmallRepeatKeyTakesThePlaceOfTheOlderTwo(t *testing
 	drops := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 	waitReadyz(t, drops)
 	race.awaitRounds(t, withTheSmallKeyAlone, events)
-	race.awaitWrites(t, *repeatKeyWrites)
+	race.await(t, fmt.Sprintf("%d writes", *repeatKeyWrites), func() bool { return race.writes >= *repeatKeyWrites })
 	race.end(t)
 
 	var stored, distinct int
