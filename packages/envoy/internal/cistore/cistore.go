@@ -1825,9 +1825,9 @@ func (s *Store) RecordStatusHeld(ctx context.Context, observation contracts.Stat
 }
 
 func (s *Store) recordHeldRecords(ctx context.Context, owner, repo, sha, status string, repository contracts.RepositoryIDs, write func(head contracts.CIHead) func(*State) (bool, Decision)) ([]HeldRecord, error) {
-	heads, unread := s.headsOfCommit(ctx, owner, repo, sha)
-	if unread != nil && !errors.Is(unread, bus.ErrUnreadableSubject) {
-		return nil, unread
+	heads, unread, err := s.headsOfCommit(ctx, owner, repo, sha)
+	if err != nil {
+		return nil, err
 	}
 	records := make([]HeldRecord, 0, len(heads))
 	var refused error
