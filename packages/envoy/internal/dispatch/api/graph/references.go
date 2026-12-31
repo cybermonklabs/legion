@@ -250,7 +250,7 @@ func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	r = core.RequestWithViewer(r, actor)
 	var aad []byte
 	if canonicalID != "" && s.QuestionMapSeal.Ready() {
-		aad = s.questionMapAAD(r.Context(), trees, kind, canonicalID, who)
+		aad = s.questionMapAAD(trees, kind, canonicalID, who)
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.WriteHandlerError(w, r, checkErr)
@@ -269,7 +269,7 @@ func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if tagState != nil && aad != nil && bytes.Equal(aad, s.questionMapAAD(r.Context(), trees, kind, canonicalID, who)) {
+	if tagState != nil && aad != nil && bytes.Equal(aad, s.questionMapAAD(trees, kind, canonicalID, who)) {
 		if etag, sealErr := s.QuestionMapSeal.Seal(aad, *tagState); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}

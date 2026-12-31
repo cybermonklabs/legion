@@ -58,8 +58,7 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	if len(placed) == 0 {
 		return body, nil
 	}
-	_, unread := s.RequestViewer(ctx)
-	viewer, _ := core.ViewerFrom(ctx)
+	viewer, unread := s.RequestViewer(ctx)
 	if access.SeesEveryRow(viewer) {
 		return body, nil
 	}
