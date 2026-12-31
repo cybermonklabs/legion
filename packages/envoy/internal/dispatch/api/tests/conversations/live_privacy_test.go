@@ -155,6 +155,17 @@ func readsRestriction(query pgx.TraceQueryStartData) bool {
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
 
+type brokenDatabase struct{ broken atomic.Bool }
+
+func (database *brokenDatabase) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if database.broken.Load() && (readsRestriction(query) || readsReader(query.SQL)) {
+		_ = conn.Close(ctx)
+	}
+	return ctx
+}
+
+func (*brokenDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 type silentDatabase struct{ silent atomic.Bool }
 
 func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
@@ -208,6 +219,7 @@ func (rig *privacyRig) everyKind() []writtenEvent {
 		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{To: vaultWords}}, false, false},
 		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *vault, CheckIssue: *open, Role: vaultWords}}, false, false},
 		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
+		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, CommitSHA: vaultWords}}, false, false},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openAgent, "hello"), true, false},
@@ -637,6 +649,28 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
 		t.Errorf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedDroppedForTest)
 	}
+}
+
+func TestAnAgentViewComesBackAfterAnOutageOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	database := &brokenDatabase{}
+	rig := newPrivacyRig(t, database, true)
+	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
+	rig.Sockets(t, 1)
+	rig.passAccessRefresh(t)
+	rig.openAgentView(t, client, vaultAgent)
+	database.broken.Store(true)
+	rig.passAccessRefresh(t)
+	for again, view := range []string{"the open view", "the view that the page opened again"} {
+		if again > 0 {
+			client.SubscribeAgent(t, "agent", vaultAgent)
+		}
+		if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
+			t.Fatalf("%s ended as %q, want %q", view, reason, apiMoveAccess.LiveEndedDroppedForTest)
+		}
+	}
+	database.broken.Store(false)
+	rig.openAgentView(t, client, vaultAgent)
 }
 
 func TestAnAgentViewEndsInTimeWhileAnotherViewReadsTheirReader(t *testing.T) {
