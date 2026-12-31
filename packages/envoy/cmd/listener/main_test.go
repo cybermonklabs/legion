@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -52,7 +53,7 @@ func TestStartingGate_Closed_Returns503(t *testing.T) {
 	if got := rr.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
-	if body := rr.Body.String(); body != "{\"error\":\"service starting\"}\n" {
+	if body := rr.Body.String(); body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
 		t.Fatalf("unexpected body: %q", body)
 	}
 }
@@ -280,8 +281,8 @@ func TestFullMux_StartingState(t *testing.T) {
 		t.Run(request.method+" "+request.path+" answers service starting", func(t *testing.T) {
 			rr := httptest.NewRecorder()
 			mux.ServeHTTP(rr, httptest.NewRequest(request.method, request.path, nil))
-			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"error\":\"service starting\"}\n" {
-				t.Fatalf("status %d body %q, want 503 service starting", rr.Code, body)
+			if body := rr.Body.String(); rr.Code != http.StatusServiceUnavailable || body != "{\"code\":\""+listenerwire.CodeServiceStarting+"\",\"error\":\"service starting\"}\n" {
+				t.Fatalf("status %d body %q, want 503 service starting with code %q", rr.Code, body, listenerwire.CodeServiceStarting)
 			}
 			if retryAfter := rr.Header().Get("Retry-After"); retryAfter != "" {
 				t.Fatalf("Retry-After = %q, want none", retryAfter)
@@ -3021,6 +3022,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 	met := metrics.New()
 	logs := &cmdtest.LockedBuffer{}
 	t.Cleanup(func() {
+		requireNoLogText(t, map[string]string{"own logger": logs.String()})
 		if t.Failed() {
 			t.Logf("listener log:\n%s", logs.String())
 		}
@@ -3035,7 +3037,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		machineID:             "test-machine",
 		dedupeCache:           dedupeCache,
 		attemptCache:          attemptCache,
-		logger:                logging.NewWithWriter("test", logs),
+		logger:                logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)),
 		messagesReceived:      met.NewCounter("test_messages_received", "test"),
 		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),
 		messagesNAKed:         met.NewCounter("test_messages_naked", "test"),
@@ -3123,7 +3125,9 @@ func onItsTopic(t *testing.T, handler natsgo.MsgHandler) natsgo.MsgHandler {
 
 func wireTestRoleForwarder(t *testing.T, cfg listenerDeliveryHandlerConfig) listenerDeliveryHandlerConfig {
 	t.Helper()
-	return wireRoleForwarder(cfg)
+	cfg = wireRoleForwarder(cfg)
+	t.Cleanup(func() { cfg.roleForwards.settled(t) })
+	return cfg
 }
 
 func (f *roleForwarder) settled(t *testing.T) {
@@ -3183,7 +3187,8 @@ func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
 		Topic:          topic,
 		DedupeKey:      dedupeKey,
 		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "listener test notification",
+		PayloadSummary: "a summary of " + logTextWords,
+		Payload:        `{"text":"` + logTextWords + `"}`,
 		TraceID:        id.New(),
 	}
 }

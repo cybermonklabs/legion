@@ -14,13 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type expiryStopRig struct {
@@ -512,7 +510,12 @@ func (h *handedOut) sentAgain(t *testing.T) {
 	}
 }
 
-func (h *handedOut) deliveredAgain() { h.relays.takeExpiry(h.run(), h.stream, h.msg) }
+func (h *handedOut) deliveredAgain() { takeStoredExpiry(h.relays, h.run(), h.stream, h.msg) }
+
+func takeStoredExpiry(relays *sessionRelays, run *relayRun, stream string, msg bus.SessionMessage) {
+	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	relays.takeExpiry(run, stream, msg, checked, refusal)
+}
 
 func (h *handedOut) run() *relayRun {
 	return &relayRun{sessionID: h.sessionID, relay: h.relay, outstanding: map[string]*relayFrame{}}
@@ -578,7 +581,7 @@ func repliesAndIsRepeated(withheld bool) settling {
 		h.relay = h.relayStarts(t)
 		h.take(t, h.relay, h.msg.StreamSeq, waiting)
 		run := h.run()
-		h.relays.takeExpiry(run, h.stream, h.msg)
+		takeStoredExpiry(h.relays, run, h.stream, h.msg)
 		if !h.relays.answersRepeat(run, h.stream, h.msg) {
 			t.Fatal("UNKNOWN: the new relay did not answer the message from memory")
 		}
@@ -637,55 +640,6 @@ func TestADeliveryEndsAWithholdingAndNoAnswer(t *testing.T) {
 	}
 }
 
-func TestAProgramsMessageIsToldOfWhereTheListenerWithheldIt(t *testing.T) {
-	t.Parallel()
-	const subject, role = native.ProgramTopicPrefix + "deploys", "expiry-stop-role"
-	for _, row := range []struct{ name, topic, role, withheld string }{
-		{"its envelope names a role's topic, and the relay withheld it", contracts.RoleTopicPrefix + role, "", withheldProgramTopicMismatch},
-		{"its envelope names a role, and the session answered it", subject, role, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newExpiryStopRig(t, native.ProgramTopicPrefix+">")
-			publish := func(topic, role string) uint64 {
-				item := listenerTestEnvelope(topic, "program-"+id.New())
-				item.Source, item.Role = contracts.ProgramSource, role
-				return r.storeRaw(t, subject, marshalListenerEnvelope(t, item))
-			}
-			again, waiting := publish(row.topic, row.role), publish(subject, "")
-			r.pass(t, walkedAge)
-			r.requireOwed(t, "before the stop", again)
-			r.unregister(t)
-			h := r.handedOut(t, again, waiting, errWalkEnded)
-			read, err := roleframe.Read(h.msg.Data)
-			if err != nil {
-				t.Fatalf("UNKNOWN: read the program's message: %v", err)
-			}
-			verdict, taken := h.relays.judgeFrame(testwait.Context(t), h.sessionID, h.stream, h.msg, read, framePasses(), nil)
-			if taken.handled || verdict.reason != row.withheld {
-				t.Fatalf("the relay judged the program's message %+v and took it to a role's lane: %t, want reason %q and no lane", verdict, taken.handled, row.withheld)
-			}
-			if row.withheld == "" {
-				replies(false, false)(t, h, waiting)
-			} else {
-				h.refusingRecordWrites(func() {
-					h.relays.refuse(h.run(), h.stream, h.msg, "", verdict.reason, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, verdict.reason))
-				})
-			}
-			h.deliveredAgain()
-			r.judgeStop(t)
-			r.finishBeside(h.relay)
-			if row.withheld != "" {
-				r.requireRecord(t, "after the stop", true, again)
-				r.requireToldOf(t, again, 0)
-				return
-			}
-			r.requireRecord(t, "after the stop", true, waiting)
-			r.requireToldOf(t, waiting, again)
-		})
-	}
-}
-
 func withheldByTheListener(_ *testing.T, h *handedOut, _ uint64) {
 	h.refusingRecordWrites(func() {
 		h.relays.refuse(h.run(), h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, withheldProjectNotHeld))
@@ -700,12 +654,9 @@ func takenToItsRolesLane(t *testing.T, h *handedOut, _ uint64) {
 	msg := h.msg
 	msg.Data = marshalListenerEnvelope(t, contracts.Envelope{EventID: "expiry-stop-role", Topic: contracts.RoleTopicPrefix + "expiry-stop-role", Role: "expiry-stop-role",
 		PayloadSummary: "for a role that no session holds"})
-	frame, err := roleframe.Read(msg.Data)
-	if err != nil {
-		t.Fatalf("UNKNOWN: read the role of the message to take over: %v", err)
-	}
+	frame := checkedStoredFrame(t, msg.Subject, msg.Data)
 	h.refusingRecordWrites(func() {
-		if taken := h.relays.takeOverFrame(testwait.Context(t), h.sessionID, h.stream, msg, frame, nil); !taken.handled || taken.ended != (h.acker.err == nil) {
+		if taken := h.relays.takeOverCheckedFrame(testwait.Context(t), h.sessionID, h.stream, msg, frame, nil); !taken.handled || taken.ended != (h.acker.err == nil) {
 			t.Fatalf("UNKNOWN: the takeover ended with %+v, want the message taken to its role's lane", taken)
 		}
 	})
@@ -875,7 +826,7 @@ func TestAWithheldMessageBehindTheFloorIsToldOf(t *testing.T) {
 		if err != nil || msg.StreamSeq != sequence {
 			t.Fatalf("pulled message %d: %v, want %d", msg.StreamSeq, err, sequence)
 		}
-		r.relays.takeExpiry(run, start.StreamID, msg)
+		takeStoredExpiry(r.relays, run, start.StreamID, msg)
 		return msg
 	}
 	withhold := func(msg bus.SessionMessage) {

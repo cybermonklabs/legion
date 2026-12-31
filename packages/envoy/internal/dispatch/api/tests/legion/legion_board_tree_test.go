@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -475,6 +476,6 @@ func TestAFailedLegionReadLeavesTheDeliveryFeedRunning(t *testing.T) {
 
 	seedSessionEvent(t, rig.Database, bottom, "s-870", "A person's own session", now)
 	head := apitest.EventHead(t, rig.Database)
-	apitest.NotifyChannel(t, rig.Database, core.EventsChannel, "")
+	apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
 	rig.WaitForEventCursor(t, head, "an event written while every Legion read fails")
 }

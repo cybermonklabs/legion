@@ -1019,6 +1019,7 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 			require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 			require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
 			require.Contains(t, grant.Subscribe, "notifications.role.> "+queue)
+			require.Contains(t, grant.Subscribe, "_INBOX_envoy.listener.host%2Eexample%2Einternal.legacy.>")
 			_, found := natsgrant.NamesSystemSubject(grant)
 			require.False(t, found)
 		})
@@ -1051,7 +1052,7 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 				require.Contains(t, decision.Grant.Publish, "notifications.envoy.exceptions.notifications.role."+project+".>")
 			}
 			require.NotContains(t, decision.Grant.Publish, "notifications.role.INFRA.>")
-			require.NotEqual(t, natsgrant.Listener("edge-a"), decision.Grant)
+			require.NotEqual(t, natsgrant.Listener("edge-a", natslayout.StoreAccountWords()), decision.Grant)
 			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, decision.Grant.PublishDeny)
 			require.Nil(t, guard(config.GlobalNATSAccount, decision))
 		})
@@ -1067,12 +1068,9 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
-	require.Equal(t, []string{
-		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
-		"notifications.envoy.deliver.*",
-		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
-		"_INBOX_envoy._session_access_edge.host%2Eexample%2Einternal.>",
-	}, grant.Subscribe)
+	want, err := natsgrant.Edge(machineID, services[0].Projects)
+	require.NoError(t, err)
+	require.Equal(t, want, grant)
 	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)

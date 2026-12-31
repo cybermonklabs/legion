@@ -12,11 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 type (
 	Client                  = bus.Client
 	ConnectOption           = bus.ConnectOption
+	DialOption              = bus.DialOption
 	Sender                  = bus.Sender
 	StoredMessage           = bus.StoredMessage
 	StoredAck               = bus.StoredAck
@@ -134,6 +136,10 @@ func WithConnectInBackground() bus.DialOption {
 
 func WithLogger(logger *slog.Logger) bus.DialOption {
 	return bus.WithLogger(logger)
+}
+
+func WithProcessCredential(credential natscred.Credential) (bus.DialOption, error) {
+	return bus.WithProcessCredential(credential)
 }
 
 func WithPromptReconnect() bus.DialOption {

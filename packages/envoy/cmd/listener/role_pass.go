@@ -158,7 +158,7 @@ func (p *rolePass) take(msg *nats.Msg) {
 	select {
 	case p.slots <- struct{}{}:
 	default:
-		p.refuse(msg, "this listener serves as many role sends as it takes at once; try again in a moment")
+		p.refuse(msg, listenerwire.CodeRolePassBusy, "this listener serves as many role sends as it takes at once; try again in a moment")
 		return
 	}
 	admitted := p.running.TryGo(func() {
@@ -169,7 +169,7 @@ func (p *rolePass) take(msg *nats.Msg) {
 	})
 	if !admitted {
 		<-p.slots
-		p.refuse(msg, "this listener is stopping; try again in a moment")
+		p.refuse(msg, listenerwire.CodeListenerStopping, "this listener is stopping; try again in a moment")
 	}
 }
 
@@ -180,7 +180,7 @@ func (p *rolePass) request() (*http.Request, *requestRecord) {
 		Header:     http.Header{listenerwire.ReadsHeader: {listenerwire.ReadsKeyTaken}},
 		RemoteAddr: native.RolePassSubject,
 	}
-	record := &requestRecord{credential: credentialRolePass}
+	record := &requestRecord{credential: credentialRolePass, finishedBodyRefused: p.deps.finishedBodyRefused}
 	record.start(r, p.logger, native.RolePassSubject)
 	return r, record
 }
@@ -189,13 +189,13 @@ func (rec *requestRecord) passed(pass native.RolePassRequest) {
 	rec.publicationID, rec.principal = pass.PublicationID, pass.Caller.Kind+"/"+pass.Caller.Identity
 }
 
-func (p *rolePass) refuse(msg *nats.Msg, message string) {
+func (p *rolePass) refuse(msg *nats.Msg, code, message string) {
 	answer := &passedAnswer{header: http.Header{"Retry-After": {"1"}}}
 	_, record := p.request()
 	if pass, err := native.DecodeRolePassRequest(msg.Data); err == nil {
 		record.passed(pass)
 	}
-	record.refuse(answer, http.StatusServiceUnavailable, outcomeRolePassBusy, message)
+	record.refuseWith(answer, http.StatusServiceUnavailable, outcomeRolePassBusy, listenerwire.APIError{Code: code, Error: message})
 	p.reply(msg, answer)
 }
 

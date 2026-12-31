@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -411,6 +413,26 @@ func TestAMessageThatFitsTheHandOverAndNotTheStreamIsRefusedAsTooLarge(t *testin
 	}
 }
 
+func TestASendHandedOverPastTheFinishedBodyLimitIsRefusedAndCountedOnce(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	met := metrics.New()
+	rig.deps.finishedBodyLimit, rig.deps.finishedBodyRefused = true, newFinishedBodyRefusedCounter(met)
+	item := passEnvelope(passRole, "agent", passSender, "finished-"+id.New(), "past the limit")
+	item.Payload = strings.Repeat("p", copyrules.MaxFinishedBody)
+	request := passOf(t, passSession(passSender, "INFRA"), item)
+	if size, limit := len(encodedPass(t, request)), int(rig.service.MaxPayload()); size > limit {
+		t.Fatalf("the hand-over has %d bytes, over the server's limit of %d", size, limit)
+	}
+	rig.send(t, request).require(t, "the message", http.StatusRequestEntityTooLarge)
+	if count := counterValue(t, string(met.Text(finishedBodyRefusedMetric)), finishedBodyRefusedMetric); count != 1 {
+		t.Errorf("%s reads %d, want 1", finishedBodyRefusedMetric, count)
+	}
+	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
+		t.Errorf("the lane holds %d messages, want none", len(copies))
+	}
+}
+
 func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t *testing.T) {
 	t.Parallel()
 	t.Run("two sessions under one id", func(t *testing.T) {
@@ -792,8 +814,8 @@ func TestAHandOverPastTheBoundIsAnsweredBusyAndStoresNothing(t *testing.T) {
 	first := rig.start(t, passOf(t, caller, passEnvelope(waitingRole, "agent", passSender, "place-"+id.New(), "takes the one place")))
 	testwait.Receive(t, "the first send to take the one place", held)
 	next := passOf(t, caller, passEnvelope(passRole, "agent", passSender, "past-"+id.New(), "past the bound"))
-	if busy := rig.send(t, next).require(t, "the send past the bound", http.StatusServiceUnavailable); busy.retryAfterMS != 1000 || busy.refusal.Error == "" {
-		t.Fatalf("the send past the bound answered %s, again after %d ms; want a reason and 1000 ms", busy.body, busy.retryAfterMS)
+	if busy := rig.send(t, next).require(t, "the send past the bound", http.StatusServiceUnavailable); busy.retryAfterMS != 1000 || busy.refusal.Error == "" || busy.refusal.Code != listenerwire.CodeRolePassBusy {
+		t.Fatalf("the send past the bound answered %s, again after %d ms; want a reason, the code %s and 1000 ms", busy.body, busy.retryAfterMS, listenerwire.CodeRolePassBusy)
 	}
 	if copies := rig.keptCopies(t, passRole); len(copies) != 0 {
 		t.Fatalf("the send past the bound stored %+v, want nothing", copies)
@@ -847,7 +869,9 @@ func TestAStopAfterTheSubscriptionWasSentAgainAnswersNewHandOversBusy(t *testing
 	}
 	request := passOf(t, passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "again-"+id.New(), "over the later subscription"))
 	rig.pass.drain()
-	rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable)
+	if late := rig.send(t, request).require(t, "a send after the stop", http.StatusServiceUnavailable); late.refusal.Code != listenerwire.CodeListenerStopping {
+		t.Fatalf("the send after the stop answered %s, want the code %s", late.body, listenerwire.CodeListenerStopping)
+	}
 	if !rig.pass.await(testwait.Context(t)) {
 		t.Fatal("the stop waited for a subscription that is gone")
 	}
@@ -1229,8 +1253,9 @@ func TestAHandOverWhoseTryMayBeStoredIsAnsweredMaybeStored(t *testing.T) {
 		request := passOf(t, passSession(passSender, "INFRA"), words("kept already"))
 		rig.send(t, request).require(t, "the first send", http.StatusAccepted)
 		rig.logsRead = rig.harness.logs.Len()
-		reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+		rig.failRead(t, reads, bustest.SequenceRead, bus.KeptRoleSubject(passRole))
 		rig.requireMaybeStored(t, "the same send again", request, rig.send(t, request), outcomeStoredCopyUnreadable, sendFailed)
+		requireRefusedRead(t, reads)
 		reads.Heal()
 		rig.one(t, bus.KeptRoleSubject(passRole))
 	})
@@ -1268,8 +1293,8 @@ func TestDispatchTriesAgainAfterAKeepThatStoredNothing(t *testing.T) {
 				answering := rig.deps.delivery
 				rig.keepAnswers(func() (bus.StoredAck, error) { return bus.StoredAck{}, err })
 				request := passOf(t, passDispatch(), item)
-				if answer := rig.send(t, request).require(t, "the send", http.StatusServiceUnavailable); answer.refusal.Code != "" {
-					t.Fatalf("the send answered %s, want a 503 that says nothing is stored", answer.body)
+				if answer := rig.send(t, request).require(t, "the send", http.StatusServiceUnavailable); answer.refusal.Code == listenerwire.CodeMaybeStored {
+					t.Fatalf("the send answered %s, want a 503 that does not say that the message may be stored", answer.body)
 				}
 				rig.deps.delivery = answering
 				rig.send(t, request).require(t, "the same send again", http.StatusAccepted)

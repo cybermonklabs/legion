@@ -85,6 +85,9 @@ func expiryNoticeOf(t *testing.T, role string, stored envoybustest.StoredMessage
 	if attempt, _, known := bus.ValidatedKeptAttempt(stored, item, role); known {
 		notice.Attempt = attempt
 	}
+	if stored.Keep.For > 0 {
+		notice.DedupeKey, notice.KeepFor = stored.Keep.Key, stored.Keep.For.String()
+	}
 	return notice
 }
 
