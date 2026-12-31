@@ -190,8 +190,10 @@ func IssuesVisibleTo(ctx context.Context, q Queryer, caller ProjectTie, keys []s
 	return visible, nil
 }
 
+const parentNotFoundText = "parent issue %s not found"
+
 func parentNotFound(parent string) error {
-	return Errorf(apicode.ParentInput, "parent issue %s not found", parent)
+	return Errorf(apicode.ParentInput, parentNotFoundText, parent)
 }
 
 func LockIssueOwners(ctx context.Context, tx pgx.Tx, key string, others ...string) (*string, error) {
