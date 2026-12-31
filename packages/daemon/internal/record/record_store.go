@@ -32,7 +32,7 @@ type Store interface {
 	PutGoalCheck(ctx context.Context, tx pgx.Tx, goal GoalCheck) error
 	EndGoalCheck(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedGoalNotice, error)
 	EndGoalChecksOfProject(ctx context.Context, tx pgx.Tx, project string) ([]DroppedGoalNotice, error)
-	GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string, except int64) (bool, error)
+	GoalCheckNoticePending(ctx context.Context, tx pgx.Tx, issue, opening string) (bool, error)
 	Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error)
 	ProjectIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
 	LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
@@ -272,8 +272,6 @@ type Store interface {
 	UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error)
 
 	ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
-
-	MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error
 
 	ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error)
 
