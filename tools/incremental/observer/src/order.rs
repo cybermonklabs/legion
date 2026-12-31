@@ -1,0 +1,473 @@
+//! Two calls of one unit that meet at one name are made in the order in which the recorder heard them.
+//!
+//! The recorder reads a call before the kernel makes it. Where another thread or process of the unit turns a link in between, the kernel
+//! goes another way than the recorder noted, and nothing in the record names the file that was read there. The same is so for a file that
+//! is made or removed there. So whoever comes later waits until the earlier call is over, if one of the two changes a name on the way of
+//! the other, and only then looks. A call waits only for earlier ones, so no two of them wait for each other here.
+//!
+//! An earlier call can itself end only once the later one is made, as where one end of a pipe with a name is opened and waits for the other
+//! one. To open such a thing waits for nobody here. Whatever else takes longer than [`mem::MADE_WITHIN`] is a gap in the record, and from
+//! then on no call of that unit waits, as it will run again in any case.
+//!
+//! What two units do to each other is no question of the order ([`crate::races`]).
+
+use crate::answer;
+use crate::mem::{self, Way};
+use crate::name::Place;
+use crate::notify;
+use crate::own::below;
+use crate::world::Call;
+use libc::*;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering::*};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+
+/// The last call of each thread, where it is not known to be over.
+#[derive(Default)]
+pub struct Order {
+    all: Mutex<Last>,
+}
+
+struct Last {
+    of: HashMap<i32, Arc<Heard>>,
+    /// Those of them that change a name.
+    changing: Vec<Arc<Heard>>,
+    /// With so many of each somebody asks the kernel which are over. A thread that is gone or sleeps makes no other call that would say
+    /// so, and each call has to look at all that are left.
+    many: [usize; 2],
+}
+
+/// So many are looked at faster than asked for.
+const FEW: usize = 64;
+
+impl Default for Last {
+    fn default() -> Self {
+        Self { of: HashMap::new(), changing: Vec::new(), many: [FEW; 2] }
+    }
+}
+
+impl Last {
+    /// Those for which the kernel is to be asked now. Nobody else asks for them until [`Last::leaves`].
+    fn asks(&mut self) -> Vec<Arc<Heard>> {
+        if self.of.len() < self.many[0] && self.changing.len() < self.many[1] {
+            return Vec::new();
+        }
+        self.many = [usize::MAX; 2];
+        self.of.values().cloned().collect()
+    }
+
+    /// Only those are left that are not over. Twice as many are too many again, so a call pays for no more than two.
+    fn leaves(&mut self) {
+        self.of.retain(|_, one| !one.is_over());
+        self.changing.retain(|one| !one.is_over());
+        self.many = [self.of.len(), self.changing.len()].map(|left| FEW.max(2 * left));
+    }
+}
+
+/// A call that the recorder heard.
+pub struct Heard {
+    call: Call,
+    /// Whether it can make something at a name, take it away or turn it.
+    pub changes: bool,
+    /// Whose it is, once something was asked for it.
+    span: OnceLock<usize>,
+    /// The places to which it comes, once it is read. The recorder looked for them then. To look now could take until this call is over,
+    /// where the work itself serves the file system.
+    places: OnceLock<Vec<Arc<Place>>>,
+    /// What there is to see once the kernel made it, where that is one thing.
+    done: OnceLock<Done>,
+    /// Since somebody first asked whether it is over.
+    way: OnceLock<Way>,
+    /// Its thread has made another call since, or somebody saw that this one is over.
+    is_over: AtomicBool,
+}
+
+/// What a call does at a name.
+#[derive(Clone)]
+pub enum Done {
+    /// Something is there, where nothing was.
+    Comes(Vec<u8>),
+    /// Nothing is there any more.
+    Goes(Vec<u8>),
+    /// What was at the first name, by its device and its number, is at the second one.
+    Moves(Vec<u8>, Vec<u8>, (u64, u64)),
+}
+
+impl Done {
+    /// The name changes last, after all else that the kernel does for it in the directory. A call that finds this done by somebody else
+    /// changes no name any more.
+    fn is_seen(&self) -> bool {
+        let at = |name: &[u8]| answer::stat(name, false);
+        let is_gone = |name: &[u8]| at(name).is_err_and(|error| error == ENOENT);
+        match self {
+            Self::Comes(name) => at(name).is_ok(),
+            Self::Goes(name) => is_gone(name),
+            Self::Moves(from, to, number) => {
+                is_gone(from) && at(to).is_ok_and(|there| (there.st_dev, there.st_ino) == *number)
+            }
+        }
+    }
+}
+
+/// The call that this thread of the recorder reads.
+struct Reads {
+    heard: Arc<Heard>,
+    places: Vec<Arc<Place>>,
+    /// The calls of other threads that came before this one and can still be on their way. If this one changes nothing, only those that
+    /// do.
+    earlier: Vec<Arc<Heard>>,
+}
+
+thread_local! {
+    static READS: RefCell<Option<Reads>> = const { RefCell::new(None) };
+}
+
+impl Order {
+    fn all(&self) -> MutexGuard<'_, Last> {
+        self.all.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    /// This thread of the recorder begins to read a call.
+    pub fn comes(&self, call: &Call) {
+        let changes = changes_names(call);
+        let heard = Arc::new(Heard {
+            call: *call,
+            changes,
+            span: OnceLock::new(),
+            places: OnceLock::new(),
+            done: OnceLock::new(),
+            way: OnceLock::new(),
+            is_over: AtomicBool::new(false),
+        });
+        let mut all = self.all();
+        if let Some(last) = all.of.insert(call.tid, heard.clone()) {
+            last.is_over.store(true, SeqCst);
+        }
+        all.changing.retain(|one| !one.is_over());
+        let is_earlier = |one: &&Arc<Heard>| one.call.tid != call.tid && !one.is_over();
+        let earlier = if changes {
+            all.of.values().filter(is_earlier).cloned().collect()
+        } else {
+            all.changing.iter().filter(is_earlier).cloned().collect()
+        };
+        if changes {
+            all.changing.push(heard.clone());
+        }
+        let due = all.asks();
+        drop(all);
+        if !due.is_empty() {
+            // One that is not read yet has not been let go.
+            due.iter().filter(|one| one.places.get().is_some()).for_each(|one| {
+                one.is_on_its_way();
+            });
+            self.all().leaves();
+        }
+        READS.set(Some(Reads { heard, places: Vec::new(), earlier }));
+    }
+}
+
+/// The call that this thread of the recorder reads is read, and goes on its way.
+pub fn is_read() {
+    if let Some(Reads { heard, places, .. }) = READS.take() {
+        let _ = heard.places.set(places);
+    }
+}
+
+/// The call that this thread of the recorder reads is of this span, if it is one of this thread of the work.
+pub fn is_of(tid: i32, span: usize) {
+    READS.with_borrow(|reads| {
+        if let Some(reads) = reads.as_ref().filter(|reads| reads.heard.call.tid == tid) {
+            let _ = reads.heard.span.set(span);
+        }
+    });
+}
+
+/// The call that this thread of the recorder reads comes to this place.
+pub fn comes_to(place: &Arc<Place>) {
+    READS.with_borrow_mut(|reads| {
+        if let Some(reads) = reads
+            && reads.places.last().is_none_or(|last| last != place)
+        {
+            reads.places.push(place.clone());
+        }
+    });
+}
+
+/// The call that this thread of the recorder reads does this, and nothing else to a name. Where that is so already, as at a link to nowhere
+/// through which a file is made, it says nothing about the call.
+pub fn does(done: Done) {
+    if done.is_seen() {
+        return;
+    }
+    READS.with_borrow(|reads| {
+        if let Some(reads) = reads {
+            let _ = reads.heard.done.set(done);
+        }
+    });
+}
+
+/// The calls for which the one that this thread of the recorder reads can have to wait, and whether it changes a name itself.
+pub fn earlier() -> Option<(Vec<Arc<Heard>>, bool)> {
+    READS.with_borrow_mut(|reads| {
+        let reads = reads.as_mut()?;
+        reads.earlier.retain(|one| !one.is_over());
+        (!reads.earlier.is_empty()).then(|| (reads.earlier.clone(), reads.heard.changes))
+    })
+}
+
+impl Heard {
+    fn is_over(&self) -> bool {
+        self.is_over.load(SeqCst)
+    }
+
+    /// Whether it can be of one of these, as far as somebody knows whose it is.
+    pub fn can_be_of(&self, is_one: impl Fn(usize) -> bool) -> bool {
+        self.span.get().map_or_else(|| self.places.get().is_none(), |span| is_one(*span))
+    }
+
+    /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
+    pub fn span(&self) -> Option<Option<usize>> {
+        let is_known = || self.span.get().is_some() || self.places.get().is_some();
+        self.until(is_known).then(|| self.span.get().copied())
+    }
+
+    /// The places to which it comes, once it is read. `None` where that takes too long.
+    pub fn places(&self) -> Option<&[Arc<Place>]> {
+        self.until(|| self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
+    }
+
+    /// Whether the kernel can still be at it.
+    pub fn is_on_its_way(&self) -> bool {
+        let is_seen = || self.done.get().is_some_and(Done::is_seen);
+        if !self.is_over() && (is_seen() || self.way.get_or_init(|| Way::of(&self.call)).is_over()) {
+            self.is_over.store(true, SeqCst);
+        }
+        !self.is_over()
+    }
+
+    /// Waits until the kernel is through with it, and says whether it is.
+    pub fn ends(&self) -> bool {
+        self.until(|| !self.is_on_its_way())
+    }
+
+    /// Waits until something is so of it, or it is over. Says whether that came in time. Most often it comes at once, and a sleep takes
+    /// longer than that. Where it does not, another thread serves meanwhile.
+    fn until(&self, is_so: impl Fn() -> bool) -> bool {
+        const SOON: Duration = Duration::from_micros(200);
+        let (began, mut aside) = (Instant::now(), None);
+        while !self.is_over() && !is_so() {
+            let waited = began.elapsed();
+            if waited >= mem::MADE_WITHIN {
+                return false;
+            }
+            if waited < SOON {
+                std::thread::yield_now();
+            } else {
+                aside.get_or_insert_with(notify::stands_aside);
+                std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
+            }
+        }
+        true
+    }
+}
+
+/// The name at which two calls meet, by the places to which each comes. `changes` says of the first and of the second one whether it
+/// changes what is there.
+pub fn meet<'a>(one: &'a [Arc<Place>], other: &'a [Arc<Place>], changes: [bool; 2]) -> Option<&'a [u8]> {
+    let at = |one: &'a [Arc<Place>], other: &'a [Arc<Place>]| {
+        let is_on_the_way =
+            |name: &&Vec<u8>| other.iter().any(|to| std::iter::once(&to.name).chain(&to.by).any(|at| below(at, name)));
+        one.iter().map(|to| &to.name).find(is_on_the_way).map(|name| &name[..])
+    };
+    let by_the_one = changes[0].then(|| at(one, other)).flatten();
+    by_the_one.or_else(|| changes[1].then(|| at(other, one)).flatten())
+}
+
+/// Whether a call can make something at a name, take it away, turn it, or give what is there other rights.
+fn changes_names(call: &Call) -> bool {
+    let makes = |flags: u64| flags as i32 & O_CREAT != 0;
+    match call.nr.into() {
+        SYS_open => makes(call.args[1]),
+        SYS_openat => makes(call.args[2]),
+        SYS_openat2 | SYS_creat | SYS_rename | SYS_renameat | SYS_renameat2 | SYS_link | SYS_linkat | SYS_symlink
+        | SYS_symlinkat | SYS_mkdir | SYS_mkdirat | SYS_mknod | SYS_mknodat | SYS_unlink | SYS_unlinkat | SYS_rmdir
+        | SYS_chmod | SYS_fchmodat | SYS_fchmodat2 | SYS_chown | SYS_lchown | SYS_fchownat => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    fn place(name: &str, by: &[&str]) -> Vec<Arc<Place>> {
+        let bytes = |name: &str| name.as_bytes().to_vec();
+        vec![Arc::new(Place { name: bytes(name), by: by.iter().map(|name| bytes(name)).collect() })]
+    }
+
+    /// Every call looks at all that are not known to be over. A thread that is gone says of none that it is.
+    #[test]
+    fn calls_of_threads_that_are_gone_do_not_add_up() {
+        let pipe = std::env::temp_dir().join(format!("observer-order-{}", std::process::id()));
+        let name = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (say, said) = std::sync::mpsc::channel();
+        let args = [AT_FDCWD as u64, name.as_ptr() as u64, (O_WRONLY | O_CREAT) as u64, 0o600, 0, 0];
+        // What fails before the pipe is open would leave the thread there for good.
+        let (mut many, mut is_left) = ([0; 2], false);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                say.send(unsafe { gettid() }).unwrap();
+                unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
+            });
+            let waits = Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: 0, args };
+            while !std::fs::read_to_string(format!("/proc/{}/syscall", waits.tid)).unwrap().starts_with("257 ") {
+                std::thread::yield_now();
+            }
+            let order = Order::default();
+            order.comes(&waits);
+            is_read();
+            // The kernel gives no thread such a number.
+            for (tid, nr) in (5_000_000..).zip([SYS_mkdir, SYS_stat].repeat(1000)) {
+                order.comes(&Call { tid, nr: nr as i32, arch: 0, args: [0; 6] });
+                is_read();
+            }
+            let left = order.all();
+            many = [left.of.len(), left.changing.len()];
+            is_left = left.of.contains_key(&waits.tid) && left.changing.iter().any(|one| one.call.tid == waits.tid);
+            drop(left);
+            std::fs::File::open(&pipe).unwrap();
+        });
+        std::fs::remove_file(pipe).unwrap();
+        assert!(many.iter().all(|many| *many <= 2 * FEW), "{many:?}");
+        assert!(is_left, "the kernel is still at this one");
+    }
+
+    /// The thread works on for long and makes no other call that would say so.
+    #[test]
+    fn a_call_is_over_once_what_it_does_is_there() {
+        let dir = std::env::temp_dir().join(format!("observer-done-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let at = |name: &str| dir.join(name).into_os_string().into_encoded_bytes();
+        let number = || answer::stat(&at("one"), false).map(|there| (there.st_dev, there.st_ino)).unwrap();
+        let makes = |name: &str| std::fs::create_dir(dir.join(name)).unwrap();
+        type Does<'a> = (c_long, &'a (dyn Fn() + Sync), &'a dyn Fn() -> Done);
+        let all: [Does; 3] = [
+            (SYS_mkdir, &|| makes("one"), &|| Done::Comes(at("one"))),
+            (SYS_rename, &|| std::fs::rename(dir.join("one"), dir.join("two")).unwrap(), &|| {
+                Done::Moves(at("one"), at("two"), number())
+            }),
+            (SYS_rmdir, &|| std::fs::remove_dir(dir.join("two")).unwrap(), &|| Done::Goes(at("two"))),
+        ];
+        for (nr, does_it, done) in all {
+            let (goes_on, is_made, is_over) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+            let waits_for = |is_so: &AtomicBool| {
+                while !is_so.load(SeqCst) {
+                    std::hint::spin_loop();
+                }
+            };
+            let (say, said) = std::sync::mpsc::channel();
+            let is_on_its_way = std::thread::scope(|threads| {
+                threads.spawn(|| {
+                    say.send(unsafe { gettid() }).unwrap();
+                    waits_for(&goes_on);
+                    does_it();
+                    is_made.store(true, SeqCst);
+                    waits_for(&is_over);
+                });
+                let order = Order::default();
+                order.comes(&Call { tid: said.recv().unwrap(), nr: nr as i32, arch: 0, args: [0; 6] });
+                does(done());
+                is_read();
+                goes_on.store(true, SeqCst);
+                waits_for(&is_made);
+                let is_on_its_way = order.all().changing[0].is_on_its_way();
+                is_over.store(true, SeqCst);
+                is_on_its_way
+            });
+            assert!(!is_on_its_way, "{nr}: what it does is there");
+        }
+        for done in [Done::Comes(at("")), Done::Goes(at("none"))] {
+            let order = Order::default();
+            order.comes(&Call { tid: 5_000_000, nr: SYS_mkdir as i32, arch: 0, args: [0; 6] });
+            does(done);
+            is_read();
+            assert!(order.all().changing[0].done.get().is_none(), "that was so before the call");
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    /// Two calls meet where one changes a name at which the other is, or through which it goes.
+    #[test]
+    fn calls_meet_at_a_name_that_one_of_them_changes() {
+        let (through, link) = (place("/one/f", &["/l"]), place("/l", &[]));
+        assert_eq!(meet(&through, &link, [false, true]), Some(&b"/l"[..]));
+        assert_eq!(meet(&link, &through, [true, false]), Some(&b"/l"[..]));
+        assert_eq!(meet(&through, &link, [false, false]), None, "nothing changes");
+        let above = place("/one", &[]);
+        assert_eq!(meet(&through, &above, [false, true]), Some(&b"/one"[..]), "the directory goes");
+        assert_eq!(meet(&through, &above, [true, false]), None, "a new name in a directory changes no way through it");
+        assert_eq!(meet(&through, &place("/one/g", &[]), [true, true]), None);
+        assert_eq!(meet(&place("/one/f", &[]), &through, [true, false]), Some(&b"/one/f"[..]));
+        let both = [place("/x", &[]), link.clone()].concat();
+        assert_eq!(meet(&through, &both, [false, true]), Some(&b"/l"[..]), "the second name of a call counts too");
+    }
+
+    /// A call that does not end is waited for so long and no longer, and it is said.
+    #[test]
+    fn a_wait_has_an_end() {
+        let (from, to) = std::io::pipe().unwrap();
+        let (say, said) = std::sync::mpsc::channel();
+        let mut byte = 0u8;
+        let args = [from.as_raw_fd() as u64, &raw mut byte as u64, 1, 0, 0, 0];
+        std::thread::scope(|threads| {
+            let mut to = to; // is gone where this fails, so that the other thread ends
+            threads.spawn(|| {
+                say.send(unsafe { gettid() }).unwrap();
+                unsafe { syscall(SYS_read, args[0], args[1], args[2], args[3], args[4], args[5]) };
+            });
+            let call = Call { tid: said.recv().unwrap(), nr: SYS_read as i32, arch: 0, args };
+            while !std::fs::read_to_string(format!("/proc/{}/syscall", call.tid)).unwrap().starts_with("0 ") {
+                std::thread::yield_now();
+            }
+            let order = Order::default();
+            order.comes(&call);
+            let heard = READS.with_borrow(|reads| reads.as_ref().map(|reads| reads.heard.clone())).unwrap();
+            let began = Instant::now();
+            assert_eq!(heard.span(), None, "nobody says whose it is");
+            assert!(!heard.ends(), "nobody writes into the pipe");
+            assert!(began.elapsed() >= 2 * mem::MADE_WITHIN, "{:?}", began.elapsed());
+            is_read();
+            assert_eq!(heard.span(), Some(None), "it asked for nothing");
+            to.write_all(b"x").unwrap();
+            assert!(heard.ends(), "it is over");
+        });
+    }
+
+    /// Only earlier calls of other threads count, and for one that changes nothing only those that change something.
+    #[test]
+    fn a_call_waits_for_earlier_ones_alone() {
+        let order = Order::default();
+        let call = |tid, nr: c_long, args| Call { tid, nr: nr as i32, arch: 0, args };
+        let reads = |call: Call| {
+            order.comes(&call);
+            let earlier =
+                super::earlier().map_or(Vec::new(), |(earlier, _)| earlier.iter().map(|one| one.call.tid).collect());
+            is_read();
+            earlier
+        };
+        let (look, make) = ([0; 6], [0, 0, O_CREAT as u64, 0, 0, 0]);
+        // Of threads that are there. Nobody asks here whether they are in these calls.
+        let (one, two) = (std::process::id() as i32, 1);
+        assert_eq!(reads(call(one, SYS_openat, look)), []);
+        assert_eq!(reads(call(two, SYS_openat, look)), [], "neither changes anything");
+        assert_eq!(reads(call(two, SYS_openat, make)), [one]);
+        assert_eq!(reads(call(one, SYS_openat, look)), [two]);
+        assert_eq!(reads(call(two, SYS_stat, look)), [], "that one looks");
+        assert_eq!(reads(call(one, SYS_stat, look)), [], "its thread has made another call since");
+    }
+}

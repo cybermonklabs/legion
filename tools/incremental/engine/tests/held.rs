@@ -1,4 +1,4 @@
-//! What a run waits for a file that somebody else has open for writing. It is by itself, since that is noted for the whole
+//! How long a file that somebody else has open for writing holds up a run. It is by itself, since that is noted for the whole
 //! process: from the fourth such file on, each other test would wait only a little.
 #![cfg(target_os = "linux")]
 #![allow(missing_docs)]
@@ -6,11 +6,13 @@
 mod common;
 
 use common::*;
-use incremental::world::World;
+use incremental::message::Answer;
+use incremental::world::{World, digest, take_in};
 use std::fs::File;
 use std::time::Duration;
 
-/// A file that somebody really has open costs the wait once. Where there are many of them, the others wait only a little.
+/// An answer about a file waits for nobody: it is what the file holds now. For an output, which has to stay as it is, a file
+/// that somebody really has open costs the wait once. Where there are many of them, the others wait only a little.
 #[test]
 fn files_that_somebody_really_has_open_do_not_hold_up_a_run() {
     let scratch = Scratch::new();
@@ -19,8 +21,16 @@ fn files_that_somebody_really_has_open_do_not_hold_up_a_run() {
     let world = World::new(scratch.path(""));
     let began = std::time::Instant::now();
     for name in names.iter().chain(&names).chain(&names) {
-        world.answer(&file(name));
+        assert_eq!(world.answer(&file(name)), Some(Answer::Found(digest(b""))));
         world.moved();
+    }
+    let took = began.elapsed();
+    assert_eq!(world.held_open().len(), names.len());
+    assert!(took < Duration::from_millis(255), "an answer waited: {took:?}");
+    let began = std::time::Instant::now();
+    for name in names.iter().chain(&names).chain(&names) {
+        let (_, is_written_to) = take_in(&scratch.path(name), &scratch.path("copy"), &mut |_| {}).unwrap();
+        assert!(is_written_to);
     }
     let took = began.elapsed();
     drop(open);

@@ -4,6 +4,7 @@ mod common;
 
 use common::{Scratch, all, asked, files, run, settings};
 use observer::{Ask, Got, Settings, Way, answer};
+use std::collections::BTreeMap;
 
 #[test]
 fn a_file_that_was_read_is_in_the_record() {
@@ -54,6 +55,89 @@ fn a_link_is_asked_for_as_a_link() {
     let (_, seen) = run(&scratch.at, &settings, "readlink from.txt > /dev/null");
     let got = asked(&all(&seen), &Ask::Link("from.txt".to_owned()));
     assert_eq!(got, Some(Got::Found("link to.txt".to_owned())));
+}
+
+/// By `stat` and by `lstat`. Each link on the way is a question, also on the way to a file or to nothing: another file can be there once
+/// it leads elsewhere, and the unit can have been the one that made it.
+#[test]
+fn a_look_at_a_directory_says_which_one_it_is() {
+    let scratch = Scratch::new("which");
+    let file = scratch.write("deep/one/in/f", "text\n");
+    std::os::unix::fs::symlink("one", scratch.at.join("deep/now")).expect("the link");
+    let settings = settings(&scratch.at);
+    let links = |command: &str| {
+        let (ended, seen) = run(&scratch.at, &settings, command);
+        assert_eq!(ended, 0, "{command}: {:?}", seen.gaps);
+        let of_it = |(ask, got): (Ask, Got)| match ask {
+            Ask::Link(path) if path.starts_with("deep") || file.starts_with(&path) => Some((path, got)),
+            _ => None,
+        };
+        all(&seen).into_iter().filter_map(of_it).collect::<BTreeMap<_, _>>()
+    };
+    let is = |path: &str, what: &str| (path.to_owned(), Got::Found(what.to_owned()));
+    // The way the work named, and the way it leads to: a question for each, since either of them can change alone.
+    let way = [
+        is("deep", "directory"),
+        is("deep/now", "link one"),
+        is("deep/now/in", "directory"),
+        is("deep/one", "directory"),
+        is("deep/one/in", "directory"),
+    ];
+    for command in ["test -d deep/now/in", "stat deep/now/in > /dev/null", "test -d \"$PWD/deep/now/in\""] {
+        assert_eq!(links(command), BTreeMap::from(way.clone()), "{command}");
+    }
+    // A file has a question for its content, and so none for the directories on its way.
+    assert_eq!(links("test -f deep/now/in/f"), BTreeMap::from([is("deep/now", "link one")]));
+}
+
+/// `/proc/self` leads to a number, and that is another one in each process. So where a link of `/proc` leads is no question: it would
+/// have another answer each time. A link of the project is one, and what a descriptor leads to has a question by its own name.
+#[test]
+fn where_a_process_finds_itself_is_no_question() {
+    let scratch = Scratch::new("itself");
+    let _ = scratch.write("one/f", "text\n");
+    let _ = scratch.write("two/f", "text\n");
+    for (to, at) in [("one", "now"), ("/proc/self/fd", "open"), ("/proc/self/cgroup", "group"), ("/dev/fd", "dev")] {
+        std::os::unix::fs::symlink(to, scratch.at.join(at)).expect("the link");
+    }
+    let settings = settings(&scratch.at);
+    // Once a work has changed something, the links on the way of its looks are questions.
+    let asks = |command: &str| {
+        let _ = std::fs::remove_file(scratch.at.join("made"));
+        let (_, seen) = run(&scratch.at, &settings, &format!("echo mine > made; {command}"));
+        let mut facts = all(&seen);
+        facts.sort_by_key(|fact| format!("{fact:?}"));
+        (facts, seen.gaps)
+    };
+    let link = |path: &str, to: &str| (Ask::Link(path.to_owned()), Got::Found(format!("link {to}")));
+    let files = ["one/f", "now/f"].map(|path| Ask::File(path.to_owned()));
+    for (command, file) in [
+        ("read x < /proc/self/cgroup", None),
+        ("read x < /proc/thread-self/cgroup", None),
+        ("read x < /proc/$$/cgroup", None),
+        ("read x < /proc/$$/task/$$/cgroup", None),
+        ("read x < /proc/mounts", None),
+        ("read x < group", None),
+        ("test -e /proc/self/cwd/now/f", Some("now/f")),
+        ("exec 7< one/f; read x < /proc/self/fd/7", Some("one/f")),
+        ("exec 7< one/f; read x < /proc/$$/fd/7", Some("one/f")),
+        ("exec 7< one/f; read x < /dev/fd/7", Some("one/f")),
+        ("exec 7< one/f; read x < open/7", Some("one/f")),
+        ("exec 7< one/f; read x < dev/7", Some("one/f")),
+        ("exec < one/f; read x < /dev/stdin", Some("one/f")),
+    ] {
+        let (first, gaps) = asks(command);
+        let of_proc = |(ask, _): &&(Ask, Got)| matches!(ask, Ask::Link(path) if path.starts_with("/proc/"));
+        assert_eq!(first.iter().filter(of_proc).collect::<Vec<_>>(), Vec::<&(Ask, Got)>::new(), "{command}");
+        assert_eq!(asks(command), (first.clone(), gaps), "another process has other answers: {command}");
+        let of_it: Vec<&Ask> = first.iter().map(|(ask, _)| ask).filter(|ask| files.contains(ask)).collect();
+        assert_eq!(of_it, file.map(|path| Ask::File(path.to_owned())).iter().collect::<Vec<_>>(), "{command}");
+    }
+    let now = || asks("test -e now/f").0.into_iter().find(|(ask, _)| *ask == Ask::Link("now".to_owned()));
+    assert_eq!(now(), Some(link("now", "one")));
+    std::fs::remove_file(scratch.at.join("now")).expect("it goes");
+    std::os::unix::fs::symlink("two", scratch.at.join("now")).expect("the link is turned");
+    assert_eq!(now(), Some(link("now", "two")));
 }
 
 #[test]
@@ -140,9 +224,9 @@ fn a_fact_of_the_machine_is_a_question() {
 }
 
 /// A process starts with the client's priority, so a renice between two runs changes what it would find. Only a process that
-/// asks for its own has it as a question; one that asks for another's has a gap.
+/// asks for its own, or for that of another one of its unit, has it as a question.
 #[test]
-fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
+fn only_a_process_that_asks_for_a_priority_has_it_as_a_question() {
     let scratch = Scratch::new("priority");
     let settings = settings(&scratch.at);
     let odd = env!("CARGO_BIN_EXE_odd");
@@ -150,6 +234,8 @@ fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
     let lines = [
         (format!("{odd} own-priority getpriority > /dev/null"), true),
         ("cat /proc/self/stat > /dev/null".to_owned(), true),
+        ("sleep 5 & cat /proc/$!/stat > /dev/null; kill $!".to_owned(), true),
+        ("sleep 5 & cat /proc/$!/status > /dev/null; kill $!".to_owned(), false),
         ("uname > /dev/null".to_owned(), false),
         ("cat /proc/self/status > /dev/null".to_owned(), false),
     ];
@@ -158,7 +244,7 @@ fn only_a_process_that_asks_for_its_own_priority_has_it_as_a_question() {
         assert!(ended == 0 && !seen.gaps.iter().any(|gap| gap.starts_with("process: ")), "{line}: {:?}", seen.gaps);
         assert_eq!(asked(&all(&seen), &nice), asks.then(|| answer::host("nice")), "{line}");
     }
-    let (_, seen) = run(&scratch.at, &settings, "sleep 5 & cat /proc/$!/stat > /dev/null; kill $!");
+    let (_, seen) = run(&scratch.at, &settings, &format!("{odd} probe getpriority {}", std::process::id()));
     let is_gap = |gap: &String| gap.starts_with("process: it asks for the priority of another process");
     assert!(seen.gaps.iter().any(is_gap), "{:?}", seen.gaps);
     let limits = answer::host("limits");

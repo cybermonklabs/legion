@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 const ODD: &str = env!("CARGO_BIN_EXE_odd");
 
 /// The ways in which a signal comes to a process. The program counts the looks that one ended.
-const HEARD: [&str; 15] = [
+const HEARD: [&str; 17] = [
     "kill",
     "tgkill",
     "rt_sigqueueinfo",
     "pidfd_send_signal",
+    "first-of-a-thread",
+    "no-more-again",
     "setitimer",
     "ready",
     "ready-by-another",

@@ -37,6 +37,9 @@ const ENVIRON: &[&[&str]] = &[
     &["/bin/cat", "/proc/thread-self/environ"],
     &["/usr/bin/env", "-C", "/proc/self", "cat", "environ"],
     &[ODD, "raw", "openat", "/proc/self/environ"],
+    // By its number.
+    &[ODD, "own-reads", "environ"],
+    &[ODD, "own-reads", "task", "environ"],
 ];
 
 #[test]
@@ -48,6 +51,10 @@ fn who_reads_its_variables_knows_the_root_that_one_holds() {
         assert!(!knows(&scratch.at, &scratch.at, words, "/nowhere/x"), "the control, with no root in it: {words:?}");
     }
     assert!(!knows(&scratch.at, &scratch.at, &["/bin/cat", "/proc/self/limits"], &below), "the control: another file");
+    assert!(
+        !knows(&scratch.at, &scratch.at, &[ODD, "own-reads", "limits"], &below),
+        "the control: another file, by its number"
+    );
 }
 
 #[test]

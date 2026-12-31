@@ -35,6 +35,7 @@ fn run(scratch: &Scratch, says_that_it_sets: bool) -> End {
             files: vec!["out".to_owned()],
             asked: Vec::new(),
             start: false,
+            after: Vec::new(),
             by: Vec::new(),
             unless: Vec::new(),
         }];

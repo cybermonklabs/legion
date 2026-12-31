@@ -4,6 +4,7 @@
 //! [`recorder`] starts it under the general recorder, which says for each unit what its processes used.
 
 use crate::message::{Answer, Observer, Question};
+use crate::reason::Missing;
 use crate::world::{Stamps, digest};
 use crate::{Error, On, Result};
 use std::ffi::OsString;
@@ -97,7 +98,7 @@ pub struct Seen {
     /// The names of all lists that count for this unit, those that came with an earlier unit included.
     pub names: Vec<String>,
     /// What the unit used and the recorder could not see, or `None` where it saw all.
-    pub missing: Option<String>,
+    pub missing: Option<Missing>,
     /// Whether something at a path that it used was another thing before it ended, so that nobody knows which it saw.
     pub moved: bool,
     /// The digests of the files that it had to read since the last unit.
@@ -134,6 +135,11 @@ pub trait Started {
     fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
+    /// Which of these files the program of a unit used as it started, and were one and the same file at each later use too. Each is
+    /// named as in the questions. There are none where nobody watched.
+    fn unchanged(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
     /// What of these files, with all below them, only these programs used for a unit. Each is named as in the questions. It
     /// has to be asked before [`Started::seen`]. There is nothing where nobody watched.
     fn used_by(&mut self, _unit: &str, _files: &[PathBuf], _programs: &[PathBuf]) -> Vec<String> {
@@ -143,6 +149,11 @@ pub trait Started {
     /// [`Started::seen`].
     fn looked_at(&mut self, _unit: &str, _files: &[PathBuf]) -> bool {
         true
+    }
+    /// Those of these files, with all below them, that were not there whenever a unit looked at them, without those in `but`. Each
+    /// is named as in the questions. It has to be asked before [`Started::seen`]. There are none where nobody watched.
+    fn missed(&mut self, _unit: &str, _files: &[PathBuf], _but: &[PathBuf]) -> Vec<String> {
+        Vec::new()
     }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
@@ -316,6 +327,7 @@ mod watched {
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod watched {
     use super::*;
+    use crate::reason::Gap;
     use crate::world::{Known, Stamp};
     use observer::{Ask, Got, Settings};
     use std::collections::BTreeSet;
@@ -367,6 +379,22 @@ mod watched {
     }
 
     struct Recorder(Watch);
+
+    /// Why the record of a unit may not be used. A race has a kind of its own, whatever else is missing: by that the next run knows that
+    /// nothing may run beside this unit.
+    fn missing(seen: &observer::Seen) -> Option<Missing> {
+        let why = seen.missing()?;
+        let gap = seen.raced.split_first().map_or(Gap::Said, |(first, more)| {
+            let others: BTreeSet<&String> =
+                more.iter().map(|one| &one.unit).filter(|unit| **unit != first.unit).collect();
+            Gap::Raced {
+                path: first.path.clone(),
+                unit: first.unit.clone(),
+                others: others.into_iter().cloned().collect(),
+            }
+        });
+        Some(Missing::new(gap, why))
+    }
 
     impl Start for Recorder {
         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
@@ -441,6 +469,10 @@ mod watched {
             self.process.at_start(unit, files)
         }
 
+        fn unchanged(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+            self.process.unchanged(unit, files)
+        }
+
         fn used_by(&mut self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
             self.process.used_by(unit, files, programs)
         }
@@ -449,9 +481,13 @@ mod watched {
             self.process.looked_at(unit, files)
         }
 
+        fn missed(&mut self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+            self.process.missed(unit, files, but)
+        }
+
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.seen(unit, made, parts);
-            let missing = seen.missing();
+            let missing = missing(&seen);
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);
@@ -471,7 +507,7 @@ mod watched {
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.whole(parts);
-            let missing = seen.missing();
+            let missing = missing(&seen);
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);

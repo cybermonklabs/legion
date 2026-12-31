@@ -434,6 +434,10 @@ READS = {
         ("shim.h appears in native/a, which the compiler searches before native/b", ["D:c.o", "X"], [],
          ("native/a/shim.h", "static inline unsigned shim_value(unsigned n) { return n + 4; }\n")),
     ]),
+    "include-twice": ({}, [
+        ("native/one and native/now, which leads to it, are two directories now: the compiler searches the second one too",
+         ["D:c.o", "X"], [], ("sh", "ln -sfn two native/now")),
+    ]),
     "link-static": ({}, [
         ("native/libfoo.a is made again from the same code", [], ["D:shared", "X"], ("sh", "sh setup.sh")),
         ("native/libfoo.a is made from other code", ["D:shared", "X"], [],
