@@ -30,15 +30,6 @@ func stopProgressOn(t *testing.T, c clock.Clock) *stopProgress {
 	return progress
 }
 
-func TestAStopWithNothingOpenSaysThatItWaitsForItsNextLook(t *testing.T) {
-	t.Parallel()
-	drained := make(chan struct{})
-	close(drained)
-	if got, want := stillOpen(drained, storetest.Open(t).Pool), "the next look at requests and connections"; got != want {
-		t.Fatalf("with no request and no connection open, the stop says it waits for %q, want %q", got, want)
-	}
-}
-
 var stopBegan = time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
 
 type heldStop struct {
@@ -197,12 +188,13 @@ func holdRegistryEntry(t *testing.T, stop *heldStop) (awaitHeld, letGo func()) {
 func TestAStopPastItsExitDeadlineSaysWhatIsStillOpen(t *testing.T) {
 	const pastTheReport = time.Hour
 	for _, row := range []struct {
-		waitsFor, inUse     string
-		request, connection bool
+		waitsFor, inUse                string
+		request, connection, givenBack bool
 	}{
 		{waitsFor: "connections in use", inUse: "requests=1", connection: true},
 		{waitsFor: "requests in flight", request: true},
 		{waitsFor: "requests in flight, connections in use", inUse: "requests=1", request: true, connection: true},
+		{waitsFor: "the next look at requests and connections", connection: true, givenBack: true},
 	} {
 		t.Run(row.waitsFor, func(t *testing.T) {
 			stop := newHeldStop(t)
@@ -235,6 +227,10 @@ func TestAStopPastItsExitDeadlineSaysWhatIsStillOpen(t *testing.T) {
 				stop.clock.Advance(httpDrainBeforeDocuments)
 			}
 			stop.clock.AwaitArmedAt(t, "the pause after the look at what is still open", stop.heldSince.Add(pastTheReport))
+			if row.givenBack {
+				giveBack()
+				testwait.Eventually(t, "the connection to be back in its pool", func() bool { return stop.database.Pool.Use().InUse == 0 })
+			}
 			stop.requireReport(t, row.waitsFor, row.inUse)
 			letGo()
 			giveBack()

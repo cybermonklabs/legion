@@ -1114,10 +1114,6 @@ func workerHoldIs(t *testing.T, database *store.Store, name, holder string) bool
 	return held
 }
 
-// A search at a past time that the keyword fill of a killed worker had not reached is refused by its
-// code until the fill of another worker reaches it, and is not refused after that. A search with no
-// past time, and one at a time that the fill had reached, answer throughout.
-//
 //nolint:paralleltest // the take-over of the fill is held to keywordFillTakeOverWithin.
 func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.T) {
 	dispatchSlots.reserve(t, 3)
@@ -1345,9 +1341,6 @@ func TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow(t *testing.T) {
 	}
 }
 
-// A worker with no GitHub App key takes the CI record watch of a killed one, and marks the issue of
-// an open head for a CI record that is written after that.
-//
 //nolint:paralleltest // the take-over of the hold is held to frozenHolderTakeOverWithin.
 func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	dispatchSlots.reserve(t, 2)

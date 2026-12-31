@@ -78,6 +78,7 @@ A stop first switches the default diagnostic logger to a separate, empty stop-re
 Callers enqueue stop diagnostics; a single reporter goroutine writes them to the pipe.
 Exit joins its writes only after access-line accounting, within the exit budget.
 The stop-report queue can also overflow or abandon lines at that bound, including reports from document shutdown.
+A stop that still runs one second after its exit deadline logs `dispatch: the stop still waits after its exit deadline`: `waits_for` names the step that holds it, `waited` says for how long, and `connections_in_use` counts the connections in use of each pool but the health pool.
 Neither the drain nor the possible metrics response waits for those pipe writes.
 
 ## Upload alignment

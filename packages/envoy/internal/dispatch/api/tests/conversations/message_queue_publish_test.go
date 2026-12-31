@@ -487,6 +487,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 	if answer := testwait.Receive(t, "the message's answer once its held send was answered", created); answer.Code != http.StatusCreated {
 		t.Fatalf("the message: status=%d body=%s", answer.Code, answer.Body.String())
 	}
+	testserver.AwaitIntentsSettled(t, database, messageID)
 	var backedOff int
 	if err := database.Pool.QueryRow(t.Context(), `
 		select attempt_count from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
