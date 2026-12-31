@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt: two broker sessions of one job
@@ -28,12 +30,13 @@ import (
 // ANSWER_NOT_KEPT at the first answer's status, naming nothing of the node, where a fresh read
 // refuses its caller a node the kept answer names: one the other session reserved for its author,
 // whichever part of the answer names it, or one taken to gone, dropped from its document or removed
-// after the write. A refused write keeps no answer, and a refusal an earlier build kept is dropped,
-// so a repeat runs again for its own caller, answers what a fresh request answers and names its
-// key, and writes once when it passes. A repeat gets the kept answer where a fresh read gives every
-// node it names: the writer's own, a lens on a recorded result among them, the other session's of a
-// node the project sees, a person's of the lens her own write took to gone, and a sign-in's of what
-// her session wrote.
+// after the write. A refused write keeps no answer, and a refusal an earlier build kept for the same
+// route is dropped, also where two repeats read it at once, so a repeat runs again for its own
+// caller, answers what a fresh request answers and names its key, and writes once when it passes;
+// a refusal kept with a commit mark or a recovery point stays, and another route's answers
+// KEY_REUSED. A repeat gets the kept answer where a fresh read gives every node it names: the
+// writer's own, a lens on a recorded result among them, the other session's of a node the project
+// sees, a person's of the lens her own write took to gone, and a sign-in's of what her session wrote.
 func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -41,24 +44,32 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 	under := "/api/v1/issues/" + own.Issue
 	spec := "dispatch://" + own.Issue + "/spec"
 
+	type sending func(t *testing.T, method, path, key string, body any) *http.Request
 	type caller func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder
-	session := func(answer func(jkt string) ciphertoken.Introspection, id, token string) caller {
+	session := func(answer func(jkt string) ciphertoken.Introspection, id, token string) sending {
 		broker := testserver.NewBrokerCaller(t)
 		introspection := answer(broker.Jkt)
 		introspection.Session = id
 		rig.Broker.Says(token, introspection)
-		return func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
+		return func(t *testing.T, method, path, key string, body any) *http.Request {
 			t.Helper()
 			request := broker.Presenting(t, method, path, token, body)
 			if key != "" {
 				request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			}
-			return rig.Serve(request)
+			return request
 		}
 	}
-	writer := session(apitest.LiveJobNamedToken, "ses_job_writer_0001", "the-job's-writing-session")
-	other := session(apitest.LiveJobNamedToken, "ses_job_other_00001", "the-job's-other-session")
-	hers := session(apitest.LiveNamedToken, "ses_person_session1", "the-person's-session")
+	serving := func(send sending) caller {
+		return func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
+			t.Helper()
+			return rig.Serve(send(t, method, path, key, body))
+		}
+	}
+	writer := serving(session(apitest.LiveJobNamedToken, "ses_job_writer_0001", "the-job's-writing-session"))
+	otherSends := session(apitest.LiveJobNamedToken, "ses_job_other_00001", "the-job's-other-session")
+	other := serving(otherSends)
+	hers := serving(session(apitest.LiveNamedToken, "ses_person_session1", "the-person's-session"))
 	person := func(t *testing.T, method, path, key string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.KeyedRequest(t, rig.Handler, method, path, body, apitest.BrokerTestPerson, key)
@@ -324,55 +335,157 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 		return login
 	}
 
+	type refusedFinding struct {
+		reserved issues.LensInvokedForTest
+		path     string
+		body     map[string]any
+		refused  *httptest.ResponseRecorder
+	}
+	refuseFinding := func(t *testing.T, text string) refusedFinding {
+		t.Helper()
+		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
+		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
+		body := map[string]any{"text": text, "visibility": graphstore.VisibilityProject}
+		refused := writer(t, http.MethodPost, path, "", body)
+		refusedWider(t, "the writing session's project finding under its own lens", refused)
+		return refusedFinding{reserved: reserved, path: path, body: body, refused: refused}
+	}
+	badRequest := http.StatusBadRequest
+	holdFinding := func(t *testing.T, login, key string, finding refusedFinding, status *int, recovery any) {
+		t.Helper()
+		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings", Status: status, Recovery: recovery,
+			Request: apitest.JsonRequest(t, http.MethodPost, finding.path, finding.body, map[string]string{"key": own.Issue, "id": graphstore.KindLens + "/" + finding.reserved.ID}),
+		})
+		if status != nil {
+			apitest.SeedExec(t, rig.Database, "the refusal an earlier build kept under the key", `
+				update request_keys set response = $3 where login = $1 and idempotency_key = $2
+			`, login, key, finding.refused.Body.Bytes())
+		}
+	}
+	requireNamesNoFinding := func(t *testing.T, what string, finding refusedFinding, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if strings.Contains(response.Body.String(), finding.reserved.Address+"#") || strings.Contains(response.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
+			t.Fatalf("%s names the writer's refused finding under %s: %s", what, finding.reserved.Address, response.Body.String())
+		}
+	}
+	requireKeyKeeps := func(t *testing.T, what, login, key string) {
+		t.Helper()
+		if kept := apitest.CountRows(t, rig.Database, `
+			select count(*) from request_keys where login = $1 and idempotency_key = $2 and status = 400
+		`, login, key); kept != 1 {
+			t.Fatalf("%s: the key holds %d refusals, want the one an earlier build kept", what, kept)
+		}
+	}
+	requireKeptRefusal := func(t *testing.T, what, login, key string, repeat *httptest.ResponseRecorder) {
+		t.Helper()
+		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != http.StatusBadRequest || !apitest.Replayed(repeat) || code != apicode.VisibilityWiderThanParent.V1Name() {
+			t.Fatalf("%s: status=%d replayed=%t body=%s, want the kept 400 %s, replayed",
+				what, repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name())
+		}
+		requireKeyKeeps(t, what, login, key)
+	}
+
 	t.Run("the other session's repeat of a refusal that an earlier build kept", func(t *testing.T) {
 		const key = "repeat-earlier-kept-refusal"
 		login := jobKeyLogin(t, "repeat-earlier-login")
-		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
-		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
-		body := map[string]any{"text": "Every reader of the project would see this, an earlier build kept.", "visibility": graphstore.VisibilityProject}
-		refused := writer(t, http.MethodPost, path, "", body)
-		refusedWider(t, "the writing session's project finding under its own lens", refused)
-		status := http.StatusBadRequest
-		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
-			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings", Status: &status,
-			Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": own.Issue, "id": graphstore.KindLens + "/" + reserved.ID}),
-		})
-		apitest.SeedExec(t, rig.Database, "the refusal an earlier build kept under the key", `
-			update request_keys set response = $3 where login = $1 and idempotency_key = $2
-		`, login, key, refused.Body.Bytes())
-		fresh := other(t, http.MethodPost, path, "", body)
+		finding := refuseFinding(t, "Every reader of the project would see this, an earlier build kept.")
+		holdFinding(t, login, key, finding, &badRequest, nil)
+		fresh := other(t, http.MethodPost, finding.path, "", finding.body)
 		apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
-		repeat := other(t, http.MethodPost, path, key, body)
+		repeat := other(t, http.MethodPost, finding.path, key, finding.body)
 		requireRunAgain(t, "the other session's repeat", fresh, repeat)
+		requireNamesKey(t, "the other session's repeat", repeat, key)
 		_, freshText := testserver.RefusalOf(t, fresh)
 		if _, text := testserver.RefusalOf(t, repeat); text != freshText {
 			t.Fatalf("the other session's repeat answers %s, want its fresh request's %s", repeat.Body.String(), fresh.Body.String())
 		}
-		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
-			t.Fatalf("the other session's repeat names the writer's refused finding under %s: %s", reserved.Address, repeat.Body.String())
+		requireNamesNoFinding(t, "the other session's repeat", finding, repeat)
+	})
+
+	t.Run("the writing session's repeat of a refusal that an earlier build kept and marked committed", func(t *testing.T) {
+		const key = "repeat-earlier-committed"
+		login := jobKeyLogin(t, "repeat-earlier-committed-login")
+		finding := refuseFinding(t, "Every reader of the project would see this, once committed.")
+		holdFinding(t, login, key, finding, &badRequest, nil)
+		apitest.SeedExec(t, rig.Database, "the commit mark of the earlier build's request", `
+			update request_keys set committed_at = now() where login = $1 and idempotency_key = $2
+		`, login, key)
+		requireKeptRefusal(t, "the writing session's repeat", login, key, writer(t, http.MethodPost, finding.path, key, finding.body))
+	})
+
+	t.Run("the writing session's repeat of a refusal that an earlier build kept with a recovery point", func(t *testing.T) {
+		const key = "repeat-earlier-recovery"
+		login := jobKeyLogin(t, "repeat-earlier-recovery-login")
+		finding := refuseFinding(t, "Every reader of the project would see this, once recovered.")
+		holdFinding(t, login, key, finding, &badRequest, map[string]any{core.PointOutside: true})
+		requireKeptRefusal(t, "the writing session's repeat", login, key, writer(t, http.MethodPost, finding.path, key, finding.body))
+	})
+
+	t.Run("the other session's repeat under a key that keeps another route's refusal", func(t *testing.T) {
+		const key = "repeat-earlier-other-route"
+		login := jobKeyLogin(t, "repeat-earlier-other-route-login")
+		finding := refuseFinding(t, "Every reader of the project would see this, on another route.")
+		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
+			Login: login, Key: key, Pattern: "/api/v1/issues", Status: &badRequest,
+			Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.Key, "title": "An issue an earlier build refused"}, nil),
+		})
+		repeat := other(t, http.MethodPost, finding.path, key, finding.body)
+		if code, _ := testserver.RefusalOf(t, repeat); repeat.Code != http.StatusUnprocessableEntity || code != contracts.IdempotencyKeyReused {
+			t.Fatalf("the other session's repeat: status=%d body=%s, want 422 %s", repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyReused)
+		}
+		requireKeyKeeps(t, "the other session's repeat", login, key)
+	})
+
+	t.Run("two simultaneous repeats of a refusal that an earlier build kept", func(t *testing.T) {
+		const key = "repeat-earlier-twice"
+		login := jobKeyLogin(t, "repeat-earlier-twice-login")
+		finding := refuseFinding(t, "Every reader of the project would see this, twice over.")
+		holdFinding(t, login, key, finding, &badRequest, nil)
+		holder, err := rig.Database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatalf("begin the transaction that holds the key: %v", err)
+		}
+		defer func() { _ = holder.Rollback(context.Background()) }()
+		if _, err := holder.Exec(context.Background(), `
+			select 1 from request_keys where login = $1 and idempotency_key = $2 for update
+		`, login, key); err != nil {
+			t.Fatalf("hold the key's row: %v", err)
+		}
+		requests := []*http.Request{
+			otherSends(t, http.MethodPost, finding.path, key, finding.body),
+			otherSends(t, http.MethodPost, finding.path, key, finding.body),
+		}
+		answers := make(chan *httptest.ResponseRecorder, len(requests))
+		for _, request := range requests {
+			go func() { answers <- rig.Serve(request) }()
+		}
+		storetest.WaitForLockWaiters(t, holder, len(requests))
+		if err := holder.Rollback(context.Background()); err != nil {
+			t.Fatalf("let the repeats read the key: %v", err)
+		}
+		for range requests {
+			repeat := <-answers
+			if apitest.Replayed(repeat) {
+				t.Fatalf("one of two simultaneous repeats is replayed: status=%d body=%s", repeat.Code, repeat.Body.String())
+			}
+			requireNamesNoFinding(t, "one of two simultaneous repeats", finding, repeat)
 		}
 	})
 
 	t.Run("the other session's repeat found in flight, whose key an earlier build then answers with its refusal", func(t *testing.T) {
 		const key = "repeat-earlier-in-flight"
 		login := jobKeyLogin(t, "repeat-earlier-in-flight-login")
-		reserved := lens(t, "trade-off", graphstore.VisibilityAuthor)
-		path := under + apitest.NodePath(graphstore.KindLens+"/"+reserved.ID, "findings")
-		body := map[string]any{"text": "Every reader of the project would see this, while it ran.", "visibility": graphstore.VisibilityProject}
-		refused := writer(t, http.MethodPost, path, "", body)
-		refusedWider(t, "the writing session's project finding under its own lens", refused)
-		testserver.HoldRequestKey(t, rig.Database, apitest.HeldKey{
-			Login: login, Key: key, Pattern: "/api/v1/issues/{key}/nodes/{id}/findings",
-			Request: apitest.JsonRequest(t, http.MethodPost, path, body, map[string]string{"key": own.Issue, "id": graphstore.KindLens + "/" + reserved.ID}),
-		})
+		finding := refuseFinding(t, "Every reader of the project would see this, while it ran.")
+		holdFinding(t, login, key, finding, nil, nil)
 		var answered error
 		(*api.ServerRepeatFoundInFlightForTest(rig.Served)) = func() {
 			_, answered = rig.Database.Pool.Exec(context.Background(), `
 				update request_keys set status = 400, response = $3, leased_at = null where login = $1 and idempotency_key = $2
-			`, login, key, refused.Body.Bytes())
+			`, login, key, finding.refused.Body.Bytes())
 		}
 		t.Cleanup(func() { (*api.ServerRepeatFoundInFlightForTest(rig.Served)) = nil })
-		repeat := other(t, http.MethodPost, path, key, body)
+		repeat := other(t, http.MethodPost, finding.path, key, finding.body)
 		if answered != nil {
 			t.Fatalf("the earlier build's refusal under the key: %v", answered)
 		}
@@ -380,12 +493,10 @@ func TestARepeatedGraphWriteGivesItsCallerNoNodeAFreshReadRefusesIt(t *testing.T
 			t.Fatalf("the other session's repeat found in flight: status=%d body=%s, want 409 %s, as for a key that holds nothing",
 				repeat.Code, repeat.Body.String(), contracts.IdempotencyKeyInFlight)
 		}
-		if strings.Contains(repeat.Body.String(), reserved.Address+"#") || strings.Contains(repeat.Body.String(), apicode.VisibilityWiderThanParent.V1Name()) {
-			t.Fatalf("the other session's repeat names the writer's refused finding under %s: %s", reserved.Address, repeat.Body.String())
-		}
-		fresh := other(t, http.MethodPost, path, "", body)
+		requireNamesNoFinding(t, "the other session's repeat", finding, repeat)
+		fresh := other(t, http.MethodPost, finding.path, "", finding.body)
 		apitest.RequireTaken(t, "the other session's fresh request", fresh, http.StatusNotFound)
-		requireRunAgain(t, "the other session's next repeat", fresh, other(t, http.MethodPost, path, key, body))
+		requireRunAgain(t, "the other session's next repeat", fresh, other(t, http.MethodPost, finding.path, key, finding.body))
 	})
 
 	t.Run("the other session's repeat of a lens whose finding a person then takes to gone", func(t *testing.T) {
