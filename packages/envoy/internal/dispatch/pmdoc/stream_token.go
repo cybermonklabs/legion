@@ -16,24 +16,7 @@ import (
 // ascending touched indexes, with one block per index.
 func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
 	stream := newTokenStream()
-	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, nil); err != nil {
-		return "", err
-	}
-	return stream.token(), nil
-}
-
-// MarkVisitor reads a mark's borrowed attributes during a streamed pass.
-// The visitor must copy any value it retains.
-type MarkVisitor func(markType string, attrs MarkAttrs)
-
-// AnchorMark reports whether the mark anchors a comment, suggestion or ask.
-func AnchorMark(markType string) bool { return anchorMarkTypes[markType] }
-
-// StreamDocumentTokenAndMarks hashes the document and visits accepted marks in
-// read order during the same pass. Nil wants accepts every mark.
-func StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, wants func(string) bool, visit MarkVisitor) (string, error) {
-	stream := newTokenStream()
-	if err := streamDocument(txn, fragment, touched, blocks, stream, wants, visit); err != nil {
+	if err := streamDocument(txn, fragment, touched, blocks, stream); err != nil {
 		return "", err
 	}
 	return stream.token(), nil
@@ -78,7 +61,7 @@ func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id str
 	return stream.token(), true, nil
 }
 
-func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, wants func(string) bool, visit MarkVisitor) error {
+func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream) error {
 	if txn == nil || fragment == nil {
 		return fmt.Errorf("%w: a streamed token requires a transaction and fragment", ErrSchema)
 	}
@@ -98,7 +81,6 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	}
 	walk := &liveWalk{intoLeaves: true}
 	inText := false
-	var marks []Mark
 	top, next := 0, 0
 	walk.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
 	walk.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
@@ -107,16 +89,6 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 			return fmt.Errorf("%w: touched block %d is not a top-level element", ErrSchema, top)
 		}
 		stream.openText(attrs)
-		if visit == nil {
-			return nil
-		}
-		var err error
-		if marks, err = marksOfYAttributes(marks[:0], attrs, wants); err != nil {
-			return err
-		}
-		for _, mark := range marks {
-			visit(mark.Type, mark.Attrs)
-		}
 		return nil
 	}
 	walk.textChunk = func(chunk string) error { stream.textChunk(chunk); return nil }
@@ -138,9 +110,6 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 				next, top = next+1, top+1
 				if err = stream.node(block); err != nil {
 					return false
-				}
-				if visit != nil {
-					visitBlockMarks(block, wants, visit)
 				}
 				walk.pos += nodeSize(block)
 				return true
@@ -164,17 +133,6 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	}
 	stream.closeElement()
 	return nil
-}
-
-func visitBlockMarks(block *Node, wants func(string) bool, visit MarkVisitor) {
-	Walk(block, func(node *Node) bool {
-		for _, mark := range node.Marks {
-			if wants == nil || wants(mark.Type) {
-				visit(mark.Type, mark.Attrs)
-			}
-		}
-		return true
-	})
 }
 
 const (
