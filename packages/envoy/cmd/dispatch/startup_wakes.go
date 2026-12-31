@@ -2,12 +2,12 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -19,11 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-)
-
-const (
-	blockIndexWakeSetting     = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
-	blockIndexTestWakeChannel = "dispatch_test_block_index"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
 func (state *startupState) configureWakes() {
@@ -43,13 +39,9 @@ func (state *startupState) configureWakes() {
 	}
 	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
 	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
-	var blockIndexTestWake <-chan struct{}
-	if state.boot.BlockIndexTestWake {
-		blockIndexTestWake = wakeFor(jobBlockIndexReconciliation, blockIndexTestWakeChannel)
-	}
-	eventsWake := wakeFor(jobSuggestionOutcomeSweep, core.EventsChannel)
+	eventsWake := wakeFor(jobSuggestionOutcomeSweep, events.EventsChannel)
 	checkStatesWake := wakeFor(jobCheckStates, api.CheckStatesOwedChannel)
-	factsEventsWake := wakeFor(jobLegionFacts, core.EventsChannel)
+	factsEventsWake := wakeFor(jobLegionFacts, events.EventsChannel)
 	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
 	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
 	var factsWorkflow *legionfacts.WorkflowSignals
@@ -65,14 +57,14 @@ func (state *startupState) configureWakes() {
 	}
 	if natsClient != nil {
 		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
-		privateProjectsWake = wakeFor(jobPrivateProjects, core.EventsChannel)
+		privateProjectsWake = wakeFor(jobPrivateProjects, events.EventsChannel)
 	}
 	if appCfg != nil {
 		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
 		gitHubAuthorityWake = wakeFor(jobGitHubSnippetEvictions, store.GitHubAuthorityChannel)
 	}
 	if state.boot.ClickHouse.Enabled() {
-		eventStoreWake = wakeFor(jobEventStoreMigrations, core.EventsChannel)
+		eventStoreWake = wakeFor(jobEventStoreMigrations, events.EventsChannel)
 	}
 	if goingRunEvents := appCtx.APIDeps().GoingRunEvents; goingRunEvents != nil {
 		listenerHub.Handle(goingrun.EventsChannel, goingRunEvents.Notify)
@@ -84,7 +76,7 @@ func (state *startupState) configureWakes() {
 	if len(mergeWindow) > 0 {
 		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
 		if runner.allows(jobMergeWindow) {
-			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(core.EventsChannel)}
+			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(events.EventsChannel)}
 		}
 	}
 	var mergeGroupCancelWake <-chan struct{}
@@ -94,20 +86,27 @@ func (state *startupState) configureWakes() {
 	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
 	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
 	if !boot.SearchFillOff {
-		textVersionsEventsWake = wakeFor(jobKeywordFill, core.EventsChannel)
+		textVersionsEventsWake = wakeFor(jobKeywordFill, events.EventsChannel)
 		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
 	}
 	var pushEvents, pushReleased <-chan struct{}
 	if boot.Push.key != nil {
-		pushEvents = wakeFor(jobPushSender, core.EventsChannel)
+		pushEvents = wakeFor(jobPushSender, events.EventsChannel)
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
-	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, core.EventsChannel)
+	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.EventsChannel)
+	fileTextWakes := api.FileTextWakes{
+		Fresh:   wakeFor(jobFileTextExtractor, events.EventsChannel),
+		Backlog: wakeFor(jobFileTextExtractor, events.EventsChannel),
+		// kept for one release: file-search-roll-repair
+		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
+	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
+	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
@@ -117,7 +116,7 @@ func (state *startupState) configureWakes() {
 		gitHubAuthority:        gitHubAuthorityWake,
 		excerpts:               excerptsWake,
 		editNotices:            editNoticesWake,
-		blockIndexTest:         blockIndexTestWake,
+		blockIndexTest:         blockIndexTestWakeOf(boot, wakeFor),
 		events:                 eventsWake,
 		checkStates:            checkStatesWake,
 		factsEvents:            factsEventsWake,
@@ -134,6 +133,7 @@ func (state *startupState) configureWakes() {
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
+		fileText:               fileTextWakes,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
@@ -141,5 +141,6 @@ func (state *startupState) configureWakes() {
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
 		keptCounts:             keptCountsWake,
+		upkeep:                 upkeepWake,
 	}
 }

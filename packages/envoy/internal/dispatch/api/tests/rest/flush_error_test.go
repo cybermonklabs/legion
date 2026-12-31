@@ -22,7 +22,7 @@ type failingFlushWriter struct {
 func (w *failingFlushWriter) FlushError() error { return w.err }
 
 // TestEveryFlushingWriterPassesTheFlushErrorUp verifies that a failing inner FlushError reaches
-// http.NewResponseController(w).Flush() through each of the seven ResponseWriter wrappers of
+// http.NewResponseController(w).Flush() through each ResponseWriter wrapper of
 // internal/dispatch. Each writer that flushes has a FlushError and gets a case here.
 func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 	t.Parallel()
@@ -37,9 +37,9 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 				t.Helper()
 				var got error
 				req := httptest.NewRequest(http.MethodGet, "/test", nil)
-				handler := accesslog.Handler("/test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				handler := accesslog.HandlerOn("/test", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 					got = http.NewResponseController(w).Flush()
-				}), nil)
+				}), nil, nil, nil)
 				func() {
 					defer func() {
 						if r := recover(); r != nil && r != http.ErrAbortHandler {
@@ -96,6 +96,13 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			},
 		},
 		{
+			name: "api.callerWriter",
+			flush: func(_ *testing.T, inner *failingFlushWriter) error {
+				w := &api.CallerWriterForTest{ResponseWriter: inner}
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
 			name: "api.successorWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := api.NewSuccessorWriterForTest(api.SuccessorWriterFieldsForTest{ResponseWriter: inner, Linked: true})
@@ -107,6 +114,29 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &api.TaggingWriterForTest{ResponseWriter: inner}
 				w.Header().Set("Content-Type", "text/event-stream")
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
+			name: "api.invocationRefusalWriter (passing its answer through)",
+			flush: func(_ *testing.T, inner *failingFlushWriter) error {
+				w := &api.InvocationRefusalWriterForTest{ResponseWriter: inner}
+				return http.NewResponseController(w).Flush()
+			},
+		},
+		{
+			name: "api.invocationRefusalWriter (holding a refusal)",
+			flush: func(t *testing.T, inner *failingFlushWriter) error {
+				t.Helper()
+				w := &api.InvocationRefusalWriterForTest{ResponseWriter: inner}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				if _, err := w.Write([]byte(`{"code":"KEY_REUSED"}`)); err != nil {
+					t.Fatalf("write the refusal: %v", err)
+				}
+				if !api.InvocationRefusalWriterHoldingForTest(w) {
+					t.Fatal("the refusal is not held before the flush")
+				}
 				return http.NewResponseController(w).Flush()
 			},
 		},

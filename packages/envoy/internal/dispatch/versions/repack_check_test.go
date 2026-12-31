@@ -90,6 +90,30 @@ func (b *beforeSourceRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (*beforeSourceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+type sourceAtScratchWrites struct {
+	source *pgx.Conn
+	count  int
+	held   []string
+}
+
+func (*sourceAtScratchWrites) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*sourceAtScratchWrites) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *sourceAtScratchWrites) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	s.count++
+	source := s.source.PgConn()
+	if source.IsBusy() || source.TxStatus() != 'I' {
+		s.held = append(s.held, fmt.Sprintf("write %d, to %s: a statement running %t, transaction status %c", s.count, data.TableName.Sanitize(), source.IsBusy(), source.TxStatus()))
+	}
+	return ctx
+}
+
+func (*sourceAtScratchWrites) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {
+}
+
 // TestTheRepackCheckNamesWhatAPassBreaks: RepackCheck copies the documents with the most versions
 // from a source, read on a connection of its own outside any transaction in batches of a few
 // versions, into a scratch database, records a manifest of every version, runs the pass it is
@@ -108,6 +132,9 @@ func (*beforeSourceRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 // RepackCheck leaves each at none. RepackCheck rewrites none of artifacts, artifact_versions and
 // artifact_version_forms before the pass, and rewrites each after it. A version row counts toward
 // its batch with every variable-size column it holds, and one larger than BatchBytes is read alone.
+// At the start of each write of a copy to scratch, the source's connection runs no statement and
+// has no open transaction, so the source login's statement and idle-in-transaction timeouts bound
+// no write.
 func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -140,7 +167,13 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		for _, limit := range repackScratchLimits {
 			onRole(fmt.Sprintf("set %s = '%dms'", limit.name, limit.set.Milliseconds()))
 		}
-		conn, err := pgx.Connect(ctx, scratch.Pool.Config().ConnString())
+		scratchConfig, err := pgx.ParseConfig(scratch.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatalf("read the scratch database's connection string: %v", err)
+		}
+		writes := &sourceAtScratchWrites{}
+		scratchConfig.Tracer = writes
+		conn, err := pgx.ConnectConfig(ctx, scratchConfig)
 		if err != nil {
 			t.Fatalf("connect to the scratch database: %v", err)
 		}
@@ -154,7 +187,8 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 				return nil, err
 			}
 			config.Tracer = tracer
-			return pgx.ConnectConfig(ctx, config)
+			writes.source, err = pgx.ConnectConfig(ctx, config)
+			return writes.source, err
 		}
 		for _, limit := range repackScratchLimits {
 			if before := sessionLimit(t, conn, limit.name, "on the scratch session before RepackCheck"); before != limit.set {
@@ -162,6 +196,13 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			}
 		}
 		report, err := versions.RepackCheck(ctx, connect, conn, options, pass(scratch))
+		if report.Versions > 0 && writes.count == 0 {
+			t.Errorf("the copy holds %d versions and no write to scratch was seen, so nothing shows what the source's connection held at one", report.Versions)
+		}
+		if len(writes.held) > 0 {
+			t.Errorf("the source's connection was not idle at the start of %d of the copy's %d writes to scratch, want no running statement and transaction status I at each:\n%s",
+				len(writes.held), writes.count, strings.Join(writes.held, "\n"))
+		}
 		for _, limit := range repackScratchLimits {
 			if after := sessionLimit(t, conn, limit.name, "on the scratch session after RepackCheck"); after != 0 {
 				t.Errorf("%s = %s on the scratch session after RepackCheck, want 0, so the role's setting cuts no statement of the copy or its VACUUM FULL", limit.name, after)
@@ -214,7 +255,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			return func(ctx context.Context) (versions.PassReport, error) {
 				read = true
 				requireCopied()
-				result, err := versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				result, err := versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, versions.DefaultPassLimits, logger)
 				requireCopied()
 				return result, err
 			}
@@ -245,7 +286,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 					stoppedMidway = !passDone(t, scratch)
 				}
 				calls++
-				return versions.Pass(ctx, scratch.Pool, noGate, versions.PassLimits{Documents: 1, Rows: 3, TextBytes: 1 << 20}, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, versions.PassLimits{Documents: 1, Rows: 3, TextBytes: 1 << 20}, logger)
 			}
 		})
 		if err != nil {
@@ -304,6 +345,25 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			       authors = jsonb_build_array(jsonb_build_object('kind', 'user', 'id', 'author ' || number))
 			 where artifact_id = $1::uuid`, document); err != nil {
 			t.Fatalf("write the summary, authors and render stamp of each version: %v", err)
+		}
+		if err := pgx.BeginFunc(ctx, mapped.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				update artifact_versions
+				   set project_key = 'MAP', owner = 'owner ' || number, parties = array['person:party ' || number],
+				       writer_project = 'WRITER', writer_person = 'person ' || number, writer_origin = 'origin', recipient_project = 'RECIPIENT'
+				 where artifact_id = $1::uuid`, document); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				update artifact_version_forms f
+				   set project_key = 'MAP', owner = 'owner ' || v.number, parties = array['person:party ' || v.number]
+				  from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid`, document)
+			return err
+		}); err != nil {
+			t.Fatalf("write whose row each version and its form is, past the triggers that compute it: %v", err)
 		}
 
 		const versionRows = `
@@ -378,6 +438,16 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 				}
 			})
 		}
+		t.Run("a source whose rows do not say whose they are still copies", func(t *testing.T) {
+			if _, err := mapped.Pool.Exec(ctx, `
+				alter table artifact_versions drop column project_key cascade, drop column owner cascade, drop column parties cascade,
+					drop column writer_project cascade, drop column writer_person cascade, drop column writer_origin cascade,
+					drop column recipient_project cascade;
+				alter table artifact_version_forms drop column project_key cascade, drop column owner cascade, drop column parties cascade`); err != nil {
+				t.Fatalf("remove whose rows they are from the source schema: %v", err)
+			}
+			copyWindows(t, mapped, rowBytes, map[string]map[int]versionFacts{document: facts})
+		})
 		t.Run("a source without task run starts still copies", func(t *testing.T) {
 			if _, err := mapped.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
 				t.Fatalf("remove task run starts from the source schema: %v", err)
@@ -432,7 +502,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		bounded.MaxTextBytes, bounded.MinVersions = plainBytes, 16
 		report, err := check(t, source, bounded, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
-				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, versions.DefaultPassLimits, logger)
 			}
 		})
 		if err != nil {
@@ -485,7 +555,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 						}
 					}
 				}
-				result, err := versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				result, err := versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, versions.DefaultPassLimits, logger)
 				requireFacts(t, scratch.Pool, document, facts)
 				return result, err
 			}
@@ -525,7 +595,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 					}
 					deleted = true
 				}
-				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, versions.DefaultPassLimits, logger)
 			}
 		})
 		if err != nil {
@@ -596,7 +666,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}}
 		report, err := checkTraced(t, growing, options, added, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
-				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, versions.DefaultPassLimits, logger)
 			}
 		})
 		if !added.ran {
@@ -622,7 +692,7 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		}}
 		report, err := checkTraced(t, growing, options, added, func(scratch *store.Store) func(context.Context) (versions.PassReport, error) {
 			return func(ctx context.Context) (versions.PassReport, error) {
-				return versions.Pass(ctx, scratch.Pool, noGate, versions.DefaultPassLimits, logger)
+				return versions.Pass(ctx, scratch.Pool, noGate, store.ExecLockWait, versions.DefaultPassLimits, logger)
 			}
 		})
 		if !added.ran {

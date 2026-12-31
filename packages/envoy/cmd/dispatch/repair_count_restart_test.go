@@ -86,6 +86,7 @@ func TestTheReplacementAndRepairCountsReadAcrossARestart(t *testing.T) {
 	if text := second.call(t, http.MethodGet, "/api/v1/artifacts/"+notes+"/text", "", http.StatusOK); !strings.Contains(string(text), `"markdown":"repaired\n"`) {
 		t.Errorf("the repaired document reads %s, want the markdown repaired", text)
 	}
+	second.awaitLinesQueuedSoFar(t)
 
 	runs := []struct {
 		name    string

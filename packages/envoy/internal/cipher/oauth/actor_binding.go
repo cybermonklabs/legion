@@ -200,7 +200,12 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 		return
 	}
 	at := p.exchange.lifetimeClock().Now()
-	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at)
+	useNumber, err := p.tellSessionUse(ctx, pilot.Principal(), claims, at.UTC().Truncate(time.Second))
+	if err != nil {
+		p.writeError(ctx, w, nil, err)
+		return
+	}
+	request, response, err := p.renewActorBinding(ctx, b.ID, checked.Thumbprint, claims, at, useNumber)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -212,7 +217,7 @@ func (p *Provider) RenewActorBinding(w http.ResponseWriter, r *http.Request, tar
 	p.oauth.WriteAccessResponse(ctx, w, request, response)
 }
 
-func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims oauthwire.Claims, at time.Time) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
+func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims oauthwire.Claims, at time.Time, useNumber int64) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
 	fail := func(err error) (oauth2.AccessRequester, oauth2.AccessResponder, error) {
 		return nil, nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -252,8 +257,8 @@ func (p *Provider) renewActorBinding(ctx context.Context, id, jkt string, claims
 	if err := p.trackActorResponse(tx, b, response); err != nil {
 		return nil, nil, err
 	}
-	if err := p.store.Commit(tx); err != nil {
-		return fail(err)
+	if err := p.commitSessionUse(ctx, tx, claims.Session, useNumber); err != nil {
+		return nil, nil, err
 	}
 	return request, response, nil
 }

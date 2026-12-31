@@ -69,10 +69,26 @@ start_fakes() {
   github_port="$fake_port"
 }
 
+record_fixture_repository_id() {
+  local project_key="$1" repo="$2" id="$3" path actual
+  path="/api/v1/projects/$project_key/default-repository"
+  person_send PUT "$path" "$(jq -cn --arg repo "$repo" '{repo: $repo}')"
+  want_status 200 setup "record $repo as $project_key's default repository"
+  person_send PUT "$path" '{"repo": null}'
+  want_status 200 setup "clear $project_key's default repository so the issue uses its explicit repository"
+  psql_run setup "read the GitHub repository ID recorded for $repo" -v project="$project_key" -v repo="$repo" <<'SQL'
+select repository_id from project_repository_ids where project = :'project' and repo = lower(:'repo');
+SQL
+  actual="$(<"$work/psql.out")"
+  [[ "$actual" == "$id" ]] ||
+    fail setup "Dispatch records GitHub repository ID $id for $project_key's $repo" "read '${actual:-no ID}'"
+  pass setup "Dispatch recorded GitHub repository ID $id for $project_key's $repo"
+}
+
 start_nats() {
   local pid line
   mkdir -p "$work/bin" "$work/nats-store"
-  go -C "$e2e_dir/../../envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
+  go -C "$e2e_dir/../../envoy" build $("$e2e_dir/../../envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd >"$work/natsd-build.log" 2>&1 ||
     fail setup "build packages/envoy's ./internal/testnats/cmd/natsd" "go build exited non-zero: $(tail -n 20 "$work/natsd-build.log")"
   "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store" >"$work/nats.log" 2>&1 &
   pid="$!"
@@ -89,7 +105,8 @@ start_nats() {
 start_ci_listener() {
   local pid healthy_by
   mkdir -p "$work/bin"
-  go -C "$e2e_dir/../../envoy" build -o "$work/bin/" ./cmd/listener ./internal/testnats/cmd/fixturebuckets >"$work/listener-build.log" 2>&1 ||
+  { go -C "$e2e_dir/../../envoy" build -o "$work/bin/" ./cmd/listener &&
+    go -C "$e2e_dir/../../envoy" build $("$e2e_dir/../../envoy/scripts/nats-server-stamp.sh") -o "$work/bin/" ./internal/testnats/cmd/fixturebuckets; } >"$work/listener-build.log" 2>&1 ||
     fail setup "build packages/envoy's ./cmd/listener and ./internal/testnats/cmd/fixturebuckets" "go build exited non-zero: $(tail -n 20 "$work/listener-build.log")"
   listener_secret="$(openssl rand -hex 32)"
   readonly listener_secret

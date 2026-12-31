@@ -27,6 +27,7 @@ export function AskTurnLine({
   ask,
   handOn,
   marks,
+  quiet = false,
   turnHolder,
   viewer,
 }: {
@@ -34,6 +35,7 @@ export function AskTurnLine({
   ask: Ask;
   handOn: AskHandOnWrite;
   marks?: TextMarks;
+  quiet?: boolean;
   turnHolder: "you" | Actor | null;
   viewer: string | undefined;
 }): ReactNode {
@@ -59,7 +61,7 @@ export function AskTurnLine({
   return (
     <>
       {}
-      {turnLabel === null && !handedOn ? null : (
+      {quiet || (turnLabel === null && !handedOn) ? null : (
         <p
           className={`mt-1.5 flex min-w-0 items-center gap-x-1.5 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
         >

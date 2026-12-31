@@ -17,13 +17,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type broadcast struct {
@@ -35,7 +38,7 @@ type broadcast struct {
 	CreatedAt time.Time                `json:"created_at"`
 }
 
-func (b *broadcast) attachTrees(reader *core.DisplayTreeReader) {
+func (b *broadcast) attachTrees(reader *texttrees.Reader) {
 	reader.Body(&b.BodyTree, b.Body)
 }
 
@@ -94,7 +97,7 @@ func (s *server) createBroadcast(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor model.Actor, body, delivery string, sessionIDs []string) {
 	body = lineending.ToLF(body)
-	core.WarnOfALoneCR(r, "session_ids", sessionIDs...)
+	apiform.WarnLoneCR(r.Context(), "session_ids", sessionIDs...)
 	requested, err := validateBroadcastInput(body, delivery, sessionIDs)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -107,7 +110,9 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 	sessions, err := s.ResolveBroadcastSessions(r.Context(), requested)
 	if err != nil {
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			core.WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
+			s.Log().Warn("dispatch: the Envoy listener did not answer for every session a broadcast names",
+				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(r.Context())}, apirefusal.LogFields(err)...)...)
+			core.WriteError(w, r, apicode.EnvoyUnavailable, "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again")
 			return
 		}
 		s.WriteHandlerError(w, r, err)
@@ -137,7 +142,7 @@ func (s *server) sendBroadcast(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.Publish(r.Context(), events...)
-	core.ShapeBuilt(core.WantsDisplayTrees(r), created.attachTrees)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), created.attachTrees)
 	core.WriteJSON(w, http.StatusCreated, broadcastCreated{broadcastRead: created, Excluded: excluded})
 }
 
@@ -188,7 +193,7 @@ func (s *server) replayBroadcast(w http.ResponseWriter, r *http.Request, point c
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	read, err := s.readBroadcast(ctx, who, point.BroadcastID, core.WantsDisplayTrees(r), nil)
+	read, err := s.readBroadcast(ctx, who, point.BroadcastID, texttrees.Wanted(r), nil)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -271,15 +276,15 @@ func (s *server) writeBroadcast(
 		return broadcastRead{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if err := core.HoldRequestKeyUntilBound(ctx, tx); err != nil {
+		return broadcastRead{}, nil, err
+	}
 	sent := broadcastRead{broadcast: broadcast{Author: actor, Body: body, Delivery: delivery}}
 	if err := tx.QueryRow(ctx, `
 		insert into broadcasts (author, body, delivery)
 		values ($1, $2, $3)
 		returning id::text, created_at
 	`, author, body, delivery).Scan(&sent.ID, &sent.CreatedAt); err != nil {
-		return broadcastRead{}, nil, err
-	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
 		return broadcastRead{}, nil, err
 	}
 	events := make([]model.Event, 0, len(recipients))
@@ -317,7 +322,7 @@ func (s *server) writeBroadcast(
 		var event model.Event
 		var attempt model.MessageDelivery
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, "message.created", actor, payload), func(written model.Event) {
+			if err := s.Deps.Events.QueueAppend(b, core.MessageEvent(message, model.MessageCreated, actor, payload), func(written model.Event) {
 				event = written
 			}); err != nil {
 				return err
@@ -355,6 +360,9 @@ func (s *server) writeBroadcast(
 			SessionID: recipient.sessionID, Message: core.NewShapedMessage(message, false), Replies: []core.ShapedMessage{},
 		})
 	}
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.BroadcastRecovery{BroadcastID: sent.ID, Excluded: excluded}); err != nil {
+		return broadcastRead{}, nil, err
+	}
 	if s.BeforeDeliveryCommit != nil {
 		if err := s.BeforeDeliveryCommit(ctx, tx, core.DeliveryWrite{
 			PostKind:  model.IntentPostBroadcast,
@@ -375,7 +383,7 @@ func (s *server) listBroadcasts(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.ActingPerson(w, r); !ok {
 		return
 	}
-	summaries, err := s.broadcastSummaries(r.Context(), core.WantsDisplayTrees(r), 50, 0)
+	summaries, err := s.broadcastSummaries(r.Context(), texttrees.Wanted(r), 50, 0)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -438,7 +446,7 @@ func (s *server) getBroadcast(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
 	}
-	read, err := s.readBroadcast(r.Context(), who, id, core.WantsDisplayTrees(r), &who)
+	read, err := s.readBroadcast(r.Context(), who, id, texttrees.Wanted(r), &who)
 	if errors.Is(err, pgx.ErrNoRows) {
 		core.WriteError(w, r, apicode.BroadcastNotFound, "broadcast not found")
 		return
@@ -472,7 +480,7 @@ func (s *server) readBroadcast(ctx context.Context, who model.Actor, id string, 
 	return read, nil
 }
 
-func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *core.DisplayTreeReader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
+func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select `+core.MessageColumns+`
 		from messages

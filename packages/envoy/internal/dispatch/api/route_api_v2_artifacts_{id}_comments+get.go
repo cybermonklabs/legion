@@ -1,9 +1,9 @@
 package api
 
 import (
-	"net/http"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,9 +19,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listArtifactCommentsV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:    artifactCommentsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ShapedComment]{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: core.ListRefusals(projectDocumentRefusals()...),
+		Query:       artifactCommentsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    core.ListRefusals(projectDocumentRefusals()...),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -1,0 +1,17 @@
+# nats-hub-file-change-between-the-reads-passed-over: a StatefulSet that changes while its pods are read is passed over, so a server outside the range is left out where another took its place in the count.
+# package: ./infra/hubfile/
+# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver/a_server_is_made_while_one_outside_the_range_ends
+# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver/one_server_is_made_and_another_goes
+# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver/the_range_changes
+# must fail: TestAHubThatChangesBetweenTheReadsIsNotPassedOver/another_StatefulSet_takes_the_name
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -122,7 +122,7 @@
+ 		return nil, err
+ 	}
+ 	switch found := len(files); {
+-	case after.ResourceVersion != hub.ResourceVersion:
++	case false && after.ResourceVersion != hub.ResourceVersion:
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s changed while its pods were read, so its status does not tell which pods it has: read them again", namespace, statefulSet)
+ 	case hub.Status.ObservedGeneration != hub.Generation:
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)

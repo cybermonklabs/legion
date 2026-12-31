@@ -23,7 +23,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -69,10 +71,10 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 // no page's schema_creatable is at or under, and every page is read-only while it lives. A
 // process whose heartbeat lapsed counts for nothing. So after a rollback, when no live process
 // creates what a newer page creates, that page is read-only and an older page stays writable. A
-// page that sends no schema_creatable is a page from before the manifest, every element of which
-// has since 1, so it creates up to 1. The socket's acceptance and its token's answer agree,
-// since the provider takes the second as the socket's scope; the token is the page's
-// schema_version alone, as the provider sends it.
+// page that sends no schema_creatable is a page from before the manifest, which presents a version
+// it fetched and says nothing of what it can represent, so it is read-only whatever the fleet. The
+// socket's acceptance and its token's answer agree, since the provider takes the second as the
+// socket's scope; the token is the page's schema_version alone, as the provider sends it.
 //
 // The cases are written in the shipped manifest's numbers. The process they run against stages
 // one element it reads and cannot create (newAdmissionServer), so it reads current, one version
@@ -87,6 +89,9 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 		t.Fatalf("this build reads schema version %d and creates up to %d; the cases below need it to create at least 1, what a page from before the manifest creates, and at most what it reads, so a page one version older than the process they run against, which reads %d and creates up to %d (newAdmissionServer), represents everything that process creates",
 			v, r, v+1, r)
 	}
+	if base := pmdoctest.BeforeLinkedImagesSchemaVersion; v <= base || r <= base {
+		t.Fatalf("this build reads schema version %d and creates up to %d, not above the %d the release before linked images reads, so the rows about that release prove nothing", v, r, base)
+	}
 	type process struct {
 		version, creatable int
 		age                time.Duration
@@ -97,6 +102,10 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 	lapsedNextBuild := process{version: newer, creatable: current, age: time.Hour}
 	firstVersion := process{version: 1, creatable: 1}
 	predatesFleetColumns := process{}
+	beforeLinkedImages := process{version: pmdoctest.BeforeLinkedImagesSchemaVersion, creatable: pmdoctest.BeforeLinkedImagesSchemaCreatable}
+	lapsedBeforeLinkedImages := beforeLinkedImages
+	lapsedBeforeLinkedImages.age = time.Hour
+	shipped := page(v, r)
 	for _, c := range []struct {
 		name     string
 		future   bool
@@ -118,10 +127,15 @@ func TestSchemaAdmissionFollowsTheLiveFleet(t *testing.T) {
 		{name: "a page claiming to create nothing beside a process that predates the fleet columns", fleet: []process{predatesFleetColumns}, query: page(current, 0)},
 		{name: "a page claiming a creatable version below zero", query: url.Values{"schema_version": {strconv.Itoa(current)}, "schema_creatable": {"-2"}}},
 		{name: "a lapsed process is left out", fleet: []process{lapsedNextBuild}, query: page(older, creates), writable: true},
-		{name: "a page that sends no schema_creatable on this version", query: page(current, -1), writable: true},
-		{name: "a page that sends no schema_creatable one version newer creates what the first version reads", query: page(newer, -1), writable: true},
-		{name: "a page that sends no schema_creatable beside a live process that reads only the first version", fleet: []process{firstVersion}, query: page(current, -1), writable: true},
+		{name: "a page that sends no schema_creatable on this version is read-only", query: page(current, -1)},
+		{name: "a page that sends no schema_creatable one version newer is read-only", query: page(newer, -1)},
+		{name: "a page that sends no schema_creatable beside a live process that reads only the first version is read-only", fleet: []process{firstVersion}, query: page(current, -1)},
 		{name: "a page presenting no number", query: url.Values{"schema_version": {"two"}}},
+		{name: "the shipped page, which creates the image's link, on a fleet that creates it", query: shipped, writable: true},
+		{name: "a page built before linked images", query: page(pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)},
+		{name: "a page from before the manifest presenting the shipped version", query: page(v, -1)},
+		{name: "the shipped page beside a live process of the release before linked images", fleet: []process{beforeLinkedImages}, query: shipped},
+		{name: "the shipped page once the release before linked images has lapsed", fleet: []process{lapsedBeforeLinkedImages}, query: shipped, writable: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			service, artifactID, server := newAdmissionServer(t, c.future)
@@ -181,37 +195,125 @@ func TestATokenIsAnsweredFromTheAdmissionItsSocketCarries(t *testing.T) {
 // Every live window each process checks its writable document sockets against the fleet again.
 // When a process that creates what an older page cannot represent joins, the older page's socket
 // is closed with the admission-revoked code, on which the provider reconnects, and its reconnect
-// is read-only; a current page's socket stays open and writable. This process reads version and
-// creates up to creatable (newAdmissionServer), so the older page is one version below it, and
-// the process that joins is of the build after this one: it reads one version above version and
-// creates up to version.
+// is read-only; a current page's socket stays open and writable. In the first case this process
+// reads version and creates up to creatable (newAdmissionServer), so the older page is one version
+// below it, and the process that joins is of the build after this one: it reads one version above
+// version and creates up to version. In the second this process is one of the release before the
+// image's link and link title (newBeforeLinkedImagesServer), whose page is writable on it, and the
+// process that joins is one of the shipped build, which creates the link: the page built before
+// linked images is closed, as a roll to the shipped build closes every such editor's socket within
+// a live window of its first process registering.
 //
-//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+//nolint:paralleltest // it installs pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer, pmdoc.UseManifestForTest in newBeforeLinkedImagesServer).
 func TestAdmissionRecheckClosesASocketTheFleetNoLongerAdmits(t *testing.T) {
-	service, artifactID, server := newAdmissionServer(t, false)
-	version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
-	olderPage := page(version-1, creatable)
-	older := mustDialPage(t, server.URL, artifactID, olderPage)
-	if !tokenWritable(t, older, artifactID, olderPage.Get("schema_version")) {
-		t.Fatal("an older page that represents everything the fleet creates was authenticated read-only")
-	}
-	current := mustDialPage(t, server.URL, artifactID, page(version, creatable))
-	if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
-		t.Fatal("a current page was authenticated read-only")
-	}
+	shippedVersion, shippedCreatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+	t.Run("an older page once a process of the build after this one joins", func(t *testing.T) {
+		service, artifactID, server := newAdmissionServer(t, false)
+		version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()
+		olderPage := page(version-1, creatable)
+		older := mustDialPage(t, server.URL, artifactID, olderPage)
+		if !tokenWritable(t, older, artifactID, olderPage.Get("schema_version")) {
+			t.Fatal("an older page that represents everything the fleet creates was authenticated read-only")
+		}
+		current := mustDialPage(t, server.URL, artifactID, page(version, creatable))
+		if !tokenWritable(t, current, artifactID, strconv.Itoa(version)) {
+			t.Fatal("a current page was authenticated read-only")
+		}
 
-	fleetProcess(t, service, version+1, version, 0)
-	if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
-		t.Fatalf("re-check the sockets' admission: %v", err)
-	}
-	requireRecheckCounts(t, service, "after the pass that closed the older page's socket", 1, 1)
+		fleetProcess(t, service, version+1, version, 0)
+		if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+			t.Fatalf("re-check the sockets' admission: %v", err)
+		}
+		requireRecheckCounts(t, service, "after the pass that closed the older page's socket", 1, 1)
 
-	requireRevokedClose(t, older, "the older page's socket")
-	if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
-		t.Errorf("the older page's reconnect was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
+		requireRevokedClose(t, older, "the older page's socket")
+		if socket, authenticated := admission(t, server.URL, artifactID, olderPage, olderPage.Get("schema_version")); socket || authenticated {
+			t.Errorf("the older page's reconnect was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
+		}
+		if !probeWritable(t, current, artifactID) {
+			t.Error("the current page's socket no longer applies its updates after the re-check")
+		}
+	})
+	t.Run("a page built before linked images once a process of the shipped build joins", func(t *testing.T) {
+		service, artifactID, server := newBeforeLinkedImagesServer(t)
+		basePage := page(pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)
+		base := mustDialPage(t, server.URL, artifactID, basePage)
+		if !tokenWritable(t, base, artifactID, basePage.Get("schema_version")) {
+			t.Fatal("a page built before linked images, on a process of its own release alone, was authenticated read-only")
+		}
+
+		fleetProcess(t, service, shippedVersion, shippedCreatable, 0)
+		if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+			t.Fatalf("re-check the sockets' admission: %v", err)
+		}
+		requireRecheckCounts(t, service, "after the pass that closed the socket of the page built before linked images", 1, 1)
+
+		requireRevokedClose(t, base, "the socket of the page built before linked images")
+		if socket, authenticated := admission(t, server.URL, artifactID, basePage, basePage.Get("schema_version")); socket || authenticated {
+			t.Errorf("the reconnect of the page built before linked images was admitted writable=%t by its socket and %t by its token, want read-only", socket, authenticated)
+		}
+	})
+}
+
+//nolint:paralleltest // it installs the process-wide manifest of the release before linked images.
+func TestTheReleaseBeforeLinkedImagesEditsAnApprovedDocumentThatHoldsOne(t *testing.T) {
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedSettledDocument(t, service, artifactID, "[![x](i.png)](https://u.com)\n\n:::decision{#d1 replaced=\"false\"}\nThe census runs before the view.\n:::\n\nA line.\n")
+	var approved int
+	if err := service.store.Pool.QueryRow(context.Background(), `select max(number) from artifact_versions where artifact_id = $1`, artifactID).Scan(&approved); err != nil {
+		t.Fatal(err)
 	}
-	if !probeWritable(t, current, artifactID) {
-		t.Error("the current page's socket no longer applies its updates after the re-check")
+	approveStoredVersion(t, service.store, artifactID, approved, "alice")
+
+	useManifestBeforeLinkedImages(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	var written VersionResult
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		if _, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "A line.", With: "Another line."}}, alice, nil); err != nil {
+			return err
+		}
+		var err error
+		written, err = service.SnapshotVersion(ctx, artifactID, alice)
+		return err
+	}); err != nil {
+		t.Fatalf("an edit beside a linked image of an approved document = %v, want it taken", err)
+	}
+	if stored := latestVersionMarkdown(t, service, artifactID); !written.Wrote || !strings.HasSuffix(stored, "\nAnother line.\n") {
+		t.Errorf("the edit wrote a version = %t, and the latest reads %q", written.Wrote, stored)
+	}
+}
+
+func newBeforeLinkedImagesServer(t *testing.T) (*Service, string, *httptest.Server) {
+	t.Helper()
+	useManifestBeforeLinkedImages(t)
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	seeding := New(testServiceDeps(database))
+	seedServiceText(t, seeding, artifactID, "# First\n")
+	if err := seeding.Shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown the seeding document service: %v", err)
+	}
+	service := newTestServiceOn(t, database)
+	server := httptest.NewServer(http.HandlerFunc(service.ServeHTTP))
+	testcleanup.Add(t, server.Close)
+	return service, artifactID, server
+}
+
+func useManifestBeforeLinkedImages(t *testing.T) {
+	t.Helper()
+	manifest, err := pmdoc.ManifestAsOfForTest(pmdoctest.BeforeLinkedImagesSchemaVersion)
+	if err != nil {
+		t.Fatalf("build the manifest of the release before linked images: %v", err)
+	}
+	restore, err := pmdoc.UseManifestForTest(manifest)
+	if err != nil {
+		t.Fatalf("install the manifest of the release before linked images: %v", err)
+	}
+	testcleanup.Add(t, restore)
+	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != pmdoctest.BeforeLinkedImagesSchemaVersion || creatable != pmdoctest.BeforeLinkedImagesSchemaCreatable {
+		t.Fatalf("the manifest as of the release before linked images reads %d and creates up to %d, want %d and %d",
+			version, creatable, pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable)
 	}
 }
 
@@ -333,32 +435,6 @@ func TestAdmissionRecheckOnAnEndedContextClosesNothingAndSaysSo(t *testing.T) {
 	}
 }
 
-// A revoke ends the socket with a close frame of ygo's own, which gorilla's WriteControl puts on
-// the connection between two of ygo's frames: it waits for the frame already going out and never
-// cuts into one (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once"). ygo sends a page the document in
-// frames of at most 64 KiB, so here the document is sized past what the server's send buffer and
-// the page's receive buffer hold together, and the page reads nothing until the re-check has
-// revoked its socket: the server's writer stops inside a frame of the document, and the revoke
-// arrives while that frame is going out. The page goes on reading nothing for
-// revokedPageReadsAfter, so the revoke has that frame stalled in front of it, and then reads:
-// every frame whole, that one included, and the close with the admission-revoked code after them -
-// never a protocol error from a frame cut in half, and never the bare 1006 of a connection closed
-// without a frame.
-//
-// A write seen stalled is not stalled for good: the page's kernel goes on taking bytes the page
-// never reads, so that write can return before the revoke, and the revoke then comes between two
-// of the writer's writes with no frame going out. So the database work is done before the stall
-// is waited for, and the write seen stalled is held from returning (serverSocket.holdReturn) from
-// that moment until the page reads: it is the write in flight at the revoke, by the order of the
-// test's own steps.
-//
-// How long the close waits for that frame is how long the page takes to drain it once it reads,
-// which a loaded runner can stretch past the fork's one second, after which ygo closes the
-// connection with no close frame. That second is production's bound on a page too slow to take
-// its frames, and the page then reads 1006 (docs/site/src/content/docs/dispatch/server/processes.md,
-// "Two builds at once"). This row is about the order of the frames and the close, so it hands the
-// close frame the test's give-up instead, as Deps.CloseFrameDeadline does.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). Both buffers are read back before anything is seeded, and the document is sized from them.
 func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 	sendGrant := sendBufferGrant(t)
@@ -426,58 +502,6 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 		stall.took, revokedAt.Sub(stall.since), inFlight+1, len(writes), before.documentFrames, documentFrames)
 }
 
-// A page on a slow link takes nothing from its socket for longer than the revoked close waits, so
-// it reads the connection's end as 1006 rather than 4412 and loses nothing by it; the rule is in
-// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once". This pins what the revoke promises
-// a page owed a document far bigger than its buffers, on real sockets, and nothing else. The
-// server accepts every socket with the send buffer serverSendBufferRequest asks for, and the
-// document is seeded at a size that grant holds whole (slowPageDocumentSize): past 64 KB, so ygo
-// sends it in several of its frames of at most 64 KiB (stateFrameBytes), and hundreds of times
-// what the slow page's 4096-byte receive buffer takes. That page connects and never reads a byte,
-// so when the re-check revokes its socket the whole document is queued on the wire to a page that
-// has taken none of it, and the server's writes of it have returned, so every byte of it is in the
-// record this test reads. Of the revoke alone, this requires:
-//
-//   - the re-check returns that page's admission and no other;
-//   - the server's side of that socket ends on the revoke's own close: a write of the
-//     admission-revoked close frame begins after the revoke (ygo's context watcher sends it on
-//     errSchemaRevoked), whether or not the page's buffers take its bytes, and its ServeHTTP
-//     returns, once ygo's closing handshake, which the page never answers, has run out; a socket
-//     that ends with no such write ended for another reason;
-//   - no document byte reaches that socket after the revoke: one more edit goes into the room
-//     straight after it, and of the frames the socket carries past those its connection had let
-//     out when the revoke came (socketEnd), the only frame allowed is the admission-revoked close
-//     frame; no write carries a byte once the socket is closed; and that edit's own mark is in no
-//     byte the socket carries. That boundary is the connection's own count, taken under the lock
-//     every frame is decided under, so the verdict is the order of the revoke and the frames and
-//     no clock's;
-//   - the bytes the server wrote to that socket are whole websocket frames throughout, and end
-//     either on that close frame or at a cut the page reads as 1006 - never a frame cut in half
-//     and resumed, never another close code, and never a byte after a close;
-//   - that stream holds the whole document, past 64 KB in several frames up to the SyncStep2
-//     that ends ygo's answer, so this is a page that really was owed more than its buffers could
-//     take;
-//   - nothing the revoked page sends once the close frame is out reaches the document: it types
-//     an edit while the closing handshake holds its socket open, and that edit is in neither the
-//     room, the stored history nor the document a reader is served;
-//   - nor does a message the page began before the revoke and finishes once the close frame is
-//     out: ygo's read loop takes its first frame before the revoke, and the socket's connection
-//     hands ygo every byte of it but the last, which the page sends after the end, so ygo never
-//     holds it whole (socketEnd), and that edit too is in neither the room, the stored history
-//     nor the document a reader is served;
-//   - the page's reconnect syncs the server's whole document, the edit made after the revoke
-//     included.
-//
-// The end is read off the bytes the server wrote, never off the page's socket, and the page's own
-// drain is never timed. The server closes the socket once ygo's closing handshake, which the page
-// never answers, runs out (ygoCloseHandshakeTimeout), so its kernel holds what it had already
-// queued as an orphaned FIN-WAIT-1 socket, draining into a receive window the page's
-// 4096-byte SO_RCVBUF clamped when it connected and no later SetReadBuffer reopens: a few
-// kilobytes per zero-window probe, some 200 ms apart on a loaded runner, so a page owed a
-// hundred kilobytes still needs many seconds to reach the FIN, and timing that would measure the
-// runner's TCP pacing and nothing of the revoke. TCP delivers the server's bytes in order and
-// then that FIN, so the stream checked here is exactly what the page reads.
-//
 //nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest). The document is cut to the send buffer this host's kernel grants, read back before anything is seeded: the server's writes of it have to return with every byte queued, since a write that blocked would have put nothing in the record below.
 func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	grant := sendBufferGrant(t)

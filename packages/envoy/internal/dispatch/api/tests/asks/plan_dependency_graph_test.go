@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, first, second *http.Request) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
+func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, tree string, first, second *http.Request) (*httptest.ResponseRecorder, *httptest.ResponseRecorder) {
 	t.Helper()
 	ctx := t.Context()
 	barrier, err := tour.Database.Pool.Begin(ctx)
@@ -38,7 +38,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, first, seco
 		t.Fatal(err)
 	}
 	defer barrier.Rollback(ctx)
-	if err := core.LockDeploymentIssueDependenciesForTest(ctx, barrier); err != nil {
+	if err := core.LockIssueTreeForTest(ctx, barrier, tree); err != nil {
 		t.Fatal(err)
 	}
 	queue := func(request *http.Request) <-chan *httptest.ResponseRecorder {
@@ -51,7 +51,7 @@ func queueDependencyWrites(t *testing.T, tour *testserver.RouteTour, first, seco
 			results <- response
 		}()
 		if early, answered := storetest.WaitForQueuedBehind(t, barrier, pid, results); answered {
-			t.Fatalf("backend %d answered %d before waiting on the dependency lock: %s", pid, early.Code, early.Body.String())
+			t.Fatalf("backend %d answered %d before waiting on the tree of %s: %s", pid, early.Code, tree, early.Body.String())
 		}
 		return results
 	}
@@ -79,19 +79,19 @@ func TestDirectPlanSelectionFollowsTheQualifiedNeedWriterSchema(t *testing.T) {
 		t.Cleanup(restore)
 	}
 
-	t.Run("staged need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("staged need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		got := tour.Serve(consumer.Selection(t, candidate, 2, task))
 		apitest.AssertPlanDependencyRefusal(t, got, "cannot introduce needs into other issues")
 		consumer.AssertSelected(t, consumer.Plan)
 	})
-	t.Run("enabled need at version 26", func(t *testing.T) {
-		withWriter(t, 26)
+	t.Run("enabled need at version 27", func(t *testing.T) {
+		withWriter(t, 27)
 		apitest.WantStatus(t, "select the same qualified need", tour.Serve(consumer.Selection(t, candidate, 2, task)), http.StatusOK)
 		consumer.AssertSelected(t, candidate)
 	})
-	t.Run("retained need at version 25", func(t *testing.T) {
-		withWriter(t, 25)
+	t.Run("retained need at version 26", func(t *testing.T) {
+		withWriter(t, 26)
 		consumer.Plan = candidate
 		apitest.EditToVersion(t, tour.Handler, consumer.Issue.Document, 2, map[string]any{
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
@@ -113,7 +113,7 @@ func TestPlanDependencyConcurrentSelections(t *testing.T) {
 			"op": "replace", "find": "Carry out work.", "with": "Carry out the revised work.",
 		})
 	}
-	first, second := queueDependencyWrites(t, tour,
+	first, second := queueDependencyWrites(t, tour, b.Issue.Key,
 		a.VersionSelection(t, a.Plan, 1, 2, apitest.GraphTask("work", b.Need("work"))),
 		b.VersionSelection(t, b.Plan, 1, 2, apitest.GraphTask("work", a.Need("work")), apitest.GraphTask("independent")),
 	)
@@ -142,14 +142,14 @@ func TestPlanDependencyConcurrentBlockedBy(t *testing.T) {
 			selection := a.Selection(t, planID, 2, apitest.GraphTask("work", "dispatch://"+b.Issue.Key))
 			patch := b.RequestFor(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"blocked_by": []string{a.Issue.Key}})
 			if planFirst {
-				first, second := queueDependencyWrites(t, tour, selection, patch)
+				first, second := queueDependencyWrites(t, tour, b.Issue.Key, selection, patch)
 				apitest.WantStatus(t, "first plan waits for the whole issue", first, http.StatusOK)
 				if second.Code != http.StatusConflict || !strings.Contains(second.Body.String(), "ISSUE_CYCLE") {
 					t.Fatalf("blocked_by must refuse cycle: %d %s", second.Code, second.Body.String())
 				}
 				a.AssertSelected(t, planID)
 			} else {
-				first, second := queueDependencyWrites(t, tour, patch, selection)
+				first, second := queueDependencyWrites(t, tour, a.Issue.Key, patch, selection)
 				apitest.WantStatus(t, "first blocker write commits", first, http.StatusOK)
 				apitest.AssertPlanDependencyRefusal(t, second, "cycle")
 				a.AssertSelected(t, a.Plan)
@@ -230,12 +230,12 @@ func TestPlanDependencyTargetRemovalAndRegistration(t *testing.T) {
 			remove := producer.Selection(t, removeID, 2, apitest.GraphTask("independent"))
 			register := consumer.Selection(t, waitID, 2, apitest.GraphTask("wait", producer.Need("target")))
 			if removalFirst {
-				first, second := queueDependencyWrites(t, tour, remove, register)
+				first, second := queueDependencyWrites(t, tour, producer.Issue.Key, remove, register)
 				apitest.WantStatus(t, "remove before registration", first, http.StatusOK)
 				apitest.AssertPlanDependencyRefusal(t, second, producer.Need("target"))
 				consumer.AssertSelected(t, consumer.Plan)
 			} else {
-				first, second := queueDependencyWrites(t, tour, register, remove)
+				first, second := queueDependencyWrites(t, tour, producer.Issue.Key, register, remove)
 				apitest.WantStatus(t, "bind a waiting edge before removal", first, http.StatusOK)
 				apitest.WantStatus(t, "remove a target with committed dependents", second, http.StatusOK)
 				consumer.AssertSelected(t, waitID)
@@ -515,7 +515,7 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 			waitID := uuid.NewString()
 			wait := child.Selection(t, waitID, 2, apitest.GraphTask("work", "dispatch://"+parent.Issue.Key))
 			if planFirst {
-				first, second := queueDependencyWrites(t, tour, wait, attach)
+				first, second := queueDependencyWrites(t, tour, child.Issue.Key, wait, attach)
 				apitest.WantStatus(t, "unrelated issue can wait for the parent", first, http.StatusOK)
 				apitest.WantStatus(t, "attaching the waiting child would block verified close", second, http.StatusConflict)
 				if !strings.Contains(second.Body.String(), "ISSUE_CYCLE") {
@@ -523,7 +523,7 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 				}
 				child.AssertSelected(t, waitID)
 			} else {
-				first, second := queueDependencyWrites(t, tour, attach, wait)
+				first, second := queueDependencyWrites(t, tour, child.Issue.Key, attach, wait)
 				apitest.WantStatus(t, "attach the existing child", first, http.StatusOK)
 				apitest.AssertPlanDependencyRefusal(t, second, "cycle")
 				child.AssertSelected(t, child.Plan)
@@ -748,18 +748,18 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 	replay := func(evidence string) {
 		t.Helper()
 		ctx := t.Context()
-		var payload json.RawMessage
-		if err := tour.Database.Pool.QueryRow(ctx, `select payload from events where id = $1::text::bigint`,
-			evidence).Scan(&payload); err != nil {
-			t.Fatal(err)
-		}
 		tx, err := tour.Database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child.Issue.Key),
-			"issue.closed", model.Actor{Kind: "system", ID: "verified-close"}, payload)); err != nil {
+		replayed, err := api.ServerDepsForTest(tour.Served).Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child.Issue.Key),
+			"issue.closed", model.Actor{Kind: "system", ID: "verified-close"}, model.IssueEventPayload{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `update events set payload = (select payload from events where id = $1::text::bigint) where id = $2`,
+			evidence, replayed.ID); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -909,9 +909,9 @@ func (w protectedMergeWaiters) finalize(t *testing.T, issue string, number int, 
 	}
 	defer tx.Rollback(t.Context())
 	event, err := api.ServerDepsForTest(w.tour.Served).Events.Append(t.Context(), tx, core.OwnerEventForTest(core.IssueOwnerForTest(issue),
-		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, map[string]any{
-			"repository": apitest.ProtectedDeliveryRepo, "number": number, "head": head, "base": base,
-			"merge": merge, "state": "merged", "protected": protected,
+		"pull_request.finalized", model.Actor{Kind: "system", ID: "fixture-delivery"}, model.PullRequestFinalizedEventPayload{
+			Repository: apitest.ProtectedDeliveryRepo, Number: number, Head: head, Base: base,
+			Merge: merge, State: "merged", Protected: protected,
 		}))
 	if err != nil {
 		t.Fatal(err)
@@ -1439,7 +1439,7 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 
 	apitest.EditToVersion(t, tour.Handler, doc.ID, 2, map[string]any{"op": "replace", "find": "Left work.", "with": "Revised left work."})
 	older, winner := uuid.NewString(), uuid.NewString()
-	first, second := queueDependencyWrites(t, tour,
+	first, second := queueDependencyWrites(t, tour, parent.Key,
 		rig.VersionSelection(t, older, 2, 2, delegate, apitest.GraphTask("left", "delegate"), apitest.GraphTask("right")),
 		rig.VersionSelection(t, winner, 2, 2, delegate, apitest.GraphTask("left"), apitest.GraphTask("right", "delegate")),
 	)

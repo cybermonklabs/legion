@@ -26,9 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type checkBlockRef struct {
@@ -230,7 +232,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 	input.RunBranch = branch
-	core.WarnOfALoneCR(r, "screenshots", input.Screenshots...)
+	apiform.WarnLoneCR(r.Context(), "screenshots", input.Screenshots...)
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -538,7 +540,7 @@ func (s *server) recordResultUnderOwnerLocks(
 		Verdict: input.Verdict, Screenshots: nonNilStrings(input.Screenshots),
 		Session: core.SessionOf(actor), Actor: actor,
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(check.IssueKey).Event("result.recorded", actor, model.CheckResultEventPayload{
+	event, err := s.AppendEvent(ctx, tx, model.ResultRecorded.New(core.IssueOwner(check.IssueKey).Event("", actor, nil), actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: issueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: resolved.Version,
 		When: resolved.Attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
@@ -589,6 +591,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		Standing:      len(standing) == 1,
 		NoComparisons: len(comparisons) == 1,
 		Check:         query.Get("check"),
+		QueueWriters:  true,
 	}
 	if at != core.NoCommitNamed && !commitid.Valid(at) {
 		core.WriteError(w, r, apicode.InvalidQuery,
@@ -600,7 +603,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -613,7 +616,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *core.DisplayTreeReader) (core.IssueCheckResults, *core.ComparisonReader, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *texttrees.Reader) (core.IssueCheckResults, *core.ComparisonReader, error) {
 	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, core.ResultsView{})
 }
 

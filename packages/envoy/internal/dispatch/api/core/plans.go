@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -111,7 +112,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 				return
 			}
 		} else {
-			actor, err := s.RecordedActor(r, caller, human, input.Actor)
+			actor, _, err := s.ResolveRecordedActor(r, caller, human, input.Actor)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -130,7 +131,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 // writer passes only as the issue's current plan holder: another project's daemon that relays its
 // team's plan for the current plan attempt and architect, or that architect's own proven session.
 func (s *Server) admitTaskPlanWriter(r *http.Request, key string, input PlanRecordInput) error {
-	writer, err := s.RequestWriter(r, input.Actor)
+	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
 	if err != nil {
 		return err
 	}
@@ -184,7 +185,7 @@ func (input PlanRecordInput) MatchesLegacyPlan(held workflowstore.Plan) bool {
 	if held.Document != nil {
 		document = *held.Document
 	}
-	return input.Document() == document && PutChangesNothing(input, PlanHeld(input, held), NoSetterRecorded, "")
+	return input.Document() == document && apiform.ChangesNothing(input, PlanHeld(input, held), apiform.NoSetterRecorded, "")
 }
 
 func (input PlanRecordInput) Document() workflowstore.PlanDocument {
@@ -223,6 +224,19 @@ func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*
 		changed = task.FilterReferenceIssues(sees) || changed
 	}
 	return changed, nil
+}
+
+// RedactVisiblePlanVersions takes out of each version, in place, the references to an issue that the
+// request's viewer cannot see.
+func RedactVisiblePlanVersions(ctx context.Context, q store.Queryer, versions []workflowstore.MadePlan) error {
+	var tasks []*workflowstore.PlanTask
+	for i := range versions {
+		for j := range versions[i].Plan.Tasks {
+			tasks = append(tasks, &versions[i].Plan.Tasks[j])
+		}
+	}
+	_, err := RedactVisiblePlanReferences(ctx, q, tasks)
+	return err
 }
 
 func PlanRecord(plan workflowstore.Plan) model.PlanRecord {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -14,9 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -195,6 +199,56 @@ func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.
 	}
 	if got := states.reads.Load(); got != 2 {
 		t.Fatalf("two same-stream listings read stream metadata %d times, want one storage-identity confirmation per listing", got)
+	}
+}
+
+func TestAReadListingGoesOnFromItsWatchPastANewestEntryTheLeaderCannotRead(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		ended bool
+	}{
+		{"the newest request", false},
+		{"the deletion that ended the newest request", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			s := openStore(t, conn)
+			want := []contracts.CIReadRequest{
+				askRead(t, s, head{"example-org", "example-repo", "71", "5e1d000000000000000000000000000000000071"}),
+				askRead(t, s, head{"example-org", "example-repo", "72", "5e1d000000000000000000000000000000000072"}),
+			}
+			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+			writer := dispatchWriter(t, testnats.Connect(t, unread.URL()))
+			var logs logtest.Buffer
+			writer.requests.reads.logger = logging.NewWithWriter("test", &logs)
+			list := func(when string, warned int) {
+				t.Helper()
+				if listed, err := writer.ReadRequests(testwait.Context(t)); err != nil || !sameReads(listed, want) {
+					t.Fatalf("%s, the listing answered %+v (%v), want %+v", when, listed, err, want)
+				}
+				if lines := warnings(&logs, readNewestUnread); len(lines) != warned {
+					t.Fatalf("%s, the log holds %d lines on an unread newest entry, want %d:\n%s", when, len(lines), warned, logs.String())
+				}
+			}
+			list("with every entry read", 0)
+			if row.ended {
+				if err := writer.DoneReading(t.Context(), want[1]); err != nil {
+					t.Fatalf("end the newest request: %v", err)
+				}
+				want = want[:1]
+				list("after the newest request ended", 0)
+			}
+			for spell := 1; spell <= 2; spell++ {
+				unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, readRequestKeys), -1)
+				list("beside the unread newest entry", spell)
+				list("beside it once more", spell)
+				unread.Heal()
+				list("once the leader reads it", spell)
+			}
+		})
 	}
 }
 

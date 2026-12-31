@@ -155,8 +155,10 @@ The token a job entry mints names the listed identity as its service and no pers
 `named` and its one project, or `public` and its private projects.
 A request under a job entry may name no project or only projects of the list, and is refused when it names any other, a public project's key under a `public` entry included, since the broker cannot tell a public project's key from a key no project holds.
 The broker asks Dispatch nothing for a job's token: the operator's entry chose the list, and it names no person whose sight of a project there is to check.
+An entry of `BROKER_EXCHANGE_JOB_ACCOUNTS` may fix several sessions, its session field listing them joined by `>`:
+each trade then names one session of the list, and the broker refuses a trade that names any other session or none.
 A job entry that fixes no session takes the session the trade names, and the broker refuses a trade that names none;
-a job pod's entry that fixes no session takes a registration as a person's pod entry does, and one that fixes its session refuses a registration `409 SESSION_FIXED`.
+a job pod's entry that fixes no session takes a registration as a person's pod entry does, and one that fixes its session, or a list of them, refuses a registration `409 SESSION_FIXED`.
 The launcher credential a machine's job trade mints still records the account's `BROKER_VM_SERVICES` service.
 Every machine of a `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` account trades for a job's token and writes to Dispatch as the job, for no person, so list an account there only when every machine that runs as it is the job's.
 The broker refuses to start on an identity that a job setting and the setting of its kind that names a person both list, and on an account that `BROKER_EXCHANGE_JOB_ACCOUNTS` and `BROKER_EXCHANGE_READ_ACCOUNTS` both list, because one identity has one answer.
@@ -250,11 +252,16 @@ The Envoy listener answers every read-only token `401`, because a verifier accep
 Dispatch serves a result entry's token on caller-introspection routes and on the routes whose declaration states `ResultsScope` (`routeDecl.ResultsScope` in each route's file under `packages/envoy/internal/dispatch/api`), currently only `POST /api/v1/projects/{key}/results`.
 Other routes and `GET /ws/live` refuse it with `403 RESULTS_ONLY_TOKEN`.
 The Envoy listener answers a result entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesResults`).
-Dispatch serves a deploy entry's token only on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami` and `GET /api/v2/me`.
+Dispatch serves a deploy entry's token on `POST /api/v1/deploys`, `POST /api/v2/deploys`, `GET /api/v1/whoami`, `GET /api/v2/me` and caller-introspection routes.
+Caller-introspection routes declare `CallerIntrospection`, currently `POST /api/v2/me/capability-checks`, `GET /api/v2/openapi` and `GET /api/v2/me/invocations/{id}`.
+The capability check tells the caller what its credential may do; OpenAPI describes the public API contract; the invocation read answers the steps that the caller's own named invocation stored.
+None of them grants another write.
 On either deploy endpoint, the verified workflow service and session must own the requested repository and program in `DISPATCH_DEPLOY_RECORDER_ROWS`.
 Set it to whitespace-separated `SERVICE=SESSION=REPO=PROGRAM` entries, with exactly one owner per repository and program.
 An unset list grants no deploy-only writes.
-A request for any other row receives `403 DEPLOYS_ONLY_TOKEN`, including a replay of a stored deploy.
-Other routes and `GET /ws/live` refuse it with `403 DEPLOYS_ONLY_TOKEN`.
+The recorder separately refuses any repository/program pair not granted to that service and session with `403 DEPLOYS_ONLY_TOKEN`, `the deploy token cannot record this repository and program`, also where the program already has that deploy.
+A repeat under the same `Idempotency-Key` gets its first answer before the recorder runs, so it passes no such check.
+Other mounted routes, `GET /ws/live` and `GET /ws/doc/{room}` refuse it with `403 DEPLOYS_ONLY_TOKEN` before the handler runs.
+The route-admission refusal lists the deploy and caller-introspection routes the server mounts, with the same message on `/api/v1`, `/api/v2` and both sockets.
 The Envoy listener answers a deploy entry's token `401`, because its verifier does not ask for it (`ciphertoken.Options.ServesDeploys`), and so does a Dispatch of a build that predates it.
 `dispatch://INFRA-267` is where Legion's pods and its daemon get tokens of their own, and the daemon hands none out.

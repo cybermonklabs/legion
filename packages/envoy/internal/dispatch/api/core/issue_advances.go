@@ -11,12 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
 func normalizeIssueAdvances(ids []string) ([]string, error) {
 	if len(ids) > contracts.MaxIssueAdvances {
-		return nil, CountExceededError(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
+		return nil, apiform.CountExceeded(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids), nil
@@ -89,11 +90,13 @@ func writeIssueAdvances(
 	return nil
 }
 
+const advancesIssueNotFoundText = "advances issue %s not found"
+
 func requireIssueForAdvances(ctx context.Context, q Queryer, issue string) error {
 	var exists bool
 	err := q.QueryRow(ctx, `select true from issues where key = $1`, issue).Scan(&exists)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Errorf(apicode.AdvancesInput, "advances issue %s not found", issue)
+		return Errorf(apicode.AdvancesInput, advancesIssueNotFoundText, issue)
 	}
 	return err
 }

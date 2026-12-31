@@ -64,9 +64,9 @@ func decodeQuery(t *testing.T, route core.ApiRouteForTest, target string) (widge
 }
 
 func refusalCodeOf(err error) string {
-	var refusal *core.ApiErrorForTest
+	var refusal *apicode.Refused
 	if errors.As(err, &refusal) {
-		return core.ApiErrorCodeForTest(refusal).Name()
+		return refusal.Code.Name()
 	}
 	var unknown *api.QueryKeyUnknownErrorForTest
 	if errors.As(err, &unknown) {
@@ -279,7 +279,7 @@ func TestTheV2DecoderRefusesANegativeOffset(t *testing.T) {
 func madeUpStateRoute() core.ApiRouteForTest {
 	row := testserver.MadeUpRow()
 	row.Method, row.Pattern, row.Kind = http.MethodPut, "/widgets/{id}/state", core.KindStateForTest
-	row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{"resolved": apitest.WidgetResolved{}, "answered": widgetAnswered{}}}
+	row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved](), "answered": reflect.TypeFor[widgetAnswered]()}}
 	row.Scope = core.ScopeDeploymentForTest
 	return testserver.MadeUpV2Route(row)
 }
@@ -386,6 +386,12 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	type unreadType struct {
 		Ratio float64 `query:"ratio"`
 	}
+	type unknownClosedSet struct {
+		State string `query:"state" closedset:"ask_states"`
+	}
+	type closedSetWithAnEnum struct {
+		State string `query:"state" enum:"open" closedset:"ask_state"`
+	}
 	person := core.RouteScopeSetForTest{"person"}
 	for name, broken := range map[string]struct {
 		change func(*core.RouteRowForTest)
@@ -399,6 +405,8 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		"a comma list that is no slice":    {func(row *core.RouteRowForTest) { row.Query = commaScalar{} }, "only a slice is a comma list"},
 		"a default no value of its own":    {func(row *core.RouteRowForTest) { row.Query = badDefault{} }, `its default "week"`},
 		"a type the decoder does not read": {func(row *core.RouteRowForTest) { row.Query = unreadType{} }, "the decoder reads string, bool, int, int64 and time.Time"},
+		"a set that is not declared":       {func(row *core.RouteRowForTest) { row.Query = unknownClosedSet{} }, `its closedset tag names "ask_states"`},
+		"a closed set beside an enum":      {func(row *core.RouteRowForTest) { row.Query = closedSetWithAnEnum{} }, "and this one has both"},
 		"a query that is a pointer":        {func(row *core.RouteRowForTest) { row.Query = &widgetQuery{} }, "is no struct"},
 		"bounds with no default":           {func(row *core.RouteRowForTest) { row.Query, row.List = widgetQuery{}, core.ListBoundsForTest{Max: 10} }, "its List bounds"},
 		"a union with no arms":             {func(row *core.RouteRowForTest) { row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest} }, "a union names its arms"},
@@ -418,7 +426,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "colour"}, Scopes: person}}
 		}, "reads a body member no type of the route's Body declares"},
 		"a rule on a state no arm is": {func(row *core.RouteRowForTest) {
-			row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]any{"resolved": apitest.WidgetResolved{}}}
+			row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"resolved": reflect.TypeFor[apitest.WidgetResolved]()}}
 			row.Authorities = []core.AuthorityRuleForTest{{Where: core.AuthorityWhereForTest{In: core.PartBodyForTest, Name: "state"}, Value: "accepted", Scopes: person}}
 		}, "names a state no arm of the union is"},
 		"a rule with no scope": {func(row *core.RouteRowForTest) {

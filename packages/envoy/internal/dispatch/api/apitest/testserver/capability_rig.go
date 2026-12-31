@@ -8,7 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -295,6 +295,11 @@ func (rig CapabilityRig) TracedAsk(t *testing.T, class apitest.CredentialClass, 
 	return apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
 }
 
+func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialClass) {
+	t.Helper()
+	rig.Check.Serve(class.Request(t, http.MethodGet, "/api/v1/whoami", nil))
+}
+
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {
 	t.Helper()
 	recorded, ok := apitest.CapabilityWires.Load(rig.Check)
@@ -304,6 +309,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	wire := recorded.(*apitest.CapabilityWire)
 	wire.Mu.Lock()
 	defer wire.Mu.Unlock()
+	rig.recordFirstUse(t, class)
 	request := class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, body)
 	caller := capabilityRequestCaller(t, rig.Check, wire.Database, request)
 	AwaitQuietDatabase(t, wire.Database, false)
@@ -355,6 +361,7 @@ func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass,
 	if matched != len(status) {
 		t.Errorf("the check's wire stream accounts for %d of %d status observations: %+v", matched, len(status), status)
 	}
+	caller.markSessionUse(statements, sentStatements)
 	caller.markSessionTie(statements, sentStatements)
 	apitest.RequireCapabilityReadOnlyTransaction(t, statements)
 	if caller.cookie && !slices.ContainsFunc(statements[:apitest.CheckBegins(statements)], func(statement apitest.RequestTraceStatement) bool {
@@ -382,58 +389,22 @@ func (rig CapabilityRig) Send(t *testing.T, class apitest.CredentialClass, body 
 	return answered
 }
 
-type capabilityCallDoer struct {
-	t            *testing.T
-	twin         *BrokerTokenRig
-	class        apitest.CredentialClass
-	added        map[string]any
-	method, path string
-}
-
-func (doer *capabilityCallDoer) Do(request *http.Request) (*http.Response, error) {
-	body := map[string]any{}
-	if request.Body != nil {
-		read, err := io.ReadAll(request.Body)
-		if err != nil {
-			return nil, err
-		}
-		if len(read) > 0 {
-			if err := json.Unmarshal(read, &body); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if actor := doer.class.Actor(); actor != nil {
-		body["actor"] = actor
-	}
-	for name, value := range doer.added {
-		body[name] = value
-	}
-	outgoing := doer.class.Request(doer.t, request.Method, request.URL.EscapedPath(), body)
-	doer.method, doer.path = outgoing.Method, outgoing.URL.EscapedPath()
-	return doer.twin.Serve(outgoing).Result(), nil
-}
-
 func (rig CapabilityRig) MakeCall(t *testing.T, class apitest.CredentialClass, command string, arguments, added map[string]any) apitest.CallResult {
 	t.Helper()
-	doer := &capabilityCallDoer{t: t, twin: rig.Call, class: class, added: added}
-	caller := core.GoingCaller{
-		Catalogue: api.ServerGoingV2ForTest(rig.Call.Served), BaseURL: apitest.TestServerURL, Session: class.Session,
-		Doer: doer,
-	}
-	response, err := caller.Do(t.Context(), command, arguments)
+	call, err := GoingCallOf(api.ServerGoingV2ForTest(rig.Call.Served), command, arguments, class.Session)
 	if err != nil {
 		t.Fatalf("%s's call of %s: %v", class.Name, command, err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	read, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read %s's call of %s: %v", class.Name, command, err)
+	if actor := class.Actor(); actor != nil {
+		call.Body["actor"] = actor
 	}
-	result := apitest.CallResult{Status: response.StatusCode, Body: string(read), Method: doer.method, Path: doer.path}
-	if response.StatusCode >= http.StatusBadRequest {
+	maps.Copy(call.Body, added)
+	request := class.Request(t, call.Route.Method, call.Path, call.Body)
+	response := rig.Call.Serve(request)
+	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
+	if response.Code >= http.StatusBadRequest {
 		var refusal apitest.RefusalAnswer
-		_ = json.Unmarshal(read, &refusal)
+		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 		result.Code = refusal.Code
 	}
 	return result

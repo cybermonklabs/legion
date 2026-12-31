@@ -18,6 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -79,6 +82,8 @@ const ArtifactUploadPreconditionText = "To replace a document, precondition {doc
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
 	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
 
+const DocumentLiveRefusalText = "A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE."
+
 func ArtifactUploadRefusals(moreInput string) string {
 	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
 		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
@@ -94,7 +99,13 @@ func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
 		{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition},
 		FileStoreDownRefusal,
+		{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
 	}, more...)
+}
+
+func DocumentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return DocumentContentRefusals(UploadBodyRefusals(append(more, DocumentLiveRefusal,
+		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
 }
 
 var V2ArtifactList = ListBoundsForAPI{}
@@ -187,7 +198,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			row.Asks = text.Asks
 		}
 	}
-	reader := s.ReadDisplayTrees(ctx, WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
 			reader.TextOf(&approval.ReasonTree, approval.Reason)
@@ -282,7 +293,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 	} else {
 		body = V2Body[JsonArtifactUpload](r)
 	}
-	WarnOfALoneCR(r, "name", body.Name)
+	apiform.WarnLoneCR(r.Context(), "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {

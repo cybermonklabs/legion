@@ -1,12 +1,12 @@
 package processes
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -30,11 +30,10 @@ func TestARegistrationAtOwnerLockProtocolZeroIsRefused(t *testing.T) {
 			_, err := database.Pool.Exec(t.Context(), row.sql, row.instance, "earlier", "build-earlier",
 				fingerprints(t, "K0"), 1, 1, "", false)
 			if err == nil {
-				t.Fatalf("registration without owner_lock_protocol succeeded; want SQLSTATE 23514 and %q", refusal)
+				t.Fatalf("registration without owner_lock_protocol succeeded; want SQLSTATE %s and %q", pgerrcode.CheckViolation, refusal)
 			}
-			var pgErr *pgconn.PgError
-			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.Message != refusal {
-				t.Fatalf("registration without owner_lock_protocol: %v; want SQLSTATE 23514 and the message %q", err, refusal)
+			if state := store.ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().Message != refusal {
+				t.Fatalf("registration without owner_lock_protocol: %v; want SQLSTATE %s and the message %q", err, pgerrcode.CheckViolation, refusal)
 			}
 		})
 	}

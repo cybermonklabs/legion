@@ -84,6 +84,11 @@ function declaredFunction(name: string): Declared {
   );
 }
 
+function inPackage(name: string, declared: Declared): Declared {
+  return (files) =>
+    declared(files.filter(({ code }) => new RegExp(`^package ${name}\\b`, "m").test(code)));
+}
+
 function declaredMember(owner: string, field: string): Declared {
   const body = new RegExp(`^type ${owner} struct \\{([\\s\\S]*?)^\\}`, "gm");
   const line = new RegExp(`^\\s*${field}\\b.*$`, "gm");
@@ -227,6 +232,13 @@ export const VERSION_BLOCKS_GLUE = {
   placed: "internal/dispatch/docs/skill_scenarios_version_blocks.go",
   declarations: { VersionBlocks: linesOf(/^func VersionBlocks\(.*$/gm) },
   forms: {
+    artifact: {
+      source: "dispatch-blocks-docs-with-artifact-version-blocks.go",
+      declares: {
+        VersionBlocks:
+          /^func VersionBlocks\(\w+ string, \w+ versions\.Stored\) \(string, \[\]model\.ArtifactBlock, error\)/,
+      },
+    },
     declared: {
       source: "dispatch-blocks-docs-with-version-blocks.go",
       declares: {
@@ -279,6 +291,13 @@ export const ASK_GLUE = {
       source: "dispatch-blocks-docs-with-node-asks.go",
       declares: {
         keptAskState: /^func keptAskState\(\w+ model\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
+        servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
+      },
+    },
+    ownType: {
+      source: "dispatch-blocks-docs-with-own-ask-type.go",
+      declares: {
+        keptAskState: /^func keptAskState\(\w+ asks\.Ask, \w+ string\) func\(\*pmdoc\.Node\) bool/,
         servedAskTree: /^func servedAskTree\(\w+ \*pmdoc\.Node, \w+ bool\) \(\*pmdoc\.Node, bool\)/,
       },
     },
@@ -423,9 +442,7 @@ function inputDeclarations(names: readonly string[]): Record<string, Declared> {
 }
 
 function inputSignatures(names: readonly string[]): Record<string, RegExp> {
-  return Object.fromEntries(
-    names.map((name) => [name, new RegExp(`^type ${name} struct\\s*\\{`)])
-  );
+  return Object.fromEntries(names.map((name) => [name, new RegExp(`^type ${name} struct\\s*\\{`)]));
 }
 
 const embeddedCoreServer = declaredMember("server", "\\*core\\.Server");
@@ -578,6 +595,46 @@ export const BLANK_UPLOAD_GLUE = {
   refusal: namedRefusal("blank-upload glue"),
 } as const satisfies Glue;
 
+export const ASK_ROUTE_GLUE = {
+  reads: "api",
+  placed: "internal/dispatch/api/skill_scenarios_ask_routes.go",
+  declarations: {
+    parseAskListState: inPackage("api", declaredFunction("parseAskListState")),
+    anchorBlock: inPackage("api", declaredFunction("server.anchorBlock")),
+    ParseAskListState: inPackage("core", declaredFunction("ParseAskListState")),
+    AnchorBlock: inPackage("core", declaredFunction("Server.AnchorBlock")),
+    ListState: inPackage("routes", declaredFunction("ListState")),
+    PositionOf: inPackage("docs", declaredFunction("PositionOf")),
+  },
+  forms: {
+    api: {
+      source: "dispatch-blocks-api-with-ask-routes.go",
+      declares: {
+        parseAskListState: /^func parseAskListState\(\w+ \*http\.Request\) \(string, error\)/,
+        anchorBlock:
+          /^func \(\w+ \*server\) anchorBlock\(\w+ context\.Context, \w+ \*model\.Anchor\) \(model\.AnchorPosition, error\)/,
+      },
+    },
+    core: {
+      source: "dispatch-blocks-api-core-ask-routes.go",
+      declares: {
+        ParseAskListState: /^func ParseAskListState\(\w+ \*http\.Request\) \(string, error\)/,
+        AnchorBlock:
+          /^func \(\w+ \*Server\) AnchorBlock\(\w+ context\.Context, \w+ \*model\.Anchor\) \(model\.AnchorPosition, error\)/,
+      },
+    },
+    asks: {
+      source: "dispatch-blocks-api-without-ask-routes.go",
+      declares: {
+        ListState: /^func ListState\(\w+ \*http\.Request\) \(string, error\)/,
+        PositionOf:
+          /^func PositionOf\(\w+ context\.Context, \w+ API, \w+ \*model\.Anchor, \w+ string, \w+ bool\) \(model\.AnchorPosition, error\)/,
+      },
+    },
+  },
+  refusal: namedRefusal("ask-route glue"),
+} as const satisfies Glue;
+
 export const DOCUMENT_TEXT_GLUE = {
   reads: "api",
   placed: "internal/dispatch/api/skill_scenarios_document_text.go",
@@ -722,6 +779,7 @@ type SchemaGlue = SourceOf<typeof SCHEMA_GLUE>;
 type InputGlue = SourceOf<typeof INPUT_GLUE>;
 type JsonBodyGlue = SourceOf<typeof JSON_BODY_GLUE>;
 type BlankUploadGlue = SourceOf<typeof BLANK_UPLOAD_GLUE>;
+type AskRouteGlue = SourceOf<typeof ASK_ROUTE_GLUE>;
 type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type AdmittedCallerGlue = SourceOf<typeof ADMITTED_CALLER_GLUE>;
 type PreparedUploadGlue = SourceOf<typeof PREPARED_UPLOAD_GLUE>;
@@ -785,6 +843,14 @@ export function blankUploadGlue(
   return formSource(BLANK_UPLOAD_GLUE, module, commit, api);
 }
 
+export function askRouteGlue(
+  module: string,
+  commit: string,
+  code: readonly GoCode[]
+): AskRouteGlue {
+  return formSource(ASK_ROUTE_GLUE, module, commit, code);
+}
+
 export function documentTextGlue(
   module: string,
   commit: string,
@@ -846,6 +912,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   INPUT_GLUE,
   JSON_BODY_GLUE,
   BLANK_UPLOAD_GLUE,
+  ASK_ROUTE_GLUE,
   DOCUMENT_TEXT_GLUE,
   ADMITTED_CALLER_GLUE,
   PREPARED_UPLOAD_GLUE,
@@ -868,6 +935,7 @@ export type ParserBuildForms = {
   inputGlue: InputGlue;
   jsonBodyGlue: JsonBodyGlue;
   blankUploadGlue: BlankUploadGlue;
+  askRouteGlue: AskRouteGlue;
   documentTextGlue: DocumentTextGlue;
   admittedCallerGlue: AdmittedCallerGlue | null;
   preparedUploadGlue: PreparedUploadGlue | null;
@@ -907,8 +975,16 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       readBackGlue: readBackGlue(module, commit, code.docs),
       schemaGlue: schemaGlue(module, commit, code.pmdoc),
       inputGlue: split ? INPUT_GLUE.forms.declared.source : inputGlue(module, commit, api),
-      jsonBodyGlue: split ? JSON_BODY_GLUE.forms.declared.source : jsonBodyGlue(module, commit, api),
+      jsonBodyGlue: split
+        ? JSON_BODY_GLUE.forms.declared.source
+        : jsonBodyGlue(module, commit, api),
       blankUploadGlue: blankUploadGlue(module, commit, api),
+      askRouteGlue: askRouteGlue(module, commit, [
+        ...code.api,
+        ...code["api/core"],
+        ...goSources(path.join(module, "internal", "dispatch", "asks", "routes")),
+        ...code.docs,
+      ]),
       documentTextGlue: documentTextGlue(module, commit, api),
       admittedCallerGlue: split ? null : admittedCallerGlue(module, commit, api),
       preparedUploadGlue: split ? null : preparedUploadGlue(module, commit, api),
@@ -954,6 +1030,7 @@ export function parserOverlay(
     placed(INPUT_GLUE.placed, forms.inputGlue),
     placed(JSON_BODY_GLUE.placed, forms.jsonBodyGlue),
     placed(BLANK_UPLOAD_GLUE.placed, forms.blankUploadGlue),
+    placed(ASK_ROUTE_GLUE.placed, forms.askRouteGlue),
     placed(DOCUMENT_TEXT_GLUE.placed, forms.documentTextGlue),
     ...(forms.admittedCallerGlue === null
       ? []

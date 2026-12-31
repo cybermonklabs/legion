@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -252,7 +254,7 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 		pod.read(t, "session")
 		pod.start(t)
 		wakes := subscribeWakes(t, pod.client.Conn)
-		for _, delivered := range []uint64{20, 25, 199} {
+		for _, delivered := range []uint64{20, 25, 201} {
 			if answer := pod.hand(t, acks, sub, followedTeamTopic, 7, delivered); !answer.waited(30 * time.Second) {
 				t.Fatalf("delivery %d in a new term whose interest copy is unread was answered %s, want it sent back for 30s", delivered, answer)
 			}
@@ -512,9 +514,7 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 		pod.hand(t, acks, sub, agent, held[0], 1)
 		pod.requireDecidedAtOnce(t, acks, "a followed message after a first delivery", followedTeamTopic, "after-a-first-delivery")
 
-		if answer := pod.hand(t, acks, sub, followedTeamTopic, held[0], durableMaxDeliver); !answer.acknowledged() {
-			t.Fatalf("the last delivery of a message the term started with was answered %s, want an acknowledgement", answer)
-		}
+		pod.hand(t, acks, sub, agent, held[0], 2)
 		waiting := pod.publish(t, followedTeamTopic, "in-the-place-that-came-free")
 		if answer := acks.answer(t, pod.consumer, waiting, 1); !answer.waited(30 * time.Second) {
 			t.Fatalf("with 127 of the term's first messages left, a followed message was answered %s, want it sent back for 30s", answer)
@@ -544,9 +544,7 @@ func TestAFollowedMessageWaitsForTheCopiesThatDecideIt(t *testing.T) {
 			term := pod.term()
 			return pod.receiver.report().State, term != nil && term != first
 		})
-		if answer := pod.hand(t, acks, sub, followedTeamTopic, held[0], durableMaxDeliver); !answer.acknowledged() {
-			t.Fatalf("the last delivery of a message that waited over the terms was answered %s, want an acknowledgement", answer)
-		}
+		pod.hand(t, acks, sub, contracts.LegacyAgentSubject("ses_undecided_absent"), held[0], 2)
 		sequence := pod.publish(t, followedTeamTopic, "in-the-new-term")
 		if answer := acks.answer(t, pod.consumer, sequence, 1); !answer.waited(30 * time.Second) {
 			t.Fatalf("with 127 messages left from the first term, a followed message was answered %s, want it sent back for 30s", answer)

@@ -72,6 +72,47 @@ func QueueRecordExcerpts(b *store.WriteBatch, fromID string, version int, excerp
 	b.Queue("record reference excerpts of "+fromID, queueRecordExcerptsStatement, fromID, version, kinds, ids, blockIDs, texts)
 }
 
+// ExcerptRecord is the write of the excerpts of one document version, as ExcerptsMoved plans it: of
+// the mentions the document already holds, those whose row owes an excerpt or holds another than
+// the version cuts.
+type ExcerptRecord struct {
+	fromID    string
+	version   int
+	excerpts  map[Target]model.GraphExcerpt
+	differing []Target
+	whole     bool
+}
+
+// Whole answers the record that sends every excerpt of the version, which the database compares. A
+// transaction that queued an earlier version of the document needs it: ExcerptsMoved read none of
+// the rows that the earlier version writes.
+func (r ExcerptRecord) Whole() ExcerptRecord {
+	r.whole = true
+	return r
+}
+
+// Queue queues the record behind the version's references (Replacement.QueueWithExcerpts), whose
+// insert carries the excerpts of new mentions. The caller holds the document owner's lock from
+// ExcerptsMoved to the write, as each writer of a stored excerpt or of an owed row does, so the
+// rows are still as ExcerptsMoved read them. A document with a row in reference_excerpt_owed gets
+// the whole record, since that one also settles the row.
+func (r ExcerptRecord) Queue(b *store.WriteBatch) {
+	if r.whole {
+		QueueRecordExcerpts(b, r.fromID, r.version, r.excerpts)
+		return
+	}
+	n := len(r.differing)
+	kinds, ids := make([]string, n), make([]string, n)
+	blockIDs, texts, cleared := make([]string, n), make([]string, n), make([]bool, n)
+	for index, target := range r.differing {
+		excerpt, found := r.excerpts[target]
+		kinds[index], ids[index] = target.Kind, target.ID
+		blockIDs[index], texts[index], cleared[index] = excerpt.BlockID, excerpt.Text, !found
+	}
+	b.Queue("record the differing reference excerpts of "+r.fromID, recordDifferingExcerptsStatement,
+		r.fromID, r.version, kinds, ids, blockIDs, texts, cleared)
+}
+
 const unnestedExcerpts = `with e(kind, id, block_id, text) as (select * from unnest($3::text[], $4::text[], $5::text[], $6::text[]))`
 
 const freshnessBelowVersion = `not exists (select 1 from reference_excerpt_freshness f where f.artifact_id = $1::text::uuid and f.version >= $2)`
@@ -133,28 +174,62 @@ const queueRecordExcerptsStatement = `
 		       ` + freshnessBelowVersion + ` as unchecked
 	),` + recordRuleWrites
 
-func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
+const recordDifferingExcerptsStatement = `
+	with e(kind, id, block_id, text) as (
+		select s.kind, s.id, case when not s.cleared then s.block_id end, case when not s.cleared then s.text end
+		from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::bool[]) as s(kind, id, block_id, text, cleared)
+	),
+	document as (select ` + freshnessBelowVersion + ` as unchecked),
+	written as (
+		update refs r
+		set excerpt_version = $2, excerpt_block_id = e.block_id, excerpt_text = e.text
+		from e
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.to_kind = e.kind and r.to_id = e.id
+		  and (r.excerpt_version is null
+		       or (r.excerpt_version < $2 and (select unchecked from document)
+		           and (r.excerpt_block_id, r.excerpt_text) is distinct from (e.block_id, e.text)))
+	)
+	insert into reference_excerpt_freshness as f (artifact_id, version)
+	select $1::text::uuid, $2 from document where unchecked
+	` + raiseFreshness
+
+func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, ExcerptRecord, error) {
 	type storedExcerpt struct {
 		version     *int
 		block, text *string
 	}
 	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
 	if err != nil {
-		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
+		return nil, ExcerptRecord{}, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	defer rows.Close()
 	stored := make(map[Target]storedExcerpt)
 	unchecked, owedWhole := false, false
-	for rows.Next() {
-		var target Target
-		var row storedExcerpt
-		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &unchecked, &owedWhole); err != nil {
-			return nil, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
+	record := ExcerptRecord{fromID: fromID, version: version, excerpts: excerpts}
+	differs := func(row storedExcerpt, target Target) bool {
+		excerpt, found := excerpts[target]
+		if !found {
+			return row.block != nil || row.text != nil
 		}
+		return row.block == nil || row.text == nil || *row.block != excerpt.BlockID || *row.text != excerpt.Text
+	}
+	for rows.Next() {
+		var kind, id *string
+		var row storedExcerpt
+		if err := rows.Scan(&kind, &id, &row.version, &row.block, &row.text, &unchecked, &owedWhole, &record.whole); err != nil {
+			return nil, ExcerptRecord{}, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
+		}
+		if kind == nil || id == nil {
+			continue
+		}
+		target := Target{Kind: *kind, ID: *id}
 		stored[target] = row
+		if row.version == nil || (*row.version < version && unchecked && differs(row, target)) {
+			record.differing = append(record.differing, target)
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
+		return nil, ExcerptRecord{}, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {
 		if row.version == nil || row.text == nil {
@@ -193,15 +268,16 @@ func ExcerptsMoved(ctx context.Context, q store.Queryer, fromID string, version 
 	slices.SortFunc(moved, func(a, b Target) int {
 		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
 	})
-	return moved, nil
+	return moved, record, nil
 }
 
 var excerptsMovedQuery = `
 	select r.to_kind, r.to_id, r.excerpt_version, r.excerpt_block_id, r.excerpt_text,
 	       ` + freshnessBelowVersion + `,
-	       ` + documentOwedWhole("$1::text::uuid") + `
-	from refs r
-	where r.from_kind = 'artifact' and r.from_id = $1::text`
+	       ` + documentOwedWhole("$1::text::uuid") + `,
+	       exists (select 1 from reference_excerpt_owed o where o.artifact_id = $1::text::uuid)
+	from (select 1) document
+	left join refs r on r.from_kind = 'artifact' and r.from_id = $1::text`
 
 func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockIDs, texts []string) {
 	kinds = make([]string, 0, len(excerpts))
@@ -217,22 +293,16 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 	return kinds, ids, blockIDs, texts
 }
 
-func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
-	rows, err := q.Query(ctx, `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
-		join artifacts a on a.id = r.from_id::uuid
-		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
-		  and r.excerpt_text is not null and r.excerpt_version is not null
-		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and `+citingDocumentNotOwedWhole+`
-		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
-		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-	`, toKind, toID, VisibilityArg(who))
+func StoredExcerptsOf(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string, documents []string) (map[string]model.GraphExcerpt, error) {
+	if len(documents) == 0 {
+		return make(map[string]model.GraphExcerpt), nil
+	}
+	excerpts := make(map[string]model.GraphExcerpt)
+	rows, err := q.Query(ctx, storedExcerptsStatement(), toKind, toID, VisibilityArg(who), documents)
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	defer rows.Close()
-	excerpts := make(map[string]model.GraphExcerpt)
 	for rows.Next() {
 		var fromID string
 		var excerpt model.GraphExcerpt
@@ -245,6 +315,61 @@ func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKin
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	return excerpts, nil
+}
+
+func storedExcerptsStatement() string {
+	return `
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
+		join artifacts a on a.id = r.from_id::uuid
+		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
+		  and r.from_id = any($4)
+		  and r.excerpt_text is not null and r.excerpt_version is not null
+		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
+		  and ` + citingDocumentNotOwedWhole + `
+		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
+		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
+	`
+}
+
+func SetDocumentMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query Query, edges []Edge) error {
+	documents := mentioningDocuments(edges)
+	if len(documents) == 0 {
+		return nil
+	}
+	stored, err := StoredExcerptsOf(ctx, q, who, query.Kind, query.ID, documents)
+	if err != nil {
+		return err
+	}
+	applyStoredExcerpts(edges, stored)
+	return nil
+}
+
+func mentioningDocuments(edges []Edge) []string {
+	var documents []string
+	held := map[string]bool{}
+	for _, edge := range edges {
+		if isDocumentMention(edge.GraphEdge) && !held[edge.Node.ID] {
+			held[edge.Node.ID] = true
+			documents = append(documents, edge.Node.ID)
+		}
+	}
+	return documents
+}
+
+func isDocumentMention(edge model.GraphEdge) bool {
+	return edge.Kind == "mentions" && edge.Node.Kind == "artifact"
+}
+
+func applyStoredExcerpts(edges []Edge, stored map[string]model.GraphExcerpt) {
+	for index := range edges {
+		edge := &edges[index]
+		if !isDocumentMention(edge.GraphEdge) {
+			continue
+		}
+		if excerpt, found := stored[edge.Node.ID]; found {
+			edge.ReplaceExcerpt(&excerpt, ExcerptSource{})
+		}
+	}
 }
 
 var citingDocumentNotOwedWhole = `not ` + documentOwedWhole("a.id")

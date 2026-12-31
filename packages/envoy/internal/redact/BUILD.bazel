@@ -27,6 +27,7 @@ go_test(
         "url_test.go",
         "walk_test.go",
     ],
+    data = ["//packages/envoy/internal/cipher/oauth:testdata/refusal-descriptions.json"],
     embed = [":redact"],
     deps = [
         "//packages/envoy/cipheraddr",

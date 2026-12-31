@@ -26,10 +26,23 @@ func AwaitOwingNothingOn(t *testing.T, database *store.Store, document string, c
 	}, clocks...)
 }
 
-func SettleNow(t *testing.T, documents *docs.Service, database *store.Store, document string, settles *clocktest.Fake) {
+// SettleNow settles document and returns once that settlement has ended. It holds while the test
+// has no other write of document open, whose settlement could come after. A document that owes none
+// can still have one running: the service starts one at once, whether or not the document owes it.
+// So SettleNow waits until the service runs no settlement, of any document.
+func SettleNow(t *testing.T, documents *docs.Service, database *store.Store, document string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	documents.SettleNow(document)
-	AwaitOwingNothingOn(t, database, document, settles)
+	ctx := testwait.Context(t)
+	AwaitSettledOn(t, fmt.Sprintf("document %s to owe no settlement and its document service to run none (what is left)", document), func() (string, bool) {
+		if DocumentOwesSettlement(t, database, document) {
+			return "it owes one", false
+		}
+		if err := documents.IdleForTest(ctx); err != nil {
+			return err.Error(), false
+		}
+		return "nothing", true
+	}, clocks...)
 }
 
 func CloseIssueThroughPatch(t *testing.T, handler http.Handler, database *store.Store, issue string) {
@@ -47,6 +60,15 @@ func IssueAskEventCount(t *testing.T, database *store.Store, issue string) int {
 		select count(*) from events where issue_key = $1 and type like 'ask.%'
 	`, issue).Scan(&count); err != nil {
 		t.Fatalf("count the ask events of %s: %v", issue, err)
+	}
+	return count
+}
+
+func IssueAskCount(t *testing.T, database *store.Store, issue string) int {
+	t.Helper()
+	var count int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from asks where issue_key = $1`, issue).Scan(&count); err != nil {
+		t.Fatalf("count the asks of %s: %v", issue, err)
 	}
 	return count
 }

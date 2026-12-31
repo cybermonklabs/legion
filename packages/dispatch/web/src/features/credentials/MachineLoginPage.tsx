@@ -5,7 +5,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { DecisionResponse, RecordResponse, StateResponse } from "../../api/types";
-import { armHeldClick } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -170,6 +170,8 @@ export function MachineLoginPage(): ReactNode {
   useDocumentTitle("Machine login · Dispatch");
 
   const emptyCode = code.trim() === "";
+  const refusal =
+    !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined;
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (lookup.isPending || emptyCode) return;
@@ -221,9 +223,7 @@ export function MachineLoginPage(): ReactNode {
         <Button
           onClick={armHeldClick}
           pending={lookup.isPending}
-          refused={
-            !lookup.isPending && emptyCode ? "Enter the code shown on the machine." : undefined
-          }
+          {...refusedFor(refusal)}
           type="submit"
           variant="primary"
         >

@@ -190,17 +190,11 @@ func waitingOnChildrenSpans(view *issueView) []Span {
 func answeredAts(root *Issue) []time.Time {
 	var answered []time.Time
 	for _, mark := range root.Observed[legion.FieldWaitingOn] {
-		var wait struct {
-			AnsweredAt string `json:"answeredAt"`
-		}
-		if err := json.Unmarshal([]byte(mark.Value), &wait); err != nil || wait.AnsweredAt == "" {
+		var wait legion.WaitAnswer
+		if err := json.Unmarshal([]byte(mark.Value), &wait); err != nil || wait.AnsweredAt == nil {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339, wait.AnsweredAt)
-		if err != nil {
-			continue
-		}
-		answered = append(answered, at)
+		answered = append(answered, *wait.AnsweredAt)
 	}
 	slices.SortFunc(answered, func(a, b time.Time) int { return a.Compare(b) })
 	return answered

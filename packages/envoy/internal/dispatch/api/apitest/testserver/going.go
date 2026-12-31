@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -63,4 +66,38 @@ func (rig GoingRig) Stage(t *testing.T, requestID string, created, ends time.Tim
 	`, requestID, created, ends); err != nil {
 		t.Fatalf("stage the run: %v", err)
 	}
+}
+
+// GoingCall is the request that one call of a going action makes, and the catalogue row it takes.
+type GoingCall struct {
+	Route core.GoingRoute
+	Path  string
+	Body  map[string]any
+}
+
+// GoingCallOf is the request of a call that session makes of action, at the catalogue's row that
+// the arguments fill.
+func GoingCallOf(catalogue core.GoingCatalogue, action string, arguments map[string]any, session string) (GoingCall, error) {
+	entry, held := catalogue.Lookup(action)
+	if !held {
+		return GoingCall{}, fmt.Errorf("the catalogue holds no action %s", action)
+	}
+	given := make(goingtools.Arguments, len(arguments))
+	for name, value := range arguments {
+		if err := given.Put(name, value); err != nil {
+			return GoingCall{}, fmt.Errorf("%s: encode the argument %s: %w", action, name, err)
+		}
+	}
+	if reason := cmp.Or(core.CheckGoingArguments(entry.Request, given), core.CheckGoingOneOf(action, given)); reason != "" {
+		return GoingCall{}, fmt.Errorf("%s: %s", action, reason)
+	}
+	route, path, chosen := core.ChooseGoingRoute(entry, given, session)
+	if !chosen {
+		return GoingCall{}, fmt.Errorf("%s: %s", action, core.GoingNoRouteReason(entry))
+	}
+	call := GoingCall{Route: route, Path: path}
+	if err := json.Unmarshal(core.GoingRequestBody(entry, route, given).JSON(), &call.Body); err != nil {
+		return GoingCall{}, fmt.Errorf("%s: read its body: %w", action, err)
+	}
+	return call, nil
 }

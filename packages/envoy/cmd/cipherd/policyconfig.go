@@ -136,9 +136,20 @@ func descriptorLine(inputs config.PolicyInputs) ([]byte, error) {
 }
 
 type configDescriptor struct {
-	version int
-	digest  string
-	inputs  map[string]jsontext.Value
+	version       int
+	digest        string
+	inputs        map[string]jsontext.Value
+	configuration policy.Configuration
+}
+
+// input is member of d's inputs, and whether d holds it: a descriptor of a version before the
+// member was added holds none, and so does a nil d, where no descriptor was given.
+func (d *configDescriptor) input(member string) (jsontext.Value, bool) {
+	if d == nil {
+		return nil, false
+	}
+	value, held := d.inputs[member]
+	return value, held
 }
 
 var descriptorMembers = []string{"defaulted", "descriptor_version", "digest", "inputs"}
@@ -197,6 +208,7 @@ func readDescriptorFile(path string) (configDescriptor, error) {
 	if recomputed != d.digest {
 		return configDescriptor{}, fmt.Errorf("%s: its digest %s is not the digest of its descriptor_version and inputs, %s: the file changed after %s printed it", path, d.digest, recomputed, policyDescriptorName)
 	}
+	d.configuration = configuration
 	return d, nil
 }
 

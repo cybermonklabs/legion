@@ -359,7 +359,7 @@ func mergingTask(task, issue string, comment, native bool) string {
 		freshReview +
 		"If a required CI check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
 		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
-		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
+		"If a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) repeats after the one allowed retry, send both logs to the architect."
 }
 
 func MergerRulesApply(role claim.Role, at phase.Phase) bool {
@@ -379,6 +379,9 @@ func pendingID(p *Delivery) string {
 }
 
 func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
+	if request.TaskLaunch == nil && m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim) {
+		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrTaskByCommand}
+	}
 	id := request.ID
 	if request.PhaseAssignment && len(m.workAdvance.IDs) != 0 {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
@@ -626,6 +629,16 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		conn, ok := m.deps.Conns.Conn(m.claim.Token)
 		if !ok {
 			return nil
+		}
+		if m.deps.TaskSessionOwed != nil {
+			owed, err := m.deps.TaskSessionOwed(ctx, *p)
+			if err != nil {
+				m.log.Warn("supervise: the store did not answer whether this task's launch records its session; the task waits",
+					"delivery", p.ID, "error", err)
+			}
+			if owed || err != nil {
+				return nil
+			}
 		}
 		return deliver(ctx, conn)
 	}
@@ -991,21 +1004,26 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	return AskedTask{Task: p.Task, DeliveryID: id}
 }
 
-func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver) error {
+func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
 	m.mu.Lock()
 	defer m.unlock()
 	pending := m.claim.Pending
 	if pending == nil || pending.ID != id || request.Claim != m.claim.Token || request.TaskLaunch == nil {
 		return ErrDeliveryPending
 	}
-	if pending.TaskLaunch != nil {
-		if *pending.TaskLaunch == *request.TaskLaunch && pending.TaskLaunchProof == request.TaskLaunchProof {
-			return nil
-		}
+	adopted := pending.TaskLaunch != nil
+	if adopted && (*pending.TaskLaunch != *request.TaskLaunch || pending.TaskLaunchProof != request.TaskLaunchProof) {
 		return ErrDeliveryPending
 	}
-	if !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult() {
+	sent := !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
+	if adopted && (sent || pending.Task == request.Task) {
+		return nil
+	}
+	if sent {
 		return ErrDeliveryPending
+	}
+	if byCommand {
+		return m.retirePending(ctx)
 	}
 	launch := *request.TaskLaunch
 	next := Delivery{ID: id, Role: pending.Role, QueuedAt: pending.QueuedAt,
@@ -1616,6 +1634,10 @@ func (m *Machine) settle(ctx context.Context) error {
 	}
 	if ended {
 		m.endRetires = ""
+	}
+	if p.Relaunch() && m.claim.State == StateIdle {
+		m.publish()
+		m.report(m.current(), StateIdle)
 	}
 	return nil
 }

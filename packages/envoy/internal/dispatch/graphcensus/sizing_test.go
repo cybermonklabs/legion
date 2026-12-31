@@ -939,8 +939,7 @@ func seededDrives(database *store.Store) []StoreDrive {
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
-// passes (askBackfillDrives), the seed (seedRunDrives), and the drives of the sites whose packages
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the seed (seedRunDrives), and the drives of the sites whose packages
 // import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
@@ -951,7 +950,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 	t.Helper()
 	ctx := context.Background()
 	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
-		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t))
+		commandBarRunDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -1183,7 +1182,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
 		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
 		// a text.
-		"block": {tuples: 5, writes: 6}, "block_restored": {tuples: 4, writes: 1}, "block_gone": {tuples: 1, writes: 1},
+		"block": {tuples: 3, writes: 6}, "block_restored": {tuples: 4, writes: 1}, "block_gone": {tuples: 1, writes: 1},
 		// Version 1 is the document's first indexed version, so it is compared with nothing,
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},

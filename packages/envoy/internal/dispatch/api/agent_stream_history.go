@@ -16,13 +16,19 @@ type agentStreamHistoryQuery struct {
 	Before string `query:"before" required:"true"`
 }
 
+type agentStreamHistoryImage struct {
+	Data string `json:"data" description:"One piece of the picture's bytes, base64, at most one page's size."`
+	Next string `json:"next,omitempty" description:"The cursor of the picture's next piece, absent on its last piece."`
+}
+
 type agentStreamHistoryResponse struct {
-	Version   int    `json:"v"`
-	Kind      string `json:"kind" enum:"history"`
-	SessionID string `json:"session_id"`
-	Frames    []any  `json:"frames" nullable:"false"`
-	Earlier   string `json:"earlier,omitempty"`
-	Supported *bool  `json:"supported,omitempty"`
+	Version   int                      `json:"v"`
+	Kind      string                   `json:"kind" enum:"history"`
+	SessionID string                   `json:"session_id"`
+	Frames    []any                    `json:"frames" nullable:"false"`
+	Earlier   string                   `json:"earlier,omitempty"`
+	Supported *bool                    `json:"supported,omitempty"`
+	Image     *agentStreamHistoryImage `json:"image,omitempty" description:"A piece of a picture, on the answer to a picture's cursor; its frames array is then empty."`
 }
 
 func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
@@ -41,10 +47,22 @@ func (s *server) getAgentStreamHistory(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.StreamUnavailable, "this deployment has no agent conversation relay (it needs NATS)")
 		return
 	}
-	readerCtx := withSocketRequestReader(r.Context(), s.RequestReader(r))
-	ctx, cancel := s.Clock().WithTimeout(readerCtx, agentStreamReplayTimeout)
-	defer cancel()
-	frame, err := source.History(ctx, sessionID, before)
+	r, viewer, resolved, err := s.RequestViewerOf(r)
+	seen := !resolved
+	if err == nil && resolved {
+		seen, err = s.readsSessionContent(r.Context(), viewer, sessionID)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	var frame agentstream.Frame
+	err = agentstream.ErrNoResponder
+	if seen {
+		ctx, cancel := s.Clock().WithTimeout(withSocketRequestReader(r.Context(), s.RequestReader(r)), agentStreamReplayTimeout)
+		defer cancel()
+		frame, err = source.History(ctx, sessionID, before)
+	}
 	switch {
 	case r.Context().Err() != nil:
 		return

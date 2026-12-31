@@ -745,6 +745,8 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 		{"literal marks join a dropped run", "Read … dispatch-* … paths", "Read … paths"},
 		{"only dropped words", "dispatch-* depends_on", ""},
 		{"only literal marks", "… …", ""},
+		{"a host in full-width letters drops for its normal form", "Opened \uff44ispatch.example/runs/7 again.", "Opened … again."},
+		{"a word whose normal form differs stays as written", "The \ufb01le passed.", "The \ufb01le passed."},
 		{
 			"a cut immediately after a mark",
 			strings.Repeat("a", 70) + " title, dispatch-* paths",

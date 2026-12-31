@@ -707,8 +707,8 @@ func TestMergeBotStagingReadsMemberFilesOnlyForAttributableFailures(t *testing.T
 			}
 			left := recoveryLeft(t, r)
 			if row.wantVerdict == mergebot.StagingLeaves {
-				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel {
-					t.Fatalf("singleton left = %+v, want failed alone with %s", left, row.wantLabel)
+				if len(left) != 1 || left[0].Number != 1 || left[0].Reason != mergebot.LeftFailedAlone || left[0].Test != row.wantLabel || left[0].Named != nil {
+					t.Fatalf("singleton left = %+v, want failed alone with %s and names not known", left, row.wantLabel)
 				}
 			} else if len(left) != 0 {
 				t.Fatalf("unattributed failures left members: %+v", left)

@@ -19,8 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -29,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -125,11 +125,11 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
 	provisionerSeed, provisionerKey := testnats.User(t)
-	provisioner := natsgrant.Listener("forward-repair-provisioner")
+	provisioner := natsgrant.Listener("forward-repair-provisioner", natslayout.StoreAccountWords())
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
 	})
-	bustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
+	envoybustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "signing-key")
 	home := t.TempDir()
@@ -551,7 +551,7 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 
-	if err := conn.Publish(bus.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
+	if err := conn.Publish(envoybustest.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
 		t.Fatalf("publish on the listener's resume lane: %v", err)
 	}
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {

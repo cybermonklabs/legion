@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
@@ -47,7 +48,7 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := core.WantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	var answer bytes.Buffer
 	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
@@ -110,7 +111,7 @@ func (s *server) issueClosure(ctx context.Context, who model.Actor, issueKey str
 		return refs.References{}, err
 	}
 	closure, err := s.inClosureRead(ctx, who, issueKey)
-	if err != nil && closureBoundHit(err) {
+	if err != nil && closureBoundHit(ctx, err) {
 		return refs.References{}, core.Errorf(apicode.ReferencesTimeout,
 			"the issue's reference closure ran past its %s bound, so no reference was read; try again later", s.referencesClosureAllowance())
 	}

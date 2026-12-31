@@ -118,7 +118,7 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		}
 		if takesNoPlan(group) {
 			if refusal != nil || !(given.retextsAlone() || given.retakesDefault()) {
-				return givenVersion{}, intake.PlanNotTaken(issue.Key, group), nil
+				return givenVersion{}, intake.PlanRefused([]plan.Refusal{{Reason: "the recorded plan experiment allows only the default work task's text to change"}}), nil
 			}
 			given.source = given.stored.Version.Source
 		}

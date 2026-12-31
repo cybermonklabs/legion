@@ -2,6 +2,19 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
+cases=(migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers
+  replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
+  pg-statements step-name nats-module help)
+case ${1:-} in
+  -h | --help)
+    printf 'usage: bash loadtest/stack.test.sh [CASE], from packages/envoy\n'
+    printf '  -h, --help  print this help\n'
+    printf '  CASE        run that case alone; with no CASE, every case runs:\n'
+    printf '                %s\n' "${cases[@]}"
+    exit 0
+    ;;
+esac
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixtures=$here/testdata
 work=$(mktemp -d)
@@ -95,8 +108,11 @@ launch() { launch_dispatch "$LOGS/dispatch.log" false '' "$BIN/envoy-dispatch" d
 case_migrate_step() (
   rig migrate-step
   printf '2\n' >"$ROOT/help-exit"
-  write_fixture_record "$BIN/envoy-dispatch" '{"migrate", migrateCommand},'
-  jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail 'writer did not record migrate_step=true'
+  local row
+  for row in '{"migrate", migrateCommand},' '{name: "migrate", run: migrateCommand},'; do
+    write_fixture_record "$BIN/envoy-dispatch" "$row"
+    jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail "writer did not record migrate_step=true for the row $row"
+  done
   launch
   expect_trace $'migrate\nlaunch\nreadyz\nreadyz\nreadyz\nhealthz\nhealthz'
   grep -qxF 'declare -x DISPATCH_MIGRATE_STEP="on"' "$ROOT/launch.env" || fail 'serving did not set step-on'
@@ -124,7 +140,7 @@ write_fixture_record() {
   local tree=$ROOT/tree table_row=$2
   mkdir -p -- "$tree/cmd/dispatch" "$tree/internal/dispatch/store/migrations"
   : >"$tree/internal/dispatch/store/migrations/0001_first.up.sql"
-  printf 'var other = []subcommand{\n\t{"migrate", unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
+  printf 'var other = []subcommand{\n\t{"migrate", unused},\n\t{name: "migrate", run: unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
     "$table_row" >"$tree/cmd/dispatch/subcommands.go"
   go() { printf '%s: go1.27.3\n' "$2"; }
   write_build_json "$1" "$tree" head tree false '' '' false
@@ -263,6 +279,7 @@ BASH
       'select json_build_object('*) echo '{}' ;;
       'select to_regclass'*) echo f ;;
       'drop database '* | 'create database '* | 'alter database '* | 'vacuum analyze'*) : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -368,7 +385,7 @@ package main
 func main() { println("fixture nats-server v2.15.4") }
 EOF
   local package
-  for package in cmd/dispatch cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
@@ -421,6 +438,7 @@ case_replay_reuse() (
         cp -- "$dbs/${2##* }" "$dbs/${name%% *}"
         ;;
       'vacuum analyze') : ;;
+      "insert into people (email) values ('person-seed')"* | 'do $$ begin'*) : ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
@@ -1082,6 +1100,61 @@ case_replay_manifest_reuse() (
   expect_trace $'download\nseed-download\nrestore'
 )
 
+# shellcheck source=packages/envoy/loadtest/parser-flags.sh
+# shellcheck disable=SC1091
+source "$here/parser-flags.sh"
+
+case_help() (
+  local script=$1 flag status want flags
+  flags=$(parser_flags "${@/#/$here/}")
+  for want in --help -h; do
+    grep -qx -- "$want" <<<"$flags" || fail "$script: its parser takes no $want: $flags"
+  done
+  for flag in --help -h; do
+    status=0
+    rm -rf -- "$work/help-root"
+    (cd -- "$here/.." && LOADTEST_ROOT=$work/help-root LOADTEST_SERVER_CPUS=invalid "loadtest/$script" "$flag") \
+      >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 0)) || fail "$script $flag exited $status: $(<"$work/help.err")"
+    [ ! -s "$work/help.err" ] || fail "$script $flag wrote to stderr: $(<"$work/help.err")"
+    [ ! -e "$work/help-root" ] || fail "$script $flag made LOADTEST_ROOT before it printed its help"
+    head -n 1 "$work/help.out" | grep -qF -- "${script##*/}" ||
+      fail "$script $flag does not open with its usage: $(head -n 1 "$work/help.out")"
+    while read -r want; do
+      grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$work/help.out" ||
+        fail "$script $flag: the help names no $want, which its parser accepts"
+    done <<<"$flags"
+  done
+)
+
+case_help_replay_commands() (
+  local args status
+  for args in "" replay-get --wrong; do
+    status=0
+    "$here/replay.sh" ${args:+"$args"} >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 2)) || fail "replay.sh $args exited $status, not 2"
+    [ ! -s "$work/help.out" ] || fail "replay.sh $args wrote to stdout: $(<"$work/help.out")"
+    grep -qF -- 'replay.sh --help' "$work/help.err" || fail "replay.sh $args does not name its help: $(<"$work/help.err")"
+  done
+)
+
+case_help_replay_step() (
+  local flag flags said named accepted
+  "$here/run-step.sh" --help | sed -n '/run-step.sh <name> --replay/,/^From a fresh checkout/p' >"$work/replay.help"
+  install -m 755 /dev/null "$work/value"
+  flags=$(parser_flags "$here/run-step.sh")
+  while read -r flag; do
+    case $flag in -h | --help | --replay) continue ;; esac
+    said=$(env -u LOADTEST_REPLAY_ISSUE LOADTEST_ROOT="$work/help-root" \
+      "$here/run-step.sh" replay-flag --replay "$flag" "$work/value" 2>&1 </dev/null) && fail "run-step.sh --replay $flag ran a step"
+    accepted=true named=false
+    ! grep -qF -e "$flag is not a replay flag" -e "unknown flag '$flag'" <<<"$said" || accepted=false
+    ! grep -qE -- "(^|[^-A-Za-z0-9])$flag([^-A-Za-z0-9]|\$)" "$work/replay.help" || named=true
+    [ "$accepted" = "$named" ] ||
+      fail "run-step.sh --replay accepts $flag: $accepted; the help's replay flags name it: $named; it said: $said"
+  done <<<"$flags"
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -1100,16 +1173,8 @@ run_case() {
 }
 
 failed=0
-for name in pg-statements step-name; do
-  [[ ${1:-all} == all || $1 == "$name" ]] || continue
-  run_case "$name" "case_${name//-/_}"
-  [[ ${1:-all} == all ]] || exit "$failed"
-done
-case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | seed-boot-deadline | start-dispatch | seed-record | corpus-options | replay-manifest-reuse | nats-module) ;;
-  *) fail "unknown case: $1" ;;
-esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse nats-module; do
+[[ ${1:-all} == all || " ${cases[*]} " == *" $1 "* ]] || fail "unknown case: $1"
+for name in "${cases[@]}"; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
@@ -1125,6 +1190,16 @@ for name in migrate-step historical record-without-key no-metadata migrate-fails
       for layout in nested root; do
         run_case "nats-module/$layout" case_nats_module "$layout"
       done
+      ;;
+    help)
+      run_case help/stack.sh case_help stack.sh replay.sh
+      for script in replay.sh run-step.sh run-series.sh restart-step.sh read-limits.sh polls-check.sh polls-limits.sh \
+        job/continuation-run.sh job/issue-list-run.sh job/lists-run.sh \
+        job/v2-tenfold-start-state.sh; do
+        run_case "help/$script" case_help "$script"
+      done
+      run_case help/replay-commands case_help_replay_commands
+      run_case help/replay-step case_help_replay_step
       ;;
     *) run_case "$name" "case_${name//-/_}" ;;
   esac

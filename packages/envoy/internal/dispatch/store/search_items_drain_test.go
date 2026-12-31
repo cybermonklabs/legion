@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -100,7 +102,7 @@ func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T)
 	}
 	defer tx.Rollback(ctx)
 	before := rowsReadOf(t, ctx, tx, "search_items_queue")
-	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
+	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch})
 	if err != nil || batch.Taken != SearchItemsQueueBatch {
 		t.Fatalf("a batch took %d rows (%v), want %d", batch.Taken, err, SearchItemsQueueBatch)
 	}
@@ -129,7 +131,7 @@ func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
+		batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch})
 		_ = tx.Rollback(ctx)
 		if err == nil || ReadCancellation(ctx, err) != TimedOut || batch.Taken != 12 {
 			t.Fatalf("control: attempt %d of a full batch took %d rows and answered %v, want 12 rows and the statement_timeout", attempt+1, batch.Taken, err)
@@ -176,6 +178,38 @@ func TestARowThatCannotBeWrittenAloneLetsTheRowsBehindItGo(t *testing.T) {
 		t.Fatalf("once the row can be written the drain took %d rows (%v), want 1", drained, err)
 	}
 	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
+}
+
+func TestADrainWhoseCallerLeftLeavesTheQueueAndTheSizeAsTheyWere(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		asked int64
+	}{
+		{"a batch of every row", SearchItemsQueueBatch},
+		{"a batch of the slow row alone", 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, leave := context.WithCancel(testwait.Context(t))
+			defer leave()
+			database := searchItemsTheLimitEnds(t, 0, "slow", "first", "second")
+			process := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+				config.ConnConfig.Tracer = leavingCaller{leave}
+			})
+			process.searchItemsQueueRows.Store(row.asked)
+			drained, err := process.DrainSearchItemsQueue(ctx, versions.HeadForm)
+			if drained != 0 || ReadCancellation(ctx, err) != CallerLeft {
+				t.Fatalf("the drain took %d rows and answered %v, want none and the cancelled statement's error", drained, err)
+			}
+			if size := process.searchItemsQueueRows.Load(); size != row.asked {
+				t.Errorf("after its caller left the next batch asks for %d rows, want %d", size, row.asked)
+			}
+			if queued := queuedSearchItems(t, database); fmt.Sprint(queued) != "[slow first second]" {
+				t.Errorf("after its caller left the queue holds %v, want [slow first second]", queued)
+			}
+		})
+	}
 }
 
 // Two processes drain one queue, and the second waits for the search items lock while the limit ends

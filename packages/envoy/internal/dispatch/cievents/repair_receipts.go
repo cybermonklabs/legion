@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -79,21 +78,20 @@ type receiptDebt struct {
 	delivery   string
 }
 
-func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context order by context`,
-		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
-	if err != nil {
-		return err
-	}
-	for _, gap := range gaps {
-		gap.Reason = GapCICopyNotApplied
-		h.Missing = append(h.Missing, gap)
-		if gap.Name != "" {
-			h.Statuses = slices.DeleteFunc(h.Statuses, func(st cievidence.Status) bool { return st.Context == gap.Name })
+func applyReceiptGaps(records []headRecord) {
+	for i := range records {
+		record := &records[i]
+		for j, name := range record.lane.receiptContexts {
+			record.Missing = append(record.Missing, Gap{
+				Name:       name,
+				Reason:     GapCICopyNotApplied,
+				FromStatus: record.lane.receiptFromStatus[j],
+			})
+			if name != "" {
+				record.Statuses = slices.DeleteFunc(record.Statuses, func(st cievidence.Status) bool { return st.Context == name })
+			}
 		}
 	}
-	return nil
 }
 
 func finishReceipt(ctx context.Context, tx pgx.Tx, msg Message, applied []Applied) error {

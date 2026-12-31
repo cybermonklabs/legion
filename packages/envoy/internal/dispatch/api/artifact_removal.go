@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -58,6 +60,10 @@ func deletedNotDocumentRefusal(artifact model.Artifact) error {
 	return nil
 }
 
+func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for update`, artifactID)
+}
+
 // 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +71,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bounded, cancel := boundedTransaction(r.Context())
+	bounded, cancel := core.BoundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)
 	ctx := r.Context()
@@ -124,16 +130,6 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
-			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
-			return
-		}
-	}
-	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var goneNode graphstore.Uncaused
 	if fits {
 		if !held {
@@ -161,6 +157,25 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := lockRemovedDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("lock the removed document %s: %w", artifact.ID, err))
+		return
+	}
+	for _, clear := range artifactRemovalClears(artifact) {
+		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+			s.WriteHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+			return
+		}
+	}
+	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
@@ -175,13 +190,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	event, err := s.AppendCausingEvent(ctx, tx, core.OwnerForArtifact(artifact).Event(
-		"artifact.removed", actor, map[string]any{"artifact": artifact},
+	event, err := s.AppendCausingEvent(ctx, tx, model.ArtifactRemoved.New(
+		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	), goneNode)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -192,9 +202,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Publish(ctx, event)
-	s.Deps.Docs.CountRoomSyncSends(sent)
+	s.Deps.Docs.PublishRoomSignals(signals)
 	if err := s.Deps.Docs.Evict(context.WithoutCancel(ctx), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
+		slog.Error("dispatch: close the editor room of a removed document", append([]any{"artifact", artifact.ID}, apirefusal.LogFields(err)...)...)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -252,9 +262,9 @@ func artifactIsUntouched(ctx context.Context, q core.Queryer, artifact model.Art
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from comments c
 		              where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
-		       exists(select 1 from asks k where k.kind <> 'approval'
+		       exists(select 1 from `+askrows.Judged(askrows.Kind, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Anchor)+` k where k.kind <> 'approval'
 		              and (k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2)),
-		       exists(select 1 from asks k where k.kind = 'approval'
+		       exists(select 1 from `+askrows.Judged(askrows.Kind, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Approval)+` k where k.kind = 'approval'
 		              and (k.artifact_id = $1 or k.block_artifact_id = $1
 		                   or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text))),
 		       exists(select 1 from artifact_reviews w where w.artifact_id = $1),

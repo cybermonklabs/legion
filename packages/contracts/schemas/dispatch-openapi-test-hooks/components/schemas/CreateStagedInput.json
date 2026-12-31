@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "on": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    }
+  },
+  "required": [
+    "on"
+  ],
+  "type": "object"
+}

@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // A session's list of topics and rights is no message. A record can still hold a follow of one that an earlier listener
@@ -19,8 +19,8 @@ func TestAListThatExpiresUnderAFollowOfAnEarlierListenerIsNoLoss(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newExpiryRig(t)
-			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
-			topic := bus.ListTopicPrefix + row.of
+			addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+			topic := native.SessionListPrefix + row.of
 			if err := rig.deps.known.UpdateExpiry(testwait.Context(t), rig.sessionID, func(record *session.KnownSession, _ uint64) error {
 				record.Topics = append(slices.Clone(record.Topics), topic)
 				return nil

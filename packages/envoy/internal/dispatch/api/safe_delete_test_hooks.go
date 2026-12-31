@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -12,13 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 )
 
 type safeDeleteSwitchesInput safedeletehooks.Settings
 
 func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
-	if s.Deps.SafeDeleteHooks == nil {
+	if s.Deps.TestHooks.SafeDelete == nil {
 		core.WriteError(w, r, apicode.TestHooksOff, "this server holds no switches of the safe delete")
 		return
 	}
@@ -58,7 +61,7 @@ func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
 		}
 		*document.id = parsed.String()
 	}
-	s.Deps.SafeDeleteHooks.Set(safedeletehooks.Settings(input))
+	s.Deps.TestHooks.SafeDelete.Set(safedeletehooks.Settings(input))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -114,14 +117,14 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var sent docs.RoomSyncSends
+	var signals docs.RoomSignals
 	if mark {
 		deletedBy, err := core.EncodeJSON(actor)
 		if err == nil {
 			_, err = tx.Exec(ctx, deleteMarkHookStatement, artifact.ID, deletedBy)
 		}
 		if err == nil {
-			sent, err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+			signals, err = docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, fmt.Errorf("mark the document %s deleted: %w", artifact.ID, err))
@@ -135,7 +138,7 @@ func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Deps.Docs.CountRoomSyncSends(sent)
+	s.Deps.Docs.PublishRoomSignals(signals)
 	if mark {
 		if err := s.Deps.Docs.CloseDeletedRoom(context.WithoutCancel(ctx), artifact.ID); err != nil {
 			slog.Error("dispatch: close the editor room of a document the delete-mark hook marked", "artifact", artifact.ID, "error", err)
@@ -167,11 +170,6 @@ type testEventInput struct {
 	Payload json.RawMessage `json:"payload"`
 }
 
-const (
-	testEventArtifactRemoved  = "artifact.removed"
-	testEventArtifactRestored = "artifact.restored"
-)
-
 func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
@@ -182,19 +180,21 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var eventType string
+	kind := model.ArtifactRemoved
 	switch input.Type {
-	case testEventArtifactRemoved:
-		eventType = testEventArtifactRemoved
-	case testEventArtifactRestored:
-		eventType = testEventArtifactRestored
+	case model.ArtifactRemoved.Type():
+	case model.ArtifactRestored.Type():
+		kind = model.ArtifactRestored
 	default:
 		core.WriteError(w, r, apicode.InvalidBody, `type must be "artifact.removed" or "artifact.restored"`)
 		return
 	}
-	payload := input.Payload
-	if len(payload) == 0 || string(payload) == "null" {
-		payload = json.RawMessage(`{}`)
+	var payload model.ArtifactRemovalEventPayload
+	if len(input.Payload) > 0 {
+		if err := json.Unmarshal(input.Payload, &payload); err != nil {
+			core.WriteError(w, r, apicode.InvalidBody, "payload is not that of "+kind.Type()+": "+err.Error())
+			return
+		}
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
@@ -212,7 +212,7 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(key).Event(eventType, actor, payload))
+	event, err := s.AppendEvent(ctx, tx, kind.New(core.IssueOwner(key).Event("", actor, nil), actor, payload))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -19,7 +19,10 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var everyProject bool
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+	stop := core.AuthTimeOf(r.Context()).Span()
+	err = s.Deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject)
+	stop()
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -37,6 +40,9 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
 		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageTimeout,
 			"the search coverage statement did not finish within its %s bound, so its counts are unknown: this is not a count of zero; try again later", embedqueue.CoverageStatementTimeout()))
+	case errors.Is(err, embedqueue.ErrCoverageNotFilled):
+		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageNotFilled,
+			"%s; try again later", embedqueue.ErrCoverageNotFilled))
 	case errors.Is(err, embedqueue.ErrCoverageFoldBehind):
 		s.WriteHandlerError(w, r, core.Errorf(apicode.SearchCoverageFoldBehind,
 			"%s; try again later", embedqueue.ErrCoverageFoldBehind))

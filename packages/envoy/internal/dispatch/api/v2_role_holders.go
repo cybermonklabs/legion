@@ -2,23 +2,29 @@ package api
 
 import (
 	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"net/http"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
 	"role the issue's plan defines, by name, [] when no session holds a role"
+
+const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold that no write changed, and " +
+	"one more for each write that changed its pairs since, through any route and from any build; while a " +
+	"build of Dispatch that rewrites every pair on each write serves beside this one, its write of the " +
+	"stored pairs raises the revision by one too"
 
 func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	body := core.V2Body[issueRoleHoldersInput](r)
-	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), v1RoleHolderShape, true)
+	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
 }
 
 func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
@@ -26,7 +32,7 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 		return
 	}
 	body := core.V2Body[core.IssueRoleHolderSetInput](r)
-	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
+	putIssueRoleHoldersFrom(s, w, r, body, nil, sessionRoleHolderShape, true)
 }
 
 func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent core.IssueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
@@ -36,11 +42,11 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 		return false, zero, err
 	}
 	defer tx.Rollback(ctx)
-	storedSession, found, err := core.ReadIssueRoleHolderSet(ctx, tx, key)
+	storedSession, revision, found, err := core.ReadIssueRoleHolderSetRevised(ctx, tx, key)
 	if err != nil || !found {
 		return false, zero, err
 	}
-	if !core.PutChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), core.NoSetterRecorded, "") {
+	if !apiform.ChangesNothing(sent.Sorted(), storedSession.AsInput(sent.Actor), apiform.NoSetterRecorded, "") {
 		return false, zero, nil
 	}
 	if slices.ContainsFunc(storedSession.Holders, func(holder core.IssueRoleHolderSetRecord) bool {
@@ -56,5 +62,5 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
 	if !sameRoleHolders(copied, fold) {
 		return false, zero, nil
 	}
-	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
+	return true, shape.answer(storedSession.Issue, revision, fold, storedSession.Holders), nil
 }

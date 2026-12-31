@@ -27,7 +27,7 @@ const (
 	personPrincipal   = "person:ada@example.com"
 )
 
-func exchangeRequest(t *testing.T, s *oauthstore.Store, requestID string) *oauth2.Request {
+func exchangeRequest(t testing.TB, s *oauthstore.Store, requestID string) *oauth2.Request {
 	t.Helper()
 	client, err := s.GetClient(context.Background(), oauthwire.ExchangeClientID)
 	if err != nil {

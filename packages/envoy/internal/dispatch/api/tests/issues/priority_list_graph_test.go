@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/url"
 	"slices"
 	"testing"
@@ -87,12 +86,8 @@ var listGraphFilters = []struct {
 	{"advances=any&own=true&status=backlog&status=icebox&moved=true", 2},
 }
 
-func holdListGraphBoundaries(t *testing.T, body []byte) {
+func holdListGraphBoundaries(t *testing.T, issues []displaymodel.IssueSummary) {
 	t.Helper()
-	var issues []displaymodel.IssueSummary
-	if err := json.Unmarshal(body, &issues); err != nil {
-		t.Fatalf("decode the complete listing: %v", err)
-	}
 	byKey := make(map[string]displaymodel.IssueSummary, len(issues))
 	for _, issue := range issues {
 		byKey[issue.Key] = issue

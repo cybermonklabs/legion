@@ -19,6 +19,7 @@ import {
   listMyReplies,
   markThreadRead,
   putAgentState,
+  replyToMessageDelivery,
 } from "./api";
 import { inboxPane } from "./inbox-pane";
 import {
@@ -94,7 +95,10 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
   expect(blockId).toBeTruthy();
   await createArtifactComment(
     document.artifact.id,
-    { body: "One hour, then it gives up.", reply_to: root.id },
+    {
+      body: "One hour, then `replay` gives up.\n\nIt tries:\n\n- once a minute\n- three times",
+      reply_to: root.id,
+    },
     asSession()
   );
 
@@ -117,6 +121,21 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
         return slot !== null && block !== null && slot.previousElementSibling === block;
       }, blockId)
     ).toBe(true);
+
+    const reply = anchored.locator("[data-inbox-thread-turn]").last();
+    for (const [part, space] of [
+      [reply.locator("p").first(), "12px"],
+      [reply.getByText("It tries:", { exact: true }), "14px"],
+      [reply.getByRole("list"), "14px"],
+      [reply.getByRole("listitem").first(), "3.5px"],
+      [anchored.getByText("Type a comment first.", { exact: true }), "12px"],
+    ] as const) {
+      await expect(part).toBeVisible();
+      await expect(part).toHaveCSS("margin-bottom", space);
+    }
+    const code = reply.getByText("replay", { exact: true });
+    await expect(code).toHaveCSS("font-size", "12.6px");
+    await expect(code).toHaveCSS("line-height", "20.16px");
 
     const placement = () =>
       pane.evaluate(
@@ -378,7 +397,8 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
   }
 });
 
-test("a reply the session takes as its own turn says so and links the live view", async ({
+// SLOW(>=2s): an Agent thread read twice, before and after the session answers the taken reply
+test("a reply the session takes as its own turn says it is not yet confirmed until the session answers it, and links the live view", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -406,11 +426,22 @@ test("a reply the session takes as its own turn says so and links the live view"
     const turn = inboxPane(page).locator(`[data-inbox-thread-turn="${followUp.id}"]`);
     await expect(turn).toBeVisible();
     await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(
-      "Taken as a turn of the live conversation."
+      "Accepted as a turn of the live conversation, not yet confirmed in it."
     );
     await expect(turn.getByRole("link", { name: "Live view" })).toHaveAttribute(
       "href",
       `/agents/${THREAD_SESSION.session_id}/live`
+    );
+
+    await replyToMessageDelivery(
+      followUp.id,
+      { attempt: 1, body: "Holding the mirror." },
+      sessionActor()
+    );
+    await page.reload();
+    await selectRow(page, agentRowId(root));
+    await expect(turn.getByTestId("agent-reply-accepted")).toHaveText(
+      "Accepted as a turn of the live conversation."
     );
   } finally {
     await alice.close();

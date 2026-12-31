@@ -180,7 +180,7 @@ func runTermWeight(t *testing.T, path string) {
 			t.Fatal(err)
 		}
 		hold := &edgeTopicHold{
-			sessionID: id, projects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
+			sessionID: id, tokenProjects: []string{"WGT"}, logger: logging.NewWithWriter("test", io.Discard),
 			checkCounters: r.counters,
 		}
 		relays := &sessionRelays{
@@ -202,7 +202,7 @@ func runTermWeight(t *testing.T, path string) {
 		r.stamp.Advance(time.Minute)
 		switch path {
 		case "edge renewal":
-			hold.renewThroughOutage(ctx, r.harness.sessions, "test-machine")
+			hold.renewThroughOutage(ctx, r.harness.sessions, "test-machine", nil)
 		case "edge gap mark set":
 			var err error
 			mark, err = relays.noteRepositoryGap(ctx, id)

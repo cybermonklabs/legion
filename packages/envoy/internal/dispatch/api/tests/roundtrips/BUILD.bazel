@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "roundtrips_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "main_test.go",
         "read_round_trip_anchored_test.go",
@@ -15,7 +16,10 @@ go_test(
         "read_round_trip_groups_test.go",
         "read_round_trip_routes_test.go",
         "read_round_trip_seed_test.go",
+        "read_round_trips_my_inbox_test.go",
         "read_round_trips_test.go",
+        "references_round_trips_test.go",
+        "status_reference_round_trips_test.go",
         "zz_round_trip_inbox_reads_at_a_cut_test.go",
     ],
     args = skipped_tests(),  # keep
@@ -26,6 +30,7 @@ go_test(
     ) + API_DATA,  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shared_inner = True,  # keep
@@ -41,9 +46,14 @@ go_test(
         "//packages/envoy/internal/dispatch/api/apitest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
@@ -54,6 +64,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

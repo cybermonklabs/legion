@@ -2,9 +2,11 @@ package rolesend_test
 
 import (
 	"cmp"
+	"encoding/json"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
 
@@ -157,5 +159,38 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 				t.Errorf("Dispatch tells\n%+v, want\n%+v", row.got, row.want)
 			}
 		})
+	}
+}
+
+func TestASecondIssueIsReadFromEveryFormOfAPayload(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"comment.created", "result.recorded"} {
+		for _, tc := range []struct {
+			raw, key string
+			told     bool
+		}{
+			{`{"child_key":"KID-7","issue":"T-1"}`, "KID-7", true},
+			{`{"issue":"KID-7","future":1}`, "KID-7", true},
+			{`{"issue":null}`, "", true},
+			{`{"issue":7}`, "", true},
+			{`{"ISSUE":"KID-7"}`, "", false},
+			{`{"id":"c-1"}`, "", false},
+		} {
+			stored, err := model.DecodeEventPayload(kind, []byte(tc.raw))
+			if err != nil {
+				stored = model.UndecodedEventPayload(tc.raw)
+			}
+			var generic map[string]any
+			if err := json.Unmarshal([]byte(tc.raw), &generic); err != nil {
+				t.Fatal(err)
+			}
+			for name, payload := range map[string]any{
+				"stored": stored, "generic": generic, "raw": json.RawMessage(tc.raw), "undecoded": model.UndecodedEventPayload(tc.raw),
+			} {
+				if key, told := rolesend.SecondIssue(payload); key != tc.key || told != tc.told {
+					t.Errorf("%s %s %s: second issue = %q (%t), want %q (%t)", name, kind, tc.raw, key, told, tc.key, tc.told)
+				}
+			}
+		}
 	}
 }

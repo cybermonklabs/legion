@@ -28,3 +28,18 @@ test("Ctrl+Enter and Cmd+Enter on a switch reach the page around it, past Base U
     ["Enter", false],
   ]);
 });
+
+test("a switch cancels the repeats of a held Enter, after its caller hears them, and no other key", () => {
+  const heard: boolean[] = [];
+  render(<Switch label="Live" onKeyDown={(event) => heard.push(event.defaultPrevented)} />);
+  const control = screen.getByRole("switch", { name: "Live" });
+  const goesOn = (init: { key: string; repeat?: boolean }) => fireEvent.keyDown(control, init);
+  expect(goesOn({ key: "Enter" }), "the first press of Enter is cancelled").toBe(true);
+  expect(goesOn({ key: "Enter", repeat: true }), "a repeat of Enter presses again").toBe(false);
+  expect(goesOn({ key: "Tab", repeat: true }), "a held Tab is cancelled").toBe(true);
+  expect(heard, "the caller heard a key the switch had already cancelled").toEqual([
+    false,
+    false,
+    false,
+  ]);
+});

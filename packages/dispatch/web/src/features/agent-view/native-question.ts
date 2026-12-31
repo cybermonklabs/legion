@@ -77,6 +77,15 @@ const TAG_KIND: Readonly<Record<string, "block" | "inline">> = {
   var: "inline",
 };
 
+export function askQuestionOf(
+  toolName: string,
+  argsText: string,
+  answered: boolean,
+  streaming: boolean
+): string | undefined {
+  return toolName === "ask" && !answered && !streaming ? readNativeQuestion(argsText) : undefined;
+}
+
 export function readNativeQuestion(argsText: string): string | undefined {
   if (argsText.length > AGENT_STREAM_LIMITS.toolChars) return undefined;
   let args: unknown;

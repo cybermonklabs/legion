@@ -556,7 +556,8 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	if !joined {
 		read = &pendingInstallations{done: make(chan struct{})}
 		m.pendingInstallations[role] = read
-		go m.readSharedInstallations(context.WithoutCancel(ctx), role, app, read)
+		source := githubrate.WithCallerSource(ctx)
+		go m.readSharedInstallations(context.WithoutCancel(source), role, app, read)
 	}
 	m.mu.Unlock()
 	if joined && m.joinedInstallations != nil {

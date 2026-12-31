@@ -67,6 +67,22 @@ test("fields that share a hint outside them are each described by it, after thei
   ]);
 });
 
+test("a field whose refusal is said outside it is invalid and described by those words", () => {
+  render(
+    <>
+      <Field describedBy="refusal" invalid label="Repository">
+        <Input />
+      </Field>
+      <p id="refusal" role="alert">
+        Write it as owner/name.
+      </p>
+    </>
+  );
+  const input = screen.getByRole("textbox", { name: "Repository" });
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  expect(input.getAttribute("aria-describedby")).toBe("refusal");
+});
+
 test("mono draws the value of an input and a textarea in the monospace font, and only then", () => {
   render(
     <>

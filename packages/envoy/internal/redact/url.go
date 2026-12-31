@@ -209,6 +209,12 @@ func printedCause(err error, raw string, accepted func(named string) bool, serve
 	case ue == nil && err.Error() == checked:
 		return err
 	default:
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) {
+			if _, coded := codedAnswer(re); coded {
+				err = &printed{error: err, code: re.ErrorCode, description: Description(re.ErrorDescription)}
+			}
+		}
 		return &classified{checked, err}
 	}
 }
@@ -359,8 +365,7 @@ func Code(code string) string {
 }
 
 // Description returns the description of a server's refusal, and a fixed text in its place where it
-// may hold a credential: the names in it decide for one of the broker's own refusals
-// (refusalTemplates), and each of its words for any other.
+// may hold a credential.
 func Description(text string) string {
 	prints, known := brokersRefusal(text)
 	if prints || !known && plainWords(text) {
@@ -415,6 +420,13 @@ type classified struct {
 
 func (c *classified) Error() string { return c.text }
 func (c *classified) Unwrap() error { return c.err }
+
+type printed struct {
+	error
+	code, description string
+}
+
+func (p *printed) Unwrap() error { return p.error }
 
 const (
 	ClassNotAURL        = "not a valid URL"

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -13,7 +15,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:   core.SightPathForAPI,
 	Description: "Test hook: {type, payload} appends an artifact.removed or artifact.restored event to the issue " +
-		"as the caller, using {} when payload is absent, and answers the event 201. An unknown issue is " +
+		"as the caller, using an empty artifact when payload is absent, and answers the event 201. An unknown issue is " +
 		"404 ISSUE_NOT_FOUND; a missing or unsupported type is 400 INVALID_BODY.",
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).appendTestEvent(arg0, arg1)

@@ -29,7 +29,7 @@
 -- suspended by project_release, and only this release's boot starts those claims again. An earlier
 -- daemon reads project_release as a source it does not know. Its boot starts no such claim, and the
 -- first event its machine handles for one retires the task the release kept for it. A workflow
--- start, the controller keeper or an operator's legion claims resume still brings such a claim
+-- start, the controller keeper or a resume with the earlier release's CLI still brings such a claim
 -- back, without that task. So where legion claims list shows a claim suspended:project_release,
 -- boot this release once and let it start the claims, and roll back after that; that boot also
 -- finishes any queued update_ask rows the release left (including rows naming claim for a keyed

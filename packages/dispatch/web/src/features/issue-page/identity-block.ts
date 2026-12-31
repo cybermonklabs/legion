@@ -32,7 +32,7 @@ function roomOnScreen(): { clear: number; floor: number } {
   };
 }
 
-function inRoom(element: HTMLElement): boolean {
+export function inRoom(element: HTMLElement): boolean {
   const { clear, floor } = roomOnScreen();
   const box = element.getBoundingClientRect();
   return box.bottom > clear && box.top < floor;

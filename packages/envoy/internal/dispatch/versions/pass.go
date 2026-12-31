@@ -10,8 +10,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 )
 
 // DemoteStatement turns the whole row $1 (its artifact_versions id) into a delta on version $2:
@@ -51,6 +54,11 @@ type DB interface {
 // start of each call, and writes nothing in a call where it names any.
 type Gate func(ctx context.Context, q Querier) (lacking []string, err error)
 
+// LockWait runs sql in tx, a statement whose only work is to take a lock, and waits for the lock past
+// the default statement_timeout of the server's role. store.ExecLockWait meets it: package store
+// imports this one, so Pass takes the wait from its caller.
+type LockWait func(ctx context.Context, tx pgx.Tx, sql string, args ...any) error
+
 // PassLimits bound one call of Pass: the documents it claims, the changes it writes (a repoint
 // counts as one), and the bytes of version text it reads to compute deltas. A document gets at
 // least one change of a call that reaches it.
@@ -84,6 +92,10 @@ type PassReport struct {
 
 var beforeWrite func(artifactID string)
 
+const touchIssueSlotStatement = `
+	select public.search_upkeep_touch_issues(array(
+		select issue_key from public.artifacts where id = $1::uuid and issue_key is not null))`
+
 const claimFor = 5 * time.Minute
 
 const sweepBatch = 500
@@ -103,9 +115,12 @@ const sweepBatch = 500
 //     version back through artifact_version_text and checks every member it wrote against its
 //     top, and deletes the mark, where its stamp is the one claimed, once the document has no
 //     change left. An error rolls back that document alone, whose claim then lapses after
-//     claimFor;
+//     claimFor. A write that demotes a version takes the search upkeep's slot of the document's
+//     issue first (search_upkeep_touch_issues), which each demotion's trigger holds: it waits
+//     for the slot with no room lock held, and it never waits for the room lock, so it can stand
+//     in no cycle of the two with a write that takes the slot first and then the room;
 //  4. clears the claim of each document it claimed and did not finish.
-func Pass(ctx context.Context, db DB, gate Gate, limits PassLimits, logger *slog.Logger) (PassReport, error) {
+func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, limits PassLimits, logger *slog.Logger) (PassReport, error) {
 	var report PassReport
 	lacking, err := gate(ctx, db)
 	if err != nil {
@@ -134,7 +149,7 @@ func Pass(ctx context.Context, db DB, gate Gate, limits PassLimits, logger *slog
 			continue
 		}
 		report.Documents++
-		outcome, err := passDocument(ctx, db, mark, &budget)
+		outcome, err := passDocument(ctx, db, wait, mark, &budget)
 		switch {
 		case err != nil:
 			report.Failed++
@@ -171,6 +186,15 @@ func Pass(ctx context.Context, db DB, gate Gate, limits PassLimits, logger *slog
 		report.FinishedSweep = &SweepFinish{Marked: total, Left: left}
 	}
 	return report, nil
+}
+
+// SweepFinished reports whether the version pass has marked every stored document owed.
+func SweepFinished(ctx context.Context, q Querier) (bool, error) {
+	var finished bool
+	if err := q.QueryRow(ctx, `select finished_at is not null from artifact_version_pass_sweep`).Scan(&finished); err != nil {
+		return false, fmt.Errorf("read whether the version pass's sweep has finished: %w", err)
+	}
+	return finished, nil
 }
 
 type passBudget struct {
@@ -240,8 +264,7 @@ func sweep(ctx context.Context, db DB) (marked int, finished bool, err error) {
 }
 
 func sweepError(err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+	if sqlstate.Read(err).Is(pgerrcode.LockNotAvailable) {
 		return nil
 	}
 	return fmt.Errorf("run the version pass's sweep: %w", err)
@@ -367,7 +390,7 @@ type demotion struct {
 	length int
 }
 
-func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget) (documentOutcome, error) {
+func passDocument(ctx context.Context, db DB, wait LockWait, mark ownedMark, budget *passBudget) (documentOutcome, error) {
 	rows, err := readPlanRows(ctx, db, mark.artifactID)
 	if err != nil {
 		return documentOutcome{}, err
@@ -378,7 +401,7 @@ func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget
 		if len(rows) > 0 {
 			newest = rows[len(rows)-1].number
 		}
-		return writeDocument(ctx, db, mark, newest, nil, nil, readBack{}, true)
+		return writeDocument(ctx, db, wait, mark, newest, nil, nil, readBack{}, true)
 	}
 	byNumber := make(map[int]passRow, len(rows))
 	for _, row := range rows {
@@ -407,7 +430,7 @@ func passDocument(ctx context.Context, db DB, mark ownedMark, budget *passBudget
 	if beforeWrite != nil {
 		beforeWrite(mark.artifactID)
 	}
-	return writeDocument(ctx, db, mark, rows[len(rows)-1].number, taken, demotions, check, len(taken) == len(changes))
+	return writeDocument(ctx, db, wait, mark, rows[len(rows)-1].number, taken, demotions, check, len(taken) == len(changes))
 }
 
 func takeChanges(ctx context.Context, q Querier, artifactID string, changes []change, rows map[int]passRow, budget *passBudget) ([]change, map[int]string, error) {
@@ -507,12 +530,21 @@ func readBackAfter(rows []passRow, taken []change) readBack {
 	return readBack{starts: starts, members: members}
 }
 
-func writeDocument(ctx context.Context, db DB, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
+func takeIssueSlot(ctx context.Context, tx pgx.Tx, wait LockWait, artifactID string) error {
+	return wait(ctx, tx, touchIssueSlotStatement, artifactID)
+}
+
+func writeDocument(ctx context.Context, db DB, wait LockWait, mark ownedMark, newest int, taken []change, demotions map[int]demotion, check readBack, done bool) (documentOutcome, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return documentOutcome{}, fmt.Errorf("begin the version pass's write of document %s: %w", mark.artifactID, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if len(demotions) > 0 {
+		if err := takeIssueSlot(ctx, tx, wait, mark.artifactID); err != nil {
+			return documentOutcome{}, fmt.Errorf("take the search upkeep's slot of document %s: %w", mark.artifactID, err)
+		}
+	}
 	var locked bool
 	var highest int
 	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, mark.artifactID).Scan(&locked); err != nil {

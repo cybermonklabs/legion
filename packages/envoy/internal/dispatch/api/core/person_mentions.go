@@ -3,30 +3,12 @@ package core
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-type AskMentionResponse struct {
-	ShapedAsk `dispatch:"private"`
-	People    []string `json:"people,omitempty"`
-}
-
-func bodyPersonMentions(body string, origins text.Origins) []string {
-	if !strings.Contains(body, "dispatch://person/") {
-		return nil
-	}
-	var parties CommentParties
-	ReadBodyParties(&parties, map[string]struct{}{}, pmdoc.ReadBodyReferences(body, origins))
-	return parties.People
-}
 
 func mentionedPeople(out *[]string) func([]string, *string) error {
 	return func(people []string, unknown *string) error {
@@ -45,11 +27,12 @@ func personMentionRefusal(unknown *string) error {
 	return nil
 }
 
-func VisiblePersonMentions(ctx context.Context, q Queryer, write inbox.MentionWrite, people, explicit []string) ([]string, error) {
+func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, people, explicit []string) ([]string, error) {
 	viewer, restricted := RestrictedPersonViewer(ctx)
 	if !restricted || len(people) == 0 {
 		return people, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	project, _, err := graphstore.ScopeOf(ctx, q, write.IssueKey, write.ArtifactID)
 	if err != nil {
 		return nil, err
@@ -71,7 +54,7 @@ func VisiblePersonMentions(ctx context.Context, q Queryer, write inbox.MentionWr
 	return slices.DeleteFunc(people, func(login string) bool { return !isVisible(login) }), nil
 }
 
-func QueuePersonMentions(ctx context.Context, q Queryer, ledger *docs.Ledger, write inbox.MentionWrite, people, explicit []string, out *[]string) error {
+func queuePersonMentions(ctx context.Context, q Queryer, queue WriteQueue, write threads.Write, people, explicit []string, out *[]string) error {
 	people, err := VisiblePersonMentions(ctx, q, write, people, explicit)
 	if err != nil {
 		return err
@@ -79,8 +62,8 @@ func QueuePersonMentions(ctx context.Context, q Queryer, ledger *docs.Ledger, wr
 	if len(people) == 0 {
 		return nil
 	}
-	return ledger.Queue(func(b *store.WriteBatch) error {
-		inbox.RecordMentions(b, write, people, explicit, mentionedPeople(out))
+	return queue.Queue(func(b *store.WriteBatch) error {
+		threads.Record(b, write, people, explicit, mentionedPeople(out))
 		return nil
 	})
 }

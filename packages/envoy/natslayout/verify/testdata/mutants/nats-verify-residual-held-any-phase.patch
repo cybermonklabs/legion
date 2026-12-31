@@ -5,10 +5,10 @@
 # must fail: TestTheVerifierRefuses/fanout-lane-residual-operator-grant
 --- a/packages/envoy/natslayout/verify/verify.go
 +++ b/packages/envoy/natslayout/verify/verify.go
-@@ -14,7 +14,6 @@
- 
+@@ -17,7 +17,6 @@
  	"github.com/sjawhar/envoy/internal/bus"
  	"github.com/sjawhar/envoy/internal/intake/stores"
+ 	"github.com/sjawhar/envoy/listenerwire/native"
 -	"github.com/sjawhar/envoy/natscred"
  	"github.com/sjawhar/envoy/natsgrant"
  	"github.com/sjawhar/envoy/natslayout"

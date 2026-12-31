@@ -3,14 +3,12 @@ package core
 import (
 	"fmt"
 	"strings"
+
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type Page[T any] struct {
-	Items  []T `json:"items"`
-	Total  int `json:"total"`
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-}
+type Page[T any] = dispatchwire.Page[T]
 
 type LogPage[T any] struct {
 	Items  []T  `json:"items"`
@@ -20,26 +18,16 @@ type LogPage[T any] struct {
 }
 
 func NewPage[T any](items []T, total int, query PageQuery) Page[T] {
-	if items == nil {
-		items = []T{}
-	}
-	return Page[T]{Items: items, Total: total, Limit: query.Limit, Offset: query.Offset}
+	return routing.NewPage(items, total, query)
 }
 
 func PageOf[T any](items []T, query PageQuery) Page[T] {
-	total := len(items)
-	limit := query.Limit
-	if limit == 0 {
-		limit = total
-	}
-	start := min(query.Offset, total)
-	end := start + min(limit, total-start)
-	return NewPage(items[start:end:end], total, PageQuery{Limit: limit, Offset: query.Offset})
+	return routing.PageOf(items, query)
 }
 
 const IncludedPageMax = 20
 
-func includedPageDefault(bounds ListBounds) int {
+func IncludedPageDefault(bounds ListBounds) int {
 	_, fallback, _ := bounds.Limits()
 	if fallback == 0 || fallback > IncludedPageMax {
 		return IncludedPageMax
@@ -66,7 +54,7 @@ func RendersEachRowText(members []string) string {
 }
 
 func IncludedPageText(bounds ListBounds, members []string) string {
-	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, includedPageDefault(bounds), includeMembersText(members, "or"))
+	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, IncludedPageDefault(bounds), includeMembersText(members, "or"))
 }
 
 func IncludedPageLimitText(bounds ListBoundsForAPI, query any) string {

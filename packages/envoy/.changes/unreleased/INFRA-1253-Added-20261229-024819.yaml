@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `POST /api/v2/issues/{key}/node-operations` takes `informed_by` on a requirement's create and
+  set: the asks, comments, messages and constraints of its issue that informed it beside its
+  source. Each one must be a node of the issue that the writer reads, else 400
+  INFORMED_BY_UNREADABLE. A set replaces the whole list, and `[]` clears it. The source rule of
+  `under` does not apply to these nodes, and an agent's change of `informed_by` alone leaves a
+  settled requirement settled.
+time: 2026-12-29T02:48:19Z
+custom:
+  Issue: INFRA-1253

@@ -17,13 +17,15 @@ import (
 
 var (
 	UndeclaredKeyRefusal = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
-	limitRefusal         = apicode.Refusal{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit}
-	offsetRefusal        = apicode.Refusal{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset}
+	LimitRefusal         = apicode.Refusal{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit}
+	OffsetRefusal        = apicode.Refusal{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset}
 	PositionRefusal      = apicode.Refusal{Condition: apicode.PositionMalformed, Code: apicode.PositionInvalid}
 )
 
+var EventIDsPastCapRefusal = apicode.Refusal{Condition: apicode.OwnerEventIDsPastCap, Code: apicode.InvalidQuery}
+
 func ListRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return append([]apicode.Refusal{UndeclaredKeyRefusal, limitRefusal, offsetRefusal}, more...)
+	return append([]apicode.Refusal{UndeclaredKeyRefusal, LimitRefusal, OffsetRefusal}, more...)
 }
 
 var (
@@ -194,7 +196,7 @@ func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner O
 		return Page[model.Event]{}, fmt.Errorf("count the owner's events: %w", err)
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	events, err := s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+selection, arguments...)
+	events, err := AnswerEvents(s.readEventPage(ctx, who, scopedEventRows, eventScopedSelect.at(len(arguments))+selection, arguments...))
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

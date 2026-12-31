@@ -130,14 +130,28 @@ func (s *Server) requireOpenOwnerStatus(ctx context.Context, tx pgx.Tx, owner Ow
 func (s *Server) LockOwnerForWrite(
 	ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite,
 ) (*string, error) {
-	status, open, err := OwnerStatus(ctx, owner, LockedOwnerRead(tx), RefusesDeleted)
+	_, status, err := HoldOwnerForWrite(ctx, tx, owner, write)
+	return status, err
+}
+
+func HoldOwnerForWrite(ctx context.Context, tx pgx.Tx, owner Owner, write closedWrite) (store.OwnerLock, *string, error) {
+	lock, status, open, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
 	if err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
 	if err := RefuseClosed(open, write); err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
-	return status, nil
+	return lock, status, nil
+}
+
+func HoldOwner(ctx context.Context, tx pgx.Tx, owner Owner, deleted DeletedDocument) (store.OwnerLock, *string, bool, error) {
+	var lock store.OwnerLock
+	status, open, err := OwnerStatus(ctx, owner, func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) (err error) {
+		lock, err = store.HoldOwnerAndRead(ctx, tx, owner, sql, args, dest...)
+		return err
+	}, deleted)
+	return lock, status, open, err
 }
 
 func OwnerInvalid() error {
@@ -199,13 +213,15 @@ func refuseMissingArtifact(err error) error {
 	return err
 }
 
-// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
-// is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
+// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal that the locked
+// check would give, before a comment's mentions are resolved or an upload's file is stored. The
+// locked check still decides, since the owner can close in between.
 func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return Errorf(apicode.DatabaseUnavailable, "database unavailable")
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return err
 	}
-	return OpenOwnerRefusal(ctx, s.Deps.Store.Pool, owner, write)
+	return OpenOwnerRefusal(ctx, pool, owner, write)
 }
 
 func OpenOwnerRefusal(ctx context.Context, q Queryer, owner Owner, write closedWrite) error {

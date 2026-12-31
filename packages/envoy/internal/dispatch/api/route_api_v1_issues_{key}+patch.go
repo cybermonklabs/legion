@@ -2,10 +2,12 @@ package api
 
 import (
 	"fmt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
@@ -38,10 +40,10 @@ var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"check compares the issue’s resolved priority before and after the write. After the write, the issue "+
 		"uses its own priority or, if it has none, the new parent’s resolved priority. Descendants that "+
 		"inherit through the issue use the same result. An insufficient P0 credential returns 403 "+
-		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH takes "+
-		"the deployment dependency lock before any owner lock. Creation under a parent and each status-change "+
-		"unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
-		"inputs to each descendant’s issue.updated event. "+childReopenRuleText+
+		"OAUTH_SCOPE_REQUIRED with WWW-Authenticate: Bearer error=\"insufficient_scope\", scope=\"p0\". A priority or parent PATCH locks "+
+		"the issues under the issue’s top parent together before any owner lock. Creation under a parent and each "+
+		"status-change unlink take the same lock. It keeps priority and parent links stable until commit, including the "+
+		"inputs to each descendant’s issue.updated event. "+dependencyConflictText+childReopenRuleText+
 		acceptanceUndoRuleText+childStatusRightsText+legionLabelRightsText+
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
@@ -80,7 +82,7 @@ var routePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		return issueAdmissionReplay(&server{Server: apiMoveServer})
 	},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []core.RouteAnswer{
 			// over an open child of another project (refuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},

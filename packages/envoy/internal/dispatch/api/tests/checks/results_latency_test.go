@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -241,5 +242,106 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	calls.exact(t, append(slices.Clone(commits[:8]), commits[9:]...))
 	if got := calls.maximum(); got != 8 {
 		t.Errorf("peak fetches = %d, want exactly 8", got)
+	}
+}
+
+func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"both writers finish", "follower cancels", "anonymous caller is refused"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			handler, _, served, github := testserver.ReadThroughGitHub(t, parityRepo)
+			standingResultsClock(served)
+			issue := testserver.IssueInRepository(t, handler, "JOIN", parityRepo, "Overlapping writer reads")
+			owner := "/api/v1/issues/" + issue.Key
+			verification := apitest.UploadDocument(t, handler, owner, "verification.md", parityBeforeMergeCheck)
+			commits, ids := latencyResults(t, handler, issue.Key, "k1", 1)
+			testserver.AwaitBackgroundWrites(t, served)
+
+			hold, arrived, free := heldFetches(t)
+			calls := &latencyCalls{counts: map[string]int{}}
+			github.Answers(func(repo, sha string) string {
+				defer calls.Begin(repo + "@" + sha)()
+				hold()
+				return `[]`
+			})
+			followerQueued := make(chan struct{})
+			queued := sync.OnceFunc(func() { close(followerQueued) })
+			served.ResultsLearningWait = func(ctx context.Context, key string) {
+				if ctx.Value(raceReadKey{}) == raceB && key == issue.Key {
+					queued()
+				}
+			}
+			followerCheckedHolds := make(chan struct{})
+			checkedHolds := sync.OnceFunc(func() { close(followerCheckedHolds) })
+			*api.ServerStoredHeadsReadContextForTest(served) = func(ctx context.Context, repo, sha string) context.Context {
+				if ctx.Value(raceReadKey{}) == raceB && repo == parityRepo && sha == commits[0] {
+					checkedHolds()
+				}
+				return ctx
+			}
+
+			start := func(ctx context.Context, login string) <-chan *httptest.ResponseRecorder {
+				request := apitest.NewDispatchRequest(t, http.MethodGet, owner+"/results", nil, login).WithContext(ctx)
+				result := make(chan *httptest.ResponseRecorder, 1)
+				go func() {
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					result <- response
+				}()
+				return result
+			}
+			checkResult := func(who string, response *httptest.ResponseRecorder) {
+				t.Helper()
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s status=%d body=%s, want 200", who, response.Code, response.Body)
+				}
+				read := apitest.DecodeBody[apitest.IssueResults](t, response)
+				if read.Issue != issue.Key || read.VerificationArtifactID != verification.Artifact.ID {
+					t.Fatalf("%s results identity = %s/%s, want %s/%s", who, read.Issue, read.VerificationArtifactID, issue.Key, verification.Artifact.ID)
+				}
+				assertLatencyResults(t, read, "k1", ids, model.CommitOtherCommit)
+			}
+
+			leader := start(raceRead(t.Context(), raceA), "alice")
+			testwait.Receive(t, "the first writer's commit-pulls request to reach GitHub", arrived)
+			var completedFollower *httptest.ResponseRecorder
+			if scenario == "anonymous caller is refused" {
+				refused := testwait.Receive(t, "the anonymous caller to be refused while GitHub is held", start(t.Context(), ""))
+				if refused.Code != http.StatusUnauthorized {
+					t.Fatalf("anonymous status=%d body=%s, want 401", refused.Code, refused.Body)
+				}
+			} else {
+				ctx, cancel := context.WithCancel(raceRead(t.Context(), raceB))
+				defer cancel()
+				follower := start(ctx, "alice")
+				waiting := testwait.Context(t)
+				select {
+				case <-followerQueued:
+					if got := len(served.ResultsReads); got != 1 {
+						t.Errorf("the queued writer occupies a Results slot: %d in use, want only the first writer's slot", got)
+					}
+				case <-followerCheckedHolds:
+				case response := <-follower:
+					t.Fatalf("the second writer finished while GitHub was held: status=%d body=%s", response.Code, response.Body)
+				case <-waiting.Done():
+					t.Fatalf("the second writer reached neither the discovery queue nor the commit lookup: %v", waiting.Err())
+				}
+				if scenario == "follower cancels" {
+					cancel()
+					testwait.Receive(t, "the cancelled follower to finish while GitHub is held", follower)
+				} else {
+					free()
+					completedFollower = testwait.Receive(t, "the second writer to finish", follower)
+				}
+			}
+			free()
+			completedLeader := testwait.Receive(t, "the first writer to finish", leader)
+			calls.exact(t, []string{parityRepo + "@" + commits[0]})
+			checkResult("the first writer", completedLeader)
+			if completedFollower != nil {
+				checkResult("the second writer", completedFollower)
+			}
+		})
 	}
 }

@@ -200,16 +200,14 @@ func recordRepositoryBranch(ctx context.Context, pool *store.Pool, broker *event
 func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events.Broker, repo, branch string, readAt time.Time,
 	writeWindow func(context.Context, pgx.Tx) (bool, error),
 ) error {
-	ctx, cancel := context.WithTimeout(ctx, repositoryBranchWriteLimit)
+	// The branch decides which merges deliver, for issues that a request which learns it does not see, too.
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
 	defer cancel()
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
 		from (values ($1::text)) named(repo)`, repo); err != nil {
 		return err

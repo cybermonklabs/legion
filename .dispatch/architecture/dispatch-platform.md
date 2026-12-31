@@ -21,6 +21,7 @@ depends_on:
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
+  dispatch-model: build
   dispatch-pmdoc: build
   dispatch-posts: build
   dispatch-priorities: build
@@ -45,6 +46,9 @@ paths:
   - packages/envoy/internal/dispatch/platform/routing
   - packages/envoy/internal/dispatch/platform/absent
   - packages/envoy/internal/dispatch/platform/writequeue
+  - packages/envoy/internal/dispatch/platform/apiform
+  - packages/envoy/internal/dispatch/platform/threadpage
+  - packages/envoy/internal/dispatch/platform/ownhistory
   - packages/envoy/internal/dispatch/horizontest
   - packages/envoy/internal/dispatch/testlimits
   - packages/envoy/internal/dispatch/safedeletehooks
@@ -56,7 +60,6 @@ paths:
   - packages/envoy/internal/dispatch/apirefusal
   - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
-  - packages/envoy/internal/dispatch/routefile
   - packages/envoy/cmd/dispatch-grant
   - packages/envoy/internal/tests3
   - packages/envoy/internal/dispatch/api/core/server_events_state.go

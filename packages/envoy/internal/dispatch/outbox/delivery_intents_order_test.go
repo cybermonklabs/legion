@@ -34,7 +34,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 	subject := contracts.LegacyAgentSubject("s-order")
 	earlier := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word for s-order."},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word for s-order."}},
 	})
 	var holding atomic.Bool
 	holding.Store(true)

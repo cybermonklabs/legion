@@ -33,6 +33,7 @@ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
+import type { TreeViewName } from "../conversation-tree/views/TreeView";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
@@ -46,7 +47,8 @@ import {
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
-  unknownToShell,
+  treeRowOf,
+  treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -57,6 +59,11 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
+import {
+  keptConversationSwitch,
+  useConversationPage,
+  useThreadsRuledOut,
+} from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
 import { IssueTabs } from "./IssueTabs";
@@ -70,19 +77,22 @@ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from ".
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
+const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
+const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
 
 export function IssuePage(): ReactNode {
-  const { pathname, search } = useLocation();
+  const { hash, pathname, search } = useLocation();
+  const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
   if (route === undefined) {
     return <NotFoundPage />;
   }
-  if (unknownToShell(pathname, false, search)) return <NotFoundPage />;
+  if (route.kind === "threads" && threadsRuledOut) return <NotFoundPage />;
   if (route.kind === "steps" && new URLSearchParams(search).has("task")) {
     return (
       <Navigate
         replace
-        to={{ pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
+        to={{ hash, pathname: buildIssuePath({ key: route.key, kind: "plan" }), search }}
       />
     );
   }
@@ -294,8 +304,20 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
-  const threadsLanding = useThreadsLanding(route, landing, useLocation().search);
+  const { search } = useLocation();
+  const conversationPage = useConversationPage(route.key, issue.data, drawn.spec, search);
+  const threadsLanding = useThreadsLanding(
+    route,
+    landing,
+    conversationPage.threads === true,
+    search
+  );
+  const waitsOnThreads =
+    conversationPage.threads === undefined &&
+    (route.kind === "threads" || route.kind === "handoff" || isItemRoute(route));
   const { pathname } = usePageAddress();
+  const conversationTree = conversationPage.tree;
+  const treeViews = conversationPage.views;
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
@@ -482,7 +504,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending") {
+  if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -492,6 +514,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </p>
     );
   }
+  if (route.kind === "threads" && !conversationPage.threads) return <NotFoundPage />;
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return <ContinuedRedirect to={landing.to} />;
   }
@@ -523,6 +546,32 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const issueKey = issue.data.key;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
+  const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
+  const treeViewPanel = (view: TreeViewName) => (
+    <div
+      aria-hidden={activeTab !== view}
+      aria-labelledby={`issue-${view}-tab`}
+      hidden={activeTab !== view}
+      id={`issue-${view}-panel`}
+      role="tabpanel"
+    >
+      {activatedTabs[view] && treeViews === "tree" ? (
+        <React.Suspense fallback={null}>
+          <TreeViewTab
+            hrefOf={treeRowHref}
+            isClosed={isClosed}
+            issueKey={issueKey}
+            onOpen={(rowId) => {
+              panelScroll.current[view] = whereTheReaderIs(theBoxThatScrollsIt());
+              navigate(treeRowHref(rowId));
+            }}
+            view={view}
+            visible={activeTab === view}
+          />
+        </React.Suspense>
+      ) : null}
+    </div>
+  );
 
   return (
     <section
@@ -540,6 +589,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         activeTab={activeTab}
         artifactCount={issue.data.artifact_count ?? (issue.data.artifacts ?? []).length}
         issueKey={issueKey}
+        keptSearch={keptConversationSwitch(search)}
+        threads={conversationPage.threads === true}
         onBeforeTabChange={(current) => {
           panelScroll.current[current] = whereTheReaderIs(theBoxThatScrollsIt());
         }}
@@ -576,42 +627,50 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           </React.Suspense>
         ) : null}
       </div>
-      <div
-        aria-hidden={activeTab !== "spec"}
-        aria-labelledby="issue-spec-tab"
-        hidden={activeTab !== "spec"}
-        id="issue-spec-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
-          <SpecDocument
-            artifact={spec}
-            askId={askId}
-            commentId={commentId}
-            highlightTerm={highlightTerm}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onToolbarChange={handleSpecToolbarChange}
-            owner={{ key: issueKey, kind: "issue" }}
-            onVersionChange={(version) => {
-              setSpecShowDiff(false);
-              selectDocumentVersion(spec, version);
-            }}
-            showDiff={specShowDiff}
-            version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
-          />
-        ) : null}
-      </div>
-      <RoleDocumentPanel
-        Tab={VerificationTab}
-        activated={activatedTabs.verification}
-        active={activeTab === "verification"}
-        artifact={drawn.verification}
-        isClosed={isClosed}
-        issueKey={issueKey}
-        onVersionChange={selectDocumentVersion}
-        tab="verification"
-      />
+      {treeViews !== "today" ? (
+        treeViewPanel("spec")
+      ) : (
+        <div
+          aria-hidden={activeTab !== "spec"}
+          aria-labelledby="issue-spec-tab"
+          hidden={activeTab !== "spec"}
+          id="issue-spec-panel"
+          role="tabpanel"
+        >
+          {activatedTabs.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
+            <SpecDocument
+              artifact={spec}
+              askId={askId}
+              commentId={commentId}
+              highlightTerm={highlightTerm}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              onToolbarChange={handleSpecToolbarChange}
+              owner={{ key: issueKey, kind: "issue" }}
+              onVersionChange={(version) => {
+                setSpecShowDiff(false);
+                selectDocumentVersion(spec, version);
+              }}
+              showDiff={specShowDiff}
+              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+            />
+          ) : null}
+        </div>
+      )}
+      {treeViews !== "today" ? (
+        treeViewPanel("verification")
+      ) : (
+        <RoleDocumentPanel
+          Tab={VerificationTab}
+          activated={activatedTabs.verification}
+          active={activeTab === "verification"}
+          artifact={drawn.verification}
+          isClosed={isClosed}
+          issueKey={issueKey}
+          onVersionChange={selectDocumentVersion}
+          tab="verification"
+        />
+      )}
       <RoleDocumentPanel
         Tab={PlanTab}
         activated={activatedTabs.plan}
@@ -630,16 +689,31 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         role="tabpanel"
       >
         {activatedTabs.conversation ? (
-          <ConversationTab
-            issueArtifacts={issueArtifacts}
-            focusItemId={conversationFocusItemId}
-            {...(conversationHandoffId === undefined ? {} : { focusItemId: conversationHandoffId })}
-            isClosed={isClosed}
-            issueKey={issueKey}
-            onFirstPlacement={forgetConversationScroll}
-            state={state.data}
-            visible={activeTab === "conversation"}
-          />
+          conversationTree === undefined ? (
+            <p className={textMutedOnCanvas}>Loading conversation…</p>
+          ) : conversationTree ? (
+            <React.Suspense fallback={null}>
+              <ConversationTreeTab
+                isClosed={isClosed}
+                issueKey={issueKey}
+                target={treeRowOf(search)}
+                visible={activeTab === "conversation"}
+              />
+            </React.Suspense>
+          ) : (
+            <ConversationTab
+              issueArtifacts={issueArtifacts}
+              focusItemId={conversationFocusItemId}
+              {...(conversationHandoffId === undefined
+                ? {}
+                : { focusItemId: conversationHandoffId })}
+              isClosed={isClosed}
+              issueKey={issueKey}
+              onFirstPlacement={forgetConversationScroll}
+              state={state.data}
+              visible={activeTab === "conversation"}
+            />
+          )
         ) : null}
       </div>
       {activatedTabs.threads ? (
@@ -713,21 +787,25 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
       </div>
-      <div
-        aria-hidden={activeTab !== "decisions"}
-        aria-labelledby="issue-decisions-tab"
-        hidden={activeTab !== "decisions"}
-        id="issue-decisions-panel"
-        role="tabpanel"
-      >
-        {activatedTabs.decisions ? (
-          <DecisionsPanel
-            artifacts={issue.data?.artifacts ?? []}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
-        ) : null}
-      </div>
+      {treeViews !== "today" ? (
+        treeViewPanel("decisions")
+      ) : (
+        <div
+          aria-hidden={activeTab !== "decisions"}
+          aria-labelledby="issue-decisions-tab"
+          hidden={activeTab !== "decisions"}
+          id="issue-decisions-panel"
+          role="tabpanel"
+        >
+          {activatedTabs.decisions ? (
+            <DecisionsPanel
+              artifacts={issue.data?.artifacts ?? []}
+              isClosed={isClosed}
+              issueKey={issueKey}
+            />
+          ) : null}
+        </div>
+      )}
       <div
         aria-hidden={activeTab !== "collaborators"}
         aria-labelledby="issue-collaborators-tab"

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A document in which one block's written id equals the id of a piece of a longer block gets its search windows again.
+  One insert named that window twice, so PostgreSQL refused it and the background pass failed for the document at every try.
+time: 2026-12-30T14:50:00Z
+custom:
+  Issue: INFRA-7301

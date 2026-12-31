@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -450,5 +453,104 @@ func TestAConversionMapNamingACheckOfAnotherProjectWritesNothing(t *testing.T) {
 			map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice"), http.StatusBadRequest, "INVALID_POINTER",
 			append([]string{"6", "5"}, names...)...)
 		unchanged(name)
+	}
+}
+
+func TestAPreventionsCheckIsLookedUpWithItsReader(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPremortemRig(t)
+	foreign, _ := rig.OtherProjectCheck()
+	foreignIssue, _, _ := strings.Cut(strings.TrimPrefix(foreign, "dispatch://"), "/")
+	absent := refs.BlockRef("dispatch://"+foreignIssue+"/artifact/absent-md", "k7")
+	premortem := rig.Invoke(rig.Requirement, graphstore.LensKindPreMortem, "alice", nil)
+	riskBody := func(check string) map[string]any {
+		return map[string]any{
+			"lens": premortem.Address, "heading": "A job runs twice.",
+			"early_warning": "Two drainers.", "prevention": "One drainer.", "prevented_by": check,
+		}
+	}
+	written := rig.Post("/risks", riskBody(rig.Check), "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("write the risk: status=%d body=%s", written.Code, written.Body.String())
+	}
+	conversion := func(dryRun bool) func(string) map[string]any {
+		return func(check string) map[string]any {
+			entries := rig.PremortemMap()
+			entries[5].Checks, entries[5].Reason = []string{check}, "One check covers it."
+			return map[string]any{"prevented_by": entries, "dry_run": dryRun}
+		}
+	}
+	convertPath := "/artifacts/" + rig.Slug + "/premortem-convert"
+	writes := []struct {
+		name, path string
+		body       func(check string) map[string]any
+		refused    int
+		code       string
+		taken      int
+	}{
+		{"a risk", "/risks", riskBody, http.StatusNotFound, "NOT_FOUND", http.StatusCreated},
+		{"an append", apitest.NodePath(apitest.DecodeBody[api.RiskWrittenForTest](t, written).Address, "pointers"), func(check string) map[string]any {
+			return map[string]any{"kind": graphstore.TuplePreventedBy, "action": core.PointerAppendForTest, "to": check}
+		}, http.StatusNotFound, "NOT_FOUND", http.StatusOK},
+		{"a dry run", convertPath, conversion(true), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
+		{"a conversion", convertPath, conversion(false), http.StatusBadRequest, "ARTIFACT_INPUT", http.StatusOK},
+	}
+	setVisibility := func(t *testing.T, visibility string) {
+		t.Helper()
+		apitest.SeedExec(t, rig.Database, "make the other project "+visibility, `
+			update projects set owner = 'alice', visibility = $1 where key = (select project_key from issues where key = $2)
+		`, visibility, foreignIssue)
+	}
+	for _, write := range writes {
+		words := map[string]string{}
+		for _, lookup := range []struct {
+			name, check, held string
+			appears           bool
+		}{
+			{name: "absent", check: absent, held: foreignIssue},
+			{name: "another reader's", check: foreign, held: foreignIssue},
+			{name: "another reader's until the write holds its owners", check: foreign, held: rig.Issue, appears: true},
+		} {
+			t.Run(write.name+" with a check "+lookup.name, func(t *testing.T) {
+				setVisibility(t, "private")
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(lookup.check), "bob")
+				_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+				hold := apitest.HoldKeyOwner(t, rig.Database, lookup.held)
+				defer hold.Release()
+				var answer *httptest.ResponseRecorder
+				if lookup.appears {
+					answered := apitest.StartResultRequest(handler, request)
+					if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+						t.Fatalf("%s answered %d %s before it held its issue", write.name, early.Code, early.Body)
+					}
+					setVisibility(t, "public")
+					hold.Release()
+					answer = testwait.Receive(t, write.name+"'s answer", answered)
+				} else {
+					answer = apitest.AnsweredAtOnce(t, hold, handler, pid, request, write.name)
+				}
+				refusal := apitest.RequireRefusedNaming(t, write.name, answer, write.refused, write.code, lookup.check)
+				words[lookup.name] = strings.ReplaceAll(refusal.Error, lookup.check, "<check>")
+				if words[lookup.name] != words["absent"] {
+					t.Errorf("%s is refused %q, want an absent check's %q", write.name, words[lookup.name], words["absent"])
+				}
+			})
+		}
+	}
+	for _, write := range writes {
+		t.Run(write.name+" with a check its reader finds", func(t *testing.T) {
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+rig.Issue+write.path, write.body(rig.OtherIssueCheck), "bob")
+			_, handler, pid := testserver.OneConnectionServerOn(t, rig.Deps, rig.Database.Pool.Config())
+			hold := apitest.HoldKeyOwner(t, rig.Database, rig.OtherIssue)
+			defer hold.Release()
+			answered := apitest.StartResultRequest(handler, request)
+			if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+				t.Fatalf("%s answered %d %s before it held the check's issue", write.name, early.Code, early.Body)
+			}
+			hold.Release()
+			if answer := testwait.Receive(t, write.name+"'s answer", answered); answer.Code != write.taken {
+				t.Errorf("%s answers %d %s, want %d", write.name, answer.Code, answer.Body, write.taken)
+			}
+		})
 	}
 }

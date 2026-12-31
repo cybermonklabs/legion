@@ -1,13 +1,16 @@
 package embedqueue
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
@@ -61,7 +64,9 @@ func (w CoverageWindow) seconds(items int64) int64 {
 }
 
 // ReportDeps are what the coverage report runs with. Identity is the configured embedder's, empty
-// when there is none. A nil Clock is the real one, and a nil Logger the default one.
+// when there is none. Log takes the lines of a round in one Write, so a log that can lose a write
+// loses all of them or none, and the last line never vouches for a line that is gone. It takes the
+// lines of the leased loop too. A nil Clock is the real one.
 type ReportDeps struct {
 	Store    *store.Store
 	Leases   duty.Leases
@@ -69,51 +74,67 @@ type ReportDeps struct {
 	Window   CoverageWindow
 	Interval time.Duration
 	Clock    clock.Clock
-	Logger   *slog.Logger
+	Log      io.Writer
 }
 
 // RunReport writes the coverage report (Coverage) to the log at the start and then every
 // deps.Interval, one worker for each round, until ctx ends: one line for each kind, then one that
 // says that the round is whole. Its lines are written for an operator's alert rules, so a change
 // of their words or fields needs the rules changed first. A round that could not read the report,
-// or that runs before any recount of the counts has ended (RunCounts), writes one error and no
-// counts. The report counts the items of every project for readers who may not see each project,
-// so no line names an item or a project or says how many projects there are. For the same reason
-// the error gives its cause from a closed list and the SQLSTATE, and never the text of the
-// database's error, which can quote a value.
+// or that runs before the counts are filled, writes one error and no counts. Once the search upkeep
+// answers, its activation has filled them. Until then a recount (RunCounts) must have ended, which
+// the round reads in the snapshot that its counts come from (readCoverage). The report counts the
+// items of every project for readers who may not see each project, so no line names an item or a
+// project or says how many projects there are. For the same reason the error gives its cause from a
+// closed list and the SQLSTATE, and never the text of the database's error, which can quote a value.
 func RunReport(ctx context.Context, deps ReportDeps) {
-	deps.Clock, deps.Logger = cmp.Or(deps.Clock, clock.Real()), cmp.Or(deps.Logger, slog.Default())
-	duty.RunLeasedOn(ctx, deps.Clock, deps.Logger, deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
+	deps.Clock = cmp.Or(deps.Clock, clock.Real())
+	duty.RunLeasedOn(ctx, deps.Clock, slog.New(slog.NewTextHandler(deps.Log, nil)), deps.Leases, ReportLease, deps.Interval, duty.TickAtStart, deps.round)
 }
 
 func (d ReportDeps) round(ctx context.Context) {
 	bounded, cancel := d.Clock.WithTimeout(ctx, reportTimeout)
 	defer cancel()
 	report, err := d.read(bounded)
-	switch {
-	case ctx.Err() != nil:
-	case err != nil:
-		d.fail(ctx, err)
-	default:
-		d.write(ctx, report)
+	if ctx.Err() == nil {
+		d.write(ctx, report, err)
 	}
 }
 
 func (d ReportDeps) read(ctx context.Context) (model.SearchCoverage, error) {
-	var recounted bool
-	if err := d.Store.Pool.QueryRow(ctx, `select exists (select from search_coverage_counts where kind = $1)`, recountedKind).Scan(&recounted); err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("read whether a recount has ended: %w", err)
-	}
-	if !recounted {
-		return model.SearchCoverage{}, errNeverRecounted
-	}
-	return Coverage(ctx, d.Store, d.Identity)
+	return readCoverage(ctx, d.Store, d.Identity, checkRecounted)
 }
 
-func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage) {
+func checkRecounted(ctx context.Context, tx pgx.Tx) error {
+	var recounted bool
+	if err := tx.QueryRow(ctx, `select exists (select from search_coverage_counts where kind = $1)`, recountedKind).Scan(&recounted); err != nil {
+		return coverageFailed(ctx, fmt.Errorf("read whether a recount has ended: %w", err))
+	}
+	if !recounted {
+		return errNeverRecounted
+	}
+	return nil
+}
+
+func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage, err error) {
+	var lines bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&lines, nil))
 	window := d.Window.seconds(report.Total.Items)
+	if err == nil {
+		err = logKinds(ctx, log, report, window)
+	}
+	if err != nil {
+		logFailure(ctx, log, err)
+	} else {
+		log.Info(reportDoneLine, "items", report.Total.Items, "current", report.Total.Current,
+			"lacking", report.Total.Lacking, "failed", report.Total.Failed, "window_seconds", window)
+	}
+	_, _ = d.Log.Write(lines.Bytes())
+}
+
+func logKinds(ctx context.Context, log *slog.Logger, report model.SearchCoverage, window int64) error {
 	kinds := countsByKind(&report.Kinds)
-	withoutAge := false
+	var withoutAge error
 	for _, kind := range coverageKinds {
 		counts := kinds[kind]
 		var oldest slog.Attr
@@ -122,26 +143,21 @@ func (d ReportDeps) write(ctx context.Context, report model.SearchCoverage) {
 			oldest = slog.Int64("oldest_lacking_seconds", *age)
 			over = *age > window
 		} else if counts.Lacking > 0 {
-			withoutAge = true
+			withoutAge = errKindWithoutAge
 		}
 		level := slog.LevelInfo
 		if over || counts.Failed > 0 {
 			level = slog.LevelError
 		}
-		d.Logger.LogAttrs(ctx, level, reportKindLine,
+		log.LogAttrs(ctx, level, reportKindLine,
 			slog.String("kind", kind), slog.Int64("items", counts.Items), slog.Int64("current", counts.Current),
 			slog.Int64("lacking", counts.Lacking), slog.Int64("failed", counts.Failed), oldest,
 			slog.Int64("window_seconds", window), slog.Bool("over_window", over))
 	}
-	if withoutAge {
-		d.fail(ctx, errKindWithoutAge)
-		return
-	}
-	d.Logger.Info(reportDoneLine, "items", report.Total.Items, "current", report.Total.Current,
-		"lacking", report.Total.Lacking, "failed", report.Total.Failed, "window_seconds", window)
+	return withoutAge
 }
 
-func (d ReportDeps) fail(ctx context.Context, err error) {
+func logFailure(ctx context.Context, log *slog.Logger, err error) {
 	cause := failureCause(err)
 	attrs := []slog.Attr{slog.String("cause", cause)}
 	if database := store.ReadSQLState(err).PgError(); database != nil {
@@ -150,11 +166,11 @@ func (d ReportDeps) fail(ctx context.Context, err error) {
 	if cause == causeOther {
 		attrs = append(attrs, slog.Any("types", errorTypes(err)))
 	}
-	d.Logger.LogAttrs(ctx, slog.LevelError, reportFailedLine, attrs...)
+	log.LogAttrs(ctx, slog.LevelError, reportFailedLine, attrs...)
 }
 
 func failureCause(err error) string {
-	for _, known := range []error{ErrCoverageTimedOut, ErrCoverageFoldBehind, errNeverRecounted, errKindWithoutAge} {
+	for _, known := range []error{ErrCoverageTimedOut, ErrCoverageFoldBehind, ErrCoverageNotFilled, errNeverRecounted, errKindWithoutAge} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

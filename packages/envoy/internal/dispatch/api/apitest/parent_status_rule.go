@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,6 +19,18 @@ type RuleWrite struct {
 }
 
 func (write RuleWrite) String() string { return write.Method + " " + write.Path }
+
+func CreateUnder(parent, title string) RuleWrite {
+	body := map[string]any{"project": RuleProject, "title": title, "force": true}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	return RuleWrite{http.MethodPost, "/api/v1/issues", body}
+}
+
+func PatchOf(key string, body map[string]any) RuleWrite {
+	return RuleWrite{http.MethodPatch, "/api/v1/issues/" + key, body}
+}
 
 func AwaitNoSettlementOwed(t *testing.T, database *store.Store) {
 	t.Helper()

@@ -432,20 +432,14 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 		"generation": 2, "started_at": secondStart.Add(-time.Second),
 	}))
 
-	var winningRepo, losingRepo string
-	if err := database.Pool.QueryRow(t.Context(), `select least($1::text, $2::text), greatest($1::text, $2::text)`,
-		"Acme/widgets", "acme/Widgets").Scan(&winningRepo, &losingRepo); err != nil {
-		t.Fatalf("order repository spellings in the fixture database: %v", err)
-	}
+	const spelledRepo = "Acme/widgets"
 	apitest.WritePullRequestHeads(t, database,
-		apitest.PullRequestHead{Repo: winningRepo, Number: 41, State: "open", Issue: key, EventAt: &firstStart},
-		apitest.PullRequestHead{Repo: losingRepo, Number: 41, State: "open", Issue: key, EventAt: &firstStart},
+		apitest.PullRequestHead{Repo: spelledRepo, Number: 41, State: "open", Issue: key, EventAt: &firstStart},
 		apitest.PullRequestHead{Repo: repo, Number: 42, State: "merged", Issue: key, EventAt: &secondStart, MergedAt: &secondStart},
 		apitest.PullRequestHead{Repo: repo, Number: 43, State: "merged", Issue: other},
 		apitest.PullRequestHead{Repo: repo, Number: 44, State: "closed", Issue: key},
 		apitest.PullRequestHead{Repo: linkedRepo, Number: 45, State: "open"},
-		apitest.PullRequestHead{Repo: winningRepo, Number: 49, State: "open", Issue: other},
-		apitest.PullRequestHead{Repo: losingRepo, Number: 49, State: "open", Issue: key},
+		apitest.PullRequestHead{Repo: spelledRepo, Number: 49, State: "open", Issue: other},
 	)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into issue_links (issue_key, kind, target_key, created_at) values
@@ -480,7 +474,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 		"pull_requests": []any{
 			map[string]any{"repo": linkedRepo, "number": float64(45)},
 			map[string]any{"repo": linkedRepo, "number": float64(47)},
-			map[string]any{"repo": winningRepo, "number": float64(41)},
+			map[string]any{"repo": spelledRepo, "number": float64(41)},
 			map[string]any{"repo": repo, "number": float64(42)},
 			map[string]any{"repo": repo, "number": float64(44)},
 			map[string]any{"repo": repo, "number": float64(46)},

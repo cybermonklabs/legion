@@ -3,7 +3,6 @@ package core
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,10 +15,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -28,34 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
-
-type adviceAsk struct {
-	ID       string `json:"id"`
-	Question string `json:"question"`
-}
-
-type adviceDeclinedAsk struct {
-	ID       string `json:"id"`
-	Question string `json:"question"`
-	Note     string `json:"note"`
-}
-
-type WriteAdvice struct {
-	IssueStatus             string      `json:"issue_status"`
-	SessionWritesSinceHuman *int        `json:"session_writes_since_human,omitempty" description:"The calling session's messages, comments and asks on this issue since the issue's newest event by a person, counted up to 100: 100 means 100 or more. Merge train acceptance records are excluded, and this field is omitted on a record itself."`
-	YourOpenAsks            []adviceAsk `json:"your_open_asks"`
-	LegionManagedStatus     *bool       `json:"legion_managed_status,omitempty"`
-	*documentBlocks
-	*editBlocks
-	SupersededApproval   *supersededApproval       `json:"superseded_approval,omitempty"`
-	MovedApprovalRequest *movedApprovalRequest     `json:"moved_approval_request,omitempty"`
-	DeclinedAsks         []adviceDeclinedAsk       `json:"declined_asks,omitempty"`
-	Suggestions          *displaymodel.Suggestions `json:"suggestions,omitempty"`
-}
-
-type SuggestionsOnlyAdvice struct {
-	Suggestions *displaymodel.Suggestions `json:"suggestions"`
-}
 
 type adviceQueryError struct {
 	query string
@@ -73,7 +45,7 @@ func (e *adviceQueryError) Unwrap() error {
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
 
 var cadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$`,
+	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
 }
 
 var cadenceRecordLinePattern = regexp.MustCompile(strings.Join(cadenceRecordLineForms, "|"))
@@ -118,8 +90,8 @@ func (s *Server) computeWriteAdvice(
 	appending string,
 	opensAQuestion bool,
 	row *adviceIssueRow,
-) (*WriteAdvice, error) {
-	advice := &WriteAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: status}
+) (*displaymodel.WriteAdvice, error) {
+	advice := &displaymodel.WriteAdvice{YourOpenAsks: []displaymodel.AdviceAsk{}, IssueStatus: status}
 	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
@@ -135,12 +107,12 @@ func (s *Server) computeWriteAdvice(
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
 	rows, err := tx.Query(ctx, `
-		select id::text, question from asks a
-		where issue_key = $1
-		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
-		    or id::text = any(coalesce($5::text[], '{}')))
-		order by created_at, id
+		select a.id::text, a.question from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Author, askrows.Question, askrows.CreatedAt, askrows.NodeOpen)+` a
+		where a.issue_key = $1
+		  and a.author->>'kind' = 'session' and a.author->>'id' = $2
+		  and ((a.node_open and a.id::text <> all(coalesce($3::text[], '{}')))
+		    or a.id::text = any(coalesce($5::text[], '{}')))
+		order by a.created_at, a.id
 		limit $4
 	`, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
 	if err != nil {
@@ -148,7 +120,7 @@ func (s *Server) computeWriteAdvice(
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ask adviceAsk
+		var ask displaymodel.AdviceAsk
 		if err := rows.Scan(&ask.ID, &ask.Question); err != nil {
 			return nil, &adviceQueryError{query: "your_open_asks", err: err}
 		}
@@ -194,8 +166,8 @@ func (s *Server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route
 	return &managed, nil
 }
 
-func (s *Server) declinedAsksAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string) ([]adviceDeclinedAsk, error) {
-	var declined []adviceDeclinedAsk
+func (s *Server) declinedAsksAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string) ([]displaymodel.AdviceDeclinedAsk, error) {
+	var declined []displaymodel.AdviceDeclinedAsk
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, func(read pgx.Tx) error {
 		var err error
 		declined, err = s.readDeclinedAsks(ctx, read, issueKey)
@@ -223,24 +195,23 @@ func declinedAskHead(body string) string {
 
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
-func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]adviceDeclinedAsk, error) {
+func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]displaymodel.AdviceDeclinedAsk, error) {
 	if err := s.runAdviceQueryHook(ctx, tx, "declined_asks"); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `
-		select a.id::text, a.question, coalesce(r.resolution->>'reason', '')
-		from asks a
-		cross join lateral (select `+asks.NodeResolutionOf("a")+` as resolution) r
-		where a.issue_key = $1 and r.`+declinedResolution+`
+		select a.id::text, a.question, coalesce(a.resolution->>'reason', '')
+		from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Question, askrows.CreatedAt, askrows.Resolution)+` a
+		where a.issue_key = $1 and a.`+declinedResolution+`
 		order by a.created_at, a.id
 	`, issueKey)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var declined []adviceDeclinedAsk
+	var declined []displaymodel.AdviceDeclinedAsk
 	for rows.Next() {
-		var ask adviceDeclinedAsk
+		var ask displaymodel.AdviceDeclinedAsk
 		if err := rows.Scan(&ask.ID, &ask.Question, &ask.Note); err != nil {
 			return nil, err
 		}
@@ -271,7 +242,7 @@ func (s *Server) WriteAdvice(
 	status string,
 	appending string,
 	opensAQuestion bool,
-) *WriteAdvice {
+) *displaymodel.WriteAdvice {
 	return s.adviseWrite(ctx, tx, route, issueKey, actor, asks, status, appending, opensAQuestion, nil)
 }
 
@@ -290,7 +261,7 @@ func (s *Server) writeAdviceBefore(
 	status string,
 	row adviceIssueRow,
 	asks adviceAsks,
-) *WriteAdvice {
+) *displaymodel.WriteAdvice {
 	return s.adviseWrite(ctx, tx, route, issueKey, actor, asks, status, "", false, &row)
 }
 
@@ -305,11 +276,11 @@ func (s *Server) adviseWrite(
 	appending string,
 	opensAQuestion bool,
 	row *adviceIssueRow,
-) *WriteAdvice {
+) *displaymodel.WriteAdvice {
 	if actor.Kind != "session" {
-		return &WriteAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: status, SessionWritesSinceHuman: new(int)}
+		return &displaymodel.WriteAdvice{YourOpenAsks: []displaymodel.AdviceAsk{}, IssueStatus: status, SessionWritesSinceHuman: new(int)}
 	}
-	var advice *WriteAdvice
+	var advice *displaymodel.WriteAdvice
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
 		advice, err = s.computeWriteAdvice(ctx, adviceTx, route, issueKey, actor, asks, status, appending, opensAQuestion, row)
@@ -346,7 +317,7 @@ func ReadOnSavepoint(ctx context.Context, tx pgx.Tx, read func(pgx.Tx) error) (r
 	readErr = read(tx)
 	end := "rollback to savepoint " + savepoint + "; release savepoint " + savepoint
 	_, err := tx.Exec(ctx, end)
-	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if store.ReadCancellation(ctx, err) == store.TimedOut {
 		if readErr == nil {
 			readErr = fmt.Errorf("the rollback to the read's savepoint was cancelled, so it ran again: %w", err)
 		}
@@ -361,7 +332,7 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 			return &adviceQueryError{query: "statement_timeout", err: err}
 		}
 		err := read(tx)
-		if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) {
+		if store.ReadSQLState(err).PgError() != nil {
 			return err
 		}
 		if _, resetErr := tx.Exec(ctx, "set local statement_timeout = default"); resetErr != nil && err == nil {
@@ -369,41 +340,6 @@ func ReadUnderBound(ctx context.Context, bound string, read func(pgx.Tx) error) 
 		}
 		return err
 	}
-}
-
-type documentBlocks struct {
-	DecisionBlocks  int              `json:"decision_blocks"`
-	UnparsedOpeners *unparsedOpeners `json:"unparsed_openers,omitempty"`
-}
-
-type unparsedOpeners struct {
-	Count    int      `json:"count"`
-	Examples []string `json:"examples"`
-}
-
-type editBlocks struct {
-	DecisionBlocksAdded int                  `json:"decision_blocks_added"`
-	DecisionBlockChecks []decisionBlockCheck `json:"decision_block_checks,omitempty"`
-}
-
-type decisionBlockCheck struct {
-	BlockID     string                    `json:"block_id"`
-	Question    string                    `json:"question"`
-	Suggestions *displaymodel.Suggestions `json:"suggestions"`
-}
-
-type supersededApproval struct {
-	ApprovedVersion int                      `json:"approved_version"`
-	CarriesVersion  *int                     `json:"carries_version"`
-	Version         int                      `json:"version"`
-	ApprovedBy      string                   `json:"approved_by"`
-	DesignGates     []supersededApprovalGate `json:"design_gates,omitempty"`
-}
-
-type supersededApprovalGate struct {
-	Issue string `json:"issue"`
-	// kept for one release: steps-write-admits
-	Step string `json:"step" enum:"decisions,criteria,spec"`
 }
 
 func (s *Server) supersededApprovalAdvice(
@@ -414,12 +350,12 @@ func (s *Server) supersededApprovalAdvice(
 	issueKey string,
 	artifactID string,
 	version int,
-) *supersededApproval {
+) *displaymodel.SupersededApproval {
 	if review, queued := ledger.PendingReview(artifactID); queued {
 		return supersededBy(&review, version)
 	}
-	var approval *supersededApproval
-	var gates []supersededApprovalGate
+	var approval *displaymodel.SupersededApproval
+	var gates []displaymodel.SupersededApprovalGate
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
 		if approval, err = newestReviewAsApproval(ctx, adviceTx, artifactID, version); err != nil || approval == nil {
@@ -440,7 +376,7 @@ func (s *Server) supersededApprovalAdvice(
 	return approval
 }
 
-func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID string) ([]supersededApprovalGate, error) {
+func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID string) ([]displaymodel.SupersededApprovalGate, error) {
 	rows, err := q.Query(ctx, `
 		select g.issue, g.step
 		from design_gates g
@@ -457,9 +393,9 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 		return nil, fmt.Errorf("read the design gates this document records: %w", err)
 	}
 	defer rows.Close()
-	var gates []supersededApprovalGate
+	var gates []displaymodel.SupersededApprovalGate
 	for rows.Next() {
-		var gate supersededApprovalGate
+		var gate displaymodel.SupersededApprovalGate
 		if err := rows.Scan(&gate.Issue, &gate.Step); err != nil {
 			return nil, err
 		}
@@ -468,7 +404,7 @@ func supersededApprovalGates(ctx context.Context, q store.Queryer, artifactID st
 	return gates, rows.Err()
 }
 
-func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*supersededApproval, error) {
+func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID string, version int) (*displaymodel.SupersededApproval, error) {
 	review, err := docs.NewestReview(ctx, q, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the document's newest review: %w", err)
@@ -476,32 +412,16 @@ func newestReviewAsApproval(ctx context.Context, q store.Queryer, artifactID str
 	return supersededBy(review, version), nil
 }
 
-func supersededBy(review *model.ArtifactReview, version int) *supersededApproval {
+func supersededBy(review *model.ArtifactReview, version int) *displaymodel.SupersededApproval {
 	if review == nil || review.State != "approved" || review.Version != version-1 {
 		return nil
 	}
-	return &supersededApproval{
+	return &displaymodel.SupersededApproval{
 		ApprovedVersion: review.Version,
 		CarriesVersion:  review.CarriesVersion,
 		Version:         version,
 		ApprovedBy:      review.Actor.ID,
 	}
-}
-
-type movedApprovalRequest struct {
-	AskID     string                  `json:"ask_id"`
-	Issue     string                  `json:"issue,omitempty"`
-	Project   string                  `json:"project,omitempty"`
-	Documents []movedApprovalDocument `json:"documents"`
-}
-
-type movedApprovalDocument struct {
-	ArtifactID       string `json:"artifact_id"`
-	Name             string `json:"name"`
-	Primary          bool   `json:"primary"`
-	Role             string `json:"role,omitempty"`
-	RequestedVersion int    `json:"requested_version"`
-	Version          int    `json:"version"`
 }
 
 func (s *Server) movedApprovalRequestAdvice(
@@ -511,8 +431,8 @@ func (s *Server) movedApprovalRequestAdvice(
 	route string,
 	issueKey string,
 	artifactID string,
-) *movedApprovalRequest {
-	var moved *movedApprovalRequest
+) *displaymodel.MovedApprovalRequest {
+	var moved *displaymodel.MovedApprovalRequest
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, ReadUnderBound(ctx, s.boundAdvice(), func(adviceTx pgx.Tx) error {
 		var err error
 		moved, err = readMovedApprovalRequest(ctx, adviceTx, ledger, artifactID)
@@ -525,27 +445,27 @@ func (s *Server) movedApprovalRequestAdvice(
 	return moved
 }
 
-func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger, artifactID string) (*movedApprovalRequest, error) {
+func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger, artifactID string) (*displaymodel.MovedApprovalRequest, error) {
 	ask := ledger.Asks.Approval(artifactID)
 	if ask == nil {
 		var err error
-		if ask, err = docs.OpenApprovalAsk(ctx, q, artifactID); err != nil || ask == nil {
+		if ask, err = asks.OpenRequestUnchecked(ctx, q, artifactID); err != nil || ask == nil {
 			return nil, err
 		}
 	}
 	if ask.State != "open" || ask.Approval == nil {
 		return nil, nil
 	}
-	if !docs.ApprovalAwaitsHandBack(ask.Approval.Documents) {
+	if !asks.AwaitsHandBack(ask.Approval.Documents) {
 		return nil, nil
 	}
 	rows, err := movedApprovalArtifacts(ctx, q, ask.Approval.Documents)
 	if err != nil {
 		return nil, err
 	}
-	moved := &movedApprovalRequest{
+	moved := &displaymodel.MovedApprovalRequest{
 		AskID:     ask.ID,
-		Documents: make([]movedApprovalDocument, 0, len(ask.Approval.Documents)),
+		Documents: make([]displaymodel.MovedApprovalDocument, 0, len(ask.Approval.Documents)),
 	}
 	if lead, ok := rows[ask.Approval.Documents[0].ArtifactID]; ok {
 		if lead.IssueKey != nil {
@@ -555,7 +475,7 @@ func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger
 		}
 	}
 	for _, document := range ask.Approval.Documents {
-		entry := movedApprovalDocument{
+		entry := displaymodel.MovedApprovalDocument{
 			ArtifactID:       document.ArtifactID,
 			Name:             document.Name,
 			RequestedVersion: document.RequestedVersion,
@@ -599,10 +519,10 @@ func movedApprovalArtifacts(
 }
 
 type DocumentWriteAdvice struct {
-	*documentBlocks
-	*editBlocks
-	SupersededApproval   *supersededApproval   `json:"superseded_approval,omitempty"`
-	MovedApprovalRequest *movedApprovalRequest `json:"moved_approval_request,omitempty"`
+	*displaymodel.DocumentBlocks
+	*displaymodel.EditBlocks
+	SupersededApproval   *displaymodel.SupersededApproval   `json:"superseded_approval,omitempty"`
+	MovedApprovalRequest *displaymodel.MovedApprovalRequest `json:"moved_approval_request,omitempty"`
 }
 
 const (
@@ -613,7 +533,7 @@ const (
 
 var typedOpening = regexp.MustCompile(`:{3,}[A-Za-z0-9_-]+\{`)
 
-func readDocumentBlocks(markdown string) *documentBlocks {
+func readDocumentBlocks(markdown string) *displaymodel.DocumentBlocks {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		slog.Warn("dispatch: ask block count failed", "error", docs.LoggedError(err))
@@ -622,8 +542,8 @@ func readDocumentBlocks(markdown string) *documentBlocks {
 	return documentBlocksOf(tree)
 }
 
-func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
-	blocks := &documentBlocks{}
+func documentBlocksOf(tree *pmdoc.Node) *displaymodel.DocumentBlocks {
+	blocks := &displaymodel.DocumentBlocks{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		switch {
 		case pmdoc.TypeWaitsOnPerson(node.Type):
@@ -631,27 +551,27 @@ func documentBlocksOf(tree *pmdoc.Node) *documentBlocks {
 		case node.Type == "code_block":
 			return true
 		}
-		blocks.readOpenersAsText(node)
+		readOpenersAsText(blocks, node)
 		return true
 	})
 	return blocks
 }
 
-func documentBlocksFor(readBack *pmdoc.Node, markdown string) *documentBlocks {
+func documentBlocksFor(readBack *pmdoc.Node, markdown string) *displaymodel.DocumentBlocks {
 	if readBack != nil {
 		return documentBlocksOf(readBack)
 	}
 	return readDocumentBlocks(markdown)
 }
 
-func (blocks *documentBlocks) readOpenersAsText(node *pmdoc.Node) {
+func readOpenersAsText(blocks *displaymodel.DocumentBlocks, node *pmdoc.Node) {
 	var run strings.Builder
 	flush := func() {
 		text := run.String()
 		run.Reset()
 		for _, match := range typedOpening.FindAllStringIndex(text, -1) {
 			if blocks.UnparsedOpeners == nil {
-				blocks.UnparsedOpeners = &unparsedOpeners{Examples: []string{}}
+				blocks.UnparsedOpeners = &displaymodel.UnparsedOpeners{Examples: []string{}}
 			}
 			blocks.UnparsedOpeners.Count++
 			if len(blocks.UnparsedOpeners.Examples) < unparsedOpenerExamples {
@@ -686,39 +606,4 @@ func openerExample(text string, start, end int) string {
 		example = "…" + example
 	}
 	return example
-}
-
-type advisedResponse struct {
-	payload any
-	advice  any
-}
-
-func (response advisedResponse) MarshalJSON() ([]byte, error) {
-	payload, err := json.Marshal(response.payload)
-	if err != nil {
-		return nil, err
-	}
-	if len(payload) < 2 || payload[0] != '{' || payload[len(payload)-1] != '}' {
-		return nil, fmt.Errorf("write advice payload must be a JSON object")
-	}
-	advice, err := json.Marshal(response.advice)
-	if err != nil {
-		return nil, err
-	}
-	key := `"advice":`
-	if len(payload) > 2 {
-		key = "," + key
-	}
-	return slices.Concat(payload[:len(payload)-1], []byte(key), advice, []byte("}")), nil
-}
-
-func WithAdvice(payload any, advice *WriteAdvice) any {
-	if advice == nil {
-		return payload
-	}
-	return advisedResponse{payload: payload, advice: advice}
-}
-
-func withRawAdvice(payload any, advice any) any {
-	return advisedResponse{payload: payload, advice: advice}
 }

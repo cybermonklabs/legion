@@ -54,7 +54,7 @@ type SessionPull struct {
 	sub                          *nats.Subscription
 	sessionID, name, next, inbox string
 	own                          *natsconn.OwnDeliveries
-	request                      []byte
+	request                      sessionPullRequest
 	logger                       *slog.Logger
 	remaining                    int
 	heartbeat                    time.Duration
@@ -74,6 +74,9 @@ type SessionPull struct {
 	heard       time.Time
 	heardServer time.Time
 	serverHeard bool
+	waiting     int
+	answered    bool
+	looked      SessionLook
 
 	flushEnded     func(SessionPullFlushEnd)
 	drainBegun     func()
@@ -171,7 +174,29 @@ func (e SessionPullFlushEnd) String() string {
 	return "unknown"
 }
 
-func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*SessionPull, error) {
+type sessionPullRequest struct {
+	Batch     int           `json:"batch"`
+	Expires   time.Duration `json:"expires"`
+	Heartbeat time.Duration `json:"idle_heartbeat"`
+}
+
+// PullOption changes how a pull starts (SessionConsumers.Pull).
+type PullOption func(*SessionPull)
+
+// PullRequeued has the pull's first request ask for exactly n messages: those that the restart
+// before it had the server put back (SessionConsumerStart.Requeued). The server delivers those
+// without a search of the stream, and a request for more would start one behind them.
+func PullRequeued(n int) PullOption {
+	return func(p *SessionPull) { p.request.Batch = max(n, 1) }
+}
+
+// Pull starts a pull of sessionID's consumer name. Its first request asks for one message, or for
+// what PullRequeued names, so a session that answers nothing normally costs the server no search past
+// its first unread message. Once the session answered a frame of the pull (FrameSent, FrameAnswered),
+// each request asks for sessionPullBatch messages. Until then the pull sends no request while a
+// frame waits for its answer, asks for twice as many after a request that was filled, and for as
+// many again after one that ran out.
+func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string, options ...PullOption) (*SessionPull, error) {
 	if !consumerNameToken(name) {
 		return nil, fmt.Errorf("%w: consumer %q", ErrNoSessionConsumerName, name)
 	}
@@ -181,14 +206,6 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	if err := s.client.connForRequest(ctx); err != nil {
 		return nil, err
 	}
-	request, err := json.Marshal(struct {
-		Batch     int           `json:"batch"`
-		Expires   time.Duration `json:"expires"`
-		Heartbeat time.Duration `json:"idle_heartbeat"`
-	}{Batch: sessionPullBatch, Expires: s.pullExpires, Heartbeat: s.pullHeartbeat})
-	if err != nil {
-		return nil, err
-	}
 	watch := s.client.watchConnection()
 	conn := watch.conn
 	s.pendingMu.Lock()
@@ -196,14 +213,19 @@ func (s *SessionConsumers) Pull(ctx context.Context, sessionID, name string) (*S
 	s.pendingMu.Unlock()
 	p := &SessionPull{
 		watch: watch, sessionID: sessionID, name: name, next: consumerAPI("MSG.NEXT", name), inbox: conn.NewInbox(),
-		request: request, logger: s.logger, heartbeat: s.pullHeartbeat,
+		request: sessionPullRequest{Batch: 1, Expires: s.pullExpires, Heartbeat: s.pullHeartbeat},
+		logger:  s.logger, heartbeat: s.pullHeartbeat,
 		clock: cmp.Or(s.pullClock, clock.Real()), wake: make(chan struct{}, 1), flushEnded: flushEnded, drainBegun: drainBegun, beforeNextPull: beforeNextPull,
 		observer: observer,
+	}
+	for _, option := range options {
+		option(p)
 	}
 	if observer != nil {
 		p.origin, _ = PullOriginOf(ctx)
 	}
 	p.own = natsconn.NewOwnDeliveries(Stream, name, s.logger.With(slog.String("session_id", sessionID)), p.clock)
+	var err error
 	if p.sub, err = conn.Subscribe(p.inbox, p.receive); err != nil {
 		return nil, err
 	}
@@ -226,12 +248,70 @@ func (p *SessionPull) receive(msg *nats.Msg) {
 	p.heardServer, p.serverHeard = p.heard, true
 	if status != pullStatusHeartbeat {
 		p.queue = append(p.queue, msg)
+	} else if look, told := sessionLookOf(msg.Header); told {
+		p.looked = look
 	}
 	p.mu.Unlock()
+	p.wakeNext()
+}
+
+func (p *SessionPull) wakeNext() {
 	select {
 	case p.wake <- struct{}{}:
 	default:
 	}
+}
+
+// FrameSent tells the pull that the session is sent a frame of a message the pull handed on. Until
+// the session has answered a frame of the pull, the pull sends no request while a frame waits for its
+// answer (FrameAnswered), and it sets no limit to that wait: a relay ends the pull at its receipt
+// deadline.
+func (p *SessionPull) FrameSent() {
+	p.mu.Lock()
+	p.waiting++
+	p.mu.Unlock()
+}
+
+// FrameAnswered tells the pull of the first answer to a frame that FrameSent told it of. An answer
+// the listener gave for the session, withheld, ends the frame's wait and is no answer of the session.
+func (p *SessionPull) FrameAnswered(withheld bool) {
+	p.mu.Lock()
+	p.waiting--
+	p.answered = p.answered || !withheld
+	p.mu.Unlock()
+	p.wakeNext()
+}
+
+func (p *SessionPull) holdsRequest() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.answered && p.waiting > 0
+}
+
+func (p *SessionPull) awaitAnswer(ctx context.Context) error {
+	for p.holdsRequest() {
+		if p.watch.lost() {
+			return p.lostErr()
+		}
+		if p.beforeWait != nil {
+			p.beforeWait()
+		}
+		select {
+		case <-p.wake:
+		case <-p.watch.life:
+		case <-p.watch.changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// Looked is what the pull's last idle heartbeat said, and zero before the first one.
+func (p *SessionPull) Looked() SessionLook {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.looked
 }
 
 const (
@@ -265,21 +345,30 @@ func (p *SessionPull) pull(ctx context.Context) error {
 	p.requests++
 	p.mu.Lock()
 	p.heard = p.clock.Now()
+	if p.answered {
+		p.request.Batch = sessionPullBatch
+	}
 	p.mu.Unlock()
-	err := Reconnecting(p.watch.conn.PublishRequest(p.next, p.inbox, p.request))
+	body, err := json.Marshal(p.request)
+	if err == nil {
+		err = Reconnecting(p.watch.conn.PublishRequest(p.next, p.inbox, body))
+	}
 	if p.observer != nil {
 		p.observer.RequestSent(request, err)
 	}
 	if err != nil {
 		return err
 	}
-	p.remaining = sessionPullBatch
+	p.remaining = p.request.Batch
 	return nil
 }
 
 func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 	for {
 		if p.remaining == 0 {
+			if err := p.awaitAnswer(ctx); err != nil {
+				return SessionMessage{}, err
+			}
 			if p.beforeNextPull != nil {
 				p.beforeNextPull(p.sessionID)
 			}
@@ -293,7 +382,9 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		}
 		switch status, description := pullStatus(msg); {
 		case status == "":
-			p.remaining--
+			if p.remaining--; p.remaining == 0 {
+				p.request.Batch = min(2*p.request.Batch, sessionPullBatch)
+			}
 			return sessionMessageOf(msg)
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			p.remaining = 0

@@ -109,8 +109,12 @@ func TestAWorkerAloneRunsTheVersionPassAndWaitsForAnAPIProcessThatReadsNoDelta(t
 	}
 	awaitDeltas("the worker to write the delta it held back", 1, 2)
 
+	const sweepFinished = `msg="dispatch: version pass sweep finished"`
+	worker.awaitLog(t, sweepFinished)
+
 	for _, role := range []string{"api", "rooms"} {
-		for _, line := range []string{versionPassCall, versionPassWaiting, `msg="dispatch: version pass sweep finished"`} {
+		stopRepairBoot(t, servers[role])
+		for _, line := range []string{versionPassCall, versionPassWaiting, sweepFinished} {
 			if servers[role].logged(line) {
 				t.Errorf("the %s process logged a call of the version pass (%s):\n%s", role, line, servers[role].Output.String())
 			}
@@ -131,6 +135,7 @@ func TestOnlyAProcessThatWouldRunTheVersionPassLogsItsDeferral(t *testing.T) {
 		if slices.Contains(started, jobs[jobVersionPass].name) {
 			t.Errorf("the %s process started the version pass with DISPATCH_VERSION_PASS=off; its jobs: %q", role, started)
 		}
+		stopRepairBoot(t, process)
 		if lines := process.logLines(versionPassDeferral); len(lines) != want {
 			t.Errorf("the %s process logged the deferral %d times, want %d:\n%s", role, len(lines), want, process.Output.String())
 		}

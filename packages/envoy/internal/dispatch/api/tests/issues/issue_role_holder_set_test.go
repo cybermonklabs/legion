@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -177,7 +178,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			t.Fatalf("make ses-z the older holder: %v", err)
 		}
 		clearLegacyRoleHolderFold(t, database, issue)
-		want := api.IssueRoleHoldersForTest{Issue: issue, Holders: []api.IssueRoleHolderRecordForTest{
+		want := api.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 			{Role: "tester", Session: "ses-a", RecordedAt: published.Holders[0].RecordedAt},
 		}}
 		for _, path := range []string{
@@ -210,7 +211,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			t.Fatalf("the two changing publications appended %d events, want two: %+v", len(changes), changes)
 		}
 		change := changes[1]
-		wantPrevious := api.IssueRoleHoldersForTest{Issue: issue, Holders: []api.IssueRoleHolderRecordForTest{
+		wantPrevious := api.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 			{Role: "tester", Session: "ses-a", RecordedAt: before.Holders[0].RecordedAt},
 		}}
 		if previous := (api.IssueRoleHoldersForTest{Issue: change.Payload.Key, Holders: change.Payload.PreviousHolders}); !testserver.SameRoleHolderAnswer(previous, wantPrevious) {
@@ -255,7 +256,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 				if legacy := apitest.ReadStoredRoleHolders(t, database, issue); len(legacy) != 0 {
 					t.Fatalf("the legacy copy holds %+v after the drift, want no rows", legacy)
 				}
-				want := api.IssueRoleHoldersForTest{Issue: issue, Holders: []api.IssueRoleHolderRecordForTest{
+				want := api.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 					{Role: "architect", Session: "ses-o", RecordedAt: set.Holders[0].RecordedAt},
 				}}
 				beforeEvents := roleHolderEvents(t, handler, issue)
@@ -349,7 +350,8 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 
 // A mixed roll can leave a session in the by-session set with no row in the legacy fold: an older
 // writer deletes the fold's winner, and the mirror removes only that session from the new table.
-// Both v2 routes repair the copy when the remaining set is republished. The legacy assertions read
+// Both v2 routes repair the copy when the remaining set is republished, and the repair, which
+// changes no pair of the answered fold, leaves the set's revision. The legacy assertions read
 // issue_role_holders by SQL, because the v1 GET answers the by-session fold.
 func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 	t.Parallel()
@@ -384,6 +386,7 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 				t.Fatalf("the by-session set holds %+v after the drift, want ses-o alone", set.Holders)
 			}
 
+			revision, _ := storedRevisionRow(t, database, issue)
 			response := apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+tc.route,
 				map[string]any{"holders": tc.body, "actor": apitest.DaemonSessionOf("ACME")})
 			if response.Code != http.StatusOK {
@@ -391,6 +394,9 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
 			}
 			testserver.RequireStoredRoleHolders(t, apitest.ReadStoredRoleHolders(t, database, issue),
 				[]api.IssueRoleHolderForTest{{Role: "architect", Session: "ses-o"}})
+			if repaired, _ := storedRevisionRow(t, database, issue); repaired != revision {
+				t.Errorf("%s's repair of the copy moved the revision from %d to %d, want it kept", tc.name, revision, repaired)
+			}
 		})
 	}
 }

@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"context"
 	"slices"
+	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -20,6 +21,18 @@ var (
 
 func StackLendingOf(s Snapshot) []deliveryrank.StackLending {
 	return newWindow(s).stackLending()
+}
+
+// AddBotRefusal adds refusal, which holds for each pull request holds answers true, after the
+// merge bot's refusals (BotRefuses) until the test ends, for the tests that show that each caller
+// of BotRefuses asks it. A test that calls it must not run in parallel with others.
+func AddBotRefusal(t testing.TB, refusal BotRefusal, holds func(PullRequest) bool) {
+	kept := botRefusals
+	botRefusals = append(slices.Clone(kept), struct {
+		refusal BotRefusal
+		holds   func(PullRequest) bool
+	}{refusal, holds})
+	t.Cleanup(func() { botRefusals = kept })
 }
 
 // EvaluateJudged is Evaluate without render's publication of a base-settled run as a conflict
@@ -107,6 +120,18 @@ func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time
 
 func SeedConflictAnswers(e *Evaluator, repo, base string, answers Answers) {
 	e.memo(repo, base).answers = answers
+}
+
+// PeerReadDeferred is, by pull request number, whether the window gives the pull request a wait
+// for a peer's read (judgement.peerReadOnly), which sets its PeerReadUntil, for those tests.
+func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
+	deferred := map[int]bool{}
+	for _, h := range Evaluate(s, a).Heads {
+		for _, v := range h.PullRequests {
+			deferred[v.Number] = v.peerReadOnly
+		}
+	}
+	return deferred
 }
 
 // Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.

@@ -8,6 +8,8 @@
 . "$root/scripts/e2e/lib/merge-base.sh"
 # shellcheck source-path=SCRIPTDIR source=go-tests-passed.sh
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
+# shellcheck source-path=SCRIPTDIR source=nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 fail() { printf 'FAIL %s: %s\n' "$stage" "$*" >&2; exit 1; }
 
@@ -111,7 +113,7 @@ dispatch_live_test() {
       DISPATCH_TEST_HEAD_BIN="$dispatch_bin" \
       DISPATCH_TEST_BASE_BIN="$base_bin" \
       TMPDIR="$work/tmp" \
-      go -C "$root/packages/envoy" test -tags e2e -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
+      go -C "$root/packages/envoy" test $(nats_server_stamp "$root/packages/envoy") -tags e2e,testhooks -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
   ) || fail "go test or its log writer exited $?"
   missing=$(go_tests_passed "$log" "$run_test") || fail "$missing printed no --- PASS line"
   run_end

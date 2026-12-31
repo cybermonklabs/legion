@@ -16,6 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+const (
+	TaskFormTask = "- [x] <!-- -->\n  # KEEP\n"
+	TaskFormHead = TaskFormTask + "\n"
+)
+
 func TreesRequest(t *testing.T, handler http.Handler, target string, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
@@ -234,4 +239,20 @@ func HighlightedText(t *testing.T, tree json.RawMessage) []string {
 	}
 	walk(root)
 	return found
+}
+
+func DrawnTask(node SnippetNode) (*SnippetNode, bool) {
+	var task *SnippetNode
+	html := node.Type == "html"
+	if _, boxed := node.Attrs["checked"].(bool); node.Type == "list_item" && boxed {
+		task = &node
+	}
+	for _, child := range node.Content {
+		held, holds := DrawnTask(child)
+		if task == nil {
+			task = held
+		}
+		html = html || holds
+	}
+	return task, html
 }

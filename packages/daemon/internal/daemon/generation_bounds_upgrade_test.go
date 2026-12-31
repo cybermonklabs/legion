@@ -58,7 +58,9 @@ func TestTheGenerationBoundsUpgradeLetsTheSettleEndAStaleRun(t *testing.T) {
 	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
 		t.Fatalf("the boot on this release applied %d migrations, %v; want the generation bounds and retained task history", applied, err)
 	}
-	const stale = `select concat_ws(' ', generation, run) from retained_runs where issue = $1 and task = 'default' and kind = 'step' and place = 2`
+	// The seed writes a run of the issue's own generation 2 at that step too: the backfilled run is the one below it.
+	const stale = `select concat_ws(' ', generation, run) from retained_runs
+		where issue = $1 and task = 'default' and kind = 'step' and place = 2 and generation < 2`
 	var moved string
 	if err := pool.QueryRow(ctx, stale, key).Scan(&moved); err != nil || moved != "1 open" {
 		t.Fatalf("the backfilled run after the boot = %q (%v), want %q: the upgrade moves it to generation 1 and leaves it open", moved, err, "1 open")

@@ -2,9 +2,11 @@ package cmdtest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -80,6 +82,8 @@ type Command struct {
 	Target string
 	Flags  []string
 	Env    []string
+
+	goCommand string
 }
 
 var built sync.Map
@@ -203,16 +207,12 @@ func StartBuild(c Command) func() {
 	if _, configured, _ := prebuiltCommand(c); configured {
 		return func() {}
 	}
-	copyEnv := c.Env != nil
 	c, overlay, binary, err := buildEntry(c)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cmdtest: early build %s not started: %v\n", c.Name, err)
 		return func() {}
 	}
 	c.Flags = slices.Clone(c.Flags)
-	if copyEnv {
-		c.Env = slices.Clone(c.Env)
-	}
 	do := func() {
 		binary.once.Do(func() {
 			started := time.Now()
@@ -245,14 +245,93 @@ func buildEntry(c Command) (Command, string, *builtBinary, error) {
 	if c.Env == nil {
 		c.Env = os.Environ()
 	}
+	c.Env = append(buildEnv(c.Env), "PWD="+c.Dir)
+	goCommand, err := exec.LookPath("go")
+	if err != nil {
+		return c, "", nil, err
+	}
+	c.goCommand = goCommand
 	overlay := os.Getenv("ENVOY_TEST_GO_OVERLAY")
-	parts := append([]string{c.Name, c.Dir, c.Target, overlay, strconv.Itoa(len(c.Flags))}, c.Flags...)
+	parts := append([]string{c.Name, c.Dir, c.Target, overlay, c.goCommand, strconv.Itoa(len(c.Flags))}, c.Flags...)
 	key := strings.Join(append(parts, c.Env...), "\x00")
 	entry, _ := built.LoadOrStore(key, &builtBinary{})
 	return c, overlay, entry.(*builtBinary), nil
 }
 
+func buildEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		return strings.HasPrefix(entry, "DISPATCH_") || strings.HasPrefix(entry, "ENVOY_") || strings.HasPrefix(entry, "CMD_DISPATCH_") ||
+			strings.HasPrefix(entry, "PWD=")
+	})
+}
+
+const sharedBinariesEnv = "ENVOY_TEST_SHARED_BINARIES"
+
+type sharedBinary struct {
+	Name   string            `json:"name"`
+	Dir    string            `json:"dir"`
+	Target string            `json:"target"`
+	Flags  []string          `json:"flags"`
+	Env    map[string]string `json:"env"`
+	Unread []string          `json:"unread"`
+	Path   string            `json:"path"`
+}
+
+func (b sharedBinary) builtWith(goCommand string, env []string) bool {
+	if first, _, _ := strings.Cut(b.Env["PATH"], string(filepath.ListSeparator)); filepath.Join(first, "go") != goCommand {
+		return false
+	}
+	theirs, ours := maps.Clone(b.Env), make(map[string]string, len(env))
+	for _, entry := range env {
+		name, value, _ := strings.Cut(entry, "=")
+		ours[name] = value
+	}
+	for _, name := range b.Unread {
+		delete(theirs, name)
+		delete(ours, name)
+	}
+	return maps.Equal(theirs, ours)
+}
+
+func sharedPath(c Command, overlay string) (string, error) {
+	raw, set := os.LookupEnv(sharedBinariesEnv)
+	if !set || overlay != "" {
+		return "", nil
+	}
+	var binaries []sharedBinary
+	if err := json.Unmarshal([]byte(raw), &binaries); err != nil {
+		return "", fmt.Errorf("parse %s: %w", sharedBinariesEnv, err)
+	}
+	path := ""
+	for _, binary := range binaries {
+		if binary.Flags == nil || binary.Env == nil {
+			return "", fmt.Errorf("%s names %q without its flags or its environment", sharedBinariesEnv, binary.Name)
+		}
+		if binary.Name != c.Name || binary.Dir != c.Dir || cmp.Or(binary.Target, ".") != cmp.Or(c.Target, ".") ||
+			!slices.Equal(binary.Flags, c.Flags) || !binary.builtWith(c.goCommand, c.Env) {
+			continue
+		}
+		if path != "" {
+			return "", fmt.Errorf("%s names %q with flags %q more than once", sharedBinariesEnv, c.Name, c.Flags)
+		}
+		if info, err := os.Stat(binary.Path); err != nil || !info.Mode().IsRegular() || !filepath.IsAbs(binary.Path) {
+			return "", fmt.Errorf("%s names %q for %q, which is no file with an absolute path", sharedBinariesEnv, binary.Path, c.Name)
+		}
+		path = binary.Path
+	}
+	return path, nil
+}
+
 func runBuild(c Command, overlay string, niced bool) (string, string) {
+	var err error
+	if c.Flags, err = stampedFlags(c.Flags); err != nil {
+		return "", err.Error()
+	}
+	if path, err := sharedPath(c, overlay); err != nil {
+		return "", err.Error()
+	} else if path != "" {
+		return path, ""
+	}
 	buildCount.Lock()
 	buildCount.n++
 	dir := filepath.Join(builds, strconv.Itoa(buildCount.n))
@@ -261,7 +340,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", err.Error()
 	}
 	binary := filepath.Join(dir, c.Name)
-	args := []string{"build", "-buildvcs=false", "-o", binary}
+	args := []string{"build", "-o", binary}
 	if overlay != "" {
 		args = append(args, "-overlay", overlay)
 	}
@@ -271,10 +350,10 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		target = "."
 	}
 	args = append(args, target)
-	name := "go"
+	name := c.goCommand
 	if niced {
 		if nice, err := exec.LookPath("nice"); err == nil {
-			name, args = nice, append([]string{"-n", "19", "go"}, args...)
+			name, args = nice, append([]string{"-n", "19", c.goCommand}, args...)
 		}
 	}
 	ctx := context.Background()
@@ -289,7 +368,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	_, err := testgo.Output(cmd)
+	_, err = testgo.Output(cmd)
 	if cmd.Process != nil {
 		procgroup.KillLeft(cmd.Process.Pid)
 	}
@@ -300,6 +379,44 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		return "", fmt.Sprintf("%v (go build in %s)", err, cmd.Dir)
 	}
 	return binary, ""
+}
+
+const stampHelper = "packages/envoy/scripts/nats-server-stamp.sh"
+
+func stampedFlags(flags []string) ([]string, error) {
+	var linker, rest []string
+	for i := 0; i < len(flags); i++ {
+		if value, joined := strings.CutPrefix(flags[i], "-ldflags="); joined {
+			linker = append(linker, value)
+		} else if flags[i] == "-ldflags" && i+1 < len(flags) {
+			i++
+			linker = append(linker, flags[i])
+		} else {
+			rest = append(rest, flags[i])
+		}
+	}
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return nil, err
+	}
+	helper := ""
+	for at := dir; helper == ""; {
+		if _, err := os.Stat(filepath.Join(at, stampHelper)); err == nil {
+			helper = filepath.Join(at, stampHelper)
+		} else if parent := filepath.Dir(at); parent != at {
+			at = parent
+		} else {
+			return nil, fmt.Errorf("no %s above %s, so the build cannot take the stamp rule's flags", stampHelper, dir)
+		}
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command("bash", append([]string{helper}, linker...)...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w: %s", stampHelper, err, strings.TrimSpace(stderr.String()))
+	}
+	return append(strings.Split(strings.TrimSpace(string(out)), "\n"), rest...), nil
 }
 
 type Process struct {

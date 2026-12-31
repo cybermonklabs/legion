@@ -65,6 +65,9 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 			if err != nil {
 				return nil, err
 			}
+			if err := w.pinToSend(); err != nil {
+				return nil, err
+			}
 			return w.writeMessage(msg)
 		})
 	})

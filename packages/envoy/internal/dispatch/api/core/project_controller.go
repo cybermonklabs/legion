@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 type ProjectControllerInput struct {
@@ -42,14 +44,17 @@ func lockProjectStatusControllerMatch(ctx context.Context, q Queryer, writer Iss
 }
 
 func projectP0ControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
 }
 
 func LockProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
 }
 
 func readProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
 }
 
@@ -114,7 +119,7 @@ func controllerSessionInput(r *http.Request, field string, raw json.RawMessage) 
 		return nil, false
 	}
 	if session != nil {
-		WarnOfALoneCR(r, field, *session)
+		apiform.WarnLoneCR(r.Context(), field, *session)
 		trimmed := strings.TrimSpace(*session)
 		if trimmed == "" || trimmed != *session {
 			return nil, false

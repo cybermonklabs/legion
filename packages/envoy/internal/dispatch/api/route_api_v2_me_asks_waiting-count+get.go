@@ -26,6 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			TaggedAtV1: "Every page reads this count again on each ask event and on focus, and most reads find it as " +
 				"it was: a read that names the tag of the count it holds is answered 304 with no body.",
 		},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

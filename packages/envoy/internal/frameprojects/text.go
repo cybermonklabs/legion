@@ -16,6 +16,13 @@ import (
 // ErrDispatchProjectUnread identifies a Dispatch message whose text places it in no project.
 var ErrDispatchProjectUnread = errors.New("the project of the Dispatch message cannot be read")
 
+// The two events that say which projects they are of in a member for the listener alone
+// (contracts.ListenerFields).
+const (
+	UndeliveredEventType = "role.undelivered"
+	CheckStateEventType  = "check.state_changed"
+)
+
 // Text is one reading of a message's text. A field that two readers can read differently is empty,
 // and its error is roleframe.ErrAmbiguousKey or roleframe.ErrPrototypeKey.
 type Text struct {
@@ -33,11 +40,10 @@ type Text struct {
 
 	// Event is the event of a message whose source is Dispatch, and Delivery how it is delivered to
 	// one session. Both are nil for every other message.
-	Event    map[string]json.RawMessage
-	Delivery json.RawMessage
-	// Owner is the project of the event. Child is that of the issue that a child event tells its
-	// parent of, where it is another one: such an event is of both.
-	Owner, Child string
+	Event         map[string]json.RawMessage
+	Delivery      json.RawMessage
+	Owner, Second string
+	Undelivered   []string
 	// EventErr says why a Dispatch message has no Owner.
 	EventErr error
 }
@@ -61,7 +67,7 @@ func (t *Text) readEvent() {
 		return
 	}
 	if t.Event != nil {
-		t.Owner, t.Child, t.EventErr = dispatchEventProjects(t.Event)
+		t.Owner, t.Second, t.Undelivered, t.EventErr = dispatchEventProjects(t.Event)
 	}
 	if t.EventErr == nil && t.Owner == "" {
 		t.EventErr = ErrDispatchProjectUnread
@@ -93,29 +99,38 @@ func dispatchFrameEvent(data []byte) (event map[string]json.RawMessage, delivery
 	return event, delivery, nil
 }
 
-func dispatchEventProjects(event map[string]json.RawMessage) (owner, child string, err error) {
+func dispatchEventProjects(event map[string]json.RawMessage) (owner, second string, undelivered []string, err error) {
 	owner, issueKey := roleframe.JSONText(event["project"]), roleframe.JSONText(event["issue_key"])
 	if issueKey != "" {
 		issueProject, ok := contracts.IssueProject(issueKey)
 		if !ok || (owner != "" && owner != issueProject) {
-			return "", "", ErrDispatchProjectUnread
+			return "", "", nil, ErrDispatchProjectUnread
 		}
 		owner = issueProject
 	}
-	if contracts.IsDispatchChildEvent(roleframe.JSONText(event["type"])) {
-		fields, err := roleframe.JSONObject(event["payload"])
-		if err != nil {
-			return "", "", err
-		}
-		childProject, ok := contracts.IssueProject(roleframe.JSONText(fields[contracts.DispatchChildKeyField]))
-		if !ok || issueKey == "" {
-			return "", "", ErrDispatchProjectUnread
-		}
-		if childProject != owner {
-			child = childProject
-		}
+	kind := roleframe.JSONText(event["type"])
+	field := contracts.DispatchSecondIssueField(kind)
+	if field == "" && kind != UndeliveredEventType {
+		return owner, "", nil, nil
 	}
-	return owner, child, nil
+	fields, err := roleframe.JSONObject(event["payload"])
+	if err != nil {
+		return "", "", nil, err
+	}
+	if kind == UndeliveredEventType {
+		if raw := fields[contracts.UndeliveredProjectsField]; raw != nil && json.Unmarshal(raw, &undelivered) != nil {
+			return "", "", nil, ErrDispatchProjectUnread
+		}
+		return owner, "", undelivered, nil
+	}
+	project, ok := contracts.IssueProject(roleframe.JSONText(fields[field]))
+	if !ok || issueKey == "" {
+		return "", "", nil, ErrDispatchProjectUnread
+	}
+	if project != owner {
+		second = project
+	}
+	return owner, second, nil, nil
 }
 
 // EventProjects returns the projects of the message's Dispatch event, and none for a message of
@@ -131,8 +146,8 @@ func (t Text) EventProjects() ([]string, error) {
 	if t.Owner != "" && t.Owner != contracts.NoProject {
 		named = append(named, t.Owner)
 	}
-	if t.Child != "" {
-		named = append(named, t.Child)
+	if t.Second != "" {
+		named = append(named, t.Second)
 	}
 	return named, nil
 }
@@ -144,7 +159,10 @@ func (t Text) EventProjects() ([]string, error) {
 // read (roleframe.ErrUnreadable), and by default for a person's direct message to a session, for a
 // post to one session that a later Dispatch build writes as a comment with no issue and no
 // document, and for Dispatch's announcement of its start (ErrDispatchProjectUnread): those three
-// are of no project, but only the subject and the reader show it, which the text does not name.
+// are of no project, but only the subject and the reader show it, which the text does not name. A
+// Dispatch record whose project and issue key disagree is of the project of the private subject it
+// is stored on, where it has one, and the text does not show where it is stored
+// (ErrDispatchProjectUnread).
 func (t Text) Projects() ([]string, error) {
 	switch {
 	case t.TopicErr != nil:

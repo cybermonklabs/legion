@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestSubjectsCaptureMatchesByNATSWildcardRules(t *testing.T) {
@@ -54,8 +55,8 @@ func TestTokensOverlapAnswersAsSubjectsOverlap(t *testing.T) {
 	grow("", 3)
 	for _, a := range subjects {
 		for _, b := range subjects {
-			if tokens, whole := tokensOverlap(strings.Split(a, "."), strings.Split(b, ".")), subjectsOverlap(a, b); tokens != whole {
-				t.Fatalf("%q and %q: tokensOverlap = %t, subjectsOverlap = %t; want one answer", a, b, tokens, whole)
+			if tokens, whole := TokensOverlap(strings.Split(a, "."), strings.Split(b, ".")), subjectsOverlap(a, b); tokens != whole {
+				t.Fatalf("%q and %q: TokensOverlap = %t, subjectsOverlap = %t; want one answer", a, b, tokens, whole)
 			}
 		}
 	}
@@ -64,8 +65,8 @@ func TestTokensOverlapAnswersAsSubjectsOverlap(t *testing.T) {
 func TestNoSubjectOfTheListenersDurableOrStreamReachesAList(t *testing.T) {
 	t.Parallel()
 	for _, subject := range slices.Concat(StreamSubjects(), StreamCarriedSubjects()) {
-		if subjectsOverlap(subject, ListTopicPrefix+">") {
-			t.Errorf("%s reaches the lists under %s, which only the read service and fan-out read", subject, ListTopicPrefix)
+		if subjectsOverlap(subject, native.SessionListPrefix+">") {
+			t.Errorf("%s reaches the lists under %s, which only the read service and fan-out read", subject, native.SessionListPrefix)
 		}
 	}
 }

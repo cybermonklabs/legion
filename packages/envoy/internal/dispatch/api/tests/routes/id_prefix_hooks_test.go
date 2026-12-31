@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // A route's ID names the 404 that route answers for an id of its kind it does not hold - a route
@@ -87,7 +88,7 @@ func everyResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T, table []core.A
 	}
 
 	t.Run("/api/v2", func(t *testing.T) {
-		tour := testserver.NewRouteTour(t).Walking(table)
+		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		steps := testserver.TourSteps()
 		stepOf := func(name, param string) (testserver.TourStep, bool) {
 			var first *testserver.TourStep

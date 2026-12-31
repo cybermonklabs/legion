@@ -12,16 +12,16 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func unsubscribeEvent(typ string, actor model.Actor, more map[string]any) model.Event {
-	payload := map[string]any{
-		"session_id": "planner",
-		"by":         actor,
-		"topics":     []any{"notifications.dispatch.issue.T-1.>"},
-	}
-	for key, value := range more {
-		payload[key] = value
-	}
-	return model.Event{Type: typ, Actor: actor, Payload: payload}
+func unsubscribeEvent(kind model.EventPayload[model.SubscriptionRemovedEventPayload], actor model.Actor) model.Event {
+	return kind.New(model.Event{}, actor, model.SubscriptionRemovedEventPayload{
+		SessionID: "planner", By: actor, Topics: []string{"notifications.dispatch.issue.T-1.>"},
+	})
+}
+
+func halfDoneUnsubscribe(actor model.Actor) model.Event {
+	return model.SubscriptionRemoveRequested.New(model.Event{}, actor, model.SubscriptionRemovedEventPayload{
+		SessionID: "planner", By: actor, Topics: []string{"notifications.dispatch.issue.T-1.>"}, Pending: true,
+	})
 }
 
 func sentOfEvent(t *testing.T, rig *roleRig, id int64) []contracts.Envelope {
@@ -64,7 +64,8 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
 		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
 	}
-	document := []string{documentTopicPrefix + "TT.plan.subscription.removed"}
+	document := []string{"notifications.dispatch.document.TT.plan.subscription.removed"}
+	const pendingIsFalse = "a request that says pending is false"
 	planner, route := contracts.LegacyAgentSubject("planner"), contracts.LegacyAgentSubject("router")
 	for _, tc := range []struct {
 		name       string
@@ -72,17 +73,17 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		onDocument bool
 		want       []string
 	}{
-		{"a person's request", unsubscribeEvent("subscription.remove_requested", person, nil), false, append(slices.Clone(issue), route, planner)},
-		{"the session's own request", unsubscribeEvent("subscription.remove_requested", itself, nil), false, append(slices.Clone(issue), planner)},
-		{"another session's request", unsubscribeEvent("subscription.remove_requested", another, nil), false, append(slices.Clone(issue), planner)},
-		{"a session's request under the person scope", unsubscribeEvent("subscription.remove_requested", underPersonScope, nil), false, append(slices.Clone(issue), route, planner)},
-		{"a request that says pending is false", unsubscribeEvent("subscription.remove_requested", itself, map[string]any{"pending": false}), false, append(slices.Clone(issue), planner)},
-		{"a person's request on a project document", unsubscribeEvent("subscription.remove_requested", person, nil), true, append(slices.Clone(document), planner)},
-		{"the session's own request on a project document", unsubscribeEvent("subscription.remove_requested", itself, nil), true, append(slices.Clone(document), planner)},
-		{"an older build's half-done request", unsubscribeEvent("subscription.remove_requested", person, map[string]any{"pending": true}), false, nil},
-		{"a removal that a person stored", unsubscribeEvent("subscription.removed", person, nil), false, append(slices.Clone(issue), route, planner)},
-		{"a removal that the session stored", unsubscribeEvent("subscription.removed", itself, nil), false, issue},
-		{"a removal that another session stored", unsubscribeEvent("subscription.removed", another, nil), false, issue},
+		{"a person's request", unsubscribeEvent(model.SubscriptionRemoveRequested, person), false, append(slices.Clone(issue), route, planner)},
+		{"the session's own request", unsubscribeEvent(model.SubscriptionRemoveRequested, itself), false, append(slices.Clone(issue), planner)},
+		{"another session's request", unsubscribeEvent(model.SubscriptionRemoveRequested, another), false, append(slices.Clone(issue), planner)},
+		{"a session's request under the person scope", unsubscribeEvent(model.SubscriptionRemoveRequested, underPersonScope), false, append(slices.Clone(issue), route, planner)},
+		{pendingIsFalse, unsubscribeEvent(model.SubscriptionRemoveRequested, itself), false, append(slices.Clone(issue), planner)},
+		{"a person's request on a project document", unsubscribeEvent(model.SubscriptionRemoveRequested, person), true, append(slices.Clone(document), planner)},
+		{"the session's own request on a project document", unsubscribeEvent(model.SubscriptionRemoveRequested, itself), true, append(slices.Clone(document), planner)},
+		{"an older build's half-done request", halfDoneUnsubscribe(person), false, nil},
+		{"a removal that a person stored", unsubscribeEvent(model.SubscriptionRemoved, person), false, append(slices.Clone(issue), route, planner)},
+		{"a removal that the session stored", unsubscribeEvent(model.SubscriptionRemoved, itself), false, issue},
+		{"a removal that another session stored", unsubscribeEvent(model.SubscriptionRemoved, another), false, issue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -95,8 +96,13 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 				event.IssueKey = new("T-1")
 			}
 			event = appendEvent(t, rig.database, rig.broker, event)
+			if tc.name == pendingIsFalse {
+				if _, err := rig.database.Pool.Exec(t.Context(), `update events set payload = payload || '{"pending": false}' where id = $1`, event.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			after := appendEvent(t, rig.database, rig.broker, model.Event{
-				IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: map[string]any{},
+				IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: model.IssueEventPayload{},
 			})
 			deps := rig.deps()
 			deps.Listen = rig.database.Pool.Listener
@@ -112,14 +118,16 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 			var topics []string
 			for _, item := range sentOfEvent(t, rig, event.ID) {
 				topics = append(topics, item.Topic)
-				var sent model.Event
+				var sent struct {
+					Type    string                                `json:"type"`
+					Payload model.SubscriptionRemovedEventPayload `json:"payload"`
+				}
 				if err := json.Unmarshal([]byte(item.Payload), &sent); err != nil {
 					t.Fatalf("decode the message on %s: %v", item.Topic, err)
 				}
-				if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" ||
-					payloadString(sent.Payload, "session_id") != "planner" {
+				if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || sent.Type != "subscription.removed" || sent.Payload.SessionID != "planner" {
 					t.Errorf("the message on %s is %s of type %s for session %q, want dispatch-%d as subscription.removed for planner",
-						item.Topic, item.EventID, sent.Type, payloadString(sent.Payload, "session_id"), event.ID)
+						item.Topic, item.EventID, sent.Type, sent.Payload.SessionID, event.ID)
 				}
 			}
 			slices.Sort(topics)
@@ -155,14 +163,14 @@ func TestTheEnvelopeOfAnUnsubscribeRequestIsTheRemovals(t *testing.T) {
 	t.Parallel()
 	itself := model.Actor{Kind: "session", ID: "planner"}
 	for _, tc := range []struct {
-		name string
-		more map[string]any
-		want string
+		name  string
+		event model.Event
+		want  string
 	}{
-		{"a request", nil, "subscription.removed"},
-		{"an older build's half-done request", map[string]any{"pending": true}, "subscription.remove_requested"},
+		{"a request", unsubscribeEvent(model.SubscriptionRemoveRequested, itself), "subscription.removed"},
+		{"an older build's half-done request", halfDoneUnsubscribe(itself), "subscription.remove_requested"},
 	} {
-		event := unsubscribeEvent("subscription.remove_requested", itself, tc.more)
+		event := tc.event
 		event.ID, event.IssueKey, event.Project = 7, new("T-1"), "TT"
 		item, subjects, err := Envelope(event, "")
 		if err != nil {
