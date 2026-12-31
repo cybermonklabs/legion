@@ -544,11 +544,6 @@ func (v *closeView) factsOf(issue string, proposed, discovers bool, remote *clos
 				f.facts.Heads = append(f.facts.Heads, head)
 			}
 		}
-		for pair, answer := range requested.predicates {
-			if len(requested.heads[pair]) == 0 {
-				active.predicates[pair] = answer
-			}
-		}
 		f.requested = active
 	}
 	return f
