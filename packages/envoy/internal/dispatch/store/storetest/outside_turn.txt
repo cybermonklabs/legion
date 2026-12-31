@@ -1,4 +1,3 @@
-cmd/dispatch-seed.(*seedRun).ensureMeaningVectorPartitions
 cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch-seed.storeQuestion
 cmd/dispatch.giveProject
@@ -56,7 +55,6 @@ internal/dispatch/api.(*server).writeUserIssueState
 internal/dispatch/api.(*server).writeWorkflowWait
 internal/dispatch/api.(*statusChangeRun).finish
 internal/dispatch/api.putIssueRoleHoldersFrom[...]
-internal/dispatch/api.runMeaningVectorIndexPass
 internal/dispatch/api/core.(*Server).CreateIssueFrom
 internal/dispatch/api/core.(*Server).UnsubscribeSession
 internal/dispatch/api/core.(*Server).WriteDecisionKeep
