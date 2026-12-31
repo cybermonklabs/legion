@@ -1,6 +1,7 @@
 package envoysettings_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -291,6 +292,45 @@ func TestFileCommandThatOutlivesItsBoundIsStopped(t *testing.T) {
 	time.Sleep(13*time.Second - time.Since(started))
 	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "late")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the command kept running past its bound: %v", err)
+	}
+}
+
+func TestACancelledCallLeavesTheBearerCommandToTheNextCall(t *testing.T) {
+	t.Parallel()
+	path := config(t, map[string]any{"enabled": true, "token": "!printf x >> ran; sleep 2; printf slow-token"})
+	s, err := envoysettings.Load(lookup(nil), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, cancel := context.WithCancel(t.Context())
+	timer := time.AfterFunc(300*time.Millisecond, cancel)
+	defer timer.Stop()
+	started := time.Now()
+	_, err = s.Bearer(first)
+	if took := time.Since(started); !errors.Is(err, context.Canceled) || took > time.Second {
+		t.Fatalf("the cancelled call = %v after %s; want its own cancellation when it was cancelled", err, took)
+	}
+	token, err := s.Bearer(t.Context())
+	if err != nil || token != "slow-token" {
+		t.Fatalf("the next call: token matched = %t, error = %v", token == "slow-token", err)
+	}
+	if ran, err := os.ReadFile(filepath.Join(filepath.Dir(path), "ran")); err != nil || string(ran) != "x" {
+		t.Fatalf("the command ran %d times (%v); want once, shared by both calls", len(ran), err)
+	}
+}
+
+func TestAFailedBearerCommandIsNotKept(t *testing.T) {
+	t.Parallel()
+	path := config(t, map[string]any{"enabled": true, "token": "!if [ -e failed ]; then printf second-token; else touch failed; exit 3; fi"})
+	s, err := envoysettings.Load(lookup(nil), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bearer(t.Context()); err == nil || !strings.Contains(err.Error(), "exited with status 3") {
+		t.Fatalf("the first call = %v; want the command's failure", err)
+	}
+	if token, err := s.Bearer(t.Context()); err != nil || token != "second-token" {
+		t.Fatalf("the second call: token matched = %t, error = %v; want the command run again", token == "second-token", err)
 	}
 }
 

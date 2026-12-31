@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
@@ -635,6 +638,51 @@ func TestARoleWithNoLiveHolder(t *testing.T) {
 	var refusal *envoyops.Error
 	if errors.As(err, &refusal); !strings.Contains(refusal.Detail, "no live holder") {
 		t.Errorf("detail %q does not say the role has no live holder", refusal.Detail)
+	}
+}
+
+func TestASlowBearerCommandHoldsNoCallerBackAndOutlivesACancelledOne(t *testing.T) {
+	r := envoyopstest.New(t)
+	path := filepath.Join(t.TempDir(), "envoy.json")
+	settings := mustJSON(t, map[string]any{"envoy": map[string]any{"enabled": true, "url": r.Listener.URL(), "token": "!sleep 2; printf slow-token"}})
+	if err := os.WriteFile(path, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.Env["ENVOY_CONFIG_FILE"] = path
+	r.Listener.Script(http.MethodGet, "/v1/roles/example-lead", listenerclienttest.Answer{Status: http.StatusNotFound, Body: `{"error":"role has no live holder","reason":"vacant","claim_revision":0}`})
+	ops := open(t, r)
+
+	first, cancel := context.WithCancel(t.Context())
+	timer := time.AfterFunc(300*time.Millisecond, cancel)
+	defer timer.Stop()
+	started := time.Now()
+	if _, err := ops.ViewRole(first, "example-lead"); !errors.Is(err, context.Canceled) || time.Since(started) > time.Second {
+		t.Fatalf("the cancelled call = %v after %s; want its own cancellation when it was cancelled", err, time.Since(started))
+	}
+
+	waiting := make(chan error, 1)
+	go func() { _, err := ops.ViewRole(t.Context(), "example-lead"); waiting <- err }()
+	time.Sleep(100 * time.Millisecond)
+	short, stop := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer stop()
+	started = time.Now()
+	if _, err := ops.ViewRole(short, "example-lead"); !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > time.Second {
+		t.Fatalf("a call beside one that waits for the bearer = %v after %s; want its own deadline", err, time.Since(started))
+	}
+	if err := <-waiting; code(err) != envoyops.CodeRoleNotHeld {
+		t.Fatalf("the call that waited for the bearer = %v; want the listener's answer", err)
+	}
+	if _, err := ops.ViewRole(t.Context(), "example-lead"); code(err) != envoyops.CodeRoleNotHeld {
+		t.Fatalf("a later call = %v; want the listener's answer", err)
+	}
+	requests := r.Requests("/v1/roles/example-lead")
+	if len(requests) != 2 {
+		t.Fatalf("the listener got %d requests; want 2, from the waiting call and the later one", len(requests))
+	}
+	for _, request := range requests {
+		if request.Header.Get("Authorization") != "Bearer slow-token" {
+			t.Fatalf("a request carried another bearer than the command's (present %t)", request.Header.Get("Authorization") != "")
+		}
 	}
 }
 

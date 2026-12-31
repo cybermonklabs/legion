@@ -15,15 +15,58 @@ import (
 
 const commandBound = 10 * time.Second
 
-// Bearer resolves the bearer the listener takes, once per Load: it reads ENVOY_TOKEN_FILE's file or
-// runs envoy.token's command at the first call, and every later call answers the same. It is empty
-// with no error when Envoy is off or no bearer is set.
+// Bearer resolves the bearer the listener takes: it reads ENVOY_TOKEN_FILE's file or runs
+// envoy.token's command. A resolution runs under its own bound, not under the caller's ctx, and
+// calls that overlap share it; each caller stops waiting when its own ctx ends. A success is kept,
+// and every later call of this Load answers it; a failure is not kept, so the next call resolves
+// again. It is empty with no error when Envoy is off or no bearer is set.
 func (s Settings) Bearer(ctx context.Context) (string, error) {
 	if s.secrets == nil || !s.Enabled || s.BearerSource == "" {
 		return "", nil
 	}
-	s.secrets.once.Do(func() { s.secrets.bearer, s.secrets.err = s.secrets.resolveBearer(ctx, s.BearerSource) })
-	return s.secrets.bearer, s.secrets.err
+	run := s.secrets.bearerRun(ctx, s.BearerSource)
+	select {
+	case <-run.done:
+		return run.bearer, run.err
+	default:
+	}
+	select {
+	case <-run.done:
+		return run.bearer, run.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+type bearerRun struct {
+	done   chan struct{}
+	bearer string
+	err    error
+}
+
+func (c *secrets) bearerRun(ctx context.Context, source string) *bearerRun {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.kept != nil {
+		return c.kept
+	}
+	if c.running != nil {
+		return c.running
+	}
+	run := &bearerRun{done: make(chan struct{})}
+	c.running = run
+	detached := context.WithoutCancel(ctx)
+	go func() {
+		run.bearer, run.err = c.resolveBearer(detached, source)
+		c.mu.Lock()
+		c.running = nil
+		if run.err == nil {
+			c.kept = run
+		}
+		c.mu.Unlock()
+		close(run.done)
+	}()
+	return run
 }
 
 // CheckSeed checks envoy.natsSeed as the NATS reader would take it, running its command if it has
