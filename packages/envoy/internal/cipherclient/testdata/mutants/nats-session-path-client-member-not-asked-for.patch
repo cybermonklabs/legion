@@ -3,12 +3,11 @@
 # must fail: TestAProgramThatNamesItsPathsAsksForTheWord
 --- a/packages/envoy/internal/cipherclient/brokerclient.go
 +++ b/packages/envoy/internal/cipherclient/brokerclient.go
-@@ -684,7 +684,7 @@
- 	if c.noLauncherCredential {
- 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+@@ -681,7 +681,6 @@
  	}
--	if c.paths != "" {
-+	if false {
- 		form.Set(oauthwire.FormMember, "true")
+ 	if c.paths != "" {
+ 		form.Set(oauthwire.FormPaths, c.paths)
+-		form.Set(oauthwire.FormMember, "true")
  	}
- 	if c.actor != nil {
+ 	if c.replaces != "" && !c.admitted.Load() {
+ 		form.Set(oauthwire.FormReplaces, c.replaces)

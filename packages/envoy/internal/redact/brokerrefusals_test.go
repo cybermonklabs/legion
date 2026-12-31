@@ -149,6 +149,8 @@ var brokerRefusals = []string{
 	"The subject token was refused: its entry names the project OPS, which its person ada@example.test cannot see.",
 	"The subject token was refused: its entry names no project, and its person ada@example.test is a restricted member, who sees only the projects that name them.",
 	"Dispatch could not be asked whether the token's person sees the projects it names; try again.",
+	"Dispatch could not be asked whether the token's person sees every public project; try again.",
+	"Send envoy_member=true exactly once to ask for the word member of the token's rights.",
 	"Claim 'iss' from token names no issuer this broker's exchange takes.",
 	"Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.",
 	"The subject token was refused: the pod acts for ada@example.test, a restricted member, and a person's pod's token acts as its person, which a restricted member's token never does; run the restricted member's agents on their own machine login, held to one project.",

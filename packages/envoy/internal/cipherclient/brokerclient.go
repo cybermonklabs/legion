@@ -681,15 +681,13 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 	}
 	if c.paths != "" {
 		form.Set(oauthwire.FormPaths, c.paths)
+		form.Set(oauthwire.FormMember, "true")
 	}
 	if c.replaces != "" && !c.admitted.Load() {
 		form.Set(oauthwire.FormReplaces, c.replaces)
 	}
 	if c.noLauncherCredential {
 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
-	}
-	if c.paths != "" {
-		form.Set(oauthwire.FormMember, "true")
 	}
 	if c.actor != nil {
 		actor, actorType, err := c.actor.Token(ctx)

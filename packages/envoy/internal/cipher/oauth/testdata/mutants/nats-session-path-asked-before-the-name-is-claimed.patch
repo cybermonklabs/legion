@@ -3,15 +3,7 @@
 # must fail: TestARefusedTokenRequestAsksNoPath
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -32,6 +32,7 @@
- 	"github.com/sjawhar/envoy/internal/cipher/podperson"
- 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
- 	"github.com/sjawhar/envoy/internal/cipher/proof"
-+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
- 	"github.com/sjawhar/envoy/internal/fold"
- 	"github.com/sjawhar/envoy/internal/oidc"
- 	"github.com/sjawhar/envoy/internal/ratelimit"
-@@ -420,6 +421,11 @@
+@@ -421,6 +421,11 @@
  			}
  			issuedClaims = approveClaims(decided)
  		}

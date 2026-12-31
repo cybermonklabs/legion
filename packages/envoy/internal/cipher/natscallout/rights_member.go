@@ -36,7 +36,7 @@ func memberFound(ctx context.Context, deps Deps, valid answerDeadline) (rights.M
 	defer cancel()
 	found, err := deps.Member(projectaccess.KeptKindWithin(asking, whole), valid.answer.Person)
 	if err != nil {
-		return rights.MemberUnknown, err
+		return rights.MemberUnknown, &projectaccess.UnreadKindError{Err: err}
 	}
 	return found, nil
 }

@@ -121,6 +121,8 @@ func TestARestrictedMembersSignInSessionMustNameItsProjects(t *testing.T) {
 			signIn := personsSignIn(t, svc, bobLogin)
 			if _, err := enrolUnder(t, svc, signIn, "box-bob-signin-unchecked"); !errors.Is(err, ErrProjectsUnchecked) || !errors.Is(err, c.cause) {
 				t.Fatalf("a session under bob's sign-in naming no project = %v; want ErrProjectsUnchecked wrapping %v", err, c.cause)
+			} else if strings.Contains(err.Error(), bobLogin) {
+				t.Errorf("the answer to the enrollment names the person: %v", err)
 			}
 		})
 	}
