@@ -150,6 +150,11 @@ In Bazel, the route budget reads the production bundle and its Vite manifest; th
 The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
 
+The first script runs `web/src/first-route.ts` before any other module.
+It starts the opened page's own scripts, and on a Markdown page the Markdown engine's scripts, with the same `import()` calls that the router and the engine make later, so each script downloads once.
+It imports only the route table and the engine's loader, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
+Fetch hints in the page were tried in its place and downloaded each page script twice.
+
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.
 
