@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -123,7 +123,7 @@
+@@ -129,7 +129,7 @@
  }
  
  func (msg *mail) build(text []byte, item contracts.Envelope) built {
