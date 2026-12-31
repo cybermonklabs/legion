@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "all_files", "go_binary", "go_library")
+
+all_files()
+
+go_library(
+    name = "shipfixture_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/legion-cli-release/internal/shipfixture",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "shipfixture",
+    embed = [":shipfixture_lib"],
+    visibility = ["//tools/legion-cli-release/internal/release:__pkg__"],  # keep
+)
+
+# keep
+go_binary(
+    name = "go",
+    testonly = True,
+    embed = [":shipfixture_lib"],
+    visibility = ["//packages/legion-cli:__pkg__"],
+)

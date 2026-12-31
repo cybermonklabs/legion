@@ -29,6 +29,8 @@ on:
         value: ${{ jobs.reserve_releases.outputs.plan }}
       legion_state:
         value: ${{ jobs.reserve_releases.outputs.legion_state }}
+      legion_cli_state:
+        value: ${{ jobs.reserve_releases.outputs.legion_cli_state }}
       legion_envoy_state:
         value: ${{ jobs.reserve_releases.outputs.legion_envoy_state }}
       pi_envoy_state:
@@ -343,17 +345,44 @@ jobs:
           }
           plan_family() {
             local family=$1 prefix=$2 package=$3 raw
+            shift 3
             local -a args=()
             raw=$(jq -er --arg family "$family" -f "$GITHUB_WORKSPACE/.github/scripts/release-version-args.jq" "$GITHUB_WORKSPACE/.github/release-version-args.json")
             mapfile -t args <<< "$raw"
-            record_plan "$family" .github/scripts/release-plan.sh "$prefix" "$package" "$notes/$family/release-notes.md" "${args[@]}"
+            record_plan "$family" .github/scripts/release-plan.sh "$prefix" "$package" "$notes/$family/release-notes.md" "$@" "${args[@]}"
+          }
+          cli=$(jq -ce '.binaries | if type == "object" then {enabled: (length > 0), plugins: ([.[].plugins[]] | unique)} else error("binaries must be an object") end' .github/legion-cli.json)
+          if [ "$(jq -r .enabled <<< "$cli")" = true ]; then
+            plan_family legion_cli legion-cli-v packages/legion-cli --resolve-public-only
+            resolved=$(jq -r '.legion_cli | select(.skip == "true" and .superseded == "false") | .resolved_version' <<< "$plans")
+            if [ -n "$resolved" ]; then
+              gh release download "legion-cli-v$resolved" --pattern SHA256SUMS --dir "$RUNNER_TEMP/legion-cli-sums"
+              gh attestation verify "$RUNNER_TEMP/legion-cli-sums/SHA256SUMS" --repo "$GITHUB_REPOSITORY" \
+                --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" \
+                --cert-oidc-issuer https://token.actions.githubusercontent.com \
+                --source-ref refs/heads/main --deny-self-hosted-runners
+              plans=$(jq -c --rawfile sums "$RUNNER_TEMP/legion-cli-sums/SHA256SUMS" '.legion_cli.sums = $sums' <<< "$plans")
+            fi
+          else
+            record_plan legion_cli printf '%s\n' skip=true superseded=false version= previous=0.0.0 notes=false resolved_version=
+          fi
+          plan_plugin() {
+            local family=$1 prefix=$2 package=$3 carrying
+            shift 3
+            carrying=$(jq -cn --argjson cli "$cli" '$ARGS.positional | any(. as $name | $cli.plugins | index($name) != null)' --args "$@")
+            local -a dependency=()
+            if [ "$carrying" = true ] && [ "$(jq -r .legion_cli.skip <<< "$plans")" = false ]; then
+              dependency+=(--force-patch)
+            fi
+            plan_family "$family" "$prefix" "$package" "${dependency[@]}"
+            plans=$(jq -c --arg family "$family" --argjson carrying "$carrying" '.[$family].carries_legion_cli = $carrying' <<< "$plans")
           }
           plan_family legion legion-v packages/daemon
           plan_family legion_envoy legion-envoy-v packages/envoy
-          plan_family pi_envoy pi-envoy-v packages/pi-envoy
+          plan_plugin pi_envoy pi-envoy-v packages/pi-envoy pi-envoy
           plan_family pi_legion pi-legion-v packages/pi-legion
           plan_family pi_dispatch pi-dispatch-v plugins/pi-dispatch
-          plan_family claude_envoy claude-envoy-v packages/claude-envoy
+          plan_plugin claude_envoy claude-envoy-v packages/claude-envoy claude-envoy codex-envoy
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
           plans=$(jq -c --arg order "$CONTRACT_ORDER" '. + {contract_order: $order}' <<< "$plans")
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
@@ -362,6 +391,12 @@ jobs:
         with:
           name: legion-notes
           path: ${{ runner.temp }}/release-notes/legion/release-notes.md
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.plan.outputs.legion_cli_notes == 'true'
+        with:
+          name: legion-cli-notes
+          path: ${{ runner.temp }}/release-notes/legion_cli/release-notes.md
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.legion_envoy_notes == 'true'
@@ -413,6 +448,7 @@ jobs:
     outputs:
       plan: ${{ steps.reserve.outputs.plan }}
       legion_state: ${{ steps.reserve.outputs.legion_state }}
+      legion_cli_state: ${{ steps.reserve.outputs.legion_cli_state }}
       legion_envoy_state: ${{ steps.reserve.outputs.legion_envoy_state }}
       pi_envoy_state: ${{ steps.reserve.outputs.pi_envoy_state }}
       pi_legion_state: ${{ steps.reserve.outputs.pi_legion_state }}
@@ -436,7 +472,15 @@ jobs:
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
           plan=$PLAN
-          for family in legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy envoy_infra; do
+          for family in legion_cli legion legion_envoy pi_envoy pi_legion pi_dispatch claude_envoy envoy_infra; do
+            if jq -e --arg family "$family" '
+              .[$family].carries_legion_cli and
+              ((.legion_cli.state != "reserved" and .legion_cli.state != "skipped") or .legion_cli.resolved_version == "")
+            ' <<< "$plan" >/dev/null; then
+              plan=$(jq -c --arg family "$family" '
+                .[$family] += {skip: "true", superseded: "false", version: "", tag: "", notes: "false", resolved_version: ""}
+              ' <<< "$plan")
+            fi
             superseded=$(jq -er --arg family "$family" '.[$family].superseded' <<< "$plan")
             skip=$(jq -er --arg family "$family" '.[$family].skip' <<< "$plan")
             tag=$(jq -r --arg family "$family" '.[$family].tag' <<< "$plan")
@@ -455,6 +499,9 @@ jobs:
               exit 1
             fi
             plan=$(jq -c --arg family "$family" --arg state "$state" '.[$family].state = $state' <<< "$plan")
+            if [ "$family" = legion_cli ] && [ "$state" = deferred ]; then
+              plan=$(jq -c '.legion_cli.resolved_version = ""' <<< "$plan")
+            fi
             printf '%s_state=%s\n' "$family" "$state" >> "$GITHUB_OUTPUT"
             if [ "$state" = deferred ]; then
               printf '### %s\n\n%s\n\n' "${tag%-v*}" 'Release deferred: workflow files on main changed before tag reservation. No package or version image was published for this family. Its changes remain unreleased for the next eligible main push.' >> "$GITHUB_STEP_SUMMARY"
@@ -465,6 +512,6 @@ jobs:
               all((.state == "reserved" or .state == "skipped") and
                 (.resolved_version | type == "string" and length > 0))) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or
-              ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state] | any(. == "reserved")))
+              ([.legion_cli.state, .pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state] | any(. == "reserved")))
           ' <<< "$plan")
           printf 'plan=%s\nworker_any_reserved=%s\n' "$plan" "$(jq -r .worker_any_reserved <<< "$plan")" >> "$GITHUB_OUTPUT"
