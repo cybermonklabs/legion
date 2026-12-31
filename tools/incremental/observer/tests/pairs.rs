@@ -830,6 +830,32 @@ fn a_unit_is_not_kept_where_a_stranger_swapped_its_own_directory() {
     assert!(wrong.is_empty(), "{} of 24: {wrong:#?}", wrong.len());
 }
 
+/// The same where the unit took something away, and somebody else put something there before it looked again, by either name of the place.
+#[test]
+fn a_unit_is_not_kept_where_a_stranger_made_anew_what_it_took_away() {
+    let mut cases = Cases::new("pairs-put-back");
+    for own in [
+        "a remove r/d1/x; a stat r/l/x; a read r/d1/x",
+        "a remove r/d1/x; a stat r/l/x; a write r/l/x 2; a read r/d1/x",
+        "a rename r/d1/f r/d1/there; a stat r/l/f; a read r/l/there",
+        "a rmdir r/d1/s; a stat r/d1/s; a read r/d1/s/n",
+        "a remove r/d1/s/n; a rmdir r/d1/s; a stat r/d1/s; a stat r/d1/s/n",
+    ] {
+        let [a, _] = cases.case(&lines(own), true);
+        assert!(a.is_kept(0), "it is not kept though nobody else is there: {own}: {:?}", a.gaps);
+    }
+    let all = [
+        "a remove r/d1/x; out write r/d1/x B; a read r/l/x",
+        "a remove r/d1/x; out write r/d1/x B; a stat r/d1/x",
+        "a remove r/l/x; out symlink f r/d1/x; a read r/d1/x",
+        "a rename r/d1/f r/d1/there; out write r/d1/f B; a read r/l/f",
+        "a remove r/d1/s/n; a rmdir r/d1/s; out mkdir r/d1/s; out write r/d1/s/n B; a read r/d1/s/n",
+        "a remove r/d1/s/n; a rmdir r/d1/s; out mkdir r/d1/s; a list r/d1/s",
+    ];
+    let wrong = kept_wrongly(&mut cases, all.into_iter().map(str::to_owned));
+    assert!(wrong.is_empty(), "{} of 6: {wrong:#?}", wrong.len());
+}
+
 /// The same for a directory in which the work changes nothing. The unit asked for a file there before the swap, so its next read of that
 /// file asks nothing. What it asks for in between is the same in both directories, or is in neither. So only a look at the directory
 /// itself says that the read was of another file, and the stranger puts it back before the unit ends.

@@ -360,5 +360,10 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   - A writer on another machine that shares the mount is seen only by the time of the file.
 - **A stranger who writes to what a unit wrote.** What a unit wrote itself is no question of it, so nobody waits for the clock
   there. If a program outside the work changes that file before the unit reads it back, the record does not say so.
+- **A stranger who changes a file in the instant before the unit does.** The recorder looks before the kernel makes a call, and nobody
+  tells it what the call gave. If a stranger writes to the file, puts another one there or takes it away between that look and the
+  unit's own `unlink`, `rename` or write, the record still says what was there before. So its result can be kept wrongly once somebody
+  puts back what was there. What a stranger puts where the unit took something away is seen, at the unit's next look there and at its
+  end.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.

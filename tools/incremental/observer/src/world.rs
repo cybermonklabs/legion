@@ -672,6 +672,8 @@ impl Answers {
     }
 }
 
+/// Why a unit runs again that looks where it took something away itself.
+const BACK: &str = "the unit took it away, and somebody else put something there while the work ran";
 /// How often a call looks again where its path leads, if somebody turns a link on the way each time.
 const WAYS: usize = 8;
 
@@ -724,7 +726,11 @@ impl World {
             // The path can lead elsewhere by now.
             state = self.state();
         };
-        match state.owner(&to, kind, target) {
+        let (owner, is_back) = state.owned.owner_and_back(&to, kind, target, &|by| state.spans.is_own(by, target));
+        if is_back {
+            state.spans.gap(target, "moved", path, BACK.to_owned());
+        }
+        match owner {
             // The recorder's own `/proc/self` led to it, and that of the unit leads elsewhere.
             Owner::Own | Owner::Via if to.goes_by_proc() => {
                 if let Some((kind, what)) = by_way_of_proc(true) {
@@ -1522,7 +1528,7 @@ impl World {
         self.close(&mut state, tid, &name);
         self.close_listing(&mut state, &name);
         state.moved.remove(&name);
-        state.owned.take(&name, who);
+        state.owned.takes(&name, who, answer::stamp(&there));
     }
 
     fn open(&self, tid: i32, path: &[u8], flags: i32) {
@@ -2195,7 +2201,8 @@ impl World {
     }
 
     /// A unit is over, and its answers are looked at once more after this. Each directory from which it went has to be at its name
-    /// still. Else what they rest on can be of the one that is there now.
+    /// still. Else what they rest on can be of the one that is there now. And where it took something away and looked again, there has to
+    /// be nothing still.
     fn left(&self, target: usize) {
         let held = std::mem::take(&mut self.state().spans.targets[target].held);
         for (name, number) in held.into_iter().filter(|(_, number)| number.is_some()) {
@@ -2203,6 +2210,10 @@ impl World {
                 self.was_moved(&mut self.state(), target, &name);
             }
         }
+        let state = &mut *self.state();
+        let looked = state.spans.looks_of(target).flat_map(|one| one.own_places.keys()).map(|(place, _)| &place.name);
+        let back: BTreeSet<Vec<u8>> = looked.filter(|name| state.owned.is_back(name)).cloned().collect();
+        back.into_iter().for_each(|name| state.spans.gap(target, "moved", &name, BACK.to_owned()));
     }
 
     fn ways(&self) -> MutexGuard<'_, Ways> {
