@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -263,7 +264,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		admitted := signIn.asked.Load()
 		apitest.WaitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.Armed.Store(true)
-		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, "alice", api.GoingStoppedByPersonForTest); err != nil {
+		if err := goingrun.Stop(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, "alice", apiMoveGoing.GoingStoppedByPersonForTest); err != nil {
 			t.Fatalf("stop the run: %v", err)
 		}
 		api.ServerGoingRunEventsForTest(s.served).NotifyRunChanged(id)
@@ -351,7 +352,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a definition's, before it claims its stopped run", func(t *testing.T) {
 		t.Parallel()
-		held := apitest.NewHeldStatement(t, "select draft, "+api.PendingDefinitionForTest)
+		held := apitest.NewHeldStatement(t, "select draft, "+core.PendingDefinition)
 		s, rig, id := stoppedDefine(t, held)
 		signIn := endable(s)
 		held.Armed.Store(true)
@@ -370,7 +371,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		t.Helper()
 		s, id := answer(t, testserver.TestServerOptions{})
 		for _, frame := range []going.Event{going.Text("The ferry"), going.Text(" left."), going.End(3, 0)} {
-			if _, err := api.AppendGoingEventForTest(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, frame); err != nil {
+			if _, err := apiMoveGoing.AppendGoingEventForTest(t.Context(), api.ServerDepsForTest(s.served).Store.Pool, id, frame); err != nil {
 				t.Fatalf("store the frame: %v", err)
 			}
 		}
@@ -403,7 +404,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a withdrawn answer's, during the write of its ending", func(t *testing.T) {
 		t.Parallel()
-		ending := apitest.NewHeldStatement(t, api.GoingNextFrameForTest)
+		ending := apitest.NewHeldStatement(t, apiMoveGoing.GoingNextFrameForTest)
 		ending.When = func(context.Context, *pgx.Conn) bool { return false }
 		s, id := answer(t, testserver.TestServerOptions{Tracer: ending})
 		issue := apitest.CreateInteractionIssue(t, s.handler, "LATE", "What the answer reads", "The issue the comment is on.")
@@ -429,12 +430,12 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a command run's, before its keepalive", func(t *testing.T) {
 		t.Parallel()
-		const write = api.GoingRunCallerCheckForTest / 2
+		const write = apiMoveGoing.GoingRunCallerCheckForTest / 2
 		waits := clocktest.New(time.Now())
 		s, id := commandRun(t, testserver.TestServerOptions{GoingStreamPollClock: waits})
 		say(t, s, id, "The ferry")
 		signIn := endable(s)
-		due := waits.Now().Add(api.GoingRunStreamIdleForTest)
+		due := waits.Now().Add(apiMoveGoing.GoingRunStreamIdleForTest)
 		sink, served := open(t, s, signIn, func() { waits.Advance(write) })
 		waits.AwaitArmedAt(t, "the keepalive, counted from the end of the frame's write,", due.Add(write))
 		waits.Set(due.Add(-write))

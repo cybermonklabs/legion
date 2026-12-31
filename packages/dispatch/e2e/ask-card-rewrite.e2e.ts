@@ -334,6 +334,7 @@ test("a rewrite that breaks what a rewrite keeps leaves the ask as it was and sa
     ]);
     let hand = await openSurface(page, "reading pane", first.seeded);
     await badgeOf(hand.frame).click();
+    await page.locator("[data-ask-rewrite-act]").click();
     await expect(badgeOf(hand.frame)).toHaveText("Rewritten", { timeout: 20_000 });
     expect(
       ((await askNow(first.seeded.askId)).options ?? []).map((option) => option.id ?? "")

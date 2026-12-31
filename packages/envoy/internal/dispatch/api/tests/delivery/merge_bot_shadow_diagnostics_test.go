@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
@@ -43,7 +43,7 @@ func TestTheShadowDayKeepsComparisonCoverageAsDiagnostics(t *testing.T) {
 				t.Fatalf("shadow response = %d %s", response.Code, response.Body.String())
 			}
 			var report struct {
-				Failures    []api.MergeBotShadowFailureV2ForTest `json:"failures"`
+				Failures    []delivery.MergeBotShadowFailureV2ForTest `json:"failures"`
 				Diagnostics []struct {
 					Kind   string `json:"kind"`
 					Detail string `json:"detail"`

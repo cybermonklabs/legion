@@ -3,30 +3,33 @@ import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react"
 import type { Ask } from "../../api/types";
 import { textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { AskCompletionCard } from "../ask-body/AskCompletionCard";
-import type { AskAnswered } from "../ask-body/ask-writes";
 import { BlockQuestionSlot } from "../ask-body/block-question";
 import { BlockInstructionsSlot } from "../ask-body/RewriteInstructionsBox";
-import { AskCard } from "../inbox/AskCard";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockFrame, AskBlockRecord } from "./TextAskBlockCard";
 import { type AskBlockHost, askBlockFacts, type ServedAsk } from "./typed-block-drawing";
 
-export interface AskBlockCardProps {
+export type AskBlockCardProps = {
   ask: Ask | undefined;
   host: AskBlockHost;
   inBody: boolean;
-  onAnswered?: AskAnswered;
   owner: DocumentOwner | undefined;
-  readOnly: boolean;
   rowResolution: boolean;
   served?: ServedAsk;
-}
+} & (
+  | { hostedCard?: undefined; readOnly: true }
+  | {
+      // biome-ignore lint/plugin/free-element-prop: a render callback, so AskBlockCard's chunk does not carry AskCard; ProofDocument, which draws the card, supplies it, which keeps the document routes inside their size budgets
+      hostedCard: (ask: Ask) => ReactNode;
+      readOnly: boolean;
+    }
+);
 
 export const AskBlockCard = memo(function AskBlockCard({
   ask,
+  hostedCard,
   host,
   inBody,
-  onAnswered,
   owner,
   readOnly,
   rowResolution,
@@ -49,7 +52,7 @@ export const AskBlockCard = memo(function AskBlockCard({
     };
   }, [facts.blockId, facts.multiple, facts.options, host.node, host.witness]);
   const malformed = facts.malformedReason !== undefined;
-  const hosted = !malformed && !readOnly && ask !== undefined;
+  const hosted = !malformed && !readOnly && ask !== undefined && hostedCard !== undefined;
   const [instructionsSlot, setInstructionsSlot] = useState<HTMLDivElement | null>(null);
   const [questionSlot, setQuestionSlot] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -101,15 +104,7 @@ export const AskBlockCard = memo(function AskBlockCard({
       ) : hosted ? (
         <BlockInstructionsSlot.Provider value={instructionsSlot}>
           <BlockQuestionSlot.Provider value={{ editorQuestion, slot: questionSlot }}>
-            <AskCard
-              ask={ask}
-              frame="block"
-              markRead
-              onAnswered={onAnswered}
-              owner={owner}
-              thread="collapsed"
-              variant="compact"
-            />
+            {hostedCard(ask)}
           </BlockQuestionSlot.Provider>
         </BlockInstructionsSlot.Provider>
       ) : resolvedRow !== undefined ? (
