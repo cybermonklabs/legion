@@ -16,6 +16,7 @@ export function startLoopTimer(report: string): void {
   let requested = false;
   const watcher = watch(dirname(report), { persistent: false }, () => {
     if (!existsSync(request)) return;
+    Bun.sleepSync(1_100);
     requested = true;
     watcher.close();
   });
