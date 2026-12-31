@@ -375,19 +375,19 @@ func (w *turnWriter) takeKnown(ctx context.Context, tx *turnTx, known []turnWant
 
 func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turnMode) error {
 	statement, args := turnStatement(locks, mode)
-	batch := &pgx.Batch{}
+	batch := &LockBatch{}
 	left, limited := w.left()
 	if limited {
 		if left <= 0 {
 			return w.expired(locks[0])
 		}
-		restore := QueueStatementTimeout(batch, left)
+		restore := QueueStatementTimeout(&batch.batch, left)
 		batch.Queue(statement, args...)
 		restore()
 	} else {
 		QueueLockWait(batch, "", statement, args...)
 	}
-	err := tx.SendBatch(ctx, batch).Close()
+	err := SendBatch(ctx, tx, batch)
 	var refused *pgconn.PgError
 	if limited && errors.As(err, &refused) && refused.Code == "57014" && ctx.Err() == nil {
 		return w.expired(locks[0])
@@ -505,7 +505,7 @@ func HoldTurn(tx pgx.Tx) (release func()) {
 	return sync.OnceFunc(func() { turn.writer.queue.release(turn.writer.turn) })
 }
 
-func (t *turnTx) take(ctx context.Context, q OwnerLocker, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) take(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
 	if t.busy {
 		return errTurnBusy
 	}
@@ -520,7 +520,7 @@ func (t *turnTx) try(ctx context.Context, tx pgx.Tx, locks []turnLock, mode turn
 	return t.tryAndRead(ctx, tx, locks, mode, nil)
 }
 
-func (t *turnTx) tryAndRead(ctx context.Context, q OwnerLocker, locks []turnLock, mode turnMode, read *guardedRead) error {
+func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mode turnMode, read *guardedRead) error {
 	statement, args := turnTryStatement(locks, mode)
 	batch := &pgx.Batch{}
 	batch.Queue(statement, args...)
