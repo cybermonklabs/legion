@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/docs/growth.go b/packages/envoy/internal/dispatch/docs/growth.go
+index 54cfeed1fe4..745c6c1f2e4 100644
+--- a/packages/envoy/internal/dispatch/docs/growth.go
++++ b/packages/envoy/internal/dispatch/docs/growth.go
+@@ -279,7 +279,7 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
+ }
+ 
+ func refuseUndecodable(fork *crdt.Doc) error {
+-	if !needsDecodeCapCheck(fork) {
++	if fork != nil || !needsDecodeCapCheck(fork) {
+ 		return nil
+ 	}
+ 	state := crdt.EncodeStateAsUpdateV1(fork, nil)
