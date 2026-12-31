@@ -29,8 +29,9 @@ import (
 const DrainLimit = native.RolePassWait + 2*time.Second
 
 // Run serves until ctx ends, and then drains. The NATS connections are made in the background and
-// again after each loss, so Run ends early only where the HTTP address does not serve.
-func Run(ctx context.Context, values Values, logger *slog.Logger) error {
+// again after each loss, so Run ends early only where the HTTP address does not serve. It calls failing before
+// it drains for that reason.
+func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger) error {
 	listener, err := net.Listen("tcp", values.Listen)
 	if err != nil {
 		return err
@@ -50,7 +51,7 @@ func Run(ctx context.Context, values Values, logger *slog.Logger) error {
 			return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
 		},
 		Open: rolestore.Open,
-	}, logger)
+	}, failing, logger)
 }
 
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
@@ -61,7 +62,7 @@ func connect(name string, urls []string, credential nats.Option, inbox string, l
 		}))
 }
 
-func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
+func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing func(), logger *slog.Logger) error {
 	registry := metrics.New()
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
@@ -89,6 +90,7 @@ func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *s
 	select {
 	case <-ctx.Done():
 	case served = <-failed:
+		failing()
 		cancel()
 	}
 	stopped := serviceboot.Run(ctx, DrainLimit, func(ctx context.Context) error {

@@ -6,6 +6,7 @@ _PARTS = {
     "rolestore_contract_test": "TestStoreContract",
     "rolestore_copy_test": "TestTheCopyOfTheLeasesLeavesNoneOut",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
+    "rolestore_member_test": "TestTheStoresWorkBesideAMemberThatKnowsNoLeader",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
     "rolestore_standstill_test": "TestAStreamThatStandsStill",
