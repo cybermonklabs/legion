@@ -627,6 +627,7 @@ impl State {
     /// what the kernel gives for the call ([`World::awaits`]): that is one more stop, and most of what a program takes away is its own.
     fn asks_whether_it_goes(&mut self, tid: i32, at: &Place, path: &[u8], to: Option<&[u8]>, by: usize) -> bool {
         let is_own = matches!(self.owner(at, LINK, by), Owner::Own);
+        counts(if is_own { "own" } else { "other" }, path);
         if let Some(call) = Doings::call().filter(|_| !is_own) {
             let what = What::Goes { path: path.to_vec(), name: at.name.clone(), to: to.map(<[u8]>::to_vec) };
             self.asks.insert(tid, Asks { call, by, what });
@@ -1576,6 +1577,7 @@ impl World {
         let (first, any) = ([EROFS, EXDEV, EINVAL], [EPERM, EACCES, EBUSY]);
         let errors = [errors, &first, if is_there { &any } else { &[] }].concat();
         if let Some(call) = Doings::call() {
+            counts("none", path);
             state.asks.insert(tid, Asks { call, by: who.span, what: What::Stays { path: path.to_vec(), errors } });
         }
     }
@@ -2178,6 +2180,7 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        STOPPED.fetch_add(1, Relaxed);
         self.doings.takes();
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
@@ -4896,5 +4899,20 @@ mod tests {
         assert!(
             world.state().spans.targets[SHARED].gaps.is_empty() && world.state().spans.targets[SHARED].hosts.is_empty()
         );
+    }
+}
+
+static STOPPED: AtomicU64 = AtomicU64::new(0);
+
+fn counts(who: &str, path: &[u8]) {
+    use std::io::Write as _;
+    static TO: OnceLock<Option<std::fs::File>> = OnceLock::new();
+    let to = TO.get_or_init(|| {
+        let at = std::env::var_os("OBSERVER_COUNTS")?;
+        Some(std::fs::File::options().append(true).create(true).open(at).expect("the file for the counts"))
+    });
+    if let (Some(mut to), Some(call)) = (to.as_ref(), Doings::call()) {
+        let line = format!("{who} {} {} {}\n", call.nr, STOPPED.load(Relaxed), String::from_utf8_lossy(path));
+        to.write_all(line.as_bytes()).expect("a line of the counts");
     }
 }
