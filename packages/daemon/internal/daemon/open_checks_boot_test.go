@@ -9,9 +9,10 @@ import (
 const openChecksRepairLine = "gave open production check looks a look id and a new task, and open checks the generation they opened at"
 
 // 20261223090502_merged_into_base_rows_removed turns a saved wait of a done issue into a production
-// check with look 1 open, no look id and no task, at the issue's generation, and leaves the id and
-// the task to the boot's repair. A project that upgrades to the task workflow from a release before
-// that migration boots with such a check, and only the boot starts its look.
+// check with look 1 open and no look id, at the issue's generation. It may record the plan task whose
+// merge the check follows, but it queues no start of the checker's look, and leaves the look id and
+// that start to the boot's repair. A project that upgrades to the task workflow from a release
+// before that migration boots with such a check, and only the boot starts its look.
 func TestTheBootStartsTheLookOfTheCheckASavedWaitBecame(t *testing.T) {
 	t.Parallel()
 	rig := newCheckWakeRig(t)
