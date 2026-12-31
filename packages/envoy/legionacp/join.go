@@ -30,7 +30,7 @@ const (
 // The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
 // here.
 const (
-	// KeyAccess is what a client that joins may do: AccessWrite, or AccessWatch when it is absent.
+	// KeyAccess is AccessWrite for a client that may write. Each other client only watches.
 	KeyAccess = Namespace + "/access"
 	// KeyLine is on every session/update: its number. The numbers rise by one, and a number that never
 	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. The lines from
@@ -75,11 +75,8 @@ type Sources struct {
 // "agent:".
 const ActorLegion = "legion"
 
-// The values of KeyAccess.
-const (
-	AccessWrite = "write"
-	AccessWatch = "watch"
-)
+// AccessWrite is the value of KeyAccess for a client that may write.
+const AccessWrite = "write"
 
 // HistoryPendingOnly is the one history policy that the launcher has: no line from before the join
 // comes by itself.
