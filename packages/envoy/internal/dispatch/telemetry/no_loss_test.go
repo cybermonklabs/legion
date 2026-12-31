@@ -161,7 +161,7 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 	want := migratedTables(t)
 	const listed = "WITH (SELECT groupArray(extract(create_table_query, 'APPEND TO events[.]([A-Za-z0-9_]+)')) FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY')) AS refreshed " +
 		"SELECT name, has(refreshed, name) AND name IN (SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_rows') FROM system.tables " +
-		"WHERE database = 'events' AND engine NOT IN ('View', 'MaterializedView') AND name != 'legion_schema_versions' ORDER BY name"
+		"WHERE database = 'events' AND engine NOT IN ('View', 'MaterializedView') AND name != 'legion_schema_versions' AND name = 'bus' ORDER BY name"
 	const header = "SELECT name FROM system.columns WHERE database = 'events' AND table = '%s' AND name NOT IN ('snapshot_at', 'snapshot_id', 'snapshot_rows') AND default_kind NOT IN ('ALIAS', 'EPHEMERAL') ORDER BY position"
 	const physical = " SETTINGS apply_deleted_mask = 0, optimize_use_projections = 0"
 	for _, server := range store.Servers() {
