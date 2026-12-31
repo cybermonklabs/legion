@@ -353,11 +353,13 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 		atClose   bool
 		webSocket bool
 		stopped   bool
+		beside    bool
 		want      error
 	}{
 		{name: "before its first message", at: 1, want: ErrUnavailable},
 		{name: "before its second message", at: 2, want: ErrUnavailable},
 		{name: "before its second message, on servers reached by WebSocket", at: 2, webSocket: true, want: ErrUnavailable},
+		{name: "before its second message, once another batch of its connection ended", at: 2, beside: true, want: ErrUnavailable},
 		{name: "before its commit", at: 3, want: ErrUnavailable},
 		{name: "before its close", at: 3, atClose: true, want: ErrNotAcknowledged},
 		{name: "before its close, after its window stopped and it ended", at: 2, atClose: true, stopped: true, want: ErrWindowStopped},
@@ -406,6 +408,12 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 			conn, life := w.conn, w.lifeEnded()
 			ended := make(chan struct{})
 			publisher := &interruptedMessage{at: row.at, atClose: row.atClose, interrupt: func() {
+				if row.beside {
+					beside := testwait.Receive(t, "the other batch of the connection", client.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(internalBatchOf("T-2", "beside", 2))).Outcome)
+					if beside.Err != nil {
+						t.Errorf("control: the other batch of the connection = %+v, want it stored", beside)
+					}
+				}
 				if row.stopped {
 					<-ended
 				}
@@ -437,6 +445,10 @@ func TestABatchMeetsNoServerBefore214WhenItsConnectionReturns(t *testing.T) {
 			testwait.Until(t, "the connection to come up on the older server", func() (string, bool) {
 				url := conn.ConnectedUrl()
 				return url, url == olderDialled
+			})
+			testwait.Until(t, "the batch to end", func() (bool, bool) {
+				closed := publisher.IsClosed()
+				return closed, closed
 			})
 			later := items[0]
 			later.EventID, later.DedupeKey = "after-the-batch", "after-the-batch"
@@ -620,5 +632,27 @@ func TestAFastBatchIsNotClosedOnALifeNatsGoReportedLostBeforeItsListenerTookIt(t
 	case <-publisher.closing:
 		t.Fatal("the batch was closed on a connection nats.go had reported lost, where a reconnect can carry its empty message to a server that stores it")
 	default:
+	}
+}
+
+func TestAFastBatchBegunAfterALossItsListenerHasNotTakenSendsNothing(t *testing.T) {
+	t.Parallel()
+	w, _ := pinnedThroughProxy(t)
+	if _, err := w.batchGate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	_, letDrain := reconnectHoldingTheDropReport(t, w.conn, func() {})
+	asker := goroutinetest.ID()
+	ended := w.PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:3])).Outcome
+	testwait.Until(t, "the batch to wait for the report of the loss, or to end", func() (string, bool) {
+		if len(ended) > 0 {
+			return "the batch ended", true
+		}
+		return "the batch has neither ended nor waited", batchWaitsForTheDrain(asker)
+	})
+	letDrain()
+	outcome := testwait.Receive(t, "the batch begun after the loss", ended)
+	if held := storedMessages(t, w.client); !errors.Is(outcome.Err, ErrUnavailable) || outcome.Sent != 0 || held != 0 {
+		t.Fatalf("the batch begun once its window's connection was lost and back = %+v with %d messages in the stream, want %v with nothing sent", outcome, held, ErrUnavailable)
 	}
 }
