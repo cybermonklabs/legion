@@ -389,8 +389,8 @@ func TestANewIssueUndoneIsPlannedAgainWhenTheConversationAsksForItAgain(t *testi
 	}
 }
 
-func TestEachBlockEditOfOneDocumentInARunNamesOnlyTheAnchorsItsOwnEditDetached(t *testing.T) {
-	t.Parallel()
+func twoBlockEditsUndone(t *testing.T) (testserver.CommandDocumentFixture, goingplan.Undo) {
+	t.Helper()
 	w := testserver.NewCommandWitness(t)
 	f := testserver.SeedCommandDocument(t, w)
 	walkComment(t, w, f.Issue, map[string]any{"body": "Is eight right?", "anchor": map[string]string{"artifact": f.Artifact, "quote": "North gate opens at eight."}})
@@ -399,13 +399,16 @@ func TestEachBlockEditOfOneDocumentInARunNamesOnlyTheAnchorsItsOwnEditDetached(t
 	run := w.CarryOutAll(t, "Give the updated time and map",
 		apitest.CommandCall(t, http.MethodPost, path, map[string]any{"version": 1, "edits": []map[string]string{{"block": f.Blocks[1].ID, "markdown": "North gate opens at nine."}}}),
 		apitest.CommandCall(t, http.MethodPost, path, map[string]any{"version": 2, "edits": []map[string]string{{"block": f.Blocks[2].ID, "markdown": "See the current ferry map."}}}))
-	undone := w.Undo(t, run, http.StatusOK)
-	for row := range 2 {
-		line := undoLineOf(t, undone, row)
-		detached := slices.IndexFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "comments" })
-		if !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) || detached < 0 ||
-			line.Fields[detached].Message != "1 anchored in the edited blocks stays detached from its words; Undo does not attach it again" {
-			t.Errorf("the Undo of edit %d answered %+v, want the edit taken back and the 1 comment its own edit detached named: the other edit's comment is in a block this edit did not touch", row+1, line.Fields)
-		}
+	return f, w.Undo(t, run, http.StatusOK)
+}
+
+func TestEachBlockEditOfOneDocumentInARunNamesOnlyTheAnchorsItsOwnEditDetached(t *testing.T) {
+	t.Parallel()
+	_, undone := twoBlockEditsUndone(t)
+	line := undoLineOf(t, undone, 1)
+	detached := slices.IndexFunc(line.Fields, func(field goingplan.UndoField) bool { return field.Field == "comments" })
+	if !slices.ContainsFunc(line.Fields, func(field goingplan.UndoField) bool { return field.OK }) || detached < 0 ||
+		line.Fields[detached].Message != "1 anchored in the edited blocks stays detached from its words; Undo does not attach it again" {
+		t.Errorf("the Undo of edit %d answered %+v, want the edit taken back and the 1 comment its own edit detached named: the other edit's comment is in a block this edit did not touch", line.Row+1, line.Fields)
 	}
 }

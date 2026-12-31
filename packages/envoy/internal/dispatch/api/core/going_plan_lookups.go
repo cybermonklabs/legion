@@ -116,7 +116,8 @@ func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) 
 		return shown, err
 	}
 	if shown.Keeps == "" {
-		return shown, b.sayCallBeside(ctx, change, &shown)
+		err = b.sayCallBeside(ctx, change, &shown)
+		return shown, err
 	}
 	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil {
 		return goingplan.Observation{}, err
