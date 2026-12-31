@@ -76,14 +76,14 @@ func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (
 
 func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, ends time.Time) (string, error) {
 	if deps.Lists == nil {
-		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
+		return "", noRightsNow(answer.Session, errors.New("natscallout: no store of the sessions' lists of projects"))
 	}
 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
 	defer cancel()
 	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
 	switch {
 	case err != nil:
-		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+		return "", noRightsNow(answer.Session, err)
 	case len(differs) > 0:
 		refused := refuse(labelPathAnotherList, "session path: another connection of the session holds another list of projects, which differs in: "+strings.Join(differs, ", "))
 		refused.Session = answer.Session
@@ -107,13 +107,11 @@ func (d answerDeadline) contextID() (string, error) {
 func pathGrant(deps Deps, valid answerDeadline, admission sessionpath.Admission, account string, today natsgrant.Permissions) (natsgrant.Permissions, error) {
 	session := valid.answer.Session
 	unknown := func(cause error) (natsgrant.Permissions, error) {
-		refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
-		refused.Session = session
-		return natsgrant.Permissions{}, refused.because(cause)
+		return natsgrant.Permissions{}, noRightsNow(session, cause)
 	}
 	switch {
 	case !admission.Path.Known():
-		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
+		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 	case admission.TwoSubscribes:
 		subscribes, err := natsgrant.Session(session)
 		if err != nil {
@@ -138,6 +136,12 @@ func pathGrant(deps Deps, valid answerDeadline, admission sessionpath.Admission,
 		return unknown(err)
 	}
 	return deps.answered(grant), nil
+}
+
+func noRightsNow(session string, cause error) *Refusal {
+	refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
+	refused.Session = session
+	return refused.because(cause)
 }
 
 func pathRefusal(session, code string) *Refusal {

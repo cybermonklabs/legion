@@ -1,14 +1,15 @@
-# nats-native-grant-refusal-blames-the-store: a session that gets no rights on native is refused as one whose stored path cannot be told.
+# nats-native-grant-refusal-blames-the-store: a session on native that gets no rights or whose list of projects cannot be stored is refused as one whose stored path cannot be told.
 # package: ./internal/cipher/natscallout/
 # must fail: TestARefusalForAnUnreadableAuthorityIsLoggedWithItsCauseAlone
+# must fail: TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute/the_store_of_the_lists_does_not_answer
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -107,7 +107,7 @@
- func pathGrant(deps Deps, valid answerDeadline, admission sessionpath.Admission, account string, today natsgrant.Permissions) (natsgrant.Permissions, error) {
- 	session := valid.answer.Session
- 	unknown := func(cause error) (natsgrant.Permissions, error) {
--		refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
-+		refused := refuse(labelPathTryAgain, "session path: the stored path cannot be told now")
- 		refused.Session = session
- 		return natsgrant.Permissions{}, refused.because(cause)
- 	}
+@@ -139,7 +139,7 @@
+ }
+ 
+ func noRightsNow(session string, cause error) *Refusal {
+-	refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
++	refused := refuse(labelPathTryAgain, "session path: the stored path cannot be told now")
+ 	refused.Session = session
+ 	return refused.because(cause)
+ }

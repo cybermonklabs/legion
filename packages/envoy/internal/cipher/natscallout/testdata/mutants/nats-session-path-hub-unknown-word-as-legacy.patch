@@ -8,7 +8,7 @@
  	}
  	switch {
  	case !admission.Path.Known():
--		return unknown(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
+-		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(fmt.Errorf("natscallout: this release knows no path %q", admission.Path))
 +		return today, nil
  	case admission.TwoSubscribes:
  		subscribes, err := natsgrant.Session(session)

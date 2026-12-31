@@ -43,6 +43,10 @@ func TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute(t *testing.T) {
 		says string
 	}{
 		{"the store of the paths does not answer", Deps{Paths: pathAnswer(sessionpath.Admission{}, nil, errors.New("connect: connection refused"))}, "connect: connection refused"},
+		{"the store answers a path that this release does not know", Deps{Paths: onPath("of-a-later-release")},
+			"the stored path cannot be told now (session from 127.0.0.1): natscallout: this release knows no path"},
+		{"the store of the lists does not answer", Deps{Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("", nil, errors.New("connect: connection refused"))},
+			"the session cannot be given its rights now (session from 127.0.0.1): connect: connection refused"},
 		{"Dispatch does not answer", Deps{Member: func(ctx context.Context, person string) (rights.Member, error) {
 			_, err := unreachable.MemberKind(ctx, person)
 			return rights.MemberUnknown, err
