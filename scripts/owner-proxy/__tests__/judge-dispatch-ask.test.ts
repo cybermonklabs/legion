@@ -142,6 +142,28 @@ test.each([
   );
 });
 
+test("refuses a dated question whose wording is absent from the historical response", async () => {
+  const ref = `dispatch://${issue}/ask/${askId}`;
+  const cuts: (string | undefined)[] = [];
+  const get = async (path: string, cut?: string) => {
+    expect(path).toBe(askPath);
+    cuts.push(cut);
+    return {
+      ask: {
+        ...ask,
+        issue_key: issue,
+        state: "answered",
+        ...(cut === undefined ? { question: "Later restored wording" } : {}),
+      },
+    };
+  };
+  const work = await describeDispatchItem(ref, get);
+  await expect(dispatchArgument(work, get)).rejects.toThrow(
+    "The dated Dispatch question has no readable wording"
+  );
+  expect(cuts).toEqual([undefined, at]);
+});
+
 test.each([
   { name: "edited", editedAt: "2026-04-01T03:00:00.000Z", askedOfAt: null },
   {

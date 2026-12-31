@@ -144,5 +144,8 @@ export async function readDispatchAskAtArrival(
       : ask.kind === "question" &&
         sameDispatchRevision(work, { ...work, ...questionRevision(ask) });
   if (!matches) throw new Error("The dated Dispatch ask does not bind to the judgement revision");
+  if (work.kind === "questions" && !stringField(ask, "question").trim()) {
+    throw new Error("The dated Dispatch question has no readable wording");
+  }
   return ask;
 }
