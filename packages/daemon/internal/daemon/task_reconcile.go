@@ -528,7 +528,16 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		}
 		by := stop.By
 		if held.StoppedBy != stop.By {
-			if held.StoppedBy == "" || held.StopSeq == 0 {
+			if held.StoppedBy == "" {
+				return nil
+			}
+			// Another issue's stop reached an issue a stop already holds: a session's name comes off
+			// that hold, so the session alone cannot clear it (ResumeOwnStop), as the custody walk's
+			// mark takes it off (MarkStoppedBy).
+			if _, err := q.work.records.MarkStoppedBy(ctx, tx, []string{stop.Issue}, stop.By, record.StopActorDispatch); err != nil {
+				return err
+			}
+			if held.StopSeq == 0 {
 				return nil
 			}
 			by = held.StoppedBy
@@ -2451,9 +2460,10 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 			continue
 		}
 		task := definitions[slot.ID]
+		bound := slot.Child != nil || task.ChildIssue != ""
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
-			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
+			Ready: slot.Ready && !bound, LaunchReady: slot.LaunchReady && !bound && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
 			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
 		})
 		slots[slot.Key] = slot
