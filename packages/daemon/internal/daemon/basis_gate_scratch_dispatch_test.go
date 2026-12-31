@@ -640,6 +640,52 @@ func onBasis(issue string, version int, served ...string) func(record.DesignGate
 	}
 }
 
+func (c basisCases) untaken(name string, call map[string]any) {
+	t := c.r.t
+	t.Helper()
+	if got, failure := c.r.gateCall(call); got != http.StatusOK {
+		t.Fatalf("%s: the registration of %s = %d %+v, want 200", name, c.root.Key, got, failure)
+	}
+	if gate := c.r.gates(c.root.Key)[record.DesignStepSpec]; gate.Basis != nil || record.GateOpen(gate) {
+		t.Fatalf("%s: the spec step of %s = %+v (basis %+v), want it closed with no basis: a root out of the workflow takes no basis", name, c.root.Key, gate, gate.Basis)
+	}
+	t.Logf("%s: registered with no basis while %s is stopped", name, c.root.Key)
+}
+
+func (r *personHandoverRig) stoppedBy(root, by string) {
+	t := r.t
+	t.Helper()
+	testwait.Eventually(t, root+" to be stopped by "+by+" (R36: a stop covers the open descendants)", func() bool {
+		return r.record(root).StoppedBy == by
+	})
+	settled(t, r.d, "free the slot of "+root+" under the stop of "+by, func(s api.State) bool { return s.Issues[root].Slot == nil })
+	r.dispatchRowsDone(root)
+	t.Logf("%s is stopped by %s and holds no slot", root, by)
+}
+
+func (r *personHandoverRig) resumedByThePerson(key string) func() string {
+	t := r.t
+	t.Helper()
+	before := r.record(key).Generation
+	token := r.architectToken(key)
+	launched := r.launches(string(token))
+	r.setStatus(key, "todo")
+	settled(t, r.d, "re-admit "+key+" on the person's todo", func(s api.State) bool {
+		return slices.Contains(s.Admission.Active, key) && s.Issues[key].Generation > before
+	})
+	if got := r.record(key); got.StoppedBy != "" {
+		t.Fatalf("%s re-admitted at generation %d is still stopped by %q, want the person's todo to resume it (R36)", key, got.Generation, got.StoppedBy)
+	}
+	testwait.Eventually(t, "the daemon to launch the architect of "+key+" again", func() bool {
+		return r.launches(string(token)) > launched
+	})
+	launch := lastLaunch(t, r.rt, token)
+	session, secret := registerLaunch(t, r.d, launch)
+	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
+	t.Logf("the person's todo resumed %s at generation %d", key, r.record(key).Generation)
+	return sessionGrants(t, r.d, session, secret, key)
+}
+
 func TestBasisGateRefusals(t *testing.T) {
 	t.Parallel()
 	drop := &consumerDrop{}
@@ -844,11 +890,15 @@ func TestBasisGateRefusals(t *testing.T) {
 
 	r.quiet(parent.Key)
 	r.setStatus(parent.Key, "backlog")
-	cases.opens("P on the backlog", call(), onBasis(parent.Key, pv))
+	r.stoppedBy(root.Key, parent.Key)
+	cases.untaken("P on the backlog, which stopped R", call())
+	grant = r.resumedByThePerson(root.Key)
+	cases.opens("P on the backlog, with R resumed by the person", call(), onBasis(parent.Key, pv))
 	r.setStatus(parent.Key, "icebox")
-	cases.opens("P in icebox", call(), onBasis(parent.Key, pv))
+	cases.opens("P moved from the backlog to icebox", call(), onBasis(parent.Key, pv))
 	r.setStatus(parent.Key, "in_progress")
 	r.patch(parent.Key, asPerson, map[string]any{"labels": []string{"waves"}})
+	r.stoppedBy(root.Key, parent.Key)
 	cases.refused("P without the legion label", call(), http.StatusConflict, "BASIS_NOT_IN_LEGION", parent.Key+" carries no \"legion\" label", "waves")
 	r.addLabel(parent.Key, asSession, "legion")
 	r.setStatus(parent.Key, "retro")
