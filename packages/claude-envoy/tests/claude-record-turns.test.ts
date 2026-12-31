@@ -872,9 +872,11 @@ function relayedSession(
   runtime: ClaudeRecordRuntime,
   {
     shown,
+    delivers,
     ...dispatch
   }: Pick<NonNullable<Parameters<typeof routerOn>[2]>, "accepts" | "fork" | "shows"> & {
     readonly shown?: () => Promise<void>
+    readonly delivers?: (turn: Parameters<ModSession["deliver"]>[0]) => Promise<void>
   },
 ) {
   const identity = new SessionIdentity(sessionId, "/tmp")
@@ -897,8 +899,9 @@ function relayedSession(
       started.push("the command")
       return "ran"
     },
-    deliver: async () => {
+    deliver: async (turn) => {
       started.push("the turn")
+      await delivers?.(turn)
       return {}
     },
   })
@@ -1030,6 +1033,13 @@ test.each([
 const behindIt = (id: string, body: string, mode: "steer" | "btw" = "steer"): string =>
   personSendFrame({ session: sessionId, eventId: `evt-${id}`, messageId: id, body, mode })
 const SIDE_QUESTION = behindIt("66666666-6666-4666-8666-666666666666", "which file?", "btw")
+const PEER_CARD = JSON.stringify({
+  source: "agent",
+  source_session: "sender",
+  event_id: "earlier",
+  topic: subject,
+  payload_summary: "the earlier message",
+})
 
 test("a /clear while Dispatch holds one accept gives back what waits behind it at once, and tells the person of a side question then", async () => {
   const f = await fixture("ship it")
@@ -1185,14 +1195,7 @@ test("a command that waits behind a card at a /clear is refused to its person on
   const f = await fixture("/compact")
   const card = heldStep()
   const session = relayedSession(f, f.runtime, { shown: card.wait })
-  const peer = JSON.stringify({
-    source: "agent",
-    source_session: "sender",
-    event_id: "earlier",
-    topic: subject,
-    payload_summary: "the earlier message",
-  })
-  const earlier = session.send(peer)
+  const earlier = session.send(PEER_CARD)
   await card.reached
   const command = session.send(f.raw)
   await until("the command to be saved as queued", async () => {
@@ -1213,6 +1216,90 @@ test("a command that waits behind a card at a /clear is refused to its person on
       from: sessionId,
     },
   ])
+})
+
+function twoTerminals(f: Awaited<ReturnType<typeof fixture>>) {
+  const { configDir, transcriptPath } = f
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
+    now: () => 100,
+    storeRetryMs: 1,
+    rowPollMs: 1,
+  })
+  runtimes.add(runtime)
+  const atFirst = heldStep()
+  const atSecond = heldStep()
+  const first = relayedSession(f, f.runtime, {
+    shown: atFirst.wait,
+    async delivers({ saveAttempt }) {
+      await saveAttempt?.()
+      await atFirst.wait()
+    },
+  })
+  const second = relayedSession(f, runtime, {
+    accepts() {
+      throw new DispatchServiceError("ACCEPT_ALREADY_ACCEPTED", 409, "the first attempt was taken")
+    },
+    shown: atSecond.wait,
+    delivers: atSecond.wait,
+    shows: [
+      { attempt: 1, session_id: sessionId, state: "sent", accepted_at: "2026-12-28T00:00:00Z" },
+    ],
+  })
+  const release = (): void => {
+    atFirst.release()
+    atSecond.release()
+  }
+  return { first, second, atFirst, atSecond, release }
+}
+
+test.each([
+  ["a person's words", "their copy"],
+  ["a person's words", "a Retry of them"],
+  ["an agent's message", "its copy"],
+] as const)(
+  "while one terminal of a conversation works on %s, the other one shows nothing for %s",
+  async (what, comes) => {
+    const f = await fixture("ship it")
+    const { first, second, atFirst, atSecond, release } = twoTerminals(f)
+    const raw = what === "an agent's message" ? PEER_CARD : f.raw
+    void first.send(raw)
+    await atFirst.reached
+    const retry = personSendFrame({
+      session: sessionId,
+      eventId: "evt-retry",
+      messageId,
+      body: "ship it",
+      attempt: 2,
+    })
+    const copy = second.send(comes === "a Retry of them" ? retry : raw)
+    try {
+      await Promise.race([copy.ended, atSecond.reached])
+      expect({ started: second.started, told: second.told }).toEqual({ started: [], told: [] })
+    } finally {
+      release()
+    }
+  },
+)
+
+test("a Stop at one terminal of a conversation tells nobody the end of words that the other one works on", async () => {
+  const f = await fixture("ship it")
+  const { first, second, atFirst, atSecond, release } = twoTerminals(f)
+  void first.send(f.raw)
+  await atFirst.reached
+  void second.send(PEER_CARD)
+  await atSecond.reached
+  const copy = second.send(f.raw)
+  expect(second.stop()).toContain(messageId)
+  atSecond.release()
+  const told = until("the second terminal to tell the person", () => second.told.length > 0)
+  try {
+    await Promise.race([copy.ended, told])
+    expect(second.told).toEqual([])
+  } finally {
+    release()
+  }
 })
 
 test("a notice for a session that a /clear left is shown to nobody", async () => {
