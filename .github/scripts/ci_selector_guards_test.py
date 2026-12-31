@@ -453,6 +453,64 @@ class SelectionGuardTest(RequiredFixture):
             self.assertEqual({ordinary, test}, query_labels(packages, 'test rules', cwd=self.root))
             self.assertEqual({ordinary, test, group}, query_labels(packages, 'rules', cwd=self.root))
 
+    def test_untrusted_package_name_or_build_file_never_reaches_query(self):
+        workspace = self.comparison('')
+        for path in ('pkg/bad:package/BUILD', 'pkg/.../BUILD'):
+            with self.subTest(path=path):
+                self.write(path)
+                try:
+                    result = self.select(self.commit(path), fails=True)
+                    self.assertIn('Cannot query package', result.stderr)
+                    self.assertFalse((self.root / 'query').exists())
+                    self.assertFalse((workspace / 'query').exists())
+                finally:
+                    self.git('reset', '--hard', self.base)
+                    (self.root / 'query').unlink(missing_ok=True)
+                    (workspace / 'query').unlink(missing_ok=True)
+        (self.root / 'pkg/BUILD.bazel').unlink()
+        (self.root / 'pkg/BUILD.bazel').symlink_to('../BUILD.bazel')
+        result = self.select(self.commit('pkg/BUILD.bazel'), fails=True)
+        self.assertIn('No regular BUILD file owns', result.stderr)
+        self.assertFalse((self.root / 'query').exists())
+        self.assertFalse((workspace / 'query').exists())
+
+    def test_larger_keeps_an_eligible_proof_when_bazel_cannot_read_configuration(self):
+        workspace = self.comparison('')
+        self.write('pkg/new')
+        head = self.commit('pkg/new')
+        build = 'source file //pkg:BUILD.bazel\n'
+        proof = '//scripts:child_adoption_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {proof}\n', path='.git/proof-targets')
+
+        self.env['LEGION_TARGET_BAZEL'] = '/bin/false'
+        result = self.select(head, build, mode=('larger',))
+        self.assertEqual([proof], result.stdout.splitlines())
+        self.assertIn('Cannot follow shared Bazel inputs:', result.stderr)
+
+        self.env['LEGION_TARGET_BAZEL'] = str(workspace / 'bazel')
+        result = self.select(head, build, mode=('larger',))
+        self.assertEqual([], result.stdout.splitlines())
+        self.assertNotIn('Cannot follow shared Bazel inputs:', result.stderr)
+
+    def test_larger_selects_both_proofs_for_root_go_work_changes(self):
+        rows = 'source file //:BUILD.bazel\n'
+        proofs = ['//scripts:child_adoption_test', '//scripts:composed_workflows_test']
+        self.results('source file //scripts:BUILD\n' + '\n'.join(f'sh_test rule {label}' for label in proofs),
+                     path='.git/proof-targets')
+        workspace = self.comparison('')
+        for path, expected in (('go.work', proofs), ('other/go.work', [])):
+            for operation, contents in (('add', 'go 1.27.5\n'), ('change', 'go 1.27.6\n'), ('delete', None)):
+                with self.subTest(path=path, operation=operation):
+                    if contents is None:
+                        (self.root / path).unlink()
+                    else:
+                        self.write(path, contents)
+                    head = self.commit(path)
+                    result = self.select(head, rows, mode=('larger',))
+                    self.git('-C', str(workspace), 'checkout', '-q', '--detach', head)
+                    self.base = head
+                    self.assertEqual(expected, result.stdout.splitlines(), result.stderr)
+                    self.assertNotIn('Cannot follow shared Bazel inputs:', result.stderr)
 
     def test_larger_checks_proof_inputs_instead_of_selecting_the_whole_scripts_package(self):
         rows = '''source file //scripts:BUILD
