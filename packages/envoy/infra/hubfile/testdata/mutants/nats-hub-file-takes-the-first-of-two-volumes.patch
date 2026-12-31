@@ -1,0 +1,14 @@
+# nats-hub-file-takes-the-first-of-two-volumes: a pod that has the volume of each form is read by the first of them, though it mounts one alone.
+# package: ./infra/hubfile/
+# must fail: TestAFileThatIsNotOneWholeFileIsRefused/the_volume_of_each_form
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -218,7 +218,7 @@
+ 	switch len(volumes) {
+ 	case 0:
+ 		return "", nil, fmt.Errorf("it has no volume %q and no volume %q", chartVolume, OwnVolume)
+-	case 1:
++	case 1, 2:
+ 	default:
+ 		return "", nil, fmt.Errorf("it has both a volume %q and a volume %q", chartVolume, OwnVolume)
+ 	}

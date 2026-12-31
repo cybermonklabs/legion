@@ -78,6 +78,10 @@ recordsConformance({
         journal.append("custom", { customType: HOST_RECORD_ENTRY, data: { records: [line] } });
         return journal.save();
       },
+      copyRecords: (records) => {
+        journal.append("custom", { customType: HOST_RECORD_ENTRY, data: { records } });
+        return journal.save();
+      },
       rebind: async () => {
         journal.leave();
         journal = new ConfirmedJournal([], "ses_rebound");

@@ -275,6 +275,12 @@ func settleSequences() []sequence {
 			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Lingers = true }))},
 		},
 		{
+			name:    "a settle does not start a carried task whose join a staged Dispatch import holds",
+			control: "the carried start reads no staged import",
+			start:   with(carried, func(s *State) { s.DispatchOwnsJoinStarts = true }),
+			steps:   []step{unchanged(300, with(carried, func(s *State) { s.DispatchOwnsJoinStarts = true }))},
+		},
+		{
 			name:    "a settle leaves the issue's wait on its children before a review and its tree's facts unchanged",
 			control: "a settle ends the wait on the children or writes a fact of another issue",
 			start:   boundWaiting,

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  An outage of a session's message records that has ended is not told again because of a call that
+  began before its end. One that goes on after that is told a minute after the end.
+time: 2026-12-30T22:10:00Z
+custom:
+  Issue: INFRA-8612

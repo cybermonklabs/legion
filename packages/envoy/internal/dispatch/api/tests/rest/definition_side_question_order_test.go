@@ -4,6 +4,7 @@ package rest_test
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,13 +18,75 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func definitionReply(t *testing.T, id, body string) *http.Request {
+var definitionReplyVersions = []string{"v1", "v2"}
+
+const nobodysMessage = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+
+func definitionReplyPath(version, id string) string {
+	if version == "v2" {
+		return "/api/v2/messages/" + id + "/replies"
+	}
+	return "/api/v1/messages/" + id + "/reply"
+}
+
+func definitionReply(t *testing.T, version, id, body string) *http.Request {
 	t.Helper()
-	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/messages/"+id+"/reply", map[string]any{
+	request := apitest.NewDispatchRequest(t, http.MethodPost, definitionReplyPath(version, id), map[string]any{
 		"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1, "body": body,
 	}, "")
 	request.Header.Set("Authorization", "Bearer agent-token")
 	return request
+}
+
+// Both versions of the reply route decide on an answer to a definition's side question alike: they
+// refuse the same bad inputs under the same codes, and an answer or an error report that comes after
+// the side question's wait ended with no answer kept. A refused answer changes nothing.
+func TestADefinitionsAnswerIsRefusedAlikeOnBothVersions(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
+	defined, question := rig.SentSideQuestion(askID)
+	refuses := func(name string, fields map[string]any, status int, code string) {
+		t.Helper()
+		for _, version := range definitionReplyVersions {
+			payload := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1}
+			maps.Copy(payload, fields)
+			response := apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath(version, defined.ID), payload)
+			if response.Code != status || apitest.ResponseCode(t, response) != code {
+				t.Errorf("%s on %s: %d %s, want %d %s", name, version, response.Code, response.Body.String(), status, code)
+			}
+			if stored := rig.StoredSideQuestion(defined.ID); !stored.Asks(apitest.AskWriter, question) {
+				t.Errorf("%s on %s left the definition's row %v, want the side question with no answer", name, version, stored)
+			}
+		}
+	}
+	refuses("neither a body nor an error", nil, http.StatusForbidden, "REPLY_FORBIDDEN")
+	refuses("a body and an error", map[string]any{"body": apitest.AgentAnswer, "error": "no turn"}, http.StatusForbidden, "REPLY_FORBIDDEN")
+	refuses("an attempt below 1", map[string]any{"body": apitest.AgentAnswer, "attempt": 0}, http.StatusForbidden, "REPLY_FORBIDDEN")
+	refuses("a blank body", map[string]any{"body": " \n"}, http.StatusBadRequest, "MESSAGE_INPUT")
+	refuses("a quote of no block", map[string]any{"body": apitest.AgentAnswer, "quote": "store"}, http.StatusBadRequest, "INVALID_MESSAGE")
+	refuses("an error that names a block", map[string]any{"error": "no turn", "in_reply_to_block": "b1"}, http.StatusBadRequest, "INVALID_MESSAGE")
+	refuses("an unknown command outcome", map[string]any{"body": apitest.AgentAnswer, "command_outcome": "maybe"}, http.StatusBadRequest, "INVALID_MESSAGE")
+
+	rig.EndSideQuestionWait(defined.ID)
+	refuses("a late answer", map[string]any{"body": apitest.AgentAnswer}, http.StatusConflict, "DEFINITION_ANSWER_LATE")
+	refuses("a late error report", map[string]any{"error": "no turn"}, http.StatusConflict, "DEFINITION_ANSWER_LATE")
+}
+
+func TestAnAnswerWhoseActorIsRefusedLearnsOfNoDefinition(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
+	defined, question := rig.SentSideQuestion(rig.Ask(apitest.RewriteQuestion + " The store holds it."))
+	reply := func(id string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.SessionRequest(t, rig.Handler, http.MethodPost, definitionReplyPath("v2", id), map[string]any{
+			"actor": map[string]any{"kind": "user", "id": "alice"}, "attempt": 1, "body": apitest.AgentAnswer,
+		})
+	}
+	apitest.RequireNobodysAnswer(t, "an answer whose actor is a person", reply(defined.ID), reply(nobodysMessage), defined.ID, nobodysMessage)
+	if stored := rig.StoredSideQuestion(defined.ID); !stored.Asks(apitest.AskWriter, question) {
+		t.Errorf("the refused answer left the definition's row %v, want the side question with no answer", stored)
+	}
 }
 
 func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing.T) {
@@ -34,10 +97,10 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	rig.OweSideQuestion(defined.ID)
 	ctx := t.Context()
 	first, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || api.SideQuestionClaimAtForTest(&first).IsZero() {
+	if err != nil || core.SideQuestionClaimAtForTest(&first).IsZero() {
 		t.Fatalf("the first worker claims the question: %v, %v", first, err)
 	}
-	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !api.SideQuestionClaimAtForTest(&refused).IsZero() {
+	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !core.SideQuestionClaimAtForTest(&refused).IsZero() {
 		t.Fatalf("a live claim excludes a competing worker: %v, %v", refused, err)
 	}
 	if _, err := rig.Database.Pool.Exec(ctx, `
@@ -46,8 +109,8 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 		t.Fatal(err)
 	}
 	successor, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || api.SideQuestionClaimAtForTest(&successor).IsZero() || api.SideQuestionClaimAtForTest(&successor).Equal((*api.SideQuestionClaimAtForTest(&first))) ||
-		api.SideQuestionClaimWriterForTest(&successor) != apitest.AskWriter || api.SideQuestionClaimQuestionForTest(&successor) != question {
+	if err != nil || core.SideQuestionClaimAtForTest(&successor).IsZero() || core.SideQuestionClaimAtForTest(&successor).Equal((*core.SideQuestionClaimAtForTest(&first))) ||
+		core.SideQuestionClaimWriterForTest(&successor) != apitest.AskWriter || core.SideQuestionClaimQuestionForTest(&successor) != question {
 		t.Fatalf("a successor claims the same question after expiry: %v, %v", successor, err)
 	}
 	if err := api.ServerSettleSideQuestionForTest(rig.Served, first, false); err != nil {
@@ -59,7 +122,7 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	if err := api.ServerSettleSideQuestionForTest(rig.Served, successor, true); err != nil {
 		t.Fatal(err)
 	}
-	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !api.SideQuestionClaimAtForTest(&refused).IsZero() {
+	if refused, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil || !core.SideQuestionClaimAtForTest(&refused).IsZero() {
 		t.Fatalf("the successor's settlement prevents another claim: %v, %v", refused, err)
 	}
 }
@@ -125,7 +188,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	ctx := context.Background()
 	rig.OweSideQuestion(defined.ID)
 	rig.EndSideQuestionWait(defined.ID)
-	if err := api.ServerResumeSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil {
+	if err := api.ServerResumeSideQuestionForTest(rig.Served, ctx, ctx, defined.ID); err != nil {
 		t.Fatalf("resume definition %s's side question: %v", defined.ID, err)
 	}
 	if frames := rig.DefinitionFrames(defined.ID); len(frames) != 1 {
@@ -147,6 +210,15 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 
 func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testing.T) {
 	t.Parallel()
+	for _, version := range definitionReplyVersions {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			testAnswerBehindAClearOfItsSideQuestion(t, version)
+		})
+	}
+}
+
+func testAnswerBehindAClearOfItsSideQuestion(t *testing.T, version string) {
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined, _ := rig.SentSideQuestion(askID)
@@ -158,12 +230,12 @@ func TestAnAnswerWhoseWriteWaitedBehindAClearOfItsSideQuestionIsRefused(t *testi
 	}
 	defer clearing.Rollback(ctx)
 	cleared, err := clearing.Exec(ctx,
-		`update definitions set `+api.SettleUnsentSideQuestionSetForTest+` where id = $1::uuid and question_owed`, defined.ID)
+		`update definitions set `+core.SettleUnsentSideQuestionSetForTest+` where id = $1::uuid and question_owed`, defined.ID)
 	if err != nil || cleared.RowsAffected() != 1 {
 		t.Fatalf("clear definition %s's side question: %d rows, %v", defined.ID, cleared.RowsAffected(), err)
 	}
 	callHandler, callPID := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
-	request := definitionReply(t, defined.ID, apitest.AgentAnswer)
+	request := definitionReply(t, version, defined.ID, apitest.AgentAnswer)
 	replied := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -196,13 +268,13 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	rig.OweSideQuestion(defined.ID)
 	ctx := context.Background()
 	claim, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
-	if err != nil || api.SideQuestionClaimAtForTest(&claim).IsZero() {
+	if err != nil || core.SideQuestionClaimAtForTest(&claim).IsZero() {
 		t.Fatalf("claim the side question: %v, %v", claim, err)
 	}
 	rig.EndSideQuestionWait(defined.ID)
 	if err := rig.Database.Pool.QueryRow(ctx, `
 		update definitions set side_question_claimed_at = now() - interval '20 seconds'
-		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&(*api.SideQuestionClaimAtForTest(&claim))); err != nil {
+		where id = $1 returning side_question_claimed_at`, defined.ID).Scan(&(*core.SideQuestionClaimAtForTest(&claim))); err != nil {
 		t.Fatal(err)
 	}
 	settling, err := rig.Database.Pool.Begin(ctx)
@@ -210,7 +282,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 		t.Fatalf("begin the side question's settle: %v", err)
 	}
 	defer settling.Rollback(ctx)
-	settled, err := settling.Exec(ctx, api.SettleSentSideQuestionSQLForTest, api.SideQuestionClaimIdForTest(&claim), (*api.SideQuestionClaimAtForTest(&claim)))
+	settled, err := settling.Exec(ctx, core.SettleSentSideQuestionSQLForTest, core.SideQuestionClaimIdForTest(&claim), (*core.SideQuestionClaimAtForTest(&claim)))
 	if err != nil || settled.RowsAffected() != 1 {
 		t.Fatalf("settle definition %s's side question as sent: %d rows, %v", defined.ID, settled.RowsAffected(), err)
 	}
