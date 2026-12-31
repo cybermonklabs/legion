@@ -106,7 +106,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 	written := func(of string) []string {
 		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A finding on " + of, "What is " + of + " for?"}
 	}
-	words := "/words?reader=" + url.QueryEscape(apitest.SightControl)
+	words := "/api/v2/words?reader=" + url.QueryEscape(apitest.SightControl)
 	rows := []struct {
 		target       string
 		agent        bool
@@ -118,8 +118,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v2/settings/new-issue", false, []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", false, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, false, written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
-		{"/api/v1" + words, true, []string{"word-in-SEEN"}, []string{"word-in-HIDDEN"}},
-		{"/api/v2" + words, true, []string{"word-in-SEEN"}, []string{"word-in-HIDDEN"}},
+		{words, true, []string{"word-in-SEEN"}, []string{"word-in-HIDDEN"}},
 		{"/api/v1/people", false, []string{apitest.SightControl}, nil},
 		{"/api/v1/users", false, []string{apitest.SightControl}, nil},
 		{"/api/v2/users", false, []string{apitest.SightControl}, nil},
@@ -178,34 +177,30 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 	outside := testserver.NewReportReadWorker(t, rig, apitest.SightSeen, apitest.SightOutsider)
 	require := func(when string, want []string) {
 		t.Helper()
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			target := version + "/words?reader=" + url.QueryEscape(apitest.SightControl)
-			for _, page := range []struct {
-				query string
-				want  []string
-			}{{"", want}, {"&offset=50", nil}} {
-				response := rig.Serve(outside.Broker.Presenting(t, http.MethodGet, target+page.query, outside.Token, nil))
-				if response.Code != http.StatusOK {
-					t.Fatalf("%s, %s%s: %d %s", when, target, page.query, response.Code, response.Body.String())
-				}
-				answer := apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)
-				var words []string
-				for _, item := range answer.Items {
-					words = append(words, item.Word)
-				}
-				slices.Sort(words)
-				if !slices.Equal(words, slices.Sorted(slices.Values(page.want))) || answer.Total != len(want) {
-					t.Errorf("%s, %s%s answers %q of %d, want %q of %d", when, target, page.query, words, answer.Total, page.want, len(want))
-				}
+		target := "/api/v2/words?reader=" + url.QueryEscape(apitest.SightControl)
+		for _, page := range []struct {
+			query string
+			want  []string
+		}{{"", want}, {"&offset=50", nil}} {
+			response := rig.Serve(outside.Broker.Presenting(t, http.MethodGet, target+page.query, outside.Token, nil))
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s, %s%s: %d %s", when, target, page.query, response.Code, response.Body.String())
+			}
+			answer := apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)
+			var words []string
+			for _, item := range answer.Items {
+				words = append(words, item.Word)
+			}
+			slices.Sort(words)
+			if !slices.Equal(words, slices.Sorted(slices.Values(page.want))) || answer.Total != len(want) {
+				t.Errorf("%s, %s%s answers %q of %d, want %q of %d", when, target, page.query, words, answer.Total, page.want, len(want))
 			}
 		}
 	}
 	require("while HIDDEN is private", seen)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, version+"/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
-			t.Errorf("%s asks for another person's words at %s: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, version, refused.Code, refused.Body.String())
-		}
+	refused := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/words?reader="+url.QueryEscape(apitest.SightControl), nil, apitest.SightOutsider)
+	if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), "READER_WORDS_FORBIDDEN") || strings.Contains(refused.Body.String(), "in-a-document") {
+		t.Errorf("%s asks for another person's words: %d %s, want 403 READER_WORDS_FORBIDDEN", apitest.SightOutsider, refused.Code, refused.Body.String())
 	}
 	f.HiddenNoLonger(t)
 	require("while every project is public", every)

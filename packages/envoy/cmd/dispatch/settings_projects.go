@@ -10,7 +10,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_ACCESS_ACCOUNTS", Default: "none: the access answers admit no caller", Required: "no",
 			Description: "Comma-separated verified service accounts that can read `GET /api/v1/projects/{key}/membership`, `GET /api/v1/access/person`, and their `/api/v2` equivalents. Use the subject alone with one unnamed issuer, or `<subject>=<issuer name>` with named issuers. Dispatch accepts the exact issuer and subject pair. An access account can only call these routes unless another setting also grants it a route."},
 		{Name: privacyStoresSetting, Default: "none: no store can read privacy state or acknowledge", Required: "no",
-			Description: "Comma-separated entries that name each store and the verified service account that represents it. Write `<store>/<subject>` beside one unnamed issuer, or `<store>/<subject>=<issuer name>` beside named issuers in `DISPATCH_OIDC_ISSUER`. A pair can represent only one store. That pair can read `/api/v1/projects/{key}/privacy-state` and its `/api/v2` equivalent, and acknowledge its own store at the open revision through `PUT …/privacy-state/acks/{store}`. The list grants no other route."},
+			Description: "Comma-separated entries that name each store and the verified service account that represents it. Write `<store>/<subject>` beside one unnamed issuer, or `<store>/<subject>=<issuer name>` beside named issuers in `DISPATCH_OIDC_ISSUER`. A pair can represent only one store. That pair can read `/api/v2/projects/{key}/privacy-state`, and acknowledge its own store at the open revision through `PUT …/privacy-state/acks/{store}`. The list grants no other route."},
 	},
 })
 

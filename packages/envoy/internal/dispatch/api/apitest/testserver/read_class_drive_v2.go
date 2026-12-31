@@ -28,9 +28,9 @@ func init() {
 		"/reference-reads",
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
-		"/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
+		"/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
 		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
-		"/projects/{key}/legion/fence", "/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
+		"/projects/{key}/legion/fence", "/projects/{key}/plans", "/reference-targets",
 		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
 		copyRead(path, path, "")
@@ -42,7 +42,6 @@ func init() {
 	copyRead("/artifacts/{id}/comments", "/artifacts/{id}/comments", "")
 	copyRead("/artifacts/{id}/references", "/artifacts/{id}/references", "/artifacts/$spec/references?direction=out")
 	copyRead("/block-schema", "/schema/blocks", "/block-schema")
-	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
 	copyRead("/comments/{id}/body", "/comments/{id}/blocks", "/comments/$comment/body")
@@ -107,6 +106,8 @@ func init() {
 	asks.Volatile = []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}}
 	ReadRowDrives["GET /api/v2/asks"] = asks
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
+	read("/ci-reconcile-passes", "/ci-reconcile-passes", `\bci_reconcile_passes\b`)
+	read("/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha="+strings.Repeat("a", 40), `\brepo_chain\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
@@ -115,8 +116,12 @@ func init() {
 	read("/issues/{key}/pull-requests", "/issues/$pullRequestIssue/pull-requests", `\bfrom\s+pull_request_heads\s+h\b`)
 	read("/me/marks", "/me/marks?kind=issue", `\bfrom\s+user_issue_state\b`)
 	read("/me/marks/{kind}/{id}", "/me/marks/document/$notes", `\bfrom\s+user_document_reads\b`)
+	read("/near-copy-checks/{id}", "/near-copy-checks/$nearCopy", `\bfrom\s+near_copy_checks\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/projects/{key}/legion/observations", "/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
+		`\bfrom\s+legion_observations\s+where\s+project\b`)
+	read("/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
 	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
@@ -154,8 +159,6 @@ func init() {
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
-		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
-		{"/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
 		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
 	} {
@@ -191,11 +194,6 @@ func init() {
 			Target:    version + "/projects/$project/access",
 			Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
 		}
-		ReadRowDrives["GET "+version+"/projects/{key}/privacy-state"] = apitest.RowDrive{
-			Target:     version + "/projects/$project/privacy-state",
-			FromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
-			Status:     http.StatusForbidden,
-		}
 		ReadRowDrives["GET "+version+"/members"] = apitest.RowDrive{
 			Target:     version + "/members",
 			FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
@@ -211,6 +209,11 @@ func init() {
 				Status:     http.StatusForbidden,
 			}
 		}
+	}
+	ReadRowDrives["GET /api/v2/projects/{key}/privacy-state"] = apitest.RowDrive{
+		Target:     "/api/v2/projects/$project/privacy-state",
+		FromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
+		Status:     http.StatusForbidden,
 	}
 	ReadRowDrives["GET /api/v2/access/projects/{key}/repositories"] = apitest.RowDrive{
 		Target:     "/api/v2/access/projects/$project/repositories",

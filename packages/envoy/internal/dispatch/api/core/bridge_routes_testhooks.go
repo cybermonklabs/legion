@@ -249,8 +249,6 @@ type CommentRecoveryForTest = commentRecovery
 
 type UploadRecoveryForTest = uploadRecovery
 
-type SeenDocumentKeyForTest = seenDocumentKey
-
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 
 var ServerGateDaemonWriterForTest = (*Server).gateDaemonWriter

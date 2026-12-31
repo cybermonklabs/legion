@@ -109,7 +109,7 @@ func (records subscriberRecords) Reads() []subscriberRead {
 		{"GET v2 document", http.MethodGet, document("v2")},
 		{"DELETE v1 issue: an exact topic", http.MethodDelete, issue("v1", records.issue) + "/legacy-exact"},
 		{"DELETE v2 issue: notifications.dispatch.> alone", http.MethodDelete, issue("v2", records.issue) + "/dispatch-wide"},
-		{"DELETE v1 document: no matching topic", http.MethodDelete, document("v1") + "/other-issue"},
+		{"DELETE v2 document: no matching topic", http.MethodDelete, document("v2") + "/other-issue"},
 		{"DELETE v2 issue: every issue of the project alone", http.MethodDelete, issue("v2", records.issue) + "/project-wide"},
 		{"DELETE v1 issue of another stored project", http.MethodDelete, issue("v1", subscriberRecordsDiffering) + "/differing-project"},
 		{"DELETE v2 document: an exact topic", http.MethodDelete, document("v2") + "/document-exact"},
