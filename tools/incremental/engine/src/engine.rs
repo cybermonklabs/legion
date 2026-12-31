@@ -4170,7 +4170,14 @@ impl<'a> Engine<'a> {
             }
             // What changed after the line came is no part of what the unit made, though the store took it.
             let changed = |(name, output): (&String, &Output)| match output {
-                Output::Path(path) => Some((name.clone(), said.changed(&self.world.places().at(path)?)?)),
+                Output::Path(path) => {
+                    // PLANT: a file read ahead is not looked at again.
+                    let at = self.world.places().at(path)?;
+                    if self.store.was_ahead.borrow().contains(&at) {
+                        return None;
+                    }
+                    Some((name.clone(), said.changed(&at)?))
+                }
                 Output::Text(_) => None,
             };
             // Whether these times are later than each write of the unit that counts.

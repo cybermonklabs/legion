@@ -254,6 +254,8 @@ pub struct Store {
     /// The output files read ahead of their keep ([`Store::take_in_ahead`]), by their paths: the copy in `scratch/`, and what the
     /// read found.
     ahead: RefCell<HashMap<PathBuf, (PathBuf, world::TakenIn)>>,
+    /// PLANT: the files whose keep took what was read ahead.
+    pub was_ahead: RefCell<Vec<PathBuf>>,
     /// What [`Store::most_runs`] found.
     runs: Cell<Option<usize>>,
     /// The questions and notes of all that was read.
@@ -335,6 +337,7 @@ impl Store {
             checked: RefCell::default(),
             written_to: RefCell::default(),
             ahead: RefCell::default(),
+            was_ahead: RefCell::default(),
             used: RefCell::default(),
             runs: Cell::default(),
             facts: Facts::default(),
@@ -1126,6 +1129,7 @@ impl Store {
                 let ahead = self.ahead.borrow_mut().remove(path);
                 let (digest, is_written_to) = match ahead {
                     Some((copy, taken)) => {
+                        self.was_ahead.borrow_mut().push(path.to_owned());
                         scratch = copy;
                         let (digest, is_written_to, found) = taken.inspect_err(|_| drop(fs::remove_file(&scratch)))?;
                         search.also(found);
