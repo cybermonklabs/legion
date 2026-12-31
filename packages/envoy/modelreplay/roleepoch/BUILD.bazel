@@ -48,19 +48,18 @@ _MODEL_RUNS = [
         name = "model_traces_" + name,
         testonly = True,
         srcs = [
-            "//packages/envoy/modelreplay/deliverypromise:outcome-traces.sh",
+            "//packages/envoy/modelreplay:model-traces.sh",
             "//tests/models:role-epoch/role_epoch.qnt",
         ] + (["//tests/models:role-epoch/faults/%s.patch" % fault] if fault else []),
         outs = ["model-traces/%s.tar" % name],
         cmd = " ".join([
-            "bash $(location //packages/envoy/modelreplay/deliverypromise:outcome-traces.sh)",
+            "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
             "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
             "$(location //bazel/tools:quint)",
             "$(location //bazel/tools:quint_row)",
             "$(location //bazel/tools:quint_evaluator)",
             "$(location //bazel/tools:quint_evaluator_row)",
             "$(location //bazel/tools:jq)",
-            "$(location @tar)",
             "$(location //bazel/tools:git)",
             "60",
             "$(location //tests/models:role-epoch/role_epoch.qnt)",
@@ -76,7 +75,6 @@ _MODEL_RUNS = [
         ]),
         tags = [
             "block-network",
-            "no-remote-exec",
         ],
         tools = [
             "//bazel/tools:git",
@@ -86,9 +84,6 @@ _MODEL_RUNS = [
             "//bazel/tools:quint_evaluator_row",
             "//bazel/tools:quint_row",
             "//packages/envoy/modelreplay/quintrun/quinttrace",
-            "@quint_host_runtime//:host-runtime.json",
-            "@tar",
-            "@tar//:files",
         ],
     )
     for name, seed, traces, fault in _MODEL_RUNS

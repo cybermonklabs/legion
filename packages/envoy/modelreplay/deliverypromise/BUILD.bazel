@@ -13,69 +13,39 @@ _OUTCOME_TRACES = [
 ]
 
 # keep
-exports_files(
-    ["outcome-traces.sh"],
-    visibility = [
-        "//packages/envoy/internal/mergestate:__pkg__",
-        "//packages/envoy/modelreplay/roleepoch:__pkg__",
-    ],
-)
-
-# keep
 genrule(
     name = "outcome_traces",
     srcs = [
         "outcome-traces.sh",
         "//tests/models:delivery-promise/delivery_promise.qnt",
     ],
-    outs = ["model-traces/%s.tar" % module for module in _OUTCOME_TRACES],
+    outs = ["outcome-traces/%s.tar" % module for module in _OUTCOME_TRACES],
     cmd = " ".join([
-        "bash $(location outcome-traces.sh)",
+        "timeout --verbose --signal=KILL 300 bash $(location outcome-traces.sh)",
         "$(location //packages/envoy/modelreplay/quintrun/quinttrace)",
         "$(location //bazel/tools:quint)",
-        "$(location //bazel/tools:quint_row)",
-        "$(location //bazel/tools:quint_evaluator)",
-        "$(location //bazel/tools:quint_evaluator_row)",
+        "$(location //bazel/tools:quint_home)",
         "$(location //bazel/tools:jq)",
-        "$(location @tar)",
-        "$(location //bazel/tools:git)",
-        "300",
         "$(location //tests/models:delivery-promise/delivery_promise.qnt)",
-        "--",
-    ] + [
-        "$(location model-traces/%s.tar) $(location //tests/models:delivery-promise/delivery_promise.qnt) %s 0x51a7 1 300 60 -" % (module, module)
-        for module in _OUTCOME_TRACES
+        "0x51a7 300 60 $(OUTS)",
     ]),
-    tags = [
-        "block-network",
-        "no-remote-exec",
-    ],
+    tags = ["block-network"],
     tools = [
-        "//bazel/tools:git",
         "//bazel/tools:jq",
         "//bazel/tools:quint",
         "//bazel/tools:quint_evaluator",
-        "//bazel/tools:quint_evaluator_row",
-        "//bazel/tools:quint_row",
+        "//bazel/tools:quint_home",
         "//packages/envoy/modelreplay/quintrun/quinttrace",
-        "@quint_host_runtime//:host-runtime.json",
-        "@tar",
-        "@tar//:files",
     ],
 )
 
 go_test(
     name = "deliverypromise_test",
     srcs = ["trace_test.go"],
-    data = [
-        ":outcome_traces",  # keep
-        "//:bazel_pins",  # keep
-        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
-    ],
-    env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :outcome_traces)"},  # keep
+    data = [":outcome_traces"],  # keep
+    env = {"LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)"},  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
-    tools = ["quint"],  # keep
     deps = ["//packages/envoy/modelreplay"],
 )
 
@@ -119,7 +89,7 @@ _REPLAY = model_go_case_cap("formal_model_delivery_promise", None)
             "GIT_CONFIG_NOSYSTEM": "1",
             "MODELS_JOB_LIMIT": "16",
         } | (_REPLAY.env | {
-            "LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :outcome_traces)",
+            "LEGION_TEST_DELIVERY_PROMISE_TRACES": "$(rlocationpaths :outcome_traces)",
             "MODELS_GO_TEST_BINARY": json.encode({
                 "binary": "$(rlocationpath :deliverypromise_test_inner)",
                 "import_path": "github.com/sjawhar/envoy/modelreplay/deliverypromise",

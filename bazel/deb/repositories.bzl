@@ -1,7 +1,5 @@
 """Unpack the pinned Debian-format packages without running maintainer scripts."""
 
-load("//bazel:host_runtime.bzl", "record_host_runtime")
-
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
 
@@ -14,15 +12,50 @@ exec -a "$(basename -- "$0")" "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine, runtime_files, output):
+    """The exact system-library closure of the declared programs and libraries, as a keyed file."""
+    libraries = {}
     root = str(rctx.path("root"))
-    record_host_runtime(
-        rctx,
-        "deb_package %s" % rctx.attr.lock,
-        [root + "/" + runtime_file for runtime_file in runtime_files],
-        output,
-        own = root,
-        environment = {"LD_LIBRARY_PATH": root + "/usr/lib/" + _TRIPLET[machine]},
-    )
+    for runtime_file in runtime_files:
+        result = rctx.execute(
+            ["ldd", root + "/" + runtime_file],
+            environment = {
+                "LC_ALL": "C",
+                "LD_LIBRARY_PATH": root + "/usr/lib/" + _TRIPLET[machine],
+            },
+        )
+        if result.return_code != 0:
+            fail("deb_package: cannot resolve %s's runtime: %s" % (runtime_file, result.stderr))
+        for line in result.stdout.splitlines():
+            if "=> not found" in line:
+                fail("deb_package: %s: %s" % (runtime_file, line.strip()))
+            fields = [f for f in line.strip().replace("\t", " ").split(" ") if f]
+            if "=>" in fields:
+                library = fields[fields.index("=>") + 1]
+            elif fields and fields[0].startswith("/"):
+                library = fields[0]
+            else:
+                continue
+            if library.startswith(root + "/"):
+                continue
+            path = rctx.path(library)
+            real = path.realpath
+            rctx.watch(path)
+            rctx.watch(real)
+            libraries[str(real)] = True
+    cache = rctx.path("/etc/ld.so.cache")
+    if cache.exists:
+        rctx.watch(cache)
+    paths = sorted(libraries.keys())
+    if not paths:
+        fail("deb_package: %s resolved no system runtime" % rctx.attr.lock)
+    result = rctx.execute(["sha256sum"] + paths)
+    if result.return_code != 0:
+        fail("deb_package: cannot hash the resolved runtime of %s: %s" % (rctx.attr.lock, result.stderr))
+    hashes = {}
+    for line in result.stdout.splitlines():
+        digest, _, path = line.partition("  ")
+        hashes[path] = digest
+    rctx.file(output, json.encode({"schema": 1, "libraries": hashes}) + "\n", executable = False)
 
 def _deb_package_impl(rctx):
     machine = _ARCH.get(rctx.os.arch)

@@ -410,20 +410,6 @@ ci_tools_archive(
     row = "quint-aarch64",
 )
 
-host_runtime = use_repo_rule("//bazel:host_runtime.bzl", "host_runtime")
-
-host_runtime(
-    name = "quint_host_runtime",
-    amd64 = {
-        "@quint_evaluator_linux_amd64//:ci_tools_row.txt": "rust-evaluator-v{version}/quint_evaluator",
-        "@quint_linux_amd64//:ci_tools_row.txt": "quint",
-    },
-    arm64 = {
-        "@quint_evaluator_linux_arm64//:ci_tools_row.txt": "rust-evaluator-v{version}/quint_evaluator",
-        "@quint_linux_arm64//:ci_tools_row.txt": "quint",
-    },
-)
-
 ci_tools_archive(
     name = "ryl_linux_amd64",
     build_file_content = 'exports_files(["ryl"])',

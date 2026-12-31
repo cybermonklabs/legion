@@ -1,14 +1,23 @@
 package deliverypromise
 
 import (
+	"archive/tar"
 	"fmt"
+	"io"
 	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
 const model = "tests/models/delivery-promise/delivery_promise.qnt"
+
+const tracesEnv = "LEGION_TEST_DELIVERY_PROMISE_TRACES"
+
+const tracesDir = "_main/packages/envoy/modelreplay/deliverypromise/outcome-traces"
 
 var outcomes = []struct {
 	module, profile, outcome string
@@ -24,18 +33,27 @@ var outcomes = []struct {
 }
 
 func TestEachOutcomeTraceDecodes(t *testing.T) {
-	quint := modelreplay.Quint(t)
+	names, archived := os.LookupEnv(tracesEnv)
+	archives := strings.Fields(names)
+	var quint modelreplay.QuintRunner
+	srcdir := os.Getenv("TEST_SRCDIR")
+	if archived && !filepath.IsAbs(srcdir) {
+		t.Fatalf("%s needs an absolute TEST_SRCDIR, got %q", tracesEnv, srcdir)
+	}
+	if !archived {
+		quint = modelreplay.Quint(t)
+	}
 	for _, want := range outcomes {
 		t.Run(want.module, func(t *testing.T) {
-			opts := modelreplay.RunOptions{Main: model, Module: want.module, Seed: "0x51a7", Traces: 1, Samples: 300, Steps: 60,
-				Archive: "_main/packages/envoy/modelreplay/deliverypromise/model-traces/" + want.module + ".tar", Models: []string{model}}
-			if got, record := opts.Record(), fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s --mbt --n-threads=1 --backend=rust --verbosity=1",
-				opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed); got != record {
-				t.Fatalf("the runner records the run of %s as %q, want %q", opts.Module, got, record)
-			}
+			opts := modelreplay.RunOptions{Main: model, Module: want.module, Seed: "0x51a7", Traces: 1, Samples: 300, Steps: 60}
 			t.Logf("Quint trace module=%s seed=%s, traces=%d, samples=%d, steps=%d",
 				opts.Module, opts.Seed, opts.Traces, opts.Samples, opts.Steps)
-			traces := quint.Run(t, opts)
+			var traces []modelreplay.Trace
+			if archived {
+				traces = []modelreplay.Trace{readArchive(t, archives, srcdir, opts)}
+			} else {
+				traces = quint.Run(t, opts)
+			}
 			if len(traces) != opts.Traces {
 				t.Fatalf("read %d traces, want %d", len(traces), opts.Traces)
 			}
@@ -78,6 +96,53 @@ func TestEachOutcomeTraceDecodes(t *testing.T) {
 			t.Logf("%s: settled with outcome %q at state %d of %d", traces[0].Name, want.outcome, stopped, len(traces[0].States))
 		})
 	}
+}
+
+func readArchive(t *testing.T, archives []string, srcdir string, opts modelreplay.RunOptions) modelreplay.Trace {
+	t.Helper()
+	name := tracesDir + "/" + opts.Module + ".tar"
+	matches := 0
+	for _, archive := range archives {
+		if filepath.Base(archive) == opts.Module+".tar" {
+			if archive != name {
+				t.Fatalf("%s names %q, want %q", tracesEnv, archive, name)
+			}
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("%s names %d copies of %q, want one", tracesEnv, matches, name)
+	}
+	f, err := os.Open(filepath.Join(srcdir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	reader := tar.NewReader(f)
+	header, err := reader.Next()
+	if err != nil || header.Name != "options.txt" {
+		t.Fatalf("%s must start with options.txt: %v", name, err)
+	}
+	want := fmt.Sprintf("%s --main=%s --n-traces=%d --max-samples=%d --max-steps=%d --seed=%s --mbt --n-threads=1 --backend=rust --verbosity=1\n",
+		opts.Main, opts.Module, opts.Traces, opts.Samples, opts.Steps, opts.Seed)
+	raw, err := io.ReadAll(reader)
+	if err != nil || string(raw) != want {
+		t.Fatalf("%s holds options %q, want %q: %v", name, raw, want, err)
+	}
+	header, err = reader.Next()
+	if err != nil || header.Name != "trace_0.itf.json" {
+		t.Fatalf("%s must contain trace_0.itf.json after options.txt: %v", name, err)
+	}
+	trace, err := modelreplay.ReadITF(reader)
+	if err != nil {
+		t.Fatalf("model replay unavailable: %s: %v", name, err)
+	}
+	if _, err := reader.Next(); err != io.EOF {
+		t.Fatalf("%s must end after trace_0.itf.json: %v", name, err)
+	}
+	trace.Name = header.Name
+	t.Logf("read %s: %d states", trace.Name, len(trace.States))
+	return trace
 }
 
 func profileOf(state modelreplay.State) (string, error) {
