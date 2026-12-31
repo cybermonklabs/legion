@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -40,8 +39,13 @@ const sessionAnswersReadAccess = "Items from a project are included only if the 
 // written to the session, which a credential without the person scope reads only as a session of
 // its own person. A refusal says that the session exists and works for somebody else, so a session
 // out of the caller's sight is not refused but answered hidden, and the read lists nothing.
-func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.Actor, session string) (hidden bool, err error) {
-	if caller.Credential.Holds(model.ScopePerson) {
+//
+// A personal token that gets the answers is recorded as a use of the session (readAsSession). One
+// with the person scope gets the answers of another person's session too, and that read records
+// nothing.
+func (s *server) refuseAnswersOfAnotherPerson(r *http.Request, caller model.Actor, session string) (hidden bool, err error) {
+	ctx, person := r.Context(), caller.Credential.Holds(model.ScopePerson)
+	if person && !holdsPersonalToken(caller) {
 		return false, nil
 	}
 	viewer, err := s.ViewerAt(ctx, caller)
@@ -51,7 +55,11 @@ func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 	if hidden, err = sessionanswers.OutOfSight(ctx, s.Deps.Store.Pool, viewer, session); err != nil || hidden {
 		return hidden, err
 	}
-	return false, s.RefuseNamedConversationSession(ctx, s.Database(), caller, session)
+	err = s.readAsSession(r, caller, session)
+	if person && refusesAnotherPerson(err) {
+		err = nil
+	}
+	return false, err
 }
 
 func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +70,7 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 	session, err := core.RequestSessionID(r)
 	hidden := false
 	if err == nil {
-		hidden, err = s.refuseAnswersOfAnotherPerson(r.Context(), caller, session)
+		hidden, err = s.refuseAnswersOfAnotherPerson(r, caller, session)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

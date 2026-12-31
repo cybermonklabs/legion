@@ -37,7 +37,7 @@ func (s *Server) recordProvenSession(ctx context.Context, caller ciphertoken.Cal
 	if heldToOneProject(caller) {
 		use.Project = caller.Projects[0]
 	}
-	return s.recordSessionUse(asof.WithoutCut(ctx), use)
+	return s.recordSessionUse(ctx, use)
 }
 
 func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, session string) error {
@@ -51,7 +51,7 @@ func (s *Server) recordNamedSession(ctx context.Context, caller model.Actor, ses
 	if caller.Credential != nil {
 		use.Projects = caller.Credential.Projects
 	}
-	return s.recordSessionUse(asof.WithoutCut(ctx), use)
+	return s.recordSessionUse(ctx, use)
 }
 
 func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session string, supplied *model.Actor) error {
@@ -59,7 +59,11 @@ func (s *Server) writeAsSession(r *http.Request, caller model.Actor, session str
 	return s.recordNamedSession(r.Context(), caller, session)
 }
 
-func (s *Server) ActThroughSession(r *http.Request, caller model.Actor, session string) error {
+func (s *Server) ActThroughSession(r *http.Request, session string) error {
+	caller, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return ErrNoAdmittedCaller
+	}
 	accesslog.NoteActingSession(r.Context(), session)
 	return s.recordNamedSession(r.Context(), caller, session)
 }
@@ -71,7 +75,7 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse) err
 	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.recorded(use) {
 		return nil
 	}
-	ctx = store.WithSystemWork(store.WithoutBeforeCommit(ctx))
+	ctx = store.WithSystemWork(store.WithoutBeforeCommit(asof.WithoutCut(ctx)))
 	settled, err := s.writeSessionUseBriefly(ctx, use)
 	if err != nil {
 		if s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) {

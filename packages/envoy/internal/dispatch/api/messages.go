@@ -415,12 +415,36 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			read.ReplacedSession = replaced
 		}
-		if err := s.ActThroughSession(r, caller, session); err != nil {
+		if err := s.ActThroughSession(r, session); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	} else if session != "" && holdsPersonalToken(caller) && read.hasSession(session) {
+		if err := s.readAsSession(r, caller, session); err != nil && !refusesAnotherPerson(err) {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}
 	}
 	return read, true
+}
+
+// readAsSession records that caller's personal token reads as the agent session. It refuses a
+// session that acts for another person, and records nothing then: such a read only looks at the
+// agent, and the token's projects would hide it from everybody who does not see them.
+func (s *server) readAsSession(r *http.Request, caller model.Actor, session string) error {
+	if err := s.RefuseNamedConversationSession(r.Context(), s.Database(), caller, session); err != nil || !holdsPersonalToken(caller) {
+		return err
+	}
+	return s.ActThroughSession(r, session)
+}
+
+func holdsPersonalToken(caller model.Actor) bool {
+	return caller.Credential != nil && caller.Credential.TokenID != ""
+}
+
+func refusesAnotherPerson(err error) bool {
+	var refused *apicode.Refused
+	return errors.As(err, &refused) && refused.Code == apicode.ActorSessionMismatch
 }
 
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {

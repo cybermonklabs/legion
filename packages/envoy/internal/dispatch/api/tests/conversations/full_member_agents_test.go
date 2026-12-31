@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -36,8 +38,16 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		wroteBoth  = "ses_f_wrote_in_both"
 		readPast   = "ses_g_read_the_past"
 		readDirect = "ses_h_read_its_conversation"
+
+		readAnswers   = "ses_i_read_its_answers"
+		readChanges   = "ses_j_read_what_changed"
+		readAnswersV2 = "ses_k_read_its_answers_v2"
+		readAsPerson  = "ses_l_read_with_the_person_scope"
+		readOnIssue   = "ses_m_read_on_an_issue"
+		ofNobody      = "ses_n_of_no_known_person"
 	)
-	agents := []string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth, readPast, readDirect}
+	readers := []string{readPast, readDirect, readAnswers, readChanges, readAnswersV2, readAsPerson, readOnIssue, ofNobody}
+	agents := append([]string{outsiders, publicOnly, unknown, unrecorded, usedLater, wroteBoth}, readers...)
 	var ended atomic.Bool
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sessions := []map[string]any{}
@@ -85,16 +95,20 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 		{outsiders, outsider, publicProject}, {publicOnly, member, publicProject}, {usedLater, member, publicProject},
 		{wroteBoth, member, publicProject}, {wroteBoth, member, privateProject},
 		{readPast, member, publicProject}, {readDirect, member, publicProject},
+		{readAnswers, member, publicProject}, {readChanges, member, publicProject}, {readAnswersV2, member, publicProject},
+		{readAsPerson, member, publicProject}, {readOnIssue, member, publicProject},
 	} {
 		apitest.WantStatus(t, work.agent+" writes in "+work.project, comment(work.agent, work.person, work.project), http.StatusCreated)
 		apitest.SeedExec(t, rig.Database, "record where "+work.agent+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, work.agent, work.project)
 	}
+	apitest.SeedExec(t, rig.Database, "record where "+ofNobody+" wrote", `insert into session_projects (session_id, project_key) values ($1, $2)`, ofNobody, publicProject)
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	conversations := map[string]string{}
 	for _, agent := range agents {
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": "A question.", "delivery": "btw"}, member)
 		conversations[agent] = apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "ask "+agent, sent, http.StatusCreated)).ID
 	}
+	onIssue := apitest.CreateIssueMessage(t, rig.Handler, issues[publicProject], map[string]any{"body": "A question.", "target": "session:" + readOnIssue}, member).ID
 	mint := func(name string, scopes []string, projects ...string) string {
 		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
 			map[string]any{"name": name, "scopes": scopes, "projects": projects}, member)
@@ -114,7 +128,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 		}
 	}
-	readers := map[string]func(path string) *httptest.ResponseRecorder{
+	callers := map[string]func(path string) *httptest.ResponseRecorder{
 		"the member": atBrowser(member), "the outsider": atBrowser(outsider), "the heir": atBrowser(heir),
 		"the member's token for the public project": func(path string) *httptest.ResponseRecorder {
 			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, personal)
@@ -128,7 +142,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	check := func(t *testing.T, privateReader string, ofPublic, ofPrivate []string) {
 		t.Helper()
-		for name, get := range readers {
+		for name, get := range callers {
 			want := ofPublic
 			if name == privateReader {
 				want = ofPrivate
@@ -164,21 +178,49 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 
 	t.Run("before an agent of the public project uses the private one", func(t *testing.T) {
-		check(t, "the member", []string{outsiders, publicOnly, usedLater, readPast, readDirect}, []string{outsiders, publicOnly, usedLater, wroteBoth, readPast, readDirect})
+		check(t, "the member", append([]string{outsiders, publicOnly, usedLater}, readers...), append([]string{outsiders, publicOnly, usedLater, wroteBoth}, readers...))
 	})
 	testserver.PresentWhoami(t, rig.BrokerTokenRig, rig.Caller, tokenOf(usedLater, member, privateProject))
 	if use := testserver.ReadSessionUse(t, rig.Database, usedLater); core.Deref(use.Project) != publicProject {
 		t.Fatalf("%s belongs to %q, want %s still", usedLater, core.Deref(use.Project), publicProject)
 	}
-	ofPublic, ofPrivate := []string{outsiders, publicOnly, readPast, readDirect}, []string{outsiders, publicOnly, usedLater, wroteBoth, readPast, readDirect}
+	ofPublic, ofPrivate := append([]string{outsiders, publicOnly}, readers...), append([]string{outsiders, publicOnly, usedLater, wroteBoth}, readers...)
 	t.Run("once its credential named the private project", func(t *testing.T) {
 		check(t, "the member", ofPublic, ofPrivate)
 	})
 	cut := apitest.DatabaseCut(t, rig.Database)
 	testserver.SafeHorizon(t, rig.Served)
+	cursor := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t,
+		apitest.WantStatus(t, "read a cursor", atBrowser(member)("/api/v1/agents/"+publicOnly+"/answers"), http.StatusOK)).Cursor
+	for _, look := range []struct {
+		name, path, token string
+		status            int
+	}{
+		{"an agent's token at another person's answers", "/api/v1/agents/" + outsiders + "/answers", agentForBoth, http.StatusForbidden},
+		{"a person's token at another person's answers", "/api/v1/agents/" + outsiders + "/answers", personForBoth, http.StatusOK},
+		{"a person's token at another person's answers in v2", "/api/v2/agents/" + outsiders + "/answers", personForBoth, http.StatusOK},
+		{"a person's token at another person's conversation", "/api/v1/messages/" + conversations[outsiders] + "?session=" + outsiders, personForBoth, http.StatusOK},
+		{"the member's browser at an unknown agent's answers", "/api/v1/agents/" + unknown + "/answers", "", http.StatusOK},
+		{"the member's browser at an own agent's conversation", "/api/v1/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, "", http.StatusOK},
+	} {
+		if look.token == "" {
+			apitest.WantStatus(t, look.name, atBrowser(member)(look.path), look.status)
+			continue
+		}
+		apitest.WantStatus(t, look.name, apitest.AgentRequest(t, rig.Handler, http.MethodGet, look.path, nil, look.token), look.status)
+	}
+	t.Run("after looks at agents that nobody reads as", func(t *testing.T) {
+		check(t, "the member", ofPublic, ofPrivate)
+	})
 	for _, read := range []struct{ name, agent, path, token string }{
 		{"a read of the past", readPast, testserver.WithAsOf(t, "/api/v1/inbox?project="+privateProject+"&session="+readPast, cut), personForBoth},
 		{"a read of its direct conversation", readDirect, "/api/v1/messages/" + conversations[readDirect] + "?session=" + readDirect, agentForBoth},
+		{"a read of its answers", readAnswers, "/api/v1/agents/" + readAnswers + "/answers", agentForBoth},
+		{"a read of what changed in its answers", readChanges, "/api/v1/agents/" + readChanges + "/answers?after=" + url.QueryEscape(cursor), agentForBoth},
+		{"a read of its answers in v2", readAnswersV2, "/api/v2/agents/" + readAnswersV2 + "/answers", personForBoth},
+		{"a read of its direct conversation with the person scope", readAsPerson, "/api/v2/messages/" + conversations[readAsPerson] + "?session=" + readAsPerson, personForBoth},
+		{"a read of its message on an issue", readOnIssue, "/api/v1/messages/" + onIssue + "?session=" + readOnIssue, agentForBoth},
+		{"a read of its answers by an agent of no known person", ofNobody, "/api/v1/agents/" + ofNobody + "/answers", agentForBoth},
 	} {
 		apitest.WantStatus(t, read.name, apitest.AgentRequest(t, rig.Handler, http.MethodGet, read.path, nil, read.token), http.StatusOK)
 		ofPublic = slices.DeleteFunc(ofPublic, func(agent string) bool { return agent == read.agent })

@@ -73,11 +73,7 @@ func (k AskKit) ChargeWriter(r *http.Request, session string, supplied *model.Ac
 }
 
 func (k AskKit) ChargeActing(r *http.Request, session string) error {
-	caller, _, ok := AdmittedCallerOf(r)
-	if !ok {
-		return ErrNoAdmittedCaller
-	}
-	return k.ActThroughSession(r, caller, session)
+	return k.ActThroughSession(r, session)
 }
 
 func (k AskKit) UnderReader(r *http.Request) (model.Actor, error) {
