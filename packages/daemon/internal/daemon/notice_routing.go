@@ -88,7 +88,8 @@ type treeSnapshot struct {
 	noticeRoute
 	earlier []record.OutboxRow
 	// failsForItself holds the earlier notice rows marked as failing for what they hold
-	// (noticeFailsForItself), which the notices behind them do not wait for.
+	// (noticeFailsForItself) while they would send the same thing again, which the notices behind
+	// them do not wait for.
 	failsForItself map[int64]bool
 	phaseRead      *closeWaitRead
 	goalPlan       record.PlanVersion
@@ -261,8 +262,8 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 // A task end whose close is freed is not waited for: the first attempt that did not deliver it, or
 // its bound, freed it (keepTaskEnd), so it holds no close and is retried on its own, maybe for good,
 // like a message the listener refuses as too large; the notices behind it go on. A notice marked as
-// failing for what it holds (noticeFailsForItself) is not waited for either: it is retried on its
-// own, and the notices behind it go on.
+// failing for what it holds (noticeFailsForItself) is not waited for either while it would send the
+// same thing again: it is retried on its own, and the notices behind it go on.
 func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) (earlier int64, due time.Time, held bool) {
 	for _, other := range tree.earlier {
 		if tree.failsForItself[other.ID] {

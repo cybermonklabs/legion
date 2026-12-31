@@ -1040,10 +1040,11 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 // service answers delivered, so the holder takes the message once. The re-hold reads the copy's row,
 // created_at and count from the key of the attempt it is handed alone, so a re-hold handed a key that
 // names no outbox row answers an error naming that key and writes nothing: no copy and no mark. A
-// notice whose saved first publication cannot be read back is held as it is, and keeps no later
-// notice to its architect behind it (noticeFailsForItself); once repaired it goes out under its saved
-// key. The control is a copy whose count starts at 0: its first attempt goes out under the notice's
-// first key, which the listener refused, and it is refused again while a holder holds the role.
+// notice whose saved first publication lacks a field it needs, or holds a payload that is not JSON, is
+// held as it is, and keeps no later notice to its architect behind it (noticeFailsForItself); once
+// repaired it goes out under its saved key. The control is a copy whose count starts at 0: its first
+// attempt goes out under the notice's first key, which the listener refused, and it is refused again
+// while a holder holds the role.
 func TestARecopiedNoticeStartsAtItsAttemptsKey(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

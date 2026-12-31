@@ -231,12 +231,21 @@ func (s *Postgres) RefreshQueuedTick(ctx context.Context, tx pgx.Tx, project str
 }
 
 func (s *Postgres) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
-	if _, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
+	_, err := s.RetryLeasedOutbox(ctx, tx, id, leaseToken, nextAt, lastErr, awaitsPodAt)
+	return err
+}
+
+// RetryLeasedOutbox schedules the retry of row id, which the caller holds under leaseToken, as
+// RetryOutbox does, and reports whether this call did so. It is false, and the call changed
+// nothing, where the lease was lost or taken by another attempt, or the row is gone.
+func (s *Postgres) RetryLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `update outbox set attempts = attempts + 1, next_at = $3, last_error = $4,
 		awaits_pod_since = case when $5::timestamptz is null then null else coalesce(awaits_pod_since, $5::timestamptz) end,
-		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt); err != nil {
-		return fmt.Errorf("retry outbox row %d: %w", id, err)
+		lease_token = '', lease_until = null where id = $1 and `+heldUnder("$2"), id, leaseToken, nextAt, storetext.FarSideError(lastErr), awaitsPodAt)
+	if err != nil {
+		return false, fmt.Errorf("retry outbox row %d: %w", id, err)
 	}
-	return nil
+	return tag.RowsAffected() == 1, nil
 }
 
 // FreeTaskFinishedClose marks the task-finished notice of row id, which the caller holds under

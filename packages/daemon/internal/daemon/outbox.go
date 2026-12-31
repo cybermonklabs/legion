@@ -318,8 +318,12 @@ func (r *outbox) keepFirstPublish(ctx context.Context, row record.OutboxRow, com
 	return kept, true, nil
 }
 
-// firstPublishUnreadable is a first publication saved on a row that cannot be read back. Each
-// attempt of the row sends that publication again (sendPublication), so each meets the same fault.
+// firstPublishUnreadable is a first publication saved on a row that the row reads but cannot use:
+// it has no key or no message, or its payload is not JSON or does not decode as a notice. The row
+// keeps it, so its next attempt meets it again until a person repairs or clears it, unless the
+// listener refused that attempt's publish, which drops it (noteRefusal). A first_publish whose JSON
+// does not fit record.FirstPublish is no such error: it fails every read of the row (scanOutbox), so
+// the row is never attempted, and the notices behind it wait for it.
 type firstPublishUnreadable struct{ error }
 
 func (e firstPublishUnreadable) Unwrap() error { return e.error }
@@ -898,7 +902,8 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 		if err := r.settleSendFault(ctx, tx, row, cause); err != nil {
 			return err
 		}
-		if err := r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt); err != nil {
+		retried, err := r.records.RetryLeasedOutbox(ctx, tx, row.ID, row.LeaseToken, nextAt, cause.Error(), awaitsPodAt)
+		if err != nil || !retried {
 			return err
 		}
 		return r.markNoticeFailsForItself(ctx, tx, row, cause)
@@ -908,14 +913,25 @@ func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.
 	return nil
 }
 
-// markNoticeFailsForItself marks, in the commit of its retry, a notice row whose attempt failed for
-// what it holds (noticeFailsForItself), so that the later notices to its architect no longer wait
-// for it (earlierNoticeFor). The first retry that marks the row logs it.
+// markNoticeFailsForItself marks what a notice row sends at its next attempt (sendStateMark), in the
+// commit that schedules its retry, where its attempt failed for what it holds (noticeFailsForItself),
+// so that the later notices to its architect no longer wait for it while that stands
+// (earlierNoticeFor). retryAt calls it only where that commit's retry took the row: an attempt whose
+// lease was lost or taken by another attempt, or whose row is gone, scheduled no retry, and it writes
+// no mark and no log line. The first retry that marks a given state of the row logs it.
 func (r *outbox) markNoticeFailsForItself(ctx context.Context, tx pgx.Tx, row record.OutboxRow, cause error) error {
 	if !noticeFailsForItself(row, cause) {
 		return nil
 	}
-	first, err := r.records.MarkProcessed(ctx, tx, noticeFailsForItselfMarks, strconv.FormatInt(row.ID, 10))
+	var mark string
+	err := tx.QueryRow(ctx, `select `+sendStateMark+` from outbox o where o.id = $1`, row.ID).Scan(&mark)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read what notice row %d sends next, to mark it: %w", row.ID, err)
+	}
+	first, err := r.records.MarkProcessed(ctx, tx, noticeFailsForItselfMarks, mark)
 	if err != nil || !first {
 		return err
 	}
@@ -926,25 +942,42 @@ func (r *outbox) markNoticeFailsForItself(ctx context.Context, tx pgx.Tx, row re
 	return nil
 }
 
-// noticeFailsForItselfMarks is the source of the processed mark, under a notice row's id, that the
-// row failed for what it holds (noticeFailsForItself). The commit that schedules the row's retry
-// writes it (retryAt). The mark outlives the row, as a task end's freed mark does: no other row
-// takes the id, so it names nothing else.
+// noticeFailsForItselfMarks is the source of the processed mark that a notice row failed for what
+// it holds (noticeFailsForItself). The commit that schedules the row's retry writes it (retryAt),
+// under the event id sendStateMark gives for the row in that commit. The notices behind the row skip
+// it only while sendStateMark still gives that event id (noticesFailingForThemselves). The mark
+// outlives the row, as a task end's freed mark does: no other row takes the id, so it names nothing
+// else.
 const noticeFailsForItselfMarks = "notice-fails-for-itself"
 
-// noticeFailsForItselfLine is logged once, when the retry of a notice row first marks it.
-const noticeFailsForItselfLine = "outbox notice fails for what it holds: it is retried on its own, " +
-	"and the later notices to its architect no longer wait for it"
+// sendStateMark is the SQL of an event id that names what the outbox row o sends at its next
+// attempt. Where the row has a first publication saved, the id is the row's id, a colon, and the hex
+// SHA-256 of that publication as jsonb text: Postgres writes a jsonb value as the same text each
+// time, so the digest names that publication and no other. Where none is saved, the next attempt
+// composes the notice again under the key its count of refusals gives, and the id is the row's id,
+// ":refusals:" and that count. The id changes once the row saves another publication, drops its
+// saved one, or counts another refusal.
+const sendStateMark = `o.id::text || case when o.first_publish is null then ':refusals:' || o.refusals::text
+	else ':' || encode(sha256(convert_to(o.first_publish::text, 'UTF8')), 'hex') end`
 
-// noticeFailsForItself says whether a notice row's attempt failed for the bytes the row holds, so
-// that each attempt of the row fails again while a later notice to the same architect would go:
-// a publish that something on the way to the listener refused as too large, with no reason of the
-// listener's (notify.ErrRequestTooLarge; a refusal the listener gives a reason for is
-// ErrMessageRefused, which ends the row, or frees the close of a task end), or a first publication
-// saved on the row that cannot be read back, which each attempt sends again (firstPublishUnreadable).
-// A failure that would meet every notice to the architect alike is no such failure: a holder that
-// is gone or does not answer, a listener or bus that does not answer, the wake pacing, a read that
-// failed. A notice behind such a failure keeps its place.
+// noticeFailsForItselfLine is logged once for each state of a notice row that a retry marks.
+const noticeFailsForItselfLine = "outbox notice fails for what it holds: it is retried on its own, " +
+	"and the later notices to its architect do not wait for it until it has something else to send"
+
+// noticeFailsForItself says whether a notice row's attempt failed for what the row sent, a failure
+// that a later notice to the same architect would not meet: a publish that something on the way to
+// the listener refused as too large, with no reason of the listener's (notify.ErrRequestTooLarge; a
+// refusal the listener gives a reason for is ErrMessageRefused, which ends the row, or frees the
+// close of a task end), or a first publication saved on the row that the row reads but cannot use
+// (firstPublishUnreadable). The row is retried on its own, and the notices behind it skip it while
+// it would send the same thing again (sendStateMark). A refused publish drops the saved publication
+// (noteRefusal), so the row's next attempt composes its notice again under a new key. That attempt
+// may go, after the notices that passed the row. Once it has saved what it composed, the notices
+// behind wait for the row again, until an attempt of it fails for what it holds once more. A saved
+// publication the row cannot use stays until a person repairs or clears it. A failure that would
+// meet every notice to the architect alike is no such failure: a holder that is gone or does not
+// answer, a listener or bus that does not answer, the wake pacing, a read that failed. A notice
+// behind such a failure keeps its place.
 func noticeFailsForItself(row record.OutboxRow, err error) bool {
 	if row.Kind != record.OutboxKindNotice || errors.Is(err, wait.ErrWaiting) {
 		return false
@@ -953,34 +986,34 @@ func noticeFailsForItself(row record.OutboxRow, err error) bool {
 	return errors.Is(err, notify.ErrRequestTooLarge) || errors.As(err, &unreadable)
 }
 
-// noticesFailingForThemselves reads, in tx, which of the earlier notice rows carry the mark of
-// noticeFailsForItself. Only a row with an attempt behind it can carry one.
+// noticesFailingForThemselves reads, in tx, which of the earlier notice rows carry a mark of
+// noticeFailsForItself that names what they send at their next attempt (sendStateMark). Only a row
+// with an attempt behind it can carry a mark. A marked row that has saved, dropped or composed
+// another publication since has something else to send, which may go, so the notices behind it wait
+// for it.
 func noticesFailingForThemselves(ctx context.Context, tx pgx.Tx, earlier []record.OutboxRow) (map[int64]bool, error) {
-	var ids []string
+	var ids []int64
 	for _, row := range earlier {
 		if row.Attempts > 0 {
-			ids = append(ids, strconv.FormatInt(row.ID, 10))
+			ids = append(ids, row.ID)
 		}
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2)`,
-		noticeFailsForItselfMarks, ids)
+	rows, err := tx.Query(ctx, `select o.id from outbox o
+		join processed_events p on p.source = $1 and p.event_id = `+sendStateMark+`
+		where o.id = any($2)`, noticeFailsForItselfMarks, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read which earlier notices fail for what they hold: %w", err)
 	}
-	marked, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return nil, fmt.Errorf("read which earlier notices fail for what they hold: %w", err)
 	}
 	fails := make(map[int64]bool, len(marked))
 	for _, id := range marked {
-		parsed, err := strconv.ParseInt(id, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("read the mark of an earlier notice that fails for what it holds: %w", err)
-		}
-		fails[parsed] = true
+		fails[id] = true
 	}
 	return fails, nil
 }

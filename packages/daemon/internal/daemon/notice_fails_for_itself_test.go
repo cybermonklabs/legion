@@ -2,18 +2,25 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 const olderNoticeKind record.NoticeKind = "pull-request-missing"
@@ -51,10 +58,13 @@ func (p *olderNoticePublisher) tookInOrder() []record.NoticeKind {
 
 // TestGoalChecksGoOnTimeBehindANoticeThatFailsForWhatItHolds queues, before a root's goal checks
 // fall due, an ordinary notice to the root's architect whose every attempt fails for what its row
-// holds. Each goal check reaches the architect at its due time and not a microsecond before, while
-// the older notice stays queued and is tried again on its backoff. The control case fails the older
-// notice for a cause that meets every notice alike, a listener whose bus does not answer: the goal
-// check keeps its place behind the older notice and follows it once the listener answers.
+// holds: something on the way to the listener refuses it as too large, with no reason of the
+// listener's, each time the row composes it again under a new key; or the first publication saved
+// on the row has a payload that is not JSON. Each goal check reaches the architect at its due time
+// and not a microsecond before, while the older notice stays queued and is tried again on its
+// backoff. The control case fails the older notice for a cause that meets every notice alike, a
+// listener whose bus does not answer: the goal check keeps its place behind the older notice and
+// follows it once the listener answers.
 func TestGoalChecksGoOnTimeBehindANoticeThatFailsForWhatItHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -66,7 +76,7 @@ func TestGoalChecksGoOnTimeBehindANoticeThatFailsForWhatItHolds(t *testing.T) {
 	}{
 		{name: "a publish refused as too large on the way to the listener, with no reason of the listener's",
 			status: http.StatusRequestEntityTooLarge, body: `<html>413 Request Entity Too Large</html>`},
-		{name: "a first publication saved on the row that cannot be read back",
+		{name: "a first publication saved on the row whose payload is not JSON",
 			status: http.StatusOK, body: `{"holder":"ses-goal-architect"}`, unreadable: true},
 		{name: "control: a listener whose bus does not answer keeps the goal check behind the older notice",
 			status: http.StatusServiceUnavailable, body: listenerBusDown, keepsInOrder: true},
@@ -107,11 +117,7 @@ func TestGoalChecksGoOnTimeBehindANoticeThatFailsForWhatItHolds(t *testing.T) {
 			r.wantPublications("a microsecond before the first goal check is due", goalRootA)
 			r.advance(time.Microsecond)
 			r.drain()
-			marked := false
-			r.tx(func(ctx context.Context, tx pgx.Tx) (err error) {
-				marked, err = r.records.Processed(ctx, tx, noticeFailsForItselfMarks, strconv.FormatInt(older, 10))
-				return err
-			})
+			marked := noticeMarked(t, r.pool, older)
 			if marked == tc.keepsInOrder {
 				t.Fatalf("the older notice row %d is marked as failing for what it holds: %t, want %t", older, marked, !tc.keepsInOrder)
 			}
@@ -161,9 +167,262 @@ func TestGoalChecksGoOnTimeBehindANoticeThatFailsForWhatItHolds(t *testing.T) {
 			if tc.unreadable {
 				want = 0
 			}
-			if sent := listener.publishes(); len(sent) != want {
+			sent := listener.publishes()
+			if len(sent) != want {
 				t.Fatalf("the listener stand-in was offered the older notice %d times, want %d over %d attempts", len(sent), want, left.Attempts)
+			}
+			for n, offered := range sent {
+				if want := record.AfterRefusals(sent[0].DedupeKey, n); offered.DedupeKey != want {
+					t.Fatalf("offer %d of the older notice went out under %s, want %s: each attempt after a refusal composes the notice again under a new key",
+						n+1, offered.DedupeKey, want)
+				}
 			}
 		})
 	}
+}
+
+// proxyTooLarge is a 413 that something on the way to the listener answers, with no reason of the
+// listener's in its body.
+var proxyTooLarge = listenerAnswer{name: "413 of a proxy before the listener", status: http.StatusRequestEntityTooLarge,
+	body: `<html>413 Request Entity Too Large</html>`}
+
+// TestTheNoticesBehindAMarkedNoticeWaitForItOnceItHasSomethingElseToSend queues a notice whose first
+// attempt something on the way to the listener refuses as too large, with no reason of the
+// listener's. The refusal drops the row's saved publication, and the retry marks what the row sends
+// next: a notice composed again under the next count of refusals (sendStateMark). A second notice to
+// the same architect goes past the row while that stands. Where the row's next attempt composes its
+// notice again, saves it and meets a listener whose bus does not answer, a failure every notice
+// meets, the row has a saved publication no mark names, so a third notice waits behind it. Where
+// the listener records a refusal of the next attempt, the row drops what it saved under a count no
+// mark names, so the third notice waits; and once the attempt after that saves the notice again and
+// meets the bus that does not answer, it still waits. The control is a next attempt that meets the
+// same 413 on the way: the retry marks the row's new state, and the third notice goes past it too.
+func TestTheNoticesBehindAMarkedNoticeWaitForItOnceItHasSomethingElseToSend(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		next     listenerAnswer
+		refusals int
+		saved    bool
+		then     bool
+		waits    bool
+	}{
+		{name: "its next attempt composes the notice again and the bus does not answer",
+			next: answeredBusDown, refusals: 1, saved: true, waits: true},
+		{name: "the listener records a refusal of its next attempt, and the bus does not answer the attempt after",
+			next: refusedUnclaimed, refusals: 2, then: true, waits: true},
+		{name: "control: its next attempt meets the same 413 on the way", next: proxyTooLarge, refusals: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(proxyTooLarge)
+			runner, older, _ := queueWorkingArchitectsNotice(t, listener)
+			olderKey := publishKey(t, runner.pool, older)
+			second := queueLaterNotice(t, runner, "the second notice's instructions")
+			third := queueLaterNotice(t, runner, "the third notice's instructions")
+			ran := func(id int64, after time.Duration) {
+				t.Helper()
+				before, _ := outboxRowOf(t, runner.pool, id)
+				runRowAt(t, runner, id, after)
+				if now, kept := outboxRowOf(t, runner.pool, id); kept && now.Attempts != before.Attempts+1 {
+					t.Fatalf("UNKNOWN: row %d did not run: %d attempts before and %d after, so the step tests nothing", id, before.Attempts, now.Attempts)
+				}
+			}
+			wantState := func(when string, refusals int, saved bool) {
+				t.Helper()
+				got, publication := savedPublicationOf(t, runner.pool, older)
+				if got != refusals || (publication != nil) != saved || saved && publication.DedupeKey != record.AfterRefusals(olderKey, refusals) {
+					t.Fatalf("UNKNOWN: %s the older notice row %d counts %d refusals and keeps the saved publication %+v, want %d refusals and one saved: %t",
+						when, older, got, publication, refusals, saved)
+				}
+			}
+			ran(older, 0)
+			wantState("after the 413 on the way", 1, false)
+			if !noticeMarked(t, runner.pool, older) {
+				t.Fatalf("UNKNOWN: the older notice row %d is not marked after the 413 on the way, so the case tests nothing", older)
+			}
+			next := tc.next
+			service.holderTakes()
+			service.intercept(func(request listenerwire.PublishRequest) (listenerAnswer, bool) {
+				return next, request.DedupeKey == olderKey || strings.HasPrefix(request.DedupeKey, olderKey+":r")
+			})
+			ran(second, 0)
+			if _, kept := outboxRowOf(t, runner.pool, second); kept {
+				t.Fatalf("the second notice row %d is still queued (%q); want it past the marked row %d", second, lastErrorOf(t, runner.pool, second), older)
+			}
+			ran(older, 5*time.Minute)
+			wantState("after its next attempt", tc.refusals, tc.saved)
+			thirdWaits := func(when string) {
+				t.Helper()
+				ran(third, 5*time.Minute)
+				_, kept := outboxRowOf(t, runner.pool, third)
+				if kept != tc.waits {
+					t.Fatalf("%s the third notice row %d is still queued: %t (%q), want %t: a marked row is passed only while it would send what its mark names",
+						when, third, kept, lastErrorOf(t, runner.pool, third), tc.waits)
+				}
+				if behind := fmt.Sprintf("waits behind its row %d", older); tc.waits && !strings.Contains(lastErrorOf(t, runner.pool, third), behind) {
+					t.Fatalf("%s the third notice row %d holds the last error %q, want it to say it %s", when, third, lastErrorOf(t, runner.pool, third), behind)
+				}
+			}
+			thirdWaits("after the older row's next attempt,")
+			if !tc.then {
+				return
+			}
+			service.read(func() { next = answeredBusDown })
+			ran(older, 5*time.Minute)
+			wantState("after the bus did not answer the attempt after,", tc.refusals, true)
+			thirdWaits("once the older row saved its notice again and the bus did not answer,")
+		})
+	}
+}
+
+// TestANoticeWhoseLeaseIsLostBeforeItsRetryCommitsIsNotMarked queues a notice whose first attempt
+// fails because the listener's bus does not answer, so it has an attempt behind it and no mark. Its
+// second attempt is refused as too large on the way to the listener, with no reason of the
+// listener's. Where another attempt takes the row's lease before the retry commits, as one does
+// once the lease lapses, the retry schedules nothing, so it writes no mark and no log line, and a
+// later notice to the same architect still waits for the row. Where the row is gone before the
+// retry commits, it writes no mark and no log line either. The control keeps the lease: the retry
+// marks the row, logs it once, and the later notice goes past it.
+func TestANoticeWhoseLeaseIsLostBeforeItsRetryCommitsIsNotMarked(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		lose  func(ctx context.Context, pool *store.Pool, id int64, until time.Time) error
+		waits bool
+	}{
+		{name: "another attempt takes the lease before the retry commits", waits: true,
+			lose: func(ctx context.Context, pool *store.Pool, id int64, until time.Time) error {
+				_, err := pool.Exec(ctx, `update outbox set lease_token = 'another-attempt', lease_until = $2 where id = $1`, id, until)
+				return err
+			}},
+		{name: "the row is gone before the retry commits",
+			lose: func(ctx context.Context, pool *store.Pool, id int64, _ time.Time) error {
+				_, err := pool.Exec(ctx, `delete from outbox where id = $1`, id)
+				return err
+			}},
+		{name: "control: the attempt keeps its lease"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredBusDown)
+			runner, older, _ := queueWorkingArchitectsNotice(t, listener)
+			logs := &syncBuffer{}
+			runner.log = slog.New(slog.NewJSONHandler(logs, nil))
+			olderKey := publishKey(t, runner.pool, older)
+			later := queueLaterNotice(t, runner, "the later notice's instructions")
+			runRowAt(t, runner, older, 0)
+			if row, kept := outboxRowOf(t, runner.pool, older); !kept || row.Attempts != 1 || noticeMarked(t, runner.pool, older) {
+				t.Fatalf("UNKNOWN: after the bus did not answer the older notice row %d is kept %t with %d attempts, marked %t; want it queued with one attempt and no mark",
+					older, kept, row.Attempts, noticeMarked(t, runner.pool, older))
+			}
+			service.holderTakes()
+			lostAt := runner.now().Add(24 * time.Hour)
+			reached := 0
+			service.intercept(func(request listenerwire.PublishRequest) (listenerAnswer, bool) {
+				if request.DedupeKey != olderKey {
+					return listenerAnswer{}, false
+				}
+				reached++
+				if tc.lose != nil {
+					if err := tc.lose(ctx, runner.pool, older, lostAt); err != nil {
+						t.Errorf("lose the lease of the older notice row %d: %v", older, err)
+					}
+				}
+				return proxyTooLarge, true
+			})
+			runRowAt(t, runner, older, 5*time.Minute)
+			var attempts int
+			var token string
+			err := runner.pool.QueryRow(ctx, `select attempts, lease_token from outbox where id = $1`, older).Scan(&attempts, &token)
+			service.read(func() {
+				gone := errors.Is(err, pgx.ErrNoRows)
+				switch {
+				case reached != 1:
+					t.Fatalf("UNKNOWN: the second attempt of the older notice row %d reached the listener %d times, want once", older, reached)
+				case err != nil && !gone:
+					t.Fatalf("read the older notice row %d: %v", older, err)
+				case tc.waits && (attempts != 1 || token != "another-attempt"):
+					t.Fatalf("UNKNOWN: the older notice row %d has %d attempts under lease %q, want one, under the other attempt's lease", older, attempts, token)
+				case tc.lose != nil && !tc.waits && !gone:
+					t.Fatalf("UNKNOWN: the older notice row %d is still in the outbox, want it gone", older)
+				case tc.lose == nil && attempts != 2:
+					t.Fatalf("UNKNOWN: the older notice row %d has %d attempts, want its retry to count the second", older, attempts)
+				}
+			})
+			lost := tc.lose != nil
+			if marked := noticeMarked(t, runner.pool, older); marked == lost {
+				t.Errorf("the older notice row %d is marked as failing for what it holds: %t, want %t", older, marked, !lost)
+			}
+			want := 1
+			if lost {
+				want = 0
+			}
+			if lines := loggedMessages(t, logs.String(), noticeFailsForItselfLine); len(lines) != want {
+				t.Errorf("the outbox logged %d lines that the older notice row %d fails for what it holds (%v), want %d", len(lines), older, lines, want)
+			}
+			runRowAt(t, runner, later, 0)
+			row, kept := outboxRowOf(t, runner.pool, later)
+			if kept != tc.waits {
+				t.Errorf("the later notice row %d is still queued: %t (%q), want %t", later, kept, lastErrorOf(t, runner.pool, later), tc.waits)
+			}
+			if behind := fmt.Sprintf("waits behind its row %d", older); tc.waits && (row.Attempts != 1 || !strings.Contains(lastErrorOf(t, runner.pool, later), behind)) {
+				t.Errorf("the later notice row %d has %d attempts and the last error %q, want one attempt that %s", later, row.Attempts, lastErrorOf(t, runner.pool, later), behind)
+			}
+		})
+	}
+}
+
+func queueLaterNotice(t *testing.T, runner *outbox, reason string) int64 {
+	t.Helper()
+	row := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: reason}, time.Now())
+	var id int64
+	if err := store.Transact(context.Background(), runner.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		id, err = runner.records.EnqueueID(ctx, tx, row)
+		return err
+	}); err != nil {
+		t.Fatalf("queue a later notice: %v", err)
+	}
+	return id
+}
+
+// noticeMarked says whether any state of outbox row id was ever marked as failing for what it holds
+// (sendStateMark), whatever the row holds now.
+func noticeMarked(t *testing.T, pool *store.Pool, id int64) bool {
+	t.Helper()
+	var marked bool
+	if err := pool.QueryRow(context.Background(), `select exists(select 1 from processed_events where source = $1 and event_id like $2)`,
+		noticeFailsForItselfMarks, strconv.FormatInt(id, 10)+":%").Scan(&marked); err != nil {
+		t.Fatalf("read the mark of outbox row %d: %v", id, err)
+	}
+	return marked
+}
+
+func savedPublicationOf(t *testing.T, pool *store.Pool, id int64) (int, *record.FirstPublish) {
+	t.Helper()
+	var refusals int
+	var saved []byte
+	if err := pool.QueryRow(context.Background(), `select refusals, first_publish from outbox where id = $1`, id).Scan(&refusals, &saved); err != nil {
+		t.Fatalf("read the refusals and the saved publication of outbox row %d: %v", id, err)
+	}
+	if saved == nil {
+		return refusals, nil
+	}
+	var first record.FirstPublish
+	if err := json.Unmarshal(saved, &first); err != nil {
+		t.Fatalf("read the saved publication of outbox row %d: %v", id, err)
+	}
+	return refusals, &first
+}
+
+func lastErrorOf(t *testing.T, pool *store.Pool, id int64) string {
+	t.Helper()
+	var lastError string
+	if err := pool.QueryRow(context.Background(), `select last_error from outbox where id = $1`, id).Scan(&lastError); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("read the last error of outbox row %d: %v", id, err)
+	}
+	return lastError
 }
