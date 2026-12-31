@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +210,58 @@ func TestACommandThatEndsInALaterTurnGivesItsResult(t *testing.T) {
 			if said := text(got[0].Blocks); !strings.HasSuffix(said, "Its output:\n\nPASS LATER7\n") {
 				t.Errorf("the result does not hold the output once: %q", said)
 			}
+		})
+	}
+}
+
+// Before each request, Codex 0.180.0 writes into the conversation what it tells the model of the commands that
+// run on after their first answer, where that changed, and the end of each command when it comes.
+func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t *testing.T) {
+	t.Parallel()
+	const (
+		end    = `{"timestamp":"2026-12-30T22:30:40.639Z","ordinal":46,"type":"event_msg","payload":{"type":"item_completed","thread_id":"` + root + `","item":{"type":"CommandExecution","id":"call_1","process_id":"45447","source":"unified_exec_startup","status":"completed","aggregated_output":"MARK42e1\n","exit_code":0}}}`
+		runsOn = `{"45447":{"session_id":45447,"status":"Running","in_use":false}}`
+		exited = `{"45447":{"status":"Exited"}}`
+	)
+	told := func(full bool, sessions string) string {
+		return `{"timestamp":"2026-12-30T22:30:37.500Z","ordinal":45,"type":"world_state","payload":{"full":` + strconv.FormatBool(full) + `,"state":{"command_sessions":{"sessions":` + sessions + `}}}}`
+	}
+	over := []string{status("idle")}
+	for name, tc := range map[string]struct {
+		rows []string
+		over []string
+		said bool
+	}{
+		"during the last request":                      {[]string{told(false, runsOn), end}, over, true},
+		"before a further request":                     {[]string{told(false, runsOn), end, told(false, exited)}, over, false},
+		"the model heard of it before its row":         {[]string{told(false, runsOn), told(false, exited), end}, over, false},
+		"the model collected the output":               {[]string{told(false, runsOn), end, told(false, `{"45447":null}`)}, over, false},
+		"the model waited for it":                      {[]string{end}, over, false},
+		"another one ended before a further request":   {[]string{told(false, runsOn), end, told(false, `{"8032":{"status":"Exited"}}`)}, over, true},
+		"only its use changed before the last request": {[]string{told(false, runsOn), told(false, `{"45447":{"in_use":true}}`), end}, over, true},
+		"during the last request, after a compaction":  {[]string{told(true, runsOn), end}, over, true},
+		"before a compaction":                          {[]string{told(false, runsOn), end, told(true, `{}`)}, over, false},
+		"during the last request, in which Codex died": {[]string{told(false, runsOn), end}, nil, true},
+		"a conversation without a file":                {nil, over, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			if tc.rows != nil {
+				keep(t, settings, "rollout-2026-12-30T05-36-53-"+root+".jsonl", tc.rows...)
+			}
+			if got := ended(program, updates(t, status("active"), command("call_1", "make test"), output("call_1", "MARK42e1\n"), exit("call_1", "0", "null"))); len(got) != 0 {
+				t.Fatalf("in the turn, which can still tell the model: %+v", got)
+			}
+			if tc.over == nil {
+				program.Ending(acp.PromptResponse{}, &acp.RequestError{Code: 1001, Message: "The Codex app-server was killed."})
+			}
+			got := ended(program, updates(t, append(tc.over, status("active"), status("idle"))...))
+			if !tc.said {
+				check(t, got, nil)
+				return
+			}
+			check(t, got, []want{{"job:call_1", []string{"make test", "exit code 0", "MARK42e1"}}})
 		})
 	}
 }
