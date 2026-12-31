@@ -1,6 +1,5 @@
 package mailrules
 
-import "testing"
 
 // FanoutRowFacts holds what fan-out has when it reads Next: its row for the session, the first place
 // of its slice, whether Next rests on another list, and whether the mailbox holds an entry of the session.
