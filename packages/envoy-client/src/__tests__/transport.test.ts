@@ -721,29 +721,32 @@ describe("EnvoyClient", () => {
   test.each([
     ["an unsubscribe", (client: EnvoyClient) => client.unsubscribe],
     ["a stop's hand-back", stopHandBack],
-  ] as const)("%s names the claim it gives up, and omits the key without one", async (_, sender) => {
-    const recorded = recordFetch([new Response("ok"), new Response("ok")]);
-    const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
-    const release = {
-      sessionID: "ses_sender",
-      topics: ["notifications.role.CORE.reviewer"],
-      clientInstanceID: "0f8c2b1a4d6e7f90",
-    };
+  ] as const)(
+    "%s names the claim it gives up, and omits the key without one",
+    async (_, sender) => {
+      const recorded = recordFetch([new Response("ok"), new Response("ok")]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+      const release = {
+        sessionID: "ses_sender",
+        topics: ["notifications.role.CORE.reviewer"],
+        clientInstanceID: "0f8c2b1a4d6e7f90",
+      };
 
-    await sender(client)({ ...release, holderEpochs: { "CORE.reviewer": 7 } });
-    await sender(client)(release);
+      await sender(client)({ ...release, holderEpochs: { "CORE.reviewer": 7 } });
+      await sender(client)(release);
 
-    const body = {
-      session_id: "ses_sender",
-      topics: ["notifications.role.CORE.reviewer"],
-      client_instance_id: "0f8c2b1a4d6e7f90",
-    };
-    expect(await recorded.requests[0]?.json()).toEqual({
-      ...body,
-      holder_epochs: { "CORE.reviewer": 7 },
-    });
-    expect(await recorded.requests[1]?.json()).toEqual(body);
-  });
+      const body = {
+        session_id: "ses_sender",
+        topics: ["notifications.role.CORE.reviewer"],
+        client_instance_id: "0f8c2b1a4d6e7f90",
+      };
+      expect(await recorded.requests[0]?.json()).toEqual({
+        ...body,
+        holder_epochs: { "CORE.reviewer": 7 },
+      });
+      expect(await recorded.requests[1]?.json()).toEqual(body);
+    }
+  );
 
   test("gets one session interest using the listener response shape", async () => {
     const recorded = recordFetch([

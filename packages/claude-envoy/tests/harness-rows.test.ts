@@ -5,10 +5,7 @@ import {
   mockScheduledFileWatch,
   mockScheduledTimers,
 } from "@legion/envoy-client/test/harness-scheduler"
-import {
-  type Arrival,
-  createListenerModel,
-} from "@legion/envoy-client/test/listener-model"
+import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { FakeNotifier, useScratchState } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"

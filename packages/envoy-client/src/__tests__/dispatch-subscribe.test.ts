@@ -157,10 +157,7 @@ describe("subscriptionRemoval", () => {
     ).toBeUndefined();
     expect(subscriptionRemoval("not json", "ses_target")).toBeUndefined();
     expect(
-      subscriptionRemoval(
-        JSON.stringify({ source: "dispatch", payload: "not json" }),
-        "ses_target"
-      )
+      subscriptionRemoval(JSON.stringify({ source: "dispatch", payload: "not json" }), "ses_target")
     ).toBeUndefined();
   });
 });

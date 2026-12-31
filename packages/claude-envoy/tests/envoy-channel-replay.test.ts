@@ -428,10 +428,7 @@ it.each(
       expect(resumed.topics()).toEqual(followedAfterRemoval)
       expect(registry.topicsOf(SESSION)).toEqual(keptRow)
       expect(registry.releases.slice(1).flat().sort()).toEqual(
-        [
-          ...(pruned || outcome.endsWith("succeeds") ? [] : firstWire),
-          ...competingTopics,
-        ].sort(),
+        [...(pruned || outcome.endsWith("succeeds") ? [] : firstWire), ...competingTopics].sort(),
       )
       const state = await followsOf(optionsOn, directory)
       expect(state?.unfollowed).toBeUndefined()

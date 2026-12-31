@@ -651,30 +651,36 @@ describe("consumer delivery", () => {
         topics: ["notifications.team.alpha"],
       }),
     ],
-  ])("the first resume after an older plugin, which saved in %s, keeps a follow that only the listener's row holds, and the next resume takes out what came there since", (_, older) =>
-    inRow(async () => {
-      const saved = "notifications.team.alpha";
-      const unsaved = "notifications.team.deploys";
-      const putBack = "notifications.team.reviews";
-      const registry = interestEntry();
-      for (const topic of [saved, unsaved]) registry.topics.add(topic);
-      const label = `resume-older-${older.customType}`;
-      const first = await bootConsumer(`${label}-a`, { registry, entries: [older] });
-      await settle();
-      expect(first.registrations.at(-1)?.topics).toEqual(expect.arrayContaining([saved, unsaved]));
-      expect(registry.releases).toEqual([]);
-      await first.stop();
-      registry.topics.add(putBack);
+  ])(
+    "the first resume after an older plugin, which saved in %s, keeps a follow that only the listener's row holds, and the next resume takes out what came there since",
+    (_, older) =>
+      inRow(async () => {
+        const saved = "notifications.team.alpha";
+        const unsaved = "notifications.team.deploys";
+        const putBack = "notifications.team.reviews";
+        const registry = interestEntry();
+        for (const topic of [saved, unsaved]) registry.topics.add(topic);
+        const label = `resume-older-${older.customType}`;
+        const first = await bootConsumer(`${label}-a`, { registry, entries: [older] });
+        await settle();
+        expect(first.registrations.at(-1)?.topics).toEqual(
+          expect.arrayContaining([saved, unsaved])
+        );
+        expect(registry.releases).toEqual([]);
+        await first.stop();
+        registry.topics.add(putBack);
 
-      const second = await bootConsumer(`${label}-b`, {
-        registry,
-        entries: first.entries(),
-      });
-      expect(second.registrations.at(-1)?.topics).toEqual(expect.arrayContaining([saved, unsaved]));
-      expect(second.registrations.at(-1)?.topics).not.toContain(putBack);
-      expect(registry.releases).toEqual([[putBack]]);
-      expect([...registry.topics]).toEqual(expect.arrayContaining([saved, unsaved]));
-    })()
+        const second = await bootConsumer(`${label}-b`, {
+          registry,
+          entries: first.entries(),
+        });
+        expect(second.registrations.at(-1)?.topics).toEqual(
+          expect.arrayContaining([saved, unsaved])
+        );
+        expect(second.registrations.at(-1)?.topics).not.toContain(putBack);
+        expect(registry.releases).toEqual([[putBack]]);
+        expect([...registry.topics]).toEqual(expect.arrayContaining([saved, unsaved]));
+      })()
   );
 
   test(
