@@ -120,11 +120,11 @@ go_test(
 )
 
 _LIVE_PARTS = {
-    "gaps": [
-        "TestEachLossIsToldOnce",
+    "backup": [
         "TestListsFromABackup",
         "TestTheLogLacksTheNewestList",
     ],
+    "gaps": ["TestEachLossIsToldOnce"],
     "hangs": [
         "TestAConnectionThatHangsIsLostWithinThirtySeconds",
         "TestAServerThatStandsStillForAMomentKeepsTheConnection",
@@ -160,6 +160,7 @@ _LIVE_PARTS = {
     "renewals": [
         "TestALossCloseToARenewalKeepsTheReplicaOutOfTheQueue",
         "TestARenewalWithASlowStoreIsNoBreak",
+        "TestHeartbeatsAndTheRecordGoOnAcrossTheEndOfEachLogin",
         "TestLoginsThatNobodyConfirmsAreOneBreakBetweenThem",
     ],
     "silent_cuts": ["TestNoSessionLooksGoneWhereConnectionsDieUnheard"],

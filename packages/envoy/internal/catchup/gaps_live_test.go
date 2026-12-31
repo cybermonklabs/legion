@@ -37,11 +37,16 @@ func (h *mailHub) toldOnce(s *mailSession, base *native.SessionListBase, replica
 
 func (h *mailHub) comes(what string, r *replica, is func() bool) {
 	h.t.Helper()
+	h.comesInSteps(time.Second, what, r, is)
+}
+
+func (h *mailHub) comesInSteps(step time.Duration, what string, r *replica, is func() bool) {
+	h.t.Helper()
 	testwait.Until(h.t, what, func() (struct{}, bool) {
 		if is() {
 			return struct{}{}, true
 		}
-		r.clock.Advance(time.Second)
+		r.clock.Advance(step)
 		return struct{}{}, false
 	})
 }

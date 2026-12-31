@@ -23,7 +23,7 @@ func (s *mailSession) onlyBeats(r *replica, renewals int) {
 	for range renewals {
 		before := s.h.lastEntry(s.id).seq
 		r.clock.Advance(6 * time.Hour)
-		s.h.comes("the list of "+s.id+" to be renewed", r, func() bool {
+		s.h.comesInSteps(writerHas, "the list of "+s.id+" to be renewed", r, func() bool {
 			return s.h.lastEntry(s.id).seq > before && s.h.copyOf(s.id).Writing == nil
 		})
 		s.beats(native.HeartbeatMailRequest{})

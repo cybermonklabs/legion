@@ -171,10 +171,17 @@ func TestTheReaderAndEachDutyMoveWithin15Seconds(t *testing.T) {
 			require.Less(t, r.clock.Now().Sub(began), 2*time.Minute, "%d sessions still hear 'try again'", len(left))
 			r.clock.Advance(time.Second)
 		}
-		for i, answer := range all(programs, func(int) native.SessionListRequest { return startOn(nil) }) {
+		answers := all(programs, func(int) native.SessionListRequest { return startOn(nil) })
+		beats := make([]func() native.HeartbeatMail, sessions)
+		for i, program := range programs {
+			beats[i] = program.sendBeat(native.HeartbeatMailRequest{})
+		}
+		for i, answer := range answers {
 			require.NotNil(t, answer.Result, "%+v", answer.Refusal)
 			require.Equal(t, newest[i].SessionListBase, answer.Result.List.SessionListBase, "no answer goes by an older list of the backup")
-			require.Equal(t, newest[i].ListSeq, *programs[i].stands().ListSeq)
+			mail := beats[i]()
+			require.Equal(t, native.HeartbeatMailStateKnown, mail.State)
+			require.Equal(t, newest[i].ListSeq, *mail.ListSeq)
 		}
 	})
 }

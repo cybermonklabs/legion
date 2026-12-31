@@ -106,12 +106,18 @@ func startAuthService(t *testing.T, url string, keys testnats.CalloutKeys, servi
 		}
 		return m.Respond(sealed)
 	}
-	_, err = conn.Subscribe("$SYS.REQ.USER.AUTH", func(m *natsgo.Msg) {
+	sub, err := conn.Subscribe("$SYS.REQ.USER.AUTH", func(m *natsgo.Msg) {
 		if err := admit(m); err != nil {
 			t.Errorf("admit a login: %v", err)
 		}
 	})
 	require.NoError(t, err)
+	closed := make(chan struct{})
+	sub.SetClosedHandler(func(string) { close(closed) })
+	t.Cleanup(func() {
+		require.NoError(t, sub.Unsubscribe())
+		testwait.ReceiveInCleanup(t, "the login in hand to be answered", closed)
+	})
 	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	return a
 }

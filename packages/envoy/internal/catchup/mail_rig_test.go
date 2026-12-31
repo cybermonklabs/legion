@@ -5,9 +5,11 @@ package catchup_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -199,6 +201,11 @@ func (h *mailHub) run(with runsAs) *replica {
 		h.store.AwaitInterest(t, subject)
 	}
 	return r
+}
+
+func (r *replica) keepsItsLogins(t *testing.T) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(r.token, []byte(tokenThatEnds(r.clock.Now())), 0o600))
 }
 
 type mailSession struct {
@@ -408,34 +415,55 @@ func (s *mailSession) signIn(topics ...string) *native.SessionList {
 }
 
 func (s *mailSession) beats(mail native.HeartbeatMailRequest) native.HeartbeatMail {
+	s.h.t.Helper()
+	return s.sendBeat(mail)()
+}
+
+func (s *mailSession) sendBeat(mail native.HeartbeatMailRequest) (answer func() native.HeartbeatMail) {
 	t := s.h.t
 	t.Helper()
 	record := presenceOf(sessionID(s.id), "instance-"+s.id)
 	id := newRequestID()
 	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record, Mail: &mail})
 	require.NoError(t, err)
-	answer := s.beatsWith(id, body)
-	require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
-	require.NotNil(t, answer.Mail)
-	return *answer.Mail
+	answered := s.sendBeatWith(id, body)
+	return func() native.HeartbeatMail {
+		t.Helper()
+		answer := answered()
+		require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
+		require.NotNil(t, answer.Mail)
+		return *answer.Mail
+	}
 }
 
 func (s *mailSession) beatsWith(id string, body []byte) native.HeartbeatAnswer {
+	s.h.t.Helper()
+	return s.sendBeatWith(id, body)()
+}
+
+func (s *mailSession) sendBeatWith(id string, body []byte) (answer func() native.HeartbeatAnswer) {
 	t := s.h.t
 	t.Helper()
 	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, s.id, s.context)
 	require.NoError(t, err)
 	answered := s.inbox.await(id)
 	require.NoError(t, s.conn.Publish(subject, body))
-	answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, "the answer to a heartbeat of "+s.id, answered))
-	require.NoError(t, err)
-	return answer
+	return func() native.HeartbeatAnswer {
+		t.Helper()
+		answer, err := native.DecodeHeartbeatAnswer(testwait.Receive(t, "the answer to a heartbeat of "+s.id, answered))
+		require.NoError(t, err)
+		return answer
+	}
 }
 
 func (s *mailSession) stands() native.HeartbeatMail {
 	s.h.t.Helper()
+	asked := time.Now()
 	mail := s.beats(native.HeartbeatMailRequest{})
-	require.Equal(s.h.t, native.HeartbeatMailStateKnown, mail.State)
+	took := time.Since(asked)
+	answer, err := json.Marshal(mail)
+	require.NoError(s.h.t, err)
+	require.Equal(s.h.t, native.HeartbeatMailStateKnown, mail.State, "the answer after %s: %s", took, answer)
 	return mail
 }
 

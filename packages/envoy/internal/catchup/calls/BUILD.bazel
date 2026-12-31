@@ -75,7 +75,8 @@ go_tagged_test(
     name = "calls_natslive_test",
     size = "small",
     of = "calls_test",
-    args = ["-test.parallel=4"],
+    args = ["-test.parallel=8"],
     deadline = 60,
+    shards = 2,
     tag = "natslive",
 )

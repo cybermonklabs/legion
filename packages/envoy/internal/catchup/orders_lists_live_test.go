@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -104,25 +105,25 @@ func TestTheOrdersOfListsThatTheLibraryKnows(t *testing.T) {
 	t.Run("a base that names a lost list holds every repair write until the log has reached it", func(t *testing.T) {
 		o, base, _ := lostThird(t)
 		o.goesOn(runsAs{duties: true})
+		o.r.keepsItsLogins(t)
 		o.grows(2)
 		base.Start, base.PathChange = false, nil
 		o.insists(native.SessionListStatusNoList, base)
 		o.oneGap(true)
 		for _, passes := range []time.Duration{time.Minute, time.Second} {
 			o.r.clock.Advance(passes)
-			mail := o.stands()
+			mail := o.comesToStand()
 			require.EqualValues(t, 2, *mail.ListSeq)
 			require.False(t, mail.ListRead)
 			o.oneGap(true)
 		}
 		require.EqualValues(t, 2, o.lastNumber())
 		o.grows(3)
-		began := o.r.clock.Now()
-		o.comes("the older list to go back above the lost number", o.r, func() bool { return o.lastEntry(orderSession).seq == 4 })
-		require.Less(t, o.r.clock.Now().Sub(began), 6*time.Minute, "the next pass of the renewal writes it")
-		require.EqualValues(t, 4, *o.comesToStand(o.r).ListSeq)
+		o.r.clock.Advance(5 * time.Minute)
+		testwait.Eventually(t, "the next pass of the renewal to write the older list above the lost number", func() bool { return o.lastEntry(orderSession).seq == 4 })
+		require.EqualValues(t, 4, *o.comesToStand().ListSeq)
 		o.fanoutReads(orderSession)
-		require.True(t, o.stands().ListRead)
+		require.True(t, o.comesToStand().ListRead)
 		o.oneGap(true)
 	})
 	t.Run("a base that met a short log holds a heartbeat's repair until that log reaches it", func(t *testing.T) {
@@ -156,6 +157,7 @@ func TestTheOrdersOfListsThatTheLibraryKnows(t *testing.T) {
 		require.False(t, mail.ListRead)
 		require.EqualValues(t, 3, o.lastNumber())
 		o.r.clock.Advance(11 * time.Second)
+		testwait.Eventually(t, "the older list to go back", func() bool { return o.lastEntry(orderSession).seq == 4 })
 		require.EqualValues(t, 4, *o.comesToStand(o.r).ListSeq)
 		o.fanoutReads(orderSession)
 		require.True(t, o.stands().ListRead)
