@@ -192,21 +192,58 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 	}
 }
 
-func TestTheRecorderReadsTheRemainingWriteGuards(t *testing.T) {
+func TestTheRecorderReadsTheGuardsOfAPlanAndADeploy(t *testing.T) {
+	t.Parallel()
+	const (
+		plans, plansV1     = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
+		deploys, deploysV1 = "POST /api/v2/deploys", "POST /api/v1/deploys"
+		prepared           = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
+	)
+	requireWriteGuards(t, []string{plans, plansV1, deploys, deploysV1, prepared}, map[string]string{
+		plans + ": previous_version": "RUN_REPORT_CONFLICT",
+		deploys + ": generation":     "DEPLOY_NOT_NEWEST",
+		deploysV1 + ": generation":   "DEPLOY_NOT_NEWEST",
+	}, map[string]standing{
+		plans + ": generation":    {"source", "owner"},
+		plansV1 + ": generation":  {"source", "owner"},
+		plans + ": version":       {"version", "3"},
+		plansV1 + ": version":     {"version", "3"},
+		prepared + ": generation": {"reason", "plan_mismatch"},
+	})
+}
+
+func TestTheRecorderReadsTheGuardsOfARunAndItsReviews(t *testing.T) {
 	t.Parallel()
 	const (
 		close, review            = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
-		plans, plansV1           = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
 		launch, take             = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
-		deploys, deploysV1       = "POST /api/v2/deploys", "POST /api/v1/deploys"
 		assignments, waits       = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/waits/{id}"
 		continuations, approvals = "PUT /api/v2/issues/{key}/workflow/import/continuation", "POST /api/v2/issues/{key}/parent-approvals"
-		prepared                 = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
 	)
+	requireWriteGuards(t, []string{close, review, launch, take, assignments, waits, continuations, approvals}, map[string]string{
+		close + ": expected_revision":   "CLOSE_REVISION_STALE",
+		review + ": version":            "GOING_PLAN_CHANGED",
+		launch + ": readiness_revision": "RUN_REPORT_CONFLICT",
+		launch + ": revision":           "RUN_REPORT_CONFLICT",
+		take + ": readiness_revision":   "RUN_REPORT_CONFLICT",
+		continuations + ": generation":  "RUN_REPORT_CONFLICT",
+		assignments + ": generation":    "ALREADY_ACTIONED",
+		waits + ": ask_revision":        "ASK_EDITED",
+	}, map[string]standing{
+		approvals + ": spec_version":         {"reviews", "[]"},
+		approvals + ": verification_version": {"reviews", "[]"},
+	})
+}
+
+// A standing is the member and its value that the answer to a stale write has where the server answers what stands.
+type standing struct{ member, value string }
+
+func requireWriteGuards(t *testing.T, mounts []string, refusedAs map[string]string, standsAs map[string]standing) {
+	t.Helper()
 	w := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	lines, unmade := recordMounts(t, w, []string{close, review, plans, plansV1, launch, take, deploys, deploysV1, assignments, waits, continuations, approvals, prepared},
+	lines, unmade := recordMounts(t, w, mounts,
 		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
-			if mount.Name() == review {
+			if mount.Name() == "PUT /api/v2/going-runs/{id}/plan-review" {
 				for _, name := range []string{generate.SignInCookie, generate.SignInIAP} {
 					signIn, _ := w.forCaller(t, mount, capturedCaller{id: name})
 					signIn.handler = rec.Handler(signIn.handler, name)
@@ -246,19 +283,7 @@ func TestTheRecorderReadsTheRemainingWriteGuards(t *testing.T) {
 			t.Errorf("%s: its guard %s is %s", missing.Mount, missing.Detail, missing.Reason)
 		}
 	}
-	for at, code := range map[string]string{
-		close + ": expected_revision":   "CLOSE_REVISION_STALE",
-		review + ": version":            "GOING_PLAN_CHANGED",
-		plans + ": previous_version":    "RUN_REPORT_CONFLICT",
-		launch + ": readiness_revision": "RUN_REPORT_CONFLICT",
-		launch + ": revision":           "RUN_REPORT_CONFLICT",
-		take + ": readiness_revision":   "RUN_REPORT_CONFLICT",
-		continuations + ": generation":  "RUN_REPORT_CONFLICT",
-		deploys + ": generation":        "DEPLOY_NOT_NEWEST",
-		deploysV1 + ": generation":      "DEPLOY_NOT_NEWEST",
-		assignments + ": generation":    "ALREADY_ACTIONED",
-		waits + ": ask_revision":        "ASK_EDITED",
-	} {
+	for at, code := range refusedAs {
 		if held := got[at+sidebyside.GuardHeld]; held/100 != 2 {
 			t.Errorf("%s: held answered %d, want 2xx", at, held)
 		}
@@ -269,15 +294,7 @@ func TestTheRecorderReadsTheRemainingWriteGuards(t *testing.T) {
 			t.Errorf("%s: stale code is %q, want %q", at, actual, code)
 		}
 	}
-	for at, stands := range map[string]struct{ member, value string }{
-		plans + ": generation":               {"source", "owner"},
-		plansV1 + ": generation":             {"source", "owner"},
-		plans + ": version":                  {"version", "3"},
-		plansV1 + ": version":                {"version", "3"},
-		approvals + ": spec_version":         {"reviews", "[]"},
-		approvals + ": verification_version": {"reviews", "[]"},
-		prepared + ": generation":            {"reason", "plan_mismatch"},
-	} {
+	for at, stands := range standsAs {
 		held, stale := at+sidebyside.GuardHeld, at+sidebyside.GuardStale
 		if got[held]/100 != 2 || fmt.Sprint(answers[held][stands.member]) == stands.value {
 			t.Errorf("%s: held answered %d with the %s %v, want a 2xx with another than %s", at, got[held], stands.member, answers[held][stands.member], stands.value)

@@ -635,12 +635,20 @@ func TestTheRecorderSendsEachKindOfRequestADocumentEditDeclares(t *testing.T) {
 	})
 }
 
-func TestTheRecorderSendsEachKindOfRequestAnAskAndACommentEditDeclare(t *testing.T) {
+func TestTheRecorderSendsEachKindOfRequestAnAskDeclares(t *testing.T) {
 	t.Parallel()
-	const asks, comment = "POST /api/v1/issues/{key}/asks", "PATCH /api/v2/comments/{id}"
+	const asks = "POST /api/v1/issues/{key}/asks"
 	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
-	requireRecordedAnswers(t, recordEachKind(t, world, asks, comment), map[string]int{
-		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}":                        http.StatusNotFound,
+	requireRecordedAnswers(t, recordEachKind(t, world, asks), map[string]int{
+		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}": http.StatusNotFound,
+	})
+}
+
+func TestTheRecorderSendsEachKindOfRequestACommentEditDeclares(t *testing.T) {
+	t.Parallel()
+	const comment = "PATCH /api/v2/comments/{id}"
+	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	requireRecordedAnswers(t, recordEachKind(t, world, comment), map[string]int{
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix: http.StatusConflict,
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:  http.StatusConflict,
 	})
@@ -679,16 +687,22 @@ func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
 	}
 }
 
-func TestTheRecorderSendsEachKindOfRequestADeleteARunAndAReadDeclare(t *testing.T) {
+func TestTheRecorderSendsEachKindOfRequestADeleteAndARunDeclare(t *testing.T) {
 	t.Parallel()
 	const runs, deletes = "POST /api/v2/going-runs", "DELETE /api/v2/artifacts/{id}"
+	world := newCallerWrites(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	requireRecordedAnswers(t, recordEachKind(t, world, runs, deletes), map[string]int{
+		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first":            http.StatusNoContent,
+		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip": http.StatusNoContent,
+	})
+}
+
+func TestTheRecorderSendsEachKindOfRequestAReadDeclares(t *testing.T) {
+	t.Parallel()
 	const comments, remark, message = "GET /api/v2/issues/{key}/comments", "GET /api/v2/comments/{id}", "GET /api/v1/issues/{key}/messages/{id}"
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	lines := recordEachKind(t, newCallerWrites(t, callerServer{}, service, iap, callerQuiet), runs, deletes)
-	lines = append(lines, recordEachKind(t, newCallerReads(t, callerServer{}, service, iap, callerQuiet), comments, remark, message)...)
+	world := newCallerReads(t, callerServer{}, apitest.NewServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	lines := recordEachKind(t, world, comments, remark, message)
 	requireRecordedAnswers(t, lines, map[string]int{
-		deletes + ": " + string(sidebyside.KindKeyRepeated) + ": first":                      http.StatusNoContent,
-		deletes + ": " + string(sidebyside.KindHeader) + ": Accept-Encoding: gzip":           http.StatusNoContent,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":        http.StatusNotModified,
 		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":           http.StatusOK,
 		remark + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:  http.StatusOK,
