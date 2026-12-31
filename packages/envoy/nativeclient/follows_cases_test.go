@@ -214,7 +214,7 @@ func TestFollows_FO8_AMoveHasAddedTwoTopics(t *testing.T) {
 	t.Parallel()
 	moves := func() *followWorld {
 		w := newFollowWorld()
-		w.moved, w.wants[topicA], w.wants[topicB] = []string{topicA, topicB}, true, true
+		w.old, w.word, w.isFirst, w.wants[topicA], w.wants[topicB] = []string{topicA, topicB}, "7.l1", true, true, true
 		w.plays(t, "the list is answered", "the list is answered")
 		return w
 	}
@@ -902,7 +902,7 @@ func TestFollows_FO27_RenewalNeitherCreatesNorClearsStart(t *testing.T) {
 			if run == "whole" {
 				f.signs = followNeed{true, f.calls}
 				f.owes = followNeed{true, f.calls}
-				f.sendsWhole([]string{topicC}, nil, w.now)
+				f.sendsWhole([]string{topicC}, w.now)
 				f.listWasAsked = true
 			}
 			f.rights = followRights{context: "theirs"}
@@ -926,7 +926,7 @@ func TestFollows_FO30_RememberedDeferredFollowIsAtomicAndStable(t *testing.T) {
 		f.signs = followNeed{true, f.calls}
 		f.owes = followNeed{true, f.calls}
 		f.listWasAsked = true
-		f.sendsWhole([]string{topicC}, nil, w.now)
+		f.sendsWhole([]string{topicC}, w.now)
 		f.next(w.now, false)
 		result := &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 30, Write: callID(30)}, ListID: "stable"}, Later: &native.SessionTopicsLater{Topics: []string{topicC}, RetryAfterMs: 30000}}
 		number := f.call.number
