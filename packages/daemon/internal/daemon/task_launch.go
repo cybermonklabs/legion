@@ -321,10 +321,10 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
 		if err != nil || !team.Admitted {
-			return err
+			return w.scratchRet(snapshot.Issue, 324, err)
 		}
 		if err := w.settleOutsideTaskPredecessors(ctx, snapshot, attempt); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 327, err)
 		}
 		issue, tree = outside, team.Tree
 		if podPlacement == nil {
@@ -336,17 +336,17 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	}
 	worker, err := claim.AgentToken(w.projectID, issue, claim.Agent(name))
 	if err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 339, err)
 	}
 	launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
 	if err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 343, err)
 	}
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
 		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
 		if err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 349, err)
 		}
 	}
 	if found {
@@ -356,7 +356,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	}
 	m, unpin, exists, err := sup.MachineOf(ctx, worker)
 	if err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 359, err)
 	}
 	if exists {
 		defer unpin()
@@ -365,18 +365,18 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
 			exact, err := w.bootStore.HasTaskClaim(ctx, worker)
 			if err != nil || !exact {
-				return err
+				return w.scratchRet(snapshot.Issue, 368, err)
 			}
 		}
 		if !found && queued.ID == "" && c.StopHolds() {
 			position, err := w.bootStore.TaskTakePosition(ctx, snapshot.Issue, slot.Key, attempt.TeamRun, attempt.ID)
 			if err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 374, err)
 			}
 			if err := m.LiftStopBefore(ctx, position); errors.Is(err, supervise.ErrStopHolds) {
-				return nil
+				return w.scratchRet(snapshot.Issue, 377, nil)
 			} else if err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 379, err)
 			}
 			c = m.View().Claim
 		}
@@ -386,14 +386,14 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 				Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: 1,
 			}, attempt.TeamRun, worker)
 			if err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 389, err)
 			}
 			found = true
 		}
 		if c.UnfinishedLaunch() || found && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
 			s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 			if _, err := s.recoverUnfinishedTaskProcess(ctx, m); err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 396, err)
 			}
 			c = m.View().Claim
 			if found && !isOutsideTaskLaunch(launch) && c.Locator == nil && launch.ProcessLocator == nil && launch.Session == "" {
@@ -404,17 +404,17 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			outside := isOutsideTaskLaunch(launch)
 			if outside {
 				if err := w.endOutsideTaskScope(ctx, launch, nil); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 407, err)
 				}
 			}
 			if c.EndedWork.Generation == c.Generation && c.EndedWork.Death == runtime.DeathMissingCheckout && launch.Session == "" {
 				if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, c.Generation); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 412, err)
 				}
 				launch.ProcessGeneration = 0
 			} else if !outside {
 				if err := w.bootStore.RecordTaskProcessExit(ctx, launch); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 417, err)
 				}
 			}
 			launch.EndedAt = &c.ProcessEnded.At
@@ -425,11 +425,11 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		if found && launch.EndedAt == nil && launch.ProcessLocator != nil && (c.Locator == nil || c.Generation != launch.ProcessGeneration) {
 			observed, err := sup.deps.Runtime.Probe(ctx, *launch.ProcessLocator)
 			if err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 428, err)
 			}
 			if observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess {
 				if err := w.recordObservedTaskLaunchExit(ctx, launch, observed); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 432, err)
 				}
 				launch.EndedAt = &observed.At
 				if w.life != nil {
@@ -441,14 +441,14 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			}
 		}
 		if c.State == supervise.StateFailed && found && (!outsideTask || launch.ProcessGeneration == c.Generation) {
-			return w.noticeTaskLaunchFailure(ctx, c, launch)
+			return w.scratchRet(snapshot.Issue, 444, w.noticeTaskLaunchFailure(ctx, c, launch))
 		}
 		if supervise.ClaimOver(&c) || outsideTask && c.State == supervise.StateFailed {
-			return nil
+			return w.scratchRet(snapshot.Issue, 447, nil)
 		}
 		if outsideTask && !c.ProcessEndedAt().IsZero() {
 			if err := w.settleRetiredOutsideTaskProcess(ctx, m, c, snapshot, slot.Key); err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 451, err)
 			}
 			c = m.View().Claim
 		}
@@ -456,36 +456,36 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			// A person or the controller stopped this worker on this attempt, or before an imported start of it:
 			// the roster pass relaunches it no more until an asked retry, a reopen or a new task lifts the stop
 			// (spec R36).
-			return nil
+			return w.scratchRet(snapshot.Issue, 459, nil)
 		}
 		if p := c.Pending; p != nil && p.TaskLaunch != nil && (!found || *p.TaskLaunch != launch.TaskLaunch || launch.EndedAt != nil) {
 			if p.TaskLaunch.Issue != snapshot.Issue {
-				return nil
+				return w.scratchRet(snapshot.Issue, 463, nil)
 			}
 			if outsideTask {
 				if p.TaskLaunchProof.TeamRun == "" || p.TaskLaunchProof.BindingID == "" {
-					return nil
+					return w.scratchRet(snapshot.Issue, 467, nil)
 				}
 				pendingLaunch, err := w.bootStore.ReadTaskLaunch(ctx, *p.TaskLaunch, p.TaskLaunchProof.TeamRun)
 				if errors.Is(err, store.ErrTaskCustodyChanged) {
-					return nil
+					return w.scratchRet(snapshot.Issue, 471, nil)
 				}
 				if err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 474, err)
 				}
 				if pendingLaunch.Claim != c.Token || pendingLaunch.TaskLaunchProof != p.TaskLaunchProof ||
 					pendingLaunch.EndedAt == nil && !outsideScopeEndedInSnapshot(snapshot, pendingLaunch) {
-					return nil
+					return w.scratchRet(snapshot.Issue, 478, nil)
 				}
 				if err := m.DropBoundTaskDelivery(ctx, pendingLaunch.TaskLaunch, pendingLaunch.TaskLaunchProof); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 481, err)
 				}
 			} else {
 				previous, recorded := taskAttemptOf(snapshot, p.TaskLaunch.Attempt)
 				ended := found && *p.TaskLaunch == launch.TaskLaunch && launch.EndedAt != nil
 				reported := recorded && previous.Report != nil && previous.Report.ForLaunch(snapshot.Issue, p.TaskLaunch.Attempt, p.TaskLaunch.Launch, c.Session)
 				if !ended && (!reported || c.State == supervise.StateWorking) {
-					return nil
+					return w.scratchRet(snapshot.Issue, 488, nil)
 				}
 				// A reported task's drop waits for its turn's result, as settleTaskDelivery's does.
 				drop := m.DropTaskDelivery
@@ -493,17 +493,17 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 					drop = m.DropSettledTaskDelivery
 				}
 				if err := drop(ctx, *p.TaskLaunch); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 496, err)
 				}
 				if held := m.View().Claim.Pending; held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *p.TaskLaunch {
-					return nil
+					return w.scratchRet(snapshot.Issue, 499, nil)
 				}
 			}
 		}
 	}
 	held, err := w.bootStore.TaskClaimLaunches(ctx, worker)
 	if err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 506, err)
 	}
 	for _, other := range held {
 		if found && other.TaskLaunch == launch.TaskLaunch {
@@ -512,61 +512,61 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		if isOutsideTaskLaunch(other) {
 			if !outsideTaskNeverStarted(other) && other.ScopeEnd == nil && !outsideScopeEndedInSnapshot(snapshot, other) {
 				if other.EndedAt == nil {
-					return nil
+					return w.scratchRet(snapshot.Issue, 515, nil)
 				}
 				if err := w.endReleasedTaskLaunch(ctx, other); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 518, err)
 				}
 			}
 			continue
 		}
 		if outsideTask {
 			if other.ProcessGeneration != 0 && other.EndedAt == nil {
-				return nil
+				return w.scratchRet(snapshot.Issue, 525, nil)
 			}
 			continue
 		}
 		a, recorded := taskAttemptOf(snapshot, other.Attempt)
 		if recorded && a.Current && !taskReportReceipted(a, other) {
-			return nil
+			return w.scratchRet(snapshot.Issue, 531, nil)
 		}
 	}
 	if role == claim.RoleMerger && issue == snapshot.Issue {
 		if exists && m.View().State == supervise.StateWorking {
-			return nil
+			return w.scratchRet(snapshot.Issue, 536, nil)
 		}
 		if !found {
 			failed, err := w.importedMergerFailed(ctx, snapshot.Issue, attempt.ID)
 			if err != nil || failed {
-				return err
+				return w.scratchRet(snapshot.Issue, 541, err)
 			}
 		}
 		if err := w.taskMergerGate(ctx, snapshot.Issue); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 545, err)
 		}
 	}
 	if found && launch.EndedAt != nil {
 		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
 			if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 551, err)
 			}
 			proved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
 			if err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 555, err)
 			}
 			if proved.ScopeEnd == nil {
-				return fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch)
+				return w.scratchRet(snapshot.Issue, 558, fmt.Errorf("outside launch %s/%d still has no scope end", launch.Attempt, launch.Launch))
 			}
 		}
 		retirement, err := w.retireSelectedTaskLaunch(ctx, launch)
 		if err != nil && (launch.ProcessGeneration == 0 || !dispatch.Missing(err)) {
-			return err
+			return w.scratchRet(snapshot.Issue, 563, err)
 		}
 		if retirement.Receipt != nil {
 			if w.life != nil {
 				go w.wakeTaskObservation(w.life, snapshot.Issue)
 			}
-			return nil
+			return w.scratchRet(snapshot.Issue, 569, nil)
 		}
 	}
 	if !found || launch.EndedAt != nil {
@@ -576,7 +576,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		} else if role == claim.RoleMerger && issue == snapshot.Issue && len(attempt.Launches) != 0 {
 			last := attempt.Launches[len(attempt.Launches)-1]
 			if !last.Retired {
-				return nil
+				return w.scratchRet(snapshot.Issue, 579, nil)
 			}
 			number = last.Number + 1
 		}
@@ -584,23 +584,23 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: number,
 		}, attempt.TeamRun, worker)
 		if err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 587, err)
 		}
 	}
 	if !exists {
 		c := supervise.Claim{Token: worker, Project: w.projectID, Issue: issue, Tree: tree,
 			Role: role, State: supervise.StateQueued}
 		if err := w.bootStore.AdmitTaskClaim(ctx, c); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 594, err)
 		}
 		m, unpin, exists, err = sup.MachineOf(ctx, worker)
 		if err != nil || !exists {
-			return errors.Join(err, errors.New("the admitted task claim could not be loaded"))
+			return w.scratchRet(snapshot.Issue, 598, errors.Join(err, errors.New("the admitted task claim could not be loaded")))
 		}
 		defer unpin()
 	}
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 603, err)
 	}
 	c := m.View().Claim
 	processByCommand := w.agentRunOrdered(c.Token, c.Generation)
@@ -619,12 +619,12 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	noDelivery := byCommand
 	if noDelivery && c.Pending != nil && c.Pending.Relaunch() && c.Pending.TaskLaunch == nil {
 		if err := m.DropAgentRelaunch(ctx, noDelivery); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 622, err)
 		}
 		c = m.View().Claim
 	}
 	if c.State == supervise.StateWorking {
-		return nil
+		return w.scratchRet(snapshot.Issue, 627, nil)
 	}
 	var recoverNotice func(supervise.Claim) bool
 	var adopted string
@@ -639,11 +639,11 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			switch {
 			case noDelivery:
 				if err := m.DropBoundTaskDelivery(ctx, launch.TaskLaunch, launch.TaskLaunchProof); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 642, err)
 				}
 				c = m.View().Claim
 			case !sessionOwed && (running || launch.ProcessGeneration != 0):
-				return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+				return w.scratchRet(snapshot.Issue, 646, m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token}))
 			default:
 				adopted = c.Pending.ID
 			}
@@ -652,21 +652,21 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 				launch.EndedAt != nil || launch.ProcessGeneration != 0 || launch.ProcessLocator != nil || launch.Session != "" {
 				if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
 					(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
-					return m.StartTaskProcess(ctx, "", nil)
+					return w.scratchRet(snapshot.Issue, 655, m.StartTaskProcess(ctx, "", nil))
 				}
 				if noDelivery {
 					m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")
 				}
-				return nil
+				return w.scratchRet(snapshot.Issue, 660, nil)
 			}
 			previous := launch.TaskLaunch
 			previous.Launch--
 			ended, err := w.bootStore.ReadTaskLaunch(ctx, previous, launch.TeamRun)
 			if errors.Is(err, store.ErrTaskCustodyChanged) {
-				return nil
+				return w.scratchRet(snapshot.Issue, 666, nil)
 			}
 			if err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 669, err)
 			}
 			recoverNotice = func(current supervise.Claim) bool {
 				return (taskRecoveryNoticeMatches(current, ended, c.Pending.ID) ||
@@ -677,7 +677,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 				if noDelivery {
 					m.TaskMessageBlocked("the recovery notice does not match the recorded predecessor process")
 				}
-				return nil
+				return w.scratchRet(snapshot.Issue, 680, nil)
 			}
 		}
 	}
@@ -687,7 +687,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			w.deferTaskLaunch(launch, snapshot.Revision,
 				fmt.Errorf("the workflow names no commit of %s#%d to start at", binding.Repository, binding.PullRequest))
 		}
-		return nil
+		return w.scratchRet(snapshot.Issue, 690, nil)
 	}
 	var replaceSession string
 	var reuseRoleType string
@@ -702,7 +702,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		confirmedReportRoute = prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute
 		if prior.Session != "" {
 			if heldSession != "" && heldSession != prior.Session {
-				return nil
+				return w.scratchRet(snapshot.Issue, 705, nil)
 			}
 			heldSession = prior.Session
 		}
@@ -711,11 +711,11 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	endedProcess := c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()
 	outside := issue != snapshot.Issue
 	if readyProcess && outside && !outsideTaskSessionOwnsLaunch(c, launch, attempt.TeamRun) {
-		return nil
+		return w.scratchRet(snapshot.Issue, 714, nil)
 	}
 	if readyProcess && !taskSessionPlacementMatches(snapshot, c, held, launch, attempt, binding.Repository) {
 		if outside {
-			return nil
+			return w.scratchRet(snapshot.Issue, 718, nil)
 		}
 		replaceSession = "the live session is not in this task's bound workspace"
 	}
@@ -723,12 +723,12 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		var err error
 		launchSpec, err = w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: binding.Repository})
 		if err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 726, err)
 		}
 		modelChecked = true
 		replaceSession, reuseRoleType, err = taskSessionMismatch(ctx, sup.deps.Specs, c, role, launchSpec, m.LastAnswer().Model)
 		if err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 731, err)
 		}
 	}
 	restartReview := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
@@ -740,42 +740,42 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		}
 	}
 	if outsideTask && binding.Session == "" && (launch.ProcessGeneration != 0 || c.Locator != nil && c.ProcessEndedAt().IsZero()) {
-		return nil
+		return w.scratchRet(snapshot.Issue, 743, nil)
 	}
 	if heldSession != "" && binding.Session != heldSession {
-		return nil
+		return w.scratchRet(snapshot.Issue, 746, nil)
 	}
 	if recoverNotice != nil && replaceSession != "" {
-		return nil
+		return w.scratchRet(snapshot.Issue, 749, nil)
 	}
 	awaitingProcessSession := launch.ProcessGeneration != 0 ||
 		replaceSession == "" && !restartReview && c.Locator != nil && c.ProcessEndedAt().IsZero()
 	if binding.Session == "" && awaitingProcessSession && confirmedReportRoute {
-		return nil
+		return w.scratchRet(snapshot.Issue, 754, nil)
 	}
 	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
 	var refusal taskLaunchRefusal
 	if errors.As(err, &refusal) {
 		w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
-		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
+		return w.scratchRet(snapshot.Issue, 760, w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err))
 	}
 	if err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 763, err)
 	}
 	if confirmed.Placement == nil {
-		return errors.New("Dispatch returned no task launch placement")
+		return w.scratchRet(snapshot.Issue, 766, errors.New("Dispatch returned no task launch placement"))
 	}
 	if strings.HasPrefix(slot.Key, "generated/production/") &&
 		(confirmed.Placement.PullRequest <= 0 || confirmed.Placement.Repository == "" || !preparedCommit(confirmed.Placement.Revision)) {
-		return store.ErrTaskCustodyChanged
+		return w.scratchRet(snapshot.Issue, 770, store.ErrTaskCustodyChanged)
 	}
 	if binding.PullRequest > 0 && (confirmed.Placement.PullRequest != binding.PullRequest ||
 		!strings.EqualFold(confirmed.Placement.Repository, binding.Repository) || confirmed.Placement.Revision != binding.Revision) {
-		return store.ErrTaskCustodyChanged
+		return w.scratchRet(snapshot.Issue, 774, store.ErrTaskCustodyChanged)
 	}
 	if opening := openingPullForDefaultCheck(snapshot, attempt); opening != nil &&
 		!opening.MatchesIdentity(confirmed.Placement.RepositoryID, confirmed.Placement.PullID) {
-		return store.ErrTaskCustodyChanged
+		return w.scratchRet(snapshot.Issue, 778, store.ErrTaskCustodyChanged)
 	}
 	if binding.Session != "" || awaitingProcessSession {
 		byCommand = processByCommand
@@ -784,7 +784,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
 		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand})
 	if err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 787, err)
 	}
 	if byCommand {
 		bound, err := w.bindTaskText(ctx, client, launch, binding, snapshot, confirmed, text)
@@ -792,15 +792,15 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
 			var refused *dispatch.Error
 			if errors.As(err, &refused) && refused.Status == http.StatusConflict {
-				return fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err)
+				return w.scratchRet(snapshot.Issue, 795, fmt.Errorf("bind task text for %s attempt %s launch %d: %w", launch.Issue, launch.Attempt, launch.Launch, err))
 			}
-			return nil
+			return w.scratchRet(snapshot.Issue, 797, nil)
 		}
 		if err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 800, err)
 		}
 		if bound.Placement == nil || *bound.Placement != *confirmed.Placement {
-			return store.ErrTaskCustodyChanged
+			return w.scratchRet(snapshot.Issue, 803, store.ErrTaskCustodyChanged)
 		}
 		confirmed = bound
 	}
@@ -808,7 +808,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof}
 	if adoptQueued && noDelivery {
 		if err := m.AdoptQueuedTaskDelivery(ctx, queued.ID, delivery, true); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 811, err)
 		}
 		adopted = ""
 		c = m.View().Claim
@@ -817,40 +817,40 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		if issue != snapshot.Issue {
 			if tracker, ok := sup.deps.Runtime.(runtime.TaskScopeTracker); ok {
 				if err := tracker.TrackTaskScope(ctx, *c.Locator, c.Generation); err != nil {
-					return err
+					return w.scratchRet(snapshot.Issue, 820, err)
 				}
 			}
 		}
 		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 825, err)
 		}
 		if adopted != "" {
 			// The recorded session opens the send of the kept delivery, so its text is written first.
 			if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery, false); err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 830, err)
 			}
 		}
 		if err := w.bootStore.RecordTaskSession(ctx, launch, binding.Session); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 834, err)
 		}
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 837, err)
 		}
 		if adopted != "" {
-			return m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token})
+			return w.scratchRet(snapshot.Issue, 840, m.Handle(ctx, supervise.ProjectReleaseCleared{Claim: c.Token}))
 		}
 		if noDelivery {
-			return nil
+			return w.scratchRet(snapshot.Issue, 843, nil)
 		}
-		return m.Handle(ctx, delivery)
+		return w.scratchRet(snapshot.Issue, 845, m.Handle(ctx, delivery))
 	}
 	if awaitingProcessSession {
-		return nil
+		return w.scratchRet(snapshot.Issue, 848, nil)
 	}
 	if !modelChecked {
 		launchSpec, err = w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, *confirmed.Placement)
 		if err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 853, err)
 		}
 	}
 	launchSpec.Placement = *confirmed.Placement
@@ -858,19 +858,19 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	launchSpec.ReviewComparison = confirmed.ReviewComparison
 	if replaceSession != "" || restartReview {
 		if allowed, err := w.taskLaunchAllowed(ctx, issue); !allowed || err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 861, err)
 		}
 		if restartReview {
 			if err := m.StopReadyTaskProcess(ctx, c); err != nil {
-				return err
+				return w.scratchRet(snapshot.Issue, 865, err)
 			}
 		} else if err := m.EndIncompatibleTaskSession(ctx, c, role, replaceSession); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 868, err)
 		}
 	}
 	if adopted != "" {
 		if err := m.AdoptQueuedTaskDelivery(ctx, adopted, delivery, false); err != nil {
-			return err
+			return w.scratchRet(snapshot.Issue, 873, err)
 		}
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
@@ -903,7 +903,7 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 		slot, _ := worker.Slot()
 		uid, lack, err := podPlacement.TaskPodPlacement(ctx, issue, slot, role)
 		if err != nil || uid == "" || lack.Any() {
-			return err
+			return w.scratchRet(snapshot.Issue, 906, err)
 		}
 		launchSpec.PodUID = uid
 		launchSpec.PreparePod = func(ctx context.Context, loc runtime.Locator, roleType string) error {
@@ -926,9 +926,9 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	if recoverNotice != nil && launch.RecoveryNotice != c.Pending.ID {
 		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, launch, c.Pending.ID); err != nil {
 			if errors.Is(err, store.ErrTaskCustodyChanged) {
-				return nil
+				return w.scratchRet(snapshot.Issue, 929, nil)
 			}
-			return err
+			return w.scratchRet(snapshot.Issue, 931, err)
 		}
 		launch.RecoveryNotice = c.Pending.ID
 	}
@@ -952,34 +952,34 @@ func (w *workflowRuntime) runSelectedTaskScratch(ctx context.Context, client dis
 	}
 	w.log.Info("scratch: the task start returned", "issue", snapshot.Issue, "error", err)
 	if errors.Is(err, supervise.ErrStopHolds) {
-		return nil
+		return w.scratchRet(snapshot.Issue, 955, nil)
 	}
 	if errors.As(err, &refusal) {
-		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
+		return w.scratchRet(snapshot.Issue, 958, w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err))
 	}
 	if errors.Is(err, runtime.ErrTaskPodHeld) {
 		if !outsideTask && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
-		return nil
+		return w.scratchRet(snapshot.Issue, 964, nil)
 	}
 	if errors.Is(err, supervise.ErrTaskStartPaced) {
 		// The wake pacing keeps the claim's place; at its turn the machine asks for this issue again
 		// (taskStartDue), and that pass starts the process.
-		return nil
+		return w.scratchRet(snapshot.Issue, 969, nil)
 	}
 	var mismatch runtime.MissingCheckout
 	if !errors.As(err, &mismatch) || confirmed.Placement.Revision == "" || mismatch.CheckoutMismatchRevision() != confirmed.Placement.Revision {
-		return err
+		return w.scratchRet(snapshot.Issue, 973, err)
 	}
 	if err := w.bootStore.RecordTaskCheckoutMismatch(ctx, launch, m.View().Claim.Generation); err != nil {
-		return err
+		return w.scratchRet(snapshot.Issue, 976, err)
 	}
 	retired, err := w.endTaskCheckoutMismatch(ctx, launch)
 	if retired.Receipt != nil && w.life != nil {
 		go w.wakeTaskObservation(w.life, snapshot.Issue)
 	}
-	return err
+	return w.scratchRet(snapshot.Issue, 982, err)
 }
 
 // takeTaskReadmission has a task launch that reaches the worker take its issue's re-admission, a person's move
@@ -1779,4 +1779,9 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 		return err
 	}
 	return w.bootStore.RecordTaskProcessExit(ctx, launch)
+}
+
+func (w *workflowRuntime) scratchRet(issue string, line int, err error) error {
+	w.log.Info("scratch: runSelectedTask returned", "issue", issue, "line", line, "error", err)
+	return err
 }
