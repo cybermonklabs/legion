@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestASearchFirstTryIsRecordedBeforeTheKeyAndSurvivesAnotherStore(t *testing.T) {
@@ -179,6 +181,18 @@ func TestTheDeclarationsReadDeletesOnlyBuiltFirstTries(t *testing.T) {
 	if row := firstTryRow(t, database, "search_items_search"); row.version != 1 {
 		t.Fatalf("a migration's declaration changed: %+v", row)
 	}
+}
+
+func TestARetirementDeletesTheFirstTryOfItsIndex(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	otherTaskExec(t, database, "create table first_try_retired (k integer); create index first_try_retired_k on first_try_retired (k)")
+	otherTaskExec(t, database, "insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (0, 'public', 'first_try_retired', 'first_try_retired_k', now())")
+	database.retired = []retiredIndex{{schema: "public", table: "first_try_retired", name: "first_try_retired_k"}}
+	if _, err := database.RetireIndexes(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	requireNoFirstTry(t, database, "first_try_retired_k")
 }
 
 type firstTryDeclaration struct {
