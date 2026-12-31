@@ -28,7 +28,7 @@ func (c Config) fixedRoot() string {
 	return FixedRoot
 }
 
-// onRealRoot gives path, which is root or lies below it, with the symlinks of root resolved. Only the image and
+// onRealRoot gives path with the symlinks of root resolved, where path is root or lies below it. Only the image and
 // the pod decide what root leads to, and in the image /var/run is a symlink. A walk that follows no symlink takes
 // the path from here.
 func onRealRoot(root, path string) string {
@@ -37,7 +37,7 @@ func onRealRoot(root, path string) string {
 		return path
 	}
 	rest, err := filepath.Rel(root, path)
-	if err != nil {
+	if err != nil || !filepath.IsLocal(rest) {
 		return path
 	}
 	return filepath.Join(resolved, rest)
