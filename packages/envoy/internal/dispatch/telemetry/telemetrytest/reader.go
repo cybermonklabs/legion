@@ -201,8 +201,12 @@ func (s *Store) StartReaderAt(t testing.TB, name string) {
 func (s *Store) grantWriter(t testing.TB) {
 	t.Helper()
 	admin := s.Client(Admin)
+	createWriter := "CREATE USER IF NOT EXISTS " + Connect.User + " IDENTIFIED WITH sha256_password BY " + quote(Connect.Password)
+	if s.managedReplicas {
+		createWriter += " SETTINGS poll_interval = 1"
+	}
 	for _, statement := range []string{
-		"CREATE USER IF NOT EXISTS " + Connect.User + " IDENTIFIED WITH sha256_password BY '" + Connect.Password + "'",
+		createWriter,
 		"GRANT legion_bus_writer TO " + Connect.User,
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
