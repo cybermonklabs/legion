@@ -32,6 +32,38 @@ func (r *IssueAskRepair) Add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
+func lockIssueToRepair(ctx context.Context, tx pgx.Tx, issueKey string, closed *bool) (store.OwnerLock, error) {
+	lock, err := store.HoldOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
+		select closed_at is not null from issues where key = $1
+	`, []any{issueKey}, closed)
+	if err != nil {
+		return lock, fmt.Errorf("lock the issue: %w", err)
+	}
+	return lock, docs.ClaimIssueDocuments(ctx, tx, issueKey)
+}
+
+func (s *Server) RepairIssueAsksInBackground(ctx context.Context, issueKey string) (IssueAskRepair, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (repair IssueAskRepair, err error) {
+		var fenced pgx.Tx
+		var lock store.OwnerLock
+		var closed bool
+		err = s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
+			Name: "issue-ask-repair", Subject: issueKey, Hold: -1,
+			Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+				fenced = docs.FenceTransactionSchema(ctx, tx)
+				lock, err = lockIssueToRepair(ctx, fenced, issueKey, &closed)
+				return err
+			},
+			Work: func(ctx context.Context, _ pgx.Tx) (err error) {
+				defer fenced.Rollback(ctx)
+				repair, err = s.repairIssueAsksTx(ctx, fenced, lock, issueKey, closed, nil)
+				return err
+			},
+		})
+		return repair, err
+	})
+}
+
 func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (IssueAskRepair, error) {
 		return s.repairIssueAsksUnderSchema(ctx, issueKey, opened)
@@ -39,22 +71,25 @@ func (s *Server) RepairIssueAsksOf(ctx context.Context, issueKey string, opened 
 }
 
 func (s *Server) repairIssueAsksUnderSchema(ctx context.Context, issueKey string, opened *[]string) (IssueAskRepair, error) {
-	var repair IssueAskRepair
-	tx, err := s.Begin(ctx)
+	var lock store.OwnerLock
+	var closed bool
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		lock, err = lockIssueToRepair(ctx, tx, issueKey, &closed)
+		return err
+	})
 	if err != nil {
-		return repair, err
+		return IssueAskRepair{}, err
 	}
 	defer tx.Rollback(ctx)
+	return s.repairIssueAsksTx(ctx, tx, lock, issueKey, closed, opened)
+}
+
+func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.OwnerLock, issueKey string, closed bool, opened *[]string) (IssueAskRepair, error) {
+	var repair IssueAskRepair
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	var closed, owesSettlement bool
+	var owesSettlement bool
 	var open, withdrawn int
-	lock, err := store.HoldOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
-		select closed_at is not null from issues where key = $1
-	`, []any{issueKey}, &closed)
-	if err != nil {
-		return repair, fmt.Errorf("lock the issue: %w", err)
-	}
 	if err := tx.QueryRow(ctx, `
 		select
 			count(*) filter (where a.row_open),

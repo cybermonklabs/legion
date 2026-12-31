@@ -4,7 +4,7 @@ package docs
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -50,6 +50,37 @@ func TestEditNoticeQuietStartsWhenTheNoticeIsWrittenNotWhenItsTransactionBegan(t
 	}
 }
 
+func TestAnEditNoticeWaitsForItsTurnWithoutAConnection(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	service.editNoticeQuiet = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	alice := model.Actor{Kind: "user", ID: "alice@example.com"}
+	editAsConnectedPeer(t, service, artifactID, 1, alice, replaceRun("First.", "First, edited."))
+	settleCurrentGeneration(t, service, artifactID)
+	makeEditNoticeDue(t, service.store, artifactID)
+	published, unsubscribe := service.events.Subscribe()
+	defer unsubscribe()
+	storetest.RequireWaitWithoutConnection(t, service.store, store.IssueOwner("DOC-1"), "the sweep of edit notices", func(ctx context.Context) error {
+		sent, err := service.sendDueEditNotices(ctx)
+		if err == nil && sent != 1 {
+			err = fmt.Errorf("the sweep sent %d notices, want 1", sent)
+		}
+		return err
+	})
+	if edits := humanEdits(t, service.store, artifactID); len(edits) != 1 {
+		t.Errorf("the document has the notices %+v, want 1", edits)
+	}
+	if _, open := readEditNotice(t, service, artifactID); open {
+		t.Error("the sent notice is still open")
+	}
+	if sent := len(published); sent != 1 {
+		t.Errorf("the broker's subscriber holds %d events, want the notice alone", sent)
+	}
+}
+
 func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 	t.Parallel()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -81,13 +112,10 @@ func TestEditNoticeSweepDuringSettlement(t *testing.T) {
 			sent, err := service.sendDueEditNotices(poolguard.WithTransactionTracking(context.Background()))
 			swept <- sweepResult{sent, err}
 		}()
-		var unread error
-		if err := testwait.InHelper(t.Name(), "the sweep to wait on the document owner's lock the settlement holds", func() bool {
-			var waiting int
-			waiting, unread = storetest.CountLockWaits(context.Background(), service.store, "%as owner_lock%")
-			return waiting > 0 || unread != nil
-		}); err != nil || unread != nil {
-			t.Errorf("the sweep was never seen waiting on the owner's lock: %v", errors.Join(err, unread))
+		if err := testwait.InHelper(t.Name(), "the sweep to wait in memory for the document owner that the settlement holds", func() bool {
+			return service.store.Pool.WritersInMemoryForTest() > 0
+		}); err != nil {
+			t.Error(err)
 		}
 		return nil
 	}
