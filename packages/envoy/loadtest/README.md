@@ -130,9 +130,10 @@ Seed in this order:
 
 2. `loop-seed-write -plan <plan>` writes it through Dispatch's API, and resumes where it stopped.
 
-3. `loop-seed-check -plan <plan>` compares the database with the plan.
+3. `loop-seed-check -plan <plan> -pg <url>` compares the database with the plan.
+   A URL that holds a password goes in a file, for `-pg-file`; the next command takes the same flags.
 
-4. `loop-seed-export -plan <plan>` writes the `loopseed.seed.json` that a run reads.
+4. `loop-seed-export -plan <plan> -pg <url>` writes the `loopseed.seed.json` that a run reads.
 
 5. `seed` writes the baseline population's seed.
 
