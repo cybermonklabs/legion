@@ -99,6 +99,7 @@ interface Flight {
   readonly request: WriteRequest;
   readonly words: string;
   readonly typedAt: number;
+  readonly drawn: string | undefined;
   readonly settle: (outcome: Outcome) => void;
 }
 
@@ -214,7 +215,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       row.typedBefore.clear();
       row.unseen.clear();
       for (const field of FIELDS) {
-        if (isNode && row[field] !== (drawn[field] ?? "")) row.unseen.add(field);
+        if (row[field] !== (drawn[field] ?? "")) row.unseen.add(field);
       }
     }
     clashed.clear();
@@ -267,7 +268,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     return { answer };
   };
 
-  const apply = ({ key, request }: Flight): Outcome => {
+  const apply = ({ drawn, key, request }: Flight): Outcome => {
     if (applied.has(key)) return { answer: applied.get(key) };
     const body = request.body as SentBody;
     const ops = body.ops ?? [];
@@ -287,11 +288,14 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       const changed = { code: "NODE_CHANGED", current_revision, error: "It changed." };
       return { error: new ApiError(409, changed) };
     }
+    const isUnread = !isNode && drawn !== row.text;
     for (const [field, words] of [
       ["negative", negative],
       ["text", text],
     ] as const) {
       if (words === undefined) continue;
+      if (isUnread) row.unseen.delete(field);
+      if (isUnread) row.typedBefore.delete(field);
       if (row.unseen.has(field) && !typed[field].has(row[field])) {
         faults.push("another person's words were replaced and no note said so");
       }
@@ -416,7 +420,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       }),
     others: () => {
       const row = rowOf(lineNow()?.stored);
-      if (!isNode || row === undefined) return;
+      if (row === undefined) return;
       beforeTheirs = tree();
       row.revision += 1;
       const field = kind === "check" && row.revision % 2 === 0 ? "negative" : "text";
@@ -519,6 +523,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     if (changedNoted && isPutAway && step.startsWith("re") && wanted.size > 0) {
       faults.push("a read ended a note, and the refused words are stored nowhere");
     }
+    if (line?.edit === undefined) for (const field of FIELDS) unanswered[field].clear();
     changedNoted = noted;
     if (line !== undefined && noted) {
       for (const row of rows) {
@@ -578,6 +583,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       retyped = false;
       return new Promise((resolve, reject) => {
         flights.push({
+          drawn: line?.stored === undefined ? undefined : drawnRow(line.stored)?.text,
           key: bounds.key,
           request,
           settle: (outcome) =>

@@ -1008,3 +1008,48 @@ test("a second tab of the same browser follows an edit of a saved row: it shows 
     await rest(20);
     expect(server.sent).toHaveLength(1);
   }));
+
+for (const { kind, row: id } of EDITS) {
+  for (const way of ["closed", "open"] as const) {
+    test(`words typed into a saved ${kind}, whose row somebody else changed while ${way === "closed" ? "the tab was closed" : "it was open"}, are not sent over the newer words when the row is left; they stay with the note and go out once their person changes them`, () =>
+      withServer(async (server) => {
+        const before = textOf(server, id);
+        const theirs = "Somebody's newer words.";
+        const closed: Tree[] = [];
+        let tree = await openTree();
+        await tree.user.type(await editRow(tree, id), " Mine.");
+        if (way === "closed") {
+          closed.push(tree);
+          tree.view.container.remove();
+          forgetTreeLineStores();
+          changed(server, id, theirs);
+          tree = await openTree();
+          await waitFor(() => expect(fieldOf(tree.row(id))?.value).toBe(`${before} Mine.`));
+          await rest(100);
+        } else {
+          changed(server, id, theirs);
+          await act(() => tree.client.invalidateQueries());
+        }
+        act(() => fieldOf(tree.row(id))?.blur());
+        await waitFor(() => expect(noteOf(tree.row(id))).toBe(TREE_WORDS.notes.textChanged), {
+          timeout: 2_000,
+        });
+        await act(() => tree.client.invalidateQueries());
+        await rest(50);
+        expect(noteOf(tree.row(id)), "the next read took the note away").toBe(
+          TREE_WORDS.notes.textChanged
+        );
+        expect(textOf(server, id), "the newer words were replaced").toBe(theirs);
+        expect(tree.row(id).textContent).toContain(`${before} Mine.`);
+
+        for (const each of closed) leavePage(each);
+        await rest(20);
+        expect(textOf(server, id), "the closed tab sent its words").toBe(theirs);
+        await tree.user.type(await editRow(tree, id), " Still.");
+        await tree.user.keyboard("{Escape}");
+        await waitFor(() => expect(textOf(server, id)).toBe(`${before} Mine. Still.`));
+        await waitFor(() => expect(readLines(READER.id, KEY)).toEqual([]));
+        expect(noteOf(tree.row(id))).toBe("");
+      }));
+  }
+}

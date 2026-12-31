@@ -491,6 +491,12 @@ function createStore(login: string, issueKey: string): HeldStore {
     });
   };
 
+  const isMoved = (line: Line, edit: FrozenEdit): boolean => {
+    if (line.stored === undefined || !isPosted(line.stored) || unread(line)) return false;
+    const row = treeOf().rows.get(storedRowId(line.stored));
+    return row !== undefined && readShows(line, edit, row) === "other";
+  };
+
   const stillOver = (line: Line, edit: FrozenEdit): boolean => {
     const row = line.stored === undefined ? undefined : treeOf().rows.get(storedRowId(line.stored));
     if (row === undefined) return true;
@@ -511,6 +517,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       edit: undefined,
       clashed: Object.keys(moved).length === 0 ? wordsOf(line) : { ...line.clashed, ...moved },
       failed: TREE_WORDS.notes.textChanged,
+      ...(stored !== undefined && isPosted(stored) ? { savedText: row.text } : {}),
       ...(stored === undefined || revision === undefined
         ? {}
         : { stored: { ...stored, revision } }),
@@ -549,6 +556,11 @@ function createStore(login: string, issueKey: string): HeldStore {
     window.clearTimeout(retries.get(key)?.timer);
     const creating = line.stored === undefined;
     const edit = creating ? undefined : editOf(line, resumed);
+    if (edit !== undefined && !resumed && isMoved(line, edit)) {
+      waits.set(key, { again: true, readAt: page()?.readAt ?? 0 });
+      page()?.readAgain();
+      return;
+    }
     const readSince = resumed && edit?.readAt !== page()?.readAt;
     if (edit !== undefined && (readSince || needsRevision(line)) && !stillOver(line, edit)) return;
     const frozen = creating ? createOf(line) : edit;

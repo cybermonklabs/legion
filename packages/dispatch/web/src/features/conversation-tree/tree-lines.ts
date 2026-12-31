@@ -239,7 +239,7 @@ export function rowHolds(
   words: LineWords,
   withheld: Partial<LineWords> = {}
 ): boolean {
-  const holdsText = withheld.text !== undefined || row.text === words.text.trim();
+  const holdsText = withheld.text !== undefined || asSent(row.text) === asSent(words.text);
   const holdsNegative =
     withheld.negative !== undefined ||
     asSent(row.node.attributes.negative_control) === asSent(words.negative);
