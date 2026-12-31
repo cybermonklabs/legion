@@ -311,7 +311,7 @@ func TestTheTodoTakesNothingFromAnOutsideTeamThatTookTheOpenTask(t *testing.T) {
 	t.Parallel()
 	const issue, team, outside, outsideIssue = "LEGION-41", "team-of-the-issue", "team-outside", "LEGION-77"
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
-		Plan: &dispatch.WorkflowPlan{ID: "selected", Tasks: []dispatch.WorkflowTask{{ID: backlogReopenTask, Role: "tester"}}},
+		Plan:  &dispatch.WorkflowPlan{ID: "selected", Tasks: []dispatch.WorkflowTask{{ID: backlogReopenTask, Role: "tester"}}},
 		Tasks: []dispatch.WorkflowTaskSlot{{ID: backlogReopenTask, Key: backlogReopenTask, TeamRun: outside, Attempt: "outside-attempt", LaunchReady: true}},
 		Attempts: []dispatch.WorkflowAttempt{
 			{ID: "original-attempt", TaskKey: backlogReopenTask, TeamRun: team},
