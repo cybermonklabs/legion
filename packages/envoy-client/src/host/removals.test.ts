@@ -1126,6 +1126,16 @@ describe("a follow that waits for its answer", () => {
     expect(turns.isAwaited(topic)).toBe(true);
   });
 
+  test("is listed with each topic that it still waits for, in the spelling it was asked in", () => {
+    const turns = createTopicTurns();
+    const waiting = turns.wait([OTHER_TOPIC, TEAM], 1);
+    expect(turns.awaited()).toEqual([OTHER_ISSUE, OTHER_TOPIC, TEAM]);
+    turns.remove([ISSUE]);
+    expect(turns.awaited()).toEqual([OTHER_TOPIC, TEAM]);
+    waiting.end();
+    expect(turns.awaited()).toEqual([]);
+  });
+
   test("is awaited by name only where it names the topic itself, in either spelling", () => {
     const turns = createTopicTurns();
     const wide = turns.wait([TOPIC], 1);

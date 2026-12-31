@@ -1214,6 +1214,46 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  test("an unfollow of everything also ends a follow that still waits behind another one", async () => {
+    const sessionID = "ses_rows_all_waiting";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 141 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const held = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+      "before-apply"
+    );
+    try {
+      const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+      await held.reached;
+      const { pending: second } = await subscribe(scheduler, host, "second", [FIRST, TOPIC]);
+      const { pending: removing } = await act(scheduler, host, "unfollow-all", () =>
+        host.tool("envoy_unsubscribe", {})
+      );
+      held.release();
+      const [, late, removal] = await scheduler.settled(
+        "p1's calls",
+        Promise.all([first, second, removing])
+      );
+
+      expect({ added: late.details.added, removed: removal.details.removed }).toEqual({
+        added: [],
+        removed: [FIRST],
+      });
+      expect(await seenOf(processes, listener, host, entries, [FIRST, TOPIC])).toEqual({
+        [FIRST]: GONE,
+        [TOPIC]: GONE,
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
   test("an unfollow of the wide form while the session opens leaves a topic that was saved by its own name, here and after a restart", async () => {
     const sessionID = "ses_rows_named_opening";
     const listener = createListenerModel();

@@ -81,6 +81,7 @@ export interface TopicTurns {
   removeUnawaited(topics: readonly string[]): number;
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  awaited(): readonly string[];
   isAwaited(topic: string): boolean;
   isAwaitedByName(topic: string): boolean;
   returned(row: readonly string[]): Pick<OwnRemoval, "topics" | "turn">;
@@ -156,6 +157,7 @@ interface TopicWish {
 }
 
 interface AskedFollow {
+  readonly topics: readonly string[];
   readonly interests: readonly string[];
   readonly names: readonly string[];
   readonly turn: number;
@@ -201,8 +203,10 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     },
     wait(named, at) {
       turn += 1;
+      const topics = expandSubscriptionTopics(named);
       const asked: AskedFollow = {
-        interests: expandSubscriptionTopics(named).map(interestOf),
+        topics,
+        interests: topics.map(interestOf),
         names: named.map(interestOf),
         turn,
         at,
@@ -224,6 +228,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       );
       return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
+    awaited: () => [...waiting].flatMap(({ topics }) => topics).filter(isAwaited),
     isAwaited,
     isAwaitedByName: (topic) =>
       standing(topic).some(({ names }) => names.includes(interestOf(topic))),

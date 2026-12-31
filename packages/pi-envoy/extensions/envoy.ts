@@ -11209,7 +11209,7 @@ function installEnvoyToolExecute(
             const removed = await vars.parentTopicRelay.unsubscribe(
               subagentTopicTarget,
               named === undefined
-                ? [...subagentTopicTarget.topics.keys()]
+                ? [...subagentTopicTarget.topics.keys(), ...topicTurns.awaited()]
                 : subagentFollowed.endedBy(named),
               saves
             );
@@ -11220,7 +11220,7 @@ function installEnvoyToolExecute(
           const inbox = legacyAgentSubject(target);
           const candidates =
             named === undefined
-              ? [...new Set([...followed, ...savedWhileOpening()])]
+              ? [...new Set([...followed, ...savedWhileOpening(), ...topicTurns.awaited()])]
               : removalTopics(named);
           const ended = named === undefined ? candidates : followed.endedBy(named);
           const ending = ended.filter((subject) => subject !== inbox);
