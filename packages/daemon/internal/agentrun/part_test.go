@@ -54,3 +54,14 @@ func TestPartOfARowThatAMessageIs(t *testing.T) {
 		}
 	}
 }
+
+func TestABlockAfterAMessageIsNotOfIt(t *testing.T) {
+	t.Parallel()
+	r := &runner{writers: make(map[part]written), saved: make(map[string]bool)}
+	r.remember(written{part: part{Message: "row", Block: 1}, Blocks: 2, Delivery: "m-2"})
+	for block, want := range []string{"", "m-2", "m-2", ""} {
+		if got := r.wrote(part{Message: "row", Block: block}).Delivery; got != want {
+			t.Errorf("the block %d is of the message %q, want %q", block, got, want)
+		}
+	}
+}
