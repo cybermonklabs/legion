@@ -66,6 +66,12 @@ func settle(t *testing.T, fake *clitest.FakeServer) int {
 
 func (f *helpFixture) readProblems(t *testing.T, bin string, wantExit int, args ...string) []string {
 	t.Helper()
+	problems, _ := f.readCall(t, bin, wantExit, args...)
+	return problems
+}
+
+func (f *helpFixture) readCall(t *testing.T, bin string, wantExit int, args ...string) ([]string, string) {
+	t.Helper()
 	env := []string{
 		"PATH=/usr/bin:/bin", "TMPDIR=" + t.TempDir(),
 		"ENVOY_URL=" + f.listener.Endpoint, "AGENT_SECRETS_URL=" + f.listener.Endpoint,
@@ -113,28 +119,41 @@ func (f *helpFixture) readProblems(t *testing.T, bin string, wantExit int, args 
 			problems = append(problems, fmt.Sprintf("%s holds %v (%v)", filepath.Base(dir), entries, err))
 		}
 	}
-	return problems
+	return problems, stdout.String()
 }
 
 func TestHelpReadsNothing(t *testing.T) {
 	fixture := startHelpFixture(t)
-	visible, _ := newProgram(migration).Paths()
-	if len(visible) == 0 {
-		t.Fatal("the tree has no visible command: UNKNOWN")
-	}
+	paths := expectedPaths(t)
 	calls := [][]string{{"--help"}, {"-h"}, {"help"}, {"help", "environment"}, {"help", "output"}, {"help", "exit-codes"}, {"help", "--json"}}
-	for _, path := range visible {
-		calls = append(calls, slices.Concat(path, []string{"--help"}), slices.Concat([]string{"help"}, path))
+	for _, path := range paths {
+		words := strings.Fields(path)
+		calls = append(calls, slices.Concat(words, []string{"--help"}), slices.Concat([]string{"help"}, words))
 	}
 	for _, tags := range [][]string{nil, {"testhooks"}} {
 		bin := cmdtest.Build(t, "envoy", tags...)
 		for _, args := range calls {
-			if problems := fixture.readProblems(t, bin, 0, args...); len(problems) != 0 {
+			problems, stdout := fixture.readCall(t, bin, 0, args...)
+			if path, ok := helpPath(args); ok && !regexp.MustCompile(`(?m)^  envoy `+regexp.QuoteMeta(path)+`( |$)`).MatchString(stdout) {
+				problems = append(problems, "the help names no usage line envoy "+path)
+			}
+			if len(problems) != 0 {
 				t.Errorf("envoy %s (tags %q): %s", strings.Join(args, " "), tags, strings.Join(problems, "; "))
 			}
 		}
 	}
-	t.Logf("%d help calls on each binary", len(calls))
+	t.Logf("%d paths of the inventory, %d help calls on each binary", len(paths), len(calls))
+}
+
+// helpPath gives the command path that a help call asks about, when it asks about one.
+func helpPath(args []string) (string, bool) {
+	switch {
+	case len(args) > 1 && args[len(args)-1] == "--help":
+		return strings.Join(args[:len(args)-1], " "), true
+	case len(args) > 1 && args[0] == "help" && !strings.HasPrefix(args[1], "-") && !slices.Contains([]string{"environment", "output", "exit-codes"}, args[1]):
+		return strings.Join(args[1:], " "), true
+	}
+	return "", false
 }
 
 func TestPlantedParseReadsAreCaught(t *testing.T) {
