@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -167,7 +167,7 @@
+ 		r.result.Err = fmt.Errorf("the store keeps no status of transaction %s: it is older than the oldest status the store keeps", xid)
+ 	case *status == "committed":
+ 		_, _ = fmt.Fprintf(r.out, "transaction %s committed: the store holds every write of the run\n", xid)
+-		return ExitDone
++		return ExitError
+ 	case *status == "aborted":
+ 		_, _ = fmt.Fprintf(r.out, "transaction %s did not commit: the store holds no write of the run\n", xid)
+ 		return ExitError

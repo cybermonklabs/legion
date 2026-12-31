@@ -1,0 +1,19 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -576,12 +576,12 @@
+ 	// ledger holds nothing, and a lock of another database names a relation of that database.
+ 	rows, err := tx.Query(ctx, `select distinct case
+ 			when a.pid is not null then format('pid %s, application_name %L', a.pid, a.application_name)
+-			else coalesce((select format('the prepared transaction %L', p.gid)
+-				from pg_locks x join pg_prepared_xacts p on p.transaction = x.transactionid
+-				where l.pid is null and x.pid is null and x.locktype = 'transactionid' and x.virtualtransaction = l.virtualtransaction
+-				limit 1), format('virtual transaction %s', l.virtualtransaction)) end
++			when p.gid is not null then format('the prepared transaction %L', p.gid)
++			else format('virtual transaction %s', l.virtualtransaction) end
+ 		from pg_locks l
+ 		left join pg_stat_activity a on a.pid = l.pid
++		left join pg_locks x on l.pid is null and x.pid is null and x.locktype = 'transactionid' and x.virtualtransaction = l.virtualtransaction
++		left join pg_prepared_xacts p on p.transaction = x.transactionid
+ 		where l.locktype = 'relation' and l.relation = 'schema_version'::regclass and l.granted
+ 			and l.database = (select oid from pg_database where datname = current_database())
+ 			and l.pid is distinct from pg_backend_pid()

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -299,7 +299,7 @@
+ 		}
+ 		for _, in := range inner {
+ 			for _, word := range in.words() {
+-				if word == "commit" || word == "rollback" {
++				if word == "commit" {
+ 					return strings.ToUpper(word), nil
+ 				}
+ 			}

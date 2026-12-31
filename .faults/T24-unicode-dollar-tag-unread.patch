@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -177,7 +177,7 @@
+ 		switch {
+ 		case c == '$':
+ 			return text[:j+1], true
+-		case identifierStart(c), j > 1 && c >= '0' && c <= '9':
++		case identifierStart(c) && c < 0x80, j > 1 && c >= '0' && c <= '9':
+ 		default:
+ 			return "", false
+ 		}

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -693,7 +693,7 @@
+ 	if err != nil {
+ 		return 0, err
+ 	}
+-	for _, holder := range holders {
++	for _, holder := range holders[:0] {
+ 		r.refuse("a daemon started while the ways back ran: %s; stop every daemon of the database and run again", holder)
+ 	}
+ 	projects, err := census(ctx, tx)

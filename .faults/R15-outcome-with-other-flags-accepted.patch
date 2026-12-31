@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/app/admincmd/ways_back.go
++++ b/packages/daemon/internal/app/admincmd/ways_back.go
+@@ -100,7 +100,7 @@
+ 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
+ 		byManifest, byCheckout := *manifestPath != "", *repository != "" || *target != ""
+ 		if *outcome != "" {
+-			if byManifest || byCheckout || *plan || len(*projects) > 0 {
++			if false && (byManifest || byCheckout || *plan || len(*projects) > 0) {
+ 				return clicmd.Refuse(cmd, "--outcome reads one transaction: give it with --config alone")
+ 			}
+ 			if !waysback.IsTransactionID(*outcome) {

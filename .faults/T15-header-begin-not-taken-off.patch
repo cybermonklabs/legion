@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/sql.go
++++ b/packages/daemon/internal/waysback/sql.go
+@@ -190,7 +190,7 @@
+ func isBegin(w []string) bool {
+ 	switch {
+ 	case len(w) == 1:
+-		return w[0] == "begin"
++		return false
+ 	case len(w) == 2:
+ 		return w[0] == "begin" && (w[1] == "transaction" || w[1] == "work") || w[0] == "start" && w[1] == "transaction"
+ 	}

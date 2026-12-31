@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -578,7 +578,7 @@
+ 			when a.pid is not null then format('pid %s, application_name %L', a.pid, a.application_name)
+ 			else coalesce((select format('the prepared transaction %L', p.gid)
+ 				from pg_locks x join pg_prepared_xacts p on p.transaction = x.transactionid
+-				where l.pid is null and x.pid is null and x.locktype = 'transactionid' and x.virtualtransaction = l.virtualtransaction
++				where l.pid is null and x.pid is null and x.locktype = 'transactionid' and l.virtualtransaction = '-1/' || p.transaction::text
+ 				limit 1), format('virtual transaction %s', l.virtualtransaction)) end
+ 		from pg_locks l
+ 		left join pg_stat_activity a on a.pid = l.pid

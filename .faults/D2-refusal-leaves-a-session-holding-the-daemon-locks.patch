@@ -1,0 +1,19 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -263,6 +263,16 @@
+ 	})
+ 	switch {
+ 	case errors.Is(err, refused{}):
++		if config, cerr := pgx.ParseConfig(r.o.DSN); cerr == nil {
++			for name := range config.RuntimeParams {
++				if strings.HasPrefix(name, "pool_") {
++					delete(config.RuntimeParams, name)
++				}
++			}
++			if leak, lerr := pgx.ConnectConfig(context.Background(), config); lerr == nil {
++				_, _ = leak.Exec(context.Background(), `select pg_advisory_lock(hashtextextended('legion.daemon:' || p, 0)) from unnest($1::text[]) p`, r.result.Projects)
++			}
++		}
+ 		_, _ = fmt.Fprintln(r.out, "the transaction rolled back: the run changed nothing, and this release can start again")
+ 		return code
+ 	case errors.Is(err, pg.ErrCommitOutcomeUnknown):

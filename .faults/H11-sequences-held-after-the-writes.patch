@@ -1,0 +1,22 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -625,9 +625,6 @@
+ 
+ func (r *runner) write(ctx context.Context, tx *pg.MigrationTx, steps []step, keys, scope, deletable, held []string) (int, error) {
+ 	r.wrote = true
+-	if code, err := r.holdSequences(ctx, tx); err != nil || code != ExitDone {
+-		return code, err
+-	}
+ 	for _, p := range r.procedures {
+ 		for _, key := range keys {
+ 			r.at(fmt.Sprintf("%s for %s", p.file, key))
+@@ -678,6 +675,9 @@
+ 	for _, version := range kept {
+ 		r.result.Kept = append(r.result.Kept, int(version))
+ 		_, _ = fmt.Fprintf(r.out, "stays recorded: %d\n", version)
++	}
++	if code, err := r.holdSequences(ctx, tx); err != nil || code != ExitDone {
++		return code, err
+ 	}
+ 	return r.recheck(ctx, tx, held)
+ }

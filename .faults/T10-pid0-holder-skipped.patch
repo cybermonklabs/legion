@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -537,6 +537,9 @@
+ 		return err
+ 	}
+ 	for _, holder := range holders {
++		if holder.PID == 0 {
++			continue
++		}
+ 		r.result.Daemons = append(r.result.Daemons, holder.String())
+ 		r.refuse("a daemon runs: %s; stop every daemon of the database and run again", holder)
+ 	}

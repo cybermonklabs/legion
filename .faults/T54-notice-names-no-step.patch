@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -182,7 +182,7 @@
+ // notice prints a notice the server sent, such as the list a way back raises of what an operator
+ // does next, under the name of what the run sent.
+ func (r *runner) notice(n *pgconn.Notice) {
+-	line := fmt.Sprintf("%s from %s: %s", n.Severity, *r.step.Load(), n.Message)
++	line := fmt.Sprintf("%s: %s", n.Severity, n.Message)
+ 	if n.Detail != "" {
+ 		line += "; " + n.Detail
+ 	}

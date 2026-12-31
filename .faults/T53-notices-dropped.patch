@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/platform/pg/open.go
++++ b/packages/daemon/internal/platform/pg/open.go
+@@ -46,7 +46,7 @@
+ 	config.ConnConfig.Tracer = o.tracer
+ 	if o.notices != nil {
+ 		notices := o.notices
+-		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { notices(notice) }
++		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) { _ = notices }
+ 	}
+ 	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
+ 		config.ConnConfig.RuntimeParams[idleBoundParam] = strconv.FormatInt(idleBound.Milliseconds(), 10)

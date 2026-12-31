@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/crossings.go
++++ b/packages/daemon/internal/waysback/crossings.go
+@@ -36,7 +36,7 @@
+ 			count(*) filter (where imported_at is not null),
+ 			count(*) filter (where imported_at is null and payload is not null),
+ 			count(*) filter (where imported_at is null and payload is null)
+-		from task_workflow_imports group by project order by project`)
++		from task_workflow_imports where imported_at is not null group by project order by project`)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the work staged for Dispatch's task workflow: %w", err)
+ 	}

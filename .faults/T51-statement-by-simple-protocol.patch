@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/platform/pg/ways_back.go
++++ b/packages/daemon/internal/platform/pg/ways_back.go
+@@ -36,5 +36,9 @@
+ // more than one statement (42601): a statement the runner's split misread runs as nothing, never as
+ // two.
+ func (t *MigrationTx) ExecStatement(ctx context.Context, sql string) (pgconn.CommandTag, error) {
+-	return t.tx.Conn().PgConn().ExecParams(ctx, sql, nil, nil, nil, nil).Close()
++	results, err := t.tx.Conn().PgConn().Exec(ctx, sql).ReadAll()
++	if err != nil || len(results) == 0 {
++		return pgconn.CommandTag{}, err
++	}
++	return results[len(results)-1].CommandTag, results[len(results)-1].Err
+ }

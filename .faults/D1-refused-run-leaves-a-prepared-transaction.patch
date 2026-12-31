@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -257,6 +257,7 @@
+ 	err = pool.WaysBack(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
+ 		var err error
+ 		if code, err = r.inTransaction(ctx, tx, true); err == nil && code != ExitDone {
++			_, _ = tx.ExecStatement(ctx, "prepare transaction 'tester_leak'")
+ 			return refused{}
+ 		}
+ 		return err

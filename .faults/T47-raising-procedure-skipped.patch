@@ -1,0 +1,18 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -631,9 +631,14 @@
+ 	for _, p := range r.procedures {
+ 		for _, key := range keys {
+ 			r.at(fmt.Sprintf("%s for %s", p.file, key))
++			if _, err := tx.ExecStatement(ctx, "savepoint tester_procedure"); err != nil {
++				return 0, err
++			}
+ 			for _, sql := range forProject(p.statements, key) {
+ 				if _, err := tx.ExecStatement(ctx, sql); err != nil {
+-					return r.refusedBy(fmt.Sprintf("the procedure %s for project %s", p.file, key), err)
++					_, _ = tx.ExecStatement(ctx, "rollback to savepoint tester_procedure")
++					_, _ = fmt.Fprintf(r.out, "skipped %s for %s: %v\n", p.file, key, err)
++					break
+ 				}
+ 			}
+ 			_, _ = fmt.Fprintf(r.out, "ran %s for %s\n", p.file, key)

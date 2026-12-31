@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -221,9 +221,6 @@
+ 	pool, err := pg.Open(ctx, r.o.DSN, pg.WithNotices(r.notice))
+ 	if err != nil {
+ 		err = fmt.Errorf("connect to the database: %w", err)
+-		if outcome {
+-			return r.sayOutcome(nil, err)
+-		}
+ 		return r.fail(err)
+ 	}
+ 	defer pool.Close()

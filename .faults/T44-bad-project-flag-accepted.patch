@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -213,7 +213,7 @@
+ 		}
+ 		r.checkFiles()
+ 		for _, project := range r.o.Projects {
+-			if !projectKey.MatchString(project) {
++			if false && !projectKey.MatchString(project) {
+ 				r.refuse("--project %q is no project key: a key holds letters, digits and underscores alone", project)
+ 			}
+ 		}

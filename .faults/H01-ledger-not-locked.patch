@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/waysback/run.go
++++ b/packages/daemon/internal/waysback/run.go
+@@ -341,7 +341,8 @@
+ 		if _, err := tx.Exec(ctx, `select set_config('application_name', 'legion ways-back', true)`); err != nil {
+ 			return 0, err
+ 		}
+-		refused, err := r.lockLedger(ctx, tx)
++		refused, err := false, error(nil)
++		_ = r.lockLedger
+ 		if err != nil {
+ 			return 0, err
+ 		}

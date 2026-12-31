@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/store/migrations/embed.go
++++ b/packages/daemon/internal/store/migrations/embed.go
+@@ -81,7 +81,6 @@
+ 			break
+ 		}
+ 		if strings.TrimSpace(comment) == "" {
+-			paragraph = paragraph[:0]
+ 			continue
+ 		}
+ 		paragraph = append(paragraph, strings.TrimPrefix(comment, " "))

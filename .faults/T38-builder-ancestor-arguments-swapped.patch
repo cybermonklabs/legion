@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/waysback/build.go
++++ b/packages/daemon/internal/waysback/build.go
+@@ -88,7 +88,7 @@
+ 			return Manifest{}, fmt.Errorf("the feature commit %s of %s is not in the repository at %s: fetch the history of main", feature.Commit, feature.File, repository)
+ 		}
+ 		answer := ProcedureAnswer{File: feature.File, Feature: feature.Commit}
+-		cmd := exec.CommandContext(ctx, "git", "-C", repository, "merge-base", "--is-ancestor", feature.Commit, m.Revision)
++		cmd := exec.CommandContext(ctx, "git", "-C", repository, "merge-base", "--is-ancestor", m.Revision, feature.Commit)
+ 		var exit *exec.ExitError
+ 		switch err := cmd.Run(); {
+ 		case err == nil:

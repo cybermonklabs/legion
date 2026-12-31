@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/waysback/sequences.go
++++ b/packages/daemon/internal/waysback/sequences.go
+@@ -34,6 +34,7 @@
+ 		join pg_namespace n on n.oid = c.relnamespace
+ 		where c.relkind = 'S' and c.relpersistence <> 't'
+ 			and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_toast%'
++			and (has_sequence_privilege(c.oid, 'USAGE') or has_sequence_privilege(c.oid, 'UPDATE'))
+ 		order by 1`)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the sequences of the database: %w", err)
