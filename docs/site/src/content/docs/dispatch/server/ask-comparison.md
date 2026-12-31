@@ -104,7 +104,7 @@ A `not_made` row has one of these reasons:
 
 - `dispatch: could not tie an ask comparison to its question` means that the question was created and its row does not say so.
 
-- `dispatch: model aid run` with `aid=ask-compare` gives the tokens and the times of each model call.
+- `dispatch: model aid run` with `aid` set to `ask-compare` gives the tokens and the times of each model call.
 
 Alert on the share of comparisons whose last line says `not_made`, because nobody else reports that failure: the questions still arrive.
 Leave the reason `private` and the outcome `forced` out of both numbers.

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -457,17 +458,17 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 	late := read()
 	fake.AwaitArmedAt(t, "a read that waits for its turn", start.Add(core.NearestWaitForTest))
 	fake.Advance(core.NearestWaitForTest)
-	if got := <-late; !errors.Is(got.err, compare.ErrBusy) {
+	if got := testwait.Receive(t, "the answer of a read that gets no turn", late); !errors.Is(got.err, compare.ErrBusy) {
 		t.Errorf("a read that got no turn in %s gives %v and %v, want compare.ErrBusy", core.NearestWaitForTest, got.found, got.err)
 	}
 
 	next := read()
 	fake.AwaitArmedAt(t, "a second read that waits for its turn", start.Add(2*core.NearestWaitForTest))
 	done()
-	if got := <-next; got.err != nil || !slices.Equal(got.found, []string{near}) {
+	if got := testwait.Receive(t, "the answer of a read whose turn comes", next); got.err != nil || !slices.Equal(got.found, []string{near}) {
 		t.Errorf("a read whose turn came gives %v and %v, want %s", got.found, got.err, near)
 	}
-	if got := <-read(); got.err != nil {
+	if got := testwait.Receive(t, "the answer of a read after one that ended", read()); got.err != nil {
 		t.Errorf("the read after one that ended gives %v, want its turn back", got.err)
 	}
 }

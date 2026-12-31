@@ -111,7 +111,7 @@ func TestAForcedCreateNamesTheRefusalItGoesPast(t *testing.T) {
 		return q
 	}
 	refused := func(id string) string { w.start(begin(id)); return id }
-	alone := refused("abcdef01-0000-4000-8000-000000000001")
+	alone := refused("fedcba01-0000-4000-8000-000000000001")
 	twin := refused("abcdef02-0000-4000-8000-000000000001")
 	refused("abcdef02-0000-4000-8000-000000000002")
 	w.Judge = names()
