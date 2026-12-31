@@ -469,9 +469,9 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	if got := backlogStopViewOf(t, rig.w.pool, backlogStopWaiting); !got.HandedOver || got.LastDispatchSeq != 1 {
 		t.Fatalf("%s after the give-up of %s's event = %+v, want it as it stood", backlogStopWaiting, backlogStopRoot, got)
 	}
-	if listings, rows, _, snapshots := rig.client.reads(); listings != 0 || rows[backlogStopRoot] == 0 ||
-		len(rows) != 1 || snapshots[backlogStopWaiting] != 0 {
-		t.Fatalf("the give-up read %d listings, issue rows %v and workflows %v, want reads scoped to %s alone", listings, rows, snapshots, backlogStopRoot)
+	listings, rows, histories, workflows := rig.client.reads()
+	if listings != 0 || !maps.Equal(rows, map[string]int{backlogStopRoot: 2}) || histories[backlogStopWaiting] != 0 {
+		t.Fatalf("the give-up read %d listings, issue rows %v and histories %v, want only the row and stop proof of %s", listings, rows, histories, backlogStopRoot)
 	}
 
 	rig.w.wakeIssueRelist()
@@ -479,17 +479,26 @@ func TestEachWakeReadsWhatItsLossOwes(t *testing.T) {
 	if got := backlogStopViewOf(t, rig.w.pool, backlogStopWaiting); got.HandedOver || got.LastDispatchSeq != 2 {
 		t.Fatalf("%s after the gap's read = %+v, want its label removal recorded at revision 2", backlogStopWaiting, got)
 	}
-	if listings, _, _, snapshots := rig.client.reads(); listings != 1 || snapshots[backlogStopWaiting] == 0 {
+	if listings, _, _, snapshots := rig.client.reads(); listings != 1 || snapshots[backlogStopWaiting] <= workflows[backlogStopWaiting] {
 		t.Fatalf("the gap read %d listings and workflows %v, want one listing and a workflow read of %s", listings, snapshots, backlogStopWaiting)
 	}
 
-	rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "Changed during downtime" })
-	rig.w.wakeIssueRelist()
-	if err := rig.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+	boot := newBacklogStopRig(t, true)
+	const title = "Renamed during downtime"
+	boot.client.move(t, backlogStopWaiting, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = title })
+	boot.w.wakeIssueRelist()
+	if err := boot.w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
 		t.Fatalf("the boot's listing: %v", err)
 	}
-	rig.settle(t)
-	if rig.w.owesIssueReconcile() || rig.w.taskIssues.owesRetry() {
+	boot.settleAdmission(t)
+	if got := backlogStopViewOf(t, boot.w.pool, backlogStopWaiting); got.Title != title || got.LastDispatchSeq != 2 {
+		t.Fatalf("the boot listing leaves %s at %+v, want its new title recorded at revision 2", backlogStopWaiting, got)
+	}
+	if listings, _, _, _ := boot.client.reads(); listings != 1 {
+		t.Fatalf("the boot read Dispatch's listing %d times, want once", listings)
+	}
+	boot.settle(t)
+	if boot.w.owesIssueReconcile() || boot.w.taskIssues.owesRetry() {
 		t.Fatal("the boot and issue worker left a read owed after the gap")
 	}
 }
@@ -506,7 +515,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		rig := newBacklogStopRig(t, true)
 		rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
 		rig.giveUp(t, backlogStopRoot)
-		settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+		rig.settleAdmission(t)
 		kept(t, backlogStopViewOf(t, rig.w.pool, backlogStopRoot))
 		_, _, first, _ := rig.client.reads()
 		if first[backlogStopRoot] == 0 {
@@ -514,7 +523,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 		}
 		for range 2 {
 			rig.giveUp(t, backlogStopRoot)
-			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+			rig.settleAdmission(t)
 			kept(t, backlogStopViewOf(t, rig.w.pool, backlogStopRoot))
 		}
 		if _, _, logReads, _ := rig.client.reads(); !maps.Equal(logReads, first) {
@@ -528,7 +537,7 @@ func TestALostTodoOnARunningRootIsRecordedOnceWithItsStatusKept(t *testing.T) {
 			t.Fatalf("the boot's listing: %v", err)
 		}
 		rig.settle(t)
-		settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+		rig.settleAdmission(t)
 		kept(t, backlogStopViewOf(t, rig.w.pool, backlogStopRoot))
 	})
 }
@@ -784,7 +793,15 @@ func TestASlowLogReadDoesNotStarveTheReconcile(t *testing.T) {
 	rig.client.logDelay = 3 * bounds.attempt
 	rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
 
-	rig.pass(t)
+	left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	if left.all || len(left.issues) != 0 || rig.w.taskIssues.owesRetry() {
+		t.Fatalf("the first reconcile left %+v owed or scheduled a worker retry after the slow history read", left)
+	}
+	if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got.DispatchStatus != "backlog" ||
+		got.StoppedBy != backlogStopRoot || got.LastDispatchSeq != 2 {
+		t.Fatalf("%s after the first reconcile = %+v, want the slow history read to have applied the Backlog stop", backlogStopRoot, got)
+	}
+	rig.settleAdmission(t)
 
 	if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got.DispatchStatus != "backlog" ||
 		got.StoppedBy != backlogStopRoot || got.LastDispatchSeq != 2 || got.Slot {
@@ -888,7 +905,7 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 			if !stale {
 				rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
 				rig.giveUp(t, backlogStopRoot)
-				settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+				rig.settleAdmission(t)
 			}
 			before := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
 			if !before.Slot || before.Phase != phase.Implementing || (!stale && before.DispatchStatus != "todo") {
@@ -912,8 +929,9 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 			q.mu.Lock()
 			reads, admissions := maps.Clone(q.retryReads), maps.Clone(q.retryAdmissions)
 			q.mu.Unlock()
-			if !maps.Equal(reads, map[string]int64{backlogStopRoot: event.Seq}) &&
-				!(len(reads) == 0 && maps.Equal(admissions, map[string]bool{backlogStopRoot: true})) {
+			owedRead := maps.Equal(reads, map[string]int64{backlogStopRoot: event.Seq}) && len(admissions) == 0
+			owedAdmission := len(reads) == 0 && maps.Equal(admissions, map[string]bool{backlogStopRoot: true})
+			if !owedRead && !owedAdmission {
 				t.Fatalf("the failed listing owes workflows %v and admission %v, want %s alone at revision %d", reads, admissions, backlogStopRoot, event.Seq)
 			}
 			if got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot); got != before {
@@ -928,7 +946,7 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 			rig.client.logErr = nil
 			rig.client.mu.Unlock()
 			rig.settle(t)
-			settleOwedPasses(t, rig.w.pool, rig.w.handlers...)
+			rig.settleAdmission(t)
 			got := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
 			if got.LastDispatchSeq != event.Seq ||
 				stale && (got.DispatchStatus != "backlog" || got.Slot || got.StoppedBy != backlogStopRoot) ||

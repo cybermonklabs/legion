@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -121,7 +122,9 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	if given.Consumer == g.handoffs {
 		return g.replayHandoff(ctx, replayed, given, caller)
 	}
-	if g.issueHandoff != nil && given.Consumer == dispatchConsumerName(g.spec.Project) {
+	dispatchIssueConsumer := given.Consumer == dispatchConsumerName(g.spec.Project) ||
+		given.Consumer == consumernames.DaemonConsumerName(g.spec.Project, consumernames.DaemonPrivateDispatch)
+	if g.issueHandoff != nil && dispatchIssueConsumer {
 		hint, ours, err := taskIssueHint(g.spec.Project, given.Subject, given.Payload, g.spec.OutsideIssue)
 		if err != nil {
 			return g.failed(ctx, replayed, err)

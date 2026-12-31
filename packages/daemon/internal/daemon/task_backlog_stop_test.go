@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -51,6 +52,7 @@ type backlogStopDispatch struct {
 	logDelay          time.Duration
 	snapshotReads     map[string]int
 	rowReads          map[string]int
+	rootPlan          *dispatch.WorkflowPlan
 	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
 }
 
@@ -252,6 +254,7 @@ func (c backlogStopTasks) WorkflowSnapshot(_ context.Context, key string) (dispa
 	}
 	c.client.snapshotReads[key]++
 	listed := slices.Clone(c.client.listed)
+	rootPlan := c.client.rootPlan
 	c.client.mu.Unlock()
 	at := slices.IndexFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
@@ -267,6 +270,9 @@ func (c backlogStopTasks) WorkflowSnapshot(_ context.Context, key string) (dispa
 	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "CAPTURE", Revision: summary.LastSeq, Open: open, Status: summary.Status,
 		Labeled: summary.HandedOver, Parent: parent, Admission: dispatch.WorkflowAdmission{Rank: &rank,
 			Eligible: open && summary.HandedOver && !dispatch.Parked(summary.Status) && summary.Status != "triage"}}
+	if key == backlogStopRoot {
+		snapshot.Plan = rootPlan
+	}
 	if c.people {
 		snapshot.People = c.client.statusSource(key, summary.Status, summary.LastSeq)
 	}
@@ -282,10 +288,11 @@ func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispat
 }
 
 type backlogStopRig struct {
-	w      *workflowRuntime
-	client *backlogStopDispatch
-	stream jetstream.JetStream
-	logs   *syncBuffer
+	w             *workflowRuntime
+	client        *backlogStopDispatch
+	stream        jetstream.JetStream
+	logs          *syncBuffer
+	privateEvents bool
 }
 
 // newBacklogStopRig opens the workflow runtime with its task workflow wired as configureTaskWorkflow
@@ -366,7 +373,7 @@ func (r *backlogStopRig) settle(t *testing.T) {
 	idle := func() bool {
 		q.mu.Lock()
 		defer q.mu.Unlock()
-		return len(q.issues) == 0 && len(q.retryReads) == 0 && !q.retryRoster
+		return len(q.issues) == 0 && len(q.retryReads) == 0 && len(q.retryAdmissions) == 0 && len(q.retryReplays) == 0 && !q.retryRoster
 	}
 	testwait.Eventually(t, "the task queue and the issue reconcile to settle", func() bool {
 		if !idle() {
@@ -379,6 +386,22 @@ func (r *backlogStopRig) settle(t *testing.T) {
 		}
 		return idle() && !r.w.owesIssueReconcile()
 	})
+}
+
+func (r *backlogStopRig) settleAdmission(t *testing.T) {
+	t.Helper()
+	for range 3 {
+		owed, paid, last := r.w.admission.OwedPasses()
+		if owed <= paid {
+			return
+		}
+		if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("backlog-test-pass:%d", owed), intake.OwedPass{Since: last.Began}); err != nil {
+			t.Fatalf("pay the native admission pass owed at %d: %v", owed, err)
+		}
+	}
+	if owed, paid, _ := r.w.admission.OwedPasses(); owed > paid {
+		t.Fatalf("native admission passes did not settle: owed %d, paid %d", owed, paid)
+	}
 }
 
 // receive hands the notification of a stored Dispatch event to the issue worker with the hint the
@@ -432,6 +455,11 @@ func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, se
 		t.Fatal(err)
 	}
 	subject := "notifications.dispatch.issue." + fact.Key + "." + event.Type
+	consumer := consumernames.DaemonConsumerName("CAPTURE", consumernames.DaemonDispatch)
+	if r.privateEvents {
+		subject = "private.CAPTURE." + subject
+		consumer = consumernames.DaemonConsumerName("CAPTURE", consumernames.DaemonPrivateDispatch)
+	}
 	eventID := intake.DispatchEventID(id)
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": eventID, "source": "dispatch", "source_event_id": fmt.Sprint(id), "topic": subject,
@@ -442,7 +470,7 @@ func (r *backlogStopRig) storeGiveUp(t *testing.T, fact intake.DispatchIssue, se
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	message := record.IntakeMessage{Project: "CAPTURE", Consumer: "legion-go-CAPTURE-dispatch", Subject: subject,
+	message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject,
 		StreamSeq: seq, StoredAt: now.Add(-3 * time.Hour), Payload: envelope, EventSource: "dispatch", EventID: eventID}
 	var given record.IntakeFailure
 	records := record.NewStore()
@@ -475,9 +503,10 @@ func (r *backlogStopRig) operatorGiveUps(t *testing.T, held bool) *intake.GiveUp
 	return giveUps
 }
 
-func checkNativeOperatorReplayAppliesCurrentBacklog(t *testing.T) {
+func checkNativeOperatorReplayAppliesCurrentBacklog(t *testing.T, private bool) {
 	t.Helper()
 	rig := newBacklogStopRig(t, true)
+	rig.privateEvents = private
 	backlog := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
 	given := rig.storeGiveUp(t, backlog, 11)
 	operator := rig.operatorGiveUps(t, true)
@@ -560,6 +589,35 @@ func TestANativeOperatorReplayKeepsAnUnsettledGiveUp(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the worker fails after committing the stop", func(t *testing.T) {
+		t.Parallel()
+		rig := newBacklogStopRig(t, true)
+		event := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+		given := rig.storeGiveUp(t, event, 11)
+		operator := rig.operatorGiveUps(t, true)
+		selector := record.IntakeSelector{ID: given.ID}
+		apply := rig.w.taskIssues.apply
+		const cause = "the task snapshot could not be applied"
+		rig.w.taskIssues.apply = func(context.Context, dispatch.WorkflowSnapshot) error { return errors.New(cause) }
+		answer, err := operator.Replay(t.Context(), selector, "operator")
+		if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayFailed ||
+			answer.Remaining != 1 || !strings.Contains(answer.Replayed[0].Error, cause) {
+			t.Fatalf("replay after the worker's partial apply = %+v (%v), want the task snapshot error and one give-up left", answer, err)
+		}
+		stopped := backlogStopViewOf(t, rig.w.pool, backlogStopRoot)
+		if stopped.StoppedBy != backlogStopRoot || stopped.DispatchStatus != "backlog" || stopped.LastDispatchSeq != event.Seq {
+			t.Fatalf("the partially applied replay left %s at %+v, want the Backlog stop committed", backlogStopRoot, stopped)
+		}
+		rows := outboxRows(t, rig.w.pool)
+		rig.w.taskIssues.apply = apply
+		answer, err = operator.Replay(t.Context(), selector, "operator")
+		if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != intake.ReplayAlreadyApplied || answer.Remaining != 0 {
+			t.Fatalf("replay retry = %+v (%v), want the original stop already applied and the give-up closed", answer, err)
+		}
+		if after, newRows := backlogStopViewOf(t, rig.w.pool, backlogStopRoot), outboxRows(t, rig.w.pool); after != stopped || newRows != rows {
+			t.Fatalf("retry changed the stopped root from %+v to %+v or the outbox from %d to %d rows", stopped, after, rows, newRows)
+		}
+	})
 }
 
 func (r *backlogStopRig) leaveUnread(t *testing.T) {
