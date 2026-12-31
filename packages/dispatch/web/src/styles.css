@@ -260,6 +260,11 @@ html[data-issue-page-drawn] {
     left: 0;
     transform: translateY(-50%);
   }
+
+  [data-ask-head-steps] [data-inbox-list-toggle].ds-control::before {
+    left: 0;
+    transform: translateY(-50%);
+  }
 }
 
 [data-ask-bullet] {

@@ -473,8 +473,9 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const pin = actsOf === undefined || phone ? null : headActs(actsOf);
   const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
+  const stepsDrawn = head.steps !== undefined && !stacked;
   const ofThread =
-    wrap && dismiss !== undefined
+    wrap && dismiss !== undefined && !stepsDrawn
       ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
       : "";
   const place = `${drawn.phone ? "ds-press-below" : ""} ${stacked ? "col-span-2 row-start-2" : ""}`;
@@ -553,7 +554,13 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
           </GivesWay>
         )}
         {snooze === undefined ? null : <Snooze refusalHost={refusalHost} snooze={snooze} />}
-        {dismiss === undefined ? null : <DismissControl inHead thread={dismiss} />}
+        {dismiss === undefined ? null : (
+          <DismissControl
+            className={stepsDrawn ? "ask-tight:any-pointer-coarse:-mx-1" : undefined}
+            inHead
+            thread={dismiss}
+          />
+        )}
         {pin === null ? null : <GivesWay place="pin">{pin}</GivesWay>}
         <AskMoreMenu
           {...more}

@@ -18,10 +18,12 @@ export interface RowDismiss {
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
 export function DismissControl({
+  className = "",
   inHead = false,
   shown = inHead,
   thread,
 }: {
+  className?: string | undefined;
   inHead?: boolean;
   shown?: boolean;
   thread: MyReplyRow;
@@ -42,7 +44,7 @@ export function DismissControl({
         <button
           aria-disabled={press["aria-disabled"]}
           aria-label={`${label}: ${line ?? ""}`}
-          className={`${inHead ? `ds-control ${dsHeight}` : "min-h-11 md:min-h-8"} shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText} ${
+          className={`${inHead ? `ds-control ${dsHeight}` : "min-h-11 md:min-h-8"} shrink-0 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText} ${className} ${
             shown
               ? ""
               : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(any-pointer:coarse)]:opacity-100"
