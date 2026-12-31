@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
@@ -42,7 +41,6 @@ type RouteTour struct {
 	fixtureNearCopy             bool
 	fixtureNearCopyRuns         atomic.Int64
 	fixtureNearCopyFast         atomic.Int64
-	fixtureSeedPending          atomic.Int64
 	Handler                     http.Handler
 	Database                    *store.Store
 	Served                      *api.ServerForTest
@@ -141,7 +139,6 @@ func NewRouteTourServingWithGenericPlans(t *testing.T, register RegisterServer, 
 	tour.fixtureNearCopy = true
 	t.Cleanup(func() {
 		t.Logf("TOUR_NEAR_COPY %s runs=%d empty=%d", t.Name(), tour.fixtureNearCopyRuns.Load(), tour.fixtureNearCopyFast.Load())
-		t.Logf("TOUR_VERSIONED_SEED %s pending=%d", t.Name(), tour.fixtureSeedPending.Load())
 	})
 	return tour
 }
@@ -266,7 +263,7 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 					tour.fixtureNearCopyFast.Add(1)
 				}
 			})
-			tour.Handler.ServeHTTP(w, request.WithContext(docs.WithVersionedSeedForTest(ctx)))
+			tour.Handler.ServeHTTP(w, request.WithContext(ctx))
 		})
 	}
 	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
@@ -276,10 +273,6 @@ func (tour *RouteTour) Issue(t *testing.T) apitest.TourIssue {
 		t.Fatalf("create issue: %d %s", created.Code, created.Body.String())
 	}
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
-	if tour.fixtureNearCopy && apitest.DocumentOwesSettlement(t, tour.Database, issue.Document) {
-		tour.fixtureSeedPending.Add(1)
-		RoutedDocuments(t, tour.Served).SettleNow(issue.Document)
-	}
 	AwaitSettled(t, tour.Database, issue.Document)
 	return issue
 }
