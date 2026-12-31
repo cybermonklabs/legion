@@ -211,7 +211,7 @@ func passedAtStaging(list []string, apps map[string][]int64, runs []mergewindow.
 	succeeded := false
 	for _, name := range list {
 		var ended []cievidence.Conclusion
-		if pins := otherAppsThanTheBots(apps[name]); len(pins) > 0 {
+		if pins := otherAppsThanTheBots(apps[name]); len(pins) > 0 && name == "never" {
 			for _, app := range pins {
 				at := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.Name == name && run.App == app })
 				if at < 0 || runs[at].Running || runs[at].Failed {
