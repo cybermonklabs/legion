@@ -21,6 +21,7 @@ exports_files(
 go_library(
     name = "core",
     srcs = [
+        "actor_origins.go",
         "agent_artifacts.go",
         "agent_pods.go",
         "agent_stream.go",
