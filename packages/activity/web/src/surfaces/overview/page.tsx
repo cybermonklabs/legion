@@ -10,7 +10,7 @@ import {
   ProductionFigure,
   RecordsCard,
 } from "./checkin";
-import { Claimed, claimShown, formatCount, Gaps, Period, Timestamp } from "./layout";
+import { Claimed, claimShown, countOf, formatCount, Gaps, Period, Timestamp } from "./layout";
 import { formatUtc, pageGaps } from "./present";
 import { OpenWorkFigure, ShouldMoveFigure, WorkCards } from "./work";
 
@@ -95,8 +95,7 @@ export function OverviewPage({
                 <Claimed figure="sessions" claim={claims.sessions} value={activity.linkedSessions}>
                   {(sessions) => (
                     <>
-                      {formatCount(sessions)} {sessions === 1 ? "session" : "sessions"} in the
-                      selected experiments,{" "}
+                      {countOf(sessions, "session", "sessions")} in the selected experiments,{" "}
                       <Period from={receipt.window.from} to={receipt.window.to} />.
                       {activity.withheldSessions && (
                         <>
@@ -120,8 +119,7 @@ export function OverviewPage({
               <Claimed figure="issues" claim={claims.issues} value={activity.issues}>
                 {(issues) => (
                   <>
-                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"} at{" "}
-                    <Timestamp at={work.asOf} />
+                    {countOf(issues, "issue", "issues")} at <Timestamp at={work.asOf} />
                   </>
                 )}
               </Claimed>

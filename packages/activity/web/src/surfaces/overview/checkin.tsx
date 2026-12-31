@@ -19,6 +19,7 @@ import {
   CheckpointControl,
   Claimed,
   claimShown,
+  countOf,
   formatCount,
   Kpi,
   NoRows,
@@ -380,11 +381,11 @@ export function DoneFigure({
         checkin && claims ? (
           <>
             <Claimed figure="merged" claim={claims.merged} value={checkin.pullCounts}>
-              {({ merged }) => `${formatCount(merged)} pull requests merged`}
+              {({ merged }) => `${countOf(merged, "pull request", "pull requests")} merged`}
             </Claimed>
             {joined ? ", " : <span className="overview-line-break" data-figure-break="" />}
             <Claimed figure="finished" claim={claims.finished} value={checkin.counts}>
-              {({ finished }) => `${formatCount(finished)} issues done`}
+              {({ finished }) => `${countOf(finished, "issue", "issues")} done`}
             </Claimed>
           </>
         ) : pending ? (
@@ -413,7 +414,7 @@ export function NotMergedFigure({
       value={
         checkin ? (
           <Claimed figure="openPulls" claim={checkin.claims.openPulls} value={checkin.notMerged}>
-            {({ total }) => `${formatCount(total)} open pull requests`}
+            {({ total }) => countOf(total, "open pull request", "open pull requests")}
           </Claimed>
         ) : pending ? (
           "Loading…"
@@ -484,7 +485,7 @@ export function ProductionFigure({
         checkin ? (
           <Claimed figure="production" claim={checkin.claims.production} value={checkin.production}>
             {({ inProduction, partly, waiting }) =>
-              `${formatCount(inProduction)} merges live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
+              `${countOf(inProduction, "merge", "merges")} live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
             }
           </Claimed>
         ) : pending ? (

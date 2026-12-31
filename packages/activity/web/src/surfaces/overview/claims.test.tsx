@@ -761,7 +761,7 @@ test("the Done figure puts a comma only between two shown counts", () => {
   expect(unknown.textContent).not.toMatch(/,\s*0 issues done/);
   expect(unknown.querySelectorAll("[data-figure-break]")).toHaveLength(1);
   const known = figure(pages.keptMerge);
-  expect(known.textContent).toMatch(/^1 pull requests merged, \d+ issues done$/);
+  expect(known.textContent).toMatch(/^1 pull request merged, \d+ issues? done$/);
   expect(known.querySelectorAll("[data-figure-break]")).toHaveLength(0);
 });
 
@@ -801,6 +801,60 @@ test("the intro line counts one session or one issue in the singular", () => {
     expect.stringMatching(/^1 issue at /),
     expect.stringMatching(/^2 issues at /),
   ]);
+});
+
+// Fails if a figure puts a plural noun after a count of one, as in "1 pull requests merged".
+test("each figure counts one item in the singular", () => {
+  const { checkin, overview } = pages.ready;
+  const container = show({
+    ...pages.ready,
+    checkin: {
+      ...checkin,
+      pullCounts: checkin.pullCounts && { ...checkin.pullCounts, merged: 1 },
+      counts: checkin.counts && { ...checkin.counts, finished: 1 },
+      notMerged: checkin.notMerged && { ...checkin.notMerged, total: 1 },
+      // The fixture's store cannot verify deployments, so the production card gets its own count.
+      claims: {
+        ...checkin.claims,
+        production: { ...checkin.claims.production, state: "complete", detail: null },
+      },
+      production: {
+        inProduction: 1,
+        partly: 0,
+        waiting: 0,
+        notKnown: 0,
+        reasons: [],
+        repositories: [],
+        newestDeployAt: null,
+      },
+    },
+    overview: {
+      ...overview,
+      work: {
+        ...overview.work,
+        counts: overview.work.counts && { ...overview.work.counts, open: 1, unknown: 1 },
+        shouldMove: { ...overview.work.shouldMove, count: 1 },
+      },
+    },
+  });
+  const text = (selector: string) => container.querySelector(selector)?.textContent;
+  expect({
+    merged: text('[data-figure="merged"]'),
+    finished: text('[data-figure="finished"]'),
+    openPulls: text('[data-figure="openPulls"]'),
+    production: text('[data-figure="production"]'),
+    counts: text('[data-figure="counts"]'),
+    shouldMove: text('[data-figure="shouldMove"]'),
+    unknownStates: text("[data-unknown-states]"),
+  }).toEqual({
+    merged: "1 pull request merged",
+    finished: "1 issue done",
+    openPulls: "1 open pull request",
+    production: expect.stringMatching(/^1 merge live, /),
+    counts: expect.stringMatching(/^1 open issue with recorded activity, /),
+    shouldMove: "1 critical or high issue nobody moves",
+    unknownStates: expect.stringMatching(/^State unknown for 1 issue\. /),
+  });
 });
 
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {

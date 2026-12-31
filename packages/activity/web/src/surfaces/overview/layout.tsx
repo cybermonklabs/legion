@@ -6,6 +6,9 @@ import { checkpointFromInput, formatUtc, formatUtcFull, formatUtcTime, pageGaps 
 
 const number = new Intl.NumberFormat("en-GB");
 export const formatCount = (value: number) => number.format(value);
+/** A count and its noun, in the singular for one: "1 issue", "2 issues". */
+export const countOf = (value: number, one: string, many: string) =>
+  `${formatCount(value)} ${value === 1 ? one : many}`;
 
 /** A UTC time to the minute; its title gives the time to the second. */
 export function Timestamp({ at }: { at: string }) {

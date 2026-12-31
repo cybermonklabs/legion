@@ -7,7 +7,7 @@ import {
 } from "../../../../server/surfaces/overview/work/contract";
 import { type Receipt, withheldWords } from "../../../../shared/contract";
 import type { CompletionPoint } from "./completions";
-import { Card, Claimed, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
+import { Card, Claimed, countOf, formatCount, Kpi, NoRows, ReadThrough, Timestamp } from "./layout";
 import { PagedRows, readOverviewPage } from "./pages";
 import { formatUtcDate } from "./present";
 
@@ -46,7 +46,7 @@ export function OpenWorkFigure({ work }: { work: Work }) {
       value={
         <Claimed figure="counts" claim={work.claims.counts} value={work.counts}>
           {({ open, blocked }) =>
-            `${formatCount(open)} open issues with recorded activity, ${formatCount(blocked)} blocked`
+            `${countOf(open, "open issue", "open issues")} with recorded activity, ${formatCount(blocked)} blocked`
           }
         </Claimed>
       }
@@ -77,7 +77,9 @@ export function ShouldMoveFigure({ work }: { work: Work }) {
       href="#should-move"
       value={
         <Claimed figure="shouldMove" claim={work.claims.shouldMove} value={shouldMove.count}>
-          {(count) => `${formatCount(count)} critical or high issues nobody moves`}
+          {(count) =>
+            `${countOf(count, "critical or high issue", "critical or high issues")} nobody moves`
+          }
         </Claimed>
       }
       detail={
@@ -254,8 +256,8 @@ function NoStatus({ rows }: { rows: readonly WorkRow[] }) {
   if (missing === 0) return null;
   return (
     <p className="overview-muted" data-no-status={missing}>
-      No status is recorded for {formatCount(missing)} of the {formatCount(rows.length)} issues
-      shown.
+      No status is recorded for {formatCount(missing)} of the{" "}
+      {countOf(rows.length, "issue", "issues")} shown.
     </p>
   );
 }
@@ -324,8 +326,8 @@ export function WorkCards({
                   className="overview-section-note overview-muted"
                   data-unknown-states={counts.unknown}
                 >
-                  State unknown for {formatCount(counts.unknown)} issues. The list leaves out those
-                  with no Dispatch record by <Timestamp at={work.asOf} />.
+                  State unknown for {countOf(counts.unknown, "issue", "issues")}. The list leaves
+                  out those with no Dispatch record by <Timestamp at={work.asOf} />.
                 </p>
               )}
               <PagedRows
