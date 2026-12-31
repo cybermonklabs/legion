@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon reads why a git transfer failed only from git's own report: the lines up to git's first `fatal:` line, without `remote:` lines. Before, a server's words on a `remote:` line, or after git's first line (a protocol v2 `ERR` can hold newlines), could make a failure look like a network failure. The daemon then retried it with backoff, counted it as outside the volume, or started no review fetch without the negotiation tip.
+time: 2026-12-31T05:54:10Z
+custom:
+    Issue: INFRA-10405

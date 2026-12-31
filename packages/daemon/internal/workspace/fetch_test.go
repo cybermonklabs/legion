@@ -60,6 +60,7 @@ var gitFailures = func() []gitFailure {
 		{"an HTTP/2 stream on the first request", fatal(access + "HTTP/2 stream 1 was not closed cleanly: INTERNAL_ERROR (err 2)\n"), true, true},
 		{"a pack stream that ended early", fatal("fetch-pack: unexpected disconnect while reading sideband packet\nfatal: early EOF\nfatal: fetch-pack: invalid index-pack output\n"), true, true},
 		{"a pack answer that ended before its pack", fatal("fatal: protocol error: bad pack header\n"), true, true},
+		{"a host that did not resolve, for a URL with an apostrophe", fatal("fatal: unable to access 'https://github.com/o'reilly/widgets/': Could not resolve host: github.com\n"), true, true},
 
 		{"the token refused", fatal("remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/acme/widgets/'\n"), false, true},
 		{"no credential reached git", fatal("fatal: could not read Username for 'https://github.com': terminal prompts disabled\n"), false, false},
@@ -77,6 +78,12 @@ var gitFailures = func() []gitFailure {
 		{"a bad object in the clone", Result{ExitCode: 1, Stderr: "fatal: bad object refs/jj/keep/1111111111111111111111111111111111111111\nerror: file:///tmp/bad-object/remote.git did not send all necessary objects\n"}, false, false},
 		{"a transient text under another exit", Result{ExitCode: 1, Stderr: "error: RPC failed; curl 92 HTTP/2 stream 7 was not closed cleanly: CANCEL (err 8)\n"}, false, false},
 		{"a clone killed by a signal", Result{ExitCode: -1, Stderr: "error: RPC failed; curl 92 HTTP/2 stream 7 was not closed cleanly: CANCEL (err 8)\n"}, false, false},
+		{"a server's refused connection after git's report of its error", fatal("fatal: remote error: Negotiation failed.\n" + access +
+			"Failed to connect to github.com port 443 after 1 ms: Couldn't connect to server\n"), false, false},
+		{"a server's error that quotes curl's words", fatal("fatal: remote error: RPC failed; curl 56 Recv failure: Connection reset by peer\n"), false, false},
+		{"a server's cut stream after git's report of its error", fatal("fatal: remote error: Negotiation failed.\nfatal: early EOF\n"), false, false},
+		{"a server's 503 after a carriage return, then git's 403", fatal("remote: Permission denied.\r" + access + "The requested URL returned error: 503\n" + access +
+			"The requested URL returned error: 403\n"), false, true},
 		{"a clone that timed out", Result{ExitCode: -1, TimedOut: true}, false, true},
 	}
 }()
@@ -98,6 +105,40 @@ func TestAFailureOutsideTheVolumeIsReadFromGitsOutput(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := outsideVolumeFailure(tc.result); got != tc.outside {
 				t.Fatalf("outsideVolumeFailure(%q, exit %d, timed out %t) = %t, want %t", tc.result.Stderr, tc.result.ExitCode, tc.result.TimedOut, got, tc.outside)
+			}
+		})
+	}
+}
+
+func TestAServersWordsAfterGitsReportAreNoTransportFailure(t *testing.T) {
+	t.Parallel()
+	access := "fatal: unable to access 'https://github.com/acme/widgets/': "
+	for _, tc := range []struct{ name, said string }{
+		{"a refused connection", access + "Failed to connect to github.com port 443 after 1 ms: Couldn't connect to server"},
+		{"a cut stream", "fatal: early EOF"},
+		{"a 503", access + "The requested URL returned error: 503"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+					_, _ = io.WriteString(w, packetLine("version 2")+packetLine("ls-refs")+packetLine("fetch")+"0000")
+					return
+				}
+				w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+				_, _ = io.WriteString(w, packetLine("ERR Negotiation failed.\n"+tc.said)+"0000")
+			}))
+			t.Cleanup(server.Close)
+			env := merge(os.Environ(), []string{"no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull})
+			result, err := NewRunnerIn(procgroup.NoReaper, env, testTimeout, testTools(t)).Run(t.Context(), Command{Argv: []string{"git", "ls-remote", server.URL + "/acme/widgets"},
+				Dir: t.TempDir(), Timeout: time.Minute, Env: []string{"GIT_ALLOW_PROTOCOL=http"}})
+			if err != nil || result.ExitCode != gitFatalExit || !strings.Contains(result.Stderr, "fatal: remote error: Negotiation failed.\n"+tc.said+"\n") {
+				t.Fatalf("Run = exit %d, stderr %q, %v; want git's remote error with the server's line after it", result.ExitCode, result.Stderr, err)
+			}
+			if transientCloneFailure(result) || outsideVolumeFailure(result) || reviewTransportFailure(result) {
+				t.Fatalf("a server's line %q after git's report reads as a transport failure: transient %t, outside the volume %t, review %t",
+					tc.said, transientCloneFailure(result), outsideVolumeFailure(result), reviewTransportFailure(result))
 			}
 		})
 	}

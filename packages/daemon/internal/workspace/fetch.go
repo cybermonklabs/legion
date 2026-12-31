@@ -1098,7 +1098,7 @@ var fetchBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.
 const gitFatalExit = 128
 
 var (
-	causeLine     = regexp.MustCompile(`(?:RPC failed; |unable to access '[^']*': )(.*)`)
+	causeLine     = regexp.MustCompile(`(?m)^(?:error: RPC failed; |fatal: unable to access '.*?': )(.*)`)
 	statusFailure = regexp.MustCompile(`(?:^HTTP |The requested URL returned error: )(\d+)`)
 )
 
@@ -1132,9 +1132,10 @@ func transientCloneFailure(result Result) bool {
 	if result.TimedOut || result.ExitCode != gitFatalExit {
 		return false
 	}
-	cause := causeLine.FindStringSubmatch(result.Stderr)
+	own := gitsOwnReport(result.Stderr)
+	cause := causeLine.FindStringSubmatch(own)
 	if cause == nil {
-		return containsAny(result.Stderr, streamCuts)
+		return containsAny(own, streamCuts)
 	}
 	if status := statusFailure.FindStringSubmatch(cause[1]); status != nil {
 		return transientStatus(status[1])
@@ -1157,9 +1158,10 @@ func gitOriginFailure(stderr string) bool {
 	if containsAny(stderr, gitHubRefusals) {
 		return true
 	}
-	cause := causeLine.FindStringSubmatch(stderr)
+	own := gitsOwnReport(stderr)
+	cause := causeLine.FindStringSubmatch(own)
 	if cause == nil {
-		return containsAny(stderr, streamCuts)
+		return containsAny(own, streamCuts)
 	}
 	return statusFailure.MatchString(cause[1]) || containsAny(cause[1], curlNetworkFailures)
 }

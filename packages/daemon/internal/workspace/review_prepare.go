@@ -491,7 +491,7 @@ var certificateRefusals = []string{"SSL certificate problem", "certificate verif
 
 func reviewTransportFailure(result Result) bool {
 	curl, ok := gitsAccessReport(result.Stderr)
-	return transientCloneFailure(result) || statusFailure.MatchString(result.Stderr) ||
+	return transientCloneFailure(result) || statusFailure.MatchString(gitsOwnReport(result.Stderr)) ||
 		containsAny(result.Stderr, gitHubRefusals) || ok && containsAny(curl, certificateRefusals)
 }
 
