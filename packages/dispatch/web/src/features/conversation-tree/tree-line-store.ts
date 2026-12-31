@@ -353,8 +353,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const line = lineOf(key);
     sync();
     putAway.delete(key);
-    const wasSent = line?.create !== undefined || line?.stored !== undefined;
-    if (line !== undefined && wasSent && lineOf(key) === undefined) {
+    if (line !== undefined && lineOf(key) === undefined) {
       commit((before) => withOpened(before, { ...line, ...change }));
       return;
     }

@@ -2317,6 +2317,36 @@ for (const kind of ["post", "requirement"] as const) {
       }));
   }
 
+  for (const typesOn of [true, false]) {
+    test(`a new ${kind} that was never sent and is deleted in a second tab ${typesOn ? "stays with the letter typed before its own tab hears of that, and is saved once" : "goes from its own tab too, and leaving it sends nothing"}`, () =>
+      onFakeClock(async () => {
+        const { restore, sent } = server(() => Promise.resolve(answer));
+        const [first, second] = [tabOf([top]), tabOf([top])];
+        const closes = [first.attach(), second.attach()];
+        try {
+          first.store.open(line);
+          first.live(line.key);
+          first.store.type(line.key, "Begun.");
+          heard();
+          expect(words(second)).toEqual(["Begun."]);
+          second.store.type(line.key, "");
+          second.store.remove(line.key);
+          if (typesOn) first.store.type(line.key, "Begun. M");
+          heard();
+          expect([words(first), words(second)]).toEqual(
+            typesOn ? [["Begun. M"], ["Begun. M"]] : [[], []]
+          );
+          first.live(null);
+          first.store.leave(line.key);
+          await tick(50, 10);
+          expect(sent.map((each) => each.words)).toEqual(typesOn ? ["Begun. M"] : []);
+        } finally {
+          for (const close of closes) close();
+          restore();
+        }
+      }));
+  }
+
   test(`a new ${kind} that a second tab deletes while its send is out does not come back when its own tab writes in another row, and stays when its own tab writes in it`, () =>
     onFakeClock(async () => {
       for (const writes of ["line:other", line.key]) {
