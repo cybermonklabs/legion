@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -102,7 +103,8 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 	go func() {
 		ids <- goroutinetest.ID()
 		deadline, err := serveUntilStopped(ctx, signal, startServing(t.Context(), signal, server, listener), nil, func(time.Time) {}, shutdownPlan{
-			server: server, documents: service, pool: database.Pool, stopAdmission: func() {},
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: service, pool: database.Pool, stopAdmission: func() {},
 			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		})
 		returned <- stopped{deadline, err, time.Now()}

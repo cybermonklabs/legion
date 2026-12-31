@@ -13,7 +13,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -83,7 +82,7 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 		database.Pool, nil, core.Deps{Store: database}, conflicts.NewClient("http://127.0.0.1:1", nil), mergeBotWriter{})
 	bot.Teller = teller
 
-	state := shutdownStateOf(router)
+	state := shutdownStateOf(t, router)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	state.startMergeBot(ctx, bot, []string{left.Repo})
@@ -98,7 +97,7 @@ func TestShutdownWaitsForTheMergeBotsHeldTellBeforeItClosesThePool(t *testing.T)
 	go func() {
 		defer close(done)
 		ids <- goroutinetest.ID()
-		shutdown(clock.Real(), state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
+		shutdown(state.planShutdown(new(sync.WaitGroup), func() {}), exitDeadline)
 	}()
 	t.Cleanup(func() {
 		releaseTeller()

@@ -62,8 +62,9 @@ func TestShutdownJoinsDetachedWorkARequestStartsWhileHTTPDrains(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), shutdownPlan{
-			server: server, documents: documentService, pool: database.Pool, background: []shutdownStep{{"api", detached.Wait}},
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, clock.Real()),
+			server:   server, documents: documentService, pool: database.Pool, background: []stopStep{{"api", detached.Wait}},
 			stopAdmission: detached.Stop, running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, time.Now().Add(stopGrace-shutdownExitReserve))
 	}()
@@ -144,7 +145,7 @@ func shutdownPassesAHeldStep(t *testing.T, requestInFlight bool) {
 		close(release)
 		<-stepped
 	}()
-	mergeBot := shutdownStep{"merge_bot", func() {
+	mergeBot := stopStep{"merge_bot", func() {
 		defer close(stepped)
 		connection, err := database.Pool.Acquire(context.Background())
 		entered <- err
@@ -161,8 +162,9 @@ func shutdownPassesAHeldStep(t *testing.T, requestInFlight bool) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, shutdownPlan{
-			server: server.Config, documents: documentService, pool: database.Pool, background: []shutdownStep{{"api", func() {}}, mergeBot},
+		shutdown(shutdownPlan{
+			progress: stopProgressOn(t, fake),
+			server:   server.Config, documents: documentService, pool: database.Pool, background: []stopStep{{"api", func() {}}, mergeBot},
 			stopAdmission: func() {}, running: func() map[string]int { return map[string]int{"detached": 2} },
 			deregister: func() { deregistered = true }, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		}, exitDeadline)
@@ -222,8 +224,8 @@ func TestShutdownEndsWithAWarningWhileDetachedWorkIsHeldInAStatementOnASilentDat
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	shutdownOnASilentDatabase(t, shutdownPlan{
-		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []shutdownStep{{"api", detached.Wait}},
-		intakes: &intakeJoin{steps: []shutdownStep{{"delivery_intakes", func() {}}}}, stopAdmission: detached.Stop,
+		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []stopStep{{"api", detached.Wait}},
+		intakes: &intakeJoin{steps: []stopStep{{"delivery_intakes", func() {}}}}, stopAdmission: detached.Stop,
 		running: func() map[string]int { return map[string]int{"detached": detached.Running()} }, deregister: func() {},
 	}, "the detached work still held", false)
 	if !strings.Contains(logged.String(), `"msg":"dispatch: exit with database connections still in use once the database stopped answering"`) {
@@ -247,12 +249,12 @@ func TestAfterTheDatabaseFallsSilentTheIntakeStopOnExitLeavesTheHeldIntakeToShut
 	pool, documentService := silentDatabase(t)
 	release := make(chan struct{})
 	t.Cleanup(sync.OnceFunc(func() { close(release) }))
-	intakes := &intakeJoin{steps: []shutdownStep{{"delivery_intakes", sync.OnceFunc(func() { <-release })}}}
+	intakes := &intakeJoin{steps: []stopStep{{"delivery_intakes", sync.OnceFunc(func() { <-release })}}}
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	shutdownOnASilentDatabase(t, shutdownPlan{
-		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []shutdownStep{{"api", func() {}}}, intakes: intakes,
+		server: &http.Server{Handler: http.NotFoundHandler()}, documents: documentService, pool: pool, background: []stopStep{{"api", func() {}}}, intakes: intakes,
 		stopAdmission: func() {}, running: noneRunning, deregister: func() {},
 	}, "the intake still held", false)
 	line := logged.Lines(stillJoiningWarning)
