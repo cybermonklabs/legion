@@ -314,6 +314,7 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
     hasTheNewer,
     leftTheOlder,
     leftAfterMs,
+    gaveItBack: calls().some((call) => (call.at >= killedAt || !atTheKill.hasTheOlder) && givesBack(call, older) && isOk(call)),
     // Where the listener names the session as the holder, its 409 to the next process says that the dead one got the role.
     isLeftFirst:
       wasLeftFirst(calls().filter(({ at }) => at < killedAt), older, newer) ||
@@ -343,7 +344,10 @@ async function diesInTheMove(roles: Roles<MovingSession>, note: Note, cut: (type
     !seen.isLeftFirst && (!isAtTheCut || atTheKill.hasTheOlder),
     `The session gave its role back before it had the new one: ${JSON.stringify(seen)}`
   );
-  assert(leftTheOlder, `After a kill in the move, the session has the role that it left, too: ${JSON.stringify(seen)}`);
+  assert(
+    leftTheOlder && seen.gaveItBack,
+    `After a kill in the move, the session does not give back the role that it left: ${JSON.stringify(seen)}`
+  );
   assert.equal(seen.rowsOfTheNewer, 1, `A post to the role after the kill did not show once: ${JSON.stringify(seen)}`);
   assert(
     early === undefined || (earlyShownAfterMs !== null && seen.rowsWhileTheClaimWasRefused === 1),
