@@ -91,9 +91,9 @@ readonly quote="it's"
 readonly dquote='say "hi"'
 readonly backslash='back\slash'
 readonly escaped="a\\'b"
-readonly renamed="back\\slash's"
+readonly renamed="back\\slash's \"x\""
 readonly created='new "one"'
-readonly copied="copy\\'of"
+readonly copied="copy\\'of \"y\""
 readonly probe_any="nosuch' or datname = '$plain"
 readonly probe_escape="nosuch\\'' or datname = '$plain"
 readonly percent='vm_sql_pct%41'
@@ -202,12 +202,14 @@ arm() {
   passed "$mark" "$setting: db_free ends the sessions on the database it names and no others"
 
   mark=$failures
-  before=$(databases)
-  outcome db_drop "$quote"
-  after=$(databases)
-  want=$(grep -Fxv -- "$quote" <<<"$before")
-  [[ $rc == 0 && $after == "$want" ]] ||
-    fail "$setting: db_drop '$quote' answered $rc and left the databases [${after//$'\n'/, }], want [${want//$'\n'/, }]: ${said:-no error}"
+  for name in "$quote" "$dquote"; do
+    before=$(databases)
+    outcome db_drop "$name"
+    after=$(databases)
+    want=$(grep -Fxv -- "$name" <<<"$before")
+    [[ $rc == 0 && $after == "$want" ]] ||
+      fail "$setting: db_drop '$name' answered $rc and left the databases [${after//$'\n'/, }], want [${want//$'\n'/, }]: ${said:-no error}"
+  done
   passed "$mark" "$setting: db_drop drops the database it names and no other"
 
   mark=$failures
