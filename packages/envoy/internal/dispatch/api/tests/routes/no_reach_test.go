@@ -531,7 +531,6 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/references/questions":         url.Values{"kind": {"comment"}, "id": {owned.comment}}.Encode(),
 		"GET /api/v1/reference-reads":              referenceReads,
 		"GET /api/v1/reference-targets":            url.Values{"ref": {"dispatch://" + owned.issue, spec}}.Encode(),
-		"GET /api/v1/block-links":                  url.Values{"from": {spec}, "to": {spec}}.Encode(),
 		"GET /api/v1/lenses":                       url.Values{"on": {spec}}.Encode(),
 		"GET /api/v1/issues/resolve":               url.Values{"ref": {owned.issue}}.Encode(),
 		"GET /api/v1/asks/open":                    url.Values{"project": {"TEST"}}.Encode(),
@@ -1043,8 +1042,6 @@ func crossProjectRequest(t *testing.T, handler http.Handler, route core.ApiRoute
 		return apitest.SessionRequest(t, handler, route.Method, target, apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
 		return apitest.SessionRequest(t, handler, route.Method, target, apitest.DefaultPlanBody(apitest.DaemonSessionOf(owned.otherKey), 1))
-	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
-		return apitest.DispatchRequest(t, handler, route.Method, target, map[string]any{"summary": "A version under another project's key."}, "alice")
 	}
 	return apitest.DispatchRequest(t, handler, route.Method, target, testserver.RouteProbeBodyValue(route), "alice")
 }

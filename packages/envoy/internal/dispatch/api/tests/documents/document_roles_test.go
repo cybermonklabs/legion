@@ -137,10 +137,10 @@ func TestADecisionsDocumentIsRefusedByNameAndOneThatStandsTakesItsNextVersion(t 
 	refused("an upload of decisions.md once it is retired", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues/"+other.Key+"/artifacts", map[string]string{"name": "decisions.md", "content": "# Decisions\n\nThree.\n"}, "alice"))
 	ops := map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "Four."}}, "summary": "edit"}
-	refused("an edit of the retired decisions document by its id", apitest.DispatchRequest(t, handler, http.MethodPost,
+	refused("an edit of the retired decisions document at /api/v1", apitest.DispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+standing+"/edits", ops, "alice"))
-	refused("an edit of the retired decisions document by its slug", apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/issues/"+other.Key+"/artifacts/decisions-md/edits", ops, "alice"))
+	refused("an edit of the retired decisions document at /api/v2", apitest.DispatchRequest(t, handler, http.MethodPost,
+		"/api/v2/artifacts/"+standing+"/edits", ops, "alice"))
 }
 
 func TestEachReadNamesAnIssuesVerificationAndPlan(t *testing.T) {
