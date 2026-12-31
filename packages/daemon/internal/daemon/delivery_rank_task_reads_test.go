@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -133,6 +134,66 @@ func TestARankPassBetweenOwedPassesGivesNoSlotBack(t *testing.T) {
 	if taken != 0 || r.parentLines(t, rankWaitTaken) != 0 {
 		t.Fatalf("%s took a slot back in %d of 3 rank passes while %s is open; outbox rows %v:\n%s",
 			rankWaitParent, taken, rankWaitChild, rows, r.logs.String())
+	}
+}
+
+// TestARankAnswerToAPassWithNoReadGivesTheWaitingParentNoSlot answers the rank ask of a pass that holds no Dispatch
+// read of the parent, as Dispatch answers it, and applies the answer as the daemon's delivery-rank reader does. The
+// parent must take no slot while its child is open. The control closes the child first and reads Dispatch's answers,
+// so the parent must take the free slot: it shows the answer can give a slot in this rig.
+func TestARankAnswerToAPassWithNoReadGivesTheWaitingParentNoSlot(t *testing.T) {
+	t.Parallel()
+	for _, pass := range []struct {
+		name  string
+		apply func(*testing.T, *rankWaitRig)
+		taken bool
+	}{
+		{name: "delivery rank expired", apply: func(t *testing.T, r *rankWaitRig) {
+			r.w.applyRankFact(r.ctx, "delivery-rank-expired:rank-wait:1", intake.RankExpired{At: time.Now()})
+		}},
+		{name: "controller tick", apply: func(t *testing.T, r *rankWaitRig) {
+			if _, err := r.w.applyAdmissionFact(r.ctx, "controller", "controller-tick:"+rankWaitProject+":2", intake.ControllerTick{}); err != nil {
+				t.Fatalf("apply the tick: %v", err)
+			}
+		}},
+		{name: "control: the child closed and the pass read Dispatch", taken: true, apply: func(t *testing.T, r *rankWaitRig) {
+			if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return record.NewStore().PutDispatchIssue(ctx, tx, record.DispatchReading{Key: rankWaitChild, Project: rankWaitProject, Seq: 2,
+					Status: record.Carry("done"), Parent: record.Carry(rankWaitParent), Blockers: record.Carry[[]string](nil)})
+			}); err != nil {
+				t.Fatalf("close %s: %v", rankWaitChild, err)
+			}
+			read, err := r.w.readOwedTaskAdmission(r.ctx)
+			if err != nil {
+				t.Fatalf("read Dispatch's workflow answers: %v", err)
+			}
+			if _, err := r.w.applyAdmissionFact(read, "test-rank-wait", "tick:2", intake.ControllerTick{}); err != nil {
+				t.Fatalf("apply the tick with Dispatch's answers: %v", err)
+			}
+		}},
+	} {
+		t.Run(pass.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRankWaitRig(t)
+			r.releaseForChild(t, "tick:1")
+			pass.apply(t, r)
+			ask, asked := r.a.TakeRankAsk()
+			if !asked {
+				t.Fatalf("the %s pass asked for no rank, so no answer can run:\n%s", pass.name, r.logs.String())
+			}
+			decision, err := testrank.Read(r.ctx, r.pool, ask)
+			if err != nil {
+				t.Fatalf("answer the rank ask %+v: %v", ask, err)
+			}
+			r.w.applyRankFact(r.ctx, fmt.Sprintf("delivery-rank:rank-wait:%d", ask.ID), intake.RankDecisionRead{Ask: ask, Answer: decision})
+			holders, taken := slotHolders(t, r.pool), r.parentLines(t, rankWaitTaken)
+			t.Logf("the %s pass asked %+v; Dispatch's answer has first %v; after the answer slots are held by %v and the log names %s taking a slot %d times",
+				pass.name, ask, decision.First, holders, rankWaitParent, taken)
+			if got := slices.Equal(holders, []string{rankWaitParent}); got != pass.taken {
+				t.Fatalf("after the answer to the %s pass %s holds a slot = %v (holders %v), want %v:\n%s",
+					pass.name, rankWaitParent, got, holders, pass.taken, r.logs.String())
+			}
+		})
 	}
 }
 
