@@ -698,11 +698,13 @@ func TestASendToAPrivateProjectsSessionIsRefusedToATokenThatDoesNotNameIt(t *tes
 	t.Run("private", func(t *testing.T) {
 		t.Parallel()
 		rig, standIn := setUp(t, true)
-		answer := rig.sendTo(t, rig.namedToken(privIntruder, "INFRA"), privOwner)
+		token := rig.namedToken(privIntruder, "INFRA")
+		answer := rig.sendTo(t, token, privOwner)
 		t.Logf("send to %s: %d %s", privOwner, answer.Code, strings.TrimSpace(answer.Body.String()))
 		requireStatus(t, answer, http.StatusNotFound, "the INFRA token's send to PRIV's session")
-		if want := unknownSession(privOwner); !strings.Contains(answer.Body.String(), want.Error) {
-			t.Errorf("the refused send answers %s, want the answer of a session no listener has heard of", answer.Body.String())
+		never := rig.sendTo(t, token, "ses_no_such_session")
+		if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", privOwner); never.Code != http.StatusNotFound || answer.Body.String() != want {
+			t.Errorf("the refused send answers %s, want the answer of a session no listener has heard of, %d %s", answer.Body.String(), never.Code, want)
 		}
 		reaches(t, standIn, rig.callDispatch(t, http.MethodPost, sendRoute, message), "the marker send by Dispatch")
 	})

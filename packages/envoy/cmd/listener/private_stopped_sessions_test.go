@@ -151,8 +151,8 @@ func TestTheHandOffHoldOfAStoppedLegionAgent(t *testing.T) {
 func TestAStoppedLegionAgentOfAPrivateProjectIsNotHandedOffToATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	const agent = "ses_priv_legion_agent"
-	body := func(optOut bool) string {
-		return fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's architect","handoff":%t}`, agent, privIntruder, !optOut)
+	body := func(target string, optOut bool) string {
+		return fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for PRIV's architect","handoff":%t}`, target, privIntruder, !optOut)
 	}
 	setUp := func(t *testing.T, private bool) *privateRig {
 		t.Helper()
@@ -166,23 +166,21 @@ func TestAStoppedLegionAgentOfAPrivateProjectIsNotHandedOffToATokenThatDoesNotNa
 	}
 	reached := func(t *testing.T, rig *privateRig, send func(body string) *httptest.ResponseRecorder) {
 		t.Helper()
-		requireStatus(t, send(body(false)), http.StatusOK, "the send handed to the agent's daemon")
+		requireStatus(t, send(body(agent, false)), http.StatusOK, "the send handed to the agent's daemon")
 		if count, _ := handoffs(t, rig.harness.client, agent); count != 1 {
 			t.Errorf("the stream holds %d hand-offs for %s, want 1", count, agent)
 		}
-		requireStatus(t, send(body(true)), http.StatusNotFound, "the send that opted out of the hand-off")
+		requireStatus(t, send(body(agent, true)), http.StatusNotFound, "the send that opted out of the hand-off")
 		awaitWake(t, rig.wakes, wakeKindAgent, agent)
 	}
 	t.Run("private", func(t *testing.T) {
 		t.Parallel()
 		rig := setUp(t, true)
 		token := rig.namedToken(privIntruder, "INFRA")
+		sends := map[bool]*httptest.ResponseRecorder{}
 		for _, optOut := range []bool{false, true} {
-			answer := rig.call(t, http.MethodPost, token, sendRoute, body(optOut))
-			requireStatus(t, answer, http.StatusNotFound, fmt.Sprintf("the INFRA token's send to the agent (opted out %t)", optOut))
-			if want := unknownSession(agent); !strings.Contains(answer.Body.String(), want.Error) || strings.Contains(answer.Body.String(), "handoff") {
-				t.Errorf("the refused send answers %s, want the answer of a session no listener has heard of", answer.Body.String())
-			}
+			sends[optOut] = rig.call(t, http.MethodPost, token, sendRoute, body(agent, optOut))
+			requireStatus(t, sends[optOut], http.StatusNotFound, fmt.Sprintf("the INFRA token's send to the agent (opted out %t)", optOut))
 		}
 		if count, data := handoffs(t, rig.harness.client, agent); count != 0 {
 			t.Errorf("the stream holds %d hand-offs for %s, want none; the last: %s", count, agent, data)
@@ -191,6 +189,12 @@ func TestAStoppedLegionAgentOfAPrivateProjectIsNotHandedOffToATokenThatDoesNotNa
 			t.Errorf("the refused sends stored a message on %s: %v", contracts.LegacyAgentSubject(agent), err)
 		}
 		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, agent)
+		for _, optOut := range []bool{false, true} {
+			answer, never := sends[optOut], rig.call(t, http.MethodPost, token, sendRoute, body("ses_no_such_session", optOut))
+			if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", agent); never.Code != http.StatusNotFound || answer.Body.String() != want || strings.Contains(answer.Body.String(), "handoff") {
+				t.Errorf("the refused send (opted out %t) answers %s, want the answer of a session no listener has heard of, %d %s", optOut, answer.Body.String(), never.Code, want)
+			}
+		}
 		hidden, never := rig.call(t, http.MethodGet, token, "/v1/registry/"+agent, ""), rig.call(t, http.MethodGet, token, "/v1/registry/ses_no_such_session", "")
 		if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", agent); hidden.Code != http.StatusNotFound || hidden.Body.String() != want {
 			t.Errorf("the lookup of the agent answers %d %s, want 404 %s", hidden.Code, hidden.Body.String(), want)
