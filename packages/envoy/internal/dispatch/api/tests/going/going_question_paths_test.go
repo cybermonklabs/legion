@@ -198,3 +198,5 @@ func (r *pathsRun) Outside(context.Context, string, question.OutsideRead) (quest
 }
 
 func (r *pathsRun) Show(context.Context, string, any) error { return nil }
+
+func (r *pathsRun) CallsLeft() (int, bool) { return 0, false }

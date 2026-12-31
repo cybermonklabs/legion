@@ -43,6 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal, core.DocumentNewerContentRefusal, core.DocumentOutsideSchemaRefusal,
 		}...),
 		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnReview},
+		Going:       goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Words: map[string]string{"state": "verdict", "version": "version"}},
 	}
 })

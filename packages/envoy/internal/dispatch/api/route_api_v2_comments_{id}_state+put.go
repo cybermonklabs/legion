@@ -63,7 +63,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.RetiredDecisionsWrittenRefusal,
 		)...),
 		RefusalForm: core.RefusalProblem,
-		Going: goingapi.Declared{Arms: []goingapi.Arm{
+		Going: goingapi.Declared{Row: "Set the state of", Arms: []goingapi.Arm{
 			{Value: "accepted", Own: goingapi.OwnReview}, {Value: "rejected", Own: goingapi.OwnReview},
 		}},
 	}

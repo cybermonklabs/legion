@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var routePostIssuesKeyResultCarries = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -12,6 +13,7 @@ var routePostIssuesKeyResultCarries = core.DeclareRow(func(s *core.Server) core.
 		Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
 		Sight:       core.SightPathForAPI,
 		Description: resultCarryDescription + " Answers 201 with the stored result and its line. A closed issue only takes a carry of an after_merge or default_branch check (409 ISSUE_CLOSED). A check reworded at each attempt gives 409 CHECK_CONTENDED, with nothing recorded.",
+		Going:       goingapi.Declared{Row: "Carry a pass to", Words: map[string]string{"carried_from": "earlier commit", "check": "check", "commit": "commit"}},
 		Handler:     (&server{Server: s}).recordResultCarry,
 		Resource:    "result-carries", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CarryCheckResultInput{}},

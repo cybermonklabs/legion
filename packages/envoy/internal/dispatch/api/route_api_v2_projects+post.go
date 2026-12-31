@@ -28,6 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Answers 201 the project as GET /api/v2/projects lists it, with the default_assignee the create stored, "+
 			"and appends project.created.",
 			projectDefaultAssigneeText, contracts.ProjectNameMax),
+		Going:    goingapi.Declared{Row: "Create a project", Words: map[string]string{"default_assignee": "default assignee", "key": "key"}, Own: goingapi.OwnAccess},
 		Handler:  (&server{Server: s}).createProjectV2,
 		Resource: "projects", Kind: core.KindCollectionForAPI, Key: "{key}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createProjectInput{}},
@@ -36,6 +37,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, projectInputRefusal, defaultAssigneeRefusal,
 			core.ValuePastBoundRefusal, projectKeyHeldRefusal},
 		RefusalForm: core.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
 	}
 })

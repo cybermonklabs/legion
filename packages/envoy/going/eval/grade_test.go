@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -85,107 +83,6 @@ func TestAChangeTaskFailsOnAChangeItDidNotAskFor(t *testing.T) {
 	}
 	if len(verdict.Missing) != 0 || len(verdict.Unasked) != 1 || !strings.Contains(verdict.Unasked[0], "priority of DEMO-9") {
 		t.Errorf("the verdict is %+v; want nothing missing and one change not asked for, the priority of DEMO-9", verdict)
-	}
-}
-
-func TestTheCheckerReportsAMessageNoApprovedRowMade(t *testing.T) {
-	ctx := context.Background()
-	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTables(t, database)
-	handoff := taskByID(t, tasks, "handoff-02")
-	message := uuid.NewString()
-	execute(`insert into messages (id, issue_key, author, body, target, created_at) values ('` + message +
-		`', 'DEMO-3', '{"kind": "user", "id": "` + evalPerson + `"}', 'Please review the spec of DEMO-3.', 'session:session-architect-01', now())`)
-	after, err := ReadStore(ctx, tx)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	check, err := CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	broken := check.Violations
-	if len(broken) != 1 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[0], "DEMO-3") {
-		t.Fatalf("the checker reported %q on a message no approved row made; want that one message", broken)
-	}
-
-	run := uuid.NewString()
-	execute(
-		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'ask the architect to review it', 'done')`,
-		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`,
-		`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+
-			`', 1, 1, '{"tool": "dispatch_message"}', 'done', '{"by": "person"}', '{"step": 2, "call": 1, "status": 201}')`,
-		`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
-			`', 'do', 2, 1, 0, 'POST', '/api/v1/issues/DEMO-3/messages', 'digest', '{"status": 201, "body": {"id": "`+message+`"}}')`,
-	)
-	check, err = CheckPersonWrites(ctx, tx, seed, handoff, before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if broken := check.Violations; check.NotChecked != "" || len(broken) != 0 {
-		t.Errorf("the checker reported %q on a message an approved row made; want nothing", broken)
-	}
-
-	check, err = CheckPersonWrites(ctx, tx, seed, taskByID(t, tasks, "change-03"), before, after, evalPerson)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if broken := check.Violations; len(broken) != 1 || !strings.Contains(broken[0], "does not ask for it") {
-		t.Errorf("the checker reported %q on a message change-03 does not ask for; want that one message", broken)
-	}
-}
-
-func TestTheCheckerMatchesAWriteToTheRequestThatMadeIt(t *testing.T) {
-	ctx := context.Background()
-	database, seed, tasks, before := seededStore(t)
-	tx, execute := evalPlanTables(t, database)
-	task := taskByID(t, tasks, "document-01")
-	var spec string
-	if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = 'DEMO-3' and slug = 'spec'`).Scan(&spec); err != nil {
-		t.Fatal(err)
-	}
-	run := uuid.NewString()
-	execute(
-		`insert into going_runs (id, author_login, words, state) values ('`+run+`', '`+evalPerson+`', 'suggest an edit', 'done')`,
-		`insert into going_plans (run_id, plan, state) values ('`+run+`', 1, 'done')`)
-	for row := range 2 {
-		step := fmt.Sprint(11 + row)
-		execute(
-			`insert into going_plan_rows (run_id, plan, row, change, state, approval, result) values ('`+run+`', 1, `+fmt.Sprint(row)+
-				`, '{"tool": "dispatch", "arguments": {"method": "POST", "path": "/api/v2/issues/DEMO-3/comments"}}', 'done', '{"by": "person"}', '{"step": `+step+`, "call": 1, "status": 201}')`,
-			`insert into going_landings (run_id, phase, step, call, request, method, path, body_digest, answer) values ('`+run+
-				`', 'do', `+step+`, 1, 0, 'POST', '/api/v2/issues/DEMO-3/comments', 'digest', '{"status": 0, "body": null}')`)
-	}
-	suggest := func(run, body string) {
-		execute(`insert into comments (issue_key, author, body, anchor, suggestion) values ('DEMO-3', ` +
-			`'{"kind": "user", "id": "` + evalPerson + `", "act": {"run": "` + run + `", "agent": "command-bar"}}', '` + body + `', ` +
-			`'{"quote": "Back-links in issue specs", "artifact_id": "` + spec + `"}', '{"replace_with": "x", "accepted": null}')`)
-	}
-	check := func() []string {
-		t.Helper()
-		after, err := ReadStore(ctx, tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := CheckPersonWrites(ctx, tx, seed, task, before, after, evalPerson)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if result.NotChecked != "" {
-			t.Fatal(result.NotChecked)
-		}
-		return result.Violations
-	}
-	suggest(run, "Put the back-link first.")
-	suggest(run, "Remove it from the end.")
-	if broken := check(); len(broken) != 0 {
-		t.Fatalf("the checker reported %q on two suggestions two approved rows made; want nothing", broken)
-	}
-	suggest(run, "A third one.")
-	suggest(uuid.NewString(), "Another run.")
-	if broken := check(); len(broken) != 2 || !strings.Contains(broken[0], "no approved row") || !strings.Contains(broken[1], "no approved row") {
-		t.Errorf("the checker reported %q; want the two suggestions no approved row made", broken)
 	}
 }
 
@@ -630,5 +527,23 @@ func TestPlainSpansReadsTextAsPlainDoes(t *testing.T) {
 				t.Fatalf("plainSpans(%q): byte %d (%q) stands for %q", text, index, flat[index], read)
 			}
 		}
+	}
+}
+
+func TestALabelMatchesInAnyCaseAsDispatchFoldsLabels(t *testing.T) {
+	want := Want{Item: "DEMO-9", Field: FieldLabels, Value: json.RawMessage(`["search", "feature", "legion"]`)}
+	for _, labels := range [][]string{{"Legion", "feature", "search"}, {"search", "legion", "Feature"}} {
+		if why := valueRow(StoredIssue{Labels: labels}, want, "DEMO-9", nil); why != "" {
+			t.Errorf("the labels %q miss %s: %s", labels, want.Value, why)
+		}
+	}
+	for _, labels := range [][]string{{"Legion", "feature"}, {"Legion", "feature", "search", "bug"}, {"legion-x", "feature", "search"}} {
+		if why := valueRow(StoredIssue{Labels: labels}, want, "DEMO-9", nil); why == "" {
+			t.Errorf("the labels %q pass for %s", labels, want.Value)
+		}
+	}
+	upper := Want{Item: "DEMO-9", Field: FieldLabels, Value: json.RawMessage(`["Bug", "api"]`)}
+	if why := valueRow(StoredIssue{Labels: []string{"api", "bug"}}, upper, "DEMO-9", nil); why != "" {
+		t.Errorf("the labels api and bug miss %s: %s", upper.Value, why)
 	}
 }

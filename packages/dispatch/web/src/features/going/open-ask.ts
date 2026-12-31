@@ -1,19 +1,21 @@
+export type OpenPlace = "bar" | "panel";
+
 const listeners = new Set<() => void>();
 
-let asked: string | undefined;
+let asked: { readonly id: string; readonly place: OpenPlace } | undefined;
 
 function told(): void {
   for (const listener of listeners) listener();
 }
 
-export function askOpenRun(id: string): void {
-  if (asked === id) return;
-  asked = id;
+export function askOpenRun(id: string, place: OpenPlace): void {
+  if (asked?.id === id && asked.place === place) return;
+  asked = { id, place };
   told();
 }
 
-export function openRunAsked(): string | undefined {
-  return asked;
+export function openRunAsked(place: OpenPlace): string | undefined {
+  return asked?.place === place ? asked.id : undefined;
 }
 
 export function forgetOpenAsk(): void {

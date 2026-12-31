@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -15,6 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Name a document's current version, a bearer naming its session in actor: a new " +
 			"named version of the live document, and artifact.version appended. Answers 201 the version. 400 " +
 			"INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Name the current version of"},
 		Handler:  (&server{Server: s}).createNamedVersionV2,
 		Resource: "versions", Kind: core.KindCollectionForAPI, Key: "{number}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateVersionInput{}},

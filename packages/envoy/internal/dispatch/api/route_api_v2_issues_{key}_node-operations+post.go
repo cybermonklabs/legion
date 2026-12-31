@@ -73,6 +73,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the event does not name. A write that changes none, the same words again and a move of an ask or a comment " +
 			"alone included, appends none. A person's write notifies the sessions a person's " +
 			"comment on the issue reaches and the author session of each node it changed; an agent's notifies nobody.",
+		Going:    goingapi.Declared{Row: "Write the requirements and checks of", Own: goingapi.OwnApproval},
 		Handler:  (&server{Server: s}).writeNodeOperations,
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
@@ -108,7 +109,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UnderRefusal,
 			{Condition: apicode.NodeInformedByUnreadable, Code: apicode.InformedByUnreadable},
 		},
-		Going: goingapi.Declared{Own: goingapi.OwnApproval},
 	}
 })
 

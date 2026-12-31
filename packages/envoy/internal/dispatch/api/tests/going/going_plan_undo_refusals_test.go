@@ -43,31 +43,33 @@ func TestEveryRefusalOfARouteAnUndoCallsIsFinalOrPassesLater(t *testing.T) {
 	classes := map[string]map[string]string{}
 	walked := 0
 	for _, operation := range catalogue.Operations() {
-		name := [2]string{operation.Undo.Method, operation.Undo.Pattern}
-		if !operation.Undo.Made() || classes[name[0]+" "+name[1]] != nil {
-			continue
-		}
-		route, held := byName[name]
-		if !held {
-			t.Errorf("%s reverses through %s %s, which the table does not serve", operation.Name, name[0], name[1])
-			continue
-		}
-		of := map[string]string{}
-		classes[name[0]+" "+name[1]] = of
-		codes := api.GoingUndoRefusalsForTest(route)
-		slices.SortFunc(codes, func(a, b apicode.Code) int { return strings.Compare(a.String(), b.String()) })
-		for _, code := range codes {
-			if _, seen := of[code.Name()]; seen || code.Name() == "" {
+		for _, undo := range operation.Undo.Calls() {
+			name := [2]string{undo.Method, undo.Pattern}
+			if !undo.Made() || classes[name[0]+" "+name[1]] != nil {
 				continue
 			}
-			walked++
-			if code.StatusFromCall() {
-				of[code.Name()] = "the status of the answer it stands for"
-				t.Logf("%s %s: %s takes the status of the answer it stands for", name[0], name[1], code.Name())
+			route, held := byName[name]
+			if !held {
+				t.Errorf("%s reverses through %s %s, which the table does not serve", operation.Name, name[0], name[1])
 				continue
 			}
-			of[code.Name()] = class(code.Status(), http.Header{})
-			t.Logf("%s %s: %d %s %s", name[0], name[1], code.Status(), code.Name(), of[code.Name()])
+			of := map[string]string{}
+			classes[name[0]+" "+name[1]] = of
+			codes := api.GoingUndoRefusalsForTest(route)
+			slices.SortFunc(codes, func(a, b apicode.Code) int { return strings.Compare(a.String(), b.String()) })
+			for _, code := range codes {
+				if _, seen := of[code.Name()]; seen || code.Name() == "" {
+					continue
+				}
+				walked++
+				if code.StatusFromCall() {
+					of[code.Name()] = "the status of the answer it stands for"
+					t.Logf("%s %s: %s takes the status of the answer it stands for", name[0], name[1], code.Name())
+					continue
+				}
+				of[code.Name()] = class(code.Status(), http.Header{})
+				t.Logf("%s %s: %d %s %s", name[0], name[1], code.Status(), code.Name(), of[code.Name()])
+			}
 		}
 	}
 	if len(classes) == 0 || walked == 0 {
@@ -81,6 +83,9 @@ func TestEveryRefusalOfARouteAnUndoCallsIsFinalOrPassesLater(t *testing.T) {
 		{"POST /api/v2/artifacts/{id}/block-edits", apicode.IssueClosed.Name(), "passes once its target's state changes"},
 		{"POST /api/v2/artifacts/{id}/block-edits", apicode.TargetNotFound.Name(), "final"},
 		{"PUT /api/v2/comments/{id}/body", apicode.DatabaseUnavailable.Name(), "passes with time"},
+		{"PUT /api/v2/comments/{id}/state", apicode.AlreadyActioned.Name(), "passes once its target's state changes"},
+		{"PUT /api/v2/comments/{id}/state", apicode.IssueClosed.Name(), "passes once its target's state changes"},
+		{"PUT /api/v2/comments/{id}/state", apicode.CommentNotFound.Name(), "final"},
 	} {
 		if got := classes[want.route][want.code]; got != want.class {
 			t.Errorf("%s answers %s, read as %q, want %q", want.route, want.code, got, want.class)
