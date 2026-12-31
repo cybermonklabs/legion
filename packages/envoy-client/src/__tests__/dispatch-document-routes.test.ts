@@ -301,6 +301,32 @@ describe("a document command sends its call to /api/v2 and prints what it printe
       "GET /api/v2/artifacts/runbook-3?include=blocks",
     ]);
   });
+
+  test("doc-edit refuses a delete in a stored file, whose answer holds no blocks, and sends no edit", async () => {
+    answers.push((request) =>
+      new URL(request.url).search === "?include=blocks"
+        ? Response.json({ ...RUNBOOK, kind: "file" })
+        : undefined
+    );
+
+    const { code, stdout } = await run([
+      "doc-edit",
+      ...RUNBOOK_FLAGS,
+      "--ops-json",
+      JSON.stringify([{ op: "delete", block: "p-1" }]),
+    ]);
+
+    expect(stdout).toContain("NOT_DOCUMENT: artifact is not a document");
+    expect(code).toBe(1);
+    expect(routes("POST ")).toEqual([]);
+  });
+});
+
+test("a blank address of lenses is refused in the words of the one address that the command takes", async () => {
+  expect(await refusalOf(client().lenses(" "))).toBe(
+    "INVALID_QUERY: on is required: the dispatch:// address of the node whose lenses are read"
+  );
+  expect(sent).toEqual([]);
 });
 
 describe("a refusal that /api/v2 names with another code is printed with the code of /api/v1", () => {

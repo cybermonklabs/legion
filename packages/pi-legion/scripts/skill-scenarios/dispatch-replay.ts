@@ -252,13 +252,14 @@ function includedBlocks(
 ): { readonly route: string; readonly id: string } | undefined {
   const { pathname, search } = new URL(route, "http://localhost");
   const [api, v2, kind, id, ...rest] = goPathSegments(pathname) ?? [];
+  const sent = pathname.split("/")[4];
   return api === "api" &&
     v2 === "v2" &&
     kind === "artifacts" &&
     id !== undefined &&
     rest.length === 0 &&
     search === "?include=blocks"
-    ? { route: `/api/v1/artifacts/${id}/blocks`, id }
+    ? { route: `/api/v1/artifacts/${sent}/blocks`, id }
     : undefined;
 }
 

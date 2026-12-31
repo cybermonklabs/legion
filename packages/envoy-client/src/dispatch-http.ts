@@ -2753,7 +2753,9 @@ export class DispatchClient {
       undefined,
       { include: "blocks" }
     );
-    return blocks ?? [];
+    if (blocks === undefined)
+      throw new DispatchServiceError("NOT_DOCUMENT", 400, "artifact is not a document");
+    return blocks;
   }
 
   async issueArtifactBlocks(
@@ -3281,6 +3283,12 @@ export class DispatchClient {
   }
 
   async lenses(on: string): Promise<NodeLenses> {
+    if (on.trim() === "")
+      throw new DispatchServiceError(
+        "INVALID_QUERY",
+        400,
+        "on is required: the dispatch:// address of the node whose lenses are read"
+      );
     return this.#json("GET", ["api", "v2", "lenses"], undefined, { on });
   }
 
