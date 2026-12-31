@@ -477,12 +477,13 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 // next then delivers from that floor at once rather than waiting for the session to register
 // again. A mark that another listener's live restart wrote, or that a finished restart left
 // because its put-back failed, names a floor of the same session, so a create from it can repeat
-// messages the session already holds and loses none. A create from a mark leaves it, as does a
-// restart that keeps the consumer; the next restart that makes the session's consumer again
-// writes its own mark over it and then takes the record back empty. A record that a delete wrote,
-// or none, leaves the consumer to the session's next registration, and the restart answers
-// ErrSessionConsumerNotFound. A read of the record that fails fails the restart, which creates
-// nothing.
+// messages the session already holds and loses none. A create from a mark leaves it. The listener
+// that wrote the mark puts the record back as it found it on its next keep or create of the
+// session's consumer; another listener's next restart that makes the consumer again writes its own
+// mark over it and then takes the record back empty; a deregistration's delete writes its own
+// record over it. A record that a delete wrote, or none, leaves the consumer to the session's next
+// registration, and the restart answers ErrSessionConsumerNotFound. A read of the record that
+// fails fails the restart, which creates nothing.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	return s.restartAtFloor(ctx, sessionID, subjects, dropNothing)
 }
