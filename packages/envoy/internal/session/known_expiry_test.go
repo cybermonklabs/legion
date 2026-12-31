@@ -119,7 +119,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 			expiry := KnownExpiry{
 				StreamID: "stream-a", RegisteredAfter: 7,
 				Follows:   []ExpiryFollow{{Topic: layout.topics[0], AfterSequence: 41}},
-				Owed:      []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private}},
+				Owed:      []ExpiryCandidate{{StreamID: "stream-a", Sequence: 57, AccessFacts: private, Noted: true, Behind: []ExpiryBehind{{Sequence: 58, StoredAt: 6}}}},
 				Lost:      []ExpiryCandidate{lost},
 				Open:      []ExpiryOpenSet{{StreamID: "stream-a", Sequence: 44, StoredAt: 5, AccessFacts: private}},
 				Settled:   []ExpirySettled{{StreamID: "stream-a", FirstSequence: 3, Sequence: 40}},

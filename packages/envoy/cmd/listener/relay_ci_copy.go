@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
@@ -34,24 +36,14 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	}
 	call, cancel := context.WithTimeout(ctx, relayRestartCallBudget())
 	defer cancel()
-	raw, _, err := bus.BoundedOnConnection(call, m.cfg.client, func() (*nats.RawStreamMsg, error) {
-		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(call))
-	})
-	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
-	if errors.Is(err, nats.ErrStreamNotFound) {
-		return msg, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
-	}
-	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+	copied, stored, err := m.storedCICopy(call, subject, reference, msg.StoredAt)
+	if err != nil {
 		return msg, false, err
 	}
-	var copied contracts.Envelope
-	// A sequence can be reused after the copy stream is recreated.
-	stored := err == nil && raw.Subject == subject && raw.Sequence == reference.RawSequence && !raw.Time.After(msg.StoredAt) &&
-		json.Unmarshal(raw.Data, &copied) == nil && copied.Source == "github" && copied.Topic == subject &&
-		copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
 	if !stored {
-		if m.receiptStands(run, streamID, bus.StoredMessage{Subject: msg.Subject, Sequence: msg.StreamSeq, Data: msg.Data}) {
-			return msg, false, nil
+		comes, err := m.receiptComes(call, run, streamID, bus.StoredMessage{Subject: msg.Subject, Sequence: msg.StreamSeq, Data: msg.Data})
+		if comes || err != nil {
+			return msg, false, err
 		}
 		copied = contracts.GitHubCICopyWithoutBody(envelope, reference)
 	}
@@ -74,7 +66,28 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 	}
 }
 
-// receiptStands reports whether stored is a CI copy's reference and the session is sent the receipt behind it, and so
+// storedCICopy is the copy that reference, stored at referredAt, stands for, and whether the copy stream still holds it.
+func (m *sessionRelays) storedCICopy(ctx context.Context, subject string, reference contracts.GitHubCIReceipt, referredAt time.Time) (copied contracts.Envelope, stored bool, err error) {
+	raw, _, err := bus.BoundedOnConnection(ctx, m.cfg.client, func() (*nats.RawStreamMsg, error) {
+		return m.cfg.client.JS().GetMsg(cievidence.CopiesStream, reference.RawSequence, nats.Context(ctx))
+	})
+	eventline.APIError("sessionRelays.resolveCICopy", "STREAM.MSG.GET", err)
+	switch {
+	case errors.Is(err, nats.ErrMsgNotFound):
+		return contracts.Envelope{}, false, nil
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return contracts.Envelope{}, false, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
+	case err != nil:
+		return contracts.Envelope{}, false, err
+	}
+	// A sequence can be reused after the copy stream is recreated.
+	stored = raw.Subject == subject && raw.Sequence == reference.RawSequence && !raw.Time.After(referredAt) &&
+		json.Unmarshal(raw.Data, &copied) == nil && copied.Source == "github" && copied.Topic == subject &&
+		copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
+	return copied, stored, nil
+}
+
+// receiptStands reports whether stored is a CI copy's reference and the session is sent the receipt before it, and so
 // needs no copy without its body.
 func (m *sessionRelays) receiptStands(run *relayRun, streamID string, stored bus.StoredMessage) bool {
 	receipt := m.expiryReceiptSubject(stored)
@@ -83,4 +96,24 @@ func (m *sessionRelays) receiptStands(run *relayRun, streamID string, stored bus
 	}
 	record, held := m.cfg.known.Get(run.sessionID)
 	return !held || expiryReachOf(record).receiptStands(streamID, receipt, stored.Sequence)
+}
+
+// receiptComes is receiptStands for a copy whose body is gone. A follow that was added after run began is in the
+// consumer's filter and not yet in run's, so where only the session's record takes the receipt, the server is asked.
+func (m *sessionRelays) receiptComes(ctx context.Context, run *relayRun, streamID string, reference bus.StoredMessage) (bool, error) {
+	if m.receiptStands(run, streamID, reference) {
+		return true, nil
+	}
+	receipt := m.expiryReceiptSubject(reference)
+	record, held := m.cfg.known.Get(run.sessionID)
+	if !held || !expiryReachOf(record).receiptStands(streamID, receipt, reference.Sequence) {
+		return false, nil
+	}
+	info, err := m.delivery.consumers.Info(ctx, run.sessionID)
+	if err != nil {
+		return false, fmt.Errorf("read what the session's consumer takes: %w", err)
+	}
+	return slices.ContainsFunc(append(info.Config.FilterSubjects, info.Config.FilterSubject), func(filter string) bool {
+		return bus.SubjectContains(filter, receipt)
+	}), nil
 }

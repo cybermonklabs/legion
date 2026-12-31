@@ -68,7 +68,10 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if !o.carriesCopy(input.Event, targetType, targetID) {
 		return nil, nil
 	}
-	input.EventID, input.TraceID = id.New(), id.New()
+	// A delivery that GitHub sends again keeps its event id, so that a host knows its message also where only the first
+	// attempt stored the copy and only the second one its reference.
+	copyID := ciWebhookStoreKey(secret, contracts.GithubCICopyDedupeKey(input.Delivery))
+	input.EventID, input.TraceID = id.Keyed(copyID), id.New()
 	item, copied := contracts.GithubCICopy(input, raw)
 	if !copied {
 		return nil, nil
@@ -82,7 +85,6 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if !ok || o.readCICopyEpoch == nil {
 		return failed(errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), item.Topic)
 	}
-	copyID := ciWebhookStoreKey(secret, item.DedupeKey)
 	observe := func(series *metrics.HistogramSeries) func(string, bool, bool, int) {
 		logPublish := published(item.DedupeKey)
 		return func(topic string, duplicate, resent bool, bytes int) {
@@ -157,13 +159,15 @@ func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWrite
 	if !followed {
 		return true
 	}
+	// Once the copy's body is gone, a session that follows both is sent the receipt alone. So no reference may stand in the
+	// stream without its receipt.
+	if _, err = stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult)); err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
+		return false
+	}
 	reference := contracts.GitHubCICopyReference(stored.delivery, stored.receipt)
 	if _, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult)); err != nil {
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, reference.Topic})
-		return false
-	}
-	if _, err = stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult)); err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
 		return false
 	}
 	return true
