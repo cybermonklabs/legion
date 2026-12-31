@@ -1502,7 +1502,12 @@ test("a press beside New message before the panels' script has come asks once an
   }
 });
 
-for (const script of ["has come", "is still to come"] as const) {
+for (const script of [
+  "has come",
+  "has been refused",
+  "is still to come",
+  "is refused between two letters",
+] as const) {
   // SLOW(>=2s): the Inbox is drawn, and a name typed while no frame is drawn picks a recipient.
   test(`a name typed straight after n, before any frame is drawn, stands whole in the search of Recipients while the panels' script ${script}, and no letter reaches the Inbox @webkit @firefox`, async ({
     browser,
@@ -1513,18 +1518,20 @@ for (const script of ["has come", "is still to come"] as const) {
     try {
       const page = await context.newPage();
       const panels = Promise.withResolvers<void>();
+      const ended = script === "has come" || script === "has been refused";
+      const refused = script === "has been refused" || script === "is refused between two letters";
       const asked = page.waitForRequest(PANELS);
       const came = page.waitForResponse(PANELS);
       came.catch(() => undefined);
-      if (script === "has come") panels.resolve();
+      if (ended) panels.resolve();
       await page.route(PANELS, async (route) => {
         await panels.promise;
-        await route.continue();
+        await (refused ? route.fulfill({ status: 404 }) : route.continue());
       });
       await page.goto("/", { waitUntil: "commit" });
       await expect(newMessage(page)).toBeVisible();
-      await asked;
-      if (script === "has come") {
+      const url = (await asked).url();
+      if (ended) {
         await (await came).finished();
         await frameAndTask(page);
       }
@@ -1533,7 +1540,20 @@ for (const script of ["has come", "is still to come"] as const) {
       const search = page.getByRole("combobox", { name: "Search agents" });
 
       await holdFrames(page);
-      await page.keyboard.type(`n${named.title}`);
+      await page.keyboard.type(`n${named.title.slice(0, 5)}`);
+      if (script === "is refused between two letters") {
+        panels.resolve();
+        await (await came).finished();
+        await page.evaluate(
+          (script) =>
+            import(script).then(
+              () => undefined,
+              () => undefined
+            ),
+          url
+        );
+      }
+      await page.keyboard.type(named.title.slice(5));
       await expect(search).toHaveValue(named.title);
       await expect(search).toBeFocused();
       expect(await heldFrameCount(page), "no frame was held").toBeGreaterThan(0);
