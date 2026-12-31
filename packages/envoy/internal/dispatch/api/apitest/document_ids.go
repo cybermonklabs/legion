@@ -5,13 +5,31 @@ package apitest
 import (
 	"net/http"
 	"net/url"
-	"slices"
 	"testing"
 )
 
-type addressedDocument struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
+type addressedDocuments struct {
+	Items []struct {
+		ID   string `json:"id"`
+		Slug string `json:"slug"`
+		Name string `json:"name"`
+	} `json:"items"`
+}
+
+func (listed addressedDocuments) at(slug string) string {
+	var named []string
+	for _, document := range listed.Items {
+		switch slug {
+		case document.Slug:
+			return document.ID
+		case document.Name:
+			named = append(named, document.ID)
+		}
+	}
+	if len(named) != 1 {
+		return ""
+	}
+	return named[0]
 }
 
 // IssueDocumentID is the id of the issue's document, file or image at slug, a deleted one included.
@@ -37,18 +55,6 @@ func ConversationFileID(t testing.TB, handler http.Handler, sessionID, slug stri
 func documentIDIn(t testing.TB, handler http.Handler, list, slug string) string {
 	t.Helper()
 	target := WithQuery(list, url.Values{"slug": {slug}}.Encode())
-	response := DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	found := DecodeBody[struct {
-		Items []addressedDocument `json:"items"`
-	}](t, response).Items
-	if at := slices.IndexFunc(found, func(document addressedDocument) bool { return document.Slug == slug }); at >= 0 {
-		return found[at].ID
-	}
-	if len(found) != 1 {
-		t.Fatalf("GET %s names %d documents %v, want one", target, len(found), found)
-	}
-	return found[0].ID
+	return answered(t, handler, http.MethodGet, target, nil, "alice", http.StatusOK,
+		func(listed addressedDocuments) bool { return listed.at(slug) != "" }).at(slug)
 }
