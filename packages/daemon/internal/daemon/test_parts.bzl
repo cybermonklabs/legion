@@ -164,8 +164,8 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
         deadline = 60,
         env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
         images = [],
-        race = "off",
         services = ["postgres_dispatch"],
+        shared = True,
         tools = [
             "bun",
             "git",

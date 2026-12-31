@@ -72,9 +72,9 @@ export function nearCardsStore(): NearCardsStore {
       keptNear?.(id);
     },
     show: (id) => {
-      if (near.has(id)) return;
       released.delete(id);
-      countNear(id);
+      near.add(id);
+      listeners.tell(id);
       keptNear?.(id);
     },
     subscribe: listeners.subscribe,
