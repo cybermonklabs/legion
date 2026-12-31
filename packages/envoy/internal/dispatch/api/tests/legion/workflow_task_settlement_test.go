@@ -24,6 +24,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1011,7 +1012,7 @@ func TestTaskCIFindingMailboxRetryRequiresActiveRepair(t *testing.T) {
 				t.Errorf("the gone-session fixture did not expect %s %s", r.Method, r.URL.Path)
 				w.WriteHeader(http.StatusNotFound)
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			api.ServerDepsForTest(f.Served).Envoy = dispatchenvoy.New(listener.URL)
 			gone, err := api.ServerDepsForTest(f.Served).Envoy.SessionIncludingStopped(t.Context(), fixer.Token)
 			if err != nil || gone.SessionID != fixer.Token || gone.State != dispatchenvoy.StateGone {

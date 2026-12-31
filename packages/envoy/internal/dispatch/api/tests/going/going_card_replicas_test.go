@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -26,7 +27,7 @@ func TestShortCardCancellationStopsModelOnAnotherReplica(t *testing.T) {
 	model := heldWindowAnswerer{entered: make(chan heldCardModelCall, 1)}
 	first, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: model})
 	second := http.NewServeMux()
-	t.Cleanup(api.Register(second, t.Context(), deps).Wait)
+	testcleanup.Add(t, api.Register(second, t.Context(), deps).Wait)
 	run := startWindowCard(t, first, "alice", "When did the ferry leave?")
 	call := testwait.Receive(t, "the originating replica's silent model", model.entered)
 	defer close(call.reply)
@@ -77,7 +78,7 @@ func TestShortCardReplacementWaitsForOtherReplicaToReleaseThePerson(t *testing.T
 	first, db, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Answerer: old, Tracer: tries})
 	second := http.NewServeMux()
 	deps.Answerer = fresh
-	t.Cleanup(api.Register(second, t.Context(), deps).Wait)
+	testcleanup.Add(t, api.Register(second, t.Context(), deps).Wait)
 	released := false
 	defer func() {
 		if !released {

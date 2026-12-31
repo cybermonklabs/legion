@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -64,7 +65,7 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 					core.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "no live session " + apitest.TourRecipient, "state": dispatchenvoy.StateGone})
 				}
 			}))
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			publisher := api.NewAgentPublishRecorder()
 			(*api.ServerDepsForTest(f.Served)).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 			(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher

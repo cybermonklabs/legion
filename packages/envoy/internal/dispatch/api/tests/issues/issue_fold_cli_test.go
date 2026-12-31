@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const cliFoldReason = "The receiving issue carries the remaining verification."
@@ -121,7 +122,7 @@ func newIssueFoldCLI(t *testing.T) *issueFoldCLI {
 	t.Helper()
 	fixture := &issueFoldCLI{home: t.TempDir()}
 	fixture.server = httptest.NewUnstartedServer(http.HandlerFunc(fixture.Serve))
-	t.Cleanup(fixture.server.Close)
+	testcleanup.Add(t, fixture.server.Close)
 	origin := "http://" + fixture.server.Listener.Addr().String()
 	rig := childStatusRigOn(t, testserver.TestServerOptions{ServedOrigins: []string{origin}})
 	fixture.rig = rig

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -197,7 +198,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 		if err != nil {
 			t.Fatalf("take the %s's connection: %v", who, err)
 		}
-		t.Cleanup(connection.Release)
+		testcleanup.Add(t, connection.Release)
 		testdb.Warm(t, connection, statements)
 		return connection
 	}

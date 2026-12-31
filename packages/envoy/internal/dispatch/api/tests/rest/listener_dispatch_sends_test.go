@@ -1215,7 +1215,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"event_id":%q,"recipient":%q,"state":"connected"}`, item.EventID, sessionID)
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	t.Cleanup(unhold)
 	dispatch := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t)}
 	accepts := heldToTheGiveUp(t)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The prepared-pull check takes commit ids of either form, 40 lowercase hex digits in a SHA-1
@@ -116,7 +117,7 @@ func TestCommitIDFormsReadPreparedOpenPull(t *testing.T) {
 					"base":{"ref":"main","sha":%q,"repo":{"full_name":"acme/widgets"}}}]`,
 					updated.Format(time.RFC3339), branch, tc.head, strings.Repeat("b", len(tc.head)))
 			}))
-			t.Cleanup(github.Close)
+			testcleanup.Add(t, github.Close)
 			client, err := githubapp.NewRepositoryReader(github.URL, func(context.Context, string, string) (string, int64, time.Time, error) {
 				return "ghs_forms", 1, time.Now().Add(time.Hour), nil
 			}, githubapp.WithHTTPClient(github.Client()))

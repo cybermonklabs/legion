@@ -2357,7 +2357,7 @@ func newRefusedWriteRig(t *testing.T) *refusedWriteRig {
 			return nil
 		},
 	})
-	t.Cleanup(rig.resume)
+	testcleanup.Add(t, rig.resume)
 	documents, ok := rig.Deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the rig's document service is %T, which holds no rooms to read", rig.Deps.Docs)

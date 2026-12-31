@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -596,7 +597,7 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 				}
 				listener.Serve(w, r)
 			}))
-			t.Cleanup(server.Close)
+			testcleanup.Add(t, server.Close)
 			brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: server.URL, Relay: route == "successor"})
 			issue := apitest.CreateInteractionIssue(t, brokered.Handler, apitest.BrokerTestProject, "Snapshot reply custody", "before")
 			rig := &testserver.RoleRouteReplies{Listener: listener, Handler: brokered.Handler, Database: brokered.Database, Issue: issue.Key}
@@ -787,7 +788,7 @@ func TestWorkflowPeopleDoesNotAssignAKeptRoleReceiptToTheFormerHolder(t *testing
 			"kept_until": time.Now().Add(time.Hour).UnixMilli(),
 		})
 	}))
-	t.Cleanup(endpoint.Close)
+	testcleanup.Add(t, endpoint.Close)
 	brokered := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: endpoint.URL, Relay: true})
 	issue := apitest.CreateInteractionIssue(t, brokered.Handler, apitest.BrokerTestProject, "Notice pin on a moved role", "before")
 	post := func(target, wantState string) string {

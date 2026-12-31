@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -965,7 +966,7 @@ func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
 	server := httptest.NewServer(rig.Handler)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	token := testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson)
 	const session = "ses-cli-status"
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")

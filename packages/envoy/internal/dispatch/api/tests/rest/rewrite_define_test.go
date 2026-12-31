@@ -1850,7 +1850,7 @@ func TestADefineStoppedDuringTheModelCallIsRecoveredByItsKey(t *testing.T) {
 	deps := (*api.ServerDepsForTest(rig.Served))
 	deps.Notices = nil
 	successor := api.RegisterForTest(mux, t.Context(), deps)
-	t.Cleanup(func() { testserver.WaitBackgroundOf(t, successor) })
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, successor) })
 	resent := apitest.KeyedRequest(t, mux, http.MethodPost, route, body, "alice", key)
 	if resent.Code != http.StatusCreated || !apitest.Replayed(resent) || apitest.DecodeBody[core.DefinitionReadForTest](t, resent).ID != id {
 		t.Fatalf("the successor answered %d %s, want the same definition %s", resent.Code, resent.Body, id)

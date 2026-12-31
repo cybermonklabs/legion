@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestPodSeriesFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testing.T) {
@@ -36,7 +37,7 @@ func TestPodSeriesFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testi
 	served := api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"), Envoy: envoy.New(apitest.PodsListener(t)), PodView: reader,
 		Logger: slog.New(logs)})
-	t.Cleanup(func() { testserver.WaitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 	for _, version := range []string{"v1", "v2"} {
 		before := len(logs.Records())
 		path := "/api/" + version + "/agents/pods"

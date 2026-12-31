@@ -930,7 +930,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 					}
 					observed := 0
 					(*api.ServerRepeatFoundInFlightForTest(rig.Served)) = func() { observed++ }
-					t.Cleanup(func() { (*api.ServerRepeatFoundInFlightForTest(rig.Served)) = nil })
+					testcleanup.Add(t, func() { (*api.ServerRepeatFoundInFlightForTest(rig.Served)) = nil })
 					sent := &apitest.AgentUploadRepeatBody{Reader: bytes.NewReader(input.body)}
 					sent.AtEOF = func() {
 						switch state.transition {

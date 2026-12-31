@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -87,7 +88,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 				if held[i], err = database.Pool.Acquire(ctx); err != nil {
 					t.Fatalf("hold connection %d of the shared pool: %v", i+1, err)
 				}
-				t.Cleanup(held[i].Release)
+				testcleanup.Add(t, held[i].Release)
 			}
 			holder, err := held[0].Begin(ctx)
 			if err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestNodeReadDescendantPlanIntegration(t *testing.T) {
@@ -203,7 +204,7 @@ Probe the Plan.
 	}
 
 	served := httptest.NewServer(handler)
-	t.Cleanup(served.Close)
+	testcleanup.Add(t, served.Close)
 	cli := apitest.RunDispatchCLI(t, served.URL, "read", "--issue", root, "--view", "plan")
 	if cli.Code != 0 {
 		t.Fatalf("read Plan from the CLI: %s", cli)

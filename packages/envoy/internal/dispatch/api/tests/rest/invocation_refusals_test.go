@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
@@ -159,7 +160,7 @@ func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
 			}
 		}
 	}
-	t.Cleanup(func() { (*api.ServerStatusChangeAfterStepForTest(rig.Served)) = nil })
+	testcleanup.Add(t, func() { (*api.ServerStatusChangeAfterStepForTest(rig.Served)) = nil })
 	partial := invoke(person(http.MethodPatch, "/api/v2/issues/"+named, map[string]any{"status": "done", "include_children": true}, "alice"), "a-partial")
 	(*api.ServerStatusChangeAfterStepForTest(rig.Served)) = nil
 	if code, _ := testserver.RefusalOf(t, partial); partial.Code != http.StatusConflict || code != "PARENT_STATUS_CONFLICT" {

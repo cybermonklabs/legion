@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func newRouteServer(t *testing.T, rig *testserver.CheckStatesRig) http.Handler {
@@ -74,7 +75,7 @@ func newRouteServer(t *testing.T, rig *testserver.CheckStatesRig) http.Handler {
 		App:   &auth.AppConfig{ClientID: "Iv1.route", PEM: apitest.FixtureAppPEM(t)}, GithubAPIBase: upstream.URL(),
 	})
 	testserver.ProbeGitHubOf(t, served, "acme/widgets")
-	t.Cleanup(func() { apitest.RequireNoCIReadOfGitHub(t, upstream, "the results route's reads") })
+	testcleanup.Add(t, func() { apitest.RequireNoCIReadOfGitHub(t, upstream, "the results route's reads") })
 	return handler
 }
 
