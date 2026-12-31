@@ -404,7 +404,6 @@ func (rw *rewriter) fragment(d *decl, pkg string) (renderedDecl, error) {
 	piece.divideForwards()
 	piece.readCallbacks()
 	piece.readWrapperReturns()
-	piece.rewriteRefusalSiteNames()
 	var literals []*ast.CompositeLit
 	ast.Inspect(d.node, func(node ast.Node) bool {
 		if expr, ok := node.(ast.Expr); piece.err != nil || ok && piece.elsewhere[expr] {
