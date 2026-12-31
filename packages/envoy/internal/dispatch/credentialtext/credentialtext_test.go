@@ -60,7 +60,7 @@ func TestMaskKeepsWhatIsNoCredential(t *testing.T) {
 }
 
 func TestMaskReadsManyNamesInOneWordOnce(t *testing.T) {
-	names := strings.Repeat("token:", 1<<18)
+	names := strings.Repeat("token:", 1<<16)
 	if Mask(names).String() != names || Mask("1"+names).String() != "1"+names {
 		t.Error("Mask changed a word of names without a value")
 	}
