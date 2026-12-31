@@ -29,7 +29,6 @@
 ["TestEventsAfterPagesTheIssuesEventLogInOrder"]	300
 ["TestEveryRequestStatesTheContractItsClientWasMadeWith"]	300
 ["TestEveryWriteNamesTheSessionItsClientWritesAs"]	300
-["TestForwardMergesUsesCallLocalTimeoutAndDecodesAnswers"]	300
 ["TestGatedStepsPublishSendsTheListUnderTheDaemonSession"]	300
 ["TestHandOverOfALabelledIssueWritesTheStatusAtItsSequence"]	300
 ["TestHandOverWritesTheStatusAndTheLabelsInOnePatch"]	300
