@@ -4,9 +4,9 @@ body: |-
   stores no try of the answer to its side question, or of the outcome of its command, a notice in the
   session names the post, holds the answer's whole text and gives the `dispatch comment --reply-to`
   command that sends it again. Before, only the log said so, as it still does for a direct message.
-  After a write that may have landed, the notice says to read the conversation first. In Claude Code
-  it is a row that starts no turn in a terminal, and a queued card in every Legion pane. In an idle
-  Codex session it starts a turn. A session that ended gets none.
+  After a write that may have landed, the notice says to read the conversation first. In a
+  Claude Code terminal it starts no turn. In a Legion pane it is a queued card, which starts one in an
+  idle session, and so it does in an idle Codex session. A session that ended gets none.
 time: 2026-12-27T23:30:00Z
 custom:
   Issue: INFRA-9373
