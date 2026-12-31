@@ -42,34 +42,22 @@ func (p *Provider) approveGrantLifetime() time.Duration {
 	return ApproveGrantMaxLifetime
 }
 
-func (p *Provider) approvesFor(subjectTokenType string) bool {
-	return p.signIn(subjectTokenType) && p.approve != nil
-}
-
-func approveTradeRefusal() error {
-	return oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.")
-}
-
-func approveClaims(claims oauthwire.Claims) oauthwire.Claims {
-	claims.Projects = nil
-	return claims
-}
-
 func (p *Provider) grantApprove(ctx context.Context, session *oauthstore.ExchangeSession, claims oauthwire.Claims, subjectTokenType, credentialID string) (map[string]any, error) {
-	if !p.approvesFor(subjectTokenType) || credentialID == "" {
-		return nil, approveTradeRefusal()
+	if !p.signIn(subjectTokenType) || p.approve == nil || credentialID == "" {
+		return nil, oauth2.ErrInvalidRequest.WithHint("Only a person's sign-in is traded for the approve capability's proxy placeholder, on a broker that serves it.")
 	}
 	held, err := placeholder.Mint(placeholder.MintedPrefix(ApproveWord))
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
+	claims.Projects = nil
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, now.Add(p.approveGrantLifetime()))
 	expires := session.GetExpiresAt(oauth2.AccessToken).Truncate(time.Microsecond)
 	session.SetExpiresAt(oauth2.AccessToken, expires)
 	grant, err := p.store.CreateApproveGrant(ctx, oauthstore.MintedGrant{
 		ID: uuid.NewString(), Subject: session.Subject, Session: claims.Session, Principal: session.Principal,
-		Scopes: []string{oauthwire.ScopeApprove}, Claims: approveClaims(claims), ExpiresAt: expires, EntryDigest: p.approve.EntryDigest,
+		Scopes: []string{oauthwire.ScopeApprove}, Claims: claims, ExpiresAt: expires, EntryDigest: p.approve.EntryDigest,
 	}, credentialID, held)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
