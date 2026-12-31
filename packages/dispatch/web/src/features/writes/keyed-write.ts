@@ -5,6 +5,7 @@ import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import {
   AnswerNotKeptError,
   ApiError,
+  alwaysUnderKey,
   busyRetryAfterMs,
   goesUnderKey,
   isKeyCommitted,
@@ -23,12 +24,15 @@ import {
 import { onReachable, type Reachable, routeOf } from "../../api/reachability";
 import { keyMintedAt } from "../../lib/send-key";
 import {
+  EXPIRED_CHANGE_NOTE,
   expiredRetryNote,
   notConfirmedRowText,
   notConfirmedText,
   notSentRowText,
   notSentSendNote,
   notSentText,
+  SAME_KEY_CHANGE_NOTE,
+  SECOND_CHANGE_NOTE,
   SEND_KIND_WORDS,
   STOPPED_SEND_WORDS,
   sameKeyRetryNote,
@@ -62,15 +66,17 @@ export class SendStoppedError extends Error {
   }
 }
 
+const UNCONFIRMED_CHANGE = notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made);
+
 export function unkeyedStoppedError(): SendStoppedError {
-  return new SendStoppedError(
-    `${notConfirmedText(UNKEYED_CHANGE_WORDS.what, UNKEYED_CHANGE_WORDS.made)} ${UNKEYED_RETRY_NOTE}`
-  );
+  return new SendStoppedError(`${UNCONFIRMED_CHANGE} ${UNKEYED_RETRY_NOTE}`);
 }
 
 export function stoppedErrorFor(request: SentRequest | null): SendStoppedError {
-  if (request !== null && !goesUnderKey(request)) return unkeyedStoppedError();
-  return new SendStoppedError();
+  if (request === null || alwaysUnderKey(request.method)) return new SendStoppedError();
+  if (!goesUnderKey(request)) return unkeyedStoppedError();
+  const stopped = new SendStoppedError(`${UNCONFIRMED_CHANGE} ${SAME_KEY_CHANGE_NOTE}`);
+  return leftOpenBy(stopped, "under-key");
 }
 
 export class SendInterruptedError extends SendStoppedError {
@@ -81,15 +87,20 @@ export class SendInterruptedError extends SendStoppedError {
 }
 
 export class SendAnewError extends SendStoppedError {
-  constructor(note = secondTimeNote(STOPPED_SEND_WORDS.made)) {
-    super(`${STOPPED_SEND_WORDS.unconfirmed} ${note}`);
+  constructor(
+    note = secondTimeNote(STOPPED_SEND_WORDS.made),
+    lead: string = STOPPED_SEND_WORDS.unconfirmed
+  ) {
+    super(`${lead} ${note}`);
     this.name = "SendAnewError";
   }
 }
 
 export class SendExpiredError extends SendAnewError {
-  constructor() {
-    super(expiredRetryNote(STOPPED_SEND_WORDS.made));
+  constructor(request: SentRequest | null = null) {
+    if (request === null || alwaysUnderKey(request.method)) {
+      super(expiredRetryNote(STOPPED_SEND_WORDS.made));
+    } else super(EXPIRED_CHANGE_NOTE, UNCONFIRMED_CHANGE);
     this.name = "SendExpiredError";
   }
 }
@@ -169,17 +180,18 @@ export function retryNote(
   keyed: boolean,
   refusal: Error,
   made: string,
-  words?: RetryWords
+  words?: RetryWords,
+  change = false
 ): string {
   if (!keyed) return UNKEYED_RETRY_NOTE;
+  const [sameKey, expired, second] =
+    change && words === undefined
+      ? [SAME_KEY_CHANGE_NOTE, EXPIRED_CHANGE_NOTE, SECOND_CHANGE_NOTE]
+      : [sameKeyRetryNote(made), expiredRetryNote(made), secondTimeNote(made)];
   const elsewhere = mayStandUnderAnotherKey(refusal);
-  if (retriesUnderItsKey(refusal)) {
-    return elsewhere ? (words?.perhaps ?? secondTimeNote(made)) : sameKeyRetryNote(made);
-  }
+  if (retriesUnderItsKey(refusal)) return elsewhere ? (words?.perhaps ?? second) : sameKey;
   if (words !== undefined) return words.anew;
-  return refusal instanceof SendExpiredError && !elsewhere
-    ? expiredRetryNote(made)
-    : secondTimeNote(made);
+  return refusal instanceof SendExpiredError && !elsewhere ? expired : second;
 }
 
 export type StoppedControl =
@@ -196,11 +208,17 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
     return `${lead} ${control.anew}`;
   }
   const pressed = "again" in control ? ` Pressing ${control.again} again retries it.` : "";
-  const note = retryNote(goesUnderKey({ method: control.method }), control.stopped, made);
+  const change = !alwaysUnderKey(control.method);
+  const keyed =
+    !change ||
+    control.stopped instanceof SendExpiredError ||
+    unseenBefore.get(control.stopped) === "under-key";
+  const note = retryNote(keyed, control.stopped, made, undefined, change);
   return `${lead}${pressed} ${note}`;
 }
 
 export interface RowWrite {
+  readonly change?: boolean;
   readonly keyed: boolean;
   readonly label: string;
   readonly lastAnswer?: string | undefined;
@@ -209,18 +227,18 @@ export interface RowWrite {
 }
 
 export function notConfirmedRowNote(
-  { keyed, label, lastAnswer, made, words }: RowWrite,
+  { change, keyed, label, lastAnswer, made, words }: RowWrite,
   ending: Error
 ): string {
   const last = lastAnswer === undefined ? "" : ` Dispatch's last answer: "${lastAnswer}".`;
-  return `${notConfirmedRowText(label, made)}${last} ${retryNote(keyed, ending, made, words)}`;
+  return `${notConfirmedRowText(label, made)}${last} ${retryNote(keyed, ending, made, words, change)}`;
 }
 
 export function notSentRowNote(
-  { keyed, label, made }: RowWrite,
+  { change, keyed, label, made }: RowWrite,
   interrupted: SendInterruptedError
 ): string {
-  return `${notSentRowText(label)} ${retryNote(keyed, interrupted, made)}`;
+  return `${notSentRowText(label)} ${retryNote(keyed, interrupted, made, undefined, change)}`;
 }
 
 function retryAfter(
@@ -278,7 +296,7 @@ function pause(
 }
 
 export interface KeyedWriteOptions {
-  readonly carried: WriteMethod | null;
+  readonly carried: SentRequest | null;
   readonly failed?: () => void;
   readonly goneIsDone?: boolean;
   readonly leftOpen?: (unseen: Unseen) => void;
@@ -312,7 +330,7 @@ export async function writeUnderKey<T>(
     options;
   let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
-  let underKey: SentRequest | null = carried === null ? null : { ...planned, method: carried };
+  let underKey: SentRequest | null = carried;
   const { goneIsDone = true } = options;
   let { unseen } = options;
   const wentUnseen = () => {
@@ -342,7 +360,8 @@ export async function writeUnderKey<T>(
   let unauthorizedWhileSignedIn = false;
   try {
     for (;;) {
-      if (keySpent(underKey, key, Date.now())) throw endingOf(new SendExpiredError(), unseen);
+      if (keySpent(underKey, key, Date.now()))
+        throw endingOf(new SendExpiredError(underKey), unseen);
       try {
         return await attempt({
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
@@ -357,9 +376,7 @@ export async function writeUnderKey<T>(
           throw endingOf(stoppedErrorFor(first ?? underKey), unseen);
         }
         const gone = goneIsDone && error instanceof ApiError && error.status === 404;
-        if (gone && unseen !== undefined && first?.method === "DELETE" && !goesUnderKey(first)) {
-          return null;
-        }
+        if (gone && unseen !== undefined && first?.method === "DELETE") return null;
         if (regained) {
           regained = false;
           backoff = FIRST_BACKOFF_MS;
@@ -384,7 +401,7 @@ export async function writeUnderKey<T>(
         }
         failed?.();
         if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
-          const stopped = new SendStoppedError();
+          const stopped = stoppedErrorFor(first ?? underKey);
           if (answered && unseen === undefined) stopped.cause = error;
           throw endingOf(stopped, unseen);
         }

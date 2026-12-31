@@ -9,7 +9,13 @@ import {
   useRef,
 } from "react";
 
-import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import {
+  ApiError,
+  alwaysUnderKey,
+  apiErrorMessage,
+  NETWORK_ERROR_MESSAGE,
+  type WriteRequest,
+} from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -56,13 +62,14 @@ function checkFailure(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-function refusedLine(row: Write, refusal: Error): string {
-  if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
+function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+  const change = request !== undefined && !alwaysUnderKey(request.method);
+  if (refusal instanceof SendInterruptedError) return notSentRowNote({ ...row, change }, refusal);
   const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
   if (endedWithoutVerdict(refusal)) {
     const words = retryWords(row);
     const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
-    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+    return notConfirmedRowNote({ ...row, change, lastAnswer, words }, refusal);
   }
   return `Not saved: ${row.label} — ${why}`;
 }
@@ -276,7 +283,7 @@ export function PendingWritesIndicator(): ReactNode {
                             ? KEPT_EDIT_WORDS.notHeldInPending
                             : checkFailure(row.refusal)
                           : conflict === undefined
-                            ? refusedLine(row, row.refusal)
+                            ? refusedLine(row, row.refusal, writes.requestOf(row.id))
                             : `${conflict}: ${row.label}`}
                       </span>
                       {draft === undefined ? null : <DraftToCopy text={draft} />}

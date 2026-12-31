@@ -11,7 +11,11 @@ interface OpenApiDocument {
       Readonly<
         Record<
           string,
-          { readonly responses: Readonly<Record<string, Schema>>; readonly requestBody?: Schema }
+          {
+            readonly parameters?: readonly { readonly in: string; readonly name: string }[];
+            readonly responses: Readonly<Record<string, Schema>>;
+            readonly requestBody?: Schema;
+          }
         >
       >
     >
@@ -166,6 +170,12 @@ function answerSchema(route: string, status: number, version = V1): Schema {
   ]?.schema;
   if (schema === undefined) throw new Error(`${route} declares no JSON body for ${status}`);
   return schema;
+}
+
+export function readsKey(route: string): boolean {
+  return (operationOf(route, versionOf(route)).operation.parameters ?? []).some(
+    (parameter) => parameter.in === "header" && parameter.name === "Idempotency-Key"
+  );
 }
 
 export function answersOf(

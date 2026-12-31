@@ -26,6 +26,7 @@ import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
+import { SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ProjectPage } from "./ProjectPage";
@@ -430,11 +431,13 @@ test.each([
 });
 
 test("removing a person gives focus to the access list heading", async () => {
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.delete("/api/v2/projects/CORE/access/persons/:email", () =>
-      Response.json({ ...coreAccess, people: [] })
-    )
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", () => {
+      record = { ...coreAccess, people: [] };
+      return Response.json(record);
+    })
   );
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
   try {
@@ -452,12 +455,14 @@ test("while an access change is out, the Remove that sent it keeps the focus and
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const sent: string[] = [];
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.delete("/api/v2/projects/CORE/access/persons/:email", async ({ request }) => {
       sent.push(`${request.method} ${new URL(request.url).pathname}`);
       await saved.promise;
-      return Response.json({ ...coreAccess, people: [] });
+      record = { ...coreAccess, people: [] };
+      return Response.json(record);
     })
   );
   const listUsers = signedIn("new@example.com");
@@ -576,6 +581,59 @@ const onTheList = () =>
   within(screen.getByRole("region", { name: "People on the access list" }))
     .queryAllByRole("listitem")
     .map((row) => row.querySelector("p")?.textContent);
+
+test.each([
+  ["with a copy of its first answer", () => Response.json({ ...coreAccess, people: [] })],
+  [
+    "that it was made",
+    () => Response.json({ code: "KEY_COMMITTED", error: "made" }, { status: 409 }),
+  ],
+] as const)(
+  "an access change sent again under its key and answered %s shows the list as it is now",
+  async (_answered, answer) => {
+    const keys: (string | null)[] = [];
+    let record = coreAccess;
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+      http.delete("/api/v2/projects/CORE/access/persons/:email", ({ request }) => {
+        keys.push(request.headers.get("Idempotency-Key"));
+        if (keys.length > 1) return answer();
+        record = { ...coreAccess, people: ["since@example.com"] };
+        return Response.error();
+      })
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
+      await waitFor(() => expect(keys).toHaveLength(2), { timeout: 5_000 });
+      await waitFor(() => expect(onTheList()).toEqual(["since@example.com"]));
+      expect(keys).toEqual([expect.any(String), keys[0] ?? null]);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("an access change that nobody confirmed says so, and what making it again does", async () => {
+  answerRequests(http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)));
+  const send = spyOn(api, "send").mockRejectedValue(new SendStoppedError());
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Remove guest@example.com" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Remove guest@example.com from CORE access: Dispatch has not confirmed the access change: " +
+        "it may have been saved. Making the change again is a new write, so check first that " +
+        "nobody has made a newer change."
+    );
+  } finally {
+    page.restore();
+    send.mockRestore();
+  }
+});
 
 test("people ticked while an access change is out wait their turn, and each stays ticked", async () => {
   const user = userEvent.setup();
@@ -989,12 +1047,14 @@ test("the new owner is chosen from the people who have signed in, and the transf
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const attempted: unknown[] = [];
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.put("/api/v2/projects/CORE/access", async ({ request }) => {
       attempted.push(await request.json());
       await saved.promise;
-      return Response.json({ ...coreAccess, owner: "new@example.com" });
+      record = { ...coreAccess, owner: "new@example.com" };
+      return Response.json(record);
     })
   );
   const listUsers = signedIn("new@example.com", coreAccess.owner);

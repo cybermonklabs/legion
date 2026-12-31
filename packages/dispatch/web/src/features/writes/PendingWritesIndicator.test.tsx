@@ -1064,12 +1064,12 @@ test("a 500 refusal still reads Not saved with its reason in a line that is no a
   }
 });
 
-async function stoppedIn(method: WriteMethod, label: string) {
+async function stoppedIn(method: WriteMethod, label: string, path = "/api/v1/issues/CORE-1") {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { client, unmount } = mountIndicator();
   indicatorWrite(writesOf(client), label, method, (bounds) => {
-    bounds.sent?.({ method, path: "/api/v1/issues/CORE-1" });
+    bounds.sent?.({ method, path });
     return Promise.reject(refusal);
   });
   await settle();
@@ -1102,6 +1102,21 @@ test("a stopped write that goes under its key says its Retry asks again under th
         `Not confirmed: CORE-1 set to done — it may have been saved. ${sameKeyRetryNote("saved")}`
       )
     ).toBeTruthy();
+  } finally {
+    unmount();
+    realClock();
+  }
+});
+
+test("a stopped PUT that went under its key says how long its Retry is the same change, and what to check after that", async () => {
+  const path = "/api/v2/members/member%40example.com";
+  const { indicator, unmount } = await stoppedIn("PUT", "Member kind for member", path);
+  try {
+    expect(within(indicator).getByText(/^Not confirmed/u).textContent).toBe(
+      "Not confirmed: Member kind for member — it may have been saved. Retry sends it again. If " +
+        "you retry within 24 hours of the first try, Dispatch makes this change only once. After " +
+        "24 hours, a Retry is a new write, so check first that nobody has made a newer change."
+    );
   } finally {
     unmount();
     realClock();

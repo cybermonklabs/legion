@@ -158,6 +158,40 @@ function scopeLabels(name: string): (string | null)[] {
     .map((item) => item.textContent);
 }
 
+test("a revoke sent again after a lost answer and refused by a 404 draws its token as it was", async () => {
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
+  const answers = [
+    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new ApiError(404, { code: "TOKEN_NOT_FOUND", error: "no such token" }),
+  ];
+  const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    throw answers.shift();
+  });
+  const confirm = spyOn(window, "confirm").mockReturnValue(true);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+        <PendingWritesIndicator />
+      </QueryClientProvider>
+    );
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Revoke architect" }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    expect(
+      await screen.findByText(`Not saved: Agent token ${token.id} revoked — no such token`)
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revoke architect" })).toBeInTheDocument();
+  } finally {
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    revoke.mockRestore();
+    confirm.mockRestore();
+  }
+});
+
 test("Settings exposes a new personal token once, copies it, and revokes an existing token", async () => {
   const user = userEvent.setup();
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);

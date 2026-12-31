@@ -42,6 +42,7 @@ import {
   type WritingTokenScope,
 } from "./agent-token-scopes";
 import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
+import { tokenRevokeWrite } from "./token-revoke-write";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
 
@@ -185,6 +186,7 @@ export function AgentTokensSection(): ReactNode {
     },
   });
   const revokeToken = useKeyedWrite({
+    ...tokenRevokeWrite,
     label: (id: string) => `Agent token ${id} revoked`,
     method: "DELETE",
     write: (id: string, bounds) => api.revokeAgentToken(id, bounds),

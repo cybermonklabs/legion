@@ -23,6 +23,7 @@ import {
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
+import { unsubscribeWrite } from "../issue/unsubscribe-write";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -78,11 +79,15 @@ const put: WriteRequest = {
   path: "/api/v1/me/state/CORE-1",
 };
 
-function resentToNothing(writes: Writes, request: WriteRequest): Promise<unknown> {
+function resentToNothing(
+  writes: Writes,
+  request: WriteRequest,
+  kind: typeof plainWrite | typeof unsubscribeWrite.kind = plainWrite
+): Promise<unknown> {
   let attempts = 0;
   return writes.run({
     detail: null,
-    kind: plainWrite,
+    kind,
     label: "Removed",
     presentation: "indicator",
     request,
@@ -1951,15 +1956,16 @@ test("a resent DELETE answered 404 lands", async () => {
   });
 });
 
-test("a resent DELETE that goes under its key is refused by a 404, since its key would answer for a first try that landed", async () => {
+test("a resent unsubscribe is refused by a 404, since its key would answer for a first try that landed", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
       method: "DELETE",
       path: "/api/v2/issues/CORE-1/subscribers/planner",
-      underKey: true,
     };
-    const refused = resentToNothing(writes, remove).catch((error: unknown) => error);
+    const refused = resentToNothing(writes, remove, unsubscribeWrite.kind).catch(
+      (error: unknown) => error
+    );
     await tick(1_500);
     const refusal = await refused;
     expect(refusal).toMatchObject({ code: "NOT_THERE", status: 404 });
@@ -3302,8 +3308,95 @@ const earlierUnsubscribe: WriteRequest = {
 const unsubscribeRequest: WriteRequest = {
   method: "DELETE",
   path: "/api/v2/issues/CORE-1/subscribers/planner",
-  underKey: true,
 };
+
+const access: WriteRequest = {
+  body: { visibility: "public" },
+  method: "PUT",
+  path: "/api/v2/projects/CORE/access",
+};
+
+test("a write learns from its request whether it goes under its key, and one told it does not stays so", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+    const hang = () => Promise.withResolvers<never>().promise;
+    const press = (label: string, request: WriteRequest) =>
+      void writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label,
+          method: request.method,
+          presentation: "indicator",
+          write: attemptOf(request, hang),
+        })
+        .catch(() => {});
+    try {
+      press("access", access);
+      press("delivery", { ...access, path: "/api/v2/settings/delivery" });
+      press("state", put);
+      void writes
+        .run({
+          detail: null,
+          keyed: false,
+          kind: plainWrite,
+          label: "sign out",
+          method: "POST",
+          presentation: "indicator",
+          write: hang,
+        })
+        .catch(() => {});
+      await settle();
+      const keyedOf = (write: Write) => ({
+        kept: (tab.kept(write.key) as { keyed: boolean }).keyed,
+        shown: write.keyed,
+      });
+      expect(
+        Object.fromEntries(writes.rows().map((write) => [write.label, keyedOf(write)]))
+      ).toEqual({
+        access: { kept: true, shown: true },
+        delivery: { kept: false, shown: false },
+        "sign out": { kept: false, shown: false },
+        state: { kept: false, shown: false },
+      });
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("a change to /api/v2 that an earlier page sent without a key goes on under its key and promises no single write", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.withResolvers<never>().promise;
+    });
+    const tab = keptTab();
+    const [recent, old] = [keyMinted(Date.now()), keyMinted(Date.now() - 1)];
+    try {
+      for (const key of [recent, old]) {
+        keptEntry(tab, key, { status: "sending" }, access);
+        tab.storage.setItem(
+          `dispatch.write:${key}`,
+          JSON.stringify({ ...(tab.kept(key) as object), carried: "PUT", keyed: false })
+        );
+      }
+      pressedLongAgo(tab, old);
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      await settle();
+      const rowOf = (key: string) => writes.rows().find((write) => write.key === key);
+      expect(send.mock.calls.map(([, bounds]) => bounds.key)).toEqual([recent]);
+      expect(rowOf(recent)).toMatchObject({ keyed: true, status: "sending", unseen: "elsewhere" });
+      expect(rowOf(old)).toMatchObject({ keyed: false, status: "refused", unseen: "elsewhere" });
+      expect(rowOf(old)).toHaveProperty("refusal", expect.any(SendAnewError));
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
 
 function keptUnsubscribe(tab: KeptTab, key: string, fields: Partial<KeptWrite> = {}): void {
   keptEntry(tab, key, { status: "sending" }, earlierUnsubscribe);

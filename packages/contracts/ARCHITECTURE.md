@@ -83,6 +83,9 @@ The side that defines a shape holds its source; the other side is generated from
 - What the `dispatch` command sends for each argument is written in TypeScript (`packages/envoy-client/src/dispatch-commands/`); `commandCallOf` in the Dispatch server's `internal/dispatch/api` copies it by hand, for `POST /api/v2/me/capability-checks`.
   Nothing holds the copy to its source: a change to what a command sends changes `commandCallOf` too.
 
+- Which `PUT` and `DELETE` routes of `/api/v2` read no `Idempotency-Key` is decided by the route rows of the Dispatch server; `UNKEYED_V2_ROUTES` in `src/dispatch-api-constants.ts` copies them by hand, so that a client promises no single write where the server drops the key.
+  `src/request-keys.test.ts` holds the copy to the server's OpenAPI document.
+
 The Go that `gen-go.ts` writes, `src/block-schema.generated.ts`, `src/launcher.generated.ts` and the `schemas/dispatch-openapi*/` trees are committed.
 The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so two branches that each add a route never edit one generated file; neither is `dist/`.
 

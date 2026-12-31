@@ -168,10 +168,6 @@ const actor = InboundActorSchema;
 
 const STORE_NOTHING = new WeakSet<z.ZodType>();
 
-/** `row`, marked as the row of a route that stores nothing (`rowStores`). Each row is a lazy
- *  schema, built at its route's first answer, and the mark is kept on the value `WRITE_ROWS`
- *  holds, which is the one a caller hands `rowStores`: a mark inside a builder would be on
- *  another object (`@legion/contracts/lazy-schema`). */
 function storesNothing<Row extends z.ZodType>(row: Row): Row {
   STORE_NOTHING.add(row);
   return row;
@@ -393,6 +389,9 @@ export const WRITE_ROWS = {
         predicate: z.looseObject({ check: z.string(), verdict: z.string() }),
       }),
     })
+  ),
+  writePersonWait: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePersonWait", () =>
+    writeObject({ id: z.string() })
   ),
   comment: /* @__PURE__ */ lazySchema("WRITE_ROWS.comment", () =>
     writeObject({ ...documentComment, issue_key: commentFields.issue_key })

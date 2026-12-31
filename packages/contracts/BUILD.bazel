@@ -236,6 +236,7 @@ filegroup(
     srcs = glob([
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
+        "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",

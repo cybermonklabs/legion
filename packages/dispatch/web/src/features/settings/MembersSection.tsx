@@ -24,7 +24,8 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedWriteNote } from "../writes/keyed-write";
+import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 
 const pageSize = 100;
 
@@ -172,10 +173,15 @@ export function MembersSection(): ReactNode {
       {save.isError ? (
         <QueryError
           message={
-            stoppedNote(save, "the member change", "saved") ??
-            (save.error instanceof ApiError && save.error.code === "RESTRICTED_MEMBER_UNAVAILABLE"
-              ? `Limited members are not available yet. ${save.variables?.email ?? "This person"} is still a full member.`
-              : apiErrorMessage(save.error, "Could not change the member kind."))
+            endedStopped(save)
+              ? stoppedWriteNote("the member change", "saved", {
+                  anew: "Picking a kind again is a new write, so check first that nobody has made a newer change.",
+                  stopped: save.error,
+                })
+              : save.error instanceof ApiError &&
+                  save.error.code === "RESTRICTED_MEMBER_UNAVAILABLE"
+                ? `Limited members are not available yet. ${save.variables?.email ?? "This person"} is still a full member.`
+                : apiErrorMessage(save.error, "Could not change the member kind.")
           }
         />
       ) : null}

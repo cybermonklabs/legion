@@ -67,6 +67,7 @@ import { LATEST_TAP_CLICK_MS } from "../../hooks/useHeldThroughPress";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { COMPOSER_ANSWER_WORDS } from "../issue-page/page-words-l";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -4716,6 +4717,64 @@ const hostLook: OutlineLook = {
   uploadedUnanswered: "The file was stored, and its reference was not added.",
   uploading: "Uploading the file…",
 };
+
+test("a stopped edit in the issue page's box says what a Retry does to the comment, before and after its key runs out", async () => {
+  const words = COMPOSER_ANSWER_WORDS;
+  const answers: OutlineLook["answers"] = {
+    changedEdit: words.changed_edit,
+    deletedReply: words.deleted_reply,
+    delivery: words.delivery,
+    elsewhere: words.elsewhere,
+    goneReply: words.gone_reply,
+    keptReply: words.kept_reply,
+    late: words.late,
+    refusals: words.send_refusals,
+    refused: words.refused,
+    stopped: words.stopped,
+    upload: words.upload,
+  };
+  const getCommentBody = spyOn(api, "getCommentBody").mockResolvedValue(bodyRead("Original"));
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockImplementation((request, bounds) => {
+    bounds.sent?.(request);
+    return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }));
+  });
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({
+    box: "issue-page-composer",
+    edit: { body: "Original", id: "comment-1" },
+    outline: { ...hostLook, answers },
+  });
+  const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+  try {
+    await tick(0);
+    await user.click(screen.getByLabelText("Edit comment"));
+    await user.paste(" and more");
+    await user.click(screen.getByRole("button", { name: /^(?:Post|Save)$/u }));
+    await failToTheDeadline();
+    await user.click(screen.getByRole("button", { name: "Stop trying" }));
+    await tick(0);
+    expect(said()).toBe(
+      "Dispatch has not confirmed your comment: it may have been posted. Retry sends it again. " +
+        "If you retry within 24 hours of the first try, Dispatch makes this change only once. " +
+        "After 24 hours, a Retry is a new write, so check first that nobody has made a newer " +
+        "change."
+    );
+    await jump(IDEMPOTENCY_KEY_TTL_MS);
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await tick(0);
+    expect(said()).toBe(
+      "Dispatch has not confirmed your comment: it may have been posted. The first try is 24 " +
+        "hours old or more, so a Retry is a new write. Check first that nobody has made a newer " +
+        "change."
+    );
+  } finally {
+    realClock();
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
+  }
+});
 
 test("the issue page's box draws its host's Retry word beside a refused upload and a refused send", async () => {
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(

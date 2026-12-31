@@ -200,7 +200,7 @@ test("a save of an edit is a PUT held to its If-Match, and a stale If-Match read
   }
 });
 
-test("an edit's unedited Retry after Stop trying keeps the If-Match its press read", () => {
+test("an edit's Retry after Stop trying keeps its key and If-Match while its text is the same, and other text goes under a new key", () => {
   const stopped: SentRequest = {
     ...refused,
     draft: { body: "Beta", replacement: "" },
@@ -214,6 +214,10 @@ test("an edit's unedited Retry after Stop trying keeps the If-Match its press re
     edit: heldTo('"5"'),
   };
   expect(requestFor(stopped, new SendStoppedError(), readSince)).toBe(stopped);
+  const changed = { ...readSince, draft: { body: "Gamma", replacement: "" } };
+  const anew = requestFor(stopped, new SendStoppedError(), changed);
+  expect(anew).toEqual({ ...changed, sendKey: anew.sendKey });
+  expect(anew.sendKey).not.toBe(stopped.sendKey);
 });
 
 test("a comment on a statement is sent with its quote and no occurrence", async () => {

@@ -22,7 +22,7 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
     keyed: true,
     kind: "unsubscribe",
     label: unsubscribeNameOfEarlierWrite(kept.label),
-    request: { method: "DELETE", path: `/api/v2${subscriber}`, underKey: true },
+    request: { method: "DELETE", path: `/api/v2${subscriber}` },
     subject: subscribersOf(decodeURIComponent(owner)),
     ...(kept.sent ? { unseen: "elsewhere" } : {}),
   };
@@ -32,6 +32,7 @@ export const unsubscribeWrite = {
   detail: () => null,
   kind: defineWriteKind<null>({
     adopts: adoptEarlierWrite,
+    alreadyDone: () => false,
     kept: (value): value is null => value === null,
     name: "unsubscribe",
     refusalNote: UNSUBSCRIBE_NOT_TAKEN,

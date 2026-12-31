@@ -97,9 +97,7 @@ function storeAccess(
     if (cached === undefined) return undefined;
     return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
   });
-  if (answer === null) {
-    void client.invalidateQueries({ exact: true, queryKey, refetchType: "none" });
-  }
+  void client.invalidateQueries({ exact: true, queryKey });
 }
 
 const accessLine = "access:";
@@ -137,7 +135,7 @@ function asWanted(record: ProjectAccess, input: AccessChange): boolean {
   }
 }
 
-function refusalText(project: string, { error, input }: RefusedChange): string {
+function refusalText({ error }: RefusedChange): string {
   if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
     return "Private projects are not available yet. This project is still public.";
   }
@@ -145,8 +143,10 @@ function refusalText(project: string, { error, input }: RefusedChange): string {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
   if (error instanceof SendStoppedError) {
-    const { method } = accessRequest(project, input);
-    return stoppedWriteNote("the access change", "saved", { method, stopped: error });
+    return stoppedWriteNote("the access change", "saved", {
+      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
+      stopped: error,
+    });
   }
   return apiErrorMessage(error, "Could not change project access.");
 }
@@ -244,9 +244,7 @@ export function ProjectAccessPanel({
   const refusals = new Set(
     refused
       .filter(({ input }) => !asWanted(record, input))
-      .map(
-        (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
-      )
+      .map((change) => `${accessChangeLabel(project, change.input)}: ${refusalText(change)}`)
   );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;

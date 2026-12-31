@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch config` and `dispatch api` send an `Idempotency-Key` with each `PUT` and `DELETE` to
+  `/api/v2` whose route reads one. A phase owner's wait for a person's answer, and its receipt of
+  that answer, carry a key too: when the answer to such a write is lost, the client sends it again
+  under the same key, and Dispatch records it once. Before, the write failed at once.
+time: 2026-12-31T12:00:00Z
+custom:
+  Issue: INFRA-10470
