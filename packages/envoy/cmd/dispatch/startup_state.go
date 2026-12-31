@@ -142,9 +142,9 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes      func()
+	intakeStops      []stopStep
 	waitFill         func()
-	waitCounts       func()
+	countStops       []stopStep
 	waitPush         func()
 	waitKeepWarm     func()
 	waitCancel       func()
@@ -156,6 +156,7 @@ type startupState struct {
 	routesHandler    http.Handler
 	serving          chan struct{}
 	exitDeadline     time.Time
+	stopping         stopProgress
 }
 
 type startupWakes struct {

@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -110,8 +111,8 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+	deadline, err := serveUntilStopped(ctx, stop, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), stop, server, listener), service, database.Pool,
+		arm, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -485,11 +486,11 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), server.Config, documentService, database.Pool, func() {
+		shutdown(stopProgressOn(t, clock.Real()), server.Config, documentService, database.Pool, []stopStep{{"delivery work", func() {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
+		}}}, func() {}, nil, httpDrainBeforeDocuments, time.Now().Add(stopGrace-shutdownExitReserve), shutdownProbes(0))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -600,7 +601,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, []stopStep{{"background work", background.Wait}}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -640,7 +641,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, nil, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -663,6 +664,166 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	}
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 		t.Fatal("shutdown left the pool open once its wait for the outbox was over")
+	}
+}
+
+func stopProgressOn(t *testing.T, c clock.Clock) *stopProgress {
+	t.Helper()
+	progress := &stopProgress{clock: c}
+	t.Cleanup(progress.end)
+	return progress
+}
+
+//nolint:paralleltest // it swaps the process-wide default logger (logtest.SetDefault).
+func TestAStopPastItsExitDeadlineSaysWhatHoldsIt(t *testing.T) {
+	const line = "dispatch: the stop still waits after its exit deadline"
+	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
+	afterDrain := began.Add(httpDrainBeforeDocuments)
+	heldSince := afterDrain.Add(3 * time.Second)
+	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
+	reported := exitDeadline.Add(stopReportAfter)
+	for _, row := range []struct {
+		name, waitsFor, inUse                       string
+		job, request, connection, registry, lastJob bool
+	}{
+		{name: "a job that does not end", waitsFor: "the held job", job: true},
+		{name: "a connection that does not come back", waitsFor: "connections in use", inUse: "requests=1", connection: true},
+		{name: "a request that does not end", waitsFor: "requests in flight", request: true},
+		{name: "a request and a connection", waitsFor: "requests in flight, connections in use", inUse: "requests=1", request: true, connection: true},
+		{name: "a registry entry that does not go", waitsFor: "registry entry", inUse: "registry=1", registry: true},
+		{name: "a wait after the shutdown", waitsFor: "the held last job", lastJob: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			database := storetest.Open(t)
+			documentService := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+			entered, release := make(chan struct{}), make(chan struct{})
+			hold := func() {
+				close(entered)
+				<-release
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hold() }))
+			defer server.Close()
+			var held *pgxpool.Conn
+			var entryLock pgx.Tx
+			letGo := sync.OnceFunc(func() {
+				close(release)
+				if entryLock != nil {
+					_ = entryLock.Rollback(context.Background())
+				}
+				if held != nil {
+					held.Release()
+				}
+			})
+			defer letGo()
+			if row.connection {
+				var err error
+				if held, err = database.Pool.Acquire(t.Context()); err != nil {
+					t.Fatalf("take a connection: %v", err)
+				}
+			}
+			if row.request {
+				go func() {
+					if response, err := server.Client().Get(server.URL); err == nil {
+						response.Body.Close()
+					}
+				}()
+				testwait.Receive(t, "the request to reach its handler", entered)
+			}
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
+			fake := clocktest.New(began)
+			probes := shutdownProbes(0)
+			probes.clock = fake
+			waits := []stopStep{{"the job that ends", func() { fake.Set(heldSince) }}}
+			if row.job {
+				waits = append(waits, stopStep{"the held job", hold})
+			}
+			progress, deregister := stopProgressOn(t, fake), func() {}
+			if row.registry {
+				registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
+					Commit: "held-entry", SigningKeys: []string{"held-entry-key"}, Clock: clocktest.New(began),
+				}, nil)
+				if err != nil {
+					t.Fatalf("register the process: %v", err)
+				}
+				locker, err := pgx.Connect(t.Context(), database.Pool.Config().ConnString())
+				if err != nil {
+					t.Fatalf("connect to lock the registry entry: %v", err)
+				}
+				t.Cleanup(func() { _ = locker.Close(context.Background()) })
+				if entryLock, err = locker.Begin(t.Context()); err != nil {
+					t.Fatalf("begin the lock on the registry entry: %v", err)
+				}
+				progress.registration = registration
+				deregister = func() {
+					if _, err := entryLock.Exec(context.Background(), `select from server_processes where instance = $1::uuid for update`, registration.ID); err != nil {
+						t.Errorf("lock the registry entry: %v", err)
+					}
+					close(entered)
+					if err := registration.Deregister(context.Background()); err != nil {
+						t.Errorf("deregister the process: %v", err)
+					}
+				}
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				shutdown(progress, server.Config, documentService, database.Pool, waits, deregister, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+				if row.lastJob {
+					progress.wait("the held last job", hold)
+				}
+			}()
+			if row.request {
+				fake.AwaitArmedAt(t, "the wait for the requests in flight", afterDrain)
+				fake.Set(afterDrain)
+			}
+			looks := row.request || row.connection
+			if looks {
+				fake.AwaitArmedAt(t, "the pause between two looks at what is still open", heldSince.Add(probes.pause))
+			} else {
+				testwait.Receive(t, "the stop to wait for the held job", entered)
+				if row.registry {
+					storetest.WaitForLockWaiters(t, entryLock, 1)
+				}
+			}
+			fake.Set(exitDeadline)
+			if said := logged.Lines(line); said != "" {
+				t.Errorf("the stop reports at its exit deadline, when its own limits end: %s", said)
+			}
+			if looks {
+				fake.AwaitArmedAt(t, "the pause after the look at the exit deadline", exitDeadline.Add(probes.pause))
+			}
+			fake.Set(reported)
+			logtest.AwaitLogged(t, &logged, "the stop to say what holds it", line)
+			var said struct {
+				WaitsFor string `json:"waits_for"`
+				Waited   string `json:"waited"`
+				InUse    string `json:"connections_in_use"`
+			}
+			if err := json.Unmarshal([]byte(logged.Lines(line)), &said); err != nil {
+				t.Fatalf("read the stop's report: %v\n%s", err, logged.String())
+			}
+			if waited := reported.Sub(heldSince).String(); said.WaitsFor != row.waitsFor || said.InUse != row.inUse || said.Waited != waited {
+				t.Errorf("the stop says it waits for %q since %s with the connections %q in use, want %q, %s and %q", said.WaitsFor, said.Waited, said.InUse, row.waitsFor, waited, row.inUse)
+			}
+			select {
+			case <-done:
+				t.Error("the stop ended with its report, before what held it let go")
+			default:
+			}
+			letGo()
+			testwait.Eventually(t, "the stop to end once nothing holds it", func() bool {
+				if looks {
+					fake.Advance(probes.pause)
+				}
+				select {
+				case <-done:
+					return true
+				default:
+					return false
+				}
+			})
+		})
 	}
 }
 
@@ -785,8 +946,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), cancel, server, listener), documentService,
+			database.Pool, func(time.Time) {}, []stopStep{{"delivery intakes", stopIntakes}}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
 	cancel()
@@ -1039,7 +1200,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(stopProgressOn(t, fake), server, documentService, pool, nil, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
