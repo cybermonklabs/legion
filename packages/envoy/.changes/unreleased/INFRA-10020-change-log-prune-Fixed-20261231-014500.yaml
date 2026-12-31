@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch now deletes the records of the delivery change log that are older than 24 hours also on a deployment that has no delivery settings saved.
+  Such a deployment kept every record. The first passes of the delivery reconcile after the upgrade delete them in small batches, for up to 30 seconds a pass.
+time: 2026-12-31T01:45:00Z
+custom:
+  Issue: INFRA-10020

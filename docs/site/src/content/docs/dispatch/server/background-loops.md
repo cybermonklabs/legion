@@ -171,7 +171,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 ## The delivery reconcile and the architecture import
 
-The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
+The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries and of the delivery change log before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads, records deliveries and logs their changes.
 The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action when it has no `error`: another fork's pull request leaves such a row, and the reconcile leaves it where it is.
 With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
 The reconcile checks such a row again only after a write changes it.
