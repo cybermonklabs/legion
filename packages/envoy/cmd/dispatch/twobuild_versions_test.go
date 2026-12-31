@@ -956,7 +956,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 		problems = append(problems, "the "+builds.previousName()+", beside it: "+line)
 	}
 	for _, addition := range additions {
-		t.Logf("the %s: %s: the previous release does not send this member, and the comparison does not compare it", builds.currentName(), addition)
+		t.Logf("the %s: %s: the previous release does not have it, and the comparison does not compare it", builds.currentName(), addition)
 	}
 	for index, id := range versionIDs() {
 		fact := facts[index]
@@ -1396,7 +1396,7 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 			t.Errorf("the %s reads otherwise than the %s, which wrote it, with the %s's answers as the manifest: %s", group.reader.name, group.writer.name, previousSide.name, line)
 		}
 		for _, addition := range additions {
-			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not send this member, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
+			t.Logf("the %s's answer, of what the %s wrote: %s: the previous release does not have it, and the comparison does not compare it", currentSide.name, group.writer.name, addition)
 		}
 	}
 	for _, version := range written {

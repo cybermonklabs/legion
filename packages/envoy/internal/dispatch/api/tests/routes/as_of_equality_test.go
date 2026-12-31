@@ -127,7 +127,7 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 		}
 	}
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))

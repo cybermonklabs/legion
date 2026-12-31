@@ -438,6 +438,68 @@ func queryKeyRefusal(answer any) (map[string]any, []string, bool) {
 	return refusal, keys, true
 }
 
+func gainedQueryKey(read versionRead, base, other versionAnswer) string {
+	unknown := func(answer versionAnswer) string {
+		var refusal struct{ Code, Key string }
+		if answer.status != http.StatusBadRequest || json.Unmarshal(answer.body, &refusal) != nil || refusal.Code != queryKeyUnknownCode {
+			return ""
+		}
+		return refusal.Key
+	}
+	target, err := url.ParseRequestURI(read.target)
+	key := unknown(base)
+	served := other.status == http.StatusOK || other.status == http.StatusBadRequest && unknown(other) == ""
+	if err != nil || !served || !target.Query().Has(key) {
+		return ""
+	}
+	return key
+}
+
+func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing.T) {
+	t.Parallel()
+	const refused = `{"code":"QUERY_KEY_UNKNOWN","error":"this route does not declare the query key \"as_of\"; it declares include","key":"as_of","declared":["include"]}`
+	const served = `{"id":"a1"}`
+	const elsewhere = `{"code":"AS_OF_NOT_SERVED","error":"this read has no text at a past time"}`
+	for _, row := range []struct {
+		name, query       string
+		builds            readingBuilds
+		oldStatus, status int
+		old, current      string
+		want              string
+		additionOfTheKey  bool
+	}{
+		{name: "this build answers it", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, additionOfTheKey: true},
+		{name: "this build refuses it for another reason", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: elsewhere, additionOfTheKey: true},
+		{name: "this build refuses it too", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusBadRequest, current: refused},
+		{name: "one build answers it later", query: "?as_of=2026-12-01", builds: oneBuild, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, want: "it answered 200"},
+		{name: "this build fails", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusInternalServerError, current: `{"code":"INTERNAL"}`, want: "it answered 500"},
+		{name: "this build finds nothing", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusNotFound, current: `{"code":"NOT_FOUND"}`, want: "it answered 404"},
+		{name: "the read does not send the key", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: refused, status: http.StatusOK, current: served, want: "it answered 200"},
+		{name: "the previous release refused for another reason", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusBadRequest, old: elsewhere, status: http.StatusOK, current: served, want: "it answered 200"},
+		{name: "this build no longer serves it", query: "?as_of=2026-12-01", builds: acrossBuilds, oldStatus: http.StatusOK, old: served, status: http.StatusBadRequest, current: refused, want: "it answered 400"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{subject: "plan.md", route: "GET /api/v2/artifacts/{id}", target: "/api/v2/artifacts/a1" + row.query}
+			reading := func(status int, body string) versionManifest {
+				return readEvery([]versionRead{read}, func(versionRead) versionAnswer {
+					return versionAnswer{status: status, header: http.Header{"Content-Type": {"application/json"}, "Vary": slices.Clone(callerVaryFields)}, body: []byte(body)}
+				})
+			}
+			line, additions := reading(row.oldStatus, row.old).difference(read, reading(row.status, row.current), row.builds)
+			if (line == "") != (row.want == "") || !strings.Contains(line, row.want) {
+				t.Errorf("the comparison fails with %q; want %q", line, row.want)
+			}
+			var want []string
+			if row.additionOfTheKey {
+				want = []string{read.subject + ", " + read.String() + ", query key as_of"}
+			}
+			if !slices.Equal(additions, want) {
+				t.Errorf("the comparison names the additions %q; want %q", additions, want)
+			}
+		})
+	}
+}
+
 func problemOfARefusal(route string, base, other versionAnswer) bool {
 	return strings.Contains(route, " /api/v2/") && base.status >= http.StatusBadRequest &&
 		strings.HasPrefix(base.header.Get("Content-Type"), "application/json") &&
@@ -571,6 +633,9 @@ func (m versionManifest) difference(read versionRead, reading versionManifest, b
 	named := read.subject + ", " + read.String()
 	for index, pointer := range additions {
 		additions[index] = named + ", member " + pointer
+	}
+	if key := gainedQueryKey(read, base, other); builds == acrossBuilds && key != "" {
+		return "", []string{named + ", query key " + key}
 	}
 	if difference == "" {
 		return "", additions
