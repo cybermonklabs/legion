@@ -5,6 +5,9 @@ export const CONTROL_SQUARE = "size-9 md:size-7";
 export const CONTROL_TARGET =
   "relative any-pointer-coarse:before:absolute any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:left-1/2 any-pointer-coarse:before:size-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:min-w-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-1/2";
 
+export const JOINED_TARGET =
+  "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-y-1/2";
+
 export type BarSize = "comfortable" | "compact" | "toolbar";
 
 export const BAR_FACE: Readonly<Record<BarSize, string>> = {
@@ -20,6 +23,10 @@ export const CONTROL_GAP = "gap-2 md:any-pointer-coarse:gap-4";
 export const CONTROL_ROW = `flex flex-nowrap items-center ${CONTROL_GAP}`;
 
 export const CONTROL_CLEARANCE = "any-pointer-coarse:gap-y-6";
+
+export const CLEARANCE_FOR_28 = "xl:any-pointer-coarse:gap-y-4";
+
+export const CLEARANCE_FOR_32 = "xl:any-pointer-coarse:gap-y-3";
 
 export const CONTROL_WRAP = `flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-x-4 ${CONTROL_CLEARANCE}`;
 
