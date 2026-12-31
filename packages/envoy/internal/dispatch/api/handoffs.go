@@ -200,7 +200,7 @@ const handoffByIDQuery = `
 		select ` + core.HandoffColumns + `, body from handoffs where id = $1
 	`
 
-var seenHandoffByIDQuery = handoffByIDQuery + ` and ` + access.ProjectClause(access.KeyProjectSQL("handoffs.issue_key"), "$2")
+var seenHandoffByIDQuery = handoffByIDQuery + ` and (` + access.ProjectClause(access.KeyProjectSQL("handoffs.issue_key"), "$2") + `) is not null`
 
 func (s *server) writeHandoffByID(w http.ResponseWriter, r *http.Request, id, missing string) {
 	statement, args := core.HeldStatement(r.Context(), handoffByIDQuery, seenHandoffByIDQuery, id)

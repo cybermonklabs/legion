@@ -241,7 +241,7 @@ func resolveBroadcastTargets(
 	for _, sessionID := range requested {
 		session, ok := live[sessionID]
 		switch {
-		case !ok, !seen[sessionID], session.State == dispatchenvoy.StateGone:
+		case !ok, session.State == dispatchenvoy.StateGone:
 			targets = append(targets, broadcastTarget{sessionID: sessionID, reason: contracts.NoLiveSession})
 		case !advertisesDelivery(session, delivery):
 			targets = append(targets, broadcastTarget{
@@ -415,8 +415,8 @@ func broadcastSummariesStatement(copies string) string {
 
 var (
 	broadcastSummariesQuery     = broadcastSummariesStatement(`left join messages m on m.broadcast_id = b.id`)
-	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and ` + access.MessageClause("m", "$3"))
-	seenBroadcastCountQuery     = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and ` + access.MessageClause("m", "$1")
+	seenBroadcastSummariesQuery = broadcastSummariesStatement(`join messages m on m.broadcast_id = b.id and (` + access.MessageClause("m", "$3") + `) is not null`)
+	seenBroadcastCountQuery     = `select count(distinct m.broadcast_id) from messages m where m.broadcast_id is not null and (` + access.MessageClause("m", "$1") + `) is not null`
 )
 
 func (s *server) countBroadcasts(ctx context.Context) (total int, err error) {
@@ -515,7 +515,7 @@ func broadcastCopiesStatement(seen string) string {
 
 var (
 	broadcastCopiesQuery     = broadcastCopiesStatement("")
-	seenBroadcastCopiesQuery = broadcastCopiesStatement(` and ` + access.MessageClause("messages", "$2"))
+	seenBroadcastCopiesQuery = broadcastCopiesStatement(` and (` + access.MessageClause("messages", "$2") + `) is not null`)
 )
 
 func (s *server) loadBroadcastRecipients(ctx context.Context, who model.Actor, broadcastID string, reader *texttrees.Reader, scopeFor *model.Actor) ([]broadcastRecipient, error) {
