@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -68,7 +69,8 @@ func v2MessageIDs() *core.IdRoute {
 }
 
 type commentReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks"`
 }
 
 type commentThreadV2 struct {
@@ -102,12 +104,14 @@ type ResolveCommentStateInput struct {
 }
 
 type issueCommentsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Artifact       string `query:"artifact"`
 }
 
 type messageReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks"`
 }
 
 type messageThreadV2 struct {
@@ -125,6 +129,7 @@ type messageReadV2 struct {
 }
 
 type postCorrectionsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	After          *string `query:"after"`
 	Before         *string `query:"before"`
@@ -154,6 +159,7 @@ type MessageRepliesV2Query struct {
 }
 
 type issueMessagesV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 }
 
@@ -216,6 +222,9 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	includeBlocks := slices.Contains(core.V2Query[commentReadV2Query](r).Include, "blocks")
+	if core.RefuseAtCut(w, r, refuseBlocksAtCut(r.Context(), includeBlocks)) {
+		return
+	}
 	decision := new(suggestionDecisionRead)
 	read, blocks, err := s.readCommentThread(r.Context(), s.RequestReader(r), id, commentThreadOptions{
 		trees: texttrees.Wanted(r), v2: true, includeBlocks: includeBlocks,
@@ -231,6 +240,11 @@ func (s *Server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, commentReadV2{
 		commentThreadV2: commentThreadOf(read), Blocks: blocks, SuggestionDecision: decision,
 	})
+}
+
+func refuseBlocksAtCut(ctx context.Context, included bool) error {
+	return apiform.RefuseFormAtCut(ctx, included, "include=blocks",
+		"the blocks of a comment and of a message keep no past state")
 }
 
 func queueSuggestionDecision(batch *pgx.Batch, ctx context.Context, comment model.Comment, decision *suggestionDecisionRead) {
@@ -527,6 +541,27 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueCommentsV2Query](r)
 	artifact := strings.TrimSpace(query.Artifact)
 	owner := core.IssueOwner(key)
+	trees := texttrees.Wanted(r)
+	read := func() (any, error) {
+		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := s.CommentsAtTheCut(r.Context(), listed.Items, asof.ElementsOf("/items"), trees); err != nil {
+			return nil, err
+		}
+		reader := s.ReadDisplayTrees(r.Context(), trees)
+		reads := texttrees.ShapedComments(listed.Items, reader)
+		reader.Resolve()
+		return core.NewPage(reads, listed.Total, query.PageQuery), nil
+	}
+	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+		if !s.RequireIssueV2(w, r, key) {
+			return
+		}
+		s.AnswerPastList(w, r, cut, trees, read)
+		return
+	}
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -536,18 +571,8 @@ func (s *Server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.IssueNotFound, "no issue %s", key))
 		return
 	}
-	trees := texttrees.Wanted(r)
 	etag := s.issueCommentsV2ETag(who, key, artifact, basis, fmt.Sprintf("limit=%d\noffset=%d", query.Limit, query.Offset), trees)
-	s.AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, func() (any, error) {
-		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, artifact, query.PageQuery)
-		if err != nil {
-			return nil, err
-		}
-		reader := s.ReadDisplayTrees(r.Context(), trees)
-		reads := texttrees.ShapedComments(listed.Items, reader)
-		reader.Resolve()
-		return core.NewPage(reads, listed.Total, query.PageQuery), nil
-	})
+	s.AnswerCommentListV2(w, r, commentListV2Route, key, etag, basis, read)
 }
 
 func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -560,6 +585,10 @@ func (s *Server) createIssueCommentV2(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	includeBlocks := slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks")
+	if core.RefuseAtCut(w, r, refuseBlocksAtCut(r.Context(), includeBlocks)) {
+		return
+	}
 	if !s.RequireMessageV2(w, r, id) {
 		return
 	}
@@ -567,8 +596,9 @@ func (s *Server) getMessageV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, "", texttrees.Wanted(r))
 	answer := messageReadV2{messageThreadV2: messageThreadOf(read)}
-	if slices.Contains(core.V2Query[messageReadV2Query](r).Include, "blocks") {
+	if includeBlocks {
 		blocks, err := s.itemBlocks(r.Context(), s.RequestReader(r), refs.ItemMessage, id)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -717,6 +747,7 @@ func (s *Server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	messagesAtTheCut(r.Context(), reads, asof.ElementsOf("/items"), "", texttrees.Wanted(r))
 	items := make([]messageThreadV2, len(reads))
 	for index, read := range reads {
 		items[index] = messageThreadOf(read)
