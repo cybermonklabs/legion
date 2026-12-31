@@ -574,7 +574,6 @@
 ["TestAcceptSuggestionLeavesCodeItDoesNotWrite"]	300
 ["TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell"]	300
 ["TestAcceptSuggestionReplacesMarkedTextAndRemovesTheMark"]	300
-["TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType"]	300
 ["TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole"]	300
 ["TestAcceptingOneOfTwoSuggestionsOverAWordKeepsTheOther"]	300
 ["TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates"]	300
@@ -846,7 +845,6 @@
 ["TestBackfillStampsClosedIssueDocument"]	300
 ["TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds"]	300
 ["TestBlockAnchorNotFoundNamesTheQuoteForm"]	300
-["TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned"]	300
 ["TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves"]	300
 ["TestBlockIndexIndexesAClosedDocumentWhoseLiveTextEqualsItsVersion"]	300
 ["TestBlockIndexIndexesAnOwedDocument"]	300

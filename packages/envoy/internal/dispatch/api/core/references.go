@@ -170,10 +170,9 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		return model.GraphNode{}, Errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
 	if document.DeletedAt != nil {
-		var hidden bool
-		if err := pool.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			query.ID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", query.ID, err)
+		hidden, err := hidesBlock(ctx, pool, who, query.ID)
+		if err != nil {
+			return model.GraphNode{}, err
 		}
 		if hidden {
 			if ref.Pin == 0 {
@@ -194,39 +193,13 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		answer, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		pinned := answer.Pin.Text
-		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		if answer.Text == pinned {
-			answer.Text = answer.Pin.Text
-		} else {
-			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
-			if err != nil {
-				return model.GraphNode{}, err
-			}
-		}
-		return answer, nil
+		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
-	if err != nil {
+	if err != nil || current {
 		return node, err
 	}
-	if !current {
-		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
-		if err != nil {
-			return node, err
-		}
-	}
-	if _, documentBlock := refs.GraphDocumentBlock(node, ""); documentBlock {
-		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
-	}
-	return node, err
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
@@ -255,6 +228,15 @@ func (s *Server) owedBlockText(ctx context.Context, artifactID string, version i
 	return s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, artifactID, version, blockID)
 }
 
+func hidesBlock(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (hidden bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
+	if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
+		nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+	}
+	return hidden, nil
+}
+
 func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
@@ -262,9 +244,8 @@ func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	hidden := false
 	if !current && at.Text != nil {
-		if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+		if hidden, err = hidesBlock(ctx, q, who, nodeID); err != nil {
+			return model.GraphNode{}, err
 		}
 	}
 	switch {

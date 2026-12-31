@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 )
 
@@ -120,7 +121,7 @@ func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []win
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{}) })
 	limits := windowPacedSlots{Store: ratelimit.New(pool), pace: pace, delay: slotWait}
-	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapp.WithRateLimitClock(pace))
+	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapptest.WithRateLimitClock(pace))
 	r := NewWindowReconcile(pool, client, &windowTestCI{present: true}, names, nil)
 	r.clock = pace
 	queries, took, err := pace.run(func() error { return r.Pass(ctx) })

@@ -42,6 +42,7 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		Ctx:        accesslog.EndsWithItsClient(ctx),
 		Cancel:     cancel,
 		Credential: credential,
+		Reading:    make(chan struct{}, 1),
 		Queue:      make(chan any, core.LiveSocketQueue),
 		Stream:     make(chan core.LiveStreamFrame, liveSocketStream),
 		Full:       make(chan struct{}),
@@ -64,9 +65,16 @@ func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewe
 	return r, viewer, resolved, err
 }
 
-func (s *server) liveSocketReader(ctx context.Context, socket *core.LiveSocket) (model.Actor, <-chan struct{}, error) {
-	socket.ReadMu.Lock()
-	defer socket.ReadMu.Unlock()
+func (s *server) liveSocketReader(ctx context.Context, socket *core.LiveSocket, renew bool) (model.Actor, <-chan struct{}, error) {
+	select {
+	case socket.Reading <- struct{}{}:
+		defer func() { <-socket.Reading }()
+	case <-ctx.Done():
+		return model.Actor{}, nil, ctx.Err()
+	}
+	if renew {
+		socket.Read = core.LiveSocketRead{}
+	}
 	epoch := s.SocketAccess.Epoch()
 	caller := socket.Caller
 	if socket.Read.Epoch != epoch {
@@ -81,11 +89,19 @@ func (s *server) liveSocketReader(ctx context.Context, socket *core.LiveSocket) 
 }
 
 func (s *server) socketViewContext(ctx context.Context, stream core.LiveStreamer) (context.Context, <-chan struct{}, error) {
+	return s.readSocketView(ctx, stream, false)
+}
+
+func (s *server) renewedSocketView(ctx context.Context, stream core.LiveStreamer) (context.Context, <-chan struct{}, error) {
+	return s.readSocketView(ctx, stream, true)
+}
+
+func (s *server) readSocketView(ctx context.Context, stream core.LiveStreamer, renew bool) (context.Context, <-chan struct{}, error) {
 	socketStream, ok := stream.(*core.LiveSubscriptionStream)
 	if !ok {
 		return ctx, nil, nil
 	}
-	reader, epoch, err := s.liveSocketReader(ctx, socketStream.Socket)
+	reader, epoch, err := s.liveSocketReader(ctx, socketStream.Socket, renew)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -121,8 +137,7 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
-	if ended := socketCheckEndOf(r); ended != nil {
-		s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	if s.refusedBySocketCheck(w, r) {
 		return
 	}
 	if err != nil {
