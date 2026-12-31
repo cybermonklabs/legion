@@ -263,11 +263,12 @@ func createdName(stmt *pgquery.Node) string {
 
 // unrecordableChange says how a statement can change what the CHECK evaluator assumes, so that no
 // record can accept it, or is "": it sets the search path, for its session or for sessions that
-// start later, or it writes a system catalog, which holds the settings sessions start with and the
-// operators, casts and types a CHECK uses. A function's own SET search_path clause applies only
-// while the function runs, so it is no such change. Of a DO block or function body, which is
-// procedural text, only the name search_path is read; a record of one that does not name it audits
-// what it changes.
+// start later, or it names a system catalog as the target of a write, since the catalogs hold the
+// settings sessions start with and the operators, casts and types a CHECK uses. A function's own
+// SET search_path clause applies only while the function runs, so it is no such change. Of a DO
+// block or function body, which is procedural text, only the name search_path is read. A write
+// that reaches a catalog through a view, rule or trigger, and a procedural statement that does not
+// name search_path, stay refusals that a record's audit decides.
 func unrecordableChange(stmt *pgquery.Node) string {
 	setsPath := func(set *pgquery.VariableSetStmt) bool {
 		return set != nil && (strings.EqualFold(set.GetName(), "search_path") || set.GetKind() == pgquery.VariableSetKind_VAR_RESET_ALL)
@@ -282,10 +283,14 @@ func unrecordableChange(stmt *pgquery.Node) string {
 	}
 	var change string
 	writes := func(target *pgquery.RangeVar) {
-		// An unqualified pg_ name finds pg_catalog's relation first.
 		schema, name := target.GetSchemaname(), target.GetRelname()
-		if change == "" && (schema == "pg_catalog" || (schema == "" && strings.HasPrefix(name, "pg_"))) {
+		switch {
+		case change != "":
+		case schema == "pg_catalog":
 			change = "writes the system catalog pg_catalog." + name
+		case schema == "" && strings.HasPrefix(name, "pg_"):
+			// PostgreSQL finds the name in pg_catalog unless a temporary table has it.
+			change = "writes " + name + ", a name without a schema that can be a system catalog's (write the schema of a table that is not one)"
 		}
 	}
 	walkSQL(stmt.ProtoReflect(), func(message protoreflect.ProtoMessage) {

@@ -14,9 +14,10 @@ import (
 
 // acceptedMigration is a record of an audit that accepts the listed refusals of one migration file.
 // Where a finding names a statement whose effect the check cannot read, such as a DO block, a
-// function body or CREATE EXTENSION, reason also states that the statement leaves alone the settings
-// later sessions start with, such as a role's or database's search_path, and pg_catalog's operators,
-// casts and types: the CHECK evaluator of each later release assumes both, and reads no migration
+// function body, CREATE EXTENSION, or a write through a view, rule or trigger, reason also states
+// that the statement leaves alone the settings later sessions start with, such as a role's or
+// database's search_path, and pg_catalog's operators, casts and types and the functions that
+// implement them: the CHECK evaluator of each later release assumes both, and reads no migration
 // that an earlier release has.
 type acceptedMigration struct {
 	version    int
