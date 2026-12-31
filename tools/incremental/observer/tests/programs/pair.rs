@@ -211,6 +211,13 @@ fn does(order: &str, held: &mut Open) -> String {
         "chmod" => word(unsafe {
             libc::chmod(text(other).as_ptr(), u32::from_str_radix(path, 8).expect("a mode") as libc::mode_t)
         }),
+        // The second one gets the time of the last write to the first.
+        "timed" => {
+            let there = std::fs::metadata(path).expect("a file whose time it is");
+            let keep = libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT };
+            let times = [keep, libc::timespec { tv_sec: there.mtime(), tv_nsec: there.mtime_nsec() }];
+            word(unsafe { libc::utimensat(libc::AT_FDCWD, text(other).as_ptr(), times.as_ptr(), 0) })
+        }
         "cd" => word(unsafe { libc::chdir(text(path).as_ptr()) }),
         // A process that is left running writes there after a while, and later puts back what the third word says.
         "later" => match unsafe { libc::fork() } {

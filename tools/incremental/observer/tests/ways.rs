@@ -26,6 +26,41 @@ fn ways() -> Vec<Way> {
     if observer::can_notify() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] }
 }
 
+/// What belongs to no unit has no begin and no end. A directory on its way that a stranger moves for a while is seen when the record is
+/// made, by its times.
+#[test]
+fn a_whole_program_is_not_kept_where_a_directory_was_moved_away_for_a_while() {
+    for way in ways() {
+        for (what, is_moved) in [("d/s", true), ("d", true), ("d/s", false)] {
+            let scratch = Scratch::new("whole-away");
+            let at = |name: &str| scratch.at.join(name);
+            for (dir, text) in [("d/s", "mine"), ("w", "another"), ("w/s", "another")] {
+                std::fs::create_dir_all(at(dir)).expect("a directory");
+                std::fs::write(at(dir).join("x"), text).expect("a file");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20)); // so that the next change has another time
+            let settings = Settings { way, ..common::settings(&scratch.at) };
+            let line = "while read next; do read text < d/s/x; echo $text; done";
+            let mut worker = Worker::start(&["/bin/sh", "-c", line], &scratch.at, &settings);
+            assert_eq!(worker.ask("go"), "mine");
+            if is_moved {
+                std::fs::rename(at(what), at("old"))
+                    .and_then(|()| std::fs::rename(at("w"), at(what)))
+                    .expect("it moves");
+                assert_eq!(worker.ask("go"), "another");
+                std::fs::rename(at(what), at("w"))
+                    .and_then(|()| std::fs::rename(at("old"), at(what)))
+                    .expect("it comes back");
+            }
+            assert_eq!(worker.ask("go"), "mine");
+            let seen = worker.watched.whole(&[]);
+            let gaps: Vec<_> = seen.gaps.iter().filter(|gap| gap.starts_with("moved: ")).collect();
+            assert_eq!(gaps.len(), usize::from(is_moved), "{way:?}, {what}, moved {is_moved}: {gaps:?}");
+            worker.end();
+        }
+    }
+}
+
 /// How many filters a thread has, where the kernel says it. The path is that of a process or of a thread.
 fn filters(of: &str) -> Option<u32> {
     let text = std::fs::read_to_string(format!("{of}/status")).ok()?;

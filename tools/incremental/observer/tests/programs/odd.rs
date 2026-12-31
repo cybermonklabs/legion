@@ -719,6 +719,29 @@ fn raw(call: &str, one: &str, two: &str, is_try: bool) {
     }
 }
 
+/// Reads a file, gives the directory that it is in other rights or another time by a descriptor, and reads it again.
+fn holds_directory(call: &str, dir: &str) {
+    let read = || std::fs::read(format!("{dir}/x")).expect("a file");
+    read();
+    let at = std::ffi::CString::new(dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
+    let name = c"user.x".as_ptr();
+    unsafe {
+        let held = open(at.as_ptr(), O_RDONLY | O_DIRECTORY);
+        must(held as _, "open");
+        let r = match call {
+            "fchmod" => syscall(SYS_fchmod, held, 0o750),
+            "fchown" => syscall(SYS_fchown, held, getuid(), getgid()),
+            "futimens" => syscall(SYS_utimensat, held, std::ptr::null::<c_char>(), std::ptr::null::<timespec>(), 0),
+            "fsetxattr" => syscall(SYS_fsetxattr, held, name, name, 1, 0),
+            "fremovexattr" => syscall(SYS_fremovexattr, held, name),
+            other => panic!("odd: no call named {other}"),
+        };
+        must(r as _, call);
+    }
+    read();
+}
+
 /// Sends a datagram with the calls that take a list.
 fn send_list(call: &str, to: &str) {
     let to: std::net::SocketAddrV4 = to.parse().unwrap();
@@ -1716,6 +1739,7 @@ pub fn main() {
         },
         "shm" => unsafe { println!("{}", shmget(0x6f6273, 4096, 0)) },
         "raw" => raw(s(1), s(2), s(3), false),
+        "holds-directory" => holds_directory(s(1), s(2)),
         "tries" => raw(s(1), s(2), s(3), true),
         // Opens a path with these flags.
         "opens" => {

@@ -108,11 +108,49 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     Ok(there)
 }
 
-/// The device and the inode of the directory at a path, and when it was made, or nothing where the file system does not say that.
-pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
+/// A directory, as it was found at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Directory {
+    /// Its device and its inode.
+    pub number: (u64, u64),
+    /// When it was made, or nothing where the file system does not say it. A new one can get the number of one that is gone.
+    pub born: (i64, u32),
+    /// When a name last came there or went.
+    written: (i64, u32),
+    /// When that or anything else about it last changed. `None` where the file system does not say it.
+    changed: Option<(i64, u32)>,
+}
+
+impl Directory {
+    /// Whether somebody moved it since it was found as it `was`, also where it is back by now, or gave it other rights or another time.
+    /// A name that comes there or goes gives it both times at once.
+    pub fn was_away_since(&self, was: &Self) -> bool {
+        (self.number, self.born) == (was.number, was.born)
+            && self.changed.is_some()
+            && was.changed.is_some()
+            && self.changed != was.changed
+            && (self.written == was.written || self.changed != Some(self.written))
+    }
+
+    /// Whether this look came between the two times of one change, by one that came later.
+    pub fn is_in_the_middle_of(&self, later: &Self) -> bool {
+        self.number == later.number && self.changed == Some(later.written)
+    }
+}
+
+#[cfg(test)]
+impl Directory {
+    /// The same where the file system says when it last changed, or does not.
+    pub fn told(self, is_told: bool) -> Self {
+        Self { changed: self.changed.filter(|_| is_told), ..self }
+    }
+}
+
+/// The directory at a path.
+pub fn directory(path: &[u8]) -> Option<Directory> {
     let name = cstr(path)?;
     let mut there: statx = unsafe { std::mem::zeroed() };
-    let asks = STATX_TYPE | STATX_INO | STATX_BTIME;
+    let asks = STATX_TYPE | STATX_INO | STATX_BTIME | STATX_MTIME | STATX_CTIME;
     look(looks::PLACE, path, || {
         match unsafe { statx(AT_FDCWD, name.as_ptr(), AT_NO_AUTOMOUNT, asks, &raw mut there) } {
             0 => Ok(()),
@@ -123,9 +161,13 @@ pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
     if u32::from(there.stx_mode) & S_IFMT != S_IFDIR {
         return None;
     }
-    let born =
-        if there.stx_mask & STATX_BTIME == 0 { (0, 0) } else { (there.stx_btime.tv_sec, there.stx_btime.tv_nsec) };
-    Some(((makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino), born))
+    let time = |what: u32, at: statx_timestamp| (there.stx_mask & what != 0).then_some((at.tv_sec, at.tv_nsec));
+    Some(Directory {
+        number: (makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino),
+        born: time(STATX_BTIME, there.stx_btime).unwrap_or_default(),
+        written: time(STATX_MTIME, there.stx_mtime).unwrap_or_default(),
+        changed: time(STATX_CTIME, there.stx_ctime).filter(|_| there.stx_mask & STATX_MTIME != 0),
+    })
 }
 
 /// Opens a file to read it.

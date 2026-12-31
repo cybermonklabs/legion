@@ -17,12 +17,13 @@ use crate::Got;
 use crate::answer::{self, Stamp};
 use crate::doings::Doings;
 use crate::mem;
-use crate::name::{Names, Place, Swapped, Turn};
+use crate::name::{How, Names, Place, Swapped, Turn};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
 use crate::span::{By, FILE, LINK, SHARED, right};
 use crate::world::Call;
 use libc::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Who did something.
@@ -91,6 +92,8 @@ pub struct Owned {
     clock: usize,
     /// When a name came or went by the work, by which span, and whether it was there until then.
     turns: HashMap<Vec<u8>, Vec<(usize, usize, bool)>>,
+    /// The directories that a stranger moved for a while, and how many units had begun or ended when that was seen.
+    were_away: HashMap<Vec<u8>, usize>,
     /// The same changes for the units that ran beside each other.
     pub races: Races,
 }
@@ -158,11 +161,29 @@ impl Owned {
     /// What was at such a place and all below it is another thing since the last look that found it as it was, and nobody of the
     /// work did that.
     fn note_strangers(&mut self) {
-        for Swapped { dir, seen, is_only_younger } in std::mem::take(&mut self.names.swapped) {
-            if !is_only_younger || self.nearest(&dir).is_some() {
+        for Swapped { dir, seen, how } in std::mem::take(&mut self.names.swapped) {
+            if how != How::Younger || self.nearest(&dir).is_some() {
                 self.races.note_at(&dir, SHARED, ENTRY | BELOW, seen);
             }
+            if how == How::Back {
+                self.were_away.insert(dir, self.races.now.load(Relaxed));
+            }
         }
+    }
+
+    /// The directories on the way to these places that a stranger moved for a while after the first use, each of these with when that
+    /// was.
+    pub fn were_away(&self, uses: &[(&Arc<Place>, usize)]) -> BTreeSet<Vec<u8>> {
+        if self.were_away.is_empty() {
+            return BTreeSet::new();
+        }
+        let of = |(place, used): &(&Arc<Place>, usize)| {
+            let ways = std::iter::once(&place.name).chain(&place.by).flat_map(|at| ups(at));
+            ways.filter(|up| self.were_away.get(*up).is_some_and(|at| at >= used))
+                .map(<[u8]>::to_vec)
+                .collect::<Vec<_>>()
+        };
+        uses.iter().flat_map(of).collect()
     }
 
     /// Somebody lists this directory, so it counts itself which one it is, and not only the one that it is in.
@@ -171,10 +192,19 @@ impl Owned {
         self.note_strangers();
     }
 
-    /// Looks once more at these places, where they are directories, and at the directories that they are in.
+    /// The unit that asks now began when so many had begun or ended.
+    pub fn asks_since(&mut self, began: usize) {
+        self.names.since = began;
+    }
+
+    /// Looks once more at these places, where they are directories, and at each directory on the way there.
     pub fn look_again<'a>(&mut self, places: impl Iterator<Item = &'a Place>) {
         self.names.at(self.races.now.load(Relaxed));
-        let dirs: HashSet<&[u8]> = places.flat_map(|place| [&place.name[..], split(&place.name).0]).collect();
+        let mut dirs = HashSet::new();
+        for at in places.flat_map(|place| std::iter::once(&place.name).chain(&place.by)) {
+            // Where one is among them, all above it are.
+            ups(at).take_while(|up| dirs.insert(*up)).for_each(drop);
+        }
         dirs.into_iter().for_each(|dir| self.names.look_again(dir));
         self.note_strangers();
     }
@@ -189,6 +219,13 @@ impl Owned {
             }
         }
         self.names.place(path, follow)
+    }
+
+    /// The call gives the directory at this path other rights or another time.
+    pub fn stamps_dir(&mut self, path: &[u8]) {
+        let name = self.place(path, true).name;
+        self.names.stamps(&name);
+        self.note_strangers();
     }
 
     /// The call can turn what is at this path ([`Names::turns`]).
@@ -512,13 +549,13 @@ mod tests {
     fn a_directory_that_is_only_younger_is_another_one_only_below_what_the_work_made() {
         let mut owned = Owned::default();
         owned.make(b"/made", Doer { span: 7, program: UNKNOWN }, true, false);
-        let mut is_said = |dir: &[u8], is_only_younger| {
-            owned.names.swapped.push(Swapped { dir: dir.to_vec(), seen: 1, is_only_younger });
+        let mut is_said = |dir: &[u8], how| {
+            owned.names.swapped.push(Swapped { dir: dir.to_vec(), seen: 1, how });
             owned.note_strangers();
             owned.races.has(dir)
         };
-        assert!(!is_said(b"/there", true));
-        assert!(is_said(b"/there", false));
-        assert!(is_said(b"/made/sub", true));
+        assert!(!is_said(b"/there", How::Younger));
+        assert!(is_said(b"/there", How::Another));
+        assert!(is_said(b"/made/sub", How::Younger));
     }
 }
