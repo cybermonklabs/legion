@@ -13,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -24,6 +25,10 @@ import (
 )
 
 const sessionsRepo = "example-org/example-sessions"
+
+// hubRetention stands for the copy stream's 12-hour age on a test hub: long enough for the intake to
+// read a message it was running for, short enough to wait out.
+const hubRetention = 3 * time.Second
 
 type recordingSource struct {
 	Source
@@ -52,7 +57,7 @@ type ciHub struct {
 	conn   *nats.Conn
 }
 
-func ciEventsHub(t *testing.T) *ciHub {
+func ciCopiesHub(t *testing.T) *ciHub {
 	t.Helper()
 	url := testnats.URL(t)
 	return &ciHub{client: bustest.Client(t, url), conn: testnats.Connect(t, url)}
@@ -70,19 +75,22 @@ func changeKeys(changes []reconcile.Change) []changeKey {
 
 func (h *ciHub) provision(t *testing.T, repositories ...string) []changeKey {
 	t.Helper()
-	return h.provisionKeeping(t, 0, repositories...)
+	return h.provisionAging(t, 0, repositories...)
 }
 
-func (h *ciHub) provisionKeeping(t *testing.T, messages int64, repositories ...string) []changeKey {
+// provisionAging applies the copy stream's row with one copy, a small byte limit and, where age is
+// positive, that age in place of its 12 hours (and a duplicate window no longer), and of its
+// consumers the hosted CI durable alone.
+func (h *ciHub) provisionAging(t *testing.T, age time.Duration, repositories ...string) []changeKey {
 	t.Helper()
 	for _, store := range topology.DeclaredFor(repositories) {
-		if store.Name() != topology.CIEventsStream {
+		if store.Name() != topology.CICopiesStream {
 			continue
 		}
 		stream := *store.Stream
 		stream.Replicas, stream.MaxBytes = 1, 1<<20
-		if messages > 0 {
-			stream.MaxMsgs = messages
+		if age > 0 {
+			stream.MaxAge, stream.Duplicates = age, min(stream.Duplicates, age)
 		}
 		store.Stream = &stream
 		store.Consumers = slices.DeleteFunc(slices.Clone(store.Consumers), func(c topology.Consumer) bool {
@@ -94,7 +102,7 @@ func (h *ciHub) provisionKeeping(t *testing.T, messages int64, repositories ...s
 		}
 		return changeKeys(changes)
 	}
-	t.Fatalf("DeclaredFor(%q) holds no row %s", repositories, topology.CIEventsStream)
+	t.Fatalf("DeclaredFor(%q) holds no row %s", repositories, topology.CICopiesStream)
 	return nil
 }
 
@@ -133,7 +141,7 @@ func (h *ciHub) publish(t *testing.T, data []byte) uint64 {
 
 func (h *ciHub) durable(t *testing.T) bus.CIConsumerState {
 	t.Helper()
-	state, err := h.client.CIConsumerInfoOn(t.Context(), topology.CIEventsStream, topology.HostedCIDurable)
+	state, err := h.client.CIConsumerInfoOn(t.Context(), topology.CICopiesStream, topology.HostedCIDurable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +150,7 @@ func (h *ciHub) durable(t *testing.T) bus.CIConsumerState {
 
 func (h *ciHub) stream(t *testing.T) bus.NotificationStreamState {
 	t.Helper()
-	state, err := h.client.CIStreamInfo(t.Context(), topology.CIEventsStream)
+	state, err := h.client.CIStreamInfo(t.Context(), topology.CICopiesStream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +162,15 @@ func (h *ciHub) awaitAckFloor(t *testing.T, seq uint64) bus.CIConsumerState {
 	return testwait.Until(t, "the durable's ack floor to reach the last fetched message", func() (bus.CIConsumerState, bool) {
 		state := h.durable(t)
 		return state, state.AckFloorStreamSeq >= seq
+	})
+}
+
+// awaitAged waits for the stream to drop every message to seq by its age.
+func (h *ciHub) awaitAged(t *testing.T, seq uint64) bus.NotificationStreamState {
+	t.Helper()
+	return testwait.Until(t, "the stream to drop message "+strconv.FormatUint(seq, 10)+" by its age", func() (bus.NotificationStreamState, bool) {
+		state := h.stream(t)
+		return state, state.FirstSeq > seq
 	})
 }
 
@@ -169,9 +186,9 @@ func stepUntilFetched(t *testing.T, intake *Intake, source *recordingSource, n i
 
 func TestOnAHubTheIntakeServesTheProvisionedFiltersGrantedRepositoriesAlone(t *testing.T) {
 	t.Parallel()
-	hub := ciEventsHub(t)
+	hub := ciCopiesHub(t)
 	db := openPool(t)
-	if changes := hub.provision(t); !slices.Equal(changes, []changeKey{{stream: topology.CIEventsStream}}) {
+	if changes := hub.provision(t); !slices.Equal(changes, []changeKey{{stream: topology.CICopiesStream}}) {
 		t.Fatalf("the provisioner naming no repository made %v, want the stream alone", changes)
 	}
 	intake, source, registry := hub.intake(t, db, exampleRepo, sessionsRepo)
@@ -181,11 +198,11 @@ func TestOnAHubTheIntakeServesTheProvisionedFiltersGrantedRepositoriesAlone(t *t
 	before := hub.publish(t, runMessage(t, "d-before", exampleRepo, exampleRun(30000000, 1, "completed", "success")))
 
 	made := hub.provision(t, exampleRepo)
-	if want := []changeKey{{stream: topology.CIEventsStream, consumer: topology.HostedCIDurable}}; !slices.Equal(made, want) {
+	if want := []changeKey{{stream: topology.CICopiesStream, consumer: topology.HostedCIDurable}}; !slices.Equal(made, want) {
 		t.Fatalf("the provisioner naming %s made %v, want %v", exampleRepo, made, want)
 	}
 	durable := hub.durable(t)
-	want := []string{"notifications.ci.example-org.example-repo.workflow_job", "notifications.ci.example-org.example-repo.workflow_run"}
+	want := []string{"envoy.ci.copies.example-org.example-repo.workflow_job.*", "envoy.ci.copies.example-org.example-repo.workflow_run.*"}
 	if got := slices.Sorted(slices.Values(durable.Config.FilterSubjects)); !durable.Exists || !slices.Equal(got, want) || durable.Config.FilterSubject != "" {
 		t.Fatalf("the hub's durable = %+v, want one over exactly %q", durable, want)
 	}
@@ -223,7 +240,7 @@ func TestOnAHubTheIntakeServesTheProvisionedFiltersGrantedRepositoriesAlone(t *t
 
 func TestOnAHubARepositoryTheProvisionerAddsKeepsTheDurablesPositionAndIsCoveredFromThen(t *testing.T) {
 	t.Parallel()
-	hub := ciEventsHub(t)
+	hub := ciCopiesHub(t)
 	db := openPool(t)
 	hub.provision(t, exampleRepo)
 	first, firstSource, registry := hub.intake(t, db, exampleRepo, sessionsRepo)
@@ -235,7 +252,7 @@ func TestOnAHubARepositoryTheProvisionerAddsKeepsTheDurablesPositionAndIsCovered
 	before := hub.awaitAckFloor(t, acked)
 	during := hub.publish(t, runMessage(t, "d-during", exampleRepo, exampleRun(30000002, 1, "completed", "success")))
 
-	if changes, want := hub.provision(t, exampleRepo, sessionsRepo), []changeKey{{topology.CIEventsStream, topology.HostedCIDurable, "filter_subject"}}; !slices.Equal(changes, want) {
+	if changes, want := hub.provision(t, exampleRepo, sessionsRepo), []changeKey{{topology.CICopiesStream, topology.HostedCIDurable, "filter_subject"}}; !slices.Equal(changes, want) {
 		t.Fatalf("the provisioner naming a second repository changed %v, want %v", changes, want)
 	}
 	updated := hub.durable(t)
@@ -279,11 +296,14 @@ func TestOnAHubARepositoryTheProvisionerAddsKeepsTheDurablesPositionAndIsCovered
 	}
 }
 
-func TestOnAHubAQuietDurableCountsNoLossWhileTheStreamDropsAnotherRepositorysMessages(t *testing.T) {
+// The copy stream drops a message only by its age (12 hours, and new messages refused when it is
+// full). A durable that holds nothing counts no loss while the stream ages out another repository's
+// messages.
+func TestOnAHubAQuietDurableCountsNoLossWhileTheStreamAgesOutAnotherRepositorysMessages(t *testing.T) {
 	t.Parallel()
-	hub := ciEventsHub(t)
+	hub := ciCopiesHub(t)
 	db := openPool(t)
-	hub.provisionKeeping(t, 3, exampleRepo)
+	hub.provisionAging(t, hubRetention, exampleRepo)
 	intake, source, _ := hub.intake(t, db, exampleRepo)
 	applied := hub.publish(t, runMessage(t, "d-applied", exampleRepo, exampleRun(30000001, 1, "completed", "success")))
 	stepUntilFetched(t, intake, source, 1)
@@ -292,12 +312,17 @@ func TestOnAHubAQuietDurableCountsNoLossWhileTheStreamDropsAnotherRepositorysMes
 		t.Fatal(err)
 	}
 	since := readCoverage(t, db).since
-	const reads = 12
+	const reads = 6
+	var others []uint64
 	for n := range reads {
-		hub.publish(t, runMessage(t, "d-other-"+strconv.Itoa(n), sessionsRepo, exampleRun(30000100+int64(n), 1, "completed", "success")))
+		others = append(others, hub.publish(t, runMessage(t, "d-other-"+strconv.Itoa(n), sessionsRepo, exampleRun(30000100+int64(n), 1, "completed", "success"))))
 		if err := intake.step(t.Context()); err != nil {
 			t.Fatal(err)
 		}
+	}
+	hub.awaitAged(t, others[len(others)-1])
+	if err := intake.step(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	stream, durable := hub.stream(t), hub.durable(t)
 	if stream.FirstSeq <= durable.AckFloorStreamSeq+1 || durable.NumPending != 0 || durable.NumAckPending != 0 {
@@ -305,7 +330,7 @@ func TestOnAHubAQuietDurableCountsNoLossWhileTheStreamDropsAnotherRepositorysMes
 			stream.FirstSeq, durable.AckFloorStreamSeq, durable.NumPending, durable.NumAckPending)
 	}
 	if n := countHoles(t, db, "stream_loss"); n != 0 {
-		t.Errorf("the intake counted %d stream losses while the stream dropped only another repository's messages, want none", n)
+		t.Errorf("the intake counted %d stream losses while the stream aged out only another repository's messages, want none", n)
 	}
 	if row := readCoverage(t, db); !row.since.Equal(since) {
 		t.Errorf("coverage since %s after %d reads, want %s kept", row.since, reads, since)
@@ -315,13 +340,41 @@ func TestOnAHubAQuietDurableCountsNoLossWhileTheStreamDropsAnotherRepositorysMes
 	}
 }
 
-func TestOnAHubMessagesTheStreamDropsBeforeTheIntakeReadsThemAreOneLoss(t *testing.T) {
+func hubFacts(t *testing.T, db DB, runID int64) Facts {
+	t.Helper()
+	request := runRequest()
+	request.RunID = runID
+	facts, err := ReadFacts(t.Context(), db, readerCaller(t), request, clock.Real())
+	if err != nil {
+		t.Fatalf("ReadFacts of run %d: %v", runID, err)
+	}
+	return facts
+}
+
+// ENVOY_CI_COPIES keeps a message 12 hours and then drops it. An intake that reads nothing for
+// longer than that (here, longer than hubRetention) finds the drop as one loss of every repository
+// when it next runs, starts its coverage again then, and stores none of the dropped deliveries. The
+// facts route then answers unknown for each object the window held, and never pending or terminal:
+// not_seen for a run none of whose deliveries the intake read, and outside_coverage for a run it read
+// in progress whose completion the stream dropped. The route reads PostgreSQL alone and this package
+// holds no GitHub client, so an unknown answer leaves each such object to the caller's own read of
+// it, the one GitHub read per missed object of the 12-hour decision
+// (dispatch://INFRA-3663/ask/b4cc56c7-e2ce-4ac4-ab23-bcf38799cb13). A run published after the loss
+// reads terminal again.
+func TestOnAHubAWindowOlderThanTheCopyStreamsRetentionIsOneLossAndEachObjectInItReadsUnknown(t *testing.T) {
 	t.Parallel()
-	hub := ciEventsHub(t)
+	const runningRun, unreadRun, laterRun = 30000020, 30000021, 30000022
+	hub := ciCopiesHub(t)
 	db := openPool(t)
-	hub.provisionKeeping(t, 3, exampleRepo)
+	hub.provisionAging(t, hubRetention, exampleRepo)
 	intake, source, _ := hub.intake(t, db, exampleRepo)
-	applied := hub.publish(t, runMessage(t, "d-applied", exampleRepo, exampleRun(30000001, 1, "completed", "success")))
+	if err := intake.step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().UTC().Format(time.RFC3339Nano)
+	running := exampleRun(runningRun, 1, "in_progress", "")
+	running["run_started_at"] = started
+	applied := hub.publish(t, runMessage(t, "d-running", exampleRepo, running))
 	stepUntilFetched(t, intake, source, 1)
 	hub.awaitAckFloor(t, applied)
 	if err := intake.step(t.Context()); err != nil {
@@ -331,32 +384,48 @@ func TestOnAHubMessagesTheStreamDropsBeforeTheIntakeReadsThemAreOneLoss(t *testi
 	if n := countHoles(t, db, "stream_loss"); n != 0 {
 		t.Fatalf("control: %d stream losses before the intake stopped reading, want none", n)
 	}
-	var dropped []uint64
-	for n := range 2 {
-		dropped = append(dropped, hub.publish(t, runMessage(t, "d-dropped-"+strconv.Itoa(n), exampleRepo, exampleRun(30000010+int64(n), 1, "completed", "success"))))
+	if facts := hubFacts(t, db, runningRun); facts.State != StatePending {
+		t.Fatalf("control: before the window run %d reads %+v, want pending", runningRun, facts)
 	}
-	for n := range 3 {
-		hub.publish(t, runMessage(t, "d-other-"+strconv.Itoa(n), sessionsRepo, exampleRun(30000100+int64(n), 1, "completed", "success")))
+
+	completed := exampleRun(runningRun, 1, "completed", "success")
+	completed["run_started_at"] = started
+	dropped := []uint64{
+		hub.publish(t, runMessage(t, "d-running-done", exampleRepo, completed)),
+		hub.publish(t, runMessage(t, "d-unread", exampleRepo, exampleRun(unreadRun, 1, "completed", "success"))),
 	}
-	if stream := hub.stream(t); stream.FirstSeq <= dropped[len(dropped)-1] {
-		t.Fatalf("control: the stream's first message is %d, want it past the dropped %v", stream.FirstSeq, dropped)
-	}
+	hub.awaitAged(t, dropped[len(dropped)-1])
 	restarted := time.Now()
-	for range 5 {
+	for range 3 {
 		if err := intake.step(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if n := countHoles(t, db, "stream_loss"); n != 1 {
-		t.Errorf("the stream dropped %v before the intake read them, and the intake counted %d losses; want 1", dropped, n)
+		t.Errorf("the stream aged out %v before the intake read them, and the intake counted %d losses; want 1", dropped, n)
 	}
 	if row := readCoverage(t, db); !row.since.After(created) || row.since.Before(restarted.Add(-time.Second)) {
 		t.Errorf("coverage since %s, want it again from when the intake found the loss, after %s", row.since, restarted)
 	}
 	if got := source.seqs(); !slices.Equal(got, []uint64{applied}) {
-		t.Errorf("the durable delivered %v, want %d alone: the stream dropped %v", got, applied, dropped)
+		t.Errorf("the durable delivered %v, want %d alone: the stream aged out %v", got, applied, dropped)
 	}
 	if n := countRows(t, db, "hosted_ci_runs"); n != 1 {
 		t.Errorf("hosted_ci_runs holds %d rows, want the run read before the loss alone", n)
+	}
+	for _, want := range []struct {
+		run    int64
+		reason string
+	}{{runningRun, ReasonOutsideCoverage}, {unreadRun, ReasonNotSeen}} {
+		if facts := hubFacts(t, db, want.run); facts.State != StateUnknown || facts.Reason != want.reason {
+			t.Errorf("after the window run %d reads %+v, want unknown/%s", want.run, facts, want.reason)
+		}
+	}
+
+	later := hub.publish(t, runMessage(t, "d-later", exampleRepo, exampleRun(laterRun, 1, "completed", "success")))
+	stepUntilFetched(t, intake, source, 2)
+	hub.awaitAckFloor(t, later)
+	if facts := hubFacts(t, db, laterRun); facts.State != StateTerminal {
+		t.Errorf("control: run %d, published after the loss, reads %+v, want terminal", laterRun, facts)
 	}
 }

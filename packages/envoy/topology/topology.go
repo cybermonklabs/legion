@@ -51,13 +51,13 @@ const (
 	CICopiesSubjects    = cievidence.CopiesSubjects
 	CIReceiptsStream    = cievidence.ReceiptsStream
 	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
-	// HostedCIDurable is Dispatch's durable pull consumer of CIEventsStream, which the topology
+	// HostedCIDurable is Dispatch's durable pull consumer of CICopiesStream, which the topology
 	// provisioner makes where a deployment names repositories (DeclaredFor), and Dispatch binds and
 	// never creates, changes or deletes.
 	HostedCIDurable = "dispatch-hosted-ci"
 	// HostedCIRepositoriesEnv is the topology provisioner's input of the repositories, as
-	// comma-separated lower-case owner/name, whose workflow runs and jobs HostedCIDurable delivers
-	// (DeclaredFor).
+	// comma-separated lower-case owner/name, whose workflow run and job copies HostedCIDurable
+	// delivers (DeclaredFor).
 	HostedCIRepositoriesEnv = "ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES"
 	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
 	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
@@ -353,9 +353,12 @@ func Declared() []Store {
 	}
 }
 
-// HostedCIFilterSubjects are CIEventsStream's subjects of each owner/name repository's workflow
-// runs and jobs (contracts.GithubCISubject), sorted, each once. contracts.GithubCISubject sanitizes
-// each segment, so none is a wildcard. A value that is not owner/name gives none.
+// HostedCIFilterSubjects are CICopiesStream's subjects of each owner/name repository's workflow run
+// and job copies, sorted, each once: the stream's prefix, the repository's owner and name each one
+// segment as GitHub's lane spells them (contracts.GithubRepositoryPrefix), the event, and a wildcard
+// for the delivery's one action token (contracts.GithubCICopySubject,
+// contracts.GitHubCICopyReferenceStreamSubject). The owner and name are sanitized, so neither is a
+// wildcard. A value that is not owner/name gives none.
 func HostedCIFilterSubjects(repositories []string) []string {
 	var subjects []string
 	for _, repository := range repositories {
@@ -363,9 +366,8 @@ func HostedCIFilterSubjects(repositories []string) []string {
 		if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
 			continue
 		}
-		subjects = append(subjects,
-			contracts.GithubCISubject(owner, repo, contracts.GithubWorkflowRun),
-			contracts.GithubCISubject(owner, repo, contracts.GithubWorkflowJob))
+		named := cievidence.CopiesSubjectPrefix + strings.TrimPrefix(contracts.GithubRepositoryPrefix(owner, repo), contracts.GithubTopicPrefix)
+		subjects = append(subjects, named+"."+contracts.GithubWorkflowRun+".*", named+"."+contracts.GithubWorkflowJob+".*")
 	}
 	slices.Sort(subjects)
 	return slices.Compact(subjects)
@@ -398,7 +400,7 @@ func HostedCIConsumer(repositories []string) (Consumer, bool) {
 }
 
 // DeclaredFor is the table the topology provisioner applies and checks for a deployment that names
-// repositories (HostedCIRepositoriesEnv): Declared, with HostedCIConsumer on the CIEventsStream row
+// repositories (HostedCIRepositoriesEnv): Declared, with HostedCIConsumer on the CICopiesStream row
 // where repositories give a subject.
 func DeclaredFor(repositories []string) []Store {
 	table := Declared()
@@ -407,7 +409,7 @@ func DeclaredFor(repositories []string) []Store {
 		return table
 	}
 	for i := range table {
-		if table[i].Name() == CIEventsStream {
+		if table[i].Name() == CICopiesStream {
 			table[i].Consumers = append(slices.Clone(table[i].Consumers), consumer)
 		}
 	}
@@ -415,7 +417,7 @@ func DeclaredFor(repositories []string) []Store {
 }
 
 // ProvisionedDurables are the names of the durables the topology provisioner may make on store,
-// whatever repositories a deployment names: each the store declares, then on CIEventsStream
+// whatever repositories a deployment names: each the store declares, then on CICopiesStream
 // HostedCIDurable, which DeclaredFor adds. The provisioner's grant reaches these names and its
 // listing prints them.
 func ProvisionedDurables(store Store) []string {
@@ -423,7 +425,7 @@ func ProvisionedDurables(store Store) []string {
 	for _, consumer := range store.Consumers {
 		names = append(names, consumer.Config.Durable)
 	}
-	if store.Name() == CIEventsStream && !slices.Contains(names, HostedCIDurable) {
+	if store.Name() == CICopiesStream && !slices.Contains(names, HostedCIDurable) {
 		names = append(names, HostedCIDurable)
 	}
 	return names

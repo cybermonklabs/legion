@@ -279,13 +279,13 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 }
 
 // With ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES naming two repositories, check names Dispatch's hosted
-// CI durable missing, and apply makes it after ClickHouse's durable with those repositories' runs
-// and jobs alone, after which check finds nothing. With the variable then empty, apply sends no
+// CI durable missing, and apply makes it on the CI copy stream after that stream's dispatch-ci with
+// those repositories' run and job copies alone, after which check finds nothing. With the variable then empty, apply sends no
 // write, check finds no difference, and the durable stays.
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod; t.Setenv.
 func TestTopologyApplyAndCheckReadTheHostedCIRepositories(t *testing.T) {
-	const hostedMissing = "consumer dispatch-hosted-ci on stream ENVOY_CI_EVENTS is missing"
+	const hostedMissing = "consumer dispatch-hosted-ci on stream ENVOY_CI_COPIES is missing"
 	repositories := []string{"example-org/example-repo", "example-org/second-repo"}
 	t.Setenv(topology.HostedCIRepositoriesEnv, "example-org/example-repo,example-org/second-repo")
 	h := startHub(t, calloutBinary(t), false, "")
@@ -295,13 +295,13 @@ func TestTopologyApplyAndCheckReadTheHostedCIRepositories(t *testing.T) {
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	made := madeLines()
-	at := slices.Index(made, "made consumer clickhouse-ci on stream ENVOY_CI_EVENTS")
+	at := slices.Index(made, "made consumer dispatch-ci on stream ENVOY_CI_COPIES")
 	require.GreaterOrEqual(t, at, 0)
-	require.Equal(t, slices.Insert(made, at+1, "made consumer dispatch-hosted-ci on stream ENVOY_CI_EVENTS"), lines(stdout.String()))
+	require.Equal(t, slices.Insert(made, at+1, "made consumer dispatch-hosted-ci on stream ENVOY_CI_COPIES"), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	h.settle(t)
-	testnats.AwaitConsumerCopies(t, h.admin, topology.CIEventsStream, topology.HostedCIDurable, 3)
-	info, err := h.admin.ConsumerInfo(topology.CIEventsStream, topology.HostedCIDurable, nats.Context(testwait.Context(t)))
+	testnats.AwaitConsumerCopies(t, h.admin, topology.CICopiesStream, topology.HostedCIDurable, 3)
+	info, err := h.admin.ConsumerInfo(topology.CICopiesStream, topology.HostedCIDurable, nats.Context(testwait.Context(t)))
 	require.NoError(t, err)
 	require.Len(t, info.Config.FilterSubjects, 4)
 	require.Equal(t, topology.HostedCIFilterSubjects(repositories), info.Config.FilterSubjects)
@@ -318,7 +318,7 @@ func TestTopologyApplyAndCheckReadTheHostedCIRepositories(t *testing.T) {
 	}
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "apply naming no repository must send no write")
-	_, err = h.admin.ConsumerInfo(topology.CIEventsStream, topology.HostedCIDurable, nats.Context(testwait.Context(t)))
+	_, err = h.admin.ConsumerInfo(topology.CICopiesStream, topology.HostedCIDurable, nats.Context(testwait.Context(t)))
 	require.NoError(t, err, "apply naming no repository must leave the hosted CI durable")
 }
 

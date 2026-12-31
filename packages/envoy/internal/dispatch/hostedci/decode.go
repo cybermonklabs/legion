@@ -4,26 +4,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// Decode reads one message of the CI events stream: the envelope the webhook listener's CI lane
-// publishes, whose payload is GitHub's whole workflow_run or workflow_job body or, where the listener
-// left the body out, its marker. The repository is the body's repository.full_name as GitHub names
-// it, in its case; the delivery id is the envelope's source event id. It refuses any other event and a run or job
-// without its id, attempt or status.
+// Decode reads one message of the CI copy stream: the copy the webhook listener stores of one
+// workflow_run or workflow_job delivery on GitHub's lane (contracts.GithubCICopy), whose payload is
+// GitHub's whole body or, where the hub could not take the body whole, its marker
+// (contracts.GithubCICopyMarker). The event is the copy's topic's event token. The repository is the
+// body's repository.full_name as GitHub names it, in its case; the delivery id is the envelope's
+// source event id. It refuses any other topic or event and a run or job without its id, attempt or
+// status.
 func Decode(data []byte) (Delivery, error) {
 	envelope, err := listenerwire.DecodeEnvelope(data)
 	if err != nil {
 		return Delivery{}, fmt.Errorf("hostedci: read the envelope: %w", err)
 	}
-	event := envelope.Topic[strings.LastIndexByte(envelope.Topic, '.')+1:]
+	event := copyEvent(envelope.Topic)
 	if event != contracts.GithubWorkflowRun && event != contracts.GithubWorkflowJob {
-		return Delivery{}, fmt.Errorf("hostedci: the topic %q carries no workflow run or job", envelope.Topic)
+		return Delivery{}, fmt.Errorf("hostedci: the topic %q is no copy of a workflow run or job", envelope.Topic)
 	}
 	delivery := Delivery{Event: event, DeliveryID: envelope.SourceEventID}
 	var marker contracts.GithubCIMarker
@@ -102,6 +106,18 @@ type ciBody struct {
 		StartedAt   string `json:"started_at"`
 		CompletedAt string `json:"completed_at"`
 	} `json:"workflow_job"`
+}
+
+// copyEvent is the event token of topic, a copy's subject on the CI copy stream:
+// cievidence.CopiesSubjectPrefix, the owner, the name, the event and the delivery's action, each one
+// segment (contracts.GitHubCICopyReferenceStreamSubject). It is "" for any other topic.
+func copyEvent(topic string) string {
+	rest, ok := strings.CutPrefix(topic, cievidence.CopiesSubjectPrefix)
+	tokens := strings.Split(rest, ".")
+	if !ok || len(tokens) != 4 || slices.Contains(tokens, "") {
+		return ""
+	}
+	return tokens[2]
 }
 
 func optionalTime(value string) (*time.Time, error) {

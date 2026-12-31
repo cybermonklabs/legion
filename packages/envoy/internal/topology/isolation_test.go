@@ -178,7 +178,6 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_envoy_privacy_answer"},
 		{Stream: topology.CIEventsStream},
 		{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable},
-		{Stream: topology.CIEventsStream, Consumer: topology.HostedCIDurable},
 		{Stream: "ENVOY_INTAKE_DELIVERIES"},
 		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-github"},
 		{Stream: "ENVOY_INTAKE_DELIVERIES", Consumer: "envoy-intake-slack"},
@@ -190,6 +189,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_envoy_waiting_items"},
 		{Stream: "ENVOY_CI_COPIES"},
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
+		{Stream: topology.CICopiesStream, Consumer: topology.HostedCIDurable},
 		{Stream: "ENVOY_CI_RECEIPTS"},
 		{Stream: "ENVOY_CI_RECEIPTS", Consumer: "dispatch-ci-receipts"},
 	}, changes)

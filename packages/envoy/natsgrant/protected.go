@@ -225,7 +225,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.DispatchCINotificationsDurable, consumerDispatchReader, "", 0)
 	pc.addOn(topology.CICopiesStream, bus.DispatchCIDurable, consumerProvisioned, "", 0)
 	pc.addOn(topology.CIReceiptsStream, cievidence.ReceiptsDurable, consumerProvisioned, "", 0)
-	pc.addOn(topology.CIEventsStream, topology.HostedCIDurable, consumerProvisioned, "", 0)
+	pc.addOn(topology.CICopiesStream, topology.HostedCIDurable, consumerProvisioned, "", 0)
 	pc.add(bus.DispatchMergeBotRunnerDurable, consumerDispatchReader, "", 0)
 	pc.add(bus.ListenerCIRepairsDurable, consumerCIRepairs, "", 0)
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)

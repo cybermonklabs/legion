@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/hosted-ci/facts", Caller: core.Caller{Kind: core.CallerHostedCI}, Versions: core.OnlyV2,
 		Sight: core.SightDeployment,
 		Description: "Read the stored outcome of one workflow run attempt, or of one job of it, as Dispatch's hosted CI worker copied it " +
-			"from the CI events stream: terminal only for a completed delivery of that exact run, attempt and job, with no conflict, " +
+			"from the CI copy stream: terminal only for a completed delivery of that exact run, attempt and job, with no conflict, " +
 			"no mismatch and no newer attempt; pending while it may still complete; and unknown, with a reason, for what the copy's " +
 			"coverage cannot vouch for. wait_seconds, 0 to 10, reads again every 200 ms until the answer is terminal or the wait ends. " +
 			"Dispatch reads no GitHub API for it. " + hostedCIAdmissionText + " A repository the caller's grant does not read is " +

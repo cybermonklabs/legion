@@ -161,20 +161,21 @@ func hostedCIConsumer(t *testing.T, repositories ...string) topology.Consumer {
 		t.Fatalf("DeclaredFor(%q) declares %d consumers named %s, want one", repositories, len(found), hostedCIDurable)
 	}
 	for _, store := range table {
-		if store.Name() == topology.CIEventsStream {
+		if store.Name() == topology.CICopiesStream {
 			names := topology.ProvisionedDurables(store)
-			if !slices.Equal(names, []string{"clickhouse-ci", hostedCIDurable}) {
-				t.Fatalf("DeclaredFor(%q) declares %q on %s, want clickhouse-ci then %s", repositories, names, topology.CIEventsStream, hostedCIDurable)
+			if !slices.Equal(names, []string{"dispatch-ci", hostedCIDurable}) {
+				t.Fatalf("DeclaredFor(%q) declares %q on %s, want dispatch-ci then %s", repositories, names, topology.CICopiesStream, hostedCIDurable)
 			}
 		}
 	}
 	return found[0]
 }
 
-// The table a deployment applies holds Dispatch's hosted CI durable on the CI events stream, with
-// the workflow runs and jobs of the repositories it names alone, each once, sorted and never a
-// wildcard, from the messages stored after it is made: the stream holds up to 72 hours of whole
-// GitHub bodies, which a new durable must not read again. Its owner and source name decision v2.
+// The table a deployment applies holds Dispatch's hosted CI durable on the CI copy stream, with
+// the workflow run and job copies of the repositories it names alone, each once, sorted, with a
+// wildcard for the delivery's action token alone, from the messages stored after it is made: the
+// stream holds up to 12 hours of whole GitHub bodies, which a new durable must not read again. Its
+// owner and source name decision v2.
 func TestTheHostedCIDurableIsDeclaredForTheNamedRepositoriesAlone(t *testing.T) {
 	t.Parallel()
 	consumer := hostedCIConsumer(t, "example-org/example-repo", "example-org/other.repo", "example-org/example-repo")
@@ -187,10 +188,10 @@ func TestTheHostedCIDurableIsDeclaredForTheNamedRepositoriesAlone(t *testing.T) 
 		MaxAckPending: 1000,
 		AckWait:       60 * time.Second,
 		FilterSubjects: []string{
-			"notifications.ci.example-org.example-repo.workflow_job",
-			"notifications.ci.example-org.example-repo.workflow_run",
-			"notifications.ci.example-org.other_repo.workflow_job",
-			"notifications.ci.example-org.other_repo.workflow_run",
+			"envoy.ci.copies.example-org.example-repo.workflow_job.*",
+			"envoy.ci.copies.example-org.example-repo.workflow_run.*",
+			"envoy.ci.copies.example-org.other_repo.workflow_job.*",
+			"envoy.ci.copies.example-org.other_repo.workflow_run.*",
 		},
 	}
 	if !reflect.DeepEqual(consumer.Config, want) {
@@ -201,10 +202,10 @@ func TestTheHostedCIDurableIsDeclaredForTheNamedRepositoriesAlone(t *testing.T) 
 		t.Errorf("%s has owner %q and source %q, want dispatch://INFRA-3663 and %q", hostedCIDurable, consumer.Owner, consumer.Source, source)
 	}
 	if got := topology.HostedCIFilterSubjects([]string{"example-*/example->", "example-org/example-repo"}); !slices.Equal(got, []string{
-		"notifications.ci.example-_.example-_.workflow_job",
-		"notifications.ci.example-_.example-_.workflow_run",
-		"notifications.ci.example-org.example-repo.workflow_job",
-		"notifications.ci.example-org.example-repo.workflow_run",
+		"envoy.ci.copies.example-_.example-_.workflow_job.*",
+		"envoy.ci.copies.example-_.example-_.workflow_run.*",
+		"envoy.ci.copies.example-org.example-repo.workflow_job.*",
+		"envoy.ci.copies.example-org.example-repo.workflow_run.*",
 	}) {
 		t.Errorf("HostedCIFilterSubjects of a wildcard name = %q, want its segments sanitized", got)
 	}
@@ -226,16 +227,20 @@ func TestNoTableWithoutARepositoryHoldsTheHostedCIDurable(t *testing.T) {
 	if found := hostedCIConsumers(topology.Declared()); len(found) != 0 {
 		t.Errorf("Declared() declares %d %s, want none", len(found), hostedCIDurable)
 	}
-	if names := topology.ProvisionedDurables(rowNamed(t, topology.CIEventsStream)); !slices.Equal(names, []string{"clickhouse-ci", hostedCIDurable}) {
-		t.Errorf("ProvisionedDurables of %s = %q, want clickhouse-ci and %s", topology.CIEventsStream, names, hostedCIDurable)
+	if names := topology.ProvisionedDurables(rowNamed(t, topology.CICopiesStream)); !slices.Equal(names, []string{"dispatch-ci", hostedCIDurable}) {
+		t.Errorf("ProvisionedDurables of %s = %q, want dispatch-ci and %s", topology.CICopiesStream, names, hostedCIDurable)
+	}
+	if names := topology.ProvisionedDurables(rowNamed(t, topology.CIEventsStream)); slices.Contains(names, hostedCIDurable) {
+		t.Errorf("ProvisionedDurables of %s = %q, want no %s: the hosted durable reads no CI lane", topology.CIEventsStream, names, hostedCIDurable)
 	}
 	if names := topology.ProvisionedDurables(rowNamed(t, topology.MeasureStream)); slices.Contains(names, hostedCIDurable) {
 		t.Errorf("ProvisionedDurables of %s = %q, want no %s", topology.MeasureStream, names, hostedCIDurable)
 	}
 }
 
-// The durable delivers the named repositories' runs and jobs stored after it is made, in stream
-// order, and nothing stored before it, of another kind or of another repository.
+// The durable delivers the named repositories' run and job copies stored after it is made, in
+// stream order, and nothing stored before it, of another kind, of another repository or with more
+// than one token after the event.
 func TestTheHostedCIDurableDeliversOnlyTheNamedRunsAndJobsStoredAfterItIsMade(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
@@ -245,34 +250,35 @@ func TestTheHostedCIDurableDeliversOnlyTheNamedRunsAndJobsStoredAfterItIsMade(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream := rowNamed(t, topology.CIEventsStream).Config()
+	stream := rowNamed(t, topology.CICopiesStream).Config()
 	stream.Replicas, stream.MaxBytes = 1, 1<<20
 	if _, err := js.AddStream(&stream); err != nil {
 		t.Fatal(err)
 	}
 	publish := func(subject string) {
 		t.Helper()
-		if _, err := js.Publish(subject, []byte(subject), nats.ExpectStream(topology.CIEventsStream)); err != nil {
+		if _, err := js.Publish(subject, []byte(subject), nats.ExpectStream(topology.CICopiesStream)); err != nil {
 			t.Fatalf("publish %s: %v", subject, err)
 		}
 	}
-	publish("notifications.ci.example-org.example-repo.workflow_job")
+	publish("envoy.ci.copies.example-org.example-repo.workflow_job.completed")
 	config := hostedCIConsumer(t, "example-org/example-repo", "example-org/second-repo").Config
 	config.Replicas = 1
-	if _, err := js.AddConsumer(topology.CIEventsStream, &config); err != nil {
+	if _, err := js.AddConsumer(topology.CICopiesStream, &config); err != nil {
 		t.Fatalf("make %s: %v", hostedCIDurable, err)
 	}
 	after := []string{
-		"notifications.ci.example-org.example-repo.check_run",
-		"notifications.ci.example-org.example-repo.workflow_run",
-		"notifications.ci.example-org.other-repo.workflow_run",
-		"notifications.ci.other-org.example-repo.workflow_job",
-		"notifications.ci.example-org.second-repo.workflow_job",
+		"envoy.ci.copies.example-org.example-repo.check_run.completed",
+		"envoy.ci.copies.example-org.example-repo.workflow_run.completed",
+		"envoy.ci.copies.example-org.other-repo.workflow_run.completed",
+		"envoy.ci.copies.other-org.example-repo.workflow_job.queued",
+		"envoy.ci.copies.example-org.example-repo.workflow_run.completed.extra",
+		"envoy.ci.copies.example-org.second-repo.workflow_job.queued",
 	}
 	for _, subject := range after {
 		publish(subject)
 	}
-	sub, err := js.PullSubscribe("", hostedCIDurable, nats.Bind(topology.CIEventsStream, hostedCIDurable))
+	sub, err := js.PullSubscribe("", hostedCIDurable, nats.Bind(topology.CICopiesStream, hostedCIDurable))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +294,7 @@ func TestTheHostedCIDurableDeliversOnlyTheNamedRunsAndJobsStoredAfterItIsMade(t 
 			t.Fatalf("acknowledge %s: %v", msgs[0].Subject, err)
 		}
 	}
-	if want := []string{after[1], after[4]}; !slices.Equal(got, want) {
+	if want := []string{after[1], after[5]}; !slices.Equal(got, want) {
 		t.Fatalf("%s delivered %q, want %q", hostedCIDurable, got, want)
 	}
 	info, err := sub.ConsumerInfo()

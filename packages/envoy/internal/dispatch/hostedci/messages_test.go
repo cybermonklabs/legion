@@ -41,19 +41,39 @@ func githubBody(event, repository string, object map[string]any) map[string]any 
 	}
 }
 
-func ciMessage(t *testing.T, event, delivery, repository string, object map[string]any) []byte {
+// ciCopy is one delivery's copy as the webhook listener stores it on the CI copy stream
+// (internal/webhook/ci_copy.go): contracts.GithubCICopy of GitHub's body, on the copy stream's
+// subject, with the input it was built from.
+func ciCopy(t *testing.T, event, delivery, repository string, object map[string]any) (contracts.Envelope, contracts.GithubEnvelopeInput) {
 	t.Helper()
-	body := githubBody(event, repository, object)
-	raw, err := json.Marshal(body)
+	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: githubBody(event, repository, object), EventID: "event-" + delivery, TraceID: "trace-" + delivery}
+	raw, err := json.Marshal(input.Body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: body, EventID: "event-" + delivery, TraceID: "trace-" + delivery}, raw)
+	copied, ok := contracts.GithubCICopy(input, raw)
+	if !ok {
+		t.Fatalf("contracts.GithubCICopy carries no copy of a %s delivery", event)
+	}
+	if copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic); copied.Topic == "" {
+		t.Fatalf("the %s copy of %s has no subject on the CI copy stream", event, repository)
+	}
+	return copied, input
+}
+
+func encoded(t *testing.T, envelope contracts.Envelope) []byte {
+	t.Helper()
 	data, err := json.Marshal(envelope)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func ciMessage(t *testing.T, event, delivery, repository string, object map[string]any) []byte {
+	t.Helper()
+	copied, _ := ciCopy(t, event, delivery, repository, object)
+	return encoded(t, copied)
 }
 
 func runMessage(t *testing.T, delivery, repository string, run map[string]any) []byte {
@@ -66,14 +86,10 @@ func jobMessage(t *testing.T, delivery, repository string, job map[string]any) [
 	return ciMessage(t, contracts.GithubWorkflowJob, delivery, repository, job)
 }
 
+// omittedMessage is the marker the webhook listener stores in place of a copy the hub cannot take
+// whole (contracts.GithubCICopyMarker).
 func omittedMessage(t *testing.T, event, delivery, repository string, object map[string]any) []byte {
 	t.Helper()
-	envelope := contracts.GithubCIMarkerEnvelope(contracts.GithubEnvelopeInput{
-		Event: event, Delivery: delivery, Body: githubBody(event, repository, object), EventID: "event-" + delivery, TraceID: "trace-" + delivery,
-	}, 4<<20, "too large")
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return data
+	copied, input := ciCopy(t, event, delivery, repository, object)
+	return encoded(t, contracts.GithubCICopyMarker(copied, input, 4<<20, "too large"))
 }

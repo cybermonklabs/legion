@@ -72,8 +72,8 @@ var (
 	ErrReceiptConflict = errors.New("hostedci: the census already published another receipt")
 	// ErrCensusExpired is a receipt sent after the census's deadline.
 	ErrCensusExpired = errors.New("hostedci: the census's deadline has passed")
-	// ErrStreamMissing is a hub that lacks the CI events stream: the worker waits for its maker.
-	ErrStreamMissing = errors.New("hostedci: the hub lacks the CI events stream")
+	// ErrStreamMissing is a hub that lacks the CI copy stream: the worker waits for its maker.
+	ErrStreamMissing = errors.New("hostedci: the hub lacks the CI copy stream")
 	// ErrDurableMissing is a hub that lacks the durable dispatch-hosted-ci: the worker waits for the
 	// topology provisioner to make it.
 	ErrDurableMissing = errors.New("hostedci: the hub lacks the durable dispatch-hosted-ci")
@@ -191,7 +191,7 @@ type Census struct {
 	Scope Scope
 }
 
-// Delivery is one message of the CI events stream as the worker reads it.
+// Delivery is one message of the CI copy stream as the worker reads it.
 type Delivery struct {
 	Event      string
 	DeliveryID string
@@ -231,7 +231,7 @@ type Message struct {
 	Nak       func() error
 }
 
-// Source is the durable dispatch-hosted-ci on the CI events stream: BusSource, or a test's fake.
+// Source is the durable dispatch-hosted-ci on the CI copy stream: BusSource, or a test's fake.
 type Source interface {
 	Fetch(ctx context.Context, max int, wait time.Duration) ([]Message, error)
 	Consumer(ctx context.Context) (bus.CIConsumerState, error)

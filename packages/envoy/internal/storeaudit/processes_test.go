@@ -184,7 +184,7 @@ func workerProcess() process {
 		onNotifications(consumernames.DispatchDeliveryDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
-		durable{topology.CIEventsStream, topology.HostedCIDurable},
+		durable{topology.CICopiesStream, topology.HostedCIDurable},
 	)
 	p.makes = "KV_envoy_webhook_redelivery"
 	return p

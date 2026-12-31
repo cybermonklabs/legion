@@ -2687,21 +2687,17 @@ const workerAloneHostedRun = 880
 
 func (r *workerAloneRig) seedHostedCI() {
 	r.t.Helper()
-	if err := testnatsstream.ProvisionCI([]string{r.natsServer.URL()}, testnatsstream.Settings{}); err != nil {
-		r.t.Fatalf("provision the CI events stream: %v", err)
-	}
 	consumer, ok := topology.HostedCIConsumer([]string{"example-org/example-repo"})
 	if !ok {
 		r.t.Fatal("topology.HostedCIConsumer gives example-org/example-repo no subject")
 	}
-	if _, err := r.js.AddConsumer(topology.CIEventsStream, &consumer.Config); err != nil {
+	if _, err := r.js.AddConsumer(topology.CICopiesStream, &consumer.Config); err != nil {
 		r.t.Fatalf("make %s as the topology provisioner does: %v", topology.HostedCIDurable, err)
 	}
 }
 
 func (r *workerAloneRig) publishHostedCIRun() {
 	r.t.Helper()
-	subject := contracts.GithubCISubject("example-org", "example-repo", contracts.GithubWorkflowRun)
 	body := map[string]any{
 		"action": "completed",
 		"workflow_run": map[string]any{
@@ -2715,13 +2711,18 @@ func (r *workerAloneRig) publishHostedCIRun() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	data, err := json.Marshal(contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{
+	copied, ok := contracts.GithubCICopy(contracts.GithubEnvelopeInput{
 		Event: contracts.GithubWorkflowRun, Delivery: "hosted-alone", Body: body, EventID: "event-hosted-alone", TraceID: "trace-hosted-alone",
-	}, raw))
+	}, raw)
+	if !ok {
+		r.t.Fatal("contracts.GithubCICopy carries no copy of a completed workflow run")
+	}
+	copied.Topic = contracts.GitHubCICopyReferenceStreamSubject(copied.Topic)
+	data, err := json.Marshal(copied)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{"hosted-alone"}}}); err != nil {
+	if _, err := r.js.PublishMsg(&natsgo.Msg{Subject: copied.Topic, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{"hosted-alone"}}}); err != nil {
 		r.t.Fatalf("publish a hosted CI run: %v", err)
 	}
 }

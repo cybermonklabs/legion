@@ -614,8 +614,8 @@ func DispatchOutboxInbox(machineID string) string {
 // payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
-// hosted CI reader's calls (the CI events stream's info and the info, pulls and acknowledgements
-// of dispatch-hosted-ci), the merge bot's runner durable's calls, the KV calls for its
+// hosted CI reader's calls (the info, pulls and acknowledgements of dispatch-hosted-ci on the CI
+// copy stream, whose info the CI intake's calls hold), the merge bot's runner durable's calls, the KV calls for its
 // webhook-redelivery bucket, every session's agent stream control subject, the document-room
 // subjects, the opening and the lines to each session of the ACP relay (package acprelay), the read
 // of the stream's consumer names (migrationNames), with which the start of the listener beside
@@ -645,7 +645,7 @@ func DispatchOutboxInbox(machineID string) string {
 // co-located listener can ask the same service as one of the cluster's.
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
-// ENVOY_CI_RECEIPTS, its provisioner makes dispatch-hosted-ci on ENVOY_CI_EVENTS with the
+// ENVOY_CI_RECEIPTS, its provisioner makes dispatch-hosted-ci on ENVOY_CI_COPIES with the
 // repositories a deployment names (topology.DeclaredFor), and Dispatch only binds them, so the
 // grant holds no create, update or delete of any of them. The intake creates
 // dispatch-ci-notifications on the notification stream
@@ -737,9 +737,8 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+notificationConsumer,
 		jsAck+notificationConsumer+".>",
 	)
-	hostedConsumer := topology.CIEventsStream + "." + topology.HostedCIDurable
+	hostedConsumer := topology.CICopiesStream + "." + topology.HostedCIDurable
 	publish = append(publish,
-		jsAPI+"STREAM.INFO."+topology.CIEventsStream,
 		jsAPI+"CONSUMER.INFO."+hostedConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+hostedConsumer,
 		jsAck+hostedConsumer+".>",

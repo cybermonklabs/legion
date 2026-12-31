@@ -46,8 +46,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     key.
   Neither reads, reports or changes a stream the table does not declare.
   ENVOY_TOPOLOGY_HOSTED_CI_REPOSITORIES, read by apply and check, is the repositories, as sorted
-    lower-case owner/name, each once, joined by commas with no space, whose workflow runs and
-    jobs Dispatch's durable dispatch-hosted-ci on ENVOY_CI_EVENTS delivers. Where it names one,
+    lower-case owner/name, each once, joined by commas with no space, whose workflow run and job
+    copies Dispatch's durable dispatch-hosted-ci on ENVOY_CI_COPIES delivers. Where it names one,
     the table holds that durable with those repositories' subjects alone, and apply makes it or
     updates its filter in place; unset or empty, neither reads, makes, changes or deletes it. Any
     other value is a usage error.

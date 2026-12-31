@@ -51,16 +51,31 @@ func TestDecodeReadsABodyOmittedMarker(t *testing.T) {
 
 func TestDecodeRefusesWhatIsNoRunOrJobDelivery(t *testing.T) {
 	t.Parallel()
+	noRun, _ := ciCopy(t, "workflow_run", "delivery-empty", "example-org/example-repo", exampleRun(30000001, 1, "completed", "success"))
+	noRun.Payload = `{"action":"completed","repository":{"full_name":"example-org/example-repo"}}`
+	onTopic := func(topic string) []byte {
+		copied, _ := ciCopy(t, "workflow_run", "delivery-topic", "example-org/example-repo", exampleRun(30000001, 1, "completed", "success"))
+		copied.Topic = topic
+		return encoded(t, copied)
+	}
 	for name, data := range map[string][]byte{
-		"not JSON":              []byte("not json"),
-		"another event":         ciMessage(t, "check_run", "delivery-check", "example-org/example-repo", map[string]any{"id": 1, "status": "completed"}),
-		"no run object":         ciMessage(t, "workflow_run", "delivery-empty", "example-org/example-repo", nil),
-		"a run with no id":      runMessage(t, "delivery-noid", "example-org/example-repo", exampleRun(0, 1, "completed", "success")),
-		"a job with no attempt": jobMessage(t, "delivery-noattempt", "example-org/example-repo", exampleJob(40000003, 30000001, 0, "queued", "")),
-		"no delivery id":        runMessage(t, "", "example-org/example-repo", exampleRun(30000001, 1, "completed", "success")),
+		"not JSON":                          []byte("not json"),
+		"another event":                     ciMessage(t, "check_run", "delivery-check", "example-org/example-repo", map[string]any{"id": 1, "status": "completed"}),
+		"no run object":                     encoded(t, noRun),
+		"a run with no id":                  runMessage(t, "delivery-noid", "example-org/example-repo", exampleRun(0, 1, "completed", "success")),
+		"a job with no attempt":             jobMessage(t, "delivery-noattempt", "example-org/example-repo", exampleJob(40000003, 30000001, 0, "queued", "")),
+		"no delivery id":                    runMessage(t, "", "example-org/example-repo", exampleRun(30000001, 1, "completed", "success")),
+		"the CI lane's topic":               onTopic("notifications.ci.example-org.example-repo.workflow_run"),
+		"GitHub's lane's topic of the copy": onTopic("notifications.github.example-org.example-repo.ci.workflow_run.completed"),
+		"a copy topic without the action":   onTopic("envoy.ci.copies.example-org.example-repo.workflow_run"),
+		"a copy topic with a token more":    onTopic("envoy.ci.copies.example-org.example-repo.workflow_run.completed.extra"),
+		"a copy topic with an empty owner":  onTopic("envoy.ci.copies..example-repo.workflow_run.completed"),
 	} {
 		if got, err := Decode(data); err == nil {
 			t.Errorf("%s: Decode = %+v, want a refusal", name, got)
 		}
+	}
+	if _, err := Decode(onTopic("envoy.ci.copies.example-org.example-repo.workflow_run.completed")); err != nil {
+		t.Fatalf("the control: Decode of the copy on its own topic = %v, want the run", err)
 	}
 }

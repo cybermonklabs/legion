@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -59,14 +57,14 @@ type busSource struct {
 	client *bus.Client
 }
 
-// BusSource is the durable dispatch-hosted-ci of the CI events stream on client. The topology
+// BusSource is the durable dispatch-hosted-ci of the CI copy stream on client. The topology
 // provisioner makes the durable and sets its filter; the source only reads it, pulls and acks.
 func BusSource(client *bus.Client) Source {
 	return busSource{client: client}
 }
 
 func (s busSource) Fetch(ctx context.Context, max int, wait time.Duration) ([]Message, error) {
-	fetched, err := s.client.FetchCIFrom(ctx, topology.CIEventsStream, topology.HostedCIDurable, max, wait)
+	fetched, err := s.client.FetchCIFrom(ctx, topology.CICopiesStream, topology.HostedCIDurable, max, wait)
 	messages := make([]Message, len(fetched))
 	for i, message := range fetched {
 		messages[i] = Message{Subject: message.Subject, Data: message.Data, StreamSeq: message.StreamSeq, Published: message.Published, Ack: message.Ack, Nak: message.Nak}
@@ -75,11 +73,11 @@ func (s busSource) Fetch(ctx context.Context, max int, wait time.Duration) ([]Me
 }
 
 func (s busSource) Consumer(ctx context.Context) (bus.CIConsumerState, error) {
-	return s.client.CIConsumerInfoOn(ctx, topology.CIEventsStream, topology.HostedCIDurable)
+	return s.client.CIConsumerInfoOn(ctx, topology.CICopiesStream, topology.HostedCIDurable)
 }
 
 func (s busSource) Stream(ctx context.Context) (bus.NotificationStreamState, error) {
-	return s.client.CIStreamInfo(ctx, topology.CIEventsStream)
+	return s.client.CIStreamInfo(ctx, topology.CICopiesStream)
 }
 
 // StartIntake connects to NATS and runs the worker job until ctx ends; the returned stop joins it
@@ -198,7 +196,7 @@ func (i *Intake) serve(ctx context.Context, hold *duty.Hold) {
 		case errors.Is(err, ErrStreamMissing), errors.Is(err, ErrDurableMissing):
 			if !missing {
 				i.log.Warn("dispatch hosted ci intake: the hub lacks the durable; waiting for the topology provisioner to make it",
-					"stream", topology.CIEventsStream, "durable", topology.HostedCIDurable, "error", err)
+					"stream", topology.CICopiesStream, "durable", topology.HostedCIDurable, "error", err)
 			}
 			missing, pause = true, i.bindEvery
 		case held.Err() == nil:
@@ -247,8 +245,12 @@ func (i *Intake) bindDurable(ctx context.Context) error {
 	return nil
 }
 
+// servesSubject reports whether subject is a copy of repository's workflow runs or jobs that a filter
+// of the durable names (repositorySubjects), for a repository the durable serves.
 func (i *Intake) servesSubject(subject, repository string) bool {
-	return i.served[repository] && slices.Contains(repositorySubjects(repository), subject)
+	return i.served[repository] && slices.ContainsFunc(repositorySubjects(repository), func(filter string) bool {
+		return bus.SubjectContains(filter, subject)
+	})
 }
 
 func consumerFilters(config nats.ConsumerConfig) []string {
@@ -259,12 +261,10 @@ func consumerFilters(config nats.ConsumerConfig) []string {
 	return filters
 }
 
+// repositorySubjects are the filter subjects of repository's workflow run and job copies, as the
+// topology provisioner sets them (topology.HostedCIFilterSubjects).
 func repositorySubjects(repository string) []string {
-	owner, repo, _ := strings.Cut(repository, "/")
-	return []string{
-		contracts.GithubCISubject(owner, repo, contracts.GithubWorkflowRun),
-		contracts.GithubCISubject(owner, repo, contracts.GithubWorkflowJob),
-	}
+	return topology.HostedCIFilterSubjects([]string{repository})
 }
 
 func filtersRepository(filters []string, repository string) bool {

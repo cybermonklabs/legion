@@ -581,11 +581,11 @@ func TestAPayloadWhoseRepositoryDiffersInCaseFromTheFilterIsNotServed(t *testing
 	db := openPool(t)
 	source := newFakeSource(morning.Add(-time.Hour))
 	cased := source.message(1, morning, runMessage(t, "d-cased", "Example-Org/example-repo", exampleRun(30000001, 1, "completed", "success")), nil)
-	if cased.Subject != "notifications.ci.Example-Org.example-repo.workflow_run" {
+	if cased.Subject != "envoy.ci.copies.Example-Org.example-repo.workflow_run.completed" {
 		t.Fatalf("control: the listener's subject of the payload is %q, want its owner as sent", cased.Subject)
 	}
 	onTheServedSubject := source.message(2, morning, runMessage(t, "d-cased-served", "Example-Org/example-repo", exampleRun(30000001, 1, "completed", "success")), nil)
-	onTheServedSubject.Subject = contracts.GithubCISubject("example-org", "example-repo", contracts.GithubWorkflowRun)
+	onTheServedSubject.Subject = contracts.GitHubCICopyReferenceStreamSubject(contracts.GithubCICopySubject("example-org", "example-repo", contracts.GithubWorkflowRun, "completed"))
 	source.batches = [][]Message{{cased, onTheServedSubject}}
 	intake := newTestIntake(t, source, db)
 	if err := intake.step(t.Context()); err != nil {

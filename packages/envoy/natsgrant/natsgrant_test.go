@@ -565,7 +565,7 @@ func topologyPublish(t *testing.T) []string {
 			require.NotEmpty(t, consumer.Config.Durable, "a declared consumer of %s names no durable", stream)
 			durables = append(durables, consumer.Config.Durable)
 		}
-		if stream == "ENVOY_CI_EVENTS" {
+		if stream == "ENVOY_CI_COPIES" {
 			durables = append(durables, "dispatch-hosted-ci")
 		}
 		for _, durable := range durables {
@@ -583,7 +583,7 @@ func topologyPublish(t *testing.T) []string {
 // Its publish list is topologyPublish's, entry for entry and in order, so a
 // store or consumer of the table without each of its entries, or an entry of no store of the
 // table, fails here; the walk reaches a bucket and a consumer, since the table holds the listener
-// state bucket and the CI events stream with ClickHouse's durable. The CI events stream's entries
+// state bucket and the CI events stream with ClickHouse's durable. The CI copy stream's entries
 // also name Dispatch's hosted CI durable, which the provisioner makes where a deployment names
 // repositories (topology.DeclaredFor). No publish entry collides, by
 // nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
@@ -601,7 +601,7 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreams(t *testing.T) {
 	require.Equal(t, topologyPublish(t), grant.Publish, "Topology() publish")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_listener", "the walk of the table reached no bucket")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the walk of the table reached no consumer")
-	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.dispatch-hosted-ci", "the grant names no hosted CI durable")
+	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-hosted-ci", "the grant names no hosted CI durable")
 	require.Contains(t, grant.Publish, "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.>")
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.>")

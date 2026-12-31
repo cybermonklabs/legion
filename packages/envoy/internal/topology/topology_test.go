@@ -1516,21 +1516,21 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 	}
 }
 
-func ciEventsTable(t *testing.T, repositories ...string) []topology.Store {
+func ciCopiesTable(t *testing.T, repositories ...string) []topology.Store {
 	t.Helper()
 	for _, store := range topology.DeclaredFor(repositories) {
-		if store.Name() == topology.CIEventsStream {
+		if store.Name() == topology.CICopiesStream {
 			return []topology.Store{store}
 		}
 	}
-	t.Fatalf("DeclaredFor(%q) holds no row %s", repositories, topology.CIEventsStream)
+	t.Fatalf("DeclaredFor(%q) holds no row %s", repositories, topology.CICopiesStream)
 	return nil
 }
 
 func (h *hub) deliversNext(t *testing.T, sub *nats.Subscription, publish ...string) uint64 {
 	t.Helper()
 	for _, subject := range publish {
-		if _, err := h.admin.Publish(subject, []byte(subject), nats.ExpectStream(topology.CIEventsStream)); err != nil {
+		if _, err := h.admin.Publish(subject, []byte(subject), nats.ExpectStream(topology.CICopiesStream)); err != nil {
 			t.Fatalf("publish %s: %v", subject, err)
 		}
 	}
@@ -1549,7 +1549,7 @@ func (h *hub) deliversNext(t *testing.T, sub *nats.Subscription, publish ...stri
 		t.Fatalf("acknowledge %s: %v", msgs[0].Subject, err)
 	}
 	testwait.Until(t, fmt.Sprintf("%s to acknowledge stream sequence %d", topology.HostedCIDurable, meta.Sequence.Stream), func() (nats.SequenceInfo, bool) {
-		info, err := h.admin.ConsumerInfo(topology.CIEventsStream, topology.HostedCIDurable)
+		info, err := h.admin.ConsumerInfo(topology.CICopiesStream, topology.HostedCIDurable)
 		if err != nil {
 			t.Fatalf("read %s: %v", topology.HostedCIDurable, err)
 		}
@@ -1558,8 +1558,8 @@ func (h *hub) deliversNext(t *testing.T, sub *nats.Subscription, publish ...stri
 	return meta.Sequence.Stream
 }
 
-// For a deployment that names a repository, Apply makes Dispatch's hosted CI durable with that
-// repository's runs and jobs alone. Where the deployment then names a second, Check names the
+// For a deployment that names a repository, Apply makes Dispatch's hosted CI durable on the CI copy
+// stream with that repository's run and job copies alone. Where the deployment then names a second, Check names the
 // filter and Apply updates it in place: the durable keeps its creation time and acknowledgement
 // floor, delivers no acknowledged message again, and delivers the second repository's next run.
 // Where the deployment names none, Apply sends no write and Check finds no difference: neither
@@ -1567,30 +1567,31 @@ func (h *hub) deliversNext(t *testing.T, sub *nats.Subscription, publish ...stri
 func TestApplyMakesTheHostedCIDurableAndUpdatesItsRepositoriesInPlace(t *testing.T) {
 	t.Parallel()
 	const (
-		events = topology.CIEventsStream
+		copies = topology.CICopiesStream
 		hosted = topology.HostedCIDurable
 	)
 	h := startHub(t)
-	one := ciEventsTable(t, "example-org/example-repo")
-	made := []changeKey{{events, "", ""}, {events, topology.ClickHouseCIDurable, ""}, {events, hosted, ""}}
+	one := ciCopiesTable(t, "example-org/example-repo")
+	dispatchCI := one[0].Consumers[0].Config.Durable
+	made := []changeKey{{copies, "", ""}, {copies, dispatchCI, ""}, {copies, hosted, ""}}
 	if changes := h.applied(t, one); !slices.Equal(changeKeys(changes), made) {
-		t.Fatalf("Apply returned %v, want the stream, ClickHouse's durable and %s made", changes, hosted)
+		t.Fatalf("Apply returned %v, want the stream, %s and %s made", changes, dispatchCI, hosted)
 	}
-	sub, err := h.admin.PullSubscribe("", hosted, nats.Bind(events, hosted))
+	sub, err := h.admin.PullSubscribe("", hosted, nats.Bind(copies, hosted))
 	if err != nil {
 		t.Fatalf("bind %s: %v", hosted, err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	acked := h.deliversNext(t, sub,
-		"notifications.ci.example-org.second-repo.workflow_job",
-		"notifications.ci.example-org.example-repo.workflow_job")
-	before, err := h.admin.ConsumerInfo(events, hosted)
+		"envoy.ci.copies.example-org.second-repo.workflow_job.queued",
+		"envoy.ci.copies.example-org.example-repo.workflow_job.queued")
+	before, err := h.admin.ConsumerInfo(copies, hosted)
 	if err != nil {
 		t.Fatalf("read %s before the update: %v", hosted, err)
 	}
 
-	two := ciEventsTable(t, "example-org/example-repo", "example-org/second-repo")
-	filter := []changeKey{{events, hosted, "filter_subject"}}
+	two := ciCopiesTable(t, "example-org/example-repo", "example-org/second-repo")
+	filter := []changeKey{{copies, hosted, "filter_subject"}}
 	if differences := h.check(t, two); !slices.Equal(differenceKeys(differences), filter) {
 		t.Fatalf("Check returned %v, want the filter of %s alone", differences, hosted)
 	}
@@ -1599,7 +1600,7 @@ func TestApplyMakesTheHostedCIDurableAndUpdatesItsRepositoriesInPlace(t *testing
 		t.Fatalf("Apply returned %v, %v; want the filter of %s alone", changes, err, hosted)
 	}
 	h.settle(t, two)
-	after, err := h.admin.ConsumerInfo(events, hosted)
+	after, err := h.admin.ConsumerInfo(copies, hosted)
 	if err != nil {
 		t.Fatalf("read %s after the update: %v", hosted, err)
 	}
@@ -1613,18 +1614,18 @@ func TestApplyMakesTheHostedCIDurableAndUpdatesItsRepositoriesInPlace(t *testing
 		t.Fatalf("after the update %s holds %+v, want its floor at %d and nothing to deliver again", hosted, after, acked)
 	}
 	h.deliversNext(t, sub,
-		"notifications.ci.example-org.other-repo.workflow_run",
-		"notifications.ci.example-org.second-repo.workflow_run")
+		"envoy.ci.copies.example-org.other-repo.workflow_run.completed",
+		"envoy.ci.copies.example-org.second-repo.workflow_run.completed")
 
-	none := ciEventsTable(t)
+	none := ciCopiesTable(t)
 	watch := h.watchWrites(t)
 	changes, err = h.apply(t, none)
 	if err != nil || len(changes) > 0 {
 		t.Fatalf("Apply naming no repository returned %v, %v; want no change", changes, err)
 	}
 	watch.requireNone(t, "Apply naming no repository")
-	if consumers := h.consumersOn(t, events); !slices.Equal(slices.Sorted(slices.Values(consumers)), []string{topology.ClickHouseCIDurable, hosted}) {
-		t.Fatalf("after Apply naming no repository %s holds %q, want ClickHouse's durable and %s", events, consumers, hosted)
+	if consumers := h.consumersOn(t, copies); !slices.Equal(slices.Sorted(slices.Values(consumers)), []string{dispatchCI, hosted}) {
+		t.Fatalf("after Apply naming no repository %s holds %q, want %s and %s", copies, consumers, dispatchCI, hosted)
 	}
 	for _, table := range [][]topology.Store{none, two} {
 		if differences := h.check(t, table); len(differences) > 0 {

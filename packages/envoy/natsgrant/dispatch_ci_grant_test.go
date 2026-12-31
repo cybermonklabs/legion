@@ -169,41 +169,47 @@ refused:
 	}
 }
 
-// Dispatch's grant names the CI events stream in four entries alone: the stream's info and the
-// hosted CI durable's info, pulls and acknowledgements. No entry admits a create or update of that
-// durable, with or without a filter token or by the durable form, its delete, pause or reset, a
-// create of any other consumer of the stream, or a change of the stream.
-func TestDispatchsGrantReadsTheHostedCIDurableAndReachesNoOtherConsumerOfTheCIEventsStream(t *testing.T) {
+// Dispatch's grant names the hosted CI durable on the CI copy stream in three entries alone: its
+// info, pulls and acknowledgements. It reads the stream's info through the CI intake's entry. No
+// entry admits a create or update of that durable, with or without a filter token or by the
+// durable form, its delete, pause or reset, a create of any other consumer of the stream, a pull or
+// acknowledgement of a consumer that is not Dispatch's, a read of a stored message, or a change of
+// the stream.
+func TestDispatchsGrantReadsTheHostedCIDurableAndReachesNoOtherConsumerOfTheCICopyStream(t *testing.T) {
 	t.Parallel()
-	const stream, durable = "ENVOY_CI_EVENTS", "dispatch-hosted-ci"
+	const stream, durable = "ENVOY_CI_COPIES", "dispatch-hosted-ci"
 	publish := natsgrant.Dispatch("example-dispatch", storeWords).Publish
 	var named []string
 	for _, entry := range publish {
-		if strings.Contains(entry, stream) {
+		if strings.Contains(entry, stream+"."+durable) {
 			named = append(named, entry)
 		}
 	}
 	want := []string{
-		"$JS.API.STREAM.INFO." + stream,
 		"$JS.API.CONSUMER.INFO." + stream + "." + durable,
 		"$JS.API.CONSUMER.MSG.NEXT." + stream + "." + durable,
 		"$JS.ACK." + stream + "." + durable + ".>",
 	}
 	if !slices.Equal(named, want) {
-		t.Errorf("Dispatch's grant names %s in\n%q\nwant\n%q", stream, named, want)
+		t.Errorf("Dispatch's grant names %s on %s in\n%q\nwant\n%q", durable, stream, named, want)
+	}
+	if !slices.Contains(publish, "$JS.API.STREAM.INFO."+stream) {
+		t.Errorf("Dispatch's grant holds no info of %s", stream)
 	}
 	refused := []string{
 		"$JS.API.CONSUMER.CREATE." + stream,
 		"$JS.API.CONSUMER.CREATE." + stream + "." + durable,
 		"$JS.API.CONSUMER.CREATE." + stream + ".example-other",
-		"$JS.API.CONSUMER.CREATE." + stream + ".clickhouse-ci",
-		"$JS.API.CONSUMER.CREATE." + stream + "." + durable + ".notifications.ci.example-org.example-repo.workflow_run",
+		"$JS.API.CONSUMER.CREATE." + stream + ".dispatch-ci",
+		"$JS.API.CONSUMER.CREATE." + stream + "." + durable + ".envoy.ci.copies.example-org.example-repo.workflow_run.completed",
 		"$JS.API.CONSUMER.DURABLE.CREATE." + stream + "." + durable,
 		"$JS.API.CONSUMER.DELETE." + stream + "." + durable,
 		"$JS.API.CONSUMER.PAUSE." + stream + "." + durable,
 		"$JS.API.CONSUMER.RESET." + stream + "." + durable,
-		"$JS.API.CONSUMER.MSG.NEXT." + stream + ".clickhouse-ci",
-		"$JS.ACK." + stream + ".clickhouse-ci.1.1.1.1.0",
+		"$JS.API.CONSUMER.MSG.NEXT." + stream + ".example-other",
+		"$JS.ACK." + stream + ".example-other.1.1.1.1.0",
+		"$JS.API.STREAM.MSG.GET." + stream,
+		"$JS.API.DIRECT.GET." + stream,
 		"$JS.API.STREAM.CREATE." + stream,
 		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.DELETE." + stream,
@@ -224,13 +230,13 @@ func TestDispatchsGrantReadsTheHostedCIDurableAndReachesNoOtherConsumerOfTheCIEv
 }
 
 // Dispatch's user, under its grant with the protected consumers' denies as the auth service issues
-// it, reads the stream's info and the hosted CI durable's info, pulls a workflow job and
-// acknowledges it. The server refuses its delete of the durable, its create or update of the
+// it, reads the CI copy stream's info and the hosted CI durable's info, pulls a workflow job's copy
+// and acknowledges it. The server refuses its delete of the durable, its create or update of the
 // durable without a filter token, with one or by the durable form, and its create of another
 // consumer of the stream.
 func TestDispatchsUserPullsTheHostedCIDurableAndCannotDeleteItOrMakeAnother(t *testing.T) {
 	t.Parallel()
-	const stream, durable = "ENVOY_CI_EVENTS", "dispatch-hosted-ci"
+	const stream, durable = "ENVOY_CI_COPIES", "dispatch-hosted-ci"
 	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE"}, []string{"example-dispatch"})
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +253,7 @@ func TestDispatchsUserPullsTheHostedCIDurableAndCannotDeleteItOrMakeAnother(t *t
 		t.Fatalf("open the administrator's JetStream client: %v", err)
 	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name: stream, Subjects: []string{topology.CIEventsSubjects}, Replicas: 1, Storage: natsgo.FileStorage,
+		Name: stream, Subjects: []string{topology.CICopiesSubjects}, Replicas: 1, Storage: natsgo.FileStorage,
 	}); err != nil {
 		t.Fatalf("make %s: %v", stream, err)
 	}
@@ -259,7 +265,7 @@ func TestDispatchsUserPullsTheHostedCIDurableAndCannotDeleteItOrMakeAnother(t *t
 	if _, err := js.AddConsumer(stream, &config); err != nil {
 		t.Fatalf("make %s: %v", durable, err)
 	}
-	const subject = "notifications.ci.example-org.example-repo.workflow_job"
+	const subject = "envoy.ci.copies.example-org.example-repo.workflow_job.completed"
 	published, err := js.Publish(subject, []byte(`{"from":"github"}`))
 	if err != nil {
 		t.Fatalf("publish %s: %v", subject, err)
@@ -309,7 +315,7 @@ func TestDispatchsUserPullsTheHostedCIDurableAndCannotDeleteItOrMakeAnother(t *t
 func hostedCIInfo(t *testing.T, conn *natsgo.Conn, refusals <-chan error) natsgo.ConsumerInfo {
 	t.Helper()
 	var info dispatchCIConsumerAnswer
-	decodeDispatchCI(t, dispatchCIRequest(t, conn, refusals, "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.dispatch-hosted-ci", nil), &info)
+	decodeDispatchCI(t, dispatchCIRequest(t, conn, refusals, "$JS.API.CONSUMER.INFO.ENVOY_CI_COPIES.dispatch-hosted-ci", nil), &info)
 	if info.Error != nil {
 		t.Fatalf("the info of dispatch-hosted-ci answered %+v", info.Error)
 	}

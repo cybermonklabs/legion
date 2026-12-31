@@ -1,6 +1,6 @@
 // Package hostedci holds Dispatch's evidence of GitHub-hosted CI on protected branches: the grants
 // that admit a hosted job's GitHub Actions OIDC token, the worker that copies workflow runs and jobs
-// from the CI events stream into PostgreSQL, and the reads and writes of the hosted CI routes (the
+// from the CI copy stream (the webhook listener's stored copies of GitHub's lane) into PostgreSQL, and the reads and writes of the hosted CI routes (the
 // facts of one run or job, and the shared census of a workflow's dispatched runs). It reads no
 // GitHub API: the worker reads NATS, the routes read PostgreSQL, and a census receipt carries the
 // producer's own verified listing.

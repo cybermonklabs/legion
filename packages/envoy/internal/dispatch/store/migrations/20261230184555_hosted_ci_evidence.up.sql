@@ -1,7 +1,7 @@
 -- Hosted CI evidence (INFRA-3663, decision v2): what a GitHub-hosted job on a protected branch reads
 -- from Dispatch in place of GitHub's API. The worker job hosted-ci-intake copies each workflow_run
 -- and workflow_job delivery of a served repository (one that a DISPATCH_HOSTED_CI_GRANTS grant reads
--- and the topology provisioner's filter of the durable names) from the stream ENVOY_CI_EVENTS,
+-- and the topology provisioner's filter of the durable names) from the stream ENVOY_CI_COPIES,
 -- through its durable dispatch-hosted-ci, into
 -- hosted_ci_runs and hosted_ci_jobs. A row moves only to a higher status rank (queued, requested,
 -- waiting and pending, then in_progress, then completed); a completed delivery whose conclusion
