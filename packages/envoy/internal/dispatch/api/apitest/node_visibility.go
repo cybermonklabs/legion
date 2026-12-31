@@ -41,6 +41,16 @@ func RecordedReader(t testing.TB, q store.Queryer, who model.Actor) model.Actor 
 	return who
 }
 
+func ResolvedReader(t testing.TB, q store.Queryer, who model.Actor) model.Actor {
+	t.Helper()
+	viewer, err := access.Resolve(context.Background(), q, who)
+	if err != nil {
+		t.Fatalf("resolve what %s %q sees: %v", who.Kind, who.ID, err)
+	}
+	who.Viewer = &viewer
+	return who
+}
+
 const PrivateBlockID = "private"
 
 const SharedCommentLength = len("01234567-89ab")

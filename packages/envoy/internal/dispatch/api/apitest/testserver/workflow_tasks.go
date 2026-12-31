@@ -59,7 +59,12 @@ func (rig TaskWorkflowRig) ServeRepositoryRead(repo string) {
 
 func (rig TaskWorkflowRig) RequestFor(t *testing.T, method, path string, caller TourCaller, body any) *http.Request {
 	t.Helper()
-	return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
+	return rig.requestOver(t, "v2", method, path, caller, body)
+}
+
+func (rig TaskWorkflowRig) requestOver(t *testing.T, version, method, path string, caller TourCaller, body any) *http.Request {
+	t.Helper()
+	return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/" + version + "/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
 }
 
 func (rig TaskWorkflowRig) Call(t *testing.T, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {

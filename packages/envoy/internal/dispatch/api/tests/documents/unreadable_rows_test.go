@@ -121,7 +121,7 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 	}
 	answers := func(run, login string) bool {
 		t.Helper()
-		node, found, err := refs.Node(context.Background(), database.Pool, apitest.RecordedReader(t, database.Pool, model.Actor{Kind: "user", ID: login}),
+		node, found, err := refs.Node(context.Background(), database.Pool, apitest.ResolvedReader(t, database.Pool, model.BrowserActor(login)),
 			graphstore.KindInteraction, run, false)
 		if err != nil || !found {
 			t.Fatalf("read %s's run: found %t, %v", login, found, err)
