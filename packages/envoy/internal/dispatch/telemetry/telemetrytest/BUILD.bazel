@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "telemetrytest",
     srcs = [
@@ -9,9 +11,11 @@ go_library(
         "fixture.go",
         "github_rate.go",
         "github_use.go",
+        "nohooks.go",
         "reader.go",
         "store.go",
         "storeservice.go",
+        "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest",
     visibility = ["//packages/envoy:__subpackages__"],

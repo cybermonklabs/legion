@@ -346,9 +346,7 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 		// A refusal is what its caller checks (its code, such as the memory limit's 241); its peak
 		// is only logged, and the server can log a refused query with no peak (ExceptionBeforeStart,
 		// or a hard limit that refuses the allocation before it counts).
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-			t.Fatal(err)
-		}
+		store.FlushLogs(t)
 		return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
 	}
 	// The server can answer a query before it logs the query's end, and the peak of no logged row
@@ -356,9 +354,7 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	// the log until it holds the query's end, and take a peak of 0 as no measurement either.
 	logged := ""
 	testwait.Eventually(t, "the end of the query "+comment+" in system.query_log", func() bool {
-		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-			t.Fatal(err)
-		}
+		store.FlushLogs(t)
 		logged = store.Query(t, telemetrytest.Admin, "SELECT count(), max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'")
 		return !strings.HasPrefix(logged, "0\t")
 	})

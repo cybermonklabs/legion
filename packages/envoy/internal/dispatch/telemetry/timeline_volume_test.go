@@ -619,9 +619,7 @@ func refreshReadCounts(t *testing.T, store *telemetrytest.Store, expected int) (
 
 func readTimelineRefreshLog(t *testing.T, store *telemetrytest.Store, expectedRefreshes, expectedInserts int) (readRows, writtenRows int) {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	result := store.Query(t, telemetrytest.Admin, "SELECT count(), "+
 		"countIf(client_name = 'refreshable materialized view' AND query LIKE 'INSERT INTO events.issue_timeline_rows (%'), "+
 		"sum(read_rows), sum(written_rows) FROM system.query_log WHERE type = 'QueryFinish' "+refreshLogSinceMark)
@@ -648,9 +646,7 @@ func markRefreshReads(t *testing.T, store *telemetrytest.Store) {
 
 func refreshPeak(t *testing.T, store *telemetrytest.Store) int {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE type IN ('QueryFinish', 'ExceptionWhileProcessing') "+refreshLogSinceMark)
 }
 

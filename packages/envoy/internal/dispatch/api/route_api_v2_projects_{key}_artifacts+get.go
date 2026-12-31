@@ -32,5 +32,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:         core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
 		DocumentOwner: core.DocumentOwnerProjectForAPI,
 		Refusals:      core.DocumentRefusals(core.ListRefusals(core.ProjectMissingRefusal)...),
+		RefusalForm:   core.RefusalProblem,
 	}
 })
