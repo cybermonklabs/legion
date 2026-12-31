@@ -291,7 +291,7 @@ func refusedByItemCount(err error) bool {
 }
 
 func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcome) settleOutcome {
-	if st.stamp == nil && len(st.reconciliation.askAuthors) == 0 {
+	if !st.full && st.stamp == nil && len(st.reconciliation.askAuthors) == 0 {
 		return next
 	}
 	s, room, tx := st.service, st.room, st.tx
@@ -313,13 +313,24 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 	if err := recordChosenAskAuthors(ctx, tx, room, st.reconciliation.askAuthors); err != nil {
 		return st.abandon(err)
 	}
+	settled, err := s.committedTree(ctx, tx, room, st.queuedUpdates(st.stamp))
+	if err != nil {
+		return st.abandon(err)
+	}
+	if err := s.refreshSettledAnchors(ctx, tx, room, settled, SettlementActor); err != nil {
+		return st.abandon(err)
+	}
 	if err := st.ledger.writes.Send(ctx); err != nil {
 		return st.abandon(err)
 	}
+	st.published = st.ledger.events
 	if advanced, err := s.commitSettlement(ctx, tx, st.ledger, room, authorCapture{}, nil); err != nil {
 		return st.commitFailed(advanced, fmt.Errorf("commit the settlement without its repairs: %w", err))
 	}
 	st.finishSlots()
+	for _, event := range st.published {
+		s.events.Publish(event)
+	}
 	return next
 }
 
@@ -375,6 +386,7 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 			if len(st.slots) == 0 && skipUnreadableSettlement(s.logger, room, err) {
 				return settleDone, settleOutcome{}
 			}
+			st.renamed = nil
 			return settleDone, st.refuseWrite(ctx, err)
 		}
 		if slot != nil {
@@ -449,6 +461,49 @@ func (st *settlement) storeStamp(ctx context.Context) (settleStep, settleOutcome
 		return settleDone, st.abandon(fmt.Errorf("broadcast the block ids stored alone: %w", err))
 	}
 	return settleOn, settleOutcome{}
+}
+
+func (s *Service) committedTree(ctx context.Context, tx pgx.Tx, artifactID string, queued [][]byte) (*pmdoc.Node, error) {
+	head, err := s.persistence.pgVersioned().head(ctx, tx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	cuts, err := readGuardedCuts(ctx, tx, artifactID, int64(head))
+	if err != nil {
+		return nil, err
+	}
+	doc, err := documentThrough(ctx, s.log(), artifactID, head, storedUpdates(tx, artifactID, head, cuts), s.maxPendingItems)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored document of %s: %w", artifactID, err)
+	}
+	if doc == nil {
+		doc = newDocumentCopy()
+	}
+	for _, update := range queued {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
+			return nil, fmt.Errorf("apply the queued updates of %s to its stored document: %w", artifactID, err)
+		}
+	}
+	if err := cuts.restore(ctx, doc); err != nil {
+		return nil, fmt.Errorf("judge the guarded part of the stored document of %s: %w", artifactID, err)
+	}
+	return treeOf(doc)
+}
+
+func (st *settlement) queuedUpdates(repair []byte) [][]byte {
+	var queued [][]byte
+	if flush := st.ledger.flushFor(st.room); flush != nil {
+		for _, class := range flush.classes {
+			queued = append(queued, class.update)
+		}
+	}
+	if repair == nil {
+		return queued
+	}
+	return append(queued, repair)
 }
 
 func (st *settlement) planRepairs(ctx context.Context) (settleStep, settleOutcome) {

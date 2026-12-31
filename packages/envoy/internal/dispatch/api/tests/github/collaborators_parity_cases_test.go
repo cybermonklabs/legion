@@ -4,7 +4,6 @@ package github_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"slices"
 	"strconv"
@@ -211,17 +210,16 @@ func readCollaboratorsParityBodies(t *testing.T, handler http.Handler, key strin
 	t.Helper()
 	bodies := readGoldenBodies(t, handler, map[string]string{
 		collaboratorsParityV1Route: "/api/v1/issues/" + key + "/collaborators",
-		collaboratorsParityV2Route: "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(core.MaxListLimitForTest),
 	})
-	var page struct {
-		Items []json.RawMessage `json:"items"`
-		Total int               `json:"total"`
+	target := "/api/v2/issues/" + key + "/collaborators?limit=" + strconv.Itoa(core.MaxListLimitForTest)
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
-	if err := json.Unmarshal([]byte(bodies[collaboratorsParityV2Route]), &page); err != nil {
-		t.Fatalf("decode %s: %v", collaboratorsParityV2Route, err)
-	}
-	if len(page.Items) != page.Total {
+	testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, collaboratorsParityV2Route), response)
+	if page := apitest.DecodeBody[api.IssueCollaboratorsV2ForTest](t, response); len(page.Items) != page.Total {
 		t.Fatalf("%s answered %d of %d rows in one page, want the whole list", collaboratorsParityV2Route, len(page.Items), page.Total)
 	}
+	bodies[collaboratorsParityV2Route] = response.Body.String()
 	return bodies
 }

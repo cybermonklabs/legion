@@ -55,6 +55,8 @@ Search upkeep is active while `select activated_at from search_upkeep_state` ans
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 
+With `DISPATCH_FILE_SEARCH` at `off` or `uploads`, the backlog lane of the file text extractor still reads each text that is owed, and rows left in `file_text_search_owed` do not make it run.
+
 With `DISPATCH_SEARCH_FILL=off`, the boot reads whether the keyword table and its cursor table each hold a row.
 The read can still scan dead rows before it finds a live one, so it runs under a statement timeout as well as a lock timeout.
 PostgreSQL reports a lock timeout of that read as SQLSTATE `55P03` and a statement timeout as `57014`, and the boot goes on after either.
@@ -69,7 +71,8 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 
 In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
 A read that a block-schema install overtakes runs again under the installed schema.
-Where an install lands during the pass and the read then fails, or does not match the stored text, the document is left owed without backoff, so the next unchanged pass can record its excerpts.
+A document that a block-schema install overtakes between its read and the record of its excerpts is left owed without backoff, so the next unchanged pass can record them.
+So is one whose read fails, or does not match the stored text, where an install landed during the pass.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.

@@ -82,7 +82,7 @@ func (s *server) putTaskLaunchExecution(w http.ResponseWriter, r *http.Request) 
 		// The issue's readers need a wake. A private executing daemon's identity is not part of it.
 		actor := model.Actor{Kind: "system", ID: "legion-launch-execution"}
 		event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
-			core.IssueOwner(write.Issue).Event("", actor, nil), actor, report.TaskChanged{Task: task}))
+			core.IssueOwner(write.Issue).Event(actor), actor, report.TaskChanged{Task: task}))
 		if err != nil {
 			return nil, err
 		}

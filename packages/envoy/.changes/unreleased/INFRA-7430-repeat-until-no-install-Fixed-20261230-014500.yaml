@@ -3,12 +3,11 @@ body: |-
   A block schema install no longer makes a Dispatch request fail, however many installs land
   while the request runs. An edit, an upload, a read, an issue create, a comment, a message, an ask
   or an approval that an install overtakes runs again under the installed schema until no install
-  overtakes it, so a caller no longer meets a `503` that asks for the same request again because
-  the schema changed twice. A document's settlement repeats its version the same way, so its room
-  stays open and keeps the repairs already written to it. No install waits for a request. A
-  request whose caller has gone stops at the next install and stores nothing. A repeat keeps nothing
-  of the run before it: the `people` a mention answer names, the `kept` line of a run's reversal and
-  a verified close's cancellation are the last run's alone.
+  overtakes it. A document's settlement repeats its version the same way, so its room stays open and
+  keeps the repairs already written to it. No install waits for a request. A request without an
+  idempotency key whose caller has gone stops at the next install and stores nothing. A repeat
+  keeps nothing of the run before it: the `people` a mention answer names, the `kept` line of a
+  run's reversal and a verified close's cancellation are the last run's alone.
 time: 2026-12-30T01:45:00Z
 custom:
   Issue: INFRA-7430

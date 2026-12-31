@@ -237,7 +237,7 @@ func (s *Service) stageCloseVersion(op *liveOperation, stamp closeStamp) (closeV
 	if err != nil {
 		return closeVersion{}, err
 	}
-	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets}, schema)
+	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets, schema: schema})
 	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
 	return made, nil
 }
@@ -251,7 +251,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	if owner.IssueKey == nil {
 		return fmt.Errorf("prepare document %s before issue close: the document has no issue owner", room)
 	}
-	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, logger: s.logger}
+	op := liveOperation{tx: tx, write: write, fork: fork, read: write.forkRead, settles: true, logger: s.logger}
 	defer op.abandon()
 	stamp, err := repeatUnderDocumentSchema(ctx, room, func(overtaken bool) (closeStamp, error) {
 		if overtaken {
@@ -331,7 +331,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 			return err
 		}
 	} else {
-		write.tree, write.markdown, write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+		write.keepRendering(rendered)
 	}
 	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {

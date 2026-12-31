@@ -244,7 +244,7 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 	for index, mode := range []struct {
 		name, begin, end string
 		listed           []string
-		recorded         bool
+		record           *store.SessionUse
 		refused          bool
 	}{
 		{name: "a limited member", refused: true, begin: `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`,
@@ -252,8 +252,12 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 		{name: "another project private", begin: visible("OTHER", "private"), end: visible("OTHER", "public")},
 		{name: "its own project private", refused: true,
 			begin: visible(apitest.BrokerTestProject, "private"), end: visible(apitest.BrokerTestProject, "public")},
-		{name: "its own project private and in its record", recorded: true,
-			begin: visible(apitest.BrokerTestProject, "private"), end: visible(apitest.BrokerTestProject, "public")},
+		{name: "its own project private and the session placed in it",
+			record: &store.SessionUse{Project: apitest.BrokerTestProject, Projects: []string{apitest.BrokerTestProject}, Broker: true},
+			begin:  visible(apitest.BrokerTestProject, "private"), end: visible(apitest.BrokerTestProject, "public")},
+		{name: "its own project private and in the list of a session placed in none", refused: true,
+			record: &store.SessionUse{Projects: []string{apitest.BrokerTestProject}},
+			begin:  visible(apitest.BrokerTestProject, "private"), end: visible(apitest.BrokerTestProject, "public")},
 		{name: "a private project beside a public one in its list", refused: true, listed: []string{apitest.BrokerTestProject, "OTHER"},
 			begin: visible("OTHER", "private"), end: visible("OTHER", "public")},
 		{name: "a closing project",
@@ -265,9 +269,11 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 			if mode.refused {
 				code, rows = http.StatusInternalServerError, 0
 			}
-			if mode.recorded {
+			if mode.record != nil {
 				records = 1
-				if _, err := store.RecordSessionUse(t.Context(), rig.Database.Pool, store.SessionUse{Session: session, Person: "carol", Projects: []string{apitest.BrokerTestProject}}); err != nil {
+				use := *mode.record
+				use.Session, use.Person = session, "carol"
+				if _, err := store.RecordSessionUse(t.Context(), rig.Database.Pool, use); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -499,8 +505,7 @@ func TestASessionsUseRecordedInsideAWriteLeavesTheWriteItsRepeat(t *testing.T) {
 	const session = "ses_recorded_in_a_write"
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	testserver.SeedSessionProjects(t, database, "OTHER")
-	apitest.SeedExec(t, database, "make a project private", `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`)
+	apitest.SeedExec(t, database, "limit a person", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 	apitest.SeedExec(t, database, "refuse a use that is not recorded under the transaction bound", `
 		create function test_brief_use_refused() returns trigger language plpgsql as $$
 		begin
