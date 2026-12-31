@@ -348,6 +348,8 @@ const (
 	OutcomeStartedNewTurn = "startedNewTurn"
 	OutcomePromptRequired = "promptRequired"
 	ReasonNoRunningTurn   = "noRunningTurn"
+	ReasonStopped         = "stopped"
+	ReasonCommand         = "command"
 )
 
 // SteeringMeta is SteeringKey's value in a steering request's _meta.
@@ -357,7 +359,10 @@ type SteeringMeta struct {
 
 // SteeringResult answers MethodSteering: OutcomeInjected when the input joined the running turn,
 // OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
-// no turn ran and the client asked to send the prompt itself.
+// no turn ran and the client asked to send the prompt itself. With another Reason the client must not
+// send the prompt yet, and asks again when a turn begins or ends: with ReasonStopped a person's stop
+// holds the message, and with ReasonCommand a turn runs and the message goes in only as a prompt: a
+// command of the program, or one that a turn before did not take.
 type SteeringResult struct {
 	Outcome string `json:"outcome"`
 	Reason  string `json:"reason,omitempty"`
