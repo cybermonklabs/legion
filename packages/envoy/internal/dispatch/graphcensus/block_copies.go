@@ -47,7 +47,7 @@ type KeptCopies struct {
 
 // CopiesReport is what a run found among the project and visibility rows of blocks in graph_tuples. RunStart is the first
 // start of the deletion, whose later rows it does not judge; it is zero where no deletion has begun. Goes is nil where the
-// record of that start could not be read, so that nothing is known.
+// record of that start could not be read, so that nothing is known. Sampled and LeftOut count only where Compared is true.
 type CopiesReport struct {
 	RunStart time.Time
 	Batches  int64
@@ -71,7 +71,6 @@ type CopiesRun struct {
 	clock    clock.Clock
 	progress func(CopiesReport)
 	rows     int
-	between  func(context.Context) error
 }
 
 // NewCopiesRun is a run over conn that reports to progress after each batch.
@@ -160,11 +159,6 @@ func (r *CopiesRun) rest(ctx context.Context, report CopiesReport, pause time.Du
 	if r.progress != nil {
 		r.progress(report)
 	}
-	if r.between != nil {
-		if err := r.between(ctx); err != nil {
-			return err
-		}
-	}
 	return r.clock.Sleep(ctx, pause)
 }
 
@@ -240,7 +234,8 @@ func (r *CopiesRun) deleteBatchIn(ctx context.Context, tx pgx.Tx) (report Copies
 }
 
 func boundCopyBatch(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', '2s', true), set_config('enable_seqscan', 'off', true), set_config('enable_sort', 'off', true)`); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', '2s', true), set_config('enable_seqscan', 'off', true), set_config('enable_sort', 'off', true),
+		set_config('plan_cache_mode', 'force_custom_plan', true)`); err != nil {
 		return fmt.Errorf("bound a batch of copies: %w", err)
 	}
 	return nil
@@ -371,19 +366,16 @@ func highestSeq(ctx context.Context, q store.Queryer) (int64, error) {
 }
 
 func copiesMayGo(ctx context.Context, q store.Queryer) error {
-	var begun, ended, paused bool
-	if err := q.QueryRow(ctx, `
-		select coalesce(bool_or(f.started_at is not null), false), coalesce(bool_or(f.done_at is not null), false), c.paused
-		from key_fill_control c left join key_fills f on f.table_name = 'graph_tuples'
-		group by c.paused`).Scan(&begun, &ended, &paused); err != nil {
-		return fmt.Errorf("read how far the key fill of graph_tuples is: %w", err)
+	fill, err := store.ReadKeyFillState(ctx, q, "graph_tuples")
+	if err != nil {
+		return err
 	}
 	switch {
-	case ended:
+	case fill.Ended:
 		return nil
-	case begun:
+	case fill.Begun:
 		return fmt.Errorf("%w: it has begun and not ended; start this command again once key_fills.done_at is set", ErrKeyFillHoldsCopies)
-	case !paused:
+	case !fill.Paused:
 		return fmt.Errorf("%w: it has not begun, and the key fills are not paused, so it could begin at any time; pause them, or start this command again once it has ended",
 			ErrKeyFillHoldsCopies)
 	}

@@ -174,7 +174,7 @@ func takeCopySample(ctx context.Context, q store.Queryer, top int64) ([]sampledD
 		cross join lateral (
 			select array_agg(block.id) as ids from (
 				select n.id from graph_nodes n
-				where n.kind = '`+refs.BlockNodeKind+`' and split_part(n.id, '#', 1) collate "C" = document.id
+				where n.kind = '`+refs.BlockNodeKind+`' and strpos(n.id, '#') > 0 and split_part(n.id, '#', 1) collate "C" = document.id
 				  and exists (select from graph_tuples t where t.from_kind = n.kind and t.from_id = n.id
 				              and t.to_kind = '`+graphstore.KindValue+`' and `+kindIn("t.kind", copiedKinds)+` and t.seq <= $1)
 				order by md5(n.id) limit $2
@@ -217,27 +217,21 @@ func (d *sampledDocument) wholeRows(ctx context.Context, q store.Queryer) (map[i
 	for index, point := range d.Past {
 		seqs[index] = point.Seq
 	}
-	rows, err := q.Query(ctx, `select seq, `+wholeRow+` from graph_tuples where seq = any($1::bigint[])`, seqs)
+	groups, _, err := valueRowsWhere(ctx, q, `seq = any($1::bigint[])`, seqs)
 	if err != nil {
 		return nil, fmt.Errorf("read the copies of document %s of the sample: %w", d.Document, err)
 	}
 	whole := map[int64]string{}
-	var seq int64
-	var digest string
-	if _, err := pgx.ForEachRow(rows, []any{&seq, &digest}, func() error {
-		whole[seq] = digest
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read the copies of document %s of the sample: %w", d.Document, err)
+	for _, group := range groups {
+		for _, row := range group.rows {
+			whole[row.seq] = row.whole
+		}
 	}
 	return whole, nil
 }
 
 func newestValueRow(kind, id string) string {
-	return `(select row(v.to_id, v.asserted)::text from graph_tuples v
-			where v.from_kind = ` + kind + ` and v.from_id = ` + id + ` and v.kind = attribute.kind
-			  and v.to_kind = '` + graphstore.KindValue + `'
-			order by v.seq desc limit 1)`
+	return newestValue(`row(v.to_id, v.asserted)::text`, kind, id, `attribute.kind`)
 }
 
 var sampledDocumentRead = `

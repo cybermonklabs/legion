@@ -15,7 +15,7 @@ type copyCase struct {
 	block    []valueRow
 	top      int64
 	goes     []int64
-	stays    map[string]int64
+	stays    map[int64]string
 }
 
 const (
@@ -81,106 +81,106 @@ func copyCases() []copyCase {
 			name:     "another value than the document's row of the same event",
 			document: []valueRow{row(1, 0, 9, "B"), row(2, 1, 10, "A")},
 			block:    []valueRow{row(3, 1, 10, "B")},
-			stays:    map[string]int64{staysOtherValueOfTheEvent: 1},
+			stays:    map[int64]string{3: staysOtherValueOfTheEvent},
 		},
 		{
 			name:     "another value than the document's row at that time",
 			document: []valueRow{row(1, 0, 10, "A")},
 			block:    []valueRow{row(2, 5, 11, "B")},
-			stays:    map[string]int64{staysOtherValueAtTheTime: 1},
+			stays:    map[int64]string{2: staysOtherValueAtTheTime},
 		},
 		{
 			name:     "no row of the document up to then",
 			document: []valueRow{row(1, 5, 10, "A")},
 			block:    []valueRow{row(2, 0, 9, "A")},
-			stays:    map[string]int64{staysNoDocumentRow: 1},
+			stays:    map[int64]string{2: staysNoDocumentRow},
 		},
 		{
 			name:     "a document's row that takes the value back",
 			document: []valueRow{row(1, 0, 10, "A"), takenBack(row(2, 3, 11, "A"))},
 			block:    []valueRow{row(3, 5, 12, "A")},
-			stays:    map[string]int64{staysDocumentTookBack: 1},
+			stays:    map[int64]string{3: staysDocumentTookBack},
 		},
 		{
 			name:     "a copy that takes a value back",
 			document: []valueRow{row(1, 0, 10, "A")},
 			block:    []valueRow{takenBack(row(2, 5, 11, "A"))},
-			stays:    map[string]int64{staysCopyTakesBack: 1},
+			stays:    map[int64]string{2: staysCopyTakesBack},
 		},
 		{
 			name:     "a value that only a row written late with an earlier time has",
 			document: []valueRow{row(1, 4, 10, "B"), row(2, 1, 11, "A")},
 			block:    []valueRow{row(3, 8, 12, "A")},
-			stays:    map[string]int64{staysWrittenLate: 1},
+			stays:    map[int64]string{3: staysWrittenLate},
 		},
 		{
 			name:     "event 0, where only a later row of event 0 has the value",
 			document: []valueRow{row(1, 5, 0, "A")},
 			block:    []valueRow{row(2, 0, 0, "A")},
-			stays:    map[string]int64{staysLaterEventZero: 1},
+			stays:    map[int64]string{2: staysLaterEventZero},
 		},
 		{
 			name:     "two rows of the document for one event",
 			document: []valueRow{row(1, 0, 10, "B"), row(2, 0, 10, "A")},
 			block:    []valueRow{row(3, 0, 10, "A")},
-			stays:    map[string]int64{staysTwoDocumentRows: 1},
+			stays:    map[int64]string{3: staysTwoDocumentRows},
 		},
 		{
 			name:     "a copy of a block whose older copy stays",
 			document: []valueRow{row(1, 0, 10, "A"), row(3, 5, 12, "B")},
 			block:    []valueRow{row(2, 0, 10, "C"), row(4, 5, 12, "B")},
-			stays:    map[string]int64{staysOtherValueOfTheEvent: 1, staysWithAnother: 1},
+			stays:    map[int64]string{2: staysOtherValueOfTheEvent, 4: staysWithAnother},
 		},
 		{
 			name:     olderCopyStays,
 			document: []valueRow{row(1, 0, 10, "A"), row(3, 5, 12, "B")},
 			block:    []valueRow{row(2, 0, 10, "A"), row(4, 5, 12, "C")},
-			stays:    map[string]int64{staysOtherValueOfTheEvent: 1, staysWithAnother: 1},
+			stays:    map[int64]string{2: staysWithAnother, 4: staysOtherValueOfTheEvent},
 		},
 		{
 			name:     "a copy whose document takes another value later that the block never got",
 			document: []valueRow{row(1, 0, 10, "A"), row(3, 5, 12, "B")},
 			block:    []valueRow{row(2, 0, 10, "A")},
-			stays:    map[string]int64{staysLaterValueMissing: 1},
+			stays:    map[int64]string{2: staysLaterValueMissing},
 		},
 		{
 			name:     "a copy whose document took another value for a while that the block never got",
 			document: []valueRow{row(1, 0, 10, "A"), row(3, 5, 12, "B"), row(4, 9, 14, "A")},
 			block:    []valueRow{row(2, 0, 10, "A")},
-			stays:    map[string]int64{staysLaterValueMissing: 1},
+			stays:    map[int64]string{2: staysLaterValueMissing},
 		},
 		{
 			name:     "a copy whose document's newest row in the log, written late, has another value",
 			document: []valueRow{row(1, 5, 10, "A"), row(3, 1, 12, "B")},
 			block:    []valueRow{row(2, 5, 10, "A")},
-			stays:    map[string]int64{staysLaterValueMissing: 1},
+			stays:    map[int64]string{2: staysLaterValueMissing},
 		},
 		{
 			name:     "an address with rows in the log and no artifact node",
 			document: []valueRow{row(1, 0, 10, "A")},
 			noNode:   true,
 			block:    []valueRow{row(2, 0, 10, "A")},
-			stays:    map[string]int64{staysNoDocumentNode: 1},
+			stays:    map[int64]string{2: staysNoDocumentNode},
 		},
 		{
 			name:   "an address that names no document",
 			noNode: true,
 			block:  []valueRow{row(2, 0, 10, "A")},
-			stays:  map[string]int64{staysNoDocument: 1},
+			stays:  map[int64]string{2: staysNoDocument},
 		},
 		{
 			name:     "a block with a row written since the start",
 			document: []valueRow{row(1, 0, 10, "A"), row(7, 5, 12, "B")},
 			block:    []valueRow{row(2, 0, 10, "A"), row(8, 5, 12, "B")},
 			top:      5,
-			stays:    map[string]int64{staysWrittenSince: 1},
+			stays:    map[int64]string{2: staysWrittenSince},
 		},
 		{
 			name:     "a block that got another value since the start, which is not counted",
 			document: []valueRow{row(1, 0, 10, "A")},
 			block:    []valueRow{row(2, 0, 10, "A"), row(8, 5, 12, "B")},
 			top:      5,
-			stays:    map[string]int64{staysWithAnother: 1},
+			stays:    map[int64]string{2: staysWithAnother},
 		},
 	}
 }
@@ -195,12 +195,8 @@ func TestACopyOfADocumentsValueGoesOnlyWhereTheLogStillGivesItsValue(t *testing.
 			}
 			goes, stays := judgeCopies(c.block, documentRows{rows: c.document, node: !c.noNode}, c.top)
 			slices.Sort(goes)
-			counted := map[string]int64{}
-			for _, reason := range stays {
-				counted[reason]++
-			}
-			if !slices.Equal(goes, c.goes) || !maps.Equal(counted, c.stays) {
-				t.Errorf("the rows %v go and %v stay, want %v and %v", goes, counted, c.goes, c.stays)
+			if !slices.Equal(goes, c.goes) || !maps.Equal(stays, c.stays) {
+				t.Errorf("the rows %v go and %v stay, want %v and %v", goes, stays, c.goes, c.stays)
 			}
 		})
 	}

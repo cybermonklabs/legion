@@ -182,7 +182,7 @@ Run it in this order, from the image that the servers run:
 
 2. Run `envoy-dispatch graph-copies`.
    It writes nothing.
-   Read its counts.
+   Read its counts, and use them only where it exits 0: a report that breaks off prints what it had counted until then, in the same form.
 
 3. Read the state of the key fill of `graph_tuples` in `key_fills`.
    It must have ended (`done_at` is set), or it must not have begun (`started_at` is empty) while `key_fill_control.paused` is true.
@@ -195,7 +195,7 @@ Run it in this order, from the image that the servers run:
 
 5. Reconcile its last counts with those of step 2.
    They may differ by rows that a server wrote between the two commands.
-   They may also differ by the rows of a block that got a new one after the first start and before its batch: these stay, and move from the rows that go to `written_since_the_start` or `another_row_of_the_block_stays`.
+   They may also differ by the rows of a block that got a new one after the first start and before its batch: these stay, and move from the rows that go, for example to `written_since_the_start` or `another_row_of_the_block_stays`.
 
 The first start waits for each transaction that has written to `graph_tuples` and is still open.
 It prints nothing while it waits; `pg_locks` names the sessions that it can wait for, which hold a `RowExclusiveLock` on that table.

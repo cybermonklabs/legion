@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -95,12 +94,12 @@ func plantCopies(t *testing.T, database *store.Store) plantedCopies {
 			for _, going := range c.goes {
 				planted.goes = append(planted.goes, seqs[going])
 			}
-			for reason, rows := range c.stays {
+			for _, reason := range c.stays {
 				kept, held := planted.stays[reason]
 				if !held {
 					kept = KeptCopies{Rows: CopyCounts{}, Example: block}
 				}
-				kept.Rows[kind] += rows
+				kept.Rows[kind]++
 				planted.stays[reason] = kept
 			}
 		}
@@ -299,6 +298,18 @@ func requireOnlyTheCopiesGo(t *testing.T, database *store.Store, planted planted
 	}
 }
 
+type actAtRest struct {
+	clock.Clock
+	act func(context.Context) error
+}
+
+func (r actAtRest) Sleep(ctx context.Context, pause time.Duration) error {
+	if err := r.act(ctx); err != nil {
+		return err
+	}
+	return r.Clock.Sleep(ctx, pause)
+}
+
 func TestAStoppedRunGoesOnToTheSameSums(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -307,11 +318,24 @@ func TestAStoppedRunGoesOnToTheSameSums(t *testing.T) {
 	if err != nil {
 		t.Fatalf("judge the copies: %v", err)
 	}
+	seqs := func() []int64 {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), `select seq from graph_tuples order by seq`)
+		if err != nil {
+			t.Fatalf("read the rows of the log: %v", err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			t.Fatalf("read the rows of the log: %v", err)
+		}
+		return held
+	}
+	kept := slices.DeleteFunc(seqs(), func(seq int64) bool { return slices.Contains(planted.goes, seq) })
 	stopped := errors.New("stopped between two batches")
 	starts := 0
 	for ; starts < 100; starts++ {
 		run := copiesRunOf(t, database)
-		run.between = func(context.Context) error { return stopped }
+		run.clock = actAtRest{run.clock, func(context.Context) error { return stopped }}
 		report, err := run.Delete(t.Context())
 		if errors.Is(err, stopped) {
 			continue
@@ -322,6 +346,9 @@ func TestAStoppedRunGoesOnToTheSameSums(t *testing.T) {
 		requireCopiesReport(t, "a run stopped after each batch", report, planted)
 		if report.Batches != whole.Batches {
 			t.Errorf("the stopped run took %d batches, want %d", report.Batches, whole.Batches)
+		}
+		if left := seqs(); !slices.Equal(left, kept) {
+			t.Errorf("the stopped run left the rows %v, want %v", left, kept)
 		}
 		break
 	}
@@ -393,25 +420,19 @@ func TestABatchThatDeletesOtherRowsThanItJudgedIsRolledBack(t *testing.T) {
 	}
 }
 
-type changeBeforeDelete func()
-
-func (change changeBeforeDelete) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.HasPrefix(data.SQL, "delete from graph_tuples") {
-		change()
-	}
-	return ctx
-}
-
-func (changeBeforeDelete) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
 func TestACopyThatChangesAfterItWasJudgedStays(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	planted := plantCopies(t, database)
 	seq, _ := firstCopyOf(t, database, planted)
-	run := NewCopiesRun(connectTraced(t, database, changeBeforeDelete(sync.OnceFunc(func() {
-		unwatched(t, database, `update graph_tuples set at = at + interval '1 minute' where seq = $1`, seq)
-	}))), clock.Real(), nil)
+	gate := storetest.NewStatementGate()
+	run := NewCopiesRun(connectTraced(t, database, gate), clock.Real(), nil)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.HasPrefix(data.SQL, "delete from graph_tuples")
+	},
+		func(context.Context, *pgx.Conn) {
+			unwatched(t, database, `update graph_tuples set at = at + interval '1 minute' where seq = $1`, seq)
+		})
 	report, err := run.Delete(t.Context())
 	if !errors.Is(err, ErrCopiesDiffer) || !strings.Contains(err.Error(), fmt.Sprintf("[%d] were not deleted", seq)) || report.Batches != 0 {
 		t.Errorf("the batch whose row changed after it was judged ends with %v after %d batches, want an error that names row %d", err, report.Batches, seq)
@@ -576,16 +597,17 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			stopped := errors.New("stopped between two batches")
 			run := copiesRunOf(t, database)
 			run.rows = 1
-			run.between = func(ctx context.Context) error {
+			rests := run.clock
+			run.clock = actAtRest{rests, func(ctx context.Context) error {
 				var left bool
 				if err := database.Pool.QueryRow(ctx, `
 					select exists (select from graph_tuples where from_kind = 'block' and from_id = $1 and kind <> 'state')`, c.after).Scan(&left); err != nil || left {
 					return err
 				}
 				return stopped
-			}
+			}}
 			if c.ended {
-				run.between, stopped = nil, nil
+				run.clock, stopped = rests, nil
 			}
 			if _, err := run.Delete(t.Context()); !errors.Is(err, stopped) {
 				t.Fatalf("the first start ends with %v, want %v", err, stopped)
@@ -707,7 +729,7 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 	}
 	run := copiesRunOf(t, database)
 	wrote := false
-	run.between = func(ctx context.Context) error {
+	run.clock = actAtRest{run.clock, func(ctx context.Context) error {
 		if wrote {
 			return nil
 		}
@@ -720,7 +742,8 @@ func TestARowWrittenWhileARunGoesKeepsItsBlocksRows(t *testing.T) {
 			}
 		}
 		return nil
-	}
+	}}
+
 	report, err := run.Delete(t.Context())
 	if err != nil {
 		t.Fatalf("delete the copies beside a write: %v", err)
@@ -903,10 +926,10 @@ func TestARunDeletesNothingWhileTheKeyFillCouldMeetIt(t *testing.T) {
 				t.Fatalf("pause the key fill before it has begun: %v", err)
 			}
 			run := copiesRunOf(t, database)
-			run.between = func(ctx context.Context) error {
+			run.clock = actAtRest{run.clock, func(ctx context.Context) error {
 				_, err := database.Pool.Exec(ctx, change)
 				return err
-			}
+			}}
 			report, err := run.Delete(t.Context())
 			if !errors.Is(err, ErrKeyFillHoldsCopies) || report.Batches != 1 {
 				t.Fatalf("the run ends after %d batches with %v, want %v after the first", report.Batches, err, ErrKeyFillHoldsCopies)
