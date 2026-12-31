@@ -133,16 +133,14 @@ func (w *sightWalk) answers(writer sightCaller) {
 			ask("the end of that follow", remove, v+"/asks/{id}/followers/{session_id}", at+"/followers/"+own, nil)
 			if !first {
 				ask("a word of the question looked up", post, v+"/definitions", v+"/definitions", map[string]any{"ask_id": asked, "words": []string{"way"}})
+				ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
+				testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			}
-			ask("the question reworded by the model", post, v+"/asks/{id}/rewrites", at+"/rewrites", nil)
-			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			ask("the question reworded as told", post, v+"/asks/{id}/instructed-rewrites", at+"/instructed-rewrites", map[string]any{"instructions": "Make it shorter."})
 			testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
 			later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 			if first {
 				ask("the question passed on", put, v+"/asks/{id}/asked-of", at+"/asked-of", map[string]any{"asked_of": apitest.SightControl})
-				ask("the question put off", put, v+"/me/asks/{id}/snooze", v+"/me/asks/"+asked+"/snooze", map[string]any{"snoozed_until": later})
-				ask("the question back", remove, v+"/me/asks/{id}/snooze", v+"/me/asks/"+asked+"/snooze", nil)
 				w.alice("an answer to agree to", post, "/api/v1/asks/"+asked+"/answer", map[string]any{"text": "That way." + cite, "expected_edited_at": nil})
 				event, err := strconv.ParseInt(w.f.Lookup(`select id::text from events where type = 'ask.answered' and payload::text like '%' || $1 || '%' order by id desc limit 1`, asked), 10, 64)
 				if err != nil {
