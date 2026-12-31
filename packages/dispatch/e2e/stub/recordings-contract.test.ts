@@ -21,12 +21,14 @@ import {
   type Har,
   type HarEntry,
   normalise,
+  retargeted,
+} from "../stub/recording";
+import {
   READS_ROUTE,
   type ReplayedAnswer,
   readAloneFromItsBatch,
   recordedWrite,
-  retargeted,
-} from "../stub/recording";
+} from "../stub/replay";
 import {
   familyOf,
   recordingFamily,
@@ -1160,6 +1162,14 @@ describe("every committed recording answers what the generated contract declares
     );
     answer.resolve();
     expect(await left).toBe("fulfill");
+  });
+
+  test("a recording fails when the server drops a request, and names it", async () => {
+    const { captured, send } = await capturing({ quietMs: 1 });
+    const url = "http://127.0.0.1:4319/api/v1/issues/CORE-1";
+    expect(await send("GET", url, {}, Promise.reject(new Error("socket hang up")))).toBe("abort");
+    expect(await send("GET", `${url}/events`, {})).toBe("fulfill");
+    await expect(captured.settled()).rejects.toThrow(`the server never answered: GET ${url}`);
   });
 
   test("a recording run keeps each read and each write of both versions that carries no secret", async () => {

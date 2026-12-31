@@ -5,8 +5,8 @@ import { answers } from "../stub/fixtures/endpoint";
 import { serveEndpoints } from "../stub/fixtures/fixtured";
 import { world } from "../stub/fixtures/world";
 import { recordedOrigin } from "../stub/origin";
-import { type Har, type HarEntry, recordedWrite } from "../stub/recording";
-import { answerFromRecording } from "../stub/replay";
+import type { Har, HarEntry } from "../stub/recording";
+import { answerFromRecording, recordedWrite } from "../stub/replay";
 
 interface Asked {
   readonly body?: string;
@@ -43,7 +43,7 @@ function routedPage(origin: string, har: Har = { log: { entries: [] } }) {
     routeFromHAR: async (_file: string, { url }: { url: RegExp }) => {
       const handler = async (route: Route) => {
         const request = route.request();
-        if (request.method() !== "GET") return route.fallback();
+        if (request.method() !== "GET") throw new Error("a write reached the HAR handler");
         const answer = recordedWrite(
           har,
           request.method(),

@@ -1,7 +1,6 @@
 /** @stack real A committed Define whose server is killed before answering is recovered by the
  *  other process on the same database, with no second model call (check df2038f1, case g). */
 import { baseUrl } from "./api";
-import { apiPath } from "./api-path";
 import {
   DEFINE_PROMPT,
   defineRule,
@@ -63,7 +62,7 @@ for (const stops of [1, 3]) {
     const completionReads = new Set<Request>();
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (!apiPath(path)?.startsWith("definitions/")) return;
+      if (!path.startsWith("/api/v1/definitions/")) return;
       if (path.endsWith("/stream")) subscriptions.push(path);
       else completionReads.add(request);
     });

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import type { Page, Route } from "@playwright/test";
 
-import { apiPath, isApiPath } from "./api-path";
+import { apiPath, isApiPath, issueKeyOf } from "./api-path";
 import { SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
+import { recordMapRequests } from "./question-map-fixture";
 import { listedRequests } from "./review-routes";
 import { watchAnswers } from "./task-drawing/surfaces";
 import { holdReads } from "./undo-updates";
@@ -56,6 +57,18 @@ test("a path of either version is one of the API's, and no other path is", () =>
   }
 });
 
+test("a read of one issue or its summary names the issue in either version", () => {
+  for (const version of VERSIONS) {
+    const issues = `/api/${version}/issues`;
+    for (const read of ["CORE-1", "CORE-1?as_of=1", "CORE-1/summary", "CORE-1/summary?a=/b"]) {
+      expect(issueKeyOf(`${issues}/${read}`), `${version} ${read}`).toBe("CORE-1");
+    }
+    for (const read of ["", "?q=CORE-1", "/CORE-1/events", "/CORE-1/summary/x"]) {
+      expect(issueKeyOf(`${issues}${read}`), `${version} ${read}`).toBeUndefined();
+    }
+  }
+});
+
 test("holdReads holds a read and passes a write", async () => {
   for (const version of VERSIONS) {
     const { page, send } = routedPage();
@@ -86,6 +99,55 @@ test("stripQuestionDocuments strips an answer and leaves the question map alone"
   await stripQuestionDocuments(page, SOURCE_KINDS);
   for (const path of ["/api/v1/references/questions", "/api/v2/asks?source=comment:one"]) {
     expect(await send({ path }), path).toBe("fell back");
+  }
+});
+
+test("recordMapRequests keeps a question map sent alone or in a batch, in either form", async () => {
+  const forms = [
+    { list: "questions", read: "/api/v1/references/questions?id=one&kind=comment" },
+    { list: "items", read: "/api/v2/asks?source=comment%3Aone" },
+  ];
+  for (const { list, read } of forms) {
+    const map = { document: "spec", [list]: [] };
+    const batch = (member: unknown) => ({ items: [{ body: member, read, status: 200 }] });
+    const batched = VERSIONS.map(
+      (version) => `/api/${version}/reference-reads?${new URLSearchParams({ read })}`
+    );
+    const asked = [
+      { answer: map, document: "spec", path: read, status: 200, via: "direct" },
+      ...batched.map((path) => ({
+        answer: batch(map),
+        document: "spec",
+        path,
+        status: 200,
+        via: "reference-reads",
+      })),
+      {
+        answer: batch({ document: "spec" }),
+        document: null,
+        path: batched[0] ?? "",
+        status: 200,
+        via: "reference-reads",
+      },
+    ];
+    for (const { answer, document, path, status, via } of asked) {
+      const listeners = new Map<string, (request: unknown) => unknown>();
+      const page = {
+        on: (event: string, listener: (request: unknown) => unknown) =>
+          listeners.set(event, listener),
+      };
+      const sent = recordMapRequests(page as unknown as Page);
+      const request = {
+        method: () => "GET",
+        response: async () => ({ json: async () => answer, ok: () => true, status: () => 200 }),
+        url: () => `${origin}${path}`,
+      };
+      await listeners.get("request")?.(request);
+      await listeners.get("requestfinished")?.(request);
+      expect(sent, path).toEqual([
+        { answered: true, document, id: "one", kind: "comment", read, status, via },
+      ] as unknown as typeof sent);
+    }
   }
 });
 
