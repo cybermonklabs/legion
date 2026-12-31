@@ -53,7 +53,6 @@ func (s *server) getNearCopyChecks(w http.ResponseWriter, r *http.Request) {
 	page.From, page.To = from, to
 	project := page.Project
 	if !core.ProjectSeen(r.Context())(project) {
-		// No stored check has an empty key, so the statements below find what they find for a project that does not exist.
 		project = ""
 	}
 	limit, err := core.ParseEventLimit(query.Get("limit"), core.NearCopyChecksPageMax)
