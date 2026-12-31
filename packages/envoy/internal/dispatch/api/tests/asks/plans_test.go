@@ -750,7 +750,7 @@ func TestTheReadOfAProjectNamesEachIssuesVariant(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	drawn := testserver.CreateTestIssue(t, handler, "LEG", "An issue of an experiment")
-	plain := apitest.CreateAdvancingIssue(t, handler, map[string]any{"project": "LEG", "title": "Rotate the signing key"}, "alice").Key
+	plain := apitest.CreateIssue(t, handler, map[string]any{"project": "LEG", "title": "Rotate the signing key"}, "alice").Key
 	id := apitest.RecordRuns(t, handler, "LEG", drawn, apitest.Run{Kind: "step", Role: "implementer", Place: 2, Started: new(apitest.At(0))})[0]
 	apitest.RecordRuns(t, handler, "LEG", plain, apitest.Run{Kind: "step", Role: "implementer", Place: 2, Started: new(apitest.At(0))})
 	body := apitest.WithFields(apitest.StepIdentity(apitest.DaemonSessionOf("LEG")), map[string]any{"experiment": "planning", "variant": "b"})
