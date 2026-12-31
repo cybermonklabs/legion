@@ -2565,8 +2565,15 @@ If a pod that no reader can read may hold work that you need, stop and ask the L
 ## A pod `legion project release` left
 
 Move nothing while a pod that `legion project release` left stands, and stop and ask the Legion owner how to recover it.
+In a daemon left running, the read of the task roster that the finish asks for can start a claim of such a pod again in the pod it left, where the release reopened the task its phase held: it runs there on its disk.
 
 A release that stopped short, or that a boot ended before it finished, can leave Sandboxes of the project too: list them (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`) before the project moves.
+
+Stop the daemon at once when `legion project release` exits 0.
+The daemon starts the project's work again in this cluster as soon as the release finishes: the task of each claim the release stopped, each start that came due during the release, and the controller.
+Then list the project's Sandboxes in this cluster (`kubectl -n <namespace> get sandboxes -l legion.dev/project=<project>`).
+A Sandbox that stands was started after the release finished: start the daemon again on this cluster's configuration, since a daemon process runs one release, and release the project again.
+Once that list finds no Sandbox of the project, no role of the project runs until the daemon starts on the other cluster's configuration.
 
 ## Replay or discard a message the intake gave up
 
