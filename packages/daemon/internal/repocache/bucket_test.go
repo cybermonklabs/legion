@@ -841,12 +841,23 @@ func TestS3CompletesLargePacksWithTheFullChecksumAndCreateCondition(t *testing.T
 		t.Fatal(err)
 	}
 	const key = "acme/widgets/objects/pack/pack-1234567890123456789012345678901234567890.pack"
-	var completed, confirmed, wrongChecksum atomic.Bool
+	type partTag struct {
+		Number int    `xml:"PartNumber"`
+		ETag   string `xml:"ETag"`
+	}
+	type committedPack struct {
+		size   int64
+		crc32c [4]byte
+		sha256 string
+	}
+	var committed atomic.Pointer[committedPack]
+	var confirmed, wrongChecksum atomic.Bool
 	var sent atomic.Int64
 	var failPart, aborted atomic.Bool
 	var receivedMu sync.Mutex
 	table := crc32.MakeTable(crc32.Castagnoli)
 	receivedCRC, receivedSHA := crc32.New(table), sha256.New()
+	var receivedParts []partTag
 	var uploadSHA string
 	endpoint := serveHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/example-legion-packs/"+key {
@@ -854,78 +865,79 @@ func TestS3CompletesLargePacksWithTheFullChecksumAndCreateCondition(t *testing.T
 			return
 		}
 		query := r.URL.Query()
+		receivedMu.Lock()
+		defer receivedMu.Unlock()
 		switch {
 		case r.Method == http.MethodHead:
-			if !completed.Load() {
+			pack := committed.Load()
+			if pack == nil {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			w.Header().Set("Content-Length", strconv.FormatInt(sent.Load(), 10))
-			receivedMu.Lock()
-			checksum := receivedCRC.Sum(nil)
-			digest := hex.EncodeToString(receivedSHA.Sum(nil))
-			receivedMu.Unlock()
+			w.Header().Set("Content-Length", strconv.FormatInt(pack.size, 10))
 			if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
-				if wrongChecksum.Load() {
+				checksum := pack.crc32c
+				if wrongChecksum.Swap(false) {
 					checksum[0] ^= 1
 				}
-				w.Header().Set("X-Amz-Checksum-Crc32c", base64.StdEncoding.EncodeToString(checksum))
+				w.Header().Set("X-Amz-Checksum-Crc32c", base64.StdEncoding.EncodeToString(checksum[:]))
 				confirmed.Store(true)
 			}
-			w.Header().Set("X-Amz-Meta-Sha256", digest)
+			w.Header().Set("X-Amz-Meta-Sha256", pack.sha256)
 		case r.Method == http.MethodPost && query.Has("uploads"):
 			if r.Header.Get("X-Amz-Checksum-Algorithm") != "CRC32C" || r.Header.Get("X-Amz-Checksum-Type") != "FULL_OBJECT" ||
 				r.Header.Get("X-Amz-Meta-Sha256") == "" {
 				http.Error(w, "missing the full-object checksum configuration", http.StatusBadRequest)
 				return
 			}
-			receivedMu.Lock()
+			sent.Store(0)
+			receivedParts = nil
+			receivedCRC.Reset()
+			receivedSHA.Reset()
 			uploadSHA = r.Header.Get("X-Amz-Meta-Sha256")
-			receivedMu.Unlock()
 			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><UploadId>upload</UploadId></InitiateMultipartUploadResult>`)
 		case r.Method == http.MethodPut && query.Get("uploadId") == "upload":
 			n, err := strconv.Atoi(query.Get("partNumber"))
+			if err != nil || n != len(receivedParts)+1 {
+				http.Error(w, "invalid part number", http.StatusBadRequest)
+				return
+			}
 			if failPart.Load() && n == 2 {
 				http.Error(w, "second part refused", http.StatusBadRequest)
 				return
 			}
 			digest := crc32.New(table)
-			receivedMu.Lock()
 			bytes, copied := io.Copy(io.MultiWriter(digest, receivedCRC, receivedSHA), r.Body)
-			receivedMu.Unlock()
-			if err != nil || n < 1 || copied != nil || bytes < 1 {
+			if copied != nil || bytes < 1 {
 				http.Error(w, "invalid part", http.StatusBadRequest)
 				return
 			}
+			part := partTag{Number: n, ETag: fmt.Sprintf(`"%032d"`, n)}
+			receivedParts = append(receivedParts, part)
 			sent.Add(bytes)
-			w.Header().Set("ETag", fmt.Sprintf(`"%032d"`, n))
+			w.Header().Set("ETag", part.ETag)
 			w.Header().Set("X-Amz-Checksum-Crc32c", base64.StdEncoding.EncodeToString(digest.Sum(nil)))
 		case r.Method == http.MethodPost && query.Get("uploadId") == "upload":
-			receivedMu.Lock()
-			actualChecksum := base64.StdEncoding.EncodeToString(receivedCRC.Sum(nil))
-			matchingSHA := uploadSHA == hex.EncodeToString(receivedSHA.Sum(nil))
-			receivedMu.Unlock()
 			var body struct {
-				Parts []struct {
-					Number int    `xml:"PartNumber"`
-					ETag   string `xml:"ETag"`
-				} `xml:"Part"`
+				Parts []partTag `xml:"Part"`
 			}
-			if err := xml.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Parts) < 2 ||
-				sent.Load() != size || r.Header.Get("If-None-Match") != "*" ||
-				r.Header.Get("X-Amz-Mp-Object-Size") != strconv.Itoa(size) || r.Header.Get("X-Amz-Checksum-Type") != "FULL_OBJECT" ||
-				r.Header.Get("X-Amz-Checksum-Crc32c") != actualChecksum || !matchingSHA {
+			if err := xml.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Parts) < 2 || !slices.Equal(body.Parts, receivedParts) {
+				http.Error(w, "completion must name every uploaded part in order", http.StatusBadRequest)
+				return
+			}
+			pack := &committedPack{
+				size:   sent.Load(),
+				crc32c: [4]byte(receivedCRC.Sum(nil)),
+				sha256: hex.EncodeToString(receivedSHA.Sum(nil)),
+			}
+			if pack.size != size || r.Header.Get("If-None-Match") != "*" ||
+				r.Header.Get("X-Amz-Mp-Object-Size") != strconv.FormatInt(pack.size, 10) || r.Header.Get("X-Amz-Checksum-Type") != "FULL_OBJECT" ||
+				r.Header.Get("X-Amz-Checksum-Crc32c") != base64.StdEncoding.EncodeToString(pack.crc32c[:]) || uploadSHA != pack.sha256 {
 				http.Error(w, "completion must assemble the whole pack and create its key conditionally", http.StatusBadRequest)
 				return
 			}
-			for i, part := range body.Parts {
-				if part.Number != i+1 || part.ETag != fmt.Sprintf(`"%032d"`, i+1) {
-					http.Error(w, "completion did not name the uploaded parts in order", http.StatusBadRequest)
-					return
-				}
-			}
-			completed.Store(true)
-			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"00000000000000000000000000000000-3"</ETag></CompleteMultipartUploadResult>`)
+			committed.Store(pack)
+			_, _ = fmt.Fprintf(w, `<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"00000000000000000000000000000000-%d"</ETag></CompleteMultipartUploadResult>`, len(body.Parts))
 		case r.Method == http.MethodDelete && query.Get("uploadId") == "upload":
 			aborted.Store(true)
 			w.WriteHeader(http.StatusNoContent)
@@ -945,9 +957,9 @@ func TestS3CompletesLargePacksWithTheFullChecksumAndCreateCondition(t *testing.T
 	if err := c.publishPacks(ctx); c.store == nil {
 		t.Fatalf("open the cache store: %v", err)
 	}
-	if uploaded, err := c.store.put(ctx, key, local); err != nil || !uploaded || !completed.Load() || !confirmed.Load() {
+	if uploaded, err := c.store.put(ctx, key, local); err != nil || !uploaded || committed.Load() == nil || !confirmed.Load() {
 		t.Fatalf("large S3 pack was not committed and confirmed: uploaded=%t, completed=%t, confirmed=%t, error=%v",
-			uploaded, completed.Load(), confirmed.Load(), err)
+			uploaded, committed.Load() != nil, confirmed.Load(), err)
 	}
 	t.Run("refuses an existing pack with a different CRC32C", func(t *testing.T) {
 		wrongChecksum.Store(true)
@@ -959,15 +971,22 @@ func TestS3CompletesLargePacksWithTheFullChecksumAndCreateCondition(t *testing.T
 	if uploaded, err := c.store.put(ctx, key, local); uploaded || err != nil || sent.Load() != size {
 		t.Fatalf("the matching pack was not reused: uploaded=%t, error=%v, uploaded bytes=%d", uploaded, err, sent.Load())
 	}
-	completed.Store(false)
+	t.Run("refuses a newly uploaded pack with a different CRC32C", func(t *testing.T) {
+		committed.Store(nil)
+		confirmed.Store(false)
+		wrongChecksum.Store(true)
+		defer wrongChecksum.Store(false)
+		uploaded, err := c.store.put(ctx, key, local)
+		if uploaded || err == nil || !strings.Contains(err.Error(), "CRC32C") || committed.Load() == nil || !confirmed.Load() {
+			t.Fatalf("a newly uploaded pack with a different CRC32C was not refused at confirmation: uploaded=%t, completed=%t, confirmed=%t, error=%v",
+				uploaded, committed.Load() != nil, confirmed.Load(), err)
+		}
+	})
+	committed.Store(nil)
 	sent.Store(0)
-	receivedMu.Lock()
-	receivedCRC.Reset()
-	receivedSHA.Reset()
-	receivedMu.Unlock()
 	failPart.Store(true)
-	if uploaded, err := c.store.put(ctx, key, local); err == nil || uploaded || !aborted.Load() || completed.Load() || sent.Load() == 0 {
+	if uploaded, err := c.store.put(ctx, key, local); err == nil || uploaded || !aborted.Load() || committed.Load() != nil || sent.Load() == 0 {
 		t.Fatalf("a refused later part must abort without committing: uploaded=%t, error=%v, aborted=%t, completed=%t, uploaded bytes=%d",
-			uploaded, err, aborted.Load(), completed.Load(), sent.Load())
+			uploaded, err, aborted.Load(), committed.Load() != nil, sent.Load())
 	}
 }
