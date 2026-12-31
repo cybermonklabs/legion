@@ -1923,17 +1923,12 @@ readonly -a openapi_optional_losers=(
 )
 
 readonly -a openapi_listed_gains=(
-  'settings|PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
-  'settings|DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}'
   'settings|PUT /api/v1/projects/{key}/legion/daemon'
   'settings|DELETE /api/v1/projects/{key}/legion/daemon'
   'settings|PUT /api/v2/projects/{key}/legion/daemon'
   'settings|DELETE /api/v2/projects/{key}/legion/daemon'
-  'settings|PUT /api/v1/projects/{key}/proven-sessions'
-  'settings|DELETE /api/v1/projects/{key}/proven-sessions'
-  'settings|PUT /api/v1/projects/{key}/default-assignee'
   'settings|PUT /api/v1/projects/{key}/default-repository'
   'settings|PUT /api/v1/settings/delivery'
   'settings|PUT /api/v2/settings/delivery'
@@ -1945,8 +1940,6 @@ readonly -a openapi_listed_gains=(
 )
 
 readonly -a openapi_listed_losses=(
-  'person|DELETE /api/v1/projects/{key}/proven-sessions'
-  'person|PUT /api/v1/projects/{key}/default-assignee'
   'person|PATCH /api/v2/projects/{key} authority body:default_assignee=null'
   'person|PATCH /api/v2/projects/{key} authority body:proven_sessions=false'
 )
@@ -2026,10 +2019,10 @@ openapi_failures() {
 }
 
 openapi_control() {
-  local row="$1"
-  jq "$2" "$work/head-${openapi_documents[0]##*/}" >"$work/${row}.json" 2>"$work/jq" ||
-    fixture_fail "change the head's /api/v1 document for ${row}" "$(<"$work/jq")"
-  openapi_units "$work/${row}.units" "$work/${row}.json" "$work/head-${openapi_documents[1]##*/}"
+  local row="$1" changed="${4:-0}"
+  jq "$2" "$work/head-${openapi_documents[changed]##*/}" >"$work/${row}.json" 2>"$work/jq" ||
+    fixture_fail "change the head's ${openapi_documents[changed]##*/} for ${row}" "$(<"$work/jq")"
+  openapi_units "$work/${row}.units" "$work/${row}.json" "$work/head-${openapi_documents[1 - changed]##*/}"
   if openapi_compare "$row" "$work/${row}.units"; then
     row_fail "$row" "openapi" "CONTROL_PASSED" "the comparison took a head document changed by ${2}"
   elif ! grep -qxF "FAIL"$'\t'"$3" "$work/openapi-${row}.diff"; then
@@ -2078,8 +2071,8 @@ kept_openapi() {
   openapi_control kept-openapi-no-gain '.paths["/api/v1/settings/delivery"].put |= del(.["x-oauth-scopes"])' \
     'did not gain settings at PUT /api/v1/settings/delivery: a listed gain'
   openapi_control kept-openapi-person-kept \
-    '.paths["/api/v1/projects/{key}/default-assignee"].put["x-oauth-scopes"] += ["person"]' \
-    'kept person at PUT /api/v1/projects/{key}/default-assignee: a listed loss'
+    '(.paths["/api/v2/projects/{key}"].patch["x-authorities"][] | select(.name == "default_assignee")).scopes += ["person"]' \
+    'kept person at PATCH /api/v2/projects/{key} authority body:default_assignee=null: a listed loss' 1
 }
 
 readonly live_session="ses-live"

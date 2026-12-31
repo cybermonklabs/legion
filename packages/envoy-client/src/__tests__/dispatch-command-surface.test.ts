@@ -38,7 +38,6 @@ import {
   pointerBody,
   premortemReportBody,
   prioritiesBody,
-  projectBody,
   proposedBody,
   reviewBody,
   riskBody,
@@ -462,7 +461,6 @@ function answerFor(
       return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
-    if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
   }
   throw new Error(`unexpected request: ${route}`);
 }
@@ -833,12 +831,22 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_check",
     call: "create with no served requirement",
-    args: { issue: ISSUE, under: askSource, text: "Count the rows.", negative_control: "Drop one." },
+    args: {
+      issue: ISSUE,
+      under: askSource,
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
   },
   {
     tool: "dispatch_check",
     call: "served address that is no requirement",
-    args: { issue: ISSUE, serves: [checkRef], text: "Count the rows.", negative_control: "Drop one." },
+    args: {
+      issue: ISSUE,
+      serves: [checkRef],
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
   },
   {
     tool: "dispatch_check",

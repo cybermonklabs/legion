@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves five old writes of a project's settings:
+  `PUT /api/v1/projects/{key}/default-assignee`, `PUT` and `DELETE /api/v1/projects/{key}/proven-sessions`,
+  and `PUT` and `DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}`. Each answers
+  `410 API_V1_ENDED`. `PATCH /api/v2/projects/{key}` writes `default_assignee` and `proven_sessions`,
+  and the two architecture source writes have the same path under `/api/v2`. A `dispatch config set`
+  or `unset` from an earlier release still calls the old routes for these settings and gets that
+  answer, so update the `dispatch` command before the server.
+time: 2026-12-31T10:45:00Z
+custom:
+  Issue: INFRA-10470

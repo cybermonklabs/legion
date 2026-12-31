@@ -101,19 +101,6 @@ test("config writes are rows in the shared route table", () => {
       "/api/v1/projects/CORE/default-repository",
       "/api/v1/projects/{key}/default-repository",
     ],
-    ["PUT", "/api/v1/projects/CORE/default-assignee", "/api/v1/projects/{key}/default-assignee"],
-    ["PUT", "/api/v1/projects/CORE/proven-sessions", "/api/v1/projects/{key}/proven-sessions"],
-    ["DELETE", "/api/v1/projects/CORE/proven-sessions", "/api/v1/projects/{key}/proven-sessions"],
-    [
-      "PUT",
-      "/api/v1/projects/CORE/architecture-sources/acme/repo",
-      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    ],
-    [
-      "DELETE",
-      "/api/v1/projects/CORE/architecture-sources/acme/repo",
-      "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}",
-    ],
     [
       "PUT",
       "/api/v2/projects/CORE/architecture-sources/acme/repo",

@@ -1465,7 +1465,6 @@ core.ProjectControllerInput actor.service none
 core.ProjectControllerInput revision none
 core.ProjectControllerInput session none
 core.ProjectControllerInput status_session none
-access.projectDefaultAssigneeInput assignee none
 access.ProjectDefaultRepositoryInput actor.act.agent none
 access.ProjectDefaultRepositoryInput actor.act.run none
 access.ProjectDefaultRepositoryInput actor.act.scopes[] none

@@ -129,7 +129,7 @@ func TestASessionsCommittedParkOfAnAdmittedRootEndsItsOpenChildsWorkerProcess(t 
 		p.titleEdit(t, title, map[string]any{"title": "A renamed admitted root", "actor": sessionActor})
 	})
 	p.step("session-park-refused-with-proven-sessions", func(t *testing.T) {
-		dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+p.cfg.Project+"/proven-sessions", nil, nil)
+		dispatchCall(t, p.board.base, http.MethodPatch, "/api/v2/projects/"+p.cfg.Project, map[string]any{"proven_sessions": true}, nil)
 		p.setting(t, true)
 		p.refusedPark(t, protected, map[string]any{"status": "backlog", "actor": sessionActor})
 	})

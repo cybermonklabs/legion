@@ -154,11 +154,8 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
 
 const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
   [
-    ["/api/v1/projects/{key}/default-assignee", ["PUT"]],
     ["/api/v1/projects/{key}/default-repository", ["PUT"]],
-    ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
-    ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v1/settings/new-issue", ["PUT", "DELETE"]],
     ["/api/v1/settings/delivery", ["PUT"]],
   ] as const

@@ -36,12 +36,10 @@ func v2ListedProvenSessions(t *testing.T, handler http.Handler, project string) 
 // TestV2PatchWritesAndRemovesTheProvenSessionsSetting: proven_sessions is a setting, so a patch
 // naming it, true or false, needs the settings scope: the shared token is 403 OAUTH_SCOPE_REQUIRED
 // for both and changes nothing. PATCH /api/v2/projects/{key} with proven_sessions true from a token
-// holding settings alone turns the setting on as PUT /api/v1/projects/{key}/proven-sessions does -
-// the answer, GET /api/v2/projects and GET /api/v1/projects all read it on, and one project.updated
-// names the session that wrote it - and a second such patch changes nothing and appends nothing.
-// proven_sessions false from a personal token holding person and settings turns the setting off as
-// the DELETE does, and its event names the person. A PUT on /api/v1 and a patch on /api/v2 read
-// back the same setting in both versions.
+// holding settings alone turns the setting on - the answer, GET /api/v2/projects and
+// GET /api/v1/projects all read it on, and one project.updated names the session that wrote it -
+// and a second such patch changes nothing and appends nothing. proven_sessions false from a
+// personal token holding person and settings turns the setting off, and its event names the person.
 func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -108,16 +106,4 @@ func TestV2PatchWritesAndRemovesTheProvenSessionsSetting(t *testing.T) {
 	}
 	requireSetting(t, "after the personal token's patch", false, 2)
 	requireWriter(t, "the personal token's patch", model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, false)
-
-	if on := rig.Serve(apitest.BrokerRequest(t, http.MethodPut, "/api/v1/projects/"+project+"/proven-sessions", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": writer},
-	}, "Bearer "+settingsOnly, "")); on.Code != http.StatusOK {
-		t.Fatalf("the settings-scoped token's PUT on /api/v1: status=%d body=%s", on.Code, on.Body.String())
-	}
-	requireSetting(t, "after the settings-scoped token's PUT on /api/v1", true, 3)
-	if apitest.AnsweredProvenSessions(t, "the personal token's second patch of proven_sessions false", http.StatusOK,
-		rig.Serve(apitest.BrokerRequest(t, http.MethodPatch, path, map[string]any{"proven_sessions": false}, "Bearer "+personal, ""))) {
-		t.Errorf("the personal token's second patch answers proven_sessions true, want false")
-	}
-	requireSetting(t, "after the personal token's second patch", false, 4)
 }

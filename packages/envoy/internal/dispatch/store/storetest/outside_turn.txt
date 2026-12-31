@@ -7,12 +7,10 @@ internal/dispatch/api.(*issueStateRun).attempt
 internal/dispatch/api.(*server).writeNodeOperations
 internal/dispatch/api/access.(*Server).createProjectFrom
 internal/dispatch/api/access.(*Server).patchProjectV2
-internal/dispatch/api/access.(*Server).putProjectDefaultAssignee
 internal/dispatch/api/access.(*Server).putProjectDefaultRepository
 internal/dispatch/api/access.(*Server).putProjectGatedSteps
 internal/dispatch/api/access.(*Server).putProjectPrivacyAck
 internal/dispatch/api/access.(*Server).reportUnsubscribeRequest
-internal/dispatch/api/access.(*Server).storeProjectProvenSessions
 internal/dispatch/api/access.(*Server).writeProjectAccess
 internal/dispatch/api/checks.(*Server).deleteArchitectureSourceAs
 internal/dispatch/api/checks.(*Server).deleteSpecSource

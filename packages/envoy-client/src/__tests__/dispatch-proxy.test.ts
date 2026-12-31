@@ -2164,8 +2164,8 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "delete-message",
     },
     {
-      what: "PUT /api/v1/projects/CORE/default-assignee",
-      send: sent("PUT", "/api/v1/projects/CORE/default-assignee", json, body),
+      what: "PUT /api/v2/projects/CORE/architecture-sources/acme/repo",
+      send: sent("PUT", "/api/v2/projects/CORE/architecture-sources/acme/repo", json, body),
       names: "config",
     },
     {

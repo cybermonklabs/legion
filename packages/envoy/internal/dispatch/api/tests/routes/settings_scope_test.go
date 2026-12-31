@@ -135,7 +135,6 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 	}
 	branch := map[string]any{"branch": "main"}
 	const (
-		v1Source     = "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}"
 		v1SpecSource = "/api/v1/projects/{key}/spec-sources/{owner}/{repo}"
 		v2Project    = "PATCH /api/v2/projects/{key} "
 		v2Source     = "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}"
@@ -143,11 +142,6 @@ func controllerSettingsWrites(project string) []controllerSettingsWrite {
 		put, del     = "PUT ", "DELETE "
 	)
 	return []controllerSettingsWrite{
-		{settingsWrite{"v1 default assignee", http.MethodPut, v1 + "/default-assignee", map[string]any{"assignee": apitest.BrokerTestPerson}, http.StatusOK}, noSetup, "PUT /api/v1/projects/{key}/default-assignee"},
-		{settingsWrite{"v1 proven sessions on", http.MethodPut, v1 + "/proven-sessions", nil, http.StatusOK}, person(http.MethodPatch, v2, map[string]any{"proven_sessions": false}, http.StatusOK), "PUT /api/v1/projects/{key}/proven-sessions"},
-		{settingsWrite{"v1 proven sessions off", http.MethodDelete, v1 + "/proven-sessions", nil, http.StatusOK}, person(http.MethodPatch, v2, map[string]any{"proven_sessions": true}, http.StatusOK), "DELETE /api/v1/projects/{key}/proven-sessions"},
-		{settingsWrite{"v1 architecture source", http.MethodPut, v1 + "/architecture-sources/legion/arch", branch, http.StatusOK}, noSetup, put + v1Source},
-		{settingsWrite{"v1 architecture source removal", http.MethodDelete, v1 + "/architecture-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v2+"/architecture-sources/legion/arch", branch, http.StatusOK), del + v1Source},
 		{settingsWrite{"v1 spec source", http.MethodPut, v1 + "/spec-sources/legion/arch", branch, http.StatusOK}, noSetup, put + v1SpecSource},
 		{settingsWrite{"v1 spec source removal", http.MethodDelete, v1 + "/spec-sources/legion/arch", nil, http.StatusNoContent}, person(http.MethodPut, v1+"/spec-sources/legion/arch", branch, http.StatusOK), del + v1SpecSource},
 		{settingsWrite{"v2 default assignee", http.MethodPatch, v2, map[string]any{"default_assignee": apitest.BrokerTestPerson}, http.StatusOK}, noSetup, v2Project + "default_assignee"},

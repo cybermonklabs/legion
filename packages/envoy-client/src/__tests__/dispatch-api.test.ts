@@ -91,7 +91,6 @@ function stubDispatch(
           }
           return Response.json({ session_id: "example", sandbox_uid: "example" }, { status: 201 });
         }
-        // one code word, two statuses: the case a reader cannot settle from the word
         case "/api/v1/outside-its-schema":
           return Response.json(
             { code: "DOC_SCHEMA", error: "the stored tree is outside its schema" },
@@ -434,8 +433,6 @@ describe("a request", () => {
     const broker = stubBroker(300);
     const server = stubDispatch();
     const state = tempDir();
-    // A session directory that cannot be written makes the command report a ledger problem,
-    // which must not reach standard output: a reader there takes every byte as the answer.
     const unwritable = join(state, "sessions");
     mkdirSync(unwritable, { recursive: true, mode: 0o500 });
     const ran = await dispatch(
@@ -595,10 +592,8 @@ describe("a request", () => {
         expect(ran.code, ran.stdout).toBe(1);
         said[status] = { out: ran.stdout, err: ran.stderr };
       }
-      // the words are the same on both, which is why the word cannot decide
       expect(said[409]?.out).toBe(said[500]?.out);
       expect(said[409]?.out).toContain("DOC_SCHEMA");
-      // and the line is not
       expect(said[409]?.err).toBe("dispatch: status: 409\n");
       expect(said[500]?.err).toBe("dispatch: status: 500\n");
     }
@@ -658,8 +653,6 @@ interface AnswerKind {
   readonly stdout: string | Uint8Array | ((url: string) => string);
   readonly ledger: Readonly<Record<string, unknown>> | "refusal";
   readonly bearer?: boolean;
-  /** The status `dispatch api` states on standard error for a refusal, whether the answer carried
-   * it or the command refused with a status of its own. An answer it could use states none. */
   readonly status?: number;
 }
 
@@ -814,9 +807,6 @@ describe("each kind of answer", () => {
     expect(createHash("sha256").update(ran.bytes).digest("hex")).toBe(
       createHash("sha256").update(expected).digest("hex")
     );
-    // Standard error carries the status of an answer this command could not use, and nothing
-    // else; standard output above is unchanged either way, which is what a reader of the answer
-    // depends on.
     expect(ran.stderr).toBe(
       answer.status === undefined ? "" : `dispatch: status: ${answer.status}\n`
     );
@@ -868,8 +858,6 @@ describe("each kind of answer", () => {
 
     const whoami = await dispatch(["api", "--path", "/api/v1/whoami"], env, "", cwd);
     expect(whoami.code, whoami.stdout).toBe(0);
-    // `api` writes one machine-readable answer, so the warning goes to standard error and
-    // standard output holds the answer alone.
     expect(whoami.stdout).toBe(`${JSON.stringify(WHOAMI, null, 2)}\n`);
     expect(whoami.stderr).toBe(picture.stderr);
   });
@@ -1234,12 +1222,8 @@ describe("each write method", () => {
   );
 
   test.each([
-    ["PUT", "/api/v1/projects/ACME/proven-sessions"],
-    ["DELETE", "/api/v1/projects/ACME/proven-sessions"],
     ["PUT", "/api/v1/projects/ACME/spec-sources/acme/repo"],
     ["DELETE", "/api/v1/projects/ACME/spec-sources/acme/repo"],
-    ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
-    ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
   ])("sends the settings write %s %s as written", async (method, path) => {
     const broker = stubBroker(300);
     const server = stubDispatch();

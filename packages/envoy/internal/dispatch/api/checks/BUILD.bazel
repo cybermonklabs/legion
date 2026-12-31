@@ -15,8 +15,6 @@ go_library(
         "route_api_v1_projects_{key}_architecture-source_sync+post.go",
         "route_api_v1_projects_{key}_architecture-sources+get.go",
         "route_api_v1_projects_{key}_architecture-sources_sync+post.go",
-        "route_api_v1_projects_{key}_architecture-sources_{owner}_{repo}+delete.go",
-        "route_api_v1_projects_{key}_architecture-sources_{owner}_{repo}+put.go",
         "route_api_v1_projects_{key}_architecture-sources_{owner}_{repo}_sync+post.go",
         "route_api_v1_projects_{key}_results+get.go",
         "route_api_v1_projects_{key}_results+post.go",
