@@ -129,7 +129,8 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				Servers []any  `json:"mcpServers"`
 				Meta    struct {
 					SystemPrompt struct {
-						Append string `json:"append"`
+						Append   string `json:"append"`
+						Snapshot *bool  `json:"snapshot"`
 					} `json:"systemPrompt"`
 					Claude struct {
 						Options struct {
@@ -162,6 +163,9 @@ func TestOpenAsksForTheConversation(t *testing.T) {
 				if !passesOn(t, opened.Meta.Claude.Raw, message) {
 					t.Errorf("the adapter does not pass on %s, so the launcher never reads it", message)
 				}
+			}
+			if kept := opened.Meta.SystemPrompt.Snapshot; kept == nil || *kept {
+				t.Errorf("the program keeps the first system prompt of the conversation: %s", requests[1].Params)
 			}
 			var option struct{ ConfigID, Value string }
 			if err := json.Unmarshal(requests[2].Params, &option); err != nil || option.ConfigID != "mode" || option.Value != "bypassPermissions" {
