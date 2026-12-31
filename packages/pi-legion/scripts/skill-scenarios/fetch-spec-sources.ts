@@ -184,7 +184,7 @@ async function fetchIssue(dispatch: ProductionDispatch, out: string, key: string
     dispatch.comments(key),
     dispatch.asks(key),
   ]);
-  const spec = await dispatch.artifactText(issue.primary_artifact_id);
+  const spec = await dispatch.artifactMarkdown(issue.primary_artifact_id);
   const byPeople = {
     messages: messages.filter(({ author }) => author.kind === "user"),
     comments: comments.filter(({ author }) => author.kind === "user"),
@@ -211,7 +211,7 @@ async function fetchIssue(dispatch: ProductionDispatch, out: string, key: string
     "title.txt": `${issue.title}\n`,
     "messages.md": messagesMarkdown(key, entries),
     "asks.json": `${JSON.stringify(sourceAsks, null, 2)}\n`,
-    "old-spec.md": spec.markdown,
+    "old-spec.md": spec,
   });
   const posts = `${entries.length} entries, ${deleted} deleted posts left out${leftOutByDispatch(standingPosts.length - entries.length, "posts")}`;
   const sourced = `${sourceAsks.length} asks${leftOutByDispatch(asks.length - sourceAsks.length, "asks")}`;
@@ -224,17 +224,14 @@ async function fetchDocument(
   project: string,
   slug: string
 ): Promise<string> {
-  const [artifact, text] = await Promise.all([
-    dispatch.projectArtifact(project, slug),
-    dispatch.projectArtifactText(project, slug),
-  ]);
-  const latest = (artifact.versions ?? []).toSorted((a, b) => b.number - a.number)[0];
-  const at = latest?.created_at ?? artifact.created_at;
+  const artifact = await dispatch.projectArtifact(project, slug);
+  const markdown = await dispatch.artifactMarkdown(artifact.id);
+  const at = artifact.latest_version_at ?? artifact.created_at;
   const source = `dispatch://${project}/artifact/${slug}`;
   const target = writeSource(out, `${project.toLowerCase()}-${slug}`, {
     "title.txt": `${artifact.name}\n`,
     "messages.md": messagesMarkdown(source, [
-      { kind: "message", created_at: at, text: text.markdown.trimEnd() },
+      { kind: "message", created_at: at, text: markdown.trimEnd() },
     ]),
     "asks.json": "[]\n",
   });
