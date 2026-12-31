@@ -11,6 +11,7 @@ import {
   isRecoveryOpen,
   type ListCall,
   owe,
+  paysSignIn,
   signIn,
   type TakenList,
   tell,
@@ -272,10 +273,7 @@ function takeStored(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts:
-          state.debts.start === undefined || state.debts.start === call.debts.start
-            ? {}
-            : { start: state.debts.start },
+        debts: paysSignIn(state, call) ? {} : { start: state.debts.start },
         changes,
         saved: new Map(
           [...adopted.saved].filter(
