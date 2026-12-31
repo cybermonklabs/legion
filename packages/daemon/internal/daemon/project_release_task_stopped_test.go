@@ -235,7 +235,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 	ctx := t.Context()
 	rig := newReleaseDeliveryRig(t)
 	rig.runner.taskStore = rig.st
-	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"}
+	keys := []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212", "LEGION-213", "LEGION-214"}
 	board := releaseBootDispatch{
 		bootClaimDispatch: &bootClaimDispatch{outboxDispatch: &outboxDispatch{}, shown: map[string]dispatch.Issue{}},
 		work:              map[string]dispatch.WorkflowSnapshot{},
@@ -290,13 +290,26 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 					attempts = []dispatch.WorkflowAttempt{native}
 				case 4:
 					// The slot reopened after a later attempt ran on a fresh worker. Dispatch links the attempt it
-					// opens to one of the slot's earlier attempts, and that link decides the task's worker.
+					// opens to the slot's newest attempt, so the task runs on that worker.
 					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
 					native.Current, native.Launches[0].Retired = false, true
 					later := dispatch.WorkflowAttempt{ID: "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b", TaskKey: slot.Key, TeamIssue: key,
 						TeamRun: team, PlanID: "plan", Definition: task, Previous: attempt,
 						Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "task-0f1e2d3c4b5a69788796a5b4", Retired: true}}}
 					attempts = []dispatch.WorkflowAttempt{native, later}
+				case 5:
+					// The slot reopened after an earlier attempt ran on a fresh worker and the newest, linked to it, ran
+					// on the architect again: the attempt Dispatch opens links to the newest, so the architect runs it.
+					slot.TeamRun, slot.Attempt, slot.Ready, slot.LaunchReady = "", "", true, false
+					earlier := dispatch.WorkflowAttempt{ID: "8b3e4c5d-6f70-4182-93a4-b5c6d7e8f901", TaskKey: slot.Key, TeamIssue: key,
+						TeamRun: team, PlanID: "plan", Definition: task,
+						Launches: []dispatch.WorkflowLaunch{{Number: 1, Agent: "task-0f1e2d3c4b5a69788796a5b4", Retired: true}}}
+					native.Current, native.Previous, native.Launches[0].Retired = false, earlier.ID, true
+					attempts = []dispatch.WorkflowAttempt{earlier, native}
+				case 6:
+					// Dispatch moved the slot to another team run while its attempt still names the issue's: the roster
+					// launches a slot only on the team run its task custody holds.
+					slot.TeamRun = "9c4f5d6e-7081-4293-a4b5-c6d7e8f90a1b"
 				}
 				board.work[key] = dispatch.WorkflowSnapshot{Plan: &dispatch.WorkflowPlan{ID: "plan", Tasks: []dispatch.WorkflowTask{task}},
 					Tasks: []dispatch.WorkflowTaskSlot{slot}, Attempts: attempts}
@@ -306,9 +319,11 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 			t.Fatalf("before boot, %s has starts %+v", key, starts)
 		}
 	}
-	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false, keys[4]: false}
-	// Only Dispatch can tell the worker of keys[4]'s ready task, so its line says the start is not known.
-	unknown := keys[4]
+	wantedStarts := map[string]bool{keys[0]: false, keys[1]: true, keys[2]: true, keys[3]: false, keys[4]: false, keys[5]: true,
+		keys[6]: false}
+	// The forecast resolves each ready task's worker from the attempt Dispatch opens, so no line says the start is not
+	// known.
+	unknown := ""
 
 	checkForecast := func(t *testing.T, lines []api.ReleasedClaim) {
 		t.Helper()
@@ -354,7 +369,7 @@ func TestProjectReleaseBootLeavesTheNativeOwnerClaimToTaskCustody(t *testing.T) 
 			t.Fatalf("apply boot %s: %v", id, err)
 		}
 	}
-	for _, key := range []string{keys[0], keys[2], keys[3], keys[4]} {
+	for _, key := range []string{keys[0], keys[2], keys[3], keys[4], keys[5], keys[6]} {
 		if starts := startRequestsOf(t, rig.pool, key); len(starts) != 0 {
 			t.Errorf("boot queued %+v for %s, whose owner token belongs to task custody", starts, key)
 		}
