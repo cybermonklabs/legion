@@ -12,7 +12,8 @@ import (
 const oldWithin = 3 * time.Second
 
 // Old is the reader of old copies. Both functions end with their context, which leaves them three seconds: the reader
-// holds a question for up to two, and each way takes up to half a second.
+// holds a question for up to two, and each way takes up to half a second. Entry says Nowhere only where all three
+// servers have answered one question, and NoAnswer while one of them is silent.
 type Old interface {
 	Run(ctx context.Context, q Question) (OldRun, error)
 	Entry(ctx context.Context, mailbox stores.Identity, session string, seq uint64) (copies.Entry, Found, error)

@@ -286,6 +286,10 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 		entry, found := m.walker.One(ctx, page, session, seq)
 		return single{entry, found}
 	}
+	late := func(ctx context.Context, session string, seq uint64) single {
+		entry, found := m.walker.Late(ctx, page, session, seq)
+		return single{entry, found}
+	}
 	for _, box := range boxes {
 		m.walk(entries, page, box, 0)
 	}
@@ -302,7 +306,7 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 		box.reads(entries, one, r.now)
 	}
 	var err error
-	if r.again, err = m.readAgain(entries, one, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
+	if r.again, err = m.readAgain(entries, r.now, one, late, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
 		return nil, err
 	}
 	closed, err := page.Close(ctx)

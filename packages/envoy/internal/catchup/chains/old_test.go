@@ -21,8 +21,11 @@ func answers(run OldRun) func(context.Context) (OldRun, error) {
 
 func (o *oldReader) Entry(ctx context.Context, mailbox stores.Identity, session string, seq uint64) (copies.Entry, Found, error) {
 	run, err := o.Run(ctx, Question{Session: session, Mailbox: mailbox.Name, After: seq})
-	if len(run.Entries) == 0 {
-		return copies.Entry{}, Absent, err
+	switch {
+	case run.Waits:
+		return copies.Entry{}, NoAnswer, err
+	case len(run.Entries) == 0:
+		return copies.Entry{}, Nowhere, err
 	}
 	return run.Entries[0], Here, err
 }
@@ -207,6 +210,58 @@ func TestASingleGetSaysWhatStandsThere(t *testing.T) {
 					}
 				} else {
 					require.Zero(t, entry)
+				}
+				if row.want == Below {
+					require.Empty(t, row.old.asked)
+				}
+			})
+		})
+	}
+}
+
+func TestALateCopyIsAskedForAtTheReaderBelowTheFirstNumberToo(t *testing.T) {
+	t.Parallel()
+	const first = 150_000
+	has := func(seq uint64) *oldReader {
+		return &oldReader{says: answers(OldRun{Entries: []copies.Entry{{Seq: seq, Session: reader}}})}
+	}
+	for _, row := range []struct {
+		name  string
+		seq   uint64
+		old   *oldReader
+		want  Found
+		asked int
+		gets  int
+	}{
+		{"another_server_has_it", first - 1, has(first - 1), Here, 1, 0},
+		{"no_server_has_it", first - 1, &oldReader{says: answers(OldRun{})}, Nowhere, 1, 0},
+		{"one_server_is_silent", first - 1, &oldReader{}, NoAnswer, 1, 0},
+		{"the_reader_is_silent", first - 1, &oldReader{says: func(ctx context.Context) (OldRun, error) { <-ctx.Done(); return OldRun{}, ctx.Err() }}, NoAnswer, 1, 0},
+		{"without_a_reader", first - 1, nil, NoAnswer, 0, 0},
+		{"the_first_number_is_old", first, has(first), Here, 1, 0},
+		{"a_new_one", 290_000, &oldReader{}, Here, 0, 1},
+		{"a_new_one_that_the_leader_lacks", 290_001, &oldReader{}, Absent, 0, missTries},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				b := newBox(t)
+				b.at = identity(lastOfAll, native.FanoutLoss{})
+				b.at.Info.State.FirstSeq = first
+				b.chain(first, 290_000)
+				w := &Walker{Clock: clock.Real()}
+				if row.old != nil {
+					w.Old = row.old
+				}
+				entry, found := w.late(t.Context(), leader{at: b.at, read: b.read}, reader, row.seq)
+				require.Equal(t, row.want, found)
+				if found == Here {
+					require.Equal(t, row.seq, entry.Seq)
+				} else {
+					require.Zero(t, entry)
+				}
+				require.Equal(t, row.gets, b.gets())
+				if row.old != nil {
+					require.Len(t, row.old.asked, row.asked)
 				}
 			})
 		})

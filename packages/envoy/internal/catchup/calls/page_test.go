@@ -75,15 +75,17 @@ type paged struct {
 	taken   int
 	endsAt  uint64
 	now     int64
+	store   bus.StreamInfo
 
 	fates map[Fate]int
 
 	mu    sync.Mutex
 	asked []uint64
+	late  []uint64
 }
 
 func newPage(t *testing.T) *paged {
-	p := &paged{t: t, private: visible.PrivateList{State: visible.ListWhole}, stands: map[uint64]single{}, fates: map[Fate]int{}, now: lossNow}
+	p := &paged{t: t, private: visible.PrivateList{State: visible.ListWhole}, stands: map[uint64]single{}, fates: map[Fate]int{}, now: lossNow, store: firstStored(hoursAgo(71))}
 	p.calls = New(Settings{Copies: func(what Fate, n int) { p.fates[what] += n }})
 	return p
 }
@@ -148,6 +150,12 @@ func (p *paged) reads() native.SessionMailPage {
 		}
 		return single{found: chains.Absent}
 	}
+	late := func(ctx context.Context, session string, seq uint64) single {
+		p.mu.Lock()
+		p.late = append(p.late, seq)
+		p.mu.Unlock()
+		return one(ctx, session, seq)
+	}
 	reader := visible.ReaderOf(replacer, fullScope, visible.LimitedMember)
 	for _, box := range p.boxes {
 		if !box.own {
@@ -158,10 +166,10 @@ func (p *paged) reads() native.SessionMailPage {
 	}
 	viewer := copies.Viewer{Reader: reader, Private: p.private, MayFollow: []string{topics.EveryTopic}}
 	var err error
-	r.again, err = call.readAgain(ctx, one, func() (copies.Viewer, error) { return viewer, nil }, p.boxes)
+	r.again, err = call.readAgain(ctx, p.now, one, late, func() (copies.Viewer, error) { return viewer, nil }, p.boxes)
 	require.NoError(p.t, err)
 	for _, box := range p.boxes {
-		box.judge(viewer, p.now, firstStored(hoursAgo(71)))
+		box.judge(viewer, p.now, p.store)
 	}
 	judgeAgain(viewer, r.again)
 	for _, box := range p.boxes {

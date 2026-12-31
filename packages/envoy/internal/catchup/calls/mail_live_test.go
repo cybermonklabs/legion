@@ -43,6 +43,7 @@ type stocked struct {
 	mu    sync.Mutex
 	fates map[Fate]int
 	old   map[string]chains.OldRun
+	away  map[uint64]single
 }
 
 func stock(r *rig) *stocked {
@@ -54,7 +55,7 @@ func stock(r *rig) *stocked {
 		require.NoError(r.t, err)
 		r.cluster.AwaitStream(r.t, config.Name, strings.TrimSuffix(config.Subjects[0], ">")+"settled")
 	}
-	s := &stocked{rig: r, numbers: map[string][]uint64{}, fates: map[Fate]int{}, old: map[string]chains.OldRun{}}
+	s := &stocked{rig: r, numbers: map[string][]uint64{}, fates: map[Fate]int{}, old: map[string]chains.OldRun{}, away: map[uint64]single{}}
 	s.equips(r.replica)
 	return s
 }
@@ -82,21 +83,38 @@ func (s *stocked) Run(_ context.Context, q chains.Question) (chains.OldRun, erro
 	return run, nil
 }
 
-func (s *stocked) Entry(context.Context, stores.Identity, string, uint64) (copies.Entry, chains.Found, error) {
-	return copies.Entry{}, chains.NoAnswer, nil
+func (s *stocked) Entry(_ context.Context, _ stores.Identity, _ string, seq uint64) (copies.Entry, chains.Found, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	got, known := s.away[seq]
+	if !known {
+		return copies.Entry{}, chains.NoAnswer, nil
+	}
+	return got.entry, got.found, nil
+}
+
+func (s *stocked) serversSay(seq uint64, got single) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.away[seq] = got
+}
+
+func (s *stocked) entryAt(seq uint64) copies.Entry {
+	s.t.Helper()
+	at, err := s.store.ReadMailboxIdentity(s.context())
+	require.NoError(s.t, err)
+	value, err := s.store.OpenMailboxPage(at).Read(s.context(), seq)
+	require.NoError(s.t, err)
+	entry, err := copies.Read(value)
+	require.NoError(s.t, err)
+	return entry
 }
 
 func (s *stocked) oldSays(session string, lost chains.Lost, standing ...uint64) {
 	s.t.Helper()
 	run := chains.OldRun{Lost: lost}
-	at, err := s.store.ReadMailboxIdentity(s.context())
-	require.NoError(s.t, err)
 	for _, seq := range standing {
-		value, err := s.store.OpenMailboxPage(at).Read(s.context(), seq)
-		require.NoError(s.t, err)
-		entry, err := copies.Read(value)
-		require.NoError(s.t, err)
-		run.Entries = append(run.Entries, entry)
+		run.Entries = append(run.Entries, s.entryAt(seq))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
