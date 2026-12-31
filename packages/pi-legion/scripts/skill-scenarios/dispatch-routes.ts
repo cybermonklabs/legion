@@ -73,11 +73,7 @@ const BOTH_API_TEXT_FIELDS = [
   ["POST", "/artifacts/{id}/reviews", ["reason"]],
   ["POST", "/artifacts/{id}/versions", ["summary"]],
   ["POST", "/issues", ["spec", "title", "components.reason", "labels"]],
-  [
-    "PATCH",
-    "/issues/{key}",
-    ["title", "components.reason", "labels", "labels_add", "fold_reason"],
-  ],
+  ["PATCH", "/issues/{key}", ["title", "components.reason", "labels", "labels_add", "fold_reason"]],
   [
     "PUT",
     "/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
@@ -247,6 +243,10 @@ export function pathSegments(path: string): string[] {
   } catch {
     return [];
   }
+}
+
+export function atV1(path: string): string {
+  return path.replace(/^\/api\/v2\//, "/api/v1/");
 }
 
 export const priorityRoute = routes(PRIORITY_WRITE_ROUTES);
