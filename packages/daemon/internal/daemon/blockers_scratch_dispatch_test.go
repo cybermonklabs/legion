@@ -338,7 +338,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		t.Fatalf("Legion opened the design gate of %s and left it at %s; want it still at %s with implementation held by %s\nstate %s",
 			free, got, phase.Admitted, pending, body)
 	}
-	keepsCommittedSlot("once its gate opened while it waits on "+pending, state, body)
+	if holdsSlot(state, free) {
+		t.Fatalf("%s holds slot %+v once its gate opened while it waits on %s; want it given back\nstate %s", free, state.Issues[free].Slot, pending, body)
+	}
 	startsNothingNew("once its gate opened", body)
 	if kept := keptBlockers(t, pool, cfg.Project)[free]; !slices.Equal(kept.Keys, []string{pending}) {
 		t.Fatalf("the daemon keeps Dispatch's answer for %s at revision %d as waiting on %v once its gate opened; want %s\nstate %s",
