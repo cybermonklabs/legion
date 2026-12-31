@@ -3,12 +3,13 @@
 # must fail: TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -60,6 +60,8 @@
- 			return "", err
- 		}
- 		due, next.TopicsGone = renewal.Write, renewal.DropTopics
-+	default:
-+		return "", nil
+@@ -42,7 +42,8 @@
  	}
- 	var did Did
- 	if due {
+ 	var kept Did
+ 	var unkept error
+-	if replaced {
++	last, _ := forms.Finished(held.Newest, held.LogID)
++	if replaced && (last == nil || last.Kind != "session_end") {
+ 		kept, unkept = k.keepReplaced(ctx, store, session)
+ 	}
+ 	if unread != nil {

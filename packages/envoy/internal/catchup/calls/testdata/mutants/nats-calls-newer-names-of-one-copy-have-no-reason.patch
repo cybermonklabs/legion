@@ -1,0 +1,13 @@
+# nats-calls-newer-names-of-one-copy-have-no-reason: a later release has written the names of the replaced sessions, one copy alone needs them, mail fails, and the report does not say why.
+# package: ./internal/catchup/calls/
+# must fail: TestEachReasonHasItsSession
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -164,7 +164,6 @@
+ 	}
+ 	for slices.ContainsFunc(r.boxes, func(box *reportBox) bool { return box.open }) {
+ 		if err := r.readPage(ctx); err != nil {
+-			own.err = errors.Join(own.err, err)
+ 			if errors.Is(err, stores.ErrRecordVersion) {
+ 				r.unread[unreadRecord] = true
+ 			} else {

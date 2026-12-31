@@ -3,12 +3,13 @@
 # must fail: TestAHandoverLivesWhileItsReaderDoes
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -77,7 +77,7 @@
- 		k.settings.Done(renews)
- 		did = renews
+@@ -42,7 +42,8 @@
  	}
--	if !replaced {
-+	if !replaced || last.Kind == "handover" {
- 		return did, nil
+ 	var kept Did
+ 	var unkept error
+-	if replaced {
++	last, _ := forms.Finished(held.Newest, held.LogID)
++	if replaced && (last == nil || last.Kind != "handover") {
+ 		kept, unkept = k.keepReplaced(ctx, store, session)
  	}
- 	kept, err := k.keepReplaced(ctx, store, session)
+ 	if unread != nil {

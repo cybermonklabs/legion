@@ -30,30 +30,12 @@ func TestTheOwnMailWaitsAMinuteForReplacedSessions(t *testing.T) {
 	s.fanoutPasses(s.lastNumber())
 
 	relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], "unused")
-	var moves []struct {
-		at    time.Time
-		ahead time.Duration
-	}
-	relay.ShiftTimes(func(at time.Time) time.Time {
-		s.moving.Lock()
-		defer s.moving.Unlock()
-		ahead := time.Duration(0)
-		for _, move := range moves {
-			if !at.Before(move.at) {
-				ahead = move.ahead
-			}
-		}
-		return at.Add(ahead)
-	})
+	var strides testnats.Strides
+	relay.ShiftTimes(strides.At)
 	p := s.equips(s.startReplica(relay.URL()))
 	passes := func(d time.Duration) {
 		s.advance(d)
-		s.moving.Lock()
-		defer s.moving.Unlock()
-		moves = append(moves, struct {
-			at    time.Time
-			ahead time.Duration
-		}{testwait.Now(), s.ahead})
+		strides.Take(testwait.Now(), s.ahead)
 	}
 	page := func() native.SessionMailPage {
 		t.Helper()

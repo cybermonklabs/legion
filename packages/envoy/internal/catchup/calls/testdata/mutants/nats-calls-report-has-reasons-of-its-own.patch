@@ -3,7 +3,7 @@
 # must fail: TestEachReasonHasItsSession
 --- a/packages/envoy/internal/catchup/calls/report_mail.go
 +++ b/packages/envoy/internal/catchup/calls/report_mail.go
-@@ -254,7 +254,7 @@
+@@ -264,7 +264,7 @@
  	}
  	switch {
  	case got.held.why != "":
@@ -11,4 +11,4 @@
 +		box.oldestRead = true
  	case got.stop == mailrules.StretchCut:
  		return nil
- 	default:
+ 	case got.stop == mailrules.StretchComplete:

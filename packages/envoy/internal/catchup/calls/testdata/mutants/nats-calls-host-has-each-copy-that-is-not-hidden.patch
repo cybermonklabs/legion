@@ -1,0 +1,19 @@
+# nats-calls-host-has-each-copy-that-is-not-hidden: only copies that rights hide are kept from what a host has, and not those from before a move or a noted gap.
+# package: ./internal/catchup/calls/
+# must fail: TestAHostHasNoCopyThatNoPageGivesOut
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -232,10 +232,12 @@
+ 	for _, step := range got.steps {
+ 		box.shown = box.shown || step.Disposition != "hidden"
+ 		copied, given := got.copies[step.Position.Seq]
++		if given || step.Disposition != "hidden" {
++			box.given = append(box.given, step.Position.Seq)
++		}
+ 		if !given {
+ 			continue
+ 		}
+-		box.given = append(box.given, copied.Seq)
+ 		if box.oldest == nil {
+ 			box.oldest = &ReportCopy{Seq: copied.Seq, LogSeq: copied.LogSeq, FirstAt: int64(copied.FirstAt)}
+ 			if copied.LogID != box.Log.Name {

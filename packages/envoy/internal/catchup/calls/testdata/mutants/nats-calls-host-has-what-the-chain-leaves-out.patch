@@ -1,0 +1,15 @@
+# nats-calls-host-has-what-the-chain-leaves-out: a copy that the page went past without a word is named as one that the host has.
+# package: ./internal/catchup/calls/
+# must fail: TestAHostHasNoCopyThatNoPageGivesOut
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -230,6 +230,9 @@
+ func (r *reporting) takesPage(box *reportBox, got *mailbox, read *reading) error {
+ 	box.taken = got.taken
+ 	for _, step := range got.steps {
++		for seq := step.Before + 1; seq < step.Position.Seq; seq++ {
++			box.given = append(box.given, seq)
++		}
+ 		box.shown = box.shown || step.Disposition != "hidden"
+ 		copied, given := got.copies[step.Position.Seq]
+ 		if !given {

@@ -1,0 +1,15 @@
+# nats-lists-failed-names-take-the-entry: a list is not renewed where the names of the replaced sessions could not be written.
+# package: ./internal/catchup/lists/
+# must fail: TestARenewalKeepsTheNameOfTheList
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -44,6 +44,9 @@
+ 	var unkept error
+ 	if replaced {
+ 		kept, unkept = k.keepReplaced(ctx, store, session)
++		if unkept != nil {
++			return "", unkept
++		}
+ 	}
+ 	if unread != nil {
+ 		return kept, errors.Join(k.failed(session, "the copy of the list was not read", unread), unkept)

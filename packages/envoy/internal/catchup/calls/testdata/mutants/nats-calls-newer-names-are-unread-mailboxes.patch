@@ -1,0 +1,14 @@
+# nats-calls-newer-names-are-unread-mailboxes: a report blames the mailboxes for a record of names that this release cannot read.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnreadFactIsAbsent
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -166,7 +166,7 @@
+ 		if err := r.readPage(ctx); err != nil {
+ 			own.err = errors.Join(own.err, err)
+ 			if errors.Is(err, stores.ErrRecordVersion) {
+-				r.unread[unreadRecord] = true
++				r.unread[unreadMailboxes] = true
+ 			} else {
+ 				r.unread[unreadMailboxes] = true
+ 			}

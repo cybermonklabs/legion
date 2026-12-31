@@ -72,7 +72,6 @@ type reporting struct {
 	session string
 	stopped lists.Case
 	mail    *mailCall
-	unread  map[string]bool
 
 	now   int64
 	at    lists.Examined
@@ -81,6 +80,7 @@ type reporting struct {
 	looks []openLook
 
 	mu       sync.Mutex
+	unread   map[string]bool
 	examined map[string]lists.Examined
 
 	by      string
@@ -129,13 +129,13 @@ type reportBox struct {
 	wrong      bool
 	open       bool
 	after      *uint64
+	given      []uint64
 	taken      int64
 	drained    bool
 	shown      bool
 	oldest     *ReportCopy
 	oldestRead bool
 	stuck      stuck
-	hidden     []uint64
 	newestGone bool
 }
 
@@ -293,9 +293,6 @@ func (r *reporting) readMailboxes(ctx context.Context) {
 			}
 		}
 	}
-	for _, examined := range r.examined {
-		r.lacksPartsOf(examined)
-	}
 	r.leftOut = new(uint64(len(names)))
 }
 
@@ -343,6 +340,7 @@ func (r *reporting) foretells(ctx context.Context, store *stores.Store, _ lists.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.examined[session] = examined
+	r.lacksPartsOf(examined)
 	if err = errors.Join(examined.RecordUnread, examined.ListUnread, examined.MailboxesUnread, examined.FanoutUnread); err != nil {
 		err = fmt.Errorf("%w: %w", errPartsNamed, err)
 	}

@@ -49,8 +49,13 @@ func (r *reporting) readMail(ctx context.Context) {
 	held := r.hostHolds()
 	if held != nil {
 		r.atHost = each(entries, held, func(ctx context.Context, at ReportCopy) ReportCopy {
-			if entry, found := r.settings.Walker.One(ctx, page, at.Session, at.Seq); found == chains.Here && entry.Gap == nil {
+			switch entry, found := r.settings.Walker.One(ctx, page, at.Session, at.Seq); {
+			case found == chains.Here && entry.Gap == nil:
 				return reportCopy(entry, own.Log.Name)
+			case found == chains.NoAnswer:
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				r.unread[unreadMailboxes] = true
 			}
 			return at
 		})
@@ -113,10 +118,9 @@ func (r *reporting) hostHolds() []ReportCopy {
 		for _, program := range r.heard.Programs {
 			highest = max(highest, r.has(program)[box.Session])
 		}
-		for seq, waits := mailrules.FirstWaiting(box.waits.facts, 0); waits && seq <= highest; seq, waits = mailrules.FirstWaiting(box.waits.facts, seq) {
-			if !slices.Contains(box.hidden, seq) {
-				held = append(held, ReportCopy{Session: box.Session, Seq: seq})
-			}
+		facts := box.forHosts().facts
+		for seq, waits := mailrules.FirstWaiting(facts, 0); waits && seq <= highest; seq, waits = mailrules.FirstWaiting(facts, seq) {
+			held = append(held, ReportCopy{Session: box.Session, Seq: seq})
 		}
 	}
 	slices.SortFunc(held, func(a, b ReportCopy) int { return cmp.Compare(a.Seq, b.Seq) })
@@ -160,7 +164,12 @@ func (r *reporting) readPages(ctx context.Context) {
 	}
 	for slices.ContainsFunc(r.boxes, func(box *reportBox) bool { return box.open }) {
 		if err := r.readPage(ctx); err != nil {
-			r.unread[unreadMailboxes] = true
+			own.err = errors.Join(own.err, err)
+			if errors.Is(err, stores.ErrRecordVersion) {
+				r.unread[unreadRecord] = true
+			} else {
+				r.unread[unreadMailboxes] = true
+			}
 			return
 		}
 		clear(r.mail.noted)
@@ -221,12 +230,13 @@ func (r *reporting) readPage(ctx context.Context) error {
 func (r *reporting) takesPage(box *reportBox, got *mailbox, read *reading) error {
 	box.taken = got.taken
 	for _, step := range got.steps {
-		if step.Disposition == "hidden" {
-			box.hidden = append(box.hidden, step.Position.Seq)
-		} else {
-			box.shown = true
+		box.shown = box.shown || step.Disposition != "hidden"
+		copied, given := got.copies[step.Position.Seq]
+		if !given {
+			continue
 		}
-		if copied, given := got.copies[step.Position.Seq]; given && box.oldest == nil {
+		box.given = append(box.given, copied.Seq)
+		if box.oldest == nil {
 			box.oldest = &ReportCopy{Seq: copied.Seq, LogSeq: copied.LogSeq, FirstAt: int64(copied.FirstAt)}
 			if copied.LogID != box.Log.Name {
 				box.oldest.LogID = copied.LogID
@@ -257,8 +267,10 @@ func (r *reporting) takesPage(box *reportBox, got *mailbox, read *reading) error
 		box.stuck = r.stuckAt(got)
 	case got.stop == mailrules.StretchCut:
 		return nil
-	default:
+	case got.stop == mailrules.StretchComplete:
 		box.drained, box.oldestRead = true, true
+	default:
+		r.unread[unreadMailboxes] = true
 	}
 	box.open = false
 	return nil
@@ -388,17 +400,29 @@ func (r *reporting) addsWaiting(facts *mailrules.ReportFacts) {
 		facts.WaitingKnown = facts.WaitingKnown && count.Known
 		facts.Waiting += count.Count
 		facts.AllWaitingHidden = facts.AllWaitingHidden && box.drained && !box.shown
-		waiting = append(waiting, box.waits)
+		waiting = append(waiting, box.forHosts())
 	}
-	facts.EveryProgramHasAll = facts.MailProgramRunning && facts.ProgramsKnown
-	for _, program := range r.heard.Programs {
-		has := r.has(program)
-		lacksOne := slices.ContainsFunc(waiting, func(box waitingBox) bool {
+	lacksOne := func(has map[string]uint64) bool {
+		return slices.ContainsFunc(waiting, func(box waitingBox) bool {
 			_, lacks := mailrules.FirstWaiting(box.facts, has[box.session])
 			return lacks
 		})
-		if program.ReadsMail && lacksOne && takesMore(waiting, has) {
+	}
+	facts.EveryProgramHasAll = facts.MailProgramRunning && facts.ProgramsKnown && lacksOne(nil)
+	for _, program := range r.heard.Programs {
+		if has := r.has(program); program.ReadsMail && lacksOne(has) && takesMore(waiting, has) {
 			facts.EveryProgramHasAll = false
 		}
 	}
+}
+
+func (b *reportBox) forHosts() waitingBox {
+	out := b.waits
+	out.facts.Refused = slices.Clone(out.facts.Refused)
+	for seq, waits := mailrules.FirstWaiting(b.waits.facts, 0); waits && seq <= valueOf(b.after); seq, waits = mailrules.FirstWaiting(b.waits.facts, seq) {
+		if !slices.Contains(b.given, seq) {
+			out.facts.Refused = append(out.facts.Refused, seq)
+		}
+	}
+	return out
 }

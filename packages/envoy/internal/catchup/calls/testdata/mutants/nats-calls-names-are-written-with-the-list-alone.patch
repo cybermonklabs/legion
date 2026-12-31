@@ -3,12 +3,21 @@
 # must fail: TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -77,7 +77,7 @@
- 		k.settings.Done(renews)
- 		did = renews
+@@ -42,13 +42,16 @@
  	}
--	if !replaced {
-+	if !replaced || did == "" && last.Kind == "list" {
- 		return did, nil
+ 	var kept Did
+ 	var unkept error
+-	if replaced {
++	if false {
+ 		kept, unkept = k.keepReplaced(ctx, store, session)
  	}
- 	kept, err := k.keepReplaced(ctx, store, session)
+ 	if unread != nil {
+ 		return kept, errors.Join(k.failed(session, "the copy of the list was not read", unread), unkept)
+ 	}
+ 	did, err := k.renewEntry(ctx, store, session, at, held, seen)
++	if replaced && did == Renewed {
++		kept, unkept = k.keepReplaced(ctx, store, session)
++	}
+ 	return cmp.Or(did, kept), errors.Join(err, unkept)
+ }
+ 

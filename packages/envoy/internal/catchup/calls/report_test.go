@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 )
 
@@ -97,5 +98,30 @@ func TestWhatRightsHoldBackGoesByTheReadersPlace(t *testing.T) {
 		row.numbers.WithheldNewest, row.numbers.PassedUnseen, row.numbers.OthersPassedUnseen = row.withheld, row.passed, row.othersPassed
 		withheld, unseen := heldBack(row.numbers, row.own)
 		require.Equal(t, []uint64{row.wantWithheld, row.wantSeen}, []uint64{valueOf(withheld), valueOf(unseen)}, row.name)
+	}
+}
+
+func TestAMailboxIsReadToItsEndOnlyWhereThePageSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		stop        mailrules.StretchStop
+		open, whole bool
+		unread      bool
+	}{
+		{mailrules.StretchComplete, false, true, false},
+		{mailrules.StretchCut, true, false, false},
+		{mailrules.StretchFetching, false, false, true},
+		{mailrules.StretchUnjudged, false, false, true},
+	} {
+		got := newPage(t).lists(replacer, recordAt(5), rowOn(5, 9), chains.Run{})
+		got.begins(nil)
+		got.stop = row.stop
+		r := &reporting{unread: map[string]bool{}, mail: &mailCall{caller: Caller{Session: replacer}}}
+		box := &reportBox{own: true, open: true}
+		box.State = got.at
+		require.NoError(t, r.takesPage(box, got, &reading{now: lossNow, first: 1}))
+		require.Equal(t, row.open, box.open, row.stop)
+		require.Equal(t, []bool{row.whole, row.whole}, []bool{box.drained, box.oldestRead}, row.stop)
+		require.Equal(t, row.unread, r.unread[unreadMailboxes], row.stop)
 	}
 }

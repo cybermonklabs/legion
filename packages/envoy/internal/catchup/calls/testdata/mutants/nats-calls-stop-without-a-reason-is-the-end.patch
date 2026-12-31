@@ -1,0 +1,17 @@
+# nats-calls-stop-without-a-reason-is-the-end: a mailbox counts as read to its end wherever a page stops without naming a reason.
+# package: ./internal/catchup/calls/
+# must fail: TestAMailboxIsReadToItsEndOnlyWhereThePageSaysSo
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -267,10 +267,8 @@
+ 		box.stuck = r.stuckAt(got)
+ 	case got.stop == mailrules.StretchCut:
+ 		return nil
+-	case got.stop == mailrules.StretchComplete:
++	default:
+ 		box.drained, box.oldestRead = true, true
+-	default:
+-		r.unread[unreadMailboxes] = true
+ 	}
+ 	box.open = false
+ 	return nil

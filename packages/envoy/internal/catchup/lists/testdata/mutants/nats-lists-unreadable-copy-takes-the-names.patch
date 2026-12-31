@@ -1,0 +1,15 @@
+# nats-lists-unreadable-copy-takes-the-names: the names of the replaced sessions are not written where the copy of the list cannot be read, so they end before it.
+# package: ./internal/catchup/lists/
+# must fail: TestTheReplacedNamesOutliveAnEntryThatCannotBeRenewed
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -39,6 +39,9 @@
+ 	at, held, unread := store.ReadListCopy(ctx, session)
+ 	if unread == nil && held.Newest == nil {
+ 		return "", nil
++	}
++	if unread != nil {
++		return "", k.failed(session, "the copy of the list was not read", unread)
+ 	}
+ 	var kept Did
+ 	var unkept error

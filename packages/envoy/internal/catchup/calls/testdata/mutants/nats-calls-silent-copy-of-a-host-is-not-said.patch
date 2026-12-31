@@ -1,0 +1,14 @@
+# nats-calls-silent-copy-of-a-host-is-not-said: a copy that the host has gives no answer, and the report counts everything as read.
+# package: ./internal/catchup/calls/
+# must fail: TestAnUnreadFactIsAbsent
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -52,7 +52,7 @@
+ 			switch entry, found := r.settings.Walker.One(ctx, page, at.Session, at.Seq); {
+ 			case found == chains.Here && entry.Gap == nil:
+ 				return reportCopy(entry, own.Log.Name)
+-			case found == chains.NoAnswer:
++			case false:
+ 				r.mu.Lock()
+ 				defer r.mu.Unlock()
+ 				r.unread[unreadMailboxes] = true

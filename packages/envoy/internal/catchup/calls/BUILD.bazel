@@ -100,7 +100,8 @@ HANDOVER_TESTS = [
 # keep
 OPERATOR_TESTS = [
     "TestAFinishedMailboxIsOpenedAgain",
-    "TestAHostHasNoCopyThatItsSessionMayNotSee",
+    "TestAHostHasNoCopyThatNoPageGivesOut",
+    "TestALaterLookHidesNoUnreadPart",
     "TestALookAtARecordFromBeforeTheStretchTakesNothingOut",
     "TestAReportNamesTheCopyThatHasNoAnswer",
     "TestAReportNamesWhatWaitsAndWhatAHostHas",

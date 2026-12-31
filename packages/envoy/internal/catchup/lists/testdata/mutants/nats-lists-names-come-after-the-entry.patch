@@ -1,0 +1,23 @@
+# nats-lists-names-come-after-the-entry: the names of the replaced sessions are written after the last entry, so a store that gives no answer to that one leaves them no time.
+# package: ./internal/catchup/lists/
+# must fail: TestTheReplacedNamesOutliveAnEntryThatCannotBeRenewed
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -42,13 +42,16 @@
+ 	}
+ 	var kept Did
+ 	var unkept error
+-	if replaced {
++	if false {
+ 		kept, unkept = k.keepReplaced(ctx, store, session)
+ 	}
+ 	if unread != nil {
+ 		return kept, errors.Join(k.failed(session, "the copy of the list was not read", unread), unkept)
+ 	}
+ 	did, err := k.renewEntry(ctx, store, session, at, held, seen)
++	if replaced {
++		kept, unkept = k.keepReplaced(ctx, store, session)
++	}
+ 	return cmp.Or(did, kept), errors.Join(err, unkept)
+ }
+ 

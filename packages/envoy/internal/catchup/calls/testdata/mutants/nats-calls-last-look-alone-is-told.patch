@@ -1,0 +1,23 @@
+# nats-calls-last-look-alone-is-told: two ways lead over the same session, and what the first look could not read is forgotten once the second one could.
+# package: ./internal/catchup/calls/
+# must fail: TestALaterLookHidesNoUnreadPart
+--- a/packages/envoy/internal/catchup/calls/report.go
++++ b/packages/envoy/internal/catchup/calls/report.go
+@@ -293,6 +293,9 @@
+ 			}
+ 		}
+ 	}
++	for _, examined := range r.examined {
++		r.lacksPartsOf(examined)
++	}
+ 	r.leftOut = new(uint64(len(names)))
+ }
+ 
+@@ -340,7 +343,6 @@
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	r.examined[session] = examined
+-	r.lacksPartsOf(examined)
+ 	if err = errors.Join(examined.RecordUnread, examined.ListUnread, examined.MailboxesUnread, examined.FanoutUnread); err != nil {
+ 		err = fmt.Errorf("%w: %w", errPartsNamed, err)
+ 	}

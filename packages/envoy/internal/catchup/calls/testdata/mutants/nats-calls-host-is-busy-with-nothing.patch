@@ -1,0 +1,14 @@
+# nats-calls-host-is-busy-with-nothing: a host looks busy although nothing waits that it could get.
+# package: ./internal/catchup/calls/
+# must fail: TestEachReasonHasItsSession
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -408,7 +408,7 @@
+ 			return lacks
+ 		})
+ 	}
+-	facts.EveryProgramHasAll = facts.MailProgramRunning && facts.ProgramsKnown && lacksOne(nil)
++	facts.EveryProgramHasAll = facts.MailProgramRunning && facts.ProgramsKnown
+ 	for _, program := range r.heard.Programs {
+ 		if has := r.has(program); program.ReadsMail && lacksOne(has) && takesMore(waiting, has) {
+ 			facts.EveryProgramHasAll = false

@@ -56,6 +56,7 @@ go_test(
     data = glob(["testdata/**"]),
     embed = [":lists"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/jsonobject",

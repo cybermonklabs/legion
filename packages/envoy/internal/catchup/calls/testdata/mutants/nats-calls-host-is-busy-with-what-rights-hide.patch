@@ -1,0 +1,14 @@
+# nats-calls-host-is-busy-with-what-rights-hide: copies that the host never got count towards its 16, so a host with one copy looks busy.
+# package: ./internal/catchup/calls/
+# must fail: TestEachReasonHasItsSession
+--- a/packages/envoy/internal/catchup/calls/report_mail.go
++++ b/packages/envoy/internal/catchup/calls/report_mail.go
+@@ -400,7 +400,7 @@
+ 		facts.WaitingKnown = facts.WaitingKnown && count.Known
+ 		facts.Waiting += count.Count
+ 		facts.AllWaitingHidden = facts.AllWaitingHidden && box.drained && !box.shown
+-		waiting = append(waiting, box.forHosts())
++		waiting = append(waiting, box.waits)
+ 	}
+ 	lacksOne := func(has map[string]uint64) bool {
+ 		return slices.ContainsFunc(waiting, func(box waitingBox) bool {

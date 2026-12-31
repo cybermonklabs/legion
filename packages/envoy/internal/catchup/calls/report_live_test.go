@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/privacyentry"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -217,6 +218,10 @@ func (s *reported) states() []state {
 			s.put(recordsBucket+"replaced."+session, []byte(`{"v":2}`))
 			return []ReportReason{{Code: "newer_record", Session: session}}
 		}},
+		{name: "the record of its names has a newer form, and one copy alone needs it", holdsBack: true, stands: func(session string) []ReportReason {
+			s.namesAreNewer(session)
+			return []ReportReason{{Code: "newer_record", Session: session}}
+		}},
 		{name: "its list was not compared", ofMailbox: true, holdsBack: true, stands: func(session string) []ReportReason {
 			s.isRead(session)
 			require.NoError(s.t, s.js.PurgeStream(recordsStream, &nats.StreamPurgeRequest{Subject: recordsBucket + "list." + session}))
@@ -326,6 +331,25 @@ func (s *reported) states() []state {
 			s.isRead(session)
 			return is("hidden_by_rights")
 		}},
+		{name: "its rights hide 15 copies, its host has one, and one waits", stands: func(session string) []ReportReason {
+			s.hasTheChannel("SECRET")
+			s.listsPrivate()
+			for range hostHolds - 1 {
+				s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil)
+			}
+			s.hears(session, Heard{Programs: []Program{reads(map[string]uint64{session: s.holds(session, nil).Seq})}})
+			s.holds(session, nil)
+			s.isRead(session)
+			return []ReportReason{}
+		}},
+		{name: "its host has all that its rights do not hide", stands: func(session string) []ReportReason {
+			s.hasTheChannel("SECRET")
+			s.listsPrivate()
+			s.hears(session, Heard{Programs: []Program{reads(map[string]uint64{session: s.holds(session, nil).Seq})}})
+			s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil)
+			s.isRead(session)
+			return is("host_busy")
+		}},
 	}
 }
 
@@ -333,6 +357,14 @@ func (s *reported) copyList(session string) struct{ ListID string } {
 	s.t.Helper()
 	_, entry := s.entry(session)
 	return struct{ ListID string }{entry.List.ListID}
+}
+
+func (s *reported) namesAreNewer(session string) {
+	s.t.Helper()
+	to := contracts.LegacyAgentSubject(session + "_before")
+	s.holdsOf(session, to, "", envelopeOn(to, sentFrom), nil)
+	s.isRead(session)
+	s.put(recordsBucket+"replaced."+session, []byte(`{"v":2}`))
 }
 
 func (s *reported) goesThroughStates(check func(t *testing.T, each state, session string, want []ReportReason)) {
@@ -565,6 +597,30 @@ func TestAnUnreadFactIsAbsent(t *testing.T) {
 		require.Equal(t, []string{"old_copy"}, got.Unread)
 		require.Equal(t, &ReportCopy{Seq: seq}, got.Mailboxes[0].Oldest.Value)
 	})
+	t.Run("a copy that its host has and that the page could read", func(t *testing.T) {
+		const session = "ses_e"
+		s.works(session)
+		seq := s.holds(session, nil).Seq
+		s.hears(session, Heard{Programs: []Program{reads(map[string]uint64{session: seq})}})
+		s.isRead(session)
+		relay := testnats.StartUnansweredRelayOn(t, s.cluster.URLs()[0], valueRead+native.MailboxStream)
+		p := s.listens(s.equips(s.startReplica(relay.URL())))
+		p.calls.settings.Walker = &chains.Walker{Clock: s.clock, Old: s}
+		relay.PassThenDrop(1, 1000)
+		got := s.reportsWhile(func() int { return max(relay.Sent()-1, 0) }, p, session)
+		require.Equal(t, []string{"mailboxes"}, got.Unread)
+		require.Equal(t, []ReportCopy{{Session: session, Seq: seq}}, got.AtHost)
+		require.Equal(t, seq, got.Mailboxes[0].Oldest.Value.Seq)
+		require.Equal(t, []string{"host_busy"}, codesOf(got))
+	})
+	t.Run("names of a newer form that one copy alone needs", func(t *testing.T) {
+		const session = "ses_f"
+		s.works(session)
+		s.namesAreNewer(session)
+		got := s.report(session, "")
+		require.Equal(t, []string{"record"}, got.Unread)
+		require.NotContains(t, factsIn(t, got), "own.oldest")
+	})
 }
 
 func TestAReportNamesTheCopyThatHasNoAnswer(t *testing.T) {
@@ -640,6 +696,25 @@ func TestAnUnreadPartOfAReplacedSessionHasItsWord(t *testing.T) {
 	})
 }
 
+func TestALaterLookHidesNoUnreadPart(t *testing.T) {
+	s := startReports(t)
+	const session = "ses_a"
+	s.works(session)
+	s.isRead(session)
+	silent := s.startReplica(s.cluster.URLs()[0])
+	silent.conn.Close()
+	r := &reporting{Calls: s.calls, unread: map[string]bool{}, examined: map[string]lists.Examined{}}
+	looks := func(store *stores.Store) error {
+		_, _, err := r.foretells(s.context(), store, lists.State{}, session, func(context.Context) (lists.Reading, error) {
+			return lists.Reading{}, errors.New("no answer")
+		})
+		return err
+	}
+	require.ErrorIs(t, looks(silent.store), errPartsNamed)
+	require.NoError(t, looks(s.store))
+	require.Equal(t, map[string]bool{unreadRecord: true, unreadList: true, unreadMailboxes: true, unreadFanout: true}, r.unread)
+}
+
 func TestAnAgeThatWasNotReadIsAbsent(t *testing.T) {
 	s := startReports(t)
 	for _, row := range []struct {
@@ -679,21 +754,52 @@ func TestAnAgeThatWasNotReadIsAbsent(t *testing.T) {
 	}
 }
 
-func TestAHostHasNoCopyThatItsSessionMayNotSee(t *testing.T) {
+func TestAHostHasNoCopyThatNoPageGivesOut(t *testing.T) {
 	s := startReports(t)
-	const session = "ses_a"
-	s.works(session)
 	s.hasTheChannel("SECRET")
 	s.listsPrivate()
-	s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil)
-	shown := s.holds(session, nil).Seq
-	s.isRead(session)
-	require.Equal(t, map[string][]uint64{session: {shown}}, seqsOf(s.mail(session, nil)))
-	s.hears(session, Heard{Programs: []Program{reads(map[string]uint64{session: shown})}})
-	got := s.report(session, "")
-	require.Len(t, got.AtHost, 1)
-	require.Equal(t, shown, got.AtHost[0].Seq)
-	require.Zero(t, *got.AtHostLeftOut)
+	const move = 8
+	for _, row := range []struct {
+		name   string
+		stands func(session string) (shown uint64)
+	}{
+		{"its rights hide it", func(session string) uint64 {
+			s.holdsOf(session, channelTopic, "", envelopeOn(channelTopic, sentFrom), nil)
+			return s.holds(session, nil).Seq
+		}},
+		{"it came before the last move", func(session string) uint64 {
+			_, entry := s.entry(session)
+			entry.List.CameBy = new(uint64(move))
+			s.plant(session, entry.List)
+			s.moved(session, movedHere(move))
+			s.holds(session, nil)
+			return s.holds(session, func(message *nats.Msg) { message.Header.Set(native.HeaderChange, fmt.Sprint(move)) }).Seq
+		}},
+		{"it stands beside the chain", func(session string) uint64 {
+			first, passed := s.holds(session, nil).Seq, s.holds(session, nil).Seq
+			third := s.holds(session, naming(first)).Seq
+			s.oldSays(session, chains.Lost{First: 1, Beside: []uint64{passed}}, third)
+			s.changeRecord(session, func(record *stores.Session) { record.Place = stores.CopyPosition{Seq: first, LogSeq: 1} })
+			return third
+		}},
+		{"fan-out has noted a gap there", func(session string) uint64 {
+			s.holdsGap(session, 1)
+			return s.holds(session, nil).Seq
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := "ses_" + newID()
+			s.works(session)
+			shown := row.stands(session)
+			s.isRead(session)
+			s.hears(session, Heard{Programs: []Program{reads(map[string]uint64{session: shown})}})
+			got := s.report(session, "")
+			require.Len(t, got.AtHost, 1)
+			require.Equal(t, shown, got.AtHost[0].Seq)
+			require.Zero(t, *got.AtHostLeftOut)
+			require.Equal(t, map[string][]uint64{session: {shown}}, seqsOf(s.mail(session, nil)))
+		})
+	}
 }
 
 func TestAWorkingSessionNeverLooksWrong(t *testing.T) {

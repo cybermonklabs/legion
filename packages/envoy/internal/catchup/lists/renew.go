@@ -1,6 +1,7 @@
 package lists
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -24,8 +25,9 @@ type Seen func(ctx context.Context, session string) (Attendance, error)
 // Renewed is a list, HandedOver is a handover, NamesKept is only the names of the sessions that it replaced, and empty is
 // nothing. An end is not renewed.
 //
-// The names of the sessions that it replaced are written again once a day, also where the entry is not due or is an end:
-// they have to outlive it. replaced says that a key with these names can stand. Where it is false, nobody reads that key.
+// The names of the sessions that it replaced are written again once a day, also where the entry is not due, is an end or
+// cannot be renewed: they have to outlive it. They come first, since a store that gives no answer to the entry takes all
+// the time that is left. replaced says that a key with these names can stand. Where it is false, nobody reads that key.
 //
 // A handover is due by the session that gets the mail: once a day while that one is there, or gone with a last entry that
 // still stands. It ends by its age after that, or once its way leads nowhere. HandoverOld is found where one that has to
@@ -34,13 +36,23 @@ type Seen func(ctx context.Context, session string) (Attendance, error)
 // A presence that cannot be read counts as present, since an entry that is renewed for nothing harms nobody. Names
 // that somebody else has just written live long enough already.
 func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string, seen Seen, replaced bool) (Did, error) {
-	at, held, err := store.ReadListCopy(ctx, session)
-	if err != nil {
-		return "", k.failed(session, "the copy of the list was not read", err)
-	}
-	if held.Newest == nil {
+	at, held, unread := store.ReadListCopy(ctx, session)
+	if unread == nil && held.Newest == nil {
 		return "", nil
 	}
+	var kept Did
+	var unkept error
+	if replaced {
+		kept, unkept = k.keepReplaced(ctx, store, session)
+	}
+	if unread != nil {
+		return kept, errors.Join(k.failed(session, "the copy of the list was not read", unread), unkept)
+	}
+	did, err := k.renewEntry(ctx, store, session, at, held, seen)
+	return cmp.Or(did, kept), errors.Join(err, unkept)
+}
+
+func (k *Keeper) renewEntry(ctx context.Context, store *stores.Store, session string, at stores.Record, held stores.ListCopy, seen Seen) (Did, error) {
 	last, err := forms.Finished(held.Newest, held.LogID)
 	if err != nil {
 		return "", k.failed(session, "the copy of the list is not readable", err)
@@ -61,30 +73,22 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 		}
 		due, next.TopicsGone = renewal.Write, renewal.DropTopics
 	}
-	var did Did
-	if due {
-		state, err := k.Settle(ctx, store, session, Ask{})
-		if err != nil {
-			return "", err
-		}
-		if state.Newest == nil || state.Newest.Kind != last.Kind {
-			return "", nil
-		}
-		next.List = state.NewestList
-		if _, err := k.Write(ctx, store, state, next); err != nil {
-			return "", &TryAgain{Why: "the session's last entry was not renewed", Err: err}
-		}
-		k.settings.Done(renews)
-		did = renews
+	if !due {
+		return "", nil
 	}
-	if !replaced {
-		return did, nil
+	state, err := k.Settle(ctx, store, session, Ask{})
+	if err != nil {
+		return "", err
 	}
-	kept, err := k.keepReplaced(ctx, store, session)
-	if kept && did == "" {
-		did = NamesKept
+	if state.Newest == nil || state.Newest.Kind != last.Kind {
+		return "", nil
 	}
-	return did, err
+	next.List = state.NewestList
+	if _, err := k.Write(ctx, store, state, next); err != nil {
+		return "", &TryAgain{Why: "the session's last entry was not renewed", Err: err}
+	}
+	k.settings.Done(renews)
+	return renews, nil
 }
 
 func (k *Keeper) listIsDue(ctx context.Context, session string, at stores.Record, held stores.ListCopy, seen Seen) bool {
@@ -104,9 +108,9 @@ func (k *Keeper) listIsDue(ctx context.Context, session string, at stores.Record
 
 func (k *Keeper) handoverIsDue(ctx context.Context, store *stores.Store, session string, at stores.Record, list listentry.List, seen Seen) (mailrules.HandoverRenewal, error) {
 	facts := mailrules.HandoverRenewalFacts{
-		Now: k.settings.Clock.Now().UnixMilli(), LastWritten: at.Value.StoredAt.UnixMilli(), Since: list.Handover.Since, Leads: true,
+		Now: k.settings.Clock.Now().UnixMilli(), LastWritten: at.Value.StoredAt.UnixMilli(), Since: list.Handover.Since,
 	}
-	if !mailrules.RenewHandover(facts).Write {
+	if !mailrules.IsDayOld(facts.Now, facts.LastWritten) {
 		return mailrules.HandoverRenewal{}, nil
 	}
 	from, err := k.Finished(ctx, store, session, nil)
@@ -130,17 +134,20 @@ func (k *Keeper) handoverIsDue(ctx context.Context, store *stores.Store, session
 	return renewal, nil
 }
 
-func (k *Keeper) keepReplaced(ctx context.Context, store *stores.Store, session string) (kept bool, err error) {
+func (k *Keeper) keepReplaced(ctx context.Context, store *stores.Store, session string) (Did, error) {
 	at, _, err := store.ReadReplaced(ctx, session)
 	if err != nil {
-		return false, k.failed(session, "the names of the replaced sessions were not read", err)
+		return "", k.failed(session, "the names of the replaced sessions were not read", err)
 	}
 	if !stands(at) || !mailrules.IsDayOld(k.settings.Clock.Now().UnixMilli(), at.Value.StoredAt.UnixMilli()) {
-		return false, nil
+		return "", nil
 	}
 	_, err = k.put(ctx, &call{store: store}, session, at, at.Value.Data)
-	if errors.Is(err, ErrChanged) {
-		return false, nil
+	switch {
+	case errors.Is(err, ErrChanged):
+		return "", nil
+	case err != nil:
+		return "", err
 	}
-	return err == nil, err
+	return NamesKept, nil
 }
