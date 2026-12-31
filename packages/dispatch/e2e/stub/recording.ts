@@ -93,9 +93,21 @@ const SECRET_WRITES: readonly { readonly method: string; readonly path: RegExp }
 
 export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/github\/|auth\/whoami)/;
 
+function decodedPath(url: string): string | undefined {
+  try {
+    return new URL(url).pathname
+      .split("/")
+      .map((segment) => decodeURIComponent(segment).replaceAll("/", "%2F"))
+      .join("/");
+  } catch {
+    return undefined;
+  }
+}
+
 export function capturable(method: string, url: string): boolean {
-  const { pathname } = new URL(url);
-  return !SECRET_WRITES.some((secret) => secret.method === method && secret.path.test(pathname));
+  const path = decodedPath(url);
+  if (path === undefined) return false;
+  return !SECRET_WRITES.some((secret) => secret.method === method && secret.path.test(path));
 }
 
 const TEXTUAL = /json|text|javascript|xml/;

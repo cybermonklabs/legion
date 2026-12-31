@@ -38,14 +38,9 @@ test("sidebar shows Inbox, Pinned, one row per project with its open-ask badge, 
   page.on("request", (request) => {
     const url = new URL(request.url());
     const path = apiPath(url.pathname);
-    if (request.method() === "GET" && path === "issues") {
-      issueRequests.push(url.search);
-    }
-    if (
-      request.method() === "GET" &&
-      path?.startsWith("issues/") &&
-      !url.pathname.endsWith("/subscribers")
-    ) {
+    if (request.method() !== "GET" || path === undefined) return;
+    if (path === "issues") issueRequests.push(url.search);
+    else if (/(^|\/)issues(\/|$)/.test(path) && !path.endsWith("/subscribers")) {
       issueRequests.push(url.pathname);
     }
   });

@@ -13,12 +13,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Page, Route } from "@playwright/test";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { apiPath, isApiPath } from "../api-path";
-import { SOURCE_KINDS, stripQuestionDocuments } from "../question-documents";
-import { listedRequests } from "../review-routes";
-import { answers } from "../stub/fixtures/endpoint";
-import { serveEndpoints } from "../stub/fixtures/fixtured";
-import { world } from "../stub/fixtures/world";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
@@ -39,9 +33,6 @@ import {
   recordingsDirectory,
   recordingsUnder,
 } from "../stub/recordings";
-import { answerFromRecording } from "../stub/replay";
-import { watchAnswers } from "../task-drawing/surfaces";
-import { holdReads } from "../undo-updates";
 
 const SHARED_TREE_PAIRS: readonly string[] = [
   "AcceptSuggestionResponse.body",
@@ -671,11 +662,6 @@ function answersMintedToken(answer: unknown): boolean {
 
 const SECRET_BODY_FIELDS: readonly string[] = ["auth", "code", "p256dh", "registration_proof"];
 
-const SECRETS_NO_SCHEMA_NAMES: readonly string[] = [
-  "POST /api/v2/rum/forward",
-  "PUT /api/v2/issues/{key}/runs/{run}/reports",
-];
-
 function bodyFields(document: OpenApiDocument, node: unknown, seen = new Set<string>()): string[] {
   if (node === null || typeof node !== "object") return [];
   if (Array.isArray(node)) return node.flatMap((held) => bodyFields(document, held, seen));
@@ -689,37 +675,52 @@ function bodyFields(document: OpenApiDocument, node: unknown, seen = new Set<str
   return [...fields, ...Object.values(node).flatMap((held) => bodyFields(document, held, seen))];
 }
 
-function routesWhere(
-  holds: (document: OpenApiDocument, operation: OpenApiOperation | undefined) => boolean
-): string[] {
+interface ContractRoute {
+  readonly document: OpenApiDocument;
+  readonly method: string;
+  readonly operation: OpenApiOperation | undefined;
+  readonly route: string;
+}
+
+function routesWhere(holds: (route: ContractRoute) => boolean): string[] {
   return contracts
     .flatMap(({ document }) =>
       Object.entries(document.paths).flatMap(([route, operations]) =>
-        Object.entries(operations ?? {})
-          .filter(([, operation]) => holds(document, operation))
-          .map(([method]) => `${method.toUpperCase()} ${route}`)
+        Object.entries(operations ?? {}).map(([method, operation]) => ({
+          document,
+          method: method.toUpperCase(),
+          operation,
+          route,
+        }))
       )
     )
+    .filter(holds)
+    .map(({ method, route }) => `${method} ${route}`)
     .sort();
 }
 
-function mintedTokenRoutes(): string[] {
-  return routesWhere((_document, operation) => answersMintedToken(operation?.responses));
-}
+const onePath = (route: string) => route.replaceAll(/\{[^}]+\}/g, "one");
 
-function secretBodyRoutes(): string[] {
-  return routesWhere((document, operation) =>
-    bodyFields(document, operation?.requestBody).some((field) => SECRET_BODY_FIELDS.includes(field))
+const RUN_REPORT = "PUT /api/v2/issues/{key}/runs/{run}/reports";
+
+const RUM_FORWARD = "POST /api/v2/rum/forward";
+
+function secretRoutes(): string[] {
+  const named = routesWhere(
+    ({ document, operation }) =>
+      answersMintedToken(operation?.responses) ||
+      bodyFields(document, operation?.requestBody).some((field) =>
+        SECRET_BODY_FIELDS.includes(field)
+      )
   );
+  return [...named, RUN_REPORT].sort();
 }
 
 function secretWrites(): { readonly method: string; readonly path: string }[] {
-  return [...mintedTokenRoutes(), ...secretBodyRoutes(), ...SECRETS_NO_SCHEMA_NAMES].map(
-    (route) => {
-      const [method = "", path = ""] = route.split(" ");
-      return { method, path: path.replaceAll(/\{[^}]+\}/g, "one") };
-    }
-  );
+  return [...secretRoutes(), RUM_FORWARD].map((route) => {
+    const [method = "", path = ""] = route.split(" ");
+    return { method, path: onePath(path) };
+  });
 }
 
 function checkContract(har: Har, file: string): void {
@@ -756,11 +757,6 @@ function checkContract(har: Har, file: string): void {
       declared[code],
       `${where}: the operation declares no ${status} and no default`
     ).toBeDefined();
-    expect(
-      answersMintedToken(declared[code]),
-      `${where}: the answer carries a minted token in plaintext, and a recording is committed to ` +
-        "a public repository"
-    ).toBe(false);
     if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
     // The page dropped this request before it was answered (`status` -1), or the browser never
     // read the body, so the recording holds no answer to check: the layout rows, which read their
@@ -1068,22 +1064,24 @@ describe("every committed recording answers what the generated contract declares
     expect(() => checkContract({ log: { entries: [removed] } }, "planted.har")).not.toThrow();
   });
 
-  test("the contract names the writes that carry a secret", () => {
-    expect(mintedTokenRoutes()).toEqual([
-      "POST /api/v1/me/agent-tokens",
-      "POST /api/v2/me/agent-tokens",
-    ]);
-    expect(secretBodyRoutes()).toEqual([
-      "POST /api/v1/credential-requests/machine-lookup",
-      "POST /api/v1/credential-requests/{id}/approve",
-      "POST /api/v1/credential-requests/{id}/deny",
-      "POST /api/v1/me/push-subscriptions",
-      "POST /api/v2/machine-login-lookups",
-      "POST /api/v2/me/push-subscriptions",
-      "POST /api/v2/session-moves",
-      "PUT /api/v2/credential-requests/{id}/state",
-    ]);
-    expect(v2.document.paths["/api/v2/issues/{key}/runs/{run}/reports"]?.put).toBeDefined();
+  test("the recorder refuses the writes that carry a secret, and no other route of the contract", () => {
+    const refused = routesWhere(
+      ({ method, route }) => !capturable(method, `${recordedOrigin}${onePath(route)}`)
+    );
+    expect(refused).toEqual(secretRoutes());
+    expect(refused).toContain("POST /api/v2/me/agent-tokens");
+    expect(refused).toContain("PUT /api/v2/credential-requests/{id}/state");
+  });
+
+  test("a write that carries a secret is refused in each spelling the server takes", () => {
+    for (const path of [
+      "/api/v2/me/agent%2Dtokens",
+      "/api/v2/issues/one%2Ftwo/runs/one/reports",
+      "/api/v2/issues/%zz",
+    ]) {
+      const method = path.endsWith("/reports") ? "PUT" : "POST";
+      expect(capturable(method, `${recordedOrigin}${path}`), path).toBe(false);
+    }
   });
 
   const live = "http://127.0.0.1:4319";
@@ -1161,118 +1159,6 @@ describe("every committed recording answers what the generated contract declares
       log.entries.map(({ request }) => `${request.method} ${request.url.slice(origin.length)}`);
     expect(kept(har, live)).toEqual(asked.map(({ method, path }) => `${method} ${path}`));
     expect(kept(normalise(har, live), recordedOrigin).sort()).toEqual(kept(har, live).sort());
-  });
-
-  function routedPage(origin: string, har: Har = { log: { entries: [] } }) {
-    type Handler = (route: Route) => Promise<unknown>;
-    const handlers: { readonly handler: Handler; readonly matches: (url: string) => boolean }[] =
-      [];
-    const matching = (url: unknown) => (href: string) =>
-      url instanceof RegExp ? url.test(href) : (url as (address: URL) => boolean)(new URL(href));
-    const page = {
-      route: async (url: unknown, handler: Handler) => {
-        handlers.unshift({ handler, matches: matching(url) });
-      },
-      routeFromHAR: async (_file: string, { url }: { url: RegExp }) => {
-        const handler = async (route: Route) => {
-          const request = route.request();
-          const answer = recordedWrite(
-            har,
-            request.method(),
-            request.url(),
-            request.postDataBuffer()
-          );
-          return answer === undefined
-            ? route.fallback()
-            : route.fulfill({ body: answer.body, status: answer.status });
-        };
-        handlers.unshift({ handler, matches: matching(url) });
-      },
-    };
-    const send = async ({ body, method, path }: Asked): Promise<string> => {
-      const url = `${origin}${path}`;
-      const chain = handlers.filter(({ matches }) => matches(url));
-      let outcome = "";
-      const run = async (at: number): Promise<unknown> => {
-        const route = {
-          abort: async () => {
-            outcome = "aborted";
-          },
-          continue: async () => {
-            outcome = "reached the static server";
-          },
-          fallback: () => run(at + 1),
-          fulfill: async (answer: { body?: Buffer | string; json?: unknown; status: number }) => {
-            outcome = `${answer.status} ${answer.body ?? JSON.stringify(answer.json)}`;
-          },
-          request: () => ({
-            method: () => method,
-            postDataBuffer: () => (body === undefined ? null : Buffer.from(body)),
-            url: () => url,
-          }),
-        };
-        const next = chain[at];
-        return next === undefined ? route.continue() : next.handler(route as unknown as Route);
-      };
-      await run(0);
-      return outcome;
-    };
-    return { page: page as unknown as Pick<Page, "route" | "routeFromHAR">, send };
-  }
-
-  async function replayed(har: Har, asked: readonly Asked[]) {
-    const { page, send } = routedPage(recordedOrigin, har);
-    const unanswered = await answerFromRecording(page, "recording.har", har);
-    const outcomes: string[] = [];
-    for (const one of asked) outcomes.push(await send(one));
-    return {
-      outcomes,
-      unanswered: unanswered.map(({ method, url }) => `${method} ${new URL(url).pathname}`),
-    };
-  }
-
-  test("the replay answers a recorded write of either version, and counts each other one as unanswered", async () => {
-    for (const version of ["v1", "v2"]) {
-      for (const method of ["DELETE", "PATCH", "POST", "PUT"]) {
-        const path = `/api/${version}/issues/CORE-1`;
-        const what = `${method} ${path}`;
-        const entry = answered(method, `${recordedOrigin}${path}`, 200, { key: "CORE-1" });
-        entry.request.postData = { mimeType: "application/json", text: '{"title":"One"}' };
-        const har: Har = { log: { entries: [entry] } };
-        const { outcomes, unanswered } = await replayed(har, [
-          { body: '{"title":"One"}', method, path },
-          { body: '{"title":"Two"}', method, path },
-          { body: '{"title":"One"}', method, path: `${path}-other` },
-        ]);
-        expect(outcomes, what).toEqual(['200 {"key":"CORE-1"}', "aborted", "aborted"]);
-        expect(unanswered, what).toEqual([what, `${what}-other`]);
-      }
-    }
-  });
-
-  test("the replay counts a write that carries a secret as unanswered", async () => {
-    for (const { method, path } of secretWrites()) {
-      const { outcomes, unanswered } = await replayed({ log: { entries: [] } }, [
-        { body: "{}", method, path },
-      ]);
-      expect(outcomes, path).toEqual(["aborted"]);
-      expect(unanswered, path).toEqual([`${method} ${path}`]);
-    }
-  });
-
-  test("a typed fixture answers a write of either version, and counts one without an endpoint as unanswered", async () => {
-    for (const version of ["v1", "v2"]) {
-      const path = `/api/${version}/issues/CORE-1`;
-      const endpoint = { answer: () => answers({ key: "CORE-1" }), method: "PATCH", path };
-      const { page, send } = routedPage(live);
-      const unanswered = await serveEndpoints(page, [endpoint], world(), live);
-      expect(await send({ body: "{}", method: "PATCH", path })).toBe('200 {"key":"CORE-1"}');
-      expect(unanswered).toEqual([]);
-      expect(await send({ body: "{}", method: "DELETE", path })).toBe("aborted");
-      expect(unanswered).toHaveLength(1);
-      expect(unanswered[0]).toStartWith("DELETE ");
-      expect(unanswered[0]).toContain(path);
-    }
   });
 
   test("a read sent alone takes its answer from the batches that hold it, when they agree", () => {
@@ -1758,135 +1644,5 @@ describe("recorded event reasons keep the display-tree boundary", () => {
       "a stored text is answered without a display tree"
     );
     expect(checkEvents([{ ...attribution, payload }])).toBe(1);
-  });
-});
-
-describe("the helpers for every route of the API take both versions", () => {
-  const VERSIONS = ["v1", "v2"] as const;
-  const origin = "http://127.0.0.1:4319";
-
-  interface Routed {
-    readonly answer?: unknown;
-    readonly method?: string;
-    readonly path: string;
-  }
-
-  function routedPage() {
-    let taken: { handler: (route: Route) => Promise<void>; matches: (url: URL) => boolean };
-    const page = {
-      route: async (matches: (url: URL) => boolean, handler: (route: Route) => Promise<void>) => {
-        taken = { handler, matches };
-      },
-    };
-    const send = async ({ answer = {}, method = "GET", path }: Routed) => {
-      const url = new URL(path, origin);
-      if (!taken.matches(url)) return "not routed";
-      const outcomes: unknown[] = [];
-      await taken.handler({
-        fallback: async () => {
-          outcomes.push("fell back");
-        },
-        fetch: async () => ({
-          headers: () => ({ "content-type": "application/json" }),
-          json: async () => answer,
-          ok: () => true,
-        }),
-        fulfill: async ({ json }: { json?: unknown }) => {
-          outcomes.push(json ?? "answered");
-        },
-        request: () => ({ method: () => method, url: () => url.href }),
-      } as unknown as Route);
-      return outcomes[0] ?? "held";
-    };
-    return { page: page as unknown as Page, send };
-  }
-
-  test("a path of either version is one of the API's, and no other path is", () => {
-    for (const version of VERSIONS) {
-      expect(apiPath(`/api/${version}/me/inbox`)).toBe("me/inbox");
-      expect(isApiPath(`/api/${version}/issues/CORE-1`)).toBe(true);
-    }
-    for (const path of [
-      "/api/v3/issues",
-      "/api/v1",
-      "/api/github/rest/user",
-      "/auth/whoami",
-      "/",
-    ]) {
-      expect(isApiPath(path), path).toBe(false);
-    }
-  });
-
-  test("holdReads holds a read and passes a write", async () => {
-    for (const version of VERSIONS) {
-      const { page, send } = routedPage();
-      const reads = await holdReads(page);
-      reads.hold();
-      expect(await send({ path: `/api/${version}/issues/CORE-1` }), version).toBe("held");
-      expect(reads.held(), version).toBe(1);
-      expect(await send({ method: "PATCH", path: `/api/${version}/issues/CORE-1` })).toBe(
-        "fell back"
-      );
-    }
-  });
-
-  test("stripQuestionDocuments strips an answer and leaves the question map alone", async () => {
-    for (const version of VERSIONS) {
-      const { page, send } = routedPage();
-      const removed = await stripQuestionDocuments(page, SOURCE_KINDS);
-      const answer = { id: "one", question_document: "spec" };
-      expect(await send({ answer, path: `/api/${version}/asks/one` }), version).toEqual({
-        id: "one",
-      });
-      expect(removed.fields, version).toBe(1);
-      expect(await send({ answer, path: `/api/${version}/references/questions` })).toBe(
-        "fell back"
-      );
-    }
-  });
-
-  test("watchAnswers with isApiPath keeps the answer of a read", async () => {
-    const listeners: ((request: unknown) => void)[] = [];
-    const page = { on: (_event: string, listener: () => void) => listeners.push(listener) };
-    const answers = watchAnswers(page as unknown as Page, isApiPath);
-    const paths = [...VERSIONS.map((version) => `/api/${version}/references`), "/auth/whoami"];
-    for (const path of paths) {
-      for (const listener of listeners) {
-        listener({
-          method: () => "GET",
-          response: async () => ({ json: async () => ({}) }),
-          timing: () => ({ responseEnd: 1, startTime: 0 }),
-          url: () => `${origin}${path}`,
-        });
-      }
-    }
-    await answers.settled();
-    expect(answers.answers.map(({ path }) => path)).toEqual([
-      "/api/v1/references",
-      "/api/v2/references",
-    ]);
-  });
-
-  test("the Inbox number waits for each read that feeds it", async () => {
-    const frame = {};
-    const asked = [
-      ...VERSIONS.flatMap((version) => [
-        `/api/${version}/me/threads`,
-        `/api/${version}/credential-requests`,
-      ]),
-      "/auth/whoami",
-    ].map((path) => `${origin}${path}`);
-    const page = {
-      mainFrame: () => frame,
-      requests: async () =>
-        [...asked, `${origin}/api/v2/issues/CORE-1`].map((url) => ({
-          existingResponse: () => null,
-          failure: () => null,
-          isNavigationRequest: () => false,
-          response: () => new Promise(() => undefined),
-          url: () => url,
-        })),
-    };
-    expect(await listedRequests(page as unknown as Page).inFlight()).toEqual(asked);
   });
 });

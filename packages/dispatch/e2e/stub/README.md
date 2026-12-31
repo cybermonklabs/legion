@@ -38,7 +38,7 @@ row here.
 
 Replay changes the origin of a recorded request URL to the stub server's origin.
 It keeps the request body as recorded, including literal text that contains the recorded origin.
-Replay matches PUT, PATCH and DELETE by method, URL and body bytes.
+Replay matches every request but a GET by method, URL and body bytes.
 
 An issue's page left open for a second marks the issue as read. A row that checks only how such a
 page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), after the last

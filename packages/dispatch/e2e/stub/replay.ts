@@ -54,7 +54,7 @@ export async function answerFromRecording(
   await page.route(REPLAYED_ROUTES, (route) => {
     const request = route.request();
     const method = request.method();
-    if (method === "GET" || method === "POST") return route.fallback();
+    if (method === "GET") return route.fallback();
     const answer = recordedWrite(recorded, method, request.url(), request.postDataBuffer());
     return answer === undefined ? refuse(route) : fulfil(route, answer);
   });

@@ -15,11 +15,14 @@ export async function stripQuestionDocuments(
     ({ pathname }) => isApiPath(pathname),
     async (route) => {
       const request = route.request();
-      const path = new URL(request.url()).pathname;
+      const { pathname, searchParams } = new URL(request.url());
+      const path = apiPath(pathname) ?? "";
+      const questionMap =
+        path === "references/questions" || (path === "asks" && searchParams.has("source"));
       const selected =
         kinds.length === SOURCE_KINDS.length ||
         kinds.some((kind) => path.split("/").includes(`${kind}s`));
-      if (request.method() !== "GET" || apiPath(path) === "references/questions" || !selected) {
+      if (request.method() !== "GET" || questionMap || !selected) {
         await route.fallback();
         return;
       }
