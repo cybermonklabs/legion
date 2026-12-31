@@ -7,7 +7,7 @@ body: >-
   hears of a failure at its head, not another checker of the same work; a merging acceptance hears through its
   launch. A joiner that reported the head hears of a failure there as its implementer, before an input it
   carries. A fix that Dispatch started for the failed check on this pull request hears first, while its
-  round is open and its launch has a session. Tasks whose work is on another pull request,
+  round is open and the launch's own session holds it live. Tasks whose work is on another pull request,
   or that the plan binds to one, no longer take the notice, and a merger holds back notices only for the pull
   request it merges, while its launch has a session and is not retired.
 time: 2026-12-31T05:51:49Z

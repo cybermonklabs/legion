@@ -2,13 +2,18 @@ package daemon
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -104,22 +109,26 @@ func TestACIFailureAtACheckerDeliveredHeadTellsItsTesterAlone(t *testing.T) {
 // joiner, or through a joiner that needs its replacement's key, has no implementer either, while a joiner that merges
 // itself is the head's implementer before the input it carries, and unrelated work keeps the plan's order behind a
 // running fix; the open repair of this check's failure that Dispatch started on this pull request comes before a
-// reported input, while a fix of the same head on another pull request, a fix of another check or of a finished round,
-// and a fix with no live launch keep the evidence order; work that a merging tester needs but does not attest keeps its
-// implementer; delegated work that names no merge choice is delivered by the reviewer that merges it; a merging
-// acceptance hears through its launch; shared carriers name each checker once; and only a merger with a session on this
-// pull request holds the notice back.
+// reported input while a live session holds its launch, even before Dispatch shows that session, and a fix of the same
+// head on another pull request, a fix of another check or of a finished round, and a fix whose launch no live session
+// holds keep the evidence order, as the daemon's launch record and Envoy's holder show; work that a merging tester
+// needs but does not attest keeps its implementer; delegated work that names no merge choice is delivered by the
+// reviewer that merges it; a merging acceptance hears through its launch; shared carriers name each checker once; and
+// only a merger with a session on this pull request holds the notice back.
 func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) {
 	t.Parallel()
 	pull := dispatch.WorkflowPull{Repository: liveRepo, Number: reloadFailurePull, Head: reloadFailureHead, State: "open"}
 	// fix is the failure Dispatch recorded with the task's attempt as its fix: by default this check's failure on this
-	// pull request, in an open round, with a fix whose launch has a session and names no pull request yet.
+	// pull request, in an open round, with a fix whose launch a live session holds, that Dispatch shows with its session,
+	// and that names no pull request yet. ended is a launch no live session holds while Dispatch still shows its session;
+	// unbound is one a live session holds before Dispatch shows its session.
 	type fix struct {
 		pull       int
 		check      string
 		finished   bool
 		unlaunched bool
-		retired    bool
+		ended      bool
+		unbound    bool
 	}
 	type task struct {
 		definition dispatch.WorkflowTask
@@ -180,10 +189,12 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			{definition: dispatch.WorkflowTask{ID: "a-compile", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead, fixing: &fix{check: "compile"}},
 			{definition: dispatch.WorkflowTask{ID: "b-done", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead, fixing: &fix{finished: true}},
 			{definition: dispatch.WorkflowTask{ID: "z-build", Role: "implementer", Merges: merges(true)}, fixing: &fix{}}}},
-		{name: "fixes with no live launch after the reporter", role: "implementer", slots: []string{"z-report", "a-unlaunched", "b-retired"}, tasks: []task{
-			{definition: dispatch.WorkflowTask{ID: "a-unlaunched", Role: "implementer", Merges: merges(true)}, fixing: &fix{unlaunched: true}},
-			{definition: dispatch.WorkflowTask{ID: "b-retired", Role: "implementer", Merges: merges(true)}, fixing: &fix{retired: true}},
-			{definition: dispatch.WorkflowTask{ID: "z-report", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead}}},
+		{name: "a fix a live session holds before the reporter, and fixes none holds after", role: "implementer",
+			slots: []string{"c-unbound", "z-report", "a-unlaunched", "b-ended"}, tasks: []task{
+				{definition: dispatch.WorkflowTask{ID: "a-unlaunched", Role: "implementer", Merges: merges(true)}, fixing: &fix{unlaunched: true}},
+				{definition: dispatch.WorkflowTask{ID: "b-ended", Role: "implementer", Merges: merges(true)}, fixing: &fix{ended: true}},
+				{definition: dispatch.WorkflowTask{ID: "c-unbound", Role: "implementer", Merges: merges(true)}, fixing: &fix{unbound: true}},
+				{definition: dispatch.WorkflowTask{ID: "z-report", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead}}},
 		{name: "the control: a merging tester that only needs the work", role: "implementer", slots: []string{"work"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "work", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "deliver", Role: "tester", Needs: []string{"work"}, Merges: merges(true)}}}},
@@ -201,6 +212,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, Plan: &dispatch.WorkflowPlan{}}
+			live := map[string]bool{}
 			for i, spec := range row.tasks {
 				slot := dispatch.WorkflowTaskSlot{ID: spec.definition.ID, Key: spec.definition.ID, Role: spec.definition.Role}
 				if spec.replaced {
@@ -215,10 +227,14 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 						attempt.Report = &report.Receipt{Facts: report.Facts{Summary: "Reported " + slot.ID, Commit: spec.commit}}
 					}
 					if fix := spec.fixing; fix != nil {
-						attempt.Launches[0].Placement.PullRequest, attempt.Launches[0].Retired = 0, fix.retired
+						attempt.Launches[0].Placement.PullRequest = 0
+						if fix.unbound {
+							attempt.Launches[0].Session = ""
+						}
 						if fix.unlaunched {
 							attempt.Launches = nil
 						}
+						live[attempt.ID] = !fix.unlaunched && !fix.ended
 						source := dispatch.WorkflowAttempt{ID: "source-" + slot.ID, Task: slot.ID, TaskKey: slot.Key, Definition: spec.definition,
 							Report: &report.Receipt{Facts: report.Facts{Summary: "Reported " + slot.ID, Commit: reloadFailureHead,
 								PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: cmp.Or(fix.pull, reloadFailurePull)}}}}
@@ -234,7 +250,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 				}
 				snapshot.Tasks = append(snapshot.Tasks, slot)
 			}
-			role, slots := taskCheckFailureRecipient(snapshot, pull, reloadFailureCheck)
+			role, slots := taskCheckFailureRecipient(snapshot, pull, reloadFailureCheck, live)
 			var got []string
 			for _, slot := range slots {
 				got = append(got, slot.ID)
@@ -283,4 +299,89 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 			}
 		}
 	})
+	t.Run("a fix's launch is live while the daemon runs it and its own session holds its claim", func(t *testing.T) {
+		ctx := t.Context()
+		st := taskCustodyTestStore(t)
+		holders := &outboxPublisher{}
+		other, err := claim.AgentToken("legion", custodyTestIssue, claim.Agent("fix-other"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := &workflowRuntime{pool: st.Pool(), bootStore: st, outbox: &outbox{notices: unreadableHolder{holders, string(other)}}, log: quietLogger()}
+		take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "held", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := dispatch.WorkflowAttempt{ID: "source", Report: &report.Receipt{Facts: report.Facts{Summary: "Reported the head", Commit: reloadFailureHead,
+			PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: reloadFailurePull}}}}
+		snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Attempts: []dispatch.WorkflowAttempt{source},
+			FailureRounds: []dispatch.WorkflowFailureRound{{ID: "round"}}}
+		want := map[string]bool{}
+		// Each launch records session ses-<key> unless unbound; holder is the session Envoy names for the launch's claim.
+		for i, fix := range []struct {
+			key, holder, check         string
+			unlaunched, unbound, ended bool
+		}{
+			{key: "held", holder: "ses-held"},
+			{key: "unheld"},
+			{key: "unbound", holder: "ses-earlier", unbound: true},
+			{key: "shared", holder: "ses-earlier"},
+			{key: "ended", holder: "ses-ended", ended: true},
+			{key: "unlaunched", unlaunched: true},
+			{key: "other", holder: "ses-other", check: "compile"},
+		} {
+			attempt := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+			snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: fix.key, Key: fix.key, Attempt: attempt})
+			snapshot.CIFailures = append(snapshot.CIFailures, dispatch.WorkflowCIFailure{Source: source.ID, Fix: attempt, Round: "round",
+				Repository: liveRepo, Head: reloadFailureHead, Check: cmp.Or(fix.check, reloadFailureCheck)})
+			if fix.check == "" {
+				want[attempt] = fix.key == "held"
+			}
+			if i == 0 {
+				if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fix.unlaunched {
+				continue
+			}
+			token, err := claim.AgentToken("legion", custodyTestIssue, claim.Agent("fix-"+fix.key))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fix.holder != "" {
+				holders.holds(string(token), fix.holder)
+			}
+			launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: fix.key, Attempt: attempt, Launch: 1}, take.TeamRun, token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fix.unbound {
+				if err := st.RecordTaskSession(ctx, launch, "ses-"+fix.key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if fix.ended {
+				if err := st.EndUnstartedTaskLaunch(ctx, launch); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if live, err := w.taskLiveLaunches(ctx, snapshot, pull, reloadFailureCheck); err != nil || !maps.Equal(live, want) {
+			t.Fatalf("the daemon reads its fixes' launches as live %v (%v), want %v", live, err, want)
+		}
+	})
+}
+
+// unreadableHolder answers as the publisher does, except that it cannot read the holder of one role.
+type unreadableHolder struct {
+	*outboxPublisher
+	role string
+}
+
+func (h unreadableHolder) RoleHolder(ctx context.Context, role string) (notify.Holder, error) {
+	if role == h.role {
+		return notify.Holder{}, errors.New("the holder of this role cannot be read")
+	}
+	return h.outboxPublisher.RoleHolder(ctx, role)
 }

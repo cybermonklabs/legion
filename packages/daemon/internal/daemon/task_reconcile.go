@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -2230,7 +2231,7 @@ func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.Work
 // only checking tasks that attest it merge has no implementer of its own, so a checker that
 // merges it hears next; a merging task of another role, such as an acceptance, hears through its launch, and the
 // architect until it launches. Then any tester, any reviewer, and last the architect.
-func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (claim.Role, []dispatch.WorkflowTaskSlot) {
+func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string, live map[string]bool) (claim.Role, []dispatch.WorkflowTaskSlot) {
 	definitions := make(map[string]dispatch.WorkflowTask, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
 		definitions[task.ID] = task
@@ -2254,7 +2255,7 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 		held[role] = append(held[role], slot)
 	}
 	if implementers := held[claim.RoleImplementer]; len(implementers) > 0 {
-		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, check, definitions, implementers)
+		return claim.RoleImplementer, taskHeadHolders(snapshot, pull, check, live, definitions, implementers)
 	}
 	delivering := func(slots []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
 		return slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
@@ -2285,20 +2286,22 @@ func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch
 
 // taskHeadHolders orders the implementers whose work can be the failing head. Dispatch's own decision comes first: the
 // tasks whose current attempt is the fix or the source of the open repair of this check's failure, as
-// taskCIFailureRepairs reads it, and whose latest launch still has a session. A notice goes to the claim of the first
-// task's launch, at most once per head and check, so a fix whose launch ended, or that has not launched and would take
-// an earlier launch's claim, does not come first: no live session would hear it. Then the evidence that the work is
-// the head: those whose attempt reported the head, then those whose attempt still runs, then those with no attempt,
-// such as a task not yet started or one whose custody was released. Among those that reported the head, a producer
-// that carries another's input comes before that input. The plan's order holds otherwise.
-func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string, definitions map[string]dispatch.WorkflowTask, implementers []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
+// taskCIFailureRepairs reads it, and whose latest launch its own session holds live, as live names. A notice goes to
+// the claim of the first task's launch, at most once per head and check, so a fix whose launch no live session holds,
+// whose claim another task's session holds, or that has not launched and would take an earlier launch's claim, does
+// not come first: it would not hear. Dispatch's snapshot does not decide this: it shows a session until the launch
+// retires and none until it is bound.
+// Then the evidence that the work is the head: those whose attempt reported the head, then those whose attempt still
+// runs, then those with no attempt, such as a task not yet started or one whose custody was released. Among those that
+// reported the head, a producer that carries another's input comes before that input. The plan's order holds otherwise.
+func taskHeadHolders(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string, live map[string]bool, definitions map[string]dispatch.WorkflowTask, implementers []dispatch.WorkflowTaskSlot) []dispatch.WorkflowTaskSlot {
 	var decided, reported, running, unheld []dispatch.WorkflowTaskSlot
 	for _, slot := range implementers {
 		at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
 		switch {
 		case slot.Attempt == "" || at < 0:
 			unheld = append(unheld, slot)
-		case taskLaunchLive(snapshot.Attempts[at]) && slices.ContainsFunc(snapshot.CIFailures, func(failure dispatch.WorkflowCIFailure) bool {
+		case live[slot.Attempt] && slices.ContainsFunc(snapshot.CIFailures, func(failure dispatch.WorkflowCIFailure) bool {
 			return (failure.Fix == slot.Attempt || failure.Source == slot.Attempt) && taskCIFailureRepairs(snapshot, failure, pull, check)
 		}):
 			decided = append(decided, slot)
@@ -2329,12 +2332,6 @@ func taskCIFailureRepairs(snapshot dispatch.WorkflowSnapshot, failure dispatch.W
 	source, found := taskAttemptOf(snapshot, failure.Source)
 	reported := taskCloseReportedPull(source)
 	return found && reported != nil && reported.Number == pull.Number && strings.EqualFold(reported.Repository, pull.Repository)
-}
-
-// taskLaunchLive reports whether the attempt's latest launch still has a session.
-func taskLaunchLive(attempt dispatch.WorkflowAttempt) bool {
-	n := len(attempt.Launches)
-	return n > 0 && attempt.Launches[n-1].Session != "" && !attempt.Launches[n-1].Retired && attempt.Launches[n-1].EndedAt == nil
 }
 
 // taskCheckerDelivery reports whether the work of task id reaches main only through checking tasks that attest it and
@@ -2482,6 +2479,40 @@ func (w *workflowRuntime) taskCheckFailureLaunch(ctx context.Context, snapshot d
 	return "", nil
 }
 
+// taskLiveLaunches names the attempts that are the fix or the source of the open repair of this check's failure on this
+// pull request, as taskCIFailureRepairs reads it, whose latest launch its own session holds live: the daemon has not
+// ended the launch, and Envoy names the session the daemon recorded for the launch as the live holder of its claim. The
+// outbox drops a role message whose claim has no live holder, as a reserved launch's claim or one a relaunch reuses can
+// have, and an agent's claim can be held by the session of another of its tasks. Other records are not read, so a
+// failed read of their holders does not hold this notice back.
+func (w *workflowRuntime) taskLiveLaunches(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (map[string]bool, error) {
+	live := map[string]bool{}
+	if w.bootStore == nil || w.outbox == nil || w.outbox.notices == nil {
+		return live, nil
+	}
+	for _, slot := range snapshot.Tasks {
+		if _, read := live[slot.Attempt]; read || slot.Attempt == "" || !slices.ContainsFunc(snapshot.CIFailures, func(failure dispatch.WorkflowCIFailure) bool {
+			return (failure.Fix == slot.Attempt || failure.Source == slot.Attempt) && taskCIFailureRepairs(snapshot, failure, pull, check)
+		}) {
+			continue
+		}
+		live[slot.Attempt] = false
+		launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
+		if err != nil {
+			return nil, err
+		}
+		if !found || launch.Claim == "" || launch.Session == "" || launch.EndedAt != nil || launch.ExecutionEndedAt != nil {
+			continue
+		}
+		holder, err := w.outbox.notices.RoleHolder(ctx, string(launch.Claim))
+		if err != nil {
+			return nil, fmt.Errorf("read the holder of claim %s of task %s's launch: %w", launch.Claim, slot.Key, err)
+		}
+		live[slot.Attempt] = holder.State == notify.StateLive && holder.Session == launch.Session && !holder.Gone
+	}
+	return live, nil
+}
+
 func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -2495,7 +2526,17 @@ func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx
 }
 
 func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) error {
-	role, slots := taskCheckFailureRecipient(snapshot, pull, check)
+	told, err := store.ReadOnly(ctx, w.pool, "read whether a CI failure was told", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return workflow.ToldTaskCheckFailure(ctx, tx, snapshot.Issue, pull.Repository, pull.Head, check)
+	})
+	if err != nil || told {
+		return err
+	}
+	live, err := w.taskLiveLaunches(ctx, snapshot, pull, check)
+	if err != nil {
+		return err
+	}
+	role, slots := taskCheckFailureRecipient(snapshot, pull, check, live)
 	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
 	if err != nil {
 		return err
