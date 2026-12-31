@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -24,25 +26,41 @@ func TestAWorkerWhoseStepStillStandsRelaunchesAfterDeath(t *testing.T) {
 	const session = "ses-active-implementer"
 	r := newLeftRig(t)
 	r.implementingRecord()
-	token := r.launch(leftRoot, leftRoot, claim.RoleImplementer)
+	const text = "Keep implementing the change."
+	token := r.token(leftRoot, claim.RoleImplementer)
+	setPhaseTaskDeps(r.st, r.sup)
+	task := newPhaseTaskFixture(t, r.st, r.runner, leftRoot, dispatch.WorkflowTask{
+		ID: "build", Role: "implementer", Agent: "implementer", Type: "implementation", Repository: "acme/widgets", Text: text})
 	r.bringUp(token, session)
-	r.runStarts(leftRoot, claim.RoleImplementer)
+	first := task.give(1, session)
 	machine := r.machine(token)
-	task := machine.Claim().Pending
-	if task == nil || task.Phase != phase.Implementing {
-		t.Fatalf("implementer has %+v, want its implementing delivery", task)
+	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: first.BindingID})
+	if got := machine.Claim(); got.State != supervise.StateWorking {
+		t.Fatalf("implementer is %s, want it in the task's turn before its death", got.State)
 	}
-	r.must(token, supervise.StreamTurnStart{Claim: token, DeliveryID: task.ID})
 
 	calls := len(r.rt.Calls())
+	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 	r.must(token, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *machine.Claim().Locator, Kind: runtime.Gone, At: time.Now()}})
+	if p := machine.Claim().Pending; p == nil || p.ID != first.BindingID || !p.Interrupted {
+		t.Fatalf("after death the worker holds %+v, want its interrupted delivery %s until reconciliation", p, first.BindingID)
+	}
+	task.relaunch(first)
+	r.bringUp(token, session)
+	notice := task.retireRelaunchNotice()
+	second := task.give(2, session)
+	task.reconcile()
 	if launched := launchesSince(r.rt, token, calls); len(launched) != 1 || launched[0].Method != "Resume" ||
-		launched[0].Spec.ResumeSessionFile != leftSessionFile(session) {
+		launched[0].Spec.ResumeSessionID != session || launched[0].Spec.ResumeSessionFile != leftSessionFile(session) {
 		t.Fatalf("the active implementer launched %+v, want one resume of %s", launched, session)
 	}
-	if got := machine.Claim().Pending; got == nil || got.ID != task.ID {
-		t.Fatalf("the active implementer holds %+v, want its original delivery %s", got, task.ID)
+	if second.Attempt != first.Attempt || second.Task != first.Task || second.BindingID == first.BindingID {
+		t.Fatalf("after death launch %+v replaced %+v, want a new delivery for the same task attempt", second, first)
+	}
+	wantPhaseTaskPrompts(t, r.conns[token].Conn, text, notice, first, second)
+	if rows := startRowsOf(t, r.pool, leftRoot); len(rows) != 0 {
+		t.Errorf("the returning implementer's issue has legacy starts: %v", rows)
 	}
 }
 

@@ -63,7 +63,7 @@ type WorkflowPeopleSource struct {
 
 // WorkflowStatus keeps the current issue status beside the event that set it.
 type WorkflowStatus struct {
-	Value         string                `json:"value"`
+	Value         string                `json:"value" closedset:"issue_status"`
 	IssueRevision int                   `json:"issue_revision"`
 	Changed       *WorkflowPeopleSource `json:"changed"`
 	WriteID       *string               `json:"write_id,omitempty"`

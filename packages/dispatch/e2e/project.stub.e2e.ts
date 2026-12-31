@@ -110,8 +110,8 @@ referencesTest(
       await expect(tab).toHaveAccessibleName(await tab.innerText());
     }
     await expect(page.getByRole("button", { name: /make primary/i })).toHaveCount(0);
-    await page.getByRole("link", { name: "Design notes" }).click();
     await page.mouse.move(0, 0);
+    await page.getByRole("link", { name: "Design notes" }).press("Enter");
     await expect(page).toHaveURL("/projects/CORE/documents/design-notes");
     await expect(page.getByRole("region", { name: "Referenced by" })).toContainText(
       `Comment · ${scene.issue}`

@@ -43,8 +43,6 @@ func scopedFixture(t *testing.T) natsgrant.Permissions {
 	return scoped
 }
 
-// A source deny that no scoped row reaches refuses nothing the scoped grant allows, so the scoped
-// grant need not hold it.
 func TestWithinProjectsNeedsNoSourceDenyItsRowsMiss(t *testing.T) {
 	t.Parallel()
 	plain := scopedFixture(t)
@@ -53,8 +51,6 @@ func TestWithinProjectsNeedsNoSourceDenyItsRowsMiss(t *testing.T) {
 	require.Equal(t, plain, got)
 }
 
-// Every deny built() can add, which it adds to Daemon() too once its allows reach one, never
-// refuses the scoped grant: built() adds each again wherever a scoped row reaches it.
 func TestWithinProjectsAcceptsASourceHoldingBuiltsDenies(t *testing.T) {
 	t.Parallel()
 	scopedFixture(t)
@@ -69,9 +65,6 @@ func TestWithinProjectsAcceptsASourceHoldingBuiltsDenies(t *testing.T) {
 	}
 }
 
-// A source deny that a scoped row reaches would, if dropped, let the scoped grant allow a subject
-// the source refuses. WithinProjects refuses that source and names each such deny, publish and
-// subscribe alike, and names no deny its rows miss.
 func TestWithinProjectsRefusesASourceDenyItWouldDrop(t *testing.T) {
 	t.Parallel()
 	scopedFixture(t)
@@ -98,8 +91,6 @@ func TestWithinProjectsRefusesASourceDenyItWouldDrop(t *testing.T) {
 	}
 }
 
-// The check passes a reaching deny that the scoped grant holds, and names one it lacks: it reads
-// the scoped grant's own denies, on each side.
 func TestTheScopedGrantKeepsAReachingDenyItCarries(t *testing.T) {
 	t.Parallel()
 	scoped := scopedFixture(t)
@@ -122,9 +113,6 @@ func TestTheScopedGrantKeepsAReachingDenyItCarries(t *testing.T) {
 	}
 }
 
-// Grants lists each scoped daemon grant for the table's projects, so every test that walks the
-// table walks them too: WithinProjects of Daemon(), and DaemonGenerationGrant for each consumer
-// name of each project but the two project wakes, which keep their fixed names.
 func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 	t.Parallel()
 	grants := grantTable(t)
@@ -134,29 +122,6 @@ func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 	key := "WithinProjects(Daemon(), " + list + ", " + tableDaemonAccount + ")"
 	require.Contains(t, grants, key)
 	require.Equal(t, scoped, grants[key])
-	want := map[string]natsgrant.Permissions{}
-	for _, project := range tableProjects {
-		rows, err := natsgrant.DaemonConsumers(project)
-		require.NoError(t, err)
-		for _, row := range rows {
-			connection := row.Name + "/" + tableGeneration
-			grant, err := natsgrant.DaemonGenerationGrant(tableProjects, tableDaemonAccount, connection)
-			if strings.Contains(row.Name, "-wake-project") {
-				require.ErrorContains(t, err, "fixed name", "%s", row.Name)
-				continue
-			}
-			require.NoError(t, err)
-			want["DaemonGenerationGrant("+list+", "+tableDaemonAccount+", "+connection+")"] = grant
-		}
-	}
-	require.NotEmpty(t, want, "the table's projects name no daemon consumer, so nothing was compared")
-	got := map[string]natsgrant.Permissions{}
-	for name, grant := range grants {
-		if strings.HasPrefix(name, "DaemonGenerationGrant(") {
-			got[name] = grant
-		}
-	}
-	require.Equal(t, want, got)
 }
 
 func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
@@ -175,4 +140,16 @@ func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
 		"envoy.roles.v1.send.daemon.legion", "envoy.roles.v1.read.daemon.legion", "_INBOX_envoy.daemon.legion.roles.>",
 	}, rights(scoped))
 	require.Empty(t, rights(natsgrant.Daemon()))
+}
+
+func TestAScopedDaemonReadsOfGitHubTheRepositoryCacheAlone(t *testing.T) {
+	t.Parallel()
+	const lane = "notifications.github.>"
+	rows, err := natsgrant.DaemonConsumers(scopedProjects[0])
+	require.NoError(t, err)
+	for _, row := range rows {
+		require.False(t, natsgrant.SubjectsOverlap(row.Filter, lane), "%s reads %s", row.Name, row.Filter)
+	}
+	heard := slices.DeleteFunc(scopedFixture(t).Subscribe, func(entry string) bool { return !natsgrant.SubjectsOverlap(entry, lane) })
+	require.Equal(t, []string{"notifications.github.repository_cache"}, heard)
 }

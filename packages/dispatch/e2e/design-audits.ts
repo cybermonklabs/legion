@@ -12,6 +12,47 @@ export const CONTROL_HEIGHT = { coarse: 36, fine: 28 } as const;
 
 export const NOTHING_READ = "nothing read:";
 
+const COVERED = /'s press square(?: \(\d+ times\))?$/u;
+
+export async function coveredPresses(page: Page, roots: string): Promise<string[]> {
+  return (await designFindings(page, roots, "presses")).filter(
+    (finding) => finding.startsWith(NOTHING_READ) || COVERED.test(finding)
+  );
+}
+
+export const wordsUnder = (note: Locator): Promise<string[]> =>
+  note.evaluate((element, nothingRead) => {
+    element.scrollIntoView({ behavior: "instant", block: "nearest" });
+    const box = element.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return [`${nothingRead} the note draws no box`];
+    const out = Math.max(-box.left, -box.top, box.right - innerWidth, box.bottom - innerHeight);
+    if (out > 1) return [`${nothingRead} the note stands outside the window`];
+    const found: string[] = [];
+    let read = 0;
+    const range = document.createRange();
+    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+      const words = (text.textContent ?? "").trim();
+      const parent = text.parentElement;
+      if (words === "" || parent === null || element.contains(text)) continue;
+      if (parent.closest(".sr-only") !== null) continue;
+      if (!parent.checkVisibility({ visibilityProperty: true })) continue;
+      read += 1;
+      range.selectNodeContents(text);
+      const crosses = [...range.getClientRects()].some((line) => {
+        const [left, right] = [Math.max(line.left, box.left), Math.min(line.right, box.right)];
+        const [top, bottom] = [Math.max(line.top, box.top), Math.min(line.bottom, box.bottom)];
+        if (right - left <= 0.5 || bottom - top <= 0.5) return false;
+        const under = document
+          .elementsFromPoint((left + right) / 2, (top + bottom) / 2)
+          .find((at) => !element.contains(at));
+        return under === undefined || under.contains(parent) || parent.contains(under);
+      });
+      if (crosses) found.push(words);
+    }
+    return read === 0 ? [`${nothingRead} the page draws no other words`] : found;
+  }, NOTHING_READ);
+
 export async function expectFieldRow(row: Locator): Promise<void> {
   const box = await row.boundingBox();
   expect(Math.round(box?.height ?? 0)).toBe(CONTROL_HEIGHT.coarse);
@@ -71,7 +112,8 @@ export function pressFaults(control: Locator, neighbours: string): Promise<strin
           `its press area is ${size} round a face of ${Math.round(face.width)} by ${Math.round(face.height)} px`
         );
       }
-      for (const x of [own.left + 1, own.left + own.width / 2, own.right - 1]) {
+      const edge = element.clientLeft + 1;
+      for (const x of [own.left + edge, own.left + own.width / 2, own.right - edge]) {
         for (const y of [own.top + 1, own.top + own.height / 2, own.bottom - 1]) {
           const hit = document.elementFromPoint(x, y);
           if (hit === null || !element.contains(hit)) {

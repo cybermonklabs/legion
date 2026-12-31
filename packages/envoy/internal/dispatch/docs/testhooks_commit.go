@@ -16,14 +16,17 @@ type commitHooks struct {
 	afterClassDelivered        atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, logged crdt.LoggedUpdate, note *commitNote)]
 	afterClassQueued           atomic.Pointer[func(room string, cursor *roomCursor, seq uint64, contentChanged, stored bool)]
 	afterForkPointPosition     atomic.Pointer[func(room string)]
+	afterColdForkDecoded       atomic.Pointer[func(room string)]
 	beforeReadPointDrain       atomic.Pointer[func(room string)]
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	beforeStoredTextCounts     atomic.Pointer[func(room string)]
+	beforeWriteSchemaCheck     atomic.Pointer[func()]
+	beforeWriteStep            atomic.Pointer[func(*Ledger)]
 }
 
 type commitNotes [][]byte
 
-func (r *roomRendering) noted(note *commitNote) {
+func (notes *commitNotes) keep(r *roomRendering, note *commitNote) {
 	if r.hooks == nil {
 		return
 	}
@@ -36,7 +39,7 @@ func (r *roomRendering) noted(note *commitNote) {
 		logTo(r.logger).Error("dispatch: encode a commit note for a test", "room", r.room, "error", err)
 		return
 	}
-	r.notes = append(r.notes, raw)
+	*notes = append(*notes, raw)
 	(*hook)(r.room, raw)
 }
 
@@ -61,6 +64,12 @@ func (h *commitHooks) forkPointPosition(room string) {
 	}
 }
 
+func (h *commitHooks) coldForkDecoded(room string) {
+	if hook := h.afterColdForkDecoded.Load(); hook != nil {
+		(*hook)(room)
+	}
+}
+
 func (h *commitHooks) readPointDrain(room string) {
 	if hook := h.beforeReadPointDrain.Load(); hook != nil {
 		(*hook)(room)
@@ -79,6 +88,18 @@ func (h *commitHooks) residentBuildPublish(room string) {
 func (h *commitHooks) storedTextCounts(room string) {
 	if hook := h.beforeStoredTextCounts.Load(); hook != nil {
 		(*hook)(room)
+	}
+}
+
+func (h *commitHooks) writeSchemaCheck() {
+	if hook := h.beforeWriteSchemaCheck.Load(); hook != nil {
+		(*hook)()
+	}
+}
+
+func (h *commitHooks) writeStep(ledger *Ledger) {
+	if hook := h.beforeWriteStep.Load(); hook != nil {
+		(*hook)(ledger)
 	}
 }
 
@@ -109,9 +130,11 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 		ID   string `json:"id"`
 		Kind string `json:"kind"`
 	}
-	asks := make([]string, 0, len(n.asks))
-	for id := range n.asks {
-		asks = append(asks, id)
+	asks := make([]string, 0, len(n.asks.ids))
+	if n.verdict == verdictInsideSchema {
+		for id := range n.asks.ids {
+			asks = append(asks, id)
+		}
 	}
 	slices.Sort(asks)
 	touched := make([]touchedJSON, len(n.touched))

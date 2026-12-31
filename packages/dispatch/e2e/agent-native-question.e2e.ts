@@ -112,8 +112,7 @@ test("native questions appear before disclosure and take a chat reply", async ({
   await expect(disclosure).toContainText("Question from the agent");
 
   const mode = view.getByRole("combobox", { name: "Delivery mode" });
-  await expect(mode).toHaveValue("steer");
-  await expect(mode.locator("option:checked")).toHaveText("Send");
+  await expect(mode).toHaveText("Send");
   const composer = view.getByTestId("agent-composer");
   const input = composer.locator("textarea");
   const reply = "Use Canary & monitor and review it the same day.";

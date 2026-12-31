@@ -6,7 +6,7 @@ import { artifactSlugPattern } from "./artifact-slug";
 import { blockFragment, parseBlockReference } from "./block-reference";
 
 const STORE_ADDRESS = {
-  uuidKinds: ["interaction", "lens", "risk", "constraint", "result"],
+  uuidKinds: ["interaction", "lens", "risk", "constraint", "requirement", "check", "result"],
   slugKind: "lens_kind",
   blockKind: "lens",
 } as const;

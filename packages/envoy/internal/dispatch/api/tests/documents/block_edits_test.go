@@ -89,7 +89,7 @@ func TestDocumentEditsReplaceBesideAnUnreadableBlockIsAccepted(t *testing.T) {
 		t.Helper()
 		if response.Code == http.StatusOK {
 			stored, readErr := documentService.Text(context.Background(), issue.PrimaryArtifactID)
-			_, uploadErr := pmdoc.ParseForWrite(stored, nil)
+			_, _, _, uploadErr := pmdoc.ParseWritten(stored, nil)
 			t.Fatalf("%s: edit stored %q (read error %v); an upload returns %v; want 400 INVALID_OP, got %s",
 				what, stored, readErr, uploadErr, response.Body.String())
 		}
@@ -158,7 +158,7 @@ func TestDocumentEditsBesideAnUnstampedBrowserBlockAreAccepted(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before); err != nil || verdict.Refusal == nil {
+				if verdict, err := pmdoc.RefuseMisreadStored(nil, "", browserTree, before, nil); err != nil || verdict.Refusal == nil {
 					t.Fatalf("the browser block has no stored-text mismatch to excuse: verdict=%+v error=%v", verdict, err)
 				}
 				body := map[string]any{"ops": []map[string]any{{"op": "replace", "find": "Other text.", "with": "Changed."}}}
@@ -213,7 +213,7 @@ func TestDocumentEditsInsideAListHoldingOldBlockHTMLAreJudged(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pmdoc.ParseForWrite(before, nil); err == nil {
+			if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil {
 				t.Fatalf("the browser's text %q has no refused block", before)
 			}
 			edit := func(op map[string]any) *httptest.ResponseRecorder {
@@ -278,7 +278,7 @@ func TestDocumentEditsBesideARefusedCodeLanguageStillJudgeTheTask(t *testing.T) 
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
+				if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil || !strings.Contains(err.Error(), "a code block whose language holds a backslash escape or a character reference") {
 					t.Fatalf("the browser's text %q returned %v, want its refused code language", before, err)
 				}
 				edit := func(with string) *httptest.ResponseRecorder {
@@ -322,7 +322,7 @@ func TestDocumentEditsKeepTableCellHTMLBesideAnOldRefusedParagraph(t *testing.T)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, err := pmdoc.ParseForWrite(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
+					if _, _, _, err := pmdoc.ParseWritten(before, nil); err == nil || !strings.Contains(err.Error(), "block HTML") {
 						t.Fatalf("the browser's text %q returned %v, want its old block-HTML refusal", before, err)
 					}
 					const with = "<div>x</div>"
@@ -916,7 +916,7 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 		{name: "quotes landing in a quote 60 deep, past 100 blocks", spec: strings.Repeat("> ", 60) + "Body.\n", quote: "Body.", with: strings.Repeat("> ", 50) + "x", says: "writes a blockquote in this blockquote, which the document cannot read back there (outside Proof schema: the result nests 110 blocks inside one another; a document nests at most 100 blocks"},
 		{name: "text ending in a break over code that already ends in one", spec: "Intro.\n\n```\nabc\n```\n", quote: "abc", emptied: "abc", refill: "abc\n", with: "xyz\n", want: "Intro.\n\n```\nxyz\n\n```\n"},
 		{name: "text beside code the document already writes with ending breaks", spec: "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n\n```\nc\n```\n:::\n", quote: "Body.", emptied: "c", refill: "c\n\n", with: "Changed.", want: "Intro.\n\n:::callout{#c1 kind=\"note\" title=\"T\"}\nChanged.\n\n```\nc\n\n\n```\n:::\n"},
-		{name: "text in a paragraph already reading back with a literal backslash", spec: "Body. more\\\nxyz\n\nAfter.\n", quote: "Body.", emptied: "xyz", with: "Changed.", want: "Changed. more\\\n\n\nAfter.\n"},
+		{name: "text in a paragraph whose last line break the document leaves out", spec: "Body. more\\\nxyz\n\nAfter.\n", quote: "Body.", emptied: "xyz", with: "Changed.", want: "Changed. more\n\nAfter.\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checkAccept(t, handler, documentService, "L"+string(rune('A'+index/26))+string(rune('A'+index%26)), test)

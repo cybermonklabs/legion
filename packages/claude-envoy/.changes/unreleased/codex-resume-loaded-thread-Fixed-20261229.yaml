@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In a Codex process of its own, such as `codex --no-daemon`, `/resume` to a thread that Codex still
+  holds gives that thread its Envoy registration, messages and followed topics back at the person's
+  first prompt there. Codex runs no `SessionStart` hook for such a thread, so before, the session that
+  the person had left, such as a fork, stayed registered and got the messages. The plugin has a new
+  `UserPromptSubmit` hook for this, which Codex asks a person to approve. It needs a Codex that names
+  what started a turn; 0.160.0 and older do not.
+time: 2026-12-29T19:40:00Z
+custom:
+  Issue: INFRA-8612

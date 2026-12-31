@@ -77,7 +77,7 @@ func (s *Server) gatePathSession(route ApiRoute, next http.HandlerFunc) http.Han
 
 func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional, sessionPath := route.Caller, route.BodyLimit, route.Shape.OptionalRequest, CallerKindFactsOf(route.Caller.Kind).Path
-	issue, decoded := PatternNames(route.Pattern, "key"), route.Decoded()
+	issue := PatternNames(route.Pattern, "key")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
@@ -87,20 +87,13 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			next(w, r)
 			return
 		}
-		switch {
-		case issue:
+		if issue {
 			key := r.PathValue("key")
 			project, ok := s.RequireSeenIssue(w, r, key)
 			if !ok {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), SeenIssueKey{}, SeenIssueRow{Key: key, Project: project}))
-		case !decoded:
-			artifact, ok := s.PathDocument(w, r)
-			if !ok {
-				return
-			}
-			r = r.WithContext(context.WithValue(r.Context(), seenDocumentKey{}, artifact))
 		}
 		supplied, ok := s.bodyActor(w, r, limit, optional)
 		if !ok {
@@ -112,7 +105,7 @@ func (s *Server) gateSubscriptionRemover(route ApiRoute, next http.HandlerFunc) 
 			next(w, r)
 			return
 		}
-		if !issue && decoded {
+		if !issue {
 			if _, ok := s.PathDocument(w, r); !ok {
 				return
 			}
@@ -196,11 +189,21 @@ func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) ht
 	}
 }
 
-// gateIssueCloser applies the verified caller rule or the reasoned cancellation's stored authority.
+func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human bool) (IssueWriter, error) {
+	if human || CredentialProvesSession(caller) {
+		return s.RequestWriter(r, nil)
+	}
+	person, err := s.actingPersonFrom(r, caller)
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	return s.issueWriterAs(r, caller, person.Recorded())
+}
+
 func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
 	return func(w http.ResponseWriter, r *http.Request) {
-		caller, _, ok := s.AdmittedCaller(w, r)
+		caller, human, ok := s.AdmittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -209,7 +212,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 			s.RefuseCaller(w, r, rule)
 			return
 		}
-		writer, err := s.RequestWriter(r, nil)
+		writer, err := s.issueCloseWriter(r, caller, human)
 		if err != nil {
 			s.WriteAuthenticationError(w, r, err)
 			return
@@ -344,6 +347,7 @@ func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer Iss
 	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	switch route.OutsideTeam {
 	case OutsideTeamOfTake:
 		decoded, read := DecodedV2(r)

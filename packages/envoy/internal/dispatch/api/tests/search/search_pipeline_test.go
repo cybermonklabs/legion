@@ -13,31 +13,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-var searchPipelineBase = api.SearchPipelineInputsForTest{
+var searchPipelineBase = search.SearchPipelineInputsForTest{
 	BuildCommit:         "0123456789abcdef0123456789abcdef01234567",
 	EmbedderIdentity:    embed.BedrockModel,
 	EmbeddedTextVersion: refs.EmbeddedTextVersion,
 }
 
-var searchPipelineChanges = map[string]func(*api.SearchPipelineInputsForTest){
-	"BuildCommit": func(inputs *api.SearchPipelineInputsForTest) {
+var searchPipelineChanges = map[string]func(*search.SearchPipelineInputsForTest){
+	"BuildCommit": func(inputs *search.SearchPipelineInputsForTest) {
 		inputs.BuildCommit = "fedcba9876543210fedcba9876543210fedcba98"
 	},
-	"EmbedderIdentity": func(inputs *api.SearchPipelineInputsForTest) {
+	"EmbedderIdentity": func(inputs *search.SearchPipelineInputsForTest) {
 		inputs.EmbedderIdentity = "azure:example.openai.azure.com/text-embedding-3-large"
 	},
-	"EmbeddedTextVersion": func(inputs *api.SearchPipelineInputsForTest) {
+	"EmbeddedTextVersion": func(inputs *search.SearchPipelineInputsForTest) {
 		inputs.EmbeddedTextVersion = refs.EmbeddedTextVersion + 1
 	},
-	"HedgeIdentity": func(inputs *api.SearchPipelineInputsForTest) {
+	"HedgeIdentity": func(inputs *search.SearchPipelineInputsForTest) {
 		inputs.HedgeIdentity = "azure:example.services.ai.azure.com/eval-embed-v-4-0"
 	},
-	"KeepWarmInterval": func(inputs *api.SearchPipelineInputsForTest) { inputs.KeepWarmInterval = 45 * time.Second },
-	"KeepWarmIdentity": func(inputs *api.SearchPipelineInputsForTest) {
+	"KeepWarmInterval": func(inputs *search.SearchPipelineInputsForTest) { inputs.KeepWarmInterval = 45 * time.Second },
+	"KeepWarmIdentity": func(inputs *search.SearchPipelineInputsForTest) {
 		inputs.KeepWarmIdentity = "azure:example.services.ai.azure.com/embed-v-4-0"
 	},
 }
@@ -47,8 +48,8 @@ func TestEachPipelineInputChangesTheVersion(t *testing.T) {
 	for name, change := range searchPipelineChanges {
 		changed := searchPipelineBase
 		change(&changed)
-		if api.SearchPipelineVersionForTest(changed) == api.SearchPipelineVersionForTest(searchPipelineBase) {
-			t.Errorf("a change of %s alone leaves the pipeline version %s", name, api.SearchPipelineVersionForTest(searchPipelineBase))
+		if search.SearchPipelineVersionForTest(changed) == search.SearchPipelineVersionForTest(searchPipelineBase) {
+			t.Errorf("a change of %s alone leaves the pipeline version %s", name, search.SearchPipelineVersionForTest(searchPipelineBase))
 		}
 	}
 }
@@ -64,7 +65,7 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 		t.Fatalf("NewAzure: %v", err)
 	}
 	hedge := primary.ForDeployment("eval-embed-v-4-0")
-	inputs := api.SearchPipelineInputsOfForTest(core.Deps{
+	inputs := search.SearchPipelineInputsOfForTest(core.Deps{
 		Embedder: primary,
 		SearchDeps: core.SearchDeps{
 			HedgeEmbedder: hedge, EmbedKeepWarmInterval: 45 * time.Second, EmbedKeepWarmIdentity: hedge.Identity(),
@@ -77,19 +78,19 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 		"no deployment": {Embedder: primary, SearchDeps: core.SearchDeps{EmbedKeepWarmInterval: 45 * time.Second}},
 		"no interval":   {Embedder: primary, SearchDeps: core.SearchDeps{EmbedKeepWarmIdentity: primary.Identity()}},
 	} {
-		if inputs := api.SearchPipelineInputsOfForTest(deps); inputs.KeepWarmInterval != 0 || inputs.KeepWarmIdentity != "" {
+		if inputs := search.SearchPipelineInputsOfForTest(deps); inputs.KeepWarmInterval != 0 || inputs.KeepWarmIdentity != "" {
 			t.Errorf("%s: the inputs name the keep-warm %s %q, want none", name, inputs.KeepWarmInterval, inputs.KeepWarmIdentity)
 		}
 	}
-	plain := api.SearchPipelineInputsOfForTest(core.Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
+	plain := search.SearchPipelineInputsOfForTest(core.Deps{BuildCommit: searchPipelineBase.BuildCommit, Embedder: primary})
 	older, _ := json.Marshal(struct {
 		BuildCommit         string
 		EmbedderIdentity    string
 		EmbeddedTextVersion int
 	}{plain.BuildCommit, plain.EmbedderIdentity, plain.EmbeddedTextVersion})
 	sum := sha256.Sum256(older)
-	if want := hex.EncodeToString(sum[:])[:16]; api.SearchPipelineVersionForTest(plain) != want {
-		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", api.SearchPipelineVersionForTest(plain), want)
+	if want := hex.EncodeToString(sum[:])[:16]; search.SearchPipelineVersionForTest(plain) != want {
+		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", search.SearchPipelineVersionForTest(plain), want)
 	}
 }
 
@@ -105,11 +106,11 @@ func TestASearchRecordsThePipelineVersionOfItsServer(t *testing.T) {
 	id := apitest.SearchIDOf(t, "a search on a stamped server", apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=lighthouse", "alice", "")))
 	api.ServerDetachedForTest(served).Wait()
 	record := oneSearchRecord(t, database, "id = $1::uuid", id)
-	want := api.SearchPipelineVersionForTest(api.SearchPipelineInputsForTest{BuildCommit: commit, EmbedderIdentity: embed.BedrockModel, EmbeddedTextVersion: refs.EmbeddedTextVersion})
+	want := search.SearchPipelineVersionForTest(search.SearchPipelineInputsForTest{BuildCommit: commit, EmbedderIdentity: embed.BedrockModel, EmbeddedTextVersion: refs.EmbeddedTextVersion})
 	if record.PipelineVersion != want {
 		t.Fatalf("the record names the pipeline version %q, want %q, the version of the server's commit, embedder and text", record.PipelineVersion, want)
 	}
-	if other := api.SearchPipelineVersionForTest(api.SearchPipelineInputsForTest{EmbeddedTextVersion: refs.EmbeddedTextVersion}); record.PipelineVersion == other {
+	if other := search.SearchPipelineVersionForTest(search.SearchPipelineInputsForTest{EmbeddedTextVersion: refs.EmbeddedTextVersion}); record.PipelineVersion == other {
 		t.Fatalf("the record names %q, the version of an unstamped server with no embedder", other)
 	}
 }

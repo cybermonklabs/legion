@@ -9,25 +9,11 @@ import (
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const AgentArtifactByNameOrSlugSQLForTest = agentArtifactByNameOrSlugSQL
-
-const AgentArtifactSlugTakenSQLForTest = agentArtifactSlugTakenSQL
-
 var AgentOwnerKeyForTest = agentOwnerKey
 
 const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
 
 var ApiRouteKeyedForTest = ApiRoute.Keyed
-
-var ApplyApprovePolicyForTest = ApplyApprovePolicy
-
-type ApproveRouteFieldsForTest struct {
-	ApprovalsOnly bool
-	State         string
-	V1            string
-}
-
-type ApproveRouteForTest = approveRoute
 
 const ApprovedCheckHistorySQLForTest = ApprovedCheckHistorySQL
 
@@ -41,13 +27,13 @@ var ArtifactUploadMediaTypeForTest = ArtifactUploadMediaType
 
 var BlockDigestsAtTheCutStatementForTest = blockDigestsAtTheCutStatement
 
-func BlockPlacementAmbiguousForTest(v *blockPlacement) bool { return v.ambiguous }
+func BlockPlacementAmbiguousForTest(v *BlockPlacement) bool { return v.Ambiguous }
 
-type BlockPlacementForTest = blockPlacement
+type BlockPlacementForTest = BlockPlacement
 
-func BlockPlacementPrefixForTest(v *blockPlacement) string { return v.prefix }
+func BlockPlacementPrefixForTest(v *BlockPlacement) string { return v.Prefix }
 
-func BlockPlacementUnplacedForTest(v *blockPlacement) bool { return v.unplaced }
+func BlockPlacementUnplacedForTest(v *BlockPlacement) bool { return v.Unplaced }
 
 var BlockTextContentForTest = blockTextContent
 
@@ -59,11 +45,9 @@ type CommentEventThreadForTest = CommentEventThread
 
 var ContainerIndexPlaceForTest = (*containerIndex).place
 
-var ContainerPlacementsForTest = containerPlacements
+var ContainerPlacementsForTest = ContainerPlacements
 
 var ContainerPrefixForTest = containerPrefix
-
-var DeletedForForTest = DeletedFor
 
 var DocumentsNearestForTest = documentsNearest
 
@@ -87,10 +71,6 @@ var LineStartForTest = lineStart
 
 const MaxArtifactBlobSizeForTest = maxArtifactBlobSize
 
-func NewApproveRouteForTest(f ApproveRouteFieldsForTest) *approveRoute {
-	return &approveRoute{approvalsOnly: f.ApprovalsOnly, state: f.State, v1: f.V1}
-}
-
 var NewContainerIndexForTest = newContainerIndex
 
 type OutsideSchemaTextForTest = OutsideSchemaText
@@ -101,7 +81,7 @@ var ParseIssueComponentsForTest = parseIssueComponents
 
 var ParseIssueParentForTest = parseIssueParent
 
-const PlacementWorkMaxForTest = placementWorkMax
+const PlacementWorkMaxForTest = PlacementWorkMax
 
 func PremortemFirstSliceForTest(v *Premortem) string { return v.FirstSlice }
 
@@ -119,8 +99,6 @@ const RelatedFusedSQLForTest = relatedFusedSQL
 
 var RelatedKeywordLegsForTest = relatedKeywordLegs
 
-var RelatedTermWeightsForTest = relatedTermWeights
-
 var SearchKindsExclusionForTest = SearchKinds.exclusion
 
 var SearchMeaningArmsForTest = searchMeaningArms
@@ -131,8 +109,6 @@ var SearchPresentTextsForTest = searchPresentTexts
 
 var ServerNextArtifactSlugForTest = (*Server).nextArtifactSlug
 
-type SuccessorForTest = Successor
-
 type SuggestionSourceForTest = suggestionSource
 
 const TextRefusalMarkForTest = TextRefusalMark
@@ -141,6 +117,6 @@ const UnguardedFileReplacementMessageForTest = unguardedFileReplacementMessage
 
 var VersionAnswerTypeForTest = versionAnswerType
 
-var WithoutPrefixForTest = withoutPrefix
+var WithoutPrefixForTest = WithoutPrefix
 
 var WriteAmbiguousIDForTest = writeAmbiguousID

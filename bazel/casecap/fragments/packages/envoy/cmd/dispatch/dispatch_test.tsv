@@ -59,7 +59,6 @@
 ["TestAServerListensBeforeItsRecountEnds"]	120
 ["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120
 ["TestAServerWhoseBusDoesNotAnswerServes"]	120
-["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120
 ["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120
 ["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]	120
 ["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]	120
@@ -80,7 +79,6 @@
 ["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
 ["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120
-["TestAStepOnServerStartsNoDeferredIndexBuild"]	120
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120
 ["TestAStepOnServerWritesNoAssetBytes"]	120
 ["TestAStepOnServerWritesNothingOverADatabaseMissingAMigration"]	120
@@ -155,7 +153,6 @@
 ["TestDevSignInRefusesAnAppKeyThatReachesGitHub"]	120
 ["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
-["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]	120
 ["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
 ["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
 ["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
@@ -173,14 +170,13 @@
 ["TestDispatchRoomsReportsTheRoomsHeld"]	120
 ["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120
 ["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120
-["TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot"]	120
+["TestDispatchStartsAndStopsWhileAWriteHoldsTheChangeLog"]	120
 ["TestDispatchStartupVerifierServesDelegation"]	120
 ["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120
 ["TestDispatchsURLRefusalsPrintNoCredential"]	120
 ["TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone"]	120
 ["TestDispatchsUserIsRefusedTheStreamPurgeAndTheCIDurablesDelete"]	120
 ["TestDocumentDepsReadLinksAsTheAPIDoes"]	120
-["TestDryRunDoesNotRequireCoveringIndexMigrations"]	120
 ["TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer"]	120
 ["TestEditNoticeRestart"]	120
 ["TestEveryAPIV2AnswerLinksTheDocumentOnce"]	120

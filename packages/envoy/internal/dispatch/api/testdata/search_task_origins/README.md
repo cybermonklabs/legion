@@ -82,7 +82,7 @@ Those API files do not read a headline/tag JSON golden or expose a capture envir
 The existing real-PostgreSQL headline/tag cases can still be run from the repository root with:
 
 ```bash
-go -C packages/envoy test -tags testhooks -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
 ```
 
 ## Main symbols used by the harness

@@ -5,20 +5,6 @@ deliveries to the listener, counts the raw CI copies the listener stores on `ENV
 and checks each sent CI delivery against those copies and Dispatch's record. The Go command it
 runs is `loadtest/cmd/ci-webhook-replay` (`replay`, `observe`, `verify`).
 
-## What it runs
-
-- Three nats-server 2.15.4 in one cluster on loopback, without authentication, each with its own
-  file store.
-- The listener under test, with `ENVOY_GITHUB_CI_COPIES=on`. The fixture provisioner creates the
-  dedicated copy and receipt streams and their Dispatch consumers with three replicas.
-- `envoy-dispatch` built from this checkout, on a new database on the Job's PostgreSQL server
-  (`DISPATCH_TEST_DATABASE_URL`). Its copy and receipt readers keep independent positions.
-- `ci-webhook-replay observe`: a durable over `envoy.ci.copies.>` on the copy stream. The
-  observer writes each copy to `copies.jsonl` before it acknowledges it.
-- `ci-webhook-replay replay`: each request is a new delivery, with a new `X-GitHub-Delivery`
-  GUID and an `X-Hub-Signature-256` over the bytes sent. Beside the CI kinds it sends the busiest
-  hour's other GitHub deliveries (the rates file's `corpus`), less every kind `dispatch-ci` reads.
-
 ## The listener build
 
 The listener must publish to the dedicated streams and support the notification retention keeper.
@@ -115,13 +101,3 @@ drained within an hour, and the sampled live age stays under 10 minutes until th
 sample, metric or snapshot gives UNKNOWN, never a zero. `ci-webhook-replay report`
 (`loadtest/cmd/ci-webhook-replay/report.go`) reduces the samples into the report and its verdicts;
 its tests judge sample files without the rig, so a verdict can fail in `go test`.
-
-## Limits of the measurement
-
-- The bodies are the recorded ones in `scripts/fixtures/github/recorded`, compacted. Check runs
-  and suites get ids and heads of their own (the rates file's `heads_every`); workflow jobs and
-  runs keep their recorded ids.
-- The live age is sampled every 5 seconds, not observed continuously.
-- PostgreSQL is the Job's sidecar, whose version and `max_connections` are in
-  `database-create.txt`.
-- No process is pinned to a CPU.

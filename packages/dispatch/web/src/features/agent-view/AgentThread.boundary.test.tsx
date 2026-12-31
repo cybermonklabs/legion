@@ -337,6 +337,194 @@ test("a long event folds behind the shared fold control, which names the body it
   expect(shown.textContent).toBe(body);
 });
 
+function kindedEvent(seq: number, id: string, eventKind: unknown, ...texts: string[]) {
+  return {
+    kind: "message",
+    message: {
+      at: seq * 10,
+      eventKind,
+      id,
+      parts: texts.map((text) => ({ text, type: "text" })),
+      role: "user",
+      streaming: false,
+    },
+    seq,
+    v: 1,
+  } as unknown as AgentStreamFrame;
+}
+
+function drawnEvents(...frames: AgentStreamFrame[]): HTMLElement[] {
+  render(<Harness messages={toThreadMessages(applyFrames(EMPTY_CONVERSATION, frames))} />);
+  return screen.getAllByTestId("agent-message-event");
+}
+
+test("a notice is one muted line that names its sender and the start of its words, and a press opens its whole text", async () => {
+  const user = userEvent.setup();
+  const body = ["The hook ran.", "Second line.", "Third line."].join("\n");
+  const [row] = drawnEvents(kindedEvent(1, "e:omp:hook", "notice", "Oh My Pi hook context:", body));
+  if (row === undefined) throw new Error("no notice row");
+  expect(row).toHaveAttribute("data-event-kind", "notice");
+  expect(row).toHaveClass("text-ink-muted");
+  expect(row).not.toHaveClass("border");
+  const toggle = within(row).getByTestId("agent-event-toggle");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveAccessibleName("Oh My Pi hook context: The hook ran.");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Oh My Pi hook context:");
+  expect(within(row).getByTestId("agent-event-body")).not.toBeVisible();
+  expect(within(row).getAllByRole("button")).toEqual([toggle]);
+
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const shown = within(row).getByTestId("agent-event-body");
+  expect(shown.textContent).toBe(body);
+  expect(shown.closest(`[id="${toggle.getAttribute("aria-controls")}"]`)).not.toBeNull();
+});
+
+test("a notice with no words is its sender alone, with nothing to open", () => {
+  const [row] = drawnEvents(
+    kindedEvent(1, "e:omp:quiet", "notice", "Claude Code session context:")
+  );
+  if (row === undefined) throw new Error("no notice row");
+  expect(row).toHaveAttribute("data-event-kind", "notice");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe(
+    "Claude Code session context:"
+  );
+  expect(within(row).queryByRole("button")).toBeNull();
+  expect(within(row).queryByTestId("agent-event-body")).toBeNull();
+});
+
+test("a failed reply draws its words, then the same muted notice line naming the failure, whose press opens the runtime's whole words", async () => {
+  const user = userEvent.setup();
+  const words = ["429 Too Many Requests", "Retry after 30 seconds."].join("\n");
+  const failed = (seq: number, parts: unknown[], failure: unknown) =>
+    ({
+      kind: "message",
+      message: { at: seq * 10, failure, id: `a${seq}`, parts, role: "assistant", streaming: false },
+      seq,
+      v: 1,
+    }) as unknown as AgentStreamFrame;
+  render(
+    <Harness
+      messages={toThreadMessages(
+        applyFrames(EMPTY_CONVERSATION, [
+          failed(1, [{ text: "Reading the relay.", type: "text" }], {
+            title: "Oh My Pi reply failed",
+            words,
+          }),
+          failed(2, [], { title: "Oh My Pi reply failed" }),
+        ])
+      )}
+    />
+  );
+  const [reply, bare] = screen.getAllByTestId("agent-message-assistant");
+  if (reply === undefined || bare === undefined) throw new Error("no failed replies");
+  expect(reply.textContent?.indexOf("Reading the relay.")).toBeLessThan(
+    reply.textContent?.indexOf("Oh My Pi reply failed:") ?? -1
+  );
+  const notice = within(reply).getByTestId("agent-reply-failure");
+  expect(notice).toHaveAttribute("data-event-kind", "notice");
+  expect(notice).toHaveClass("text-ink-muted");
+  const toggle = within(notice).getByTestId("agent-event-toggle");
+  expect(toggle).toHaveAccessibleName("Oh My Pi reply failed: 429 Too Many Requests");
+  expect(within(notice).getByTestId("agent-event-body")).not.toBeVisible();
+  await user.click(toggle);
+  expect(within(notice).getByTestId("agent-event-body").textContent).toBe(words);
+  const quiet = within(bare).getByTestId("agent-reply-failure");
+  expect(within(quiet).getByTestId("agent-event-source").textContent).toBe(
+    "Oh My Pi reply failed:"
+  );
+  expect(within(quiet).queryByRole("button")).toBeNull();
+});
+
+test("a compaction is a divider that names it, and its summary is one press away", async () => {
+  const user = userEvent.setup();
+  const summary = "What came before.\nThe next step.";
+  const [row] = drawnEvents(
+    kindedEvent(1, "e:cut", "compaction", "Claude Code compaction:", summary)
+  );
+  if (row === undefined) throw new Error("no compaction row");
+  expect(row).toHaveAttribute("data-event-kind", "compaction");
+  expect(row).not.toHaveClass("border");
+  const toggle = within(row).getByTestId("agent-event-toggle");
+  expect(toggle).toHaveAccessibleName("Claude Code compaction");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(within(row).getByTestId("agent-event-body")).not.toBeVisible();
+
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(within(row).getByTestId("agent-event-body").textContent).toBe(summary);
+});
+
+test("a folded notice and a folded compaction summary keep every word in the page for the browser's find, and a match opens each", () => {
+  const rows = drawnEvents(
+    kindedEvent(1, "e:omp:hook", "notice", "Oh My Pi hook context:", "First line.\nA second line."),
+    kindedEvent(2, "e:cut", "compaction", "Claude Code compaction:", "Before.\nThe next step.")
+  );
+  for (const [row, words] of [
+    [rows[0], "A second line."],
+    [rows[1], "The next step."],
+  ] as const) {
+    if (row === undefined) throw new Error("no folded row");
+    const toggle = within(row).getByTestId("agent-event-toggle");
+    const folded = row.querySelector(`[id="${toggle.getAttribute("aria-controls")}"]`);
+    expect(folded).toHaveAttribute("hidden", "until-found");
+    expect(folded?.textContent).toContain(words);
+    act(() => {
+      folded?.dispatchEvent(new Event("beforematch"));
+    });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(folded).not.toHaveAttribute("hidden");
+  }
+});
+
+test("a notice's sender that does not fit is whole in its title, and whole on the line once the notice is open or when it has no words", async () => {
+  const user = userEvent.setup();
+  const sender = `Envoy message from ${"a-very-long-session-name-".repeat(6)}end:`;
+  const [row, bare] = drawnEvents(
+    kindedEvent(1, "e:omp:long", "notice", sender, "The words."),
+    kindedEvent(2, "e:omp:bare", "notice", sender)
+  );
+  if (row === undefined || bare === undefined) throw new Error("no notice rows");
+  const source = within(row).getByTestId("agent-event-source");
+  expect(within(source).getByTitle(sender)).toHaveClass("truncate");
+  await user.click(within(row).getByTestId("agent-event-toggle"));
+  for (const opened of [row, bare]) {
+    const whole = within(opened).getByTestId("agent-event-source");
+    expect(whole.querySelector(".truncate")).toBeNull();
+    expect(whole).not.toHaveClass("truncate");
+    expect(whole.textContent).toBe(sender);
+  }
+});
+
+test("a compaction with no recorded summary is a divider alone", () => {
+  const [row] = drawnEvents(kindedEvent(1, "e:codex-line-65", "compaction", "Codex compaction:"));
+  if (row === undefined) throw new Error("no compaction row");
+  const divider = within(row).getByRole("separator");
+  expect(divider).toHaveAccessibleName("Codex compaction");
+  expect(within(row).getByTestId("agent-event-source").textContent).toBe("Codex compaction");
+  expect(within(row).queryByRole("button")).toBeNull();
+  expect(within(row).queryByTestId("agent-event-body")).toBeNull();
+});
+
+test("an event with no kind, or a kind this page does not know, draws as the card it always was", () => {
+  const rows = drawnEvents(
+    kindedEvent(1, "e:omp:old", undefined, "Oh My Pi hook context:", "The hook ran."),
+    kindedEvent(2, "e:omp:new", "teammate", "A newer runtime:", "Its words.")
+  );
+  expect(rows).toHaveLength(2);
+  for (const [row, source, body] of [
+    [rows[0], "Oh My Pi hook context:", "The hook ran."],
+    [rows[1], "A newer runtime:", "Its words."],
+  ] as const) {
+    if (row === undefined) throw new Error("no event row");
+    expect(row).not.toHaveAttribute("data-event-kind");
+    expect(row).toHaveClass("rounded-lg", "border");
+    expect(within(row).getByTestId("agent-event-source").textContent).toBe(source);
+    expect(within(row).getByTestId("agent-event-body").textContent).toBe(body);
+    expect(within(row).queryByRole("button")).toBeNull();
+  }
+});
+
 function reasoningTurn(
   running: boolean,
   answer?: string,

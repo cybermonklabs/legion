@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 // StatusOptions names the ordinary status plan to read as the person.
@@ -20,10 +21,11 @@ type StatusOptions struct {
 // unlink; ParentBefore names the parent used to order this change with its neighbours.
 type StatusStep struct{ Issue, ParentBefore, Status string }
 
-func statusOptionsOf(args arguments) StatusOptions {
+func statusOptionsOf(args goingtools.Arguments) StatusOptions {
 	return StatusOptions{
-		Issue: args.text("issue"), Status: args.text("status"), IncludeChildren: string(args["include_children"]) == "true",
-		UnlinkChildren: string(args["unlink_children"]) == "true",
+		Issue: args.Text("issue"), Status: args.Text("status"),
+		IncludeChildren: args.Picks("include_children", goingtools.GuardTrue{}),
+		UnlinkChildren:  args.Picks("unlink_children", goingtools.GuardTrue{}),
 	}
 }
 
@@ -55,15 +57,15 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 			if len(steps) == 0 {
 				return nil, changeError(index, input.tool, errors.New("status planner returned no steps for the named issue"))
 			}
-			if first+len(steps)+len(inputs)-index-1 > maxRows {
-				return nil, changeError(index, input.tool, refusal("status options would give this plan more than %d rows", maxRows))
+			if first+len(steps)+len(inputs)-index-1 > MaxRows {
+				return nil, changeError(index, input.tool, refusal("status options would give this plan more than %d rows", MaxRows))
 			}
 			out, err = addStatusRows(out, steps, needs)
 			if err != nil {
 				return nil, changeError(index, input.tool, err)
 			}
 		} else {
-			err := input.args.rewriteIssueRefs(input.tool, func(need int) (string, error) {
+			err := rewriteIssueRefs(input.args, input.tool, func(need int) (string, error) {
 				return "$" + strconv.Itoa(spans[need].first), nil
 			})
 			if err != nil {
@@ -85,14 +87,14 @@ func expandStatusOptions(ctx context.Context, inputs []proposalInput, backend Ba
 func addStatusRows(rows []agentwire.PlanChange, steps []StatusStep, inherited []int) ([]agentwire.PlanChange, error) {
 	first := len(rows)
 	for index, step := range steps {
-		args := arguments{"issue": argumentString(step.Issue)}
+		args := goingtools.Arguments{"issue": goingtools.ArgumentString(step.Issue)}
 		if step.Status == "" {
 			if step.ParentBefore == "" {
 				return nil, fmt.Errorf("status planner returned an unlink with no parent at step %d", index)
 			}
 			args["parent"] = json.RawMessage("null")
 		} else {
-			args["status"] = argumentString(step.Status)
+			args["status"] = goingtools.ArgumentString(step.Status)
 		}
 		if err := checkArguments(registeredWrites[issueUpdate], args); err != nil {
 			return nil, fmt.Errorf("invalid status step %d: %v", index, err)

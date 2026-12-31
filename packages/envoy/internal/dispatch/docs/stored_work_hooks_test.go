@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -60,7 +61,7 @@ func TestCountStoredWorkReportsEachDecode(t *testing.T) {
 			t.Fatal(err)
 		}
 		counted := storedWorkOf(t)
-		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}); err != nil || len(lost) != 0 {
+		if lost, err := service.lostAtStoredHead(context.Background(), rooms, &liveWrite{artifactID: artifactID, loss: &lossCheck{}}, nil); err != nil || len(lost) != 0 {
 			t.Fatalf("judge the published write: lost %v, %v", lost, err)
 		}
 		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
@@ -68,22 +69,31 @@ func TestCountStoredWorkReportsEachDecode(t *testing.T) {
 		}
 	})
 	t.Run("the decode cap", func(t *testing.T) {
-		fork := newDocumentCopy()
-		fragment := fork.GetXmlFragment(fragmentName)
-		fork.Transact(func(transaction *crdt.Transaction) {
-			paragraph := crdt.NewYXmlElement("paragraph")
-			fragment.InsertElement(transaction, 0, paragraph)
-			text := crdt.NewYXmlText()
-			paragraph.InsertText(transaction, 0, text)
-			text.Insert(transaction, 0, strings.Repeat("a", maxUpdateItems), nil)
+		long := newDocumentCopy()
+		text := long.GetText("long")
+		long.Transact(func(transaction *crdt.Transaction) {
+			text.Insert(transaction, 0, strings.Repeat("a", maxUpdateItems+1), nil)
 		})
-		stored := len(crdt.EncodeStateAsUpdateV1(fork, nil))
+		many := newDocumentCopy()
+		array := many.GetArray(oversizedArray)
+		many.Transact(func(transaction *crdt.Transaction) {
+			for range maxUpdateItems + 1 {
+				array.Insert(transaction, 0, []any{1})
+			}
+		})
+		stored := len(crdt.EncodeStateAsUpdateV1(many, nil))
 		counted := storedWorkOf(t)
-		if err := refuseUndecodable(fork); err != nil {
+		if err := refuseUndecodable(long); err != nil {
 			t.Fatal(err)
 		}
+		if got := counted(); len(got) != 0 {
+			t.Errorf("asking whether one text past %d characters decodes reported %v, want nothing: it is one item", maxUpdateItems, got)
+		}
+		if err := refuseUndecodable(many); !errors.Is(err, ErrDocumentTooLarge) {
+			t.Fatalf("a document of %d items answered %v, want ErrDocumentTooLarge", many.StructCount(), err)
+		}
 		if want := []StoredWork{{Kind: StoredDecode, Bytes: stored}}; !slices.Equal(counted(), want) {
-			t.Errorf("asking whether a document past %d characters decodes reported %v, want %v", maxUpdateItems, counted(), want)
+			t.Errorf("asking whether a document past %d items decodes reported %v, want %v", maxUpdateItems, counted(), want)
 		}
 	})
 	t.Run("a render", func(t *testing.T) {

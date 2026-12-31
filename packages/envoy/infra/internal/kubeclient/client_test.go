@@ -8,10 +8,14 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 )
@@ -84,4 +88,27 @@ func TestAServerAddressWithUserInformationIsRefusedAndNotPrinted(t *testing.T) {
 		_, err := kubeclient.Config(fmt.Sprintf("apiVersion: v1\nkind: Config\ncurrent-context: example\ncontexts:\n- name: example\n  context: {cluster: example, user: example}\nclusters:\n- name: example\n  cluster: {server: %q}\nusers:\n- name: example\n  user: {token: example-token}\n", server))
 		require.NoError(t, err, server)
 	}
+}
+
+type roundTrip func() (*http.Response, error)
+
+func (r roundTrip) RoundTrip(*http.Request) (*http.Response, error) { return r() }
+
+// client-go sends a read again after a reset, and gives the next error in a wrapper of its own.
+func TestAReadThatWasSentAgainDoesNotPrintTheAddress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		faults := []error{syscall.ECONNRESET, syscall.ECONNREFUSED}
+		client, err := kubernetes.NewForConfig(&rest.Config{Host: "http://hub.example/CANARY", Transport: roundTrip(func() (*http.Response, error) {
+			fault := faults[0]
+			faults = faults[1:]
+			return nil, fault
+		})})
+		require.NoError(t, err)
+		_, err = client.CoreV1().ConfigMaps("hub").Get(t.Context(), "example", metav1.GetOptions{})
+		require.Empty(t, faults)
+		require.ErrorContains(t, err, "CANARY")
+		bare := kubeclient.WithoutAddress(err)
+		require.ErrorIs(t, bare, syscall.ECONNREFUSED)
+		require.NotContains(t, bare.Error(), "CANARY")
+	})
 }
