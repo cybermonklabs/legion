@@ -39,8 +39,8 @@ every slot is taken, the issue waits in `todo` for a free slot, in the order the
 A slot is one issue the daemon has started, a root or a child, so a tree of four issues at work
 holds four of them. An issue keeps its slot through a wait on you, on a review or on another issue,
 and its agents stay live beside it. Two daemon paths do not keep that rule yet: outside the task
-path, a declared wait gives the slot back once no other step of the issue has work, and a wait on
-another issue gives it back; and a parent that an open
+path, a declared wait can give the slot back once no other step of the issue has work, and a wait on
+another issue can give it back; and a parent that an open
 child of its own holds stops its phase and waits in `awaiting_children`, with no slot, until no
 child under it is open. In `accepting`, `retro` and
 `merging` an issue holds a slot only once the reviewer approved its current head, and it keeps
