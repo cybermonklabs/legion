@@ -124,6 +124,7 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
 		writers:  make(map[part]written),
 		saved:    make(map[string]bool),
@@ -190,6 +191,8 @@ type runner struct {
 	dead         bool
 	passed       map[string]bool
 	gotAt        map[string]time.Time
+	gave         map[string]*turn // the turn in which each ID of a message went to the program
+	halted       bool             // whether a turn was stopped since the last answer to a prompt that nobody stopped
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {

@@ -320,6 +320,9 @@ func (r *runner) startFor(it *item) {
 // again tells the agent that the result can be lost (heldItems).
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	sent := uuid.NewString()
+	r.mu.Lock()
+	r.gave[sent] = t
+	r.mu.Unlock()
 	err := session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()
 	defer r.mu.Unlock()

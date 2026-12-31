@@ -101,8 +101,30 @@ func (r *runner) leave() {
 	t.ending = t.result
 }
 
+// settle gives a turn to the stop before it. A stop ends all that was there: the turn that ran, each turn of the
+// program that waited behind it, and each message that the program had got. The adapter answers a stop at once. Claude
+// Code can begin such a message all the same, or say only later how such a turn ended. In whatever order that comes,
+// it ends as stopped, and gives no new try, no debt and no turn. Only what came after the stop starts work.
+//
+// While the turn of a later message is open, the daemon needs no other one.
+func (r *runner) settle(t *turn) {
+	t.settled = true
+	switch open := r.turn; {
+	case open == t:
+		if err := r.failure(r.journal.Settle(t.id)); err != nil {
+			r.log.Error("the journal does not say that a stop had ended this work", "turn", t.id, "error", err)
+		}
+	case open != nil && open.kind != journal.KindProgram && !open.stopped:
+		r.queue = slices.DeleteFunc(r.queue, func(queued *turn) bool { return queued == t })
+	}
+}
+
 func (r *runner) took(id string) {
 	t := r.prompted()
+	if in := r.gave[id]; r.work != nil && in != nil && in != t && in.stopped {
+		r.settle(r.work)
+		return
+	}
 	switch {
 	case t == nil || r.work == nil || slices.Contains(r.work.took, id):
 		return
@@ -162,6 +184,10 @@ func (r *runner) answered(t *turn, response acp.PromptResponse, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.countEarly(t)
+	if !t.stopped {
+		clear(r.gave)
+		r.halted = false
+	}
 	if t.resulted && r.work == t {
 		r.work = nil
 	}
@@ -180,22 +206,19 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
-	if ending.Reason == launcherwire.EndReasonStopped && !t.stopped && !r.cutOffBy(t) {
+	switch {
+	case ending.Reason != launcherwire.EndReasonStopped || t.stopped || t.settled:
+	case t.kind == journal.KindProgram && r.halted:
+		// Claude Code began this turn, for the end of a job, just before the stop reached it. The launcher heard of the
+		// turn after the stop, and only this end says that it was stopped too.
+		r.settle(t)
+	default:
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
 	if ending.Reason == launcherwire.EndReasonInterrupted {
 		r.gone(failure)
 	}
 	return &ending
-}
-
-// cutOffBy says whether the stop of a turn before this one can have cut it off. Claude Code can still work when its
-// adapter has answered a stop: on the end of a job that came before the stopped message, or on that message, which it
-// had not begun. It then has a turn of its own, which it says was stopped.
-func (r *runner) cutOffBy(t *turn) bool {
-	last, _ := r.journal.LastEnd()
-	return t.kind == journal.KindProgram && (last.Reason == launcherwire.EndReasonStopped ||
-		slices.ContainsFunc(append(slices.Clone(r.queue), r.turn), func(other *turn) bool { return other != nil && other.stopped }))
 }
 
 func (r *runner) interrupt() {
@@ -319,6 +342,9 @@ func (r *runner) saveStart(t *turn) error {
 	}
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
+	if t.settled {
+		r.settle(t)
+	}
 	r.steps++
 	r.hub.TurnStarted(t.id, t.messageID())
 	r.announce()

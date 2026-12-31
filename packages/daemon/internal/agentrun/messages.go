@@ -78,7 +78,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			return answer, internal(err)
 		}
 		held := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
-		a.messages[m.ID] = held
+		a.messages[m.ID], a.gave[sent] = held, t
 		session := a.session
 		a.mu.Unlock()
 

@@ -1413,3 +1413,36 @@ func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
 		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
 	}
 }
+
+func TestWorkThatAStopHadEndedStartsNoWork(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	stopped := r.begin("message-1")
+	r.busy("message-2")
+	r.must(r.Stop(stopped))
+	r.end(stopped, launcherwire.EndReasonInterrupted)
+
+	late, err := r.BeginTurn(KindProgram, "", "", 0, false)
+	r.must(err)
+	r.must(r.Settle(late.ID))
+	r.reopen()
+	end, err := r.EndTurn(late.ID, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Message: "overloaded"}, NextTry: start.Add(time.Hour)}, nil)
+	r.must(err)
+	if end.Reason != launcherwire.EndReasonStopped || !reflect.DeepEqual(end.Error, TurnError{}) || !end.NextTry.IsZero() {
+		t.Errorf("it ended with %+v, want that it was stopped", end)
+	}
+	if debt, owed := r.Owed(); owed {
+		t.Errorf("Owed = %+v after it", debt)
+	}
+	for _, message := range []string{"message-1", "message-2"} {
+		if got := r.Message(message).State; got != MessageStopped {
+			t.Errorf("%s is %q after it, want that the stop holds it back", message, got)
+		}
+	}
+	r.end(r.begin("message-3"), launcherwire.EndReasonCompleted)
+	for _, message := range []string{"message-1", "message-2"} {
+		if got := r.Message(message).State; got != MessageOwed {
+			t.Errorf("%s is %q after the next turn of the launcher, want that it is owed", message, got)
+		}
+	}
+}

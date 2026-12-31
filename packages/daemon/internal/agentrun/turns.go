@@ -36,6 +36,7 @@ type turn struct {
 	looking      bool
 	sent         bool
 	stopped      bool
+	settled      bool // is work that a stop before it had ended
 	shown        bool
 	resulted     bool
 	result       *journal.Ending
@@ -74,6 +75,7 @@ func (r *runner) prompt(t *turn) {
 		note = r.before(t)
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
+		r.gave[t.id] = t
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
 	}
@@ -316,7 +318,10 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time
 		return launcherwire.StopOutcomeNotKnown
 	}
 	again := t.stopped
-	t.stopped = true
+	t.stopped, r.halted = true, true
+	for _, waits := range r.queue {
+		waits.settled = waits.settled || !waits.resulted
+	}
 	running := t.sent || t.kind == journal.KindProgram
 	session := r.session
 	r.notify()

@@ -117,7 +117,8 @@ const (
 
 // Turn is the open turn. Conversation and Run are the ones that the agent had when it started.
 // Message is the ID that Envoy gave the message that the turn was started for, and is empty for a
-// turn without one. Stopped says that a person stopped the turn. Busy has the messages that the
+// turn without one. Stopped says that a person stopped the turn, and Settled that it is work which a stop
+// before it had ended. Busy has the messages that the
 // launcher answered busy for during the turn.
 type Turn struct {
 	ID           string    `json:"id"`
@@ -127,6 +128,7 @@ type Turn struct {
 	Kind         Kind      `json:"kind"`
 	Message      string    `json:"message,omitempty"`
 	Stopped      bool      `json:"stopped,omitempty"`
+	Settled      bool      `json:"settled,omitempty"`
 	Busy         []string  `json:"busy,omitempty"`
 }
 
@@ -272,7 +274,7 @@ const (
 	MessageOwed MessageState = "owed"
 	// MessageStarted is a message with a proof. It stays so, also after a person stops the turn.
 	MessageStarted MessageState = "started"
-	// MessageStopped is a message that a person's stop holds back until the next turn starts.
+	// MessageStopped is a message that a person's stop holds back until the launcher starts the next turn.
 	MessageStopped MessageState = "stopped"
 )
 
@@ -531,7 +533,8 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // BeginTurn records a new open turn before the launcher starts it, with an ID that no other turn
 // has. message is the ID of the Envoy message that the turn is for, or empty. The message goes in under the
 // ID of the turn. From then on it is owed, until Shown or Read gives its proof, and each message that a stop
-// held back is owed again. actor is who sent the message, and blocks is how many blocks it has. An empty one
+// held back is owed again. A turn that the program started itself leaves those held back, because it can be
+// what is left of the stopped work. actor is who sent the message, and blocks is how many blocks it has. An empty one
 // keeps the actor or the number from before. The good end of the turn proves the message of a client, as Shown
 // does.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
@@ -550,7 +553,7 @@ func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		for id, m := range s.Messages {
-			m.Stopped, m.Inside = false, m.Inside && m.Proof == ""
+			m.Stopped, m.Inside = m.Stopped && kind == KindProgram, m.Inside && m.Proof == ""
 			s.Messages[id] = m
 		}
 		if message != "" {
@@ -740,8 +743,19 @@ func (j *Journal) Stop(turn string) error {
 	})
 }
 
-// EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop ends as
-// stopped, whatever reason the caller gives. A turn that completed or was stopped clears the count
+// Settle records that the open turn is work which a stop before it had ended. It holds back no message.
+func (j *Journal) Settle(turn string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		if s.Open == nil || s.Open.ID != turn {
+			return ErrNotOpen
+		}
+		s.Open.Settled = true
+		return nil
+	})
+}
+
+// EndTurn closes the open turn and adds its end, in one save. A turn with a saved stop, or one that Settle
+// recorded, ends as stopped, whatever reason the caller gives. A turn that completed or was stopped clears the count
 // of failed tries, a failed one adds to it, and an interrupted one leaves it.
 //
 // The same save changes what the launcher owes. An interrupted turn is owed, with the calls that had
@@ -775,7 +789,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			return ErrNotOpen
 		}
 		open := s.Open
-		if open.Stopped {
+		if open.Stopped || open.Settled {
 			ending.Reason = launcherwire.EndReasonStopped
 		}
 		if ending.Reason != launcherwire.EndReasonFailed {
