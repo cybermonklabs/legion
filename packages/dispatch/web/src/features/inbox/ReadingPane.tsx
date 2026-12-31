@@ -308,24 +308,6 @@ function namedVersion(
   return documents.find(({ document }) => document.artifact_id === artifactId)?.document.version;
 }
 
-function heldForVersion(
-  documents: readonly RequestDocument[],
-  drawn: DrawnDocument | undefined
-): string | null {
-  if (drawn === undefined) return null;
-  const reading = documents.find(({ document }) => document.artifact_id === drawn.artifact.id);
-  if (reading !== undefined && reading.document.version !== drawn.version) {
-    return `You are reading version ${drawn.version} of ${reading.document.name}. This request is for version ${reading.document.version}.`;
-  }
-  for (const { document } of documents) {
-    const read = drawn.opened[document.artifact_id];
-    if (read !== undefined && !read.includes(document.version)) {
-      return `You read version ${Math.max(...read)} of ${document.name}. This request is for version ${document.version}.`;
-    }
-  }
-  return null;
-}
-
 function latestApproval(reviews: readonly ArtifactReview[]): MarkedAgainst | undefined {
   const review = reviews.find(({ kind, state }) => state === "approved" && kind === "person");
   return review === undefined ? undefined : { by: review.actor, version: review.version };
@@ -524,7 +506,6 @@ function ApprovalBody({
   const nameOf = (id: string): string =>
     documents.find(({ document }) => document.artifact_id === id)?.document.name ?? approval.name;
   const shownName = nameOf(shownId);
-  const versionHold = heldForVersion(documents, drawnHere);
   const pickedName = nameOf(pickedId);
   const head = columnHead({ ask, viewer });
 
@@ -539,7 +520,7 @@ function ApprovalBody({
                 <ApprovalFoot artifact={artifact} ask={ask} onAnswered={onAnswered} {...press} />
               )
         }
-        approvalHold={versionHold}
+        approvalRead={drawnHere}
         approvalState={
           <ApprovalLines
             afterDocument={approval.artifact_id}

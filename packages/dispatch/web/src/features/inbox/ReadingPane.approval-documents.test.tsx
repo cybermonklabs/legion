@@ -1410,6 +1410,74 @@ test("while the version a moved request names is read, the keys cannot send a re
   }
 });
 
+test("a request for changes refused because the request moved on is held, until the version the moved request names is drawn, though the list still names the old one", async () => {
+  const user = userEvent.setup();
+  const row = decided(specApproval());
+  const moved = requestAt(row, 5);
+  let served = row;
+  const getAsk = spyOn(api, "getAsk").mockImplementation(async () => ({
+    answers: [],
+    ask: served,
+    claimant: null,
+    edits: [],
+    followers: [],
+    replies: [],
+    route: null,
+    route_holder: null,
+    route_status: null,
+    route_status_reason: null,
+  }));
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(
+      new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" })
+    )
+    .mockReturnValue(Promise.withResolvers<Ask>().promise);
+  const { client, rerender, view } = renderApproval(row);
+  const reason = "The second rule needs a test.";
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.click(foot().getByRole("button", { name: "Request changes" }));
+    await user.type(await foot().findByRole("textbox", { name: "Reason (required)" }), reason);
+    served = moved;
+    await user.click(foot().getByRole("button", { name: "Send request for changes" }));
+    expect(
+      await foot().findByText("Your answer was not saved, because the question changed.")
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(client.getQueryData<{ ask: Ask }>(["ask-thread", row.id])?.ask.edited_at).toBe(
+        MOVED_AT
+      )
+    );
+    await afterFrameAndTasks();
+
+    const send = foot().getByRole("button", { name: "Send request for changes" });
+    await user.click(send);
+    await afterFrameAndTasks();
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).toHaveAccessibleDescription(READS_4_ASKS_5);
+    expect(foot().getByRole("textbox", { name: "Reason (required)" })).toHaveValue(reason);
+
+    await moveSpecTo5(client, rerender, row);
+
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
+    await user.click(send);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    expect(answerAsk.mock.calls[1]?.[1]).toMatchObject({
+      expected_edited_at: MOVED_AT,
+      selected: ["Request changes"],
+      text: reason,
+    });
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+  }
+});
+
 test("a pick of an older version holds Approve with the reason, and a pick of the named version frees it", async () => {
   const user = userEvent.setup();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
