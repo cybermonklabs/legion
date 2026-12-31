@@ -36,10 +36,12 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 }
 
 func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
-	return w.reconcileTaskAdmissionWithBarrier(ctx, listed, boot, false)
+	return w.reconcileTaskAdmissionWithBarrier(ctx, listed, boot, nil)
 }
 
-func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context, listed []dispatch.IssueSummary, boot, holdRecovery bool) error {
+func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context, listed []dispatch.IssueSummary, boot bool,
+	waitForCatchUp func(string) bool,
+) error {
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err
@@ -245,7 +247,8 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 	}
 	target := intake.NoBarrier()
 	var position intake.DispatchConsumerPosition
-	if holdRecovery && (len(candidates) > 0 || len(retained) > 0) {
+	needsCatchUp := func(summary intake.DispatchIssue) bool { return waitForCatchUp(summary.Key) }
+	if waitForCatchUp != nil && (slices.ContainsFunc(candidates, needsCatchUp) || slices.ContainsFunc(retained, needsCatchUp)) {
 		// Capture the stream target after the recovery reads so it covers the state they observed.
 		read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
 		target, position, err = w.consumers.ReconcileDispatch(read)
@@ -254,8 +257,15 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 			return err
 		}
 		if !position.Reached(target) {
-			candidates = append(candidates, retained...)
-			retained = nil
+			withoutCatchUp := retained[:0]
+			for _, summary := range retained {
+				if needsCatchUp(summary) {
+					candidates = append(candidates, summary)
+				} else {
+					withoutCatchUp = append(withoutCatchUp, summary)
+				}
+			}
+			retained = withoutCatchUp
 		}
 	}
 	ctx = w.admission.ReadTaskAdmission(ctx, slices.Sorted(maps.Keys(keys)))
@@ -302,19 +312,32 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 		if err := blockers.Reconcile(asked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
+		w.admission.RefreshHeldListings(listed)
 		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
 		// record.CatchesUp reads (workflow.derivedStanding).
-		reconcile := w.admission.Recover
+		ready := retained
+		toRecover := candidates
+		if waitForCatchUp != nil && w.admission.Held() {
+			ready = make([]intake.DispatchIssue, 0, len(retained))
+			for _, summary := range retained {
+				if w.admission.HoldsIssue(summary.Key) {
+					toRecover = append(toRecover, summary)
+				} else {
+					ready = append(ready, summary)
+				}
+			}
+		}
 		if boot {
 			if err := w.holdForCatchUp(ctx, tx); err != nil {
 				return err
 			}
-			reconcile = w.admission.Reconcile
-		}
-		if _, err := reconcile(ctx, tx, candidates, target, position); err != nil {
+			if _, err := w.admission.Reconcile(ctx, tx, toRecover, target, position); err != nil {
+				return err
+			}
+		} else if _, err := w.admission.RecoverWithCatchUp(ctx, tx, toRecover, target, position, waitForCatchUp); err != nil {
 			return err
 		}
-		w.admission.QueueRetainedListings(ctx, retained)
+		w.admission.QueueRetainedListings(ctx, ready)
 		return nil
 	})
 }

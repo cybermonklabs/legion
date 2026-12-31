@@ -178,6 +178,7 @@ func TestNativeRecoveryResumesOnTheAuthorizedTodoAcrossTheHintBoundary(t *testin
 			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, admission: admission,
 				handlers: []intake.Handler{engine, admission}, repositories: repos, defaultBranches: branches, dispatch: board,
 				dispatchProject: "LEGION", projectID: "legion", log: quietLogger(), now: time.Now, issueReconcileWake: make(chan struct{}, 1)}
+			w.consumers = bootClaimConsumers(t, pool)
 			queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				return w.applyTaskSnapshot(ctx, snapshot, client, nil)
 			})

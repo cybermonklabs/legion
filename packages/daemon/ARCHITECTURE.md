@@ -171,8 +171,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   `asksAdmission` names these facts.
   A fact that only writes an issue is not one of them: the count of the row's writes keeps it and a pass from undoing each other.
   A project-wide pass takes the same lock before its first row.
-  Every other fact, such as the confirmation of a task, takes the project barrier alone, except the stored notice of a message that nobody read (`intake.KeptNotice`).
-  Its handler takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
+  Other facts, such as the confirmation of a task, usually take the project barrier alone.
+  The handler of a stored notice (`intake.KeptNotice`) also takes the lock of admission with `store.TransactKept` before it gives back what the message named.
+  A replay wired to admission takes the admission lock before it checks an issue's hold in its write transaction and keeps the lock until the transaction ends.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.

@@ -272,7 +272,7 @@ func holdNewerTodo(t *testing.T, rig *issueReconcileRig) {
 	working(t, "the give-up's read", viewOf(t, rig.w.pool, reconcileRunning))
 }
 
-func (r *issueReconcileRig) finishCatchUp(t *testing.T) {
+func (r *issueReconcileRig) finishCatchUp(t *testing.T, issue string) {
 	t.Helper()
 	r.w.holdPollInterval = 20 * time.Millisecond
 	run, cancel := context.WithCancel(t.Context())
@@ -283,7 +283,7 @@ func (r *issueReconcileRig) finishCatchUp(t *testing.T) {
 		testwait.Receive(t, "the hold release poller to stop", polled)
 	}()
 	testwait.Eventually(t, "admission to release the held issue after Dispatch catches up", func() bool {
-		return !r.w.admission.HoldsIssue(reconcileRunning)
+		return !r.w.admission.HoldsIssue(issue)
 	})
 	r.settleNativeAdmission(t)
 }
@@ -372,7 +372,7 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 		if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != todo.Seq || got.Title != reconcileRunning {
 			t.Fatalf("%s after the todo = %+v, want it at %d with its original title before the release", reconcileRunning, got, todo.Seq)
 		}
-		rig.finishCatchUp(t)
+		rig.finishCatchUp(t, reconcileRunning)
 		if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != renamed.Seq || got.Title != title {
 			t.Fatalf("%s after the release = %+v, want the held title %q at %d", reconcileRunning, got, title, renamed.Seq)
 		}
@@ -400,7 +400,7 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
 		summary.Title = "An edit on the waiting issue"
 	}))
-	rig.finishCatchUp(t)
+	rig.finishCatchUp(t, reconcileRunning)
 	kept := func(what string) {
 		t.Helper()
 		if got := viewOf(t, rig.w.pool, reconcileRunning); got.Phase != phase.Implementing || got.Status != "in_progress" ||
@@ -983,4 +983,54 @@ func TestAListingRecordsThePriorityOfAnIssueThatComesBackWhileItIsRead(t *testin
 	}})
 
 	recordedPriorities(t, rig, reconcileWaiting, "the listing that shows P0", record.P0)
+}
+
+func TestAHeldFirstTodoDoesNotAdmitARootClosedMeanwhile(t *testing.T) {
+	t.Parallel()
+	const key = "CAPTURE-970"
+	for _, tc := range []struct {
+		name      string
+		delivered bool
+	}{
+		{name: "the close is given up too"},
+		{name: "control: the close is delivered", delivered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newNativeIssueReconcileRig(t)
+			todo := dispatch.IssueSummary{
+				Key: key, Title: key, Status: "todo", HandedOver: true, Rank: "C", ResolvedRepo: "acme/widgets", LastSeq: 1,
+			}
+			rig.client.mu.Lock()
+			rig.client.listed = append(rig.client.listed, todo)
+			rig.client.mu.Unlock()
+			rig.client.seedHistory(todo)
+
+			rig.leaveUnread(t)
+			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key})
+			rig.settleNativeAdmission(t)
+			if got, held := readIssue(t, rig.w.pool, key), rig.w.admission.HoldsIssue(key); got != nil || !held {
+				t.Fatalf("%s after the first todo read: record %+v, held=%t; want the unrecorded root held", key, got, held)
+			}
+
+			closed := rig.client.move(t, key, "status", func(summary *dispatch.IssueSummary) { summary.Status = record.DoneStatus })
+			if tc.delivered {
+				rig.consume(t, closed)
+			} else {
+				rig.giveUp(t, closed, 12)
+				if owed := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{key}); owed.all || len(owed.issues) != 0 {
+					t.Fatalf("the recovery read of %s at Done still owes %+v", key, owed)
+				}
+				rig.settleNativeAdmission(t)
+				rig.consume(t, rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) {
+					summary.Title = "An edit after the give-up"
+				}))
+			}
+			rig.finishCatchUp(t, key)
+
+			if got := readIssue(t, rig.w.pool, key); got != nil && (got.Status != record.DoneStatus || got.LastDispatchSeq < closed.Seq) {
+				t.Errorf("%s closed at Dispatch revision %d but stands at %s/%s revision %d after catch-up; want it unrecorded or closed",
+					key, closed.Seq, got.Phase, got.Status, got.LastDispatchSeq)
+			}
+		})
+	}
 }

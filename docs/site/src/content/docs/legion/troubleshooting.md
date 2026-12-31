@@ -2525,10 +2525,10 @@ discard closes it. While a controller is registered, the daemon also tells it: o
 `intake-gave-up` notice goes a minute after the first give-up, counts each give-up of that minute
 (`count`), and names up to 100 of them by record id, consumer and subject (`giveUps`).
 
-A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
-once, and apply that issue's status, `legion` label or parent, where its record shows another,
-down the path the event of that move takes: a person's `backlog` or `done` whose event was given up
-still stops the issue, and a removal of the label still takes a root waiting in the line out of it.
+After a give-up of a Dispatch message, the daemon reads the issue from Dispatch. If the read
+shows a different status, `legion` label or parent, the daemon follows the event's path. A person's
+`backlog` or `done` still stops the issue, and removal of the label still takes a root out of the
+admission line. A recovery read that would admit work may wait for the Dispatch consumer to catch up.
 When the daemon makes the Dispatch consumer again, at the next message or at the place that the
 database keeps for it, the stream may have passed events that the consumer never delivered. So the
 daemon then reads every issue of its project the same way, in one listing; at boot, the boot's own

@@ -905,14 +905,23 @@ func (a *Admission) rootArchitectOf(project string, issue record.Issue) (phaseWo
 }
 
 func (a *Admission) Reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, true)
+	return a.reconcile(ctx, tx, summaries, target, position, true, nil)
 }
 
 func (a *Admission) Recover(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition) ([]string, error) {
-	return a.reconcile(ctx, tx, summaries, target, position, false)
+	return a.reconcile(ctx, tx, summaries, target, position, false, nil)
 }
 
-func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier, position intake.DispatchConsumerPosition, boot bool) ([]string, error) {
+// RecoverWithCatchUp applies native admission readings and holds the issues that need recovery.
+func (a *Admission) RecoverWithCatchUp(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue,
+	target intake.RecoveryBarrier, position intake.DispatchConsumerPosition, waitForCatchUp func(string) bool,
+) ([]string, error) {
+	return a.reconcile(ctx, tx, summaries, target, position, false, waitForCatchUp)
+}
+
+func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake.DispatchIssue, target intake.RecoveryBarrier,
+	position intake.DispatchConsumerPosition, boot bool, waitForCatchUp func(string) bool,
+) ([]string, error) {
 	op := &operation{Admission: a}
 	name := "admit.Recover"
 	if boot {
@@ -953,16 +962,20 @@ func (a *Admission) reconcile(ctx context.Context, tx pgx.Tx, summaries []intake
 	deferred := make(map[string]intake.DispatchIssue)
 	var refused []string
 	for _, summary := range parentsFirst(summaries) {
+		hold := !caughtUp
+		if waitForCatchUp != nil {
+			hold = hold && waitForCatchUp(summary.Key) || a.HoldsIssue(summary.Key)
+		}
 		var outcome summaryOutcome
 		if applied, found := withoutAdmission[summary.Key]; found && !summaryNeedsApply(summary) {
 			switch {
 			case a.summaryOutdated(summary, applied):
 				outcome = summaryStale
-			case !caughtUp && summary.Seq > 0:
+			case hold && summary.Seq > 0:
 				outcome = summaryHeld
 			}
 		} else {
-			outcome, err = a.applySummary(ctx, tx, summary, live, !caughtUp)
+			outcome, err = a.applySummary(ctx, tx, summary, live, hold)
 			if err != nil {
 				return nil, err
 			}
@@ -3312,12 +3325,36 @@ type heldSummary struct {
 func (a *Admission) holdDeferred(deferred map[string]intake.DispatchIssue, target intake.RecoveryBarrier) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.barrier = a.barrier.Join(target)
+	updated := false
 	for key, summary := range deferred {
+		if held, ok := a.pending[key]; ok && held.summary.Seq > summary.Seq {
+			continue
+		}
 		a.stamps++
 		a.pending[key] = heldSummary{summary: summary, stamp: a.stamps}
+		updated = true
 	}
-	a.holds++
+	if updated {
+		a.barrier = a.barrier.Join(target)
+		a.holds++
+	}
+}
+
+// RefreshHeldListings replaces a held admission with a newer listing that no longer admits it.
+// The caller holds the admission lock, as it does when it records a hold or releases one.
+func (a *Admission) RefreshHeldListings(listed []dispatch.IssueSummary) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.pending) == 0 {
+		return
+	}
+	for _, summary := range listed {
+		if held, ok := a.pending[summary.Key]; ok && summary.LastSeq > held.summary.Seq {
+			if observation := intake.ListedIssue(summary); !observation.AdmissionBound() {
+				a.replaceHeldSummary(held, observation)
+			}
+		}
+	}
 }
 
 func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
@@ -3327,6 +3364,10 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 	if !held || observation.Seq <= hold.summary.Seq {
 		return
 	}
+	a.replaceHeldSummary(hold, observation)
+}
+
+func (a *Admission) replaceHeldSummary(hold heldSummary, observation intake.DispatchIssue) {
 	createdAt := hold.summary.CreatedAt
 	if createdAt.IsZero() {
 		createdAt = observation.CreatedAt
