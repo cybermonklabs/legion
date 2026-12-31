@@ -6,12 +6,22 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 type PagedEvent struct {
-	ID   int64  `json:"id"`
-	Seq  int    `json:"seq"`
-	Type string `json:"type"`
+	ID   int64
+	Seq  int
+	Type string
+}
+
+func PagedEventsOf(events []core.ScopedEvent) []PagedEvent {
+	page := make([]PagedEvent, len(events))
+	for index, event := range events {
+		page[index] = PagedEvent{ID: event.ID, Seq: event.Seq, Type: event.Type}
+	}
+	return page
 }
 
 func ReadFeed(t *testing.T, handler http.Handler, target string) []PagedEvent {
@@ -20,7 +30,7 @@ func ReadFeed(t *testing.T, handler http.Handler, target string) []PagedEvent {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s, want 200", target, response.Code, response.Body.String())
 	}
-	return DecodeBody[[]PagedEvent](t, response)
+	return PagedEventsOf(DecodeBody[[]core.ScopedEvent](t, response))
 }
 
 func WithoutTypes(page []PagedEvent, types ...string) []PagedEvent {
