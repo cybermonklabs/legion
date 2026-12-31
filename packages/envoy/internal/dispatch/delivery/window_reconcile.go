@@ -177,7 +177,13 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 	return windowRepo{full: repo.full, owner: owner, name: name}, nil
 }
 
+type windowOpenWallProbe struct {
+	pages, nodes, pulls, writes, heads, checks      int
+	query, pageChecks, readPull, write, head, check time.Duration
+}
+
 type windowPassCost struct {
+	openWallProbe                                  *windowOpenWallProbe
 	lane                                           githubapp.GraphQLLane
 	queries, checksUnread, queueEntriesUnread      int
 	missingPullAliases                             int
@@ -1313,6 +1319,21 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 		query = start + `defaultBranchRef{name target{oid}} ` + pullsSelection + r.selection + windowFileRecoverySelection + end
 	}
 	seen = map[int]bool{}
+	openStarted := time.Now()
+	probe := windowOpenWallProbe{}
+	cost.openWallProbe = &probe
+	defer func() {
+		cost.openWallProbe = nil
+		if probe.nodes != 700 {
+			return
+		}
+		r.logger.Info("verdict open page wall", "repo", repo.full, "wall_ns", time.Since(openStarted).Nanoseconds(),
+			"pages", probe.pages, "nodes", probe.nodes, "read_pull_calls", probe.pulls,
+			"write_calls", probe.writes, "head_calls", probe.heads, "check_calls", probe.checks,
+			"query_ns", probe.query.Nanoseconds(), "page_checks_ns", probe.pageChecks.Nanoseconds(),
+			"read_pull_ns", probe.readPull.Nanoseconds(), "write_ns", probe.write.Nanoseconds(),
+			"head_ns", probe.head.Nanoseconds(), "check_ns", probe.check.Nanoseconds(), "error", err)
+	}()
 	every := slices.Contains(r.every, repo.full)
 	var failed []error
 	defer func() {
@@ -1323,8 +1344,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 	var cursor *string
 	for {
 		var data windowOpenRead
+		queryStarted := time.Now()
 		started, err := r.query(ctx, repo, query,
 			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
+		probe.query += time.Since(queryStarted)
 		if err != nil {
 			if _, limited := githubapp.AsRateLimit(err); recovery != nil && !limited && ctx.Err() == nil {
 				r.logger.Warn("dispatch: merge window file-list recovery query failed", "repo", repo.full, "error", err)
@@ -1342,6 +1365,8 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 			return nil, err
 		}
 		pulls := data.Repository.PullRequests
+		probe.pages++
+		probe.nodes += len(pulls.Nodes)
 		if recovery != nil {
 			tip := data.Repository.DefaultBranch
 			if tip == nil || tip.Name != recovery.branch || tip.Target.OID != recovery.base {
@@ -1384,7 +1409,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 				}
 				continue
 			}
+			pullStarted := time.Now()
 			wrote, err := r.readPull(ctx, answered, pull, started, cost)
+			probe.pulls++
+			probe.readPull += time.Since(pullStarted)
 			if !wrote && err == nil {
 				var marked bool
 				err = r.pool.QueryRow(ctx, `select coalesce(bool_or($3 = any(unread)), false) from pull_request_window_facts where repo = $1 and number = $2`,
@@ -1587,7 +1615,13 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		writeCtx, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 	}
+	probe := cost.openWallProbe
+	writeStarted := time.Now()
 	wrote, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)
+	if probe != nil {
+		probe.writes++
+		probe.write += time.Since(writeStarted)
+	}
 	if open && wrote {
 		for fact, cause := range p.Causes {
 			cost.leftUnread(repo.full, p.Number, cause, fact)
@@ -1606,11 +1640,23 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		}
 		return wrote, err
 	}
-	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
-		return wrote, err
+	headStarted := time.Now()
+	headErr := r.headRow(ctx, repo, p, open, wrote, cost)
+	if probe != nil {
+		probe.heads++
+		probe.head += time.Since(headStarted)
+	}
+	if headErr != nil || !open {
+		return wrote, headErr
 	}
 	if wrote && (checkRun != nil || p.approved()) {
-		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
+		checkStarted := time.Now()
+		checkErr := r.readChecks(ctx, repo, p.Number, p.Head, cost)
+		if probe != nil {
+			probe.checks++
+			probe.check += time.Since(checkStarted)
+		}
+		return true, checkErr
 	}
 	return wrote, nil
 }
