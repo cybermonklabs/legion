@@ -6,9 +6,10 @@ body: |-
   launch at the present head with `409 RUN_REPORT_CONFLICT`, as it did for a generated merger
   before. The launch right after the ended one now takes the pull request's present head when
   that head holds the report of the producer whose result binds the pull request, or is a merge
-  of main that carries that report. It keeps the ended launch's workspace and place key, so it
-  stays in an imported worktree. A head with an ordinary commit that nobody reviewed, or a pull
-  request with no producer's report, still gets `409`.
+  of main that carries that report. It keeps the ended launch's workspace and place key: at an
+  unchanged head the daemon opens the imported worktree again, and at a new head it makes the
+  merger a copy of its own at that head. A head with an ordinary commit that nobody reviewed, or a
+  pull request with no producer's report, still gets `409`.
 time: 2026-12-31T06:10:10Z
 custom:
   Issue: INFRA-4843

@@ -27,11 +27,11 @@ import (
 // TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead imports a converted merger with
 // launch 1 in an imported worktree on acme/widgets#73 at HeadCommit. The daemon ends launch 1 at a
 // handoff, and the pull request's head moves to LifecycleNextHead. Launch 2 at the old head or on
-// another pull request is refused. Launch 2 at the present head is placed there, in launch 1's
-// worktree, when the converted plan's implementer reported that head on the pull request. That
-// holds also when the import recorded launch 1's worktree at a place of the older workflow (a
-// legacy place), whose worktree an ordinary task keeps whole. With no implementer's report on the
-// pull request, nothing approved that head, and launch 2 there is refused too.
+// another pull request is refused. Launch 2 at the present head is placed there, with launch 1's
+// workspace and place key, when the converted plan's implementer reported that head on the pull
+// request. That holds also when the import recorded launch 1's worktree at a place of the older
+// workflow (a legacy place), whose worktree an ordinary task keeps whole. With no implementer's
+// report on the pull request, nothing approved that head, and launch 2 there is refused too.
 func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -111,7 +111,7 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 			}
 			if p := confirmed.Placement; p == nil || p.Workspace != worktree.Workspace || p.PlaceKey != worktree.PlaceKey ||
 				p.Revision != apitest.LifecycleNextHead || p.PullRequest != pull || p.Repository != repo {
-				t.Fatalf("the converted merger's launch 2 is placed at %+v, want launch 1's worktree %s on %s#%d at %s",
+				t.Fatalf("the converted merger's launch 2 is placed at %+v, want launch 1's workspace and place key %s on %s#%d at %s",
 					p, worktree.PlaceKey, repo, pull, apitest.LifecycleNextHead)
 			}
 		})
@@ -126,8 +126,8 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 // pull request whose GitHub facts all pass) takes the pull request: the control. The daemon ends
 // the merger's launch 1 at a handoff.
 //
-// While the head stays at approved, the merger's launch 2 is placed in launch 1's worktree at
-// approved.
+// While the head stays at approved, the merger's launch 2 is placed at approved with launch 1's
+// workspace and place key.
 //
 // When the head moves to an ordinary commit on approved that no delivery reported and nobody
 // approved, the merger's launch 2 there is refused: the gate sends the implementer back to that
@@ -136,8 +136,8 @@ func TestAConvertedMergerLaunchesAgainAtItsPullRequestsPresentHead(t *testing.T)
 // alone), and the bot leaves the pull request out.
 //
 // When the head moves to a merge of a newer main into approved, the gate passes there and carries
-// the implementer's report to that head, and the merger's launch 2 is placed in launch 1's worktree
-// at that head.
+// the implementer's report to that head, and the merger's launch 2 is placed at that head with
+// launch 1's workspace and place key.
 func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, next string }{
@@ -238,7 +238,7 @@ func TestAConvertedMergerLaunchesAgainOnlyAtAHeadThatHoldsItsProducersReport(t *
 				confirmed := apitest.DecodeBody[report.Confirmation](t, launch(stage, head, http.StatusOK))
 				if p := confirmed.Placement; p == nil || p.Workspace != worktree.Workspace || p.PlaceKey != worktree.PlaceKey ||
 					p.Revision != head || p.PullRequest != pull || p.Repository != repo {
-					t.Fatalf("%s: the converted merger's launch 2 is placed at %+v, want launch 1's worktree %s on %s#%d at %s",
+					t.Fatalf("%s: the converted merger's launch 2 is placed at %+v, want launch 1's workspace and place key %s on %s#%d at %s",
 						stage, p, worktree.PlaceKey, repo, pull, head)
 				}
 			}
