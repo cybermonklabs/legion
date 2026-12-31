@@ -558,12 +558,44 @@ func TestSendKeptChangeAndAlternative(t *testing.T) {
 	sameJSON(t, "alternative", send(envoytools.Choices{SendKeptAsSent: true}),
 		`{"message":"sent e-9 to `+sessionB+` (live)","event_id":"e-9","recipient":"`+sessionB+`","recipient_state":"live","confirmed":true,"state":"connected"}`)
 
-	for _, choices := range []envoytools.Choices{{}, {SendKeptAsSent: true}} {
+	for _, body := range []string{`{}`, `null`, `{"event_id":"e-9","kept":"yes"}`} {
+		for _, choices := range []envoytools.Choices{{}, {SendKeptAsSent: true}} {
+			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: body})
+			text, failed := call(t, openWith(t, r, choices), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+			if !failed || !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: yes") {
+				t.Errorf("%+v, a kept message whose receipt is %s: %q (error %t); want INVALID_ANSWER with the message applied", choices, body, text, failed)
+			}
+		}
+	}
+}
+
+func TestAnUncertainPublishChangeAndAlternative(t *testing.T) {
+	const check = "Check whether the message arrived before publishing again: a new publish uses a new key."
+	for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
 		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: `{"event_id":"e-9","kept":"yes"}`})
-		text := fail(t, openWith(t, r, choices), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
-		if !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: yes") {
-			t.Errorf("%+v, a kept message with a receipt that cannot be read: %q; want INVALID_ANSWER with the message applied", choices, text)
+		failedAnswer := listenerclienttest.Answer{Status: http.StatusInternalServerError, Body: `{"code":"internal","error":"the listener failed"}`}
+		r.Listener.Script(http.MethodPost, "/v1/messages/publish", failedAnswer, failedAnswer)
+		text, failed := call(t, openWith(t, r, choices), "envoy_publish", map[string]any{"topic": "notifications.team.example", "message": "hi"})
+		if len(r.Requests("/v1/messages/publish")) == 0 {
+			t.Errorf("%+v: no publish reached the listener (%q): UNKNOWN", choices, text)
+			continue
+		}
+		lower := strings.ToLower(text)
+		if !failed || strings.Contains(lower, "same idempotency key") || strings.Contains(lower, "send it again") {
+			t.Errorf("%+v, a publish the listener answered 500: %q (error %t); want a failure that does not resend under a key the tool cannot take", choices, text, failed)
+		}
+		if choices.TodaysErrorTexts {
+			if !strings.Contains(lower, "the listener failed") || strings.Contains(text, "\n") {
+				t.Errorf("alternative: %q; want today's one line with the listener's error", text)
+			}
+			continue
+		}
+		if !strings.Contains(text, "\nApplied: unknown") {
+			t.Errorf("change: %q gives no unknown outcome, so the uncertain case was not reached: UNKNOWN", text)
+		}
+		if !strings.Contains(text, check) {
+			t.Errorf("change: %q; want the check %q", text, check)
 		}
 	}
 }
@@ -600,15 +632,25 @@ func TestNewToolsChangeAndAlternative(t *testing.T) {
 func TestLocalToolsWithoutASocketChangeAndAlternative(t *testing.T) {
 	every := everyTool(t)
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, envoyopstest.Machine, envoyopstest.Machine, "")))
 	changed := open(t, r)
 	listedChanged := listed(t, changed)
 	for _, name := range envoytoolstest.Local {
 		if !slices.Contains(listedChanged, name) {
 			t.Errorf("change: %s is not listed", name)
 		}
+		before, trades := r.Listener.Requests(), r.Broker.Sessions()
 		if text := fail(t, changed, name, standaloneArguments[name]); !strings.HasPrefix(text, "NO_SOCKET: ") || !strings.Contains(text, " "+name+" ") {
 			t.Errorf("change: %s refused with %q, want NO_SOCKET naming the tool as it is spelled", name, text)
 		}
+		if after := r.Listener.Requests(); len(after) != len(before) || len(r.Broker.Sessions()) != len(trades) {
+			t.Errorf("change: %s refused with NO_SOCKET after listener requests %v and %d credential trades; want none", name, after[len(before):], len(r.Broker.Sessions())-len(trades))
+		}
+	}
+	before := r.Listener.Requests()
+	succeed(t, changed, "envoy_sessions", map[string]any{})
+	if after := r.Listener.Requests(); len(after) != len(before)+1 || after[len(before)].Method != http.MethodGet || after[len(before)].Path != "/v1/sessions" {
+		t.Errorf("control: envoy_sessions made listener requests %v, want one GET /v1/sessions", after[len(before):])
 	}
 	alternative := openWith(t, r, envoytools.Choices{LocalToolsNeedASocket: true})
 	listedAlternative := listed(t, alternative)

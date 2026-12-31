@@ -4,7 +4,7 @@ go_library(
     name = "envoytoolstest",
     testonly = True,
     srcs = ["today.go"],
-    data = ["//packages/envoy-client:srcs"],  # keep
+    data = ["//packages/contracts:srcs", "//packages/envoy-client:srcs"],  # keep
     importpath = "github.com/sjawhar/envoy/envoytools/envoytoolstest",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/testcheckout"],

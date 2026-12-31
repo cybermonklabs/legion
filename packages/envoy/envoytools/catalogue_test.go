@@ -88,6 +88,31 @@ func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.
 			t.Errorf("%s takes %v and requires %v; today's takes %v and requires %v", tool.Name, gotNames, required, wantNames, wantRequired)
 		}
 	}
+	compared := 0
+	for _, tool := range today {
+		got := byName[tool.Name]
+		if got == nil {
+			continue
+		}
+		properties, _ := inputOf(t, got)
+		for name, want := range tool.Schemas {
+			var advertised map[string]any
+			if err := json.Unmarshal(properties[name], &advertised); err != nil {
+				t.Errorf("%s.%s: the server advertises %s, which is no JSON Schema object", tool.Name, name, properties[name])
+				continue
+			}
+			delete(advertised, "description")
+			gotSchema, _ := json.Marshal(advertised)
+			wantSchema, _ := json.Marshal(want)
+			if string(gotSchema) != string(wantSchema) {
+				t.Errorf("%s.%s: the server advertises %s; today's server advertises %s", tool.Name, name, gotSchema, wantSchema)
+			}
+			compared++
+		}
+	}
+	if compared == 0 {
+		t.Error("no argument schema of today's tools was compared: UNKNOWN")
+	}
 	if contacts := r.Listener.Requests(); len(contacts) != 0 {
 		t.Errorf("listing the tools made listener requests: %v", contacts)
 	}
@@ -124,7 +149,8 @@ func TestArgumentsThatDoNotFitRefuseTheCallBeforeAnyRequest(t *testing.T) {
 		{"envoy_send", map[string]any{"session_id": 5, "message": "hi", "urgency": "now", "expects_reply": "no", "expires_at": 1.5},
 			"envoy_send was not called: 4 problems\n- session_id must be a string, not 5\n- urgency must be one of low|med|high|blocking; got \"now\"\n" +
 				"- expects_reply must be one of false|optional|required; got \"no\"\n- expires_at must be an integer, not 1.5", nil},
-		{"envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": "ABC"}, "", [][]string{{"idempotency_key", `"ABC"`}}},
+		{"envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": "ABC"}, "",
+			[][]string{{"idempotency_key", `"ABC"`, "repeat", "lower-case UUID", "32 lower-case hexadecimal digits"}}},
 		{"envoy_publish", map[string]any{"topic": nil, "message": []any{"hi"}},
 			"envoy_publish was not called: 2 problems\n- topic must be a string, not null\n- message must be a string, not an array", nil},
 		{"envoy_subscribe", map[string]any{"topics": "notifications.team.example"},
@@ -133,8 +159,8 @@ func TestArgumentsThatDoNotFitRefuseTheCallBeforeAnyRequest(t *testing.T) {
 			"envoy_subscribe was not called: 1 problem\n- topics.1 must be a string, not 7", nil},
 		{"envoy_subscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
 		{"envoy_unsubscribe", map[string]any{"topics": []any{}}, "", [][]string{{"topics"}}},
-		{"slack_post", map[string]any{"channel": "", "text": strings.Repeat("\U0001F600", 2001)},
-			"slack_post was not called: 2 problems\n- channel must have at least 1 character\n- text is 2 characters over the 4000-character limit (4002/4000)", nil},
+		{"slack_post", map[string]any{"channel": "", "text": strings.Repeat("\U0001F600", 2001)}, "",
+			[][]string{{"channel"}, {"text", "is 2 characters over the 4000-character limit (4002/4000)"}}},
 		{"envoy_broadcast", map[string]any{"machine": "pod-3f", "all_machines": true, "invocation_id": "not-a-uuid"}, "",
 			[][]string{{"machine", "all_machines"}, {"message", "dry_run"}, {"invocation_id", `"not-a-uuid"`}}},
 		{"envoy_broadcast", map[string]any{"dry_run": "yes"},
@@ -254,7 +280,7 @@ func allowedListenerRoute(r listenerclienttest.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.Path == "/v1/sessions":
 		return true
-	case r.Method == http.MethodGet && strings.HasPrefix(r.Path, "/v1/roles/") && r.Path != "/v1/roles/set":
+	case r.Method == http.MethodGet && strings.HasPrefix(r.Path, "/v1/roles/") && r.Path != "/v1/roles/set" && r.Path != "/v1/roles/set-if-holder":
 		return true
 	}
 	return false
@@ -263,7 +289,7 @@ func allowedListenerRoute(r listenerclienttest.Request) bool {
 func registrations(requests []listenerclienttest.Request) []string {
 	var out []string
 	for _, r := range requests {
-		if strings.HasPrefix(r.Path, "/v1/interests") || r.Path == "/v1/roles/set" {
+		if strings.HasPrefix(r.Path, "/v1/interests") || r.Path == "/v1/roles/set" || r.Path == "/v1/roles/set-if-holder" {
 			out = append(out, r.Method+" "+r.Path)
 		}
 	}
@@ -289,11 +315,15 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 			t.Errorf("the test has no arguments for %s: UNKNOWN", name)
 			continue
 		}
+		before, trades := r.Listener.Requests(), r.Broker.Sessions()
 		text, failed := call(t, session, name, args)
 		switch {
 		case slices.Contains(envoytoolstest.Local, name):
 			if !failed || !strings.HasPrefix(text, "NO_SOCKET: ") {
 				t.Errorf("%s on the standalone path: %q (error %t); want a NO_SOCKET refusal", name, text, failed)
+			}
+			if after := r.Listener.Requests(); len(after) != len(before) || len(r.Broker.Sessions()) != len(trades) {
+				t.Errorf("%s refused with NO_SOCKET after listener requests %v and %d credential trades; want none", name, after[len(before):], len(r.Broker.Sessions())-len(trades))
 			}
 		case name == "slack_post" || name == "envoy_config_check":
 			if strings.HasPrefix(text, "NO_SOCKET: ") {
@@ -302,6 +332,9 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 		case failed:
 			t.Errorf("%s on the standalone path: %q; want its listener call to work", name, text)
 		}
+	}
+	if len(r.Broker.Sessions()) == 0 {
+		t.Error("the broker saw no credential trade, so the trade count of the NO_SOCKET refusals saw nothing: UNKNOWN")
 	}
 	requests := r.Listener.Requests()
 	if len(requests) == 0 {
@@ -317,14 +350,14 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 	}
 
 	control := envoyopstest.New(t)
-	for _, path := range []string{"/v1/interests/subscribe", "/v1/roles/set"} {
+	for _, path := range []string{"/v1/interests/subscribe", "/v1/roles/set", "/v1/roles/set-if-holder"} {
 		response, err := http.Post(control.Listener.URL()+path, "application/json", strings.NewReader(`{"session_id":"`+sessionA+`"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = response.Body.Close()
 	}
-	if got := control.Listener.Requests(); len(registrations(got)) != 2 || slices.ContainsFunc(got, allowedListenerRoute) {
+	if got := control.Listener.Requests(); len(registrations(got)) != 3 || slices.ContainsFunc(got, allowedListenerRoute) {
 		t.Errorf("control: the registration requests %v pass the checks", got)
 	}
 }

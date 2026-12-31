@@ -1,13 +1,19 @@
 package envoytools_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -118,6 +124,97 @@ func TestAKeyedWriteIsTriedOnceMoreWithItsKey(t *testing.T) {
 	}
 }
 
+type firstSendRefused struct {
+	base    *http.Transport
+	mu      sync.Mutex
+	refuse  bool
+	refused int
+	keys    []string
+}
+
+func newFirstSendRefused() *firstSendRefused {
+	f := &firstSendRefused{}
+	dialer := &net.Dialer{}
+	f.base = &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		f.mu.Lock()
+		refuse := f.refuse
+		if refuse {
+			f.refuse = false
+			f.refused++
+		}
+		f.mu.Unlock()
+		if refuse {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		}
+		return dialer.DialContext(ctx, network, address)
+	}}
+	return f
+}
+
+func (f *firstSendRefused) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/send" || req.Body == nil {
+		return f.base.RoundTrip(req)
+	}
+	data, err := io.ReadAll(req.Body)
+	_ = req.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	var body struct {
+		Key string `json:"idempotency_key"`
+	}
+	_ = json.Unmarshal(data, &body)
+	f.mu.Lock()
+	f.keys = append(f.keys, body.Key)
+	f.refuse = len(f.keys) == 1
+	f.mu.Unlock()
+	clone := req.Clone(req.Context())
+	clone.Body = io.NopCloser(bytes.NewReader(data))
+	clone.ContentLength = int64(len(data))
+	return f.base.RoundTrip(clone)
+}
+
+func TestAKeyedSendTriesOnceMoreAfterARefusedConnectionOrA408WithItsKey(t *testing.T) {
+	t.Run("a connection refused before any byte", func(t *testing.T) {
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
+		config := r.Config()
+		transport := newFirstSendRefused()
+		config.Transport = transport
+		text, failed := call(t, connect(t, envoytools.Options{Config: config}), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+		transport.mu.Lock()
+		refused, keys := transport.refused, slices.Clone(transport.keys)
+		transport.mu.Unlock()
+		if refused != 1 {
+			t.Fatalf("the test's transport refused %d connections of the send (%q), want its first: UNKNOWN", refused, text)
+		}
+		if failed || len(keys) != 2 || keys[0] == "" || keys[0] != keys[1] {
+			t.Errorf("a send whose first connection was refused: %q (error %t), attempts under keys %q; want a second attempt under the first attempt's key", text, failed, keys)
+		}
+		sends := r.Requests("/v1/messages/send")
+		if len(sends) != 1 || len(keys) == 0 || decoded(t, sends[0].Body)["idempotency_key"] != keys[0] {
+			t.Errorf("the listener got %d sends, want one under the key %q", len(sends), keys)
+		}
+	})
+	t.Run("a 408", func(t *testing.T) {
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusRequestTimeout, Body: `{"code":"request_timeout","error":"the request took too long"}`},
+			listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
+		text, failed := call(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+		sends := r.Requests("/v1/messages/send")
+		if len(sends) == 0 {
+			t.Fatalf("no send reached the listener (%q): UNKNOWN", text)
+		}
+		var keys []any
+		for _, send := range sends {
+			keys = append(keys, decoded(t, send.Body)["idempotency_key"])
+		}
+		if failed || len(sends) != 2 || keys[0] == nil || keys[0] == "" || keys[0] != keys[1] {
+			t.Errorf("a send answered 408: %q (error %t) with %d attempts under keys %v; want a second attempt under the first attempt's key", text, failed, len(sends), keys)
+		}
+	})
+}
+
 func sessionInfo(id, machine, host, label string) listenerwire.SessionInfo {
 	return listenerwire.SessionInfo{SessionID: id, State: "live", MachineID: machine, Host: host, MachineLabel: label, Dir: "/work", Title: id[len(id)-4:], Capabilities: []string{"notify"}}
 }
@@ -188,6 +285,74 @@ func TestSessionsKeepAnUnresponsiveSessionAndAskForTheirSelectors(t *testing.T) 
 	}
 	sameQuery(t, "envoy_sessions by dir and title", reads[0].Query, url.Values{"dir": {"src"}, "title": {"e"}, "include": {"unresponsive"}})
 	sameQuery(t, "envoy_sessions on h-5", reads[1].Query, url.Values{"include": {"unresponsive"}})
+}
+
+func TestDiscoveryAndAPreviewAboveTheCommandsPageLimitGiveEverySession(t *testing.T) {
+	count := listenerwire.MaxSessionPageLimit + 1
+	var sessions, live []listenerwire.SessionInfo
+	var ids []string
+	for i := range count {
+		id := fmt.Sprintf("019b1d2f-0000-7000-8000-%012d", i)
+		s := sessionInfo(id, envoyopstest.Machine, envoyopstest.Machine, "")
+		live = append(live, s)
+		if i == count-1 {
+			s.State = "unresponsive"
+		}
+		sessions = append(sessions, s)
+		ids = append(ids, id)
+	}
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	session := open(t, r)
+
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessions...))
+	var items []struct {
+		SessionID string `json:"session_id"`
+		State     string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(succeed(t, session, "envoy_sessions", map[string]any{"dir": "/work"})), &items); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, item := range items {
+		got = append(got, item.SessionID)
+	}
+	if !slices.Equal(got, ids) {
+		t.Errorf("envoy_sessions gave %d of the %d sessions the listener answered", len(got), count)
+	}
+	if len(items) == count && items[count-1].State != "unresponsive" {
+		t.Errorf("envoy_sessions gave the unresponsive session as %q", items[count-1].State)
+	}
+
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, live...))
+	var preview struct {
+		Items []struct {
+			SessionID string `json:"session_id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(succeed(t, session, "envoy_broadcast", map[string]any{"dry_run": true})), &preview); err != nil {
+		t.Fatal(err)
+	}
+	got = nil
+	for _, item := range preview.Items {
+		got = append(got, item.SessionID)
+	}
+	if !slices.Equal(got, ids) || preview.Total != count {
+		t.Errorf("the broadcast preview gave %d sessions of total %d; want all %d the listener answered", len(got), preview.Total, count)
+	}
+
+	reads := r.Requests("/v1/sessions")
+	if len(reads) != 2 {
+		t.Fatalf("%d listing reads, want one for each call", len(reads))
+	}
+	for i, read := range reads {
+		if read.Query.Has("limit") || read.Query.Has("page_token") {
+			t.Errorf("listing read %d asked %s, want no limit and no page_token", i+1, read.Query.Encode())
+		}
+	}
+	if sends := r.Requests("/v1/messages/send"); len(sends) != 0 {
+		t.Errorf("the preview sent %d messages", len(sends))
+	}
 }
 
 var todaysSessionMembers = []string{"session_id", "machine_id", "host", "machine_label", "dir", "port", "title", "topics", "roles", "capabilities",

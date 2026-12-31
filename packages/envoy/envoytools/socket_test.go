@@ -1,15 +1,24 @@
 package envoytools_test
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 	"github.com/sjawhar/envoy/envoyops"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
+	"github.com/sjawhar/envoy/envoytools"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
@@ -18,6 +27,28 @@ const added = `{"added":["notifications.team.example"],"already":[],"refused":[]
 func scriptListenerWrites(r *envoyopstest.Rig) {
 	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`})
 	r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Body: `{"event_id":"e-2","topic":"notifications.team.example","recipients":1}`})
+}
+
+func serveSocket(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "envoytools-socket-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "agent.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close(); _ = os.RemoveAll(dir) })
+	return path
+}
+
+func answerJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, body)
 }
 
 func TestSubscribeGivesTodaysRowAndKeepsPartialRefusals(t *testing.T) {
@@ -175,22 +206,62 @@ func TestAReconnectToAnotherSessionRefusesEveryCall(t *testing.T) {
 }
 
 func TestAReconnectDuringAnInboxReadReturnsNoneOfTheOtherSessionsMessages(t *testing.T) {
-	turn := `,"turn_mode":"assigned"`
-	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, turn), socketSession(sessionA, turn), socketSession(sessionB, turn))
-	r.Socket.Script(http.MethodGet, "/inbox", agentsockettest.Answer{Drop: true}, agentsockettest.Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionC + `","text":"for B"}]}`})
+	var mu sync.Mutex
+	owner := sessionA
+	var inboxes []string
+	writes := 0
+	r := envoyopstest.New(t)
+	r.Env["ENVOY_AGENT_SOCKET"] = serveSocket(t, func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body)
+		mu.Lock()
+		current := owner
+		switch req.Method + " " + req.URL.Path {
+		case "GET /inbox":
+			inboxes = append(inboxes, current)
+			if current == sessionA {
+				owner = sessionB
+			}
+		case "POST /subscribe":
+			writes++
+		}
+		mu.Unlock()
+		switch req.Method + " " + req.URL.Path {
+		case "GET /session":
+			answerJSON(w, socketSession(current, `,"turn_mode":"assigned"`).Body)
+		case "GET /inbox":
+			if current == sessionA {
+				if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+					_ = conn.Close()
+				}
+				return
+			}
+			answerJSON(w, `{"messages":[{"id":"m-1","from":"agent:`+sessionC+`","text":"for B"}]}`)
+		case "POST /subscribe":
+			answerJSON(w, added)
+		default:
+			http.NotFound(w, req)
+		}
+	})
 	session := open(t, r)
-	cut, _ := call(t, session, "envoy_inbox", nil)
-	r.Socket.Stop()
-	r.Socket.Start()
-	after, _ := call(t, session, "envoy_inbox", nil)
-	if strings.Contains(cut, "for B") || strings.Contains(after, "for B") {
-		t.Errorf("the read cut off by the reconnect gave %q, the next %q; want none of B's messages", cut, after)
+	cut, failed := call(t, session, "envoy_inbox", nil)
+	if !failed || strings.Contains(cut, "for B") {
+		t.Errorf("the read the owner change cut off: %q (error %t); want a failure with none of B's messages", cut, failed)
 	}
-	if !strings.HasPrefix(after, "SESSION_CHANGED: ") {
-		t.Errorf("the read after the reconnect: %q; want SESSION_CHANGED", after)
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"envoy_inbox", nil},
+		{"envoy_subscribe", map[string]any{"topics": []any{"notifications.team.example"}}},
+	} {
+		if text, _ := call(t, session, tc.tool, tc.args); !strings.HasPrefix(text, "SESSION_CHANGED: ") || strings.Contains(text, "for B") {
+			t.Errorf("%s after the owner change: %q; want SESSION_CHANGED and none of B's messages", tc.tool, text)
+		}
 	}
-	if reads := r.SocketRequests("/inbox"); len(reads) != 1 {
-		t.Errorf("%d inbox reads; want only A's, the one the reconnect cut off", len(reads))
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(inboxes, []string{sessionA}) || writes != 0 {
+		t.Errorf("the socket saw inbox reads while it answered for %v and %d writes; want A's one read and no write", inboxes, writes)
 	}
 }
 
@@ -215,9 +286,75 @@ func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 		})
 	}
 	t.Run("two concurrent first writes", func(t *testing.T) {
-		r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""), socketSession(sessionA, ""), socketSession(sessionA, ""), socketSession(sessionB, ""))
-		r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
-		session := open(t, r)
+		inFlight := make(chan struct{})
+		var mu sync.Mutex
+		started, holding := false, false
+		later, writes := 0, 0
+		var unknown string
+		r := envoyopstest.New(t)
+		r.Env["ENVOY_AGENT_SOCKET"] = serveSocket(t, func(w http.ResponseWriter, req *http.Request) {
+			_, _ = io.Copy(io.Discard, req.Body)
+			switch req.Method + " " + req.URL.Path {
+			case "GET /session":
+				mu.Lock()
+				first, current := !started, sessionA
+				switch {
+				case first:
+					started, holding = true, true
+				case holding:
+					current = sessionB
+				default:
+					later++
+					if later%3 == 0 {
+						current = sessionB
+					}
+				}
+				mu.Unlock()
+				if first {
+					select {
+					case <-inFlight:
+					case <-time.After(5 * time.Second):
+						mu.Lock()
+						unknown = "the second call did not reach the server within 5 s of the first session read, so the writes did not overlap: UNKNOWN"
+						mu.Unlock()
+					}
+					time.Sleep(500 * time.Millisecond)
+					mu.Lock()
+					holding = false
+					mu.Unlock()
+				}
+				answerJSON(w, socketSession(current, "").Body)
+			case "POST /subscribe":
+				mu.Lock()
+				writes++
+				mu.Unlock()
+				answerJSON(w, added)
+			default:
+				http.NotFound(w, req)
+			}
+		})
+		config := r.Config()
+		config.SocketTimeout = 10 * time.Second
+		server, err := envoytools.NewServer(envoytools.Options{Config: config})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls sync.Mutex
+		entered := 0
+		server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if method == "tools/call" {
+					calls.Lock()
+					entered++
+					if entered == 2 {
+						close(inFlight)
+					}
+					calls.Unlock()
+				}
+				return next(ctx, method, req)
+			}
+		})
+		session := connectServer(t, server)
 		var wait sync.WaitGroup
 		texts := make([]string, 2)
 		failed := make([]bool, 2)
@@ -225,6 +362,11 @@ func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 			wait.Go(func() { texts[i], failed[i] = call(t, session, "envoy_subscribe", subscribe) })
 		}
 		wait.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if unknown != "" {
+			t.Fatal(unknown)
+		}
 		succeeded := 0
 		for i := range texts {
 			switch {
@@ -234,8 +376,8 @@ func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 				t.Errorf("a concurrent first write: %q; want success or SESSION_CHANGED", texts[i])
 			}
 		}
-		if writes := len(r.SocketRequests("/subscribe")); succeeded != 1 || writes != 1 {
-			t.Errorf("%d successes and %d writes; want one owner bound, with one write", succeeded, writes)
+		if succeeded != 1 || writes != 1 {
+			t.Errorf("%d successes and %d writes from two overlapping first writes (%q); want one owner bound, with one write", succeeded, writes, texts)
 		}
 	})
 }
@@ -327,6 +469,17 @@ func TestAGoHarnessTurnWithoutAGrantSendsNothing(t *testing.T) {
 	}
 }
 
+func TestAKeyOf32DigitsWithoutAGrantIsSentAsTheCallerGaveIt(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	scriptListenerWrites(r)
+	text, failed := call(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": key})
+	sends := r.Requests("/v1/messages/send")
+	if failed || len(sends) != 1 || decoded(t, sends[0].Body)["idempotency_key"] != key {
+		t.Errorf("a send under %s on a socket with no grant: %q (error %t) with %d sends; want one send under that key", key, text, failed, len(sends))
+	}
+}
+
 func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
 	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, `,"topics":[{"topic":"notifications.team.example","source":"both"}]`))
 	r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: added})
@@ -336,7 +489,7 @@ func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
 	scriptListenerWrites(r)
 	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
 	r.Listener.Script(http.MethodPost, "/v1/interests/subscribe", listenerclienttest.Answer{Body: `{"session_id":"` + sessionA + `","topics":["notifications.team.example"]}`})
-	terminalRegisters := func() {
+	terminalRegisters := func() int {
 		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, r.Listener.URL()+"/v1/interests/subscribe",
 			strings.NewReader(`{"session_id":"`+sessionA+`","topics":["notifications.team.example"]}`))
 		if err != nil {
@@ -348,8 +501,11 @@ func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = response.Body.Close()
+		return response.StatusCode
 	}
-	terminalRegisters()
+	if status := terminalRegisters(); status != http.StatusOK {
+		t.Fatalf("the terminal's registration got %d, want 200, so the socket has no registration to share", status)
+	}
 	terminalCommand, err := envoyops.New(r.Config())
 	if err != nil {
 		t.Fatal(err)
@@ -363,6 +519,19 @@ func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
 			call(t, session, name, args)
 		}
 	}
+	checked := 0
+	for _, request := range r.Listener.Requests() {
+		if request.Header.Get("User-Agent") == "terminal" {
+			continue
+		}
+		checked++
+		if !allowedListenerRoute(request) {
+			t.Errorf("beside the terminal, the tool server called %s %s, which an agent without a shell may not call", request.Method, request.Path)
+		}
+	}
+	if checked == 0 {
+		t.Error("the tool client made no listener request, so no route was checked: UNKNOWN")
+	}
 	for route, want := range map[string]int{"/subscribe": 2, "/unsubscribe": 1, "/role": 1} {
 		if writes := r.SocketRequests(route); len(writes) != want {
 			t.Errorf("%d socket writes to %s, want %d, each through the terminal's registration", len(writes), route, want)
@@ -372,7 +541,9 @@ func TestATerminalAndAToolClientOnOneSocketMakeOneRegistration(t *testing.T) {
 	if got := registrations(r.Listener.Requests()); len(got) != 1 || len(registered) != 1 || registered[0].Header.Get("User-Agent") != "terminal" {
 		t.Errorf("registrations %v; want the terminal's one, and none from the command or the tool client", got)
 	}
-	terminalRegisters()
+	if status := terminalRegisters(); status != http.StatusOK {
+		t.Fatalf("control: the terminal's second registration got %d, want 200", status)
+	}
 	if got := registrations(r.Listener.Requests()); len(got) != 2 {
 		t.Errorf("control: a second terminal registration gives %v, which the count does not see", got)
 	}
