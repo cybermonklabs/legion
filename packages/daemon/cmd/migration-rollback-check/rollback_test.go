@@ -2714,18 +2714,22 @@ func TestOnlyARefusedStatementThatCanOutlastItsMigrationReachesTheNext(t *testin
 // record of its own: a record of the second migration that lists its ALTER TABLE statement's finding
 // accepts it. A CHECK the evaluator reads as false for its default stays refused with no finding,
 // also under that record of its exact file. After a SET, which ends with its migration, #18041's
-// CHECK passes.
+// CHECK passes. A column of a type that can be a domain refuses like a DO block, since the domain's
+// CHECK runs when PostgreSQL adds the column.
 func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T) {
 	const first = daemon + "/internal/store/migrations/20990101000000_probe_first.up.sql"
 	const second = daemon + "/internal/store/migrations/20990101000001_probe_links_seq.up.sql"
 	const addColumn = "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);"
 	const addFalse = "alter table issues add column links_seq bigint not null default -1 check (links_seq >= 0);"
 	const do = "do $$ begin end $$;"
+	const domain = "alter table issues add column probe_positive public.positive_int;"
 	doFinding := "DO sha256:" + fileSum(do)
-	refused := func(alter string) string {
-		return second + ": adds a CHECK constraint to public.issues.links_seq after the refused statement " + doFinding + " in " + first +
+	domainFinding := "ALTER TABLE sha256:" + fileSum(domain)
+	refusedAfter := func(finding, alter string) string {
+		return second + ": adds a CHECK constraint to public.issues.links_seq after the refused statement " + finding + " in " + first +
 			", which can change how PostgreSQL reads the CHECK\nrecord finding: ALTER TABLE sha256:" + fileSum(alter)
 	}
+	refused := func(alter string) string { return refusedAfter(doFinding, alter) }
 	falseForDefault := second + ": adds a CHECK constraint to public.issues.links_seq that is false for its default -1"
 	for _, tc := range []struct {
 		name, statement, finding, alter string
@@ -2738,6 +2742,7 @@ func TestALastingRefusalOfOneMigrationRefusesALaterMigrationsCheck(t *testing.T)
 		{"a DO block, and a CHECK the evaluator reads as false", do, doFinding, addFalse, false, false, falseForDefault},
 		{"a DO block, and a record of a CHECK the evaluator reads as false", do, doFinding, addFalse, true, false, falseForDefault},
 		{"a SET", "set local lock_timeout = '1s';", "SET sha256:" + fileSum("set local lock_timeout = '1s';"), addColumn, false, false, ""},
+		{"a column of a type that can be a domain", domain, domainFinding, addColumn, false, false, refusedAfter(domainFinding, addColumn)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gitRepository(t, claimsReader, map[string]string{first: tc.statement + "\n", second: tc.alter + "\n"})
@@ -3227,5 +3232,156 @@ func TestTheReplayRunsForACandidateWhoseOnlyNewMigrationIsAnAcceptedCheck(t *tes
 	t.Setenv("LEGION_TEST_PG_DSN", "")
 	if err, want := check(io.Discard, "HEAD~1", "HEAD", true), "rollback replay requires an isolated PostgreSQL server"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("check -replay = %v, want it to reach the replay, which stops with %q", err, want)
+	}
+}
+
+const probeFunctionPath = daemon + "/internal/store/migrations/20990101000000_probe_function.up.sql"
+const probeColumnPath = daemon + "/internal/store/migrations/20990101000001_probe_column.up.sql"
+
+// sameName is the refusal of a column whose name function writes without a table name in a query that
+// reads the column's table: PostgreSQL then reads the new column there, or refuses the name as
+// ambiguous, so no record can accept it.
+func sameName(c, function string) string {
+	table := c[:strings.LastIndex(c, ".")]
+	return probeColumnPath + ": adds " + c + ", a name that function " + function + " writes without a table name in a query that reads " + table +
+		", so the function reads the new column or fails on an ambiguous name, and no record can accept it"
+}
+
+// unreadFunction is the refusal of a column when the check cannot read a function's body, which a
+// record of that function and column can accept after an audit.
+func unreadFunction(c, function, why string) string {
+	return probeColumnPath + ": adds " + c + ", and the rollback check cannot read whether function " + function + " writes that name without a table name, since " + why +
+		"\nrecord finding: FUNCTION " + function + " UNREAD FOR " + c
+}
+
+// TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses runs check on a previous release that
+// creates one function and a candidate that adds a column. Where the function writes the column's name
+// without a table name in a query that reads the column's table, PostgreSQL reads that name
+// differently once the column exists: a PL/pgSQL parameter, DECLARE variable or OUT parameter of that
+// name becomes ambiguous, an SQL function's parameter gives way to the column, and another table's
+// column of that name becomes ambiguous. A parameter in a query inside one that reads the table
+// refuses too. A qualified use, a query that reads another table, an INSERT's VALUES, which cannot see
+// the target's columns, an SQL-standard body, which PostgreSQL resolves when it creates the function,
+// and another column name pass. A body that runs EXECUTE, does not parse or is in another language
+// refuses for any new column, with a finding that a record can accept.
+func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T) {
+	const issueKey = "alter table issues add column issue_key text;"
+	const plpgsqlMark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	for _, tc := range []struct{ name, function, column, want string }{
+		{"a PL/pgSQL parameter", plpgsqlMark, issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a PL/pgSQL DECLARE variable", "create function probe_mark() returns void language plpgsql as $$ declare issue_key text := 'LEGION-1'; begin update issues set title = title where key = issue_key; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark()")},
+		{"a PL/pgSQL OUT parameter", "create function probe_mark(k text, out issue_key text) language plpgsql as $$ begin issue_key := k; perform 1 from issues where key = issue_key; end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"an SQL function's parameter", "create function probe_count(issue_key text) returns bigint language sql as $$ select count(*) from issues where key = issue_key $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_count(text)")},
+		{"a parameter in a subquery of a query that reads the table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where exists (select 1 from claims c where c.issue = issue_key); end $$;",
+			issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"another table's column in a query that reads the table", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i join claims c on c.issue = i.key where state = 'open' $$;",
+			"alter table issues add column state text;", sameName("public.issues.state", "probe_open()")},
+		{"control: a use qualified with the function's name", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;", issueKey, ""},
+		{"control: a parameter in a query that reads another table", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from claims c where c.issue = issue_key; end $$;", issueKey, ""},
+		{"control: a parameter in an INSERT's VALUES", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin insert into issues (key) values (issue_key); end $$;", issueKey, ""},
+		{"control: a column the function does not name", plpgsqlMark, "alter table issues add column probe_note text;", ""},
+		{"a body that runs EXECUTE", "create function probe_mark(k text) returns void language plpgsql as $$ begin execute 'update issues set title = title where key = $1' using k; end $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark(text)", "its body runs EXECUTE")},
+		{"a body that does not parse", "create function probe_count() returns bigint language sql as $$ select count(*) from $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_count()", "its body does not parse")},
+		{"a function in another language", "create function probe_mark() returns void language plpython3u as $$ pass $$;",
+			"alter table issues add column probe_note text;", unreadFunction("public.issues.probe_note", "probe_mark()", "it is in language plpython3u")},
+		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{probeFunctionPath: tc.function + "\n"}, map[string]string{probeColumnPath: tc.column + "\n"})
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", false)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestANewColumnWhoseNameAFunctionWritesPassesAfterTheAuthorsRemedy runs check on a previous release
+// whose function writes issue_key without a table name in a query that reads issues. No record can
+// accept a new issues.issue_key column. The author passes the check by naming the column otherwise,
+// or by replacing the function, in the candidate, with one that qualifies the name; the replacement
+// refuses as before, and a record of it accepts it.
+func TestANewColumnWhoseNameAFunctionWritesPassesAfterTheAuthorsRemedy(t *testing.T) {
+	const previous = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	const qualified = "create or replace function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;"
+	for _, tc := range []struct {
+		name, column, finding, want string
+	}{
+		{"a record of the ALTER TABLE statement does not accept it", issueKey, "ALTER TABLE sha256:" + fileSum(issueKey), sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"the column under another name", "alter table issues add column issue_owner_key text;", "", ""},
+		{"the function replaced with one that qualifies the name, under a record of the replacement", qualified + "\n" + issueKey, "CREATE FUNCTION sha256:" + fileSum(qualified), ""},
+		{"the function replaced after the column is added, under a record of the replacement", issueKey + "\n" + qualified, "CREATE FUNCTION sha256:" + fileSum(qualified), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{probeFunctionPath: previous + "\n"}, map[string]string{probeColumnPath: tc.column + "\n"})
+			var records []acceptedMigration
+			if tc.finding != "" {
+				records = append(records, acceptedMigration{version: 20990101000001, path: probeColumnPath, fileSHA256: fileSum(tc.column + "\n"), previous: []string{commitAt(t, "HEAD~1")},
+					findings: []string{tc.finding}, reason: "the probe's audit"})
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass; output %q", err, out.String())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestTheShippedFunctionsRefuseANewIssueKeyColumn runs check with every migration of this commit as
+// the previous release. selected_claims_mark_issue's parameter issue_key is written without a table
+// name in a query that reads issues, so a new issues.issue_key column refuses, as the replay found in
+// run 20261231T192912Z-fa1cb53005f5-3caa. #18041's column, which no function names, passes: the
+// shipped functions hold no body the check cannot read.
+func TestTheShippedFunctionsRefuseANewIssueKeyColumn(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shipped := map[string]string{}
+	for name, content := range claimsReader {
+		shipped[name] = content
+	}
+	for _, m := range all {
+		shipped[daemon+"/internal/store/migrations/"+m.Name] = m.SQL
+	}
+	for _, tc := range []struct{ name, column, want string }{
+		{"issues.issue_key", "alter table issues add column issue_key text;", sameName("public.issues.issue_key", "selected_claims_mark_issue(text, bool)")},
+		{"control: #18041's column", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0);", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, shipped, map[string]string{probeColumnPath: tc.column + "\n"})
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", false)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
