@@ -1710,7 +1710,7 @@ function installMarkLegionManaged(
   scope: EnvoyExtensionSetup & EnvoyClientPart,
   vars: EnvoyExtensionState
 ) {
-  const { pi, continuedBy } = scope;
+  const { pi } = scope;
   const markLegionManagedSession = (targetSessionID: string): void => {
     legionRoleClaimBridge().managedSessions.add(targetSessionID);
     if (vars.legionManagedTranscript || vars.shuttingDown) return;
@@ -1723,7 +1723,7 @@ function installMarkLegionManaged(
     legionRoles.set(targetSessionID, role);
   };
   const refuseLegionRoleMove = (targetSessionID: string, role: string): void => {
-    const given = continuedBy(targetSessionID)
+    const given = [targetSessionID]
       .map((id) => legionRoles.get(id))
       .find((known) => known !== undefined);
     if (given === undefined || listenerRoleKey(given) === listenerRoleKey(role)) return;
@@ -9023,7 +9023,7 @@ function installReconcile(
     const left = rolesLeftBefore(role, leaves, openNote(host, branch, holdsOwnRole()));
     let owed = left;
     appendRoleNote(
-      { asked: { role, since }, left: [...left] },
+      { asked: { role, since, ...(leaves === undefined ? {} : { leaves }) }, left: [...left] },
       { sessionID: host, askedBy: registrationState.clientInstanceID }
     );
     try {
@@ -9139,7 +9139,7 @@ function installReconcile(
     handle.actFor(host);
     const note = openNote(host, branchOf(context), holdsOwnRole());
     const asked = note?.asked;
-    const asksFirst = asked !== undefined && !isLaunchRole(host, asked.role);
+    const asksFirst = asked !== undefined && isLaunchRole(host, asked.role);
     const claimAsked = async (): Promise<SettledRole | undefined> =>
       note === undefined || asked === undefined || !registered || !inbound || vars.shuttingDown
         ? undefined
@@ -9287,6 +9287,7 @@ function installRoleClaimBridge(
 ) {
   const {
     markLegionManagedSession,
+    noteLegionRole,
     requireInbound,
     followNew,
     dropFollow,
@@ -9323,6 +9324,7 @@ function installRoleClaimBridge(
     markLegionManagedSession(targetSessionID);
     requireInbound();
     requireSessionRoleFor(targetSessionID, role);
+    noteLegionRole(targetSessionID, role);
     if (registrationState.establishedFor() !== targetSessionID) {
       await establishForBridge(context);
     }
