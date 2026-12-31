@@ -149,6 +149,7 @@ func chargeCoversHeap(t *testing.T, service *Service, id, when string, before in
 	const pagesTakeTheirFrames = 5 * time.Second
 	var held int64
 	testwait.Holds(pagesTakeTheirFrames, testwait.Poll, func() bool {
+		service.store.Pool.Reset()
 		held, charge = heldHeap()-before, chargeOf(service, id)
 		return held <= charge
 	})
