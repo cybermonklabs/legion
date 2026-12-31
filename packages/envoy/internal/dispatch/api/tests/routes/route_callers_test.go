@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -788,7 +789,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						request.SetPathValue(name, value)
 					}
 					if c.hidden {
-						request, _ = api.MarkPathIDHiddenForTest(request)
+						request, _ = access.MarkPathIDHiddenForTest(request)
 					}
 					if c.viewer != nil {
 						request = request.WithContext(core.WithHeldViewerForTest(request.Context(), *c.viewer))

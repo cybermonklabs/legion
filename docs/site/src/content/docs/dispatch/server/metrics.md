@@ -13,7 +13,7 @@ The [access log page](/legion/dispatch/server/access-log/#access-writer) says wh
 Its fixed outcome series start at zero and restart with the process.
 It includes GitHub receipt records, so a lost diagnostic can also make a native-cost interval incomplete.
 A search coverage report enters its queue in one write, so all its lines count as one.
-The GitHub rate reading and the event log write to standard error by themselves, so neither count holds their lines.
+The event log writes to standard error by itself, so neither count holds its lines.
 
 ### Combining replicas
 
@@ -141,3 +141,12 @@ It includes time waiting in the stream and the intake's work before that commit,
 A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
 Both histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.
+
+### GitHub events that were not applied
+
+[`envoy_dispatch_delivery_unapplied_total`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go) counts the parts of GitHub's events that Dispatch did not apply as they came.
+Its label `part` names the part: `envelope`, `pull_request`, `push`, `checks`, `deploy_run`, `merge_window`, `merge_group` or `authority`.
+Its label `outcome` says what became of the part: `kept` (the database holds what the repeated work needs), `gave_up` (never applied) or `too_old` (kept until it was too old, and never applied).
+[The rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) decides between `kept` and `gave_up`.
+Each `gave_up` is a lost fact, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names its event and its error.
+Each `too_old` is a lost fact too, and the ERROR line `dispatch delivery: owed envelope expired with its work still owed` names it.

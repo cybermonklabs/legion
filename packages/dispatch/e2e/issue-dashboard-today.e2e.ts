@@ -56,7 +56,6 @@ import {
   itemsOf,
   LINKED_STEPS,
   literal,
-  mainOfThisRun,
   namedByR8,
   newestOf,
   nextFive,
@@ -87,8 +86,6 @@ const PHASE_LINES = [
   "Held",
   "In another phase",
 ] as const;
-
-const thisMain = mainOfThisRun();
 
 async function openDashboard(page: Page, key: string): Promise<Locator> {
   await page.goto(`/issues/${key}/dashboard`);
@@ -359,7 +356,7 @@ test("an issue Legion does not run draws no track, no agents and the nothing-wai
 test("what waits on the person lists each item once, newest first, five at a time", async ({
   page,
 }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const unread = ((await listMyReplies({ issue: seed.key, state: "unread" })).rows ?? []).map(
     (row) => row.thread_id
   );
@@ -405,7 +402,7 @@ test("what waits on the person lists each item once, newest first, five at a tim
 
 // SLOW(>=2s): the whole Dashboard seed, then seven acts in place, each read back from the server.
 test("each item is acted on in place and leaves the list and the count", async ({ page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const waiting = waitingOf(await openDashboard(page, seed.key));
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
   await expect(countOf(waiting)).toHaveText(String(seed.items.length));
@@ -470,17 +467,6 @@ test("each item is acted on in place and leaves the list and the count", async (
     .getByRole("button", { exact: true, name: "Keep" })
     .click();
   await gone(kept);
-  if (!thisMain().decisionsAreNodes) {
-    await expect
-      .poll(async () => {
-        const decision = ((await getIssueDecisions(seed.key)).decisions ?? []).find(
-          (one) => one.block_id === seed.decisions.first.id
-        );
-        return [decision?.kept?.kept_by, decision?.waiting_review];
-      })
-      .toEqual([READER, false]);
-  }
-
   const byOption: WaitingItem = { id: seed.asks.byOption.id, kind: "question" };
   await itemOf(waiting, byOption).getByRole("radio", { name: seed.asks.byOption.option }).check();
   await itemOf(waiting, byOption).getByRole("button", { exact: true, name: "Answer" }).click();
@@ -568,7 +554,7 @@ async function countedTiles(key: string): Promise<Record<keyof typeof TILES, Til
 
 // SLOW(>=2s): the whole Dashboard seed, then four presses, each opening the list under its tile.
 test("the four tiles count what the reads hold and open their lists", async ({ page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const panel = await openDashboard(page, seed.key);
   const progress = panel.getByRole("region", { exact: true, name: "Progress" });
   await expect(progress, "Dashboard draws no tiles").toBeVisible();
@@ -696,7 +682,7 @@ test("the agents at work are the roles that hold a claim, in the role words", as
 
 // SLOW(>=2s): the whole Dashboard seed, two loads of today's page and a press of the tab, each
 test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const reads = await watchLoad(page);
   await page.goto(`/issues/${seed.key}`);
   const tab = page.getByRole("tab", { exact: true, name: "Dashboard" });
@@ -792,7 +778,7 @@ async function recordTexts(seed: DashboardSeed): Promise<readonly string[]> {
 test("every text node of Dashboard is a number, a name, a time, a declared word or a record's text", async ({
   page,
 }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const panel = await openDashboard(page, seed.key);
   const waiting = waitingOf(panel);
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
@@ -833,7 +819,7 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
 
 // SLOW(>=2s): the whole Dashboard seed before one load of the tab and one press of the control.
 test("the decision card on Dashboard draws the author from the read it makes", async ({ page }) => {
-  const seed = await seedDashboard(thisMain());
+  const seed = await seedDashboard();
   const waiting = waitingOf(await openDashboard(page, seed.key));
   await expect(waiting, "Dashboard draws no list of what waits").toBeVisible();
   await drawEveryItem(waiting, seed);
@@ -845,6 +831,6 @@ test("the decision card on Dashboard draws the author from the read it makes", a
     );
     await expect(card).toContainText(decision.heading);
     await expect(card).toContainText(seed.decisions.author);
-    if (thisMain().decisionsAreNodes) await expect(card).not.toContainText("Author unknown");
+    await expect(card).not.toContainText("Author unknown");
   }
 });
