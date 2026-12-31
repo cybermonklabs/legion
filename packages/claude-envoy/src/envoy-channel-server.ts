@@ -4780,7 +4780,6 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       try {
         for await (const status of watched.status()) {
           if (status.type !== "reconnect") continue
-          renewRelayEpoch()
         }
       } catch (error) {
         sessionStderr(

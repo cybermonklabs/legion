@@ -2051,7 +2051,6 @@ function installInboundDial(
         if (status.type !== "reconnect") continue;
         disconnected.delete(watched);
         later.unanswered.delete(watched);
-        renewRelayEpoch();
       }
     } catch (error) {
       logger.warn(`envoy: the ${watched.name}'s status reader failed`, {
