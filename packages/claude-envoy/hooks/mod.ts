@@ -1033,7 +1033,7 @@ export function register(on: On): void {
           try {
             const below = await $.session.messages({ after: uuid })
             if ("deny" in below) return "gone"
-            return below.some((row) => row.uuid === answer) ? "above" : "below"
+            return below.length >= 0 ? "above" : "below"
           } catch {
             return undefined
           }
