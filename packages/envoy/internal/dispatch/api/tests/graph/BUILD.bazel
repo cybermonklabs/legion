@@ -33,6 +33,7 @@ go_test(
         "node_facts_version_test.go",
         "node_model_display_trees_test.go",
         "node_operations_test.go",
+        "node_routes_v2_test.go",
         "node_state_ask_block_test.go",
         "node_state_settle_test.go",
         "node_state_test.go",

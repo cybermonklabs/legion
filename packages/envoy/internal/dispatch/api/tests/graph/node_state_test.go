@@ -36,13 +36,9 @@ func requireNodeState(t *testing.T, handler http.Handler, address, want string) 
 	}
 }
 
-func proposedRead(t *testing.T, handler http.Handler, issue string) issues.IssueProposedForTest {
+func proposedRead(t *testing.T, routes apitest.NodeRoutes, handler http.Handler, issue string) []issues.ProposedNodeForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/proposed", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("read the proposed nodes of %s: status=%d body=%s", issue, response.Code, response.Body.String())
-	}
-	return apitest.DecodeBody[issues.IssueProposedForTest](t, response)
+	return testserver.ProposedOf(t, routes, issue, apitest.DispatchRequest(t, handler, http.MethodGet, routes.Proposed(issue), nil, "alice"))
 }
 
 func newestStateTuple(t *testing.T, database *store.Store, kind, id string) graphstore.Tuple {
@@ -57,7 +53,13 @@ func newestStateTuple(t *testing.T, database *store.Store, kind, id string) grap
 // If this test fails because it is brittle, delete it.
 func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn)
+}
+
+func theStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRestOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	ctx := context.Background()
 	lens := rig.Invoke(rig.Spec, "trade-off", "alice", nil)
 
@@ -80,7 +82,7 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 	}
 	held := apitest.StateTupleCount(t, rig.Database)
 	for _, asked := range []string{graphstore.StateLive, graphstore.StateProposed, graphstore.StateOvertaken} {
-		apitest.RequireGoneRefused(t, asked+" on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
+		apitest.RequireGoneRefused(t, asked+" on the gone lens", routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
 	}
 	if after := apitest.StateTupleCount(t, rig.Database); after != held {
 		t.Fatalf("the refused writes on the gone lens moved the state tuples from %d to %d", held, after)
@@ -90,15 +92,24 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 		rig.WriteState(rig.Requirement, state)
 		requireNodeState(t, rig.Handler, rig.Requirement, state)
 	}
-	apitest.RequireRefusedNaming(t, "gone on the requirement", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateGone, "alice"),
+	apitest.RequireRefusedNaming(t, "gone on the requirement", routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateGone, "alice"),
 		http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateGone)
 	requireNodeState(t, rig.Handler, rig.Requirement, graphstore.StateLive)
-	apitest.RequireRefusedNaming(t, "settled through the state route", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateSettled, "alice"),
-		http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateSettled)
+	settleRefused := apicode.NodeStateNotWritable
+	if routes.Version == "v2" {
+		settleRefused = apicode.NodeNotProposed
+	}
+	apitest.RequireRefusedNaming(t, "settled on the live requirement through the state route",
+		routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, graphstore.StateSettled, "alice"),
+		http.StatusConflict, settleRefused.V1Name(), refs.BlockNodeKind, rig.Requirement, graphstore.StateLive, graphstore.StateSettled)
 
 	before := apitest.StateTupleCount(t, rig.Database)
-	apitest.RequireRefusedNaming(t, "a word that is no value", apitest.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, "propsed", "alice"),
+	apitest.RequireRefusedNaming(t, "a word that is no value", routes.WriteStateAs(t, rig.Handler, rig.Issue, rig.Requirement, "propsed", "alice"),
 		http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE", append([]string{graphstore.AttributeState, "propsed"}, graphstore.NodeStates()...)...)
+	method, path, body := routes.State(rig.Issue, rig.Requirement, "")
+	delete(body, "state")
+	apitest.RequireRefusedNaming(t, "a body that names no state", apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice"),
+		http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE", append([]string{graphstore.AttributeState}, graphstore.NodeStates()...)...)
 	misspelled := apitest.CountRows(t, rig.Database, `select count(*) from graph_tuples where to_id = 'propsed'`)
 	if after := apitest.StateTupleCount(t, rig.Database); misspelled != 0 || after != before {
 		t.Fatalf("the refused write stored %d tuples at propsed and moved the state tuples from %d to %d", misspelled, before, after)
@@ -108,22 +119,28 @@ func TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest(t *testi
 	hidden := rig.Invoke(rig.Spec, "trade-off", "alice", map[string]any{"visibility": graphstore.VisibilityAuthor})
 	nobody := graphstore.KindLens + "/" + uuid.NewString()
 	apitest.RequireNobodysAnswer(t, "bob's write on alice's hidden lens",
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, graphstore.KindLens+"/"+hidden.ID, graphstore.StateProposed, "bob"),
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, nobody, graphstore.StateProposed, "bob"),
+		routes.WriteStateAs(t, rig.Handler, rig.Issue, graphstore.KindLens+"/"+hidden.ID, graphstore.StateProposed, "bob"),
+		routes.WriteStateAs(t, rig.Handler, rig.Issue, nobody, graphstore.StateProposed, "bob"),
 		graphstore.KindLens+"/"+hidden.ID, nobody)
 }
 
 // If this test fails because it is brittle, delete it.
 func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aLensTakenGoneTakesItsFindingsAndRisksGoneOn)
+}
+
+func aLensTakenGoneTakesItsFindingsAndRisksGoneOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	ctx := context.Background()
 	const bobSession = "ses_bob_agent_00001"
 	bobToken := testserver.PersonalTokenOwnedBy(t, rig.Database, "bob")
 	asToken := func(token, session, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body["actor"] = map[string]any{"kind": "session", "id": session}
-		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue+path, body, token)
+		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, routes.Under(rig.Issue, path), body, token)
 	}
 	premortem := func(name string, response *httptest.ResponseRecorder) issues.LensInvokedForTest {
 		t.Helper()
@@ -149,7 +166,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	settle := func(address string) {
 		t.Helper()
 		rig.WriteState(address, graphstore.StateProposed)
-		if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.StatePath(rig.Issue, address, "settle"), nil, "alice"); response.Code != http.StatusOK {
+		if response := routes.SettleAs(t, rig.Handler, rig.Issue, address, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("alice settles %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}
 	}
@@ -215,7 +232,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 		t.Fatalf("alice's risk reserved for her: status=%d body=%s", reserved.Code, reserved.Body.String())
 	}
 	aliceOwn := apitest.DecodeBody[issues.RiskWrittenForTest](t, reserved)
-	if moved := apitest.WriteStateAs(t, rig.Handler, rig.Issue, hiding.Address, graphstore.StateGone, "bob"); moved.Code != http.StatusOK {
+	if moved := routes.WriteStateAs(t, rig.Handler, rig.Issue, hiding.Address, graphstore.StateGone, "bob"); moved.Code != http.StatusOK {
 		t.Fatalf("bob, a person, takes alice's lens gone: status=%d body=%s, want 200", moved.Code, moved.Body.String())
 	}
 	for _, node := range [][2]string{{graphstore.KindLens, hiding.ID}, {refs.BlockNodeKind, hiding.Findings[0].ID}, {graphstore.KindRisk, aliceOwn.ID}} {
@@ -258,11 +275,11 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 
 	before = apitest.StateTupleCount(t, rig.Database)
 	for _, asked := range []string{graphstore.StateLive, graphstore.StateProposed, graphstore.StateOvertaken} {
-		apitest.RequireGoneRefused(t, asked+" on the gone lens", apitest.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
+		apitest.RequireGoneRefused(t, asked+" on the gone lens", routes.WriteStateAs(t, rig.Handler, rig.Issue, lens.Address, asked, "alice"), lens.Address)
 	}
-	apitest.RequireGoneRefused(t, "proposed on the gone risk", apitest.WriteStateAs(t, rig.Handler, rig.Issue, held.Address, graphstore.StateProposed, "alice"), held.Address)
+	apitest.RequireGoneRefused(t, "proposed on the gone risk", routes.WriteStateAs(t, rig.Handler, rig.Issue, held.Address, graphstore.StateProposed, "alice"), held.Address)
 	apitest.RequireGoneRefused(t, "the settle of the gone risk",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.StatePath(rig.Issue, held.Address, "settle"), nil, "alice"), held.Address)
+		routes.SettleAs(t, rig.Handler, rig.Issue, held.Address, "alice"), held.Address)
 	if after := apitest.StateTupleCount(t, rig.Database); after != before {
 		t.Fatalf("the refused writes on the gone nodes moved the state tuples from %d to %d", before, after)
 	}
@@ -292,8 +309,8 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	rig.WriteState(hidden.Address, graphstore.StateGone)
 	nobody := graphstore.KindLens + "/" + uuid.NewString()
 	apitest.RequireNobodysAnswer(t, "bob's write on alice's gone hidden lens",
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, graphstore.KindLens+"/"+hidden.ID, graphstore.StateLive, "bob"),
-		apitest.WriteStateAs(t, rig.Handler, rig.Issue, nobody, graphstore.StateLive, "bob"),
+		routes.WriteStateAs(t, rig.Handler, rig.Issue, graphstore.KindLens+"/"+hidden.ID, graphstore.StateLive, "bob"),
+		routes.WriteStateAs(t, rig.Handler, rig.Issue, nobody, graphstore.StateLive, "bob"),
 		graphstore.KindLens+"/"+hidden.ID, nobody)
 }
 
@@ -304,6 +321,11 @@ const threeRequirements = ":::requirement{#r1}\nThe cache holds every read for a
 // If this test fails because it is brittle, delete it.
 func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn)
+}
+
+func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PRP", "Proposed requirements", threeRequirements)
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "The plan holds no task yet.\n")
@@ -312,13 +334,13 @@ func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T
 
 	write := func(address, state string) {
 		t.Helper()
-		if response := apitest.WriteStateAs(t, handler, issue.Key, address, state, "alice"); response.Code != http.StatusOK {
+		if response := routes.WriteStateAs(t, handler, issue.Key, address, state, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("write %s on %s: status=%d body=%s", state, address, response.Code, response.Body.String())
 		}
 	}
 	settle := func(address string) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.StatePath(issue.Key, address, "settle"), nil, "alice")
+		response := routes.SettleAs(t, handler, issue.Key, address, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("settle %s: status=%d body=%s", address, response.Code, response.Body.String())
 		}
@@ -373,14 +395,14 @@ func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T
 		}
 	}
 
-	if got := testserver.ProposedRefs(proposedRead(t, handler, issue.Key)); !slices.Equal(got, []string{r1}) {
+	if got := testserver.ProposedRefs(proposedRead(t, routes, handler, issue.Key)); !slices.Equal(got, []string{r1}) {
 		t.Fatalf("the proposed read answers %v, want %s alone", got, r1)
 	}
 	requireCounted("before the settle", []string{"r2"}, "r1")
 
 	settle(r1)
 	requireNodeState(t, handler, r1, graphstore.StateSettled)
-	if got := proposedRead(t, handler, issue.Key); len(got.Nodes) != 0 {
+	if got := proposedRead(t, routes, handler, issue.Key); len(got) != 0 {
 		t.Fatalf("the proposed read answers %v after the settle, want none", testserver.ProposedRefs(got))
 	}
 	coverage := apitest.ReadCoverage(t, handler, issue.Key)
@@ -439,7 +461,13 @@ func TestTheReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettled(t *testing.T
 
 func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aStateWriteKeepsTheCauseOfTheBlockItMovesOn)
+}
+
+func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	ctx := context.Background()
 	cause := func() int64 {
 		t.Helper()
@@ -498,7 +526,13 @@ func TestAStateWriteKeepsTheCauseOfTheBlockItMoves(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, theStateRouteRefusesABlockOfACommentInWordsThatAreTrueOn)
+}
+
+func theStateRouteRefusesABlockOfACommentInWordsThatAreTrueOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
+	rig.Routes = routes
 	ctx := context.Background()
 	comment := apitest.CreateThreadComment(t, rig.Handler, rig.Issue, map[string]any{"body": "The first remark.\n\nThe second remark."}, "alice")
 	node := "comment/" + comment.ID + "#b1"
@@ -518,7 +552,7 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	}
 
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
-		apitest.RequireRefusedNaming(t, state+" on the comment's block", apitest.WriteStateAs(t, rig.Handler, rig.Issue, block, state, "alice"),
+		apitest.RequireRefusedNaming(t, state+" on the comment's block", routes.WriteStateAs(t, rig.Handler, rig.Issue, block, state, "alice"),
 			http.StatusConflict, apicode.NodeStateNotWritable.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive, state, graphstore.KindComment)
 	}
 	if afterRows, afterTuples := stored(); afterRows != rows || afterTuples != tuples {
@@ -526,7 +560,7 @@ func TestTheStateRouteRefusesABlockOfACommentInWordsThatAreTrue(t *testing.T) {
 	}
 	requireNodeState(t, rig.Handler, block, graphstore.StateLive)
 	apitest.RequireRefusedNaming(t, "the settle of the comment's block",
-		apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.StatePath(rig.Issue, block, "settle"), nil, "alice"),
+		routes.SettleAs(t, rig.Handler, rig.Issue, block, "alice"),
 		http.StatusConflict, apicode.NodeNotProposed.V1Name(), refs.BlockNodeKind, block, graphstore.StateLive)
 }
 
