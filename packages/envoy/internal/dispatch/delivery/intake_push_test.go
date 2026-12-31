@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -618,10 +619,14 @@ func TestAPassAppliesEachRepositorysOwedForcePushBeforeItReadsGitHub(t *testing.
 
 // A refresh applies the force push owed to each of its repositories before it reads GitHub, as a
 // pass does, so a force push parked between passes drops the branch's file lists at the next wake
-// rather than at the next pass, and a queue read that GitHub fails does not keep it owed.
+// rather than at the next pass, and a queue read that GitHub fails does not keep it owed. #7's
+// mergeability is stale, so the refresh's first GitHub query is its mergeability repair
+// (readBoundedStaleMergeability).
 //
 // Fails where only a pass applies owed force pushes: at the refresh's first GitHub query the force
 // push is still owed with no record, and #9's list on release stays current after the refresh.
+// Fails as well where the refresh applies it after the mergeability repair: at #7's mergeability
+// read the force push is still owed.
 func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	t.Parallel()
 	r, fake, _ := windowRepairTestRig(t)
@@ -640,6 +645,11 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 		`{"kind":"pr","action":"enqueued","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main","draft":"false"}`); err != nil {
 		t.Fatalf("record #7's queue move: %v", err)
 	}
+	if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'head-7')
+		on conflict (repo, number) do update set head_sha = excluded.head_sha`); err != nil {
+		t.Fatal(err)
+	}
+	r.WithMergeableReadSince(time.Now().Add(time.Hour), time.Minute)
 	state := func() (marked, owed int, current bool, err error) {
 		err = r.pool.QueryRow(ctx, `select
 			(select count(*) from merge_window_base_force_pushes where repo = 'acme/widgets' and base_ref = 'release'),
@@ -650,25 +660,34 @@ func TestARefreshAppliesAnOwedForcePushBeforeItReadsGitHub(t *testing.T) {
 	if marked, owed, current, err := state(); err != nil || marked != 0 || owed != 1 || !current {
 		t.Fatalf("control: before the refresh, release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want none, one and current", marked, owed, current, err)
 	}
-	var atQuery string
+	var atQuery, atMergeability string
+	snapshot := func(into *string) func() {
+		return sync.OnceFunc(func() {
+			marked, owed, current, err := state()
+			fake.mu.Lock()
+			*into = fmt.Sprintf("force-push records = %d, owed base moves = %d, #9's list current = %t, error %v", marked, owed, current, err)
+			fake.mu.Unlock()
+		})
+	}
 	fake.mu.Lock()
 	fake.queueRefused = true
-	fake.beforeQuery = sync.OnceFunc(func() {
-		marked, owed, current, err := state()
-		fake.mu.Lock()
-		atQuery = fmt.Sprintf("force-push records = %d, owed base moves = %d, #9's list current = %t, error %v", marked, owed, current, err)
-		fake.mu.Unlock()
-	})
+	fake.direct[7] = windowTestPull(7, "main")
+	fake.beforeQuery = snapshot(&atQuery)
+	fake.beforeDirect = snapshot(&atMergeability)
 	fake.mu.Unlock()
 	err := r.Refresh(ctx)
 	if want := "merge window queue acme/widgets: "; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("the refresh whose queue read GitHub fails: %v, want a failure naming %q", err, want)
 	}
 	fake.mu.Lock()
-	queried := atQuery
+	queried, mergeability := atQuery, atMergeability
 	fake.mu.Unlock()
-	if want := "force-push records = 1, owed base moves = 0, #9's list current = false, error <nil>"; queried != want {
-		t.Fatalf("at the refresh's first GitHub query: %q; want %q: the owed force push is applied before the refresh asks GitHub anything", queried, want)
+	const applied = "force-push records = 1, owed base moves = 0, #9's list current = false, error <nil>"
+	if mergeability != applied {
+		t.Fatalf("at #7's mergeability read: %q; want %q: the owed force push is applied before the mergeability repair", mergeability, applied)
+	}
+	if queried != applied {
+		t.Fatalf("at the refresh's first GitHub query: %q; want %q: the owed force push is applied before the refresh asks GitHub anything", queried, applied)
 	}
 	if marked, owed, current, err := state(); err != nil || marked != 1 || owed != 0 || current {
 		t.Fatalf("after the refresh: release force-push records = %d, owed base moves = %d, #9's list current = %t, error %v; want one record, none owed and #9's list read again", marked, owed, current, err)
@@ -728,6 +747,9 @@ func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer holder.Rollback(ctx)
+			if _, err := holder.Exec(ctx, `set local idle_in_transaction_session_timeout = 0`); err != nil {
+				t.Fatal(err)
+			}
 			if err := lockWindowBase(ctx, holder, "acme/other"); err != nil {
 				t.Fatalf("hold acme/other's base lock: %v", err)
 			}
@@ -761,5 +783,40 @@ func TestABaseLockHeldOnOneRepositoryKeepsNoOtherFromItsQueueRead(t *testing.T) 
 				t.Fatalf("after a %s with acme/other's lock free (%v): %q; want %q", row.name, err, got, want)
 			}
 		})
+	}
+}
+
+// A repository's owed force pushes are recorded one branch at a time, so a branch whose record
+// cannot be written keeps no other branch owed: hotfix and stable are recorded and owe nothing,
+// release stays owed, and the attempt fails naming release.
+//
+// Fails where a repository's owed branches are recorded in one transaction: release's failure rolls
+// back hotfix's record, and stable is never tried.
+func TestAForcePushThatCannotBeRecordedKeepsNoOtherBranchOwed(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for _, ref := range []string{"hotfix", "release", "stable"} {
+		if _, err := parkWindowEvent(ctx, pool, "acme/widgets", 0, windowRepairNotApplied,
+			&windowBaseMoveOwed{ref: ref, err: errWindowNotRecorded}, ref); err != nil {
+			t.Fatalf("park the %s force push: %v", ref, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `alter table merge_window_base_force_pushes add constraint blocked check (base_ref <> 'release')`); err != nil {
+		t.Fatal(err)
+	}
+	err := markWindowOwedBaseMoves(ctx, pool, "acme/widgets")
+	if want := "release: "; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("the attempt with release's record refused = %v; want a failure naming %q", err, want)
+	}
+	var got string
+	if err := pool.QueryRow(ctx, `
+		select string_agg(format('%s: recorded %s, owed %s', b.ref,
+			(exists (select from merge_window_base_force_pushes p where p.repo = 'acme/widgets' and p.base_ref = b.ref))::text,
+			(exists (select from merge_window_base_moves_owed o where o.repo = 'acme/widgets' and o.base_ref = b.ref))::text), '; ' order by b.ref)
+		from unnest(array['hotfix', 'release', 'stable']) as b(ref)`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if want := "hotfix: recorded true, owed false; release: recorded false, owed true; stable: recorded true, owed false"; got != want {
+		t.Fatalf("after the attempt: %q; want %q", got, want)
 	}
 }
