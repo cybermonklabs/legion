@@ -1066,7 +1066,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			}
 			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
-			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
+			if _, err := q.applyLifecycleEvent(ctx, snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err
 			}
 			if err := settle(); err != nil {
