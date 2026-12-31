@@ -56,13 +56,13 @@ func PolicySettings() []string {
 
 // accessSettings are the settings that say who may do what at this broker, who decides for a person,
 // whose tokens it takes and what it may reach for a caller, and that neither digest of the policy
-// covers: the profiles file's or the configuration's (policy.Configuration). The first three and
-// BROKER_PROJECT_ACCESS_URL are policy settings, so a generation can hold its own; a process reads the
-// others once and holds them under each generation it serves. None of them holds a secret. A setting
+// covers: the profiles file's or the configuration's (policy.Configuration). A generation can
+// hold its own value for a policy setting. The process reads the other settings once. A setting
 // that comes to let a caller in or to give it something belongs here, and a test holds each setting
 // that is in no digest to a reason (TestEverySettingIsInADigestOrSaysWhyNot).
 var accessSettings = []string{
-	"BROKER_SERVICES", "BROKER_SERVICE_LOGINS", "BROKER_VM_SERVICES", "BROKER_PROJECT_ACCESS_URL",
+	"BROKER_SERVICES", "BROKER_SERVICE_LOGINS", "BROKER_VM_SERVICES", "BROKER_AWS_MACHINE_ROLES",
+	"BROKER_PROJECT_ACCESS_URL",
 	// Who may do what.
 	"BROKER_ACTOR_PILOT", "BROKER_API_ACCOUNTS", dispatchSignInSetting,
 	"BROKER_EXCHANGE_ACCOUNTS", "BROKER_EXCHANGE_DEPLOY_WORKFLOWS",
@@ -80,11 +80,11 @@ var accessSettings = []string{
 	"BROKER_PERSON_POD_ACCOUNT", "BROKER_PERSON_POD_API", podperson.RosterSetting,
 	judgeModelSetting, judgeModelURLSetting, judgeDispatchURLSetting,
 	// Whose tokens the broker takes, and whose hold it obeys.
-	"BROKER_AZURE_ISSUER",
+	"BROKER_AWS_OIDC_AUDIENCE", "BROKER_AWS_OIDC_ISSUER", "BROKER_AZURE_ISSUER",
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE", "BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_K8S_AUDIENCE",
 	"BROKER_EXCHANGE_K8S_ISSUER", "BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_GOOGLE_OIDC_ISSUER",
 	"BROKER_K8S_OIDC_AUDIENCE", "BROKER_K8S_OIDC_ISSUER", "BROKER_NATS_CLICKHOUSE_ISSUER",
-	"BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_HOLD_READ", "BROKER_NATS_HOLD_SIGNING_KEYS",
+	"BROKER_NATS_AWS_AUDIENCE", "BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_HOLD_READ", "BROKER_NATS_HOLD_SIGNING_KEYS",
 	"BROKER_NATS_K8S_AUDIENCE", "BROKER_PERSON_DOMAIN",
 	"BROKER_PERSON_POD_ATTESTED_AFTER", "BROKER_PERSON_POD_ISSUER", "BROKER_POD_REGISTRATION_AUDIENCE",
 	signInClientIDSetting, "BROKER_SIGNIN_DEVICE_AUDIENCE", signInDomainSetting, signInIssuerSetting,
