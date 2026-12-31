@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -610,6 +611,36 @@ func (r *stepModelsLive) bound(wait time.Duration) time.Duration {
 	return wait
 }
 
+// stepModelsBudgetTransport ends each request at the test's budget. The Dispatch client's own
+// timeout of 10 s and the daemon client's reply bound of testwait.DefaultSpan outlast what is left
+// of the budget near its end, so without it a read that hangs would run the test past its limit.
+type stepModelsBudgetTransport struct {
+	deadline time.Time
+	next     http.RoundTripper
+}
+
+func (b stepModelsBudgetTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithDeadline(request.Context(), b.deadline)
+	response, err := b.next.RoundTrip(request.WithContext(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	response.Body = stepModelsBudgetBody{ReadCloser: response.Body, cancel: cancel}
+	return response, nil
+}
+
+// stepModelsBudgetBody keeps the request's bound until its caller closes the body it reads.
+type stepModelsBudgetBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b stepModelsBudgetBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
+}
+
 const stepModelsProbeInterval = time.Second
 
 const stepModelsOutboxSweep = time.Second
@@ -669,6 +700,8 @@ type stepModelsLive struct {
 	deadline                                        time.Time
 	reported                                        map[claim.Token][]time.Time
 	captureSkip                                     string
+	budget                                          context.Context
+	localEnds                                       map[string]*stepModelsLocalEnd
 }
 
 func TestStepModelsLive(t *testing.T) {
@@ -841,6 +874,9 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 		steps:          map[string][2]int{},
 		scripted:       map[string][2][]string{},
 	}
+	budget, spent := context.WithDeadline(context.Background(), r.deadline)
+	t.Cleanup(spent)
+	r.budget = budget
 	r.root = proofCheckoutRoot(t)
 	r.work = t.TempDir()
 	r.cliHome = filepath.Join(r.work, "person")
@@ -873,7 +909,7 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, scratchDispatchOptions{
 		root: r.root, natsURL: nats, log: evidenceFile(t, r.evidenceFileAt("dispatch.log")),
 		env: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
-	}), client: &http.Client{Timeout: 10 * time.Second}}
+	}), client: &http.Client{Timeout: 10 * time.Second, Transport: stepModelsBudgetTransport{deadline: r.deadline, next: http.DefaultTransport}}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -968,7 +1004,7 @@ func (r *stepModelsLive) mintReader() {
 }
 
 func (r *stepModelsLive) personsShell() cliShell {
-	return cliShell{t: r.t, dir: r.cliHome, session: "ses_step_models_reader", base: r.dispatch.base, token: r.reader}
+	return cliShell{t: r.t, dir: r.cliHome, session: "ses_step_models_reader", base: r.dispatch.base, token: r.reader, bound: r.budget}
 }
 
 func (r *stepModelsLive) serveStandins() {
@@ -1214,7 +1250,7 @@ type stepModelsAdmission struct {
 
 func (r *stepModelsLive) admissionOf(issue *stepModelsIssue) stepModelsAdmission {
 	r.top.Helper()
-	ctx := context.Background()
+	ctx := r.budget
 	read := stepModelsAdmission{}
 	read.active = slices.Contains(r.d.state().Admission.Active, issue.key)
 	if err := store.TransactWith(ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -1248,6 +1284,11 @@ func (r *stepModelsLive) boot() {
 	jsonLog := slog.NewJSONHandler(evidenceFile(t, r.evidenceFileAt("daemon.jsonl")), &slog.HandlerOptions{Level: slog.LevelDebug})
 	r.daemon = newRecordingLog(slog.New(slog.NewMultiHandler(r.log().Handler(), jsonLog)))
 	r.d = startDaemonLogging(t, r.cfg, r.overrides(), slog.New(r.daemon))
+	next := r.d.client.Transport
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	r.d.client = &http.Client{Timeout: r.d.client.Timeout, Transport: stepModelsBudgetTransport{deadline: r.deadline, next: next}}
 	r.note("Dispatch %s (database of its own), project %s with default repository %s, issues %s and %s; daemon at dispatch_url %s",
 		r.dispatch.base, r.cfg.Project, liveRepo, r.issues[0].key, r.issues[1].key, r.cfg.DispatchURL)
 }
@@ -1712,6 +1753,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	r.stops = append(r.stops, stepModelsStop{issue: issue, token: event.token, task: task, attempt: before.Attempt, launch: before.Launch,
 		session: before.Session, binding: binding, outside: outside, launches: launches.keys(task), asked: asked, clock: clock})
 	r.watchStop(r.stops[len(r.stops)-1])
+	r.watchLocalEnd(r.stops[len(r.stops)-1])
 	needs := "same-issue work, so the stop needs its matched end and its stopped record"
 	if outside {
 		needs = "outside work, so the stop needs its matched end, its scope end and its stopped record"
@@ -1916,60 +1958,98 @@ const stepModelsLocalStopBound = 10 * time.Second
 
 func (r *stepModelsLive) awaitStopRecordedLocally() {
 	r.t.Helper()
-	var deadline time.Time
 	for _, stop := range r.stops {
-		if at := stop.clock.Add(stepModelsLocalStopBound); at.After(deadline) {
-			deadline = at
-		}
-	}
-	if r.deadline.Before(deadline) {
-		deadline = r.deadline
-	}
-	ended := map[string]time.Time{}
-	testwait.Holds(time.Until(deadline), 50*time.Millisecond, func() bool {
+		end := r.localEnds[stop.issue.name]
+		<-end.done
 		r.reportWatches(false)
-		for _, stop := range r.stops {
-			if _, seen := ended[stop.issue.name]; seen {
-				continue
-			}
-			at, recorded := r.localStopEnd(stop)
-			answered := time.Now()
-			if recorded && answered.Before(stop.clock.Add(stepModelsLocalStopBound)) {
-				ended[stop.issue.name] = at
-			}
+		if why := stepModelsLocalStopJudged(stop, end); why != "" {
+			r.fails("the stop's local end", "%s", why)
 		}
-		return len(ended) == len(r.stops)
-	})
-	for _, stop := range r.stops {
-		at, recorded := ended[stop.issue.name]
-		if !recorded {
-			r.fails("the stop's local end", "within %s of the stop request at %s, no read of the daemon's own store answered with an end of launch %d of %s's attempt %s bound to session %s",
-				stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
-		}
-		if at.Before(stop.asked) || at.After(stop.asked.Add(stepModelsLocalStopBound)) {
-			r.fails("the stop's local end", "the daemon's own store records the end of launch %d of %s's attempt %s at %s; want an end within %s after the stop request at %s",
-				stop.launch, stop.issue.key, stop.attempt, at.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
-		}
-		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request; no outbox sweep stands between the stop and that record",
-			stop.launch, stop.issue.key, stop.attempt, at.Sub(stop.asked).Round(time.Millisecond))
+		r.note("the daemon's own store records the end of launch %d of %s's stopped attempt %s %s after the stop request, and a read found it %s after the stop; no outbox sweep stands between the stop and that record",
+			stop.launch, stop.issue.key, stop.attempt, end.at.Sub(stop.asked).Round(time.Millisecond), end.answered.Sub(stop.clock).Round(time.Millisecond))
 	}
 }
 
-func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
-	r.t.Helper()
-	var ended *time.Time
-	if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select execution_ended_at from task_agent_launches
-			where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
-			stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
-	}); err != nil {
-		r.fails("the stop's local end", "read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
-			stop.launch, stop.issue.key, stop.attempt, stop.session, err)
+// stepModelsLocalEnd is what the reads of the daemon's own store found of a stopped launch's end:
+// the end it records, and when the first read that found it answered.
+type stepModelsLocalEnd struct {
+	done     chan struct{}
+	at       time.Time
+	answered time.Time
+	recorded bool
+	err      error
+}
+
+// watchLocalEnd reads the daemon's own store for the end of the launch a stop named from the
+// moment of that stop, so the other issue's later stop does not delay the read of this one.
+func (r *stepModelsLive) watchLocalEnd(stop stepModelsStop) {
+	if r.localEnds == nil {
+		r.localEnds = map[string]*stepModelsLocalEnd{}
 	}
-	if ended == nil {
-		return time.Time{}, false
+	deadline := stop.clock.Add(stepModelsLocalStopBound)
+	if r.deadline.Before(deadline) {
+		deadline = r.deadline
 	}
-	return *ended, true
+	st := r.st
+	r.localEnds[stop.issue.name] = stepModelsWatchLocalEnd(deadline, func(ctx context.Context) (time.Time, bool, error) {
+		var ended *time.Time
+		err := store.TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `select execution_ended_at from task_agent_launches
+				where issue = $1 and attempt = $2::uuid and launch = $3 and session = $4`,
+				stop.issue.key, stop.attempt, int64(stop.launch), stop.session).Scan(&ended)
+		})
+		if err != nil || ended == nil {
+			return time.Time{}, false, err
+		}
+		return *ended, true, nil
+	})
+}
+
+// stepModelsWatchLocalEnd reads until a read finds the end or the deadline passes. A read that the
+// deadline cut found no end; any other failed read is the watch's error.
+func stepModelsWatchLocalEnd(deadline time.Time, read func(context.Context) (time.Time, bool, error)) *stepModelsLocalEnd {
+	end := &stepModelsLocalEnd{done: make(chan struct{})}
+	go func() {
+		defer close(end.done)
+		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+		defer cancel()
+		for {
+			at, recorded, err := read(ctx)
+			answered := time.Now()
+			switch {
+			case err != nil && ctx.Err() == nil:
+				end.err = err
+				return
+			case err == nil && recorded:
+				end.at, end.answered, end.recorded = at, answered, true
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
+	return end
+}
+
+// stepModelsLocalStopJudged says what is wrong with the daemon's own record of a stopped launch's
+// end, judged by the first read that found it: no read within the bound of the stop found it, or
+// the end it records is not within the bound after the stop request.
+func stepModelsLocalStopJudged(stop stepModelsStop, end *stepModelsLocalEnd) string {
+	switch {
+	case end.err != nil:
+		return fmt.Sprintf("read the daemon's own record of launch %d of %s's attempt %s bound to session %s: %v",
+			stop.launch, stop.issue.key, stop.attempt, stop.session, end.err)
+	case !end.recorded || !end.answered.Before(stop.clock.Add(stepModelsLocalStopBound)):
+		return fmt.Sprintf("within %s of the stop request at %s, no read of the daemon's own store answered with an end of launch %d of %s's attempt %s bound to session %s",
+			stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano), stop.launch, stop.issue.key, stop.attempt, stop.session)
+	case end.at.Before(stop.asked) || end.at.After(stop.asked.Add(stepModelsLocalStopBound)):
+		return fmt.Sprintf("the daemon's own store records the end of launch %d of %s's attempt %s at %s; want an end within %s after the stop request at %s",
+			stop.launch, stop.issue.key, stop.attempt, end.at.UTC().Format(time.RFC3339Nano), stepModelsLocalStopBound, stop.asked.Format(time.RFC3339Nano))
+	}
+	return ""
 }
 
 func (r *stepModelsLive) awaitStopEnded() {
@@ -2470,9 +2550,17 @@ func (r *stepModelsLive) scriptedRecords() {
 	}
 }
 
-// stepModelsTesterGate holds each tester attempt to the implementer report it tests: attempt k
-// starts only after the driver released the implementer's report k.
+// stepModelsTesterGate holds each tester attempt to the implementer report it tests: Dispatch
+// accepted the implementer's report k after the driver released it, and the tester's attempt k
+// started after that acceptance. `dispatch steps` prints a reported attempt's end as the time of
+// its report's workflow.report.accepted event, so both times are Dispatch's.
 func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
+	accepted := map[int]string{}
+	for _, line := range lines {
+		if line.kind == "step" && line.role == string(claim.RoleImplementer) && (line.result == "passed" || line.result == "failed") {
+			accepted[line.attempt] = line.ended
+		}
+	}
 	held := 0
 	for _, line := range lines {
 		if line.kind != "step" || line.role != string(claim.RoleTester) {
@@ -2481,13 +2569,26 @@ func stepModelsTesterGate(lines []stepLine, released []time.Time) string {
 		if line.attempt < 1 || line.attempt > len(released) {
 			return fmt.Sprintf("the tester's attempt %d has no implementer report before it: the driver released %d", line.attempt, len(released))
 		}
+		ended, reported := accepted[line.attempt]
+		if !reported {
+			return fmt.Sprintf("the tester's attempt %d has no implementer report that Dispatch accepted before it", line.attempt)
+		}
+		acceptance, err := time.Parse(time.RFC3339Nano, ended)
+		if err != nil {
+			return fmt.Sprintf("Dispatch accepted the implementer's report %d at %q: %v", line.attempt, ended, err)
+		}
 		started, err := time.Parse(time.RFC3339Nano, line.started)
 		if err != nil {
 			return fmt.Sprintf("the tester's attempt %d starts at %q: %v", line.attempt, line.started, err)
 		}
-		if !started.After(released[line.attempt-1]) {
-			return fmt.Sprintf("the tester's attempt %d started at %s, before the driver released the implementer's report %d at %s",
-				line.attempt, started.UTC().Format(time.RFC3339Nano), line.attempt, released[line.attempt-1].UTC().Format(time.RFC3339Nano))
+		release := released[line.attempt-1]
+		if !acceptance.After(release) {
+			return fmt.Sprintf("Dispatch accepted the implementer's report %d at %s, before the driver released it at %s",
+				line.attempt, acceptance.UTC().Format(time.RFC3339Nano), release.UTC().Format(time.RFC3339Nano))
+		}
+		if !started.After(acceptance) {
+			return fmt.Sprintf("the tester's attempt %d started at %s, before Dispatch accepted the implementer's report %d at %s",
+				line.attempt, started.UTC().Format(time.RFC3339Nano), line.attempt, acceptance.UTC().Format(time.RFC3339Nano))
 		}
 		held++
 	}
@@ -2731,14 +2832,104 @@ func TestStepModelsChecksCatchARetiredRecordAndAnEarlyTester(t *testing.T) {
 	tester := func(attempt int, started time.Time) stepLine {
 		return stepLine{kind: "step", role: string(claim.RoleTester), attempt: attempt, started: started.Format(time.RFC3339Nano)}
 	}
-	if why := stepModelsTesterGate([]stepLine{tester(1, base.Add(time.Second)), tester(2, base.Add(3*time.Second))}, released); why != "" {
-		t.Errorf("each tester attempt started after its implementer report, and the gate check says %q, want no fault", why)
+	implementer := func(attempt int, result string, ended time.Time) stepLine {
+		return stepLine{kind: "step", role: string(claim.RoleImplementer), attempt: attempt, result: result, ended: ended.Format(time.RFC3339Nano)}
 	}
-	if why := stepModelsTesterGate([]stepLine{tester(1, base.Add(time.Second)), tester(2, base.Add(1500*time.Millisecond))}, released); why == "" {
+	reports := []stepLine{implementer(1, "passed", base.Add(500*time.Millisecond)), implementer(2, "passed", base.Add(2500*time.Millisecond)),
+		implementer(3, "stopped", base.Add(4*time.Second))}
+	gate := func(testers ...stepLine) string {
+		return stepModelsTesterGate(append(slices.Clone(reports), testers...), released)
+	}
+	if why := gate(tester(1, base.Add(time.Second)), tester(2, base.Add(3*time.Second))); why != "" {
+		t.Errorf("each tester attempt started after Dispatch accepted its implementer report, and the gate check says %q, want no fault", why)
+	}
+	if why := gate(tester(1, base.Add(time.Second)), tester(2, base.Add(2200*time.Millisecond))); why == "" {
+		t.Error("the tester's attempt 2 started after the driver released the implementer's report 2 but before Dispatch accepted it, and the gate check found no fault")
+	}
+	if why := gate(tester(1, base.Add(time.Second)), tester(2, base.Add(1500*time.Millisecond))); why == "" {
 		t.Error("the tester's attempt 2 started before the implementer's report 2, and the gate check found no fault")
 	}
-	if why := stepModelsTesterGate(nil, released); why == "" {
+	if why := stepModelsTesterGate([]stepLine{implementer(1, "passed", base.Add(-time.Second)), tester(1, base.Add(time.Second))}, released); why == "" {
+		t.Error("Dispatch accepted the implementer's report 1 before the driver released it, and the gate check found no fault")
+	}
+	if why := stepModelsTesterGate([]stepLine{implementer(1, "stopped", base.Add(500*time.Millisecond)), tester(1, base.Add(time.Second))}, released); why == "" {
+		t.Error("the tester's attempt 1 has no implementer report that Dispatch accepted, and the gate check found no fault")
+	}
+	if why := gate(); why == "" {
 		t.Error("the records hold no tester attempt, and the gate check found no fault")
+	}
+}
+
+func TestStepModelsBoundsStopReadsAndCalls(t *testing.T) {
+	base := time.Now()
+	stop := stepModelsStop{issue: &stepModelsIssue{key: "SM-1"}, attempt: "a1", launch: 1, session: "s1", asked: base.UTC(), clock: base}
+	found := func(at, answered time.Duration) *stepModelsLocalEnd {
+		return &stepModelsLocalEnd{at: base.Add(at), answered: base.Add(answered), recorded: true}
+	}
+	if why := stepModelsLocalStopJudged(stop, found(300*time.Millisecond, 600*time.Millisecond)); why != "" {
+		t.Errorf("a read 600ms after the stop found its end, recorded 300ms after the stop, and the judgement says %q, want no fault however late the other issue's stop comes", why)
+	}
+	if why := stepModelsLocalStopJudged(stop, found(300*time.Millisecond, stepModelsLocalStopBound+time.Second)); why == "" {
+		t.Errorf("the first read that found the end answered %s after the stop, and the judgement found no fault", stepModelsLocalStopBound+time.Second)
+	}
+	if why := stepModelsLocalStopJudged(stop, found(-time.Second, 600*time.Millisecond)); why == "" {
+		t.Error("the daemon's store records the end 1s before the stop request, and the judgement found no fault")
+	}
+	if why := stepModelsLocalStopJudged(stop, found(stepModelsLocalStopBound+time.Second, 600*time.Millisecond)); why == "" {
+		t.Errorf("the daemon's store records the end %s after the stop request, and the judgement found no fault", stepModelsLocalStopBound+time.Second)
+	}
+	if why := stepModelsLocalStopJudged(stop, &stepModelsLocalEnd{}); why == "" {
+		t.Error("no read found the end, and the judgement found no fault")
+	}
+	if why := stepModelsLocalStopJudged(stop, &stepModelsLocalEnd{err: errors.New("the store refused the read")}); why == "" {
+		t.Error("the read of the daemon's store failed, and the judgement found no fault")
+	}
+
+	reads := 0
+	third := stepModelsWatchLocalEnd(time.Now().Add(5*time.Second), func(context.Context) (time.Time, bool, error) {
+		reads++
+		return base, reads == 3, nil
+	})
+	<-third.done
+	if !third.recorded || reads != 3 || !third.at.Equal(base) || third.err != nil {
+		t.Errorf("a watch whose third read finds the end reads recorded %t after %d reads, at %s, error %v; want it recorded at %s after 3 reads",
+			third.recorded, reads, third.at, third.err, base)
+	}
+	watched := time.Now()
+	never := stepModelsWatchLocalEnd(watched.Add(200*time.Millisecond), func(context.Context) (time.Time, bool, error) {
+		return time.Time{}, false, nil
+	})
+	<-never.done
+	if took := time.Since(watched); never.recorded || never.err != nil || took > 2*time.Second {
+		t.Errorf("a watch that never finds the end reads recorded %t, error %v, and ended %s after it began; want neither, by its deadline 200ms on",
+			never.recorded, never.err, took)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/hangs" {
+			<-request.Context().Done()
+			return
+		}
+		_, _ = io.WriteString(w, "answered")
+	}))
+	defer server.Close()
+	client := &http.Client{Timeout: 10 * time.Second, Transport: stepModelsBudgetTransport{deadline: time.Now().Add(time.Second), next: http.DefaultTransport}}
+	response, err := client.Get(server.URL + "/answers")
+	if err != nil {
+		t.Fatalf("a request inside the budget: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil || string(body) != "answered" {
+		t.Errorf("a request inside the budget read %q, error %v; want %q", body, err, "answered")
+	}
+	asked := time.Now()
+	if response, err := client.Get(server.URL + "/hangs"); err == nil {
+		response.Body.Close()
+		t.Error("a request that the server never answers returned an answer")
+	}
+	if took := time.Since(asked); took > 3*time.Second {
+		t.Errorf("a request that the server never answers returned %s after it was asked; want it cut at the budget, less than 1s on, not at the client's timeout of 10s", took.Round(time.Millisecond))
 	}
 }
 
