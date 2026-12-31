@@ -312,7 +312,6 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 		if err := blockers.Reconcile(asked, tx, w.records, w.dispatchProject, mirrored); err != nil {
 			return err
 		}
-		w.admission.RefreshHeldListings(listed)
 		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
 		// record.CatchesUp reads (workflow.derivedStanding).
 		ready := retained
