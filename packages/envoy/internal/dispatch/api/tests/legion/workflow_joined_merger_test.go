@@ -2020,7 +2020,6 @@ func mergeJoinedFixtureMain(t *testing.T, h *mergewindowtest.Harness, work, join
 		if got := git("show", ":"+runnerPath); got != wantRunner {
 			t.Fatalf("clean merge stages %q for %s, want %q before the extra edit", got, runnerPath, wantRunner)
 		}
-		// "extra edit" edits the runner in the merge, after its review; "plain" merges main alone.
 		if change == "extra edit" {
 			wantRunner = "runner edited in the merge"
 			if err := os.WriteFile(filepath.Join(work, runnerPath), []byte(wantRunner+"\n"), 0o644); err != nil {
