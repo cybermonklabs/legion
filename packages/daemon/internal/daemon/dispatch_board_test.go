@@ -84,6 +84,9 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	refusesListings   bool
+	historyAfterRead  map[string]int64
+	historyRead       map[string]bool
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
@@ -122,6 +125,7 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -433,6 +437,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/events" &&
 		(req.URL.Query().Has("after") || req.URL.Query().Has("ids")) {
+		b.mu.Lock()
+		refused := !req.URL.Query().Has("ids") && b.historyRefusedLocked(key)
+		b.mu.Unlock()
+		if refused {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		b.serveIssueEvents(key, req, w)
 		return
 	}
@@ -665,6 +676,10 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.refusesListings && req.URL.Query().Has("project") {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	listed := make([]map[string]any, 0, len(b.issues))
 	query := req.URL.Query()
 	statuses := query["status"]
@@ -1500,6 +1515,9 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	}
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
+	if b.historyAfterRead[key] == id {
+		b.historyRead[key] = true
+	}
 	stored, ok := b.events[key][id]
 	if !ok {
 		stored, ok = b.filledEventLocked(key, id)
@@ -1740,6 +1758,31 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 	b.refusesWorkflow[key] = refuse
 }
 
+func (b *liveDispatch) refuseProjectListings(refuse bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusesListings = refuse
+}
+
+func (b *liveDispatch) refuseHistoryUntilReadLocked(key string, id int64) {
+	if b.historyAfterRead == nil {
+		b.historyAfterRead, b.historyRead = map[string]int64{}, map[string]bool{}
+	}
+	b.historyAfterRead[key] = id
+	delete(b.historyRead, key)
+}
+
+func (b *liveDispatch) historyRefusedLocked(key string) bool {
+	_, gated := b.historyAfterRead[key]
+	return gated && !b.historyRead[key]
+}
+
+func (b *liveDispatch) openHistory(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.historyAfterRead, key)
+}
+
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
 // /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
 // DELETE of the same path retires it.
@@ -1928,6 +1971,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
