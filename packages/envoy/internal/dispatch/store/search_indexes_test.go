@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -291,7 +292,7 @@ func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *test
 		t.Fatal(err)
 	}
 	_, err = builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
-	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("the build while a writer holds search_items answered %v; want a statement timeout (57014)", err)
 	}
 	if err := holding.Rollback(ctx); err != nil {

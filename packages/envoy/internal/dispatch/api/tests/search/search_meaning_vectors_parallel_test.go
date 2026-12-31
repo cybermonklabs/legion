@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -312,8 +314,7 @@ func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 		if _, err := tx.Exec(ctx, failing); err == nil {
 			t.Fatalf("%s ran, so it fails nothing", failing)
 		}
-		var pgErr *pgconn.PgError
-		if _, err := tx.Exec(ctx, "select 1"); !errors.As(err, &pgErr) || pgErr.Code != "25P02" {
+		if _, err := tx.Exec(ctx, "select 1"); !store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) {
 			t.Errorf("after the failed export the transaction's next statement answered %v, want SQLSTATE 25P02", err)
 		}
 	})
