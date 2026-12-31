@@ -146,7 +146,7 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 }
 
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack, lost bool) {
-	if cfg.edge != nil || (cfg.private == nil && cfg.consumerGrant.knownRefused()) {
+	if cfg.edge != nil || cfg.besideDispatch {
 		return false, false
 	}
 	stopped := cfg.registry.MatchStopped(item.Topic)
