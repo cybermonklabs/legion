@@ -64,6 +64,7 @@ const records = [
 
 test("daily counts read the recorded live ask without opening the off kind or project", async () => {
   const paths: string[] = [];
+  const historyReads: (string | null)[][] = [];
   const answers = [
     {
       event: 743,
@@ -97,6 +98,21 @@ test("daily counts read the recorded live ask without opening the off kind or pr
   }));
   const result = await dailyFeedbackCounts(config, records, from, to, async (_config, path) => {
     const url = new URL(path, "https://dispatch.example.test");
+    if (url.pathname === "/api/v2/me/answers") {
+      const { searchParams } = url;
+      const session = searchParams.get("session");
+      const tokenId = searchParams.get("token_id");
+      const offset = searchParams.get("offset");
+      historyReads.push([session, tokenId, searchParams.get("limit"), offset]);
+      if (session === "judge-live" && tokenId === "token-judge-live") {
+        if (offset === "0") return { offset: 0, total: 2, limit: 200, items: [answers[3]] };
+        if (offset === "1") return { offset: 1, total: 2, limit: 200, items: [answers[0]] };
+      }
+      if (session === "judge-second" && tokenId === "other-token" && offset === "0") {
+        return { offset: 0, total: 0, limit: 200, items: [] };
+      }
+      throw new Error(`Unqualified proxy answer history: ${path}`);
+    }
     paths.push(url.pathname);
     if (url.pathname === `/api/v2/asks/${live}/my-answers`) {
       return { offset: 0, total: answers.length, limit: 200, items: answers };
@@ -124,6 +140,11 @@ test("daily counts read the recorded live ask without opening the off kind or pr
     }
     throw new Error(`Read outside the one live ask: ${path}`);
   });
+  expect(historyReads).toEqual([
+    ["judge-live", "token-judge-live", "200", "0"],
+    ["judge-live", "token-judge-live", "200", "1"],
+    ["judge-second", "other-token", "200", "0"],
+  ]);
   expect(paths.sort()).toEqual([
     "/api/v1/issues/LIVE-1/events",
     "/api/v1/me/agreements",
@@ -132,12 +153,13 @@ test("daily counts read the recorded live ask without opening the off kind or pr
   expect(result).toEqual({ agreements: 1, disagreements: 0, feedbackEventIds: [743] });
 });
 
-test("a deployed server without exact-ask history does not trigger a broader request", async () => {
+test("a deployed server without filtered history does not trigger an unfiltered read", async () => {
   const paths: string[] = [];
+  const expected =
+    "/api/v2/me/answers?session=judge-live&token_id=token-judge-live&limit=200&offset=0";
   const counts = await dailyFeedbackCounts(config, records, from, to, async (_config, path) => {
     paths.push(path);
-    if (path.startsWith(`/api/v2/asks/${live}/my-answers?`))
-      throw new Error("404 exact-ask history unavailable");
+    if (path === expected) throw new Error("404 filtered answer history unavailable");
     throw new Error(`Unexpected fallback: ${path}`);
   });
   expect(counts).toEqual({
@@ -146,13 +168,7 @@ test("a deployed server without exact-ask history does not trigger a broader req
     unreadableAskIds: [live],
     readableAskCount: 0,
   });
-  expect(paths.length).toBeGreaterThan(0);
-  expect(
-    paths.some(
-      (path) =>
-        path.includes(offProject) || path.includes(offKind) || path.startsWith("/api/v1/me/answers")
-    )
-  ).toBe(false);
+  expect(paths).toEqual([expected]);
 });
 
 test("no eligible confirmed Dispatch acts give zero feedback with no source reads", async () => {
@@ -171,7 +187,8 @@ test("no eligible confirmed Dispatch acts give zero feedback with no source read
 function readAgreement(askId: string, eventId: number, judge: string, time: string, path: string) {
   const url = new URL(path, "https://dispatch.example.test");
   const page = { offset: 0, total: 1, limit: 200 };
-  if (url.pathname === `/api/v2/asks/${askId}/my-answers`) {
+  const filtered = `/api/v2/me/answers?session=${judge}&token_id=token-${judge}&limit=200&offset=0`;
+  if (path === filtered || url.pathname === `/api/v2/asks/${askId}/my-answers`) {
     return {
       ...page,
       items: [
@@ -194,6 +211,7 @@ function readAgreement(askId: string, eventId: number, judge: string, time: stri
       ],
     };
   }
+  if (url.pathname === "/api/v2/me/answers") return { ...page, total: 0, items: [] };
   if (url.pathname === "/api/v1/me/agreements" && url.searchParams.get("ask") === askId) {
     return { ...page, rows: [{ ask_id: askId, answer_event_id: eventId, agreed_at: time }] };
   }
@@ -234,6 +252,10 @@ test("a failed scoped ask read is reported without dropping feedback on another 
     async (_config, path) => {
       if (path.startsWith(`/api/v2/asks/${live}/my-answers?`))
         throw new Error("the first ask's history is briefly unavailable");
+      if (
+        new URL(path, "https://dispatch.example.test").searchParams.get("session") === "judge-live"
+      )
+        return readAgreement(live, 743, "judge-live", agreedAt, path);
       return readAgreement(readable, 881, "judge-readable", agreedAt, path);
     }
   );
@@ -241,6 +263,33 @@ test("a failed scoped ask read is reported without dropping feedback on another 
     agreements: 1,
     disagreements: 0,
     feedbackEventIds: [881],
+    unreadableAskIds: [live],
+    readableAskCount: 1,
+  });
+});
+
+test("a failed global page for one ask leaves a sibling with the same sender readable", async () => {
+  const sibling = "01930000-0000-7000-8000-000000000025";
+  let historyReads = 0;
+  const result = await dailyFeedbackCounts(
+    config,
+    [
+      act(live, "LIVE", "questions", "judge-live", 743),
+      act(sibling, "LIVE", "questions", "judge-live", 882),
+    ],
+    from,
+    to,
+    async (_config, path) => {
+      if (path.startsWith("/api/v2/me/answers?") && ++historyReads === 1)
+        throw new Error("the first ask's global history read failed");
+      return readAgreement(sibling, 882, "judge-live", agreedAt, path);
+    }
+  );
+  expect(historyReads).toBe(2);
+  expect(result).toEqual({
+    agreements: 1,
+    disagreements: 0,
+    feedbackEventIds: [882],
     unreadableAskIds: [live],
     readableAskCount: 1,
   });

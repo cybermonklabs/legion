@@ -54,8 +54,11 @@ if (command === 'artifact' || (path === '/api/v1/issues/TEST-7/artifacts' && wri
   state.comments.push({id:'failure-comment', body:await Bun.stdin.text()});
   save();
   print({id:'failure-comment'});
-} else if (path.startsWith('/api/v2/asks/${feedbackAsk}/my-answers?') &&
-           flag('--expect-owner') === 'owner@example.test') {
+} else if (
+  (path === '/api/v2/me/answers?session=fixture-judge&token_id=fixture-token-id&limit=200&offset=0' ||
+   path === '/api/v2/asks/${feedbackAsk}/my-answers?limit=200&offset=0') &&
+  flag('--expect-owner') === 'owner@example.test'
+) {
   state.feedbackReads = (state.feedbackReads ?? 0) + 1;
   save();
   if (state.feedback) {

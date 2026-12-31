@@ -69,6 +69,8 @@ function inbox({
   eventId = repairedEventId,
   act = { session, token_id: tokenId, session_proven: true } as object | null,
   replaced = false,
+  historyAskId = askId,
+  presentInHistory = true,
 } = {}): DispatchRead {
   const answer = { user: owner, at: repairedAt, selected: ["Green"], text: null, act };
   const newer = { user: owner, at: changedAt, selected: ["Blue"], text: null };
@@ -86,12 +88,16 @@ function inbox({
     answer: saved,
     current,
   });
-  const items = [row(eventId, answer, !replaced)];
-  if (replaced) items.unshift(row(changedEventId, newer, true));
+  const original = row(eventId, answer, !replaced);
+  const items = replaced ? [row(changedEventId, newer, true)] : [original];
   const rows = [
     { ask_id: askId, answer_event_id: eventId, answer_at: repairedAt, agreed_at: agreedAt },
   ];
   return async (_config, path) => {
+    if (path === `/api/v2/me/answers?session=${session}&token_id=${tokenId}&limit=200&offset=0`) {
+      const history = presentInHistory ? [{ ...original, ask_id: historyAskId }] : [];
+      return { items: history, limit: 200, offset: 0, total: history.length };
+    }
     if (path === `/api/v2/asks/${askId}/my-answers?limit=200&offset=0`) {
       return { items, limit: 200, offset: 0, total: items.length };
     }
@@ -142,10 +148,12 @@ test("an owner replacement supersedes the repaired answer's plus one", async () 
 });
 
 test.each([
+  ["a different ask", { historyAskId: "01930000-0000-7000-8000-000000000033" }],
   ["a different source event", { eventId: 745 }],
   ["a different token", { act: { session, token_id: "another-token", session_proven: true } }],
   ["a different session", { act: { session: "another-worker", token_id: tokenId } }],
   ["absent source attribution", { act: null }],
+  ["an event absent from filtered history", { presentInHistory: false }],
 ] as const)("repair feedback ignores %s", async (_label, options) => {
   const { attempt, repaired } = repairRows();
   expect(await dailyFeedbackCounts(config, [attempt, repaired], from, to, inbox(options))).toEqual(

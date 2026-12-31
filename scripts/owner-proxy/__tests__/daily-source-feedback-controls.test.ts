@@ -67,7 +67,11 @@ test("an unattributed confirmed ask leaves the exact Inbox count available", asy
     new Date("2026-11-05T03:00:00Z"),
     now,
     async (_config, path) => {
-      if (path === `/api/v2/asks/${askId}/my-answers?limit=200&offset=0`)
+      if (
+        path ===
+          `/api/v2/me/answers?session=${repairAct.session}&token_id=${repairAct.token_id}&limit=200&offset=0` ||
+        path === `/api/v2/asks/${askId}/my-answers?limit=200&offset=0`
+      )
         return {
           items: [
             {

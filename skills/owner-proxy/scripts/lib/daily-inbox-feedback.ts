@@ -8,6 +8,8 @@ import {
   type DispatchDisagreement,
   readDispatchAskFeedback,
 } from "./dispatch-feedback.ts";
+import { feedbackActor, readAct } from "./dispatch-feedback-act.ts";
+import { type JsonObject, object, readOffsetRows } from "./dispatch-feedback-read.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field } from "./json.ts";
 
@@ -69,16 +71,50 @@ export async function dailyFeedbackCounts(
     asks.set(id, senders);
   }
   const readOwner = (path: string) => read(config, path);
+  const histories = new Map<string, JsonObject[]>();
   const counts = { agreements: 0, disagreements: 0 };
   const feedbackEventIds: number[] = [];
   const unreadableAskIds: string[] = [];
   for (const [id, proxySenders] of asks) {
     let entries: (DispatchAgreement | DispatchDisagreement)[];
     try {
+      const verifiedSenders: typeof proxySenders = [];
+      const originals: JsonObject[] = [];
+      for (const sender of proxySenders) {
+        const { session, tokenId, eventId } = sender;
+        const key = JSON.stringify([session, tokenId]);
+        let history = histories.get(key);
+        if (!history) {
+          history = await readOffsetRows(
+            readOwner,
+            "/api/v2/me/answers",
+            { session, token_id: tokenId },
+            "items"
+          );
+          histories.set(key, history);
+        }
+        const original = history.find((row) => {
+          if (row.kind !== "answer" || row.ask_id !== id || row.event_id !== eventId) return false;
+          const answer = object(row.answer, "proxy answer");
+          return (
+            feedbackActor(
+              answer.user,
+              readAct(answer.act),
+              { owner: config.owner.email, proxySenders: [sender] },
+              { eventId }
+            ) === "proxy"
+          );
+        });
+        if (!original) continue;
+        originals.push(original);
+        verifiedSenders.push(sender);
+      }
+      if (originals.length === 0) continue;
       entries = await readDispatchAskFeedback(
         readOwner,
-        { owner: config.owner.email, proxySenders },
-        [id]
+        { owner: config.owner.email, proxySenders: verifiedSenders },
+        [id],
+        originals
       );
     } catch {
       unreadableAskIds.push(id);

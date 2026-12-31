@@ -14,6 +14,7 @@ import {
   type DispatchRead,
   instant,
   integer,
+  type JsonObject,
   object,
   readDismissedRows,
   readOffsetRows,
@@ -55,7 +56,8 @@ export type DispatchFeedback =
 export async function readDispatchAskFeedback(
   read: DispatchRead,
   sources: DispatchFeedbackSources,
-  askIds: readonly string[]
+  askIds: readonly string[],
+  proxyAnswers: readonly JsonObject[] = []
 ): Promise<(DispatchAgreement | DispatchDisagreement)[]> {
   const feedback: (DispatchAgreement | DispatchDisagreement)[] = [];
   for (const askId of new Set(askIds)) {
@@ -69,7 +71,14 @@ export async function readDispatchAskFeedback(
     if ([...answers, ...agreements].some((row) => row.ask_id !== askId)) {
       throw new Error(`Dispatch returned feedback outside ask ${askId}`);
     }
-    feedback.push(...(await readAnswerFeedback(read, answers, agreements, sources)));
+    const originals = new Map(
+      proxyAnswers.filter((row) => row.ask_id === askId).map((row) => [row.event_id, row])
+    );
+    const history = [
+      ...originals.values(),
+      ...answers.filter((row) => !originals.has(row.event_id)),
+    ];
+    feedback.push(...(await readAnswerFeedback(read, history, agreements, sources)));
   }
   return newestFirst(feedback);
 }
