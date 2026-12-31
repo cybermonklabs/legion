@@ -42,6 +42,7 @@ const (
 	jobGitHubSnippetEvictions
 	jobCommentListWarm
 	jobEmbedderKeepWarm
+	jobSocketAccessRefresh
 	jobSchemaAdmission
 	jobGitHubRateReading
 	jobHorizonObserver
@@ -101,6 +102,7 @@ const (
 	jobEventStoreMigrations
 	jobBootRepairs
 	jobCIIntake
+	jobChangePlanner
 )
 
 const (
@@ -133,6 +135,7 @@ var jobs = [...]struct {
 	jobGitHubSnippetEvictions:         {"GitHub snippet evictions", apiRole, nil, nil},
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobEmbedderKeepWarm:               {"embedder keep-warm", apiRole, nil, nil},
+	jobSocketAccessRefresh:            {"socket access refresh", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
 	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
@@ -192,6 +195,7 @@ var jobs = [...]struct {
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
+	jobChangePlanner:                  {"change planner", apiRole, nil, nil},
 }
 
 func leaseCallersOf(set roles.Set) []string {
