@@ -224,6 +224,8 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 		armed, failed time.Time
 		answered      string
 		failures      int
+		lastErr       error
+		capped        bool
 	)
 	for {
 		var at time.Time
@@ -231,8 +233,15 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 			eventID := due.eventID(w.dispatchProject, w.bootID)
 			if eventID != answered {
 				at = due.ended.Add(due.rest)
-				if retry := failed.Add(due.rest); failures > 0 && retry.After(at) {
-					at = retry
+				if failures > 0 {
+					wait := owedPassBackoff(due.rest, failures)
+					if wait >= owedPassBackoffCap && !capped {
+						capped = true
+						w.log.Error(owedPassCappedLine, "error", lastErr, "failures", failures, "every", owedPassBackoffCap)
+					}
+					if retry := failed.Add(wait); retry.After(at) {
+						at = retry
+					}
 				}
 				if !at.After(o.clock.Now()) {
 					timer.Stop()
@@ -242,14 +251,19 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 						if ctx.Err() != nil {
 							return
 						}
-						failures++
+						failures, lastErr = failures+1, err
 						failed = o.clock.Now()
 						if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 							o.failedApply(began, failed)
 						}
-						w.log.Warn("admission: the owed pass failed; the pass stays owed", "error", err, "failures", failures)
+						if failures == 1 {
+							w.log.Warn(owedPassFailedLine, "error", err, "failures", failures)
+						}
 					} else {
-						answered, failures = eventID, 0
+						if failures > 0 {
+							w.log.Info(owedPassRecoveredLine, "failures", failures)
+						}
+						answered, failures, lastErr, capped = eventID, 0, nil, false
 					}
 					continue
 				}
@@ -270,4 +284,31 @@ func (w *workflowRuntime) wakeForOwedPasses(ctx context.Context) {
 			armed = time.Time{}
 		}
 	}
+}
+
+// owedPassBackoffCap is the longest wait between tries of an owed pass that keeps failing. The loop keeps trying at it,
+// since the pass stays owed. INFRA-3570 v193 names no bound for the owed pass; this takes the pattern of R49 (retries on
+// a growing delay to a cap) and R39 (a delay that grows to at most five minutes).
+const owedPassBackoffCap = 5 * time.Minute
+
+const (
+	owedPassFailedLine    = "admission: the owed pass failed; the pass stays owed"
+	owedPassCappedLine    = "admission: the owed pass keeps failing; it tries again every five minutes until a try applies"
+	owedPassRecoveredLine = "admission: the owed pass applied again after failing"
+)
+
+// owedPassBackoff is the wait after the last of failures in a row: the rest, doubled for each failure before it, up to
+// owedPassBackoffCap, or the rest where that is longer.
+func owedPassBackoff(rest time.Duration, failures int) time.Duration {
+	wait := rest
+	for range failures - 1 {
+		if wait >= owedPassBackoffCap {
+			break
+		}
+		wait *= 2
+	}
+	if wait > owedPassBackoffCap {
+		return max(owedPassBackoffCap, rest)
+	}
+	return wait
 }
