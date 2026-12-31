@@ -31,7 +31,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			name, maxAge = "expired copy", 100*time.Millisecond
 		}
 		t.Run(name, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			ctx := testwait.Context(t)
 			js := rig.harness.client.JS()
 			if _, err := js.AddStream(&natsgo.StreamConfig{
@@ -82,6 +82,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
 			other := startSessionStandIn(t, rig.url, wildcard, answerDone)
 			rig.subscribe(t, consumerRegistration(wildcard, "resume", contracts.LegacyAgentSubject(wildcard), "notifications.github.acme.widgets.>"))
+			rig.relays.setOwned(true)
 			initial := client.receive(t, 1)[0]
 			isReceipt := func(got relayedFrame) bool {
 				return got.seq == receiptSeq && got.item.Topic == receipt.Topic && got.item.Source == receipt.Source &&
@@ -147,11 +148,13 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 		name, renames string
 		seq           uint64
 		ok            bool
+		doubled       string
 	}{
-		{"configured alias", "acme/old-widgets=acme/widgets", copy.Sequence, true},
-		{"unconfigured alias", "", copy.Sequence, false},
-		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false},
-		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, false},
+		{"configured alias", "acme/old-widgets=acme/widgets", copy.Sequence, true, ""},
+		{"configured alias with a topic in another case", "acme/old-widgets=acme/widgets", copy.Sequence, true, "notifications.team.a"},
+		{"unconfigured alias", "", copy.Sequence, false, ""},
+		{"different alias target", "acme/old-widgets=acme/else", copy.Sequence, false, ""},
+		{"another repository at the referenced sequence", "acme/old-widgets=acme/widgets", third.Sequence, false, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			renames, err := ghrename.Parse(row.renames)
@@ -163,7 +166,11 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ref := store(contracts.GitHubCICopyReference(delivery, receipt))
+			reference := contracts.GitHubCICopyReference(delivery, receipt)
+			ref := store(reference)
+			if row.doubled != "" {
+				ref.Data = withKeyAfter(t, reference, "Topic", row.doubled)
+			}
 			got, ok, err := relays.resolveCICopy(ctx, "ses_test", bus.SessionMessage{Subject: ref.Subject, Data: ref.Data, StoredAt: ref.Time})
 			if err != nil || ok != row.ok {
 				t.Fatalf("resolved=%t err=%v, want resolved=%t", ok, err, row.ok)
@@ -201,7 +208,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 	)
 	for _, row := range []string{"just registered", "disconnected", "live-only control"} {
 		t.Run(row, func(t *testing.T) {
-			rig := newRelayRig(t)
+			rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 			js := rig.harness.client.JS()
 			for _, stream := range []natsgo.StreamConfig{
 				{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
@@ -219,7 +226,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			handler := webhook.GitHubHandler(ciLaneSecret, "@legion", "", rig.harness.client, nil,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) {}),
+				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) (int64, error) { return testCopyEpoch(t, js), nil }),
 				webhook.WithCISessionFollowers(registered))
 			self := contracts.LegacyAgentSubject(session)
 			registerFollowedSession(t, rig.sessionConsumerRig, session, "before-webhook", self, filter)
@@ -253,6 +260,7 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 			}
 			client := startSessionStandIn(t, rig.url, session, answerDone)
 			rig.subscribe(t, consumerRegistration(session, "after-webhook", self, filter))
+			rig.relays.setOwned(true)
 			first := client.receive(t, 1)[0]
 			second := client.receive(t, 1)[0]
 			if first.item.Topic != copyTopic || first.item.Payload != body || second.item.Topic != receiptTopic || second.seq <= first.seq {

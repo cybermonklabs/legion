@@ -1,9 +1,10 @@
+//go:build testhooks
+
 package store
 
 import (
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -67,51 +68,78 @@ func TestABM25BuildDefersToAMigrationRunBeforeEveryStatement(t *testing.T) {
 		t.Fatal("the bm25 index stands while a migration run holds its key")
 	}
 	free()
-	if built, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); err != nil || !slices.Equal(built, []string{index.Name}) {
+	if built, err := database.buildSearchIndexes(ctx, []SearchIndex{index}); err != nil || !slices.Equal(built, []SearchIndexBuildResult{{Name: index.Name, Outcome: SearchIndexBuilt}}) {
 		t.Fatalf("the next bm25 pass built %v (%v), want %s", built, err, index.Name)
 	}
 }
 
 func TestABM25BuildKeepsItsTableAndTheFailedMigrationNamesIt(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openTestStore(t)
-	index := searchIndexNamed(t, "search_items_bm25_comment")
-	otherTaskExec(t, database, "drop index "+index.Name)
-	release, _ := holdSnapshot(t, database)
-	answered := make(chan searchBuildAnswer, 1)
-	go func() {
-		built, err := database.buildSearchIndexes(ctx, []SearchIndex{index})
-		answered <- searchBuildAnswer{built, err}
-	}()
-	pid := awaitIndexBuildPhase(t, database, index.Name, "waiting for old snapshots")
-	migrations, err := extendedMigrations(fstest.MapFS{"29991231000999_bm25.up.sql": {Data: []byte("alter table search_items add column bm25_give_way_test integer")}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrating := database.onBounds(database.clk(), 200*time.Millisecond, time.Minute)
-	migrating.locking.RetryBudget = time.Second
-	_, err = migrating.applyPending(ctx, migrations, func(int) bool { return true })
-	if err == nil {
-		t.Fatal("the migration applied while the bm25 build held search_items")
-	}
-	for _, want := range []string{"migration 29991231000999", "could not lock", "search_items", "the bm25 index", index.Name, "nothing can end that build", "The running version goes on serving", "Start the release again"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the failed migration = %v; want %q", err, want)
-		}
-	}
-	select {
-	case answer := <-answered:
-		t.Fatalf("the bm25 build ended early: %+v", answer)
-	default:
-	}
-	if builds := indexBuilds(t, database, index.Name); builds[pid] != "waiting for old snapshots" {
-		t.Fatalf("the bm25 build is %v, want the original backend %d still building", builds, pid)
-	}
-	if err := release(); err != nil {
-		t.Fatal(err)
-	}
-	if answer := testwait.Receive(t, "the uncancelled bm25 build", answered); answer.err != nil || !slices.Contains(answer.built, index.Name) {
-		t.Fatalf("the bm25 build answered %+v, want its index built", answer)
+	const comments, asks = "search_items_bm25_comment", "search_items_bm25_ask"
+	for _, row := range []struct {
+		name     string
+		before   []string
+		building string
+		owed     []string
+	}{
+		{name: "a missing index", before: []string{"drop index " + comments}, building: comments},
+		{
+			name: "a replacement beside another index of an earlier definition",
+			before: []string{
+				"drop index " + comments, "create index " + comments + " on search_items (id)",
+				"drop index " + asks, "create index " + asks + " on search_items (id)",
+			},
+			building: searchIndexNext(comments),
+			owed:     []string{asks},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openTestStore(t)
+			for _, statement := range row.before {
+				otherTaskExec(t, database, statement)
+			}
+			release, _ := holdSnapshot(t, database)
+			answered := make(chan searchBuildAnswer, 1)
+			go func() {
+				built, err := database.buildSearchIndexes(ctx, []SearchIndex{searchIndexNamed(t, comments)})
+				answered <- searchBuildAnswer{built, err}
+			}()
+			pid := awaitIndexBuildPhase(t, database, row.building, "waiting for old snapshots")
+			var application string
+			if err := database.Pool.QueryRow(ctx, "select application_name from pg_stat_activity where pid = $1", pid).Scan(&application); err != nil || application != SearchBM25BuildApplication {
+				t.Fatalf("the bm25 build runs under %q (%v), want %q", application, err, SearchBM25BuildApplication)
+			}
+			migrations, err := extendedMigrations(fstest.MapFS{"29991231000999_bm25.up.sql": {Data: []byte("alter table search_items add column bm25_give_way_test integer")}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			migrating := database.onBounds(database.clk(), 2*time.Second, time.Minute)
+			migrating.locking.RetryBudget = 2 * time.Second
+			_, err = migrating.applyPending(ctx, migrations, func(int) bool { return true })
+			holds, ok := errors.AsType[*BM25BuildHoldsTableError](err)
+			if !ok {
+				t.Fatalf("the migration beside the bm25 build = %v, want a *BM25BuildHoldsTableError", err)
+			}
+			if holds.Version != 29991231000999 || holds.Table != "search_items" || holds.Index != row.building || holds.PID != uint32(pid) || !slices.Equal(holds.Owed, row.owed) {
+				t.Errorf("the failed migration names %+v; want version 29991231000999, search_items, %s, pid %d and still owed %q", holds, row.building, pid, row.owed)
+			}
+			select {
+			case answer := <-answered:
+				t.Fatalf("the bm25 build ended early: %+v", answer)
+			default:
+			}
+			if builds := indexBuilds(t, database, row.building); builds[pid] != "waiting for old snapshots" {
+				t.Fatalf("the bm25 build is %v, want the original backend %d still building", builds, pid)
+			}
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			want := []SearchIndexBuildResult{{Name: comments, Outcome: SearchIndexBuilt}}
+			if answer := testwait.Receive(t, "the uncancelled bm25 build", answered); answer.err != nil || !slices.Equal(answer.built, want) {
+				t.Fatalf("the bm25 build answered %+v, want %+v", answer, want)
+			}
+		})
 	}
 }

@@ -13,11 +13,11 @@ import (
 )
 
 func (s *server) readCloseMergeInclusions(ctx context.Context, issue string, expected int64) (map[workflowstore.MergeInclusion]bool, error) {
-	client := s.deps.resultsGitHub()
+	client := s.Deps.ResultsGitHubForAPI()
 	if client == nil {
 		return nil, nil
 	}
-	pool := s.deps.Store.Pool
+	pool := s.Deps.Store.Pool
 	var workflow *workflowstore.TaskWorkflow
 	if err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error

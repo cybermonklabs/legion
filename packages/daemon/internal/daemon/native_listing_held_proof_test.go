@@ -61,6 +61,14 @@ func (s *listedProofSnapshots) at(seq int64, handed bool) {
 	s.snapshot.Revision, s.snapshot.Labeled = seq, handed
 }
 
+// listedProofLog is the rig's Dispatch, which also pages each issue's stored events: the issue worker
+// reads the history between a record and the revision it takes.
+type listedProofLog struct{ *eventLogDispatch }
+
+func (d listedProofLog) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(issue, after, d.logs[issue])
+}
+
 type listedProofRig struct {
 	t     *testing.T
 	w     *workflowRuntime
@@ -70,7 +78,8 @@ type listedProofRig struct {
 
 func newListedProofRig(t *testing.T, log []json.RawMessage, child record.Issue, roots ...record.Issue) listedProofRig {
 	t.Helper()
-	w, _, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w, client, _ := writeBoard(t, "todo", child.LastDispatchSeq, log, nil)
+	w.dispatch = listedProofLog{client}
 	for _, root := range roots {
 		putOutboxIssue(t, w.pool, w.records, root)
 	}
@@ -116,7 +125,7 @@ func listedProofNotice(seq, bySeq int64) json.RawMessage {
 func (r listedProofRig) notice(seq int64) {
 	r.t.Helper()
 	hint := intake.IssueHint{Issue: writeChild, Kind: intake.StopReachedEventType, Event: 1000 + seq, Revision: seq}
-	if err := r.queue.applyStopReached(r.t.Context(), hint); err != nil {
+	if err := r.queue.applyStopReached(r.t.Context(), hint, r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the notice at %d of the stop of %s that reached %s: %v", seq, listedProofSource, writeChild, err)
 	}
 }
@@ -248,8 +257,9 @@ func TestALabelOnlyListingLeavesAHeldChildOfALingeringTreeAsItStood(t *testing.T
 // TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook: writeChild and its sibling
 // CAPTURE-872 are held by the walk's mark of the stop of CAPTURE-860, and writeChild's notice at 3
 // is only in Dispatch's log. The first listing at 4 hands that notice to the issue worker, which
-// takes it and wakes the sibling. The second listing at 4 finds the notice taken: it offers the
-// issue worker no notice and wakes no other issue the stop holds.
+// takes it. A received notice stops only its recipient, so the sibling, which takes the stop from its
+// own notice, is not read. The second listing at 4 finds the notice taken: it offers the issue worker
+// no notice and reads no other issue the stop holds.
 func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing.T) {
 	t.Parallel()
 	const sibling = "CAPTURE-872"
@@ -271,16 +281,21 @@ func TestASecondListingOfAHeldChildOffersTheIssueWorkerNoNoticeItTook(t *testing
 	notice := writeChild + " " + intake.StopReachedEventType
 
 	r.listing(4, true)
-	wakes, offers := r.snaps.counts(sibling, notice)
-	if wakes == 0 || offers == 0 {
-		t.Fatalf("after the first listing at 4, the issue worker read %s %d times and ran %d notices of %s; want the notice at 3 run and the sibling woken",
-			sibling, wakes, offers, writeChild)
+	reads, offers := r.snaps.counts(sibling, notice)
+	var taken bool
+	if err := r.w.pool.QueryRow(t.Context(), `select exists(select 1 from processed_events where source = 'dispatch' and event_id = $1)`,
+		intake.DispatchEventID(1003)).Scan(&taken); err != nil {
+		t.Fatalf("read whether the issue worker took the notice at 3 of %s: %v", writeChild, err)
+	}
+	if offers == 0 || !taken || reads != 0 {
+		t.Fatalf("after the first listing at 4, the issue worker ran %d notices of %s, took the notice at 3: %t, and read %s %d times; want the notice at 3 run and taken, and the sibling the stop holds not read",
+			offers, writeChild, taken, sibling, reads)
 	}
 
 	r.listing(4, true)
-	if again, more := r.snaps.counts(sibling, notice); again != wakes || more != offers {
-		t.Fatalf("after the second listing at 4, the issue worker read %s %d times (%d before) and ran %d notices of %s (%d before); want no notice offered and no issue woken",
-			sibling, again, wakes, more, writeChild, offers)
+	if again, more := r.snaps.counts(sibling, notice); again != 0 || more != offers {
+		t.Fatalf("after the second listing at 4, the issue worker read %s %d times and ran %d notices of %s (%d before); want no notice offered again and the sibling the stop holds not read",
+			sibling, again, more, writeChild, offers)
 	}
 	if got := r.child(); got.StoppedBy != listedProofSource || got.LastDispatchSeq != 2 || got.Generation != 2 {
 		t.Fatalf("%s after the second listing at 4 = stopped by %q, cursor %d, generation %d; want it held by %s at generation 2 with its cursor at 2",

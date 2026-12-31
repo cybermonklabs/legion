@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -262,8 +263,9 @@ func (a HoldAnswer) String() string {
 // (githubapp.Client.CommitOnBranch with commit as its base side: `behind` and `identical` say the
 // commit holds the merge) is asked, and its answer stored in commit_holds and kept for good, a no
 // as a yes is, since two commits never change. GitHub's 422 `not_available`, a diff it cannot
-// build, is such a no, which CommitOnBranch answers as it answers `ahead`. A read that fails is
-// stored nowhere and answers HoldUnknown, so the next read asks GitHub again: a 403 or a 404 (the
+// build, and its 404 `No common ancestor between`, two unrelated histories, are each such a no, which
+// CommitOnBranch answers as it answers `ahead`. A read that fails is stored nowhere and answers
+// HoldUnknown, so the next read asks GitHub again: a 403 or any other 404 (the
 // App cannot read the repository, or the repository does not hold one of the commits) as a rate
 // limit, a 5xx or a timeout does. The repository is lowercased in the key, as branch_commits keys
 // its own (readBranchCommit), since one repository reaches here under GitHub's spelling and under
@@ -286,7 +288,7 @@ func (c *Branches) commitHolds(
 	case err == nil:
 		return holdAnswerOf(holds), nil
 	case !errors.Is(err, pgx.ErrNoRows):
-		slog.Warn("dispatch: read whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+		slog.Warn("dispatch: read whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
 	}
 	owner, repo, token, err := repositoryRead(ctx, client, repoFull)
 	if err == nil {
@@ -294,7 +296,7 @@ func (c *Branches) commitHolds(
 	}
 	if err != nil {
 		if !cannotSeeRepository(err) {
-			slog.Warn("dispatch: ask whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "error", err)
+			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge}, apirefusal.LogFields(err)...)...)
 		}
 		return HoldUnknown, err
 	}
@@ -315,7 +317,7 @@ func storeCommitHolds(ctx context.Context, pool *store.Pool, repoFull, commit, m
 		values (lower($1), $2, $3, $4, $5)
 		on conflict (repo, commit_sha, merge_sha) do nothing
 	`, repoFull, commit, merge, holds, now); err != nil {
-		slog.Warn("dispatch: record whether a commit holds a merge", "repo", repoFull, "commit", commit, "merge", merge, "holds", holds, "error", err)
+		slog.Warn("dispatch: record whether a commit holds a merge", append([]any{"repo", repoFull, "commit", commit, "merge", merge, "holds", holds}, apirefusal.LogFields(err)...)...)
 	}
 }
 

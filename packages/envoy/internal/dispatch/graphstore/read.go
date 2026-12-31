@@ -255,6 +255,59 @@ func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, er
 	return nodes, nil
 }
 
+// StandsUnder reports whether the node kind/id is the node aboveKind/aboveID or stands beneath it in
+// the issue's conversation tree, each step up being the parent TreeParentSQL names. It walks up from
+// kind/id, so it reads one parent per level of that node's own chain, and a loop already stored ends
+// the walk.
+func StandsUnder(ctx context.Context, q store.Queryer, kind, id, aboveKind, aboveID string) (bool, error) {
+	var beneath bool
+	err := q.QueryRow(ctx, standsUnderStatement, kind, id, aboveKind, aboveID).Scan(&beneath)
+	if err != nil {
+		return false, fmt.Errorf("read whether %s/%s stands under %s/%s: %w", kind, id, aboveKind, aboveID, err)
+	}
+	return beneath, nil
+}
+
+// TreeParentSQL is the query of the one node the conversation tree shows the node kind/id right
+// under, as (kind, id): for a comment that answers or replies to a comment, that comment; for a
+// comment that replies to an ask, the ask; for a message that replies to a message, that message;
+// for any other node, the node its newest current part_of names. kind and id are SQL expressions.
+func TreeParentSQL(kind, id string) string {
+	return `select above.kind, above.id from (
+		select '` + KindComment + `'::text as kind, coalesce(c.answers, c.reply_to)::text as id, false as placed, null::bigint as seq
+		from comments c where c.id = ` + treePost(kind, id, KindComment) + ` and coalesce(c.answers, c.reply_to) is not null
+		union all
+		select '` + KindAsk + `', c.ask_id::text, false, null
+		from comments c where c.id = ` + treePost(kind, id, KindComment) + `
+			and c.answers is null and c.reply_to is null and c.ask_id is not null
+		union all
+		select '` + KindMessage + `', m.in_reply_to::text, false, null
+		from messages m where m.id = ` + treePost(kind, id, KindMessage) + ` and m.in_reply_to is not null
+		union all
+		select placed.to_kind, placed.to_id, true, placed.seq from (
+			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
+		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+		) placed
+		where placed.asserted
+	) above
+	order by above.placed, above.seq desc
+	limit 1`
+}
+
+func treePost(kind, id, of string) string {
+	return `(case when ` + kind + ` = '` + of + `' then ` + id + ` end)::uuid`
+}
+
+var standsUnderStatement = `
+		with recursive walked (node_kind, node_id) as (
+			select $1::text, $2::text
+			union
+			select above.kind, above.id
+			from walked
+			cross join lateral (` + TreeParentSQL(`walked.node_kind`, `walked.node_id`) + `) above
+		)
+		select exists (select 1 from walked where node_kind = $3 and node_id = $4)`
+
 var nodesBeneathStatement = `
 		with recursive walked (node_kind, node_id) as (
 			select $1::text, $2::text
@@ -266,7 +319,7 @@ var nodesBeneathStatement = `
 	`t.to_kind in (walked.node_kind, `+AddressKindSQL("walked.node_kind", "walked.node_id")+`)
 					and t.to_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 			) placed
-			where placed.asserted
+			where placed.asserted and placed.from_kind not in ('` + KindRequirement + `', '` + KindCheck + `')
 		)
 		select ` + nodeColumns + `
 		from walked

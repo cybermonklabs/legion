@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
 		Description: "Invoke a lens on one visible node under its canonical owning issue: " +
 			"{on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from GET /api/v2/lens-kinds. " +
 			"on is a dispatch:// address or a store address, including result/<uuid> for a recorded result. " +
@@ -20,13 +21,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"410 ARTIFACT_DELETED, naming who deleted the document and when; a lens invoked on the document before " +
 			"its delete stays. " +
 			"No event is appended and no delivery is sent.",
-		Handler: s.invokeLensV2, Resource: "lenses", Kind: kindCollection, Key: "{id}",
-		Body:  requestBody{Kind: bodyJSON, Type: lensInvocationInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: lensInvoked{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Handler: (&server{Server: s}).invokeLensV2, Resource: "lenses", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lensInvocationInput{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensInvoked{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
-			documentDeletedRefusal,
+			core.UndeclaredKeyRefusal,
+			core.DocumentDeletedRefusal,
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
@@ -39,5 +40,6 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.LensVisibilityInvalid, Code: apicode.InvalidAttributeValue},
 			{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

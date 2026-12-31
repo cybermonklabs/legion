@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -182,14 +182,14 @@ func TestIndexOtherTasksBM25NamesItsBuildAndDefersTheNextToTheWaitingRun(t *test
 		return taken, taken
 	})
 	holdsSecond := holdOlderSnapshot(t, rig.database)
-	const deferral = "a migration run holds its key or waits for search_items, so no bm25 build starts"
-	deferrals := len(process.logLines(deferral))
+	deferral := logLineStarting("dispatch: the background build of the search indexes waits for another session's index build").holding("why", "a migration run holds its key or waits for search_items, so no bm25 build starts")
+	deferrals := len(process.linesMatching(deferral))
 	release()
 	if early := testwait.UntilBeforeAnswer(t, "the search task's decision on "+second+" once "+first+" has ended", "migrate", ended, func() (string, bool) {
 		if builds := buildsOf(t, rig.database, second); len(builds) != 0 {
 			return fmt.Sprintf("process %d", builds[0]), true
 		}
-		return "", len(process.logLines(deferral)) > deferrals
+		return "", len(process.linesMatching(deferral)) > deferrals
 	}); early != "" {
 		t.Fatalf("%s built %s while the second migrate paused between tries, before it applied its migration", early, second)
 	}
@@ -263,65 +263,55 @@ func TestIndexOtherTasksOverdueStartsAtTheFirstTryAcrossProcesses(t *testing.T) 
 			laterStarted := time.Now()
 			second := startDispatchProcessWith(t, rig.url, jobProcessEnv(env))
 			second.waitHealthy(t)
-			heldLine := "dispatch: another session holds the search index build's advisory lock"
+			held := logLineStarting("dispatch: another session holds the search index build's advisory lock")
 			if task == "meaning-vector" {
-				heldLine = "dispatch: another session holds the meaning vector index build's advisory lock"
+				held = logLineStarting("dispatch: another session holds the meaning vector index build's advisory lock")
 			}
-			testwait.Until(t, "the later process's build pass to find its advisory key held", func() (withOutput[[]string], bool) {
-				lines := second.logLines(heldLine)
+			testwait.Until(t, "the later process's build pass to find its advisory key held", func() (withOutput[[]dispatchlog.Line], bool) {
+				lines := second.linesMatching(held)
 				return readWith(lines, second.Output), len(lines) != 0
 			})
 			testwait.Until(t, "the first try to exceed the overdue bound", func() (bool, bool) {
 				aged := migrateRead[bool](t, rig.database, "select now() - $1::timestamptz > $2::interval", firstTry, overdueAfter.String())
 				return aged, aged
 			})
-			overdue := make([]string, 2)
+			overdue := make([]dispatchlog.Line, 2)
 			for i, process := range []*dispatchProcess{second, first} {
 				lines := requireOverdueAtEachRead(t, overdueReads(t, process, 2), index)
 				if len(lines) != 2 {
 					t.Fatalf("%s: the process wrote no overdue line in each read after the first try exceeded %s", task, overdueAfter)
 				}
 				overdue[i] = lines[0]
-				raw, _ := horizontest.Field(overdue[i], "owed_since")
+				raw, _ := overdue[i].Field("owed_since")
 				if logged, err := time.Parse(time.RFC3339Nano, raw); err != nil || !logged.Equal(firstTry.Truncate(time.Millisecond)) {
-					t.Errorf("%s: the overdue line names owed_since %q (%v); want the first try's %s:\n%s", task, raw, err, firstTry, overdue[i])
+					t.Errorf("%s: the overdue line names owed_since %q (%v); want the first try's %s:\n%s", task, raw, err, firstTry, overdue[i].Raw)
 				}
-				t.Logf("%s: %s", task, overdue[i])
+				t.Logf("%s: %s", task, overdue[i].Raw)
 			}
-			var heldTry string
-			for line := range strings.Lines(second.Output.String()) {
-				if strings.TrimRight(line, "\n") == overdue[0] {
+			var heldTry dispatchlog.Line
+			for _, line := range second.serverLines() {
+				if line.Raw == overdue[0].Raw {
 					break
 				}
-				if strings.Contains(line, heldLine) {
+				if held.holds(line) {
 					heldTry = line
 				}
 			}
-			if heldTry == "" {
-				t.Fatalf("%s: the later process logged no held try before its overdue line %q", task, overdue[0])
+			if heldTry.Raw == "" {
+				t.Fatalf("%s: the later process logged no held try before its overdue line %q", task, overdue[0].Raw)
 			}
-			reported := logTime(t, overdue[0])
+			reported := lineTime(t, overdue[0])
 			if age := reported.Sub(laterStarted); age < 0 || age >= overdueAfter {
 				t.Errorf("%s: the later process reported the index overdue %s after its start; want under %s, so the age it reports is not its own", task, age, overdueAfter)
 			}
-			if age := reported.Sub(logTime(t, heldTry)); age < 0 || age >= overdueAfter {
-				t.Errorf("%s: the later process reported the index overdue %s after its last held try %q; want under %s, so that try did not start the age", task, age, heldTry, overdueAfter)
+			if age := reported.Sub(lineTime(t, heldTry)); age < 0 || age >= overdueAfter {
+				t.Errorf("%s: the later process reported the index overdue %s after its last held try %q; want under %s, so that try did not start the age", task, age, heldTry.Raw, overdueAfter)
 			}
 			if since := migrateRead[time.Time](t, rig.database, firstTrySQL, index); !since.Equal(firstTry) {
 				t.Fatalf("the later process's try moved the first try from %s to %s", firstTry, since)
 			}
 		})
 	}
-}
-
-func logTime(t *testing.T, line string) time.Time {
-	t.Helper()
-	raw, _ := horizontest.Field(line, "time")
-	at, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		t.Fatalf("read the time of %q: %v", line, err)
-	}
-	return at
 }
 
 const unneededSearchFirstTry = "search_items_unneeded_by_this_build"
@@ -364,8 +354,8 @@ func TestAWorkerWhoseSearchIndexesAreBuiltClearsAStaleFirstTryWithoutABuildPass(
 				return stale, !stale
 			})
 			for _, message := range []string{"dispatch: building a search index", searchIndexesOnceReadyLine, searchIndexesBackgroundLine} {
-				if lines := process.logLines(`msg="` + message + `"`); len(lines) != 0 {
-					t.Errorf("a worker with every search index built logged %q: %q; want no build pass", message, lines)
+				if lines := process.linesMatching(logLine(message)); len(lines) != 0 {
+					t.Errorf("a worker with every search index built logged %q; want no build pass", rawLines(lines))
 				}
 			}
 		})

@@ -198,6 +198,8 @@ func fakeOMP() int {
 			}
 		case "fake_end_turn":
 			emit(`{"type":"agent_end"}`)
+		case "fake_emit":
+			emit(frame.Message)
 		case "fake_end_turn_chunked":
 			emit(chunkedAgentEnd()...)
 		case "fake_go":
@@ -1600,6 +1602,47 @@ func TestARepeatedDeliveryReachesOMPOnceAndIsAnsweredLocally(t *testing.T) {
 	if !reflect.DeepEqual(prompts, []string{"r1", "r4"}) {
 		t.Fatalf("OMP was prompted with %v, want [r1 r4]: d1 once, d2 once", prompts)
 	}
+}
+
+func TestAnAgentEndTheAgentGoesOnFromEndsNoTurn(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	run(t, config(t, path, newOMP(t)), newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	emit := func(line string) { p.sendLine(t, fmt.Sprintf(`{"type":"fake_emit","message":%q}`, line)) }
+	ack := func(id string) shimwire.Response {
+		return shimwire.Response{ID: id, Command: shimwire.TypePrompt, Success: true}
+	}
+
+	p.send(t, shimwire.Prompt{ID: "r1", DeliveryID: "d1", Message: "hold"})
+	p.expect(t, ack("r1"))
+	p.expect(t, shimwire.AgentStart{})
+
+	for _, goesOn := range []string{
+		`{"type":"agent_end","messages":[],"isTerminal":false,"yielded":false}`,
+		`{"type":"agent_end","messages":[],"isTerminal":false}`,
+	} {
+		emit(goesOn)
+		emit(`{"type":"fake_between_attempts"}`)
+		if frame := p.next(t); typeOf(frame) != "fake_between_attempts" {
+			t.Fatalf("after %s the shim sent %#v, want nothing for that end", goesOn, frame)
+		}
+		p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
+		p.expect(t, ack("r2"))
+		p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
+		emit(`{"type":"agent_start"}`)
+		p.expect(t, shimwire.AgentStart{})
+	}
+
+	emit(`{"type":"agent_end","messages":[],"isTerminal":true,"yielded":true}`)
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 1})
+
+	emit(`{"type":"agent_start"}`)
+	p.expect(t, shimwire.AgentStart{})
+	emit(`{"type":"agent_end","messages":[],"isTerminal":false,"yielded":true,"awaitingAsyncWork":true}`)
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 2})
 }
 
 func TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain(t *testing.T) {

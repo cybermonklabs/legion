@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,22 +25,25 @@ func declareReadMarker(t *testing.T, database *store.Store) {
 		values (9223372036854775807, 'public', 'ib_read_marker', $1, false, now() - interval '1 day')`, readMarkerIndex)
 }
 
-func overdueReads(t *testing.T, process *dispatchProcess, reads int) [][]string {
+func overdueLineOf(index string) lineWant {
+	return logLine(indexBuildOverdueLine, "index", "public."+index).at("ERROR")
+}
+
+func overdueReads(t *testing.T, process *dispatchProcess, reads int) [][]dispatchlog.Line {
 	t.Helper()
-	overdue := `level=ERROR msg="` + indexBuildOverdueLine + `"`
-	marker := " index=public." + readMarkerIndex + " "
-	before := len(process.logLines(overdue, marker))
-	lines := testwait.Until(t, fmt.Sprintf("%d reads of the overdue check", reads), func() (withOutput[[]string], bool) {
-		lines := process.logLines(overdue)
+	marker := overdueLineOf(readMarkerIndex)
+	before := len(process.linesMatching(marker))
+	lines := testwait.Until(t, fmt.Sprintf("%d reads of the overdue check", reads), func() (withOutput[[]dispatchlog.Line], bool) {
+		lines := process.linesMatching(logLine(indexBuildOverdueLine).at("ERROR"))
 		return readWith(lines, process.Output), len(linesHolding(lines, marker)) >= before+reads+1
 	})
-	var split [][]string
+	var split [][]dispatchlog.Line
 	markers := 0
 	for _, line := range lines.read {
-		if strings.Contains(line, marker) {
+		if marker.holds(line) {
 			markers++
 			if markers > before && markers <= before+reads {
-				split = append(split, []string{})
+				split = append(split, []dispatchlog.Line{})
 			}
 			continue
 		}
@@ -50,23 +54,24 @@ func overdueReads(t *testing.T, process *dispatchProcess, reads int) [][]string 
 	return split
 }
 
-func linesHolding(lines []string, part string) []string {
-	var holding []string
+func linesHolding(lines []dispatchlog.Line, want lineWant) []dispatchlog.Line {
+	var holding []dispatchlog.Line
 	for _, line := range lines {
-		if strings.Contains(line, part) {
+		if want.holds(line) {
 			holding = append(holding, line)
 		}
 	}
 	return holding
 }
 
-func requireOverdueAtEachRead(t *testing.T, reads [][]string, index string, parts ...string) []string {
+func requireOverdueAtEachRead(t *testing.T, reads [][]dispatchlog.Line, index string, attrs ...string) []dispatchlog.Line {
 	t.Helper()
-	var each []string
+	want := overdueLineOf(index).with(attrs...)
+	var each []dispatchlog.Line
 	for i, read := range reads {
-		lines := linesHolding(read, " index=public."+index+" ")
-		if len(lines) != 1 || !holdsAll(lines[0], parts...) {
-			t.Errorf("read %d of the overdue check wrote %q for %s; want exactly one line holding %q", i+1, lines, index, parts)
+		lines := linesHolding(read, overdueLineOf(index))
+		if len(lines) != 1 || !want.holds(lines[0]) {
+			t.Errorf("read %d of the overdue check wrote %q for %s; want exactly one line of %s", i+1, rawLines(lines), index, want)
 			continue
 		}
 		each = append(each, lines[0])
@@ -74,11 +79,11 @@ func requireOverdueAtEachRead(t *testing.T, reads [][]string, index string, part
 	return each
 }
 
-func requireNoOverdue(t *testing.T, reads [][]string, index, when string) {
+func requireNoOverdue(t *testing.T, reads [][]dispatchlog.Line, index, when string) {
 	t.Helper()
 	for i, read := range reads {
-		if lines := linesHolding(read, " index=public."+index+" "); len(lines) != 0 {
-			t.Errorf("%s, read %d of the overdue check wrote %q; want no line of %s", when, i+1, lines, index)
+		if lines := linesHolding(read, overdueLineOf(index)); len(lines) != 0 {
+			t.Errorf("%s, read %d of the overdue check wrote %q; want no line of %s", when, i+1, rawLines(lines), index)
 		}
 	}
 }
@@ -90,12 +95,12 @@ func awaitOwedLongerThan(t *testing.T, database *store.Store, version int64, aft
 	})
 }
 
-// c-index-builds part (5). With ib_owed_k owed at bound 1 for longer than
+// With ib_owed_k owed at bound 1 for longer than
 // DISPATCH_TEST_INDEX_BUILD_OVERDUE's second, a process that runs no build job writes the overdue
 // line of ib_owed_k, not building, exactly once at each of two successive reads of its overdue
 // check, two seconds apart, and builds nothing; the reads are told apart by the read marker
 // (declareReadMarker). The read interval's default, api.IndexBuildOverdueEvery, is an hour, and
-// envoy-dispatch settings gives that default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY. The
+// dispatchd-test settings gives that default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY. The
 // subtest alert filters holds the deployment's overdue filter to the overdue line.
 func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) {
 	t.Parallel()
@@ -114,23 +119,23 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 		Env: env, Without: []string{indexBuildJobOffSetting}, SigningKey: multiprocessSigningKey,
 	})
 	process.waitHealthy(t)
-	lines := requireOverdueAtEachRead(t, overdueReads(t, process, 2), "ib_owed_k", " table=public.ib_owed_t ", " building=false")
+	lines := requireOverdueAtEachRead(t, overdueReads(t, process, 2), "ib_owed_k", "table", "public.ib_owed_t", "building", "false")
 	for _, line := range lines {
-		t.Log(line)
+		t.Log(line.Raw)
 	}
-	if built := process.logLines(`msg="` + owedIndexBuildingLine + `"`); len(built) != 0 {
-		t.Errorf("a process that runs no build job logged %q; want no build", built)
+	if built := process.linesMatching(logLine(owedIndexBuildingLine)); len(built) != 0 {
+		t.Errorf("a process that runs no build job logged %q; want no build", rawLines(built))
 	}
 	if api.IndexBuildOverdueEvery != time.Hour {
 		t.Errorf("api.IndexBuildOverdueEvery is %s; want the read interval's default, 1h", api.IndexBuildOverdueEvery)
 	}
 	code, out, errOut := runReleaseCommand(t, nil, "settings")
 	if code != 0 {
-		t.Fatalf("envoy-dispatch settings exited %d:\n%s%s", code, out, errOut)
+		t.Fatalf("dispatchd-test settings exited %d:\n%s%s", code, out, errOut)
 	}
 	var table struct{ Settings []settingEntry }
 	if err := json.Unmarshal([]byte(out), &table); err != nil {
-		t.Fatalf("read envoy-dispatch settings: %v\n%s", err, out)
+		t.Fatalf("read dispatchd-test settings: %v\n%s", err, out)
 	}
 	var row *settingEntry
 	for i := range table.Settings {
@@ -139,14 +144,14 @@ func TestIndexBuildAProcessThatRunsNoBuildJobWritesTheOverdueLine(t *testing.T) 
 		}
 	}
 	if row == nil || row.Default == nil {
-		t.Fatalf("envoy-dispatch settings gives no default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY: %+v", row)
+		t.Fatalf("dispatchd-test settings gives no default for DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY: %+v", row)
 	}
-	t.Logf("envoy-dispatch settings: %s, default %s: %s", row.Name, *row.Default, row.Description)
+	t.Logf("dispatchd-test settings: %s, default %s: %s", row.Name, *row.Default, row.Description)
 	if every, err := time.ParseDuration(strings.Trim(*row.Default, "`")); err != nil || every != time.Hour {
-		t.Errorf("envoy-dispatch settings gives DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY the default %s; want 1h", *row.Default)
+		t.Errorf("dispatchd-test settings gives DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY the default %s; want 1h", *row.Default)
 	}
 	if len(lines) > 0 {
-		checkAlertFilters(t, lines[0], "overdue")
+		checkAlertFilters(t, lines[0].Raw, "overdue")
 	}
 }
 
@@ -173,8 +178,8 @@ func TestIndexBuildAStepOnProcessWritesTheOverdueLineWhileItWaitsForItsPrerequis
 	env["DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY"] = "1s"
 	process := startDispatchProcessWith(t, rig.url, stepOnProcessEnv(env))
 	waitReadyz(t, process, missing)
-	for _, line := range awaitOverdueReads(t, process, "public.ib_wait_k", 2, " table=public.ib_wait_t ", " building=false") {
-		t.Log(line)
+	for _, line := range awaitOverdueReads(t, process, "public.ib_wait_k", 2, "table", "public.ib_wait_t", "building", "false") {
+		t.Log(line.Raw)
 	}
 	waitReadyz(t, process, missing)
 	if registered := migrateRead[int](t, rig.database, `select count(*) from server_processes`); registered != 0 {
@@ -182,8 +187,7 @@ func TestIndexBuildAStepOnProcessWritesTheOverdueLineWhileItWaitsForItsPrerequis
 	}
 }
 
-// c-index-declarations parts (1) to (3), at bound 1 with the overdue bound and the read interval at
-// a second. (1) While H holds an older snapshot, migrate of a later build, whose last extra
+// At bound 1 with the overdue bound and the read interval at a second. (1) While H holds an older snapshot, migrate of a later build, whose last extra
 // migration is the marked build of ib_decl_k on ib_decl_t, a table of rows, records it owed and
 // declares it. E, a job process of an earlier build, whose extra migrations lack that build,
 // writes the overdue line of ib_decl_k, not building, exactly once at each of two successive reads
@@ -195,7 +199,7 @@ func TestIndexBuildAStepOnProcessWritesTheOverdueLineWhileItWaitsForItsPrerequis
 // process of a still later build, which retires the index (DISPATCH_TEST_RETIRED_INDEXES) and runs
 // no job, serves, drops it as it drops a retired index and deletes its declaration
 // (store.RetireIndexes); E writes no line of it over its next two reads. The read marker
-// (declareReadMarker) tells E's reads apart. The control of part (3) is a retirement that keeps
+// (declareReadMarker) tells E's reads apart. The control of (3) is a retirement that keeps
 // the row of the index it drops, after which E writes the line.
 //
 //nolint:paralleltest // bounded by wall time, the overdue check's reads a second apart.
@@ -225,17 +229,17 @@ func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testin
 	e := startDispatchProcessWith(t, rig.url, jobProcessEnv(earlier))
 	e.waitHealthy(t)
 
-	for _, line := range requireOverdueAtEachRead(t, overdueReads(t, e, 2), "ib_decl_k", " table=public.ib_decl_t ", " building=false") {
-		t.Log(line)
+	for _, line := range requireOverdueAtEachRead(t, overdueReads(t, e, 2), "ib_decl_k", "table", "public.ib_decl_t", "building", "false") {
+		t.Log(line.Raw)
 	}
-	if lines := e.logLines(`msg="`+owedIndexBuildingLine+`"`, " index=public.ib_decl_k "); len(lines) != 0 {
-		t.Errorf("the earlier build's process logged %q; want no build of ib_decl_k, which its set lacks", lines)
+	if lines := e.linesMatching(logLine(owedIndexBuildingLine, "index", "public.ib_decl_k")); len(lines) != 0 {
+		t.Errorf("the earlier build's process logged %q; want no build of ib_decl_k, which its set lacks", rawLines(lines))
 	}
 	release()
 	l := startDispatchProcessWith(t, rig.url, jobProcessEnv(later))
 	l.waitHealthy(t)
 	awaitValidIndex(t, rig.database, "ib_decl_k")
-	l.awaitLog(t, `msg="`+owedIndexBuildingLine+`"`, " index=public.ib_decl_k ")
+	l.awaitLoggedLine(t, logLine(owedIndexBuildingLine, "index", "public.ib_decl_k"))
 	requireNoOverdue(t, overdueReads(t, e, 1), "ib_decl_k", "once the later build's process built the index")
 	if !declared() {
 		t.Error("the declaration of ib_decl_k is gone once its index is valid; want it kept")
@@ -244,7 +248,7 @@ func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testin
 	l.WaitExit(t, "SIGTERM")
 
 	migrateSQL(t, rig.database, `drop index ib_decl_k`)
-	requireOverdueAtEachRead(t, overdueReads(t, e, 1), "ib_decl_k", " table=public.ib_decl_t ")
+	requireOverdueAtEachRead(t, overdueReads(t, e, 1), "ib_decl_k", "table", "public.ib_decl_t")
 
 	migrateSQL(t, rig.database, `create index concurrently if not exists ib_decl_k on ib_decl_t (k)`)
 	if _, valid, _ := indexState(t, rig.database, "ib_decl_k"); !valid {
@@ -254,8 +258,8 @@ func TestIndexBuildAnEarlierBuildReportsAnIndexOnlyALaterBuildDeclared(t *testin
 	still["DISPATCH_TEST_RETIRED_INDEXES"] = "public.ib_decl_t.ib_decl_k"
 	s := startDispatchProcessWith(t, rig.url, noJobProcessEnv(still))
 	s.waitHealthy(t)
-	s.awaitLog(t, `msg="dispatch: dropped a retired index"`, " index=public.ib_decl_k ")
-	s.awaitLog(t, `msg="dispatch: retired the indexes this release no longer reads"`)
+	s.awaitLoggedLine(t, logLine("dispatch: dropped a retired index", "index", "public.ib_decl_k"))
+	s.awaitLoggedLine(t, logLine("dispatch: retired the indexes this release no longer reads"))
 	if declared() {
 		t.Error("index_build_declarations still holds ib_decl_k once the still later build's process retired it; want the row deleted")
 	}

@@ -6,7 +6,7 @@ In a gVisor pod the launcher of that container runs the same memory guard as an 
 When the pod's anonymous memory reaches a share of the limit, the guard ends with `SIGKILL`, of the processes that are neither Legion's own nor the agent's own, the process that grew the most over its last few reads, else the one that added the most memory while the reading stays near the limit (one it has read at most once in its last two readings near the limit by its size, and any other by its growth since the guard's first kill while the reading stays near the limit; dispatch://INFRA-9312), else the largest, a fork that still runs its parent's program counted by what it holds over its parent, and, from halfway between that share and the limit, every process that grew over its last few reads and, where one it may end is not new to its stay near the limit, every one that grew since the guard's first kill in that stay, every one that started during that stay and is no fork with memory of its own, and every one new to that stay with memory of its own, each a kill of its own, and the daemon tells the controller why.
 The rest of the pod goes on: the guard never ends the launcher, the shim or Oh My Pi, so the controller's turn does not end for the kill, and the command that was ended fails in the turn that ran it.
 The launcher runs the guard with the controller pod's rules (`serveMemoryGuard` and `controllerClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
-"What it reads", "What it ends" and "After a kill: the rise rule" of [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod) apply here, without warm-up sets.
+"What it reads", "The wait between two readings", "What it ends" and "After a kill: the rise rule" of [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod) apply here, without warm-up sets.
 The `rule`, `sizes`, `less_parent` and `new_read` fields have the same meanings.
 The two rules of "What it ends where it would give a rise up" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod) are an issue pod's alone: in either of the launcher's forms the controller pod's guard ends no agent and, once it has given a rise up, ends nothing more for that rise until the reading has gone below the mark.
 The controller's pod has its own list of what the guard spares (below), its own act share, 85 by default where an issue pod's is 75, and its own longest wait after a kill, 1 second by default ("The settings", below).
@@ -67,7 +67,7 @@ For each kill the launcher sends one `launcher_memory_kill` frame on the control
 The daemon applies each report once, under the event id `memory-guard-kill:<guard>:<sequence>`, as the fact `intake.ControllerMemoryGuardKill`.
 It credits the kill to the claim and the pod that the connection authenticated as, and never to anything the report says.
 For a claim that is not the project's controller, the workflow tells nobody and writes a line in the daemon's log.
-For the controller's claim it writes one controller notice of kind `memory-guard-kill` for each kill, under the project key as a `tick` is (`controllerMemoryGuardKill`, `packages/daemon/internal/workflow/engine_memory.go`).
+For the controller's claim it writes one controller notice of kind `memory-guard-kill` for each kill, under the project key (`controllerMemoryGuardKill`, `packages/daemon/internal/workflow/engine_memory.go`).
 The outbox publishes the notice to the controller's role topic, `notifications.role.legion-<project>-controller`, as `memory-guard-kill on <PROJECT>`, once the registered controller session holds that role live, as it publishes every controller notice.
 Each kill is a notice of its own, also while the notice of an earlier kill is still unsent.
 The notice names the process as the lines do, by its executable's base name or its `comm`, with its pid, its size, the pod's reading and the limit in binary units, and it prints no argument:
@@ -91,7 +91,7 @@ The pod's kernel stopped one of your processes because the pod ran out of memory
 
 A report with no cause, the guard's, gets the guard's note above.
 
-An `eval` cell that answers `Kernel died during execution; completion is uncertain` beside such a notice is that kill: the process stopped was the cell's kernel.
+An `eval` cell that answers `Kernel died during execution` or `kernel died mid-cell` beside such a notice is that kill: the process stopped was the cell's kernel.
 The report-loss cases in "The report and the note" in [The memory guard in an issue pod](the-memory-guard-in-an-issue-pod.md#the-memory-guard-in-an-issue-pod) also apply to controller notices:
 
 - The launcher drops the report.

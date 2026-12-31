@@ -2,12 +2,15 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPatch, Pattern: "/me/marks", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPatch, Pattern: "/me/marks", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightUntilPrivateForAPI,
 		Description: "Write several of the caller's marks at once, answering updated, how many marks it wrote: an " +
 			"issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each " +
 			"item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, every " +
@@ -28,14 +31,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
 			"written. The filter form names no session, so with kind agent it marks the agent replies of every " +
 			"session, as POST /api/v1/me/inbox/read does.",
-		Handler:  s.patchMarksV2,
-		Resource: "marks", Kind: kindCollection, Key: "{kind}/{id}",
-		Body: requestBody{Kind: bodyJSON, Type: marksPatchV2Input{}},
-		Shape: routeShape{
+		Handler:  (&server{Server: s}).patchMarksV2,
+		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: marksPatchV2Input{}},
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: markUpdatesV2{},
-			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
+			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},
 		},
-		Scope:    scopeSession,
-		Refusals: markWriteRefusals(),
+		Scope: core.ScopeSessionForAPI,
+		Refusals: append(markWriteRefusals(),
+			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
+			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),
+		RefusalForm: core.RefusalProblem,
 	}
 })

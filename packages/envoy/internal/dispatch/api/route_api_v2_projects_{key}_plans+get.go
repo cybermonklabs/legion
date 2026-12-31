@@ -3,14 +3,18 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightPath,
-		Read:  s.declaredRead("GET /api/v1/projects/{key}/plans"),
+var projectPlansWindowRefusal = apicode.Refusal{Condition: apicode.ProjectPlansWindowInvalid, Code: apicode.InvalidQuery}
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/projects/{key}/plans", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  s.DeclaredRead("GET /api/v1/projects/{key}/plans"),
 		Description: "The finished issues of the project, those whose status is done and whose closed_at is set, " +
 			"newest close first, their close within from and to on closed_at, RFC3339, from inclusive and to exclusive " +
 			"(400 INVALID_QUERY when from is not before to): each {issue, title, closed_at, plan, ratings, " +
@@ -30,10 +34,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"issue with a plan or at least one rating, and total then counts those alone. It writes nothing, and a " +
 			"read-only token may call it. limit 1 to 200 (default 50) and offset. 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
-		Handler:  s.listProjectPlansV2,
-		Resource: "plans", Kind: kindCollection, TimeFields: []string{"closed_at"},
-		Query:    projectPlansV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[model.FinishedIssue]{}},
-		Refusals: listRefusals(projectMissingRefusal),
+		Handler:  (&server{Server: s}).listProjectPlansV2,
+		Resource: "plans", Kind: core.KindCollectionForAPI, TimeFields: []string{"closed_at"},
+		Query:       projectPlansV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.FinishedIssue]{}},
+		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, projectPlansWindowRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

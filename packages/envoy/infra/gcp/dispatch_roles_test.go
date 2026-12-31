@@ -255,6 +255,9 @@ func TestDispatchRefusesARolesInputThatBreaksARule(t *testing.T) {
 		{"pool outside the roles", `roles[0] "dispatch": pool outbox (DISPATCH_POOL_SIZE_OUTBOX) is not open for roles api,rooms`, func(a *gcp.DispatchArgs) {
 			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Outbox: pulumi.IntRef(3)}
 		}},
+		{"lease pool with no caller", `roles[0] "dispatch": pool lease (DISPATCH_POOL_SIZE_LEASES) has no caller for roles api,rooms`, func(a *gcp.DispatchArgs) {
+			a.Roles[0].PoolSizes = &gcp.DispatchPoolSizesArgs{Leases: pulumi.IntRef(3)}
+		}},
 		{"cluster-only", "roles configures Dispatch, which clusterOnly does not build", func(a *gcp.DispatchArgs) {
 			*a = *dispatchClusterOnlyArgs()
 			a.Roles = []gcp.DispatchRoleArgs{}
@@ -443,6 +446,45 @@ func TestDispatchRollsAndCountsAnEntryByItsMaxSurge(t *testing.T) {
 	}
 }
 
+func TestDispatchReaderVerdictAppOnlyChangesServingDeployments(t *testing.T) {
+	t.Parallel()
+	const verdictEnv = "DISPATCH_VERDICT_APP_ID"
+	args := dispatchRoleArgs()
+	args.MigrateStep = true
+	args.AgentSecretsUrl = dispatchBrokerURL
+	args.AgentSecretsAudience = "example-broker-audience"
+	args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
+	args.GitHubReadRepository = "example/widgets"
+	args.GitHubReadBrokerService = "example-dispatch-reader"
+	base := renderDispatchRoles(t, args)
+	base.One(t, dispatchMigrateJobType)
+	for _, name := range []string{roleDispatchName, roleDispatchWorker} {
+		require.NotContains(t, dispatchRoleEnv(t, base, name), verdictEnv)
+	}
+
+	args.VerdictAppId = pulumi.StringRef("4242")
+	configured := renderDispatchRoles(t, args)
+	migration := renderedPodTemplate(configured.One(t, dispatchMigrateJobType))
+	require.NotContains(t, containerEnv(t, podContainer(t, migration, "envoy-dispatch")), verdictEnv)
+	require.Equal(t, dispatchRegistrations(base), dispatchRegistrations(configured))
+	for _, registration := range configured.Registrations() {
+		before := base.Named(t, registration.Type, registration.Name)
+		if registration.Type != deploymentType || (registration.Name != roleDispatchName && registration.Name != roleDispatchWorker) {
+			require.Equal(t, before.Inputs, registration.Inputs, "%s %s", registration.Type, registration.Name)
+			continue
+		}
+		inputs := registration.Inputs.Mappable()
+		template := inputs["spec"].(map[string]any)["template"].(map[string]any)
+		container := podContainer(t, template, "envoy-dispatch")
+		require.Equal(t, "4242", containerEnv(t, container)[verdictEnv], registration.Name)
+		env := container["env"].([]any)
+		kept := slices.DeleteFunc(env, func(entry any) bool { return entry.(map[string]any)["name"] == verdictEnv })
+		require.Len(t, kept, len(env)-1, registration.Name)
+		container["env"] = kept
+		require.Equal(t, before.Inputs.Mappable(), inputs, registration.Name)
+	}
+}
+
 func TestTheMigrateJobRunsTheAPIEntrysPodBeforeEveryEntry(t *testing.T) {
 	t.Parallel()
 	args := dispatchRoleArgs()
@@ -610,17 +652,23 @@ func TestEveryKubernetesChildWaitsForTheNamespaceTheComponentCreates(t *testing.
 	}
 }
 
+func workerPoolSizeOverrides() map[string]int {
+	sizes := map[string]int{}
+	for _, row := range store.PoolTable() {
+		if row.Configurable {
+			sizes[row.Setting] = row.DefaultFor(roles.Of(roles.Worker)) + 1
+		}
+	}
+	sizes["DISPATCH_POOL_SIZE_SHARED"] = 16
+	return sizes
+}
+
 func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	t.Parallel()
 	mask := roles.Of(roles.Worker)
 	settings := gcp.DispatchPoolSettings()
 	require.Len(t, settings, 8)
-	defaults := make(map[string]int, len(settings))
-	for _, row := range store.PoolTable() {
-		if row.Configurable {
-			defaults[row.Setting] = row.DefaultFor(mask)
-		}
-	}
+	overrides := workerPoolSizeOverrides()
 	check := func(t *testing.T, sizes *gcp.DispatchPoolSizesArgs, want map[string]string) {
 		t.Helper()
 		args := dispatchRoleArgs()
@@ -662,10 +710,7 @@ func TestDispatchRendersAnEntrysPoolSizes(t *testing.T) {
 	allSizes := &gcp.DispatchPoolSizesArgs{}
 	allEnv := make(map[string]string, len(settings))
 	for _, row := range settings {
-		size := defaults[row.Setting] + 1
-		if row.Setting == "DISPATCH_POOL_SIZE_SHARED" {
-			size = 16
-		}
+		size := overrides[row.Setting]
 		row.Set(allSizes, &size)
 		allEnv[row.Setting] = strconv.Itoa(size)
 		t.Run(row.Setting, func(t *testing.T) {

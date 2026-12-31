@@ -28,6 +28,12 @@ A later settlement can carry `superseded_settlement: "true"`. An exact copy can 
   Keep the highest ID for each name and App across every settlement, even one stale by the attempt set.
 - **Know when a head publishes.** At least one check must have a positive run ID; a status alone never causes publication.
   A legacy check without a positive run ID appears in its status group, and in `failing_checks` if it failed. It is absent from `check_runs`.
+- **Read unfinished runs.** `status` records `queued` or `in_progress` in `check_runs` and `check_runs_by_app`.
+  A completed run carries no `status`.
+  Earlier listeners omit `status` from every entry, so a run without `status` supplies no evidence that another check is running.
+- **Read commit statuses.** `statuses` carries `{context, state, created_at}`.
+  The listener records `success`, `failure` and `error` from its own App (`ENVOY_MERGE_WINDOW_APP_ID`) on each record of the status's commit.
+  It ignores pending statuses and statuses from other Apps. The event-fed view can carry pending statuses.
 
 ## Order settlements of one commit
 

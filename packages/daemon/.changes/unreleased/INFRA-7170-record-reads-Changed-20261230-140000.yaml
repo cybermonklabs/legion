@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The record of one issue (`read_record`, `GET /legion/v1/issues/{key}/record`) reads only the rows
+  of that issue, of its tree and of the workers of its runs. Before, each call read every issue,
+  phase, plan task, step run and assignment of the project, and every claim that had not ended. The
+  answer is the same, but for a run whose worker is the ended agent of another issue: its record now
+  shows what that agent was given (`givenEntry`) and when (`entryQueuedAt`, `entryConfirmedAt`), as
+  `read_state` does. The call still works out who waits for a slot, as the daemon's own admission
+  does, and that part still grows with the project. A waiting notice that the daemon cannot decode
+  still fails `read_state`. Of the records, it now fails only that of its own issue, where it failed
+  every one.
+time: 2026-12-30T14:00:00Z
+custom:
+  Issue: INFRA-7170

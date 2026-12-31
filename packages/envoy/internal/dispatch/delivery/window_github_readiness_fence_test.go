@@ -543,8 +543,8 @@ type readinessWebhookSink struct {
 }
 
 func (sink *readinessWebhookSink) PublishEachWithin(ctx context.Context, e contracts.Envelope, published func(string, bool, bool)) error {
-	if _, err := sink.in.route(ctx, nil, &e); err != nil {
-		return err
+	if _, failures := sink.in.route(ctx, nil, &e); failures != nil {
+		return joined(failures)
 	}
 	if published != nil {
 		published(e.Topic, false, false)
@@ -657,7 +657,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
 			sink := &readinessWebhookSink{in: in}
 			response := httptest.NewRecorder()
-			webhooktest.GitHubHandler(secret, "", "", sink, sink, webhooktest.WithCICopies(true, func() int64 { return 1 }, nil), webhooktest.WithStatusApp("99"))(response, req)
+			webhooktest.GitHubHandler(secret, "", "", sink, sink, webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }), webhooktest.WithStatusApp("99"))(response, req)
 			if response.Code != http.StatusOK {
 				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
 			}

@@ -141,8 +141,8 @@ func ShareLine(minute time.Time, kind, caller string, milliseconds int64, share 
 
 // Charge is one charge a ledger reports through accesslog.Shares.OnChargeForTest.
 type Charge struct {
-	Kind, Key    string
-	Milliseconds int64
+	Kind, Key string
+	Spent     time.Duration
 }
 
 // Timings returns the four numeric database and roster timing fields of line.

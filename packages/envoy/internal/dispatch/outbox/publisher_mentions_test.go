@@ -15,19 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-func mentionsOf(sessionIDs ...string) []any {
-	mentions := make([]any, 0, len(sessionIDs))
-	for _, sessionID := range sessionIDs {
-		mentions = append(mentions, map[string]any{
-			"target": "session:" + sessionID, "delivery": "steer", "session_id": sessionID,
-		})
-	}
-	return mentions
-}
 
 func seedMentionDelivery(t *testing.T, database *store.Store, commentID, sessionID, outcome string) {
 	t.Helper()
@@ -84,7 +75,8 @@ func seedIntents(t *testing.T, database *store.Store, event model.Event, comment
 			addressee, reason, delivery, dedupe_id, state, settled_at)
 		select 'comment', d.comment_id, d.target, d.attempt, $1, 'issue:' || c.issue_key, $2,
 		       coalesce(d.session_id, split_part(d.target, ':', 2)), 'mention', d.delivery,
-		       d.comment_id::text || ':' || d.target || ':' || m.delivery, d.state,
+		       d.comment_id::text || ':' || d.target || ':' || m.delivery
+		           || case when d.attempt > 1 then ':' || d.attempt else '' end, d.state,
 		       case when d.state <> 'pending' then now() end
 		from comment_deliveries d
 		join comments c on c.id = d.comment_id
@@ -135,25 +127,21 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: "mentioned"}, "Root comment", nil)
-	routeSuppression := func(id string) map[string]any {
-		return map[string]any{
-			"id":                          id,
-			"mentions":                    mentionsOf("mentioned"),
-			"suppress_route":              true,
-			"suppressed_route":            "session:mentioned",
-			"suppressed_route_session_id": "mentioned",
+	routeSuppression := func(id string) model.CommentEventPayload {
+		return model.CommentEventPayload{
+			Comment:                  model.Comment{ID: id, Mentions: mentionOf("mentioned")},
+			SuppressRoute:            true,
+			SuppressedRoute:          "session:mentioned",
+			SuppressedRouteSessionID: new("mentioned"),
 		}
 	}
-	authorSuppression := func(id string) map[string]any {
-		return map[string]any{
-			"id": id, "reply_to": rootID,
-			"mentions": mentionsOf("mentioned"),
-		}
+	authorSuppression := func(id string) model.CommentEventPayload {
+		return model.CommentEventPayload{Comment: model.Comment{ID: id, ReplyTo: &rootID, Mentions: mentionOf("mentioned")}}
 	}
 	for index, tc := range []struct {
 		name       string
 		route      *string
-		payload    map[string]any
+		payload    model.CommentEventPayload
 		delivery   string
 		wantTopics []string
 		wantErr    error
@@ -204,9 +192,9 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 		{
 			name:  "unmentioned owner still receives route",
 			route: new("session:someone-else"),
-			payload: map[string]any{
-				"id": "00000000-0000-0000-0000-000000000003", "reply_to": rootID,
-			},
+			payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: "00000000-0000-0000-0000-000000000003", ReplyTo: &rootID,
+			}},
 			wantTopics: []string{
 				"notifications.dispatch.issue.T-1.comment.created",
 				"notifications.agent.someone-else",
@@ -215,7 +203,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			seedMentionDelivery(t, database, tc.payload["id"].(string), "mentioned", tc.delivery)
+			seedMentionDelivery(t, database, tc.payload.ID, "mentioned", tc.delivery)
 			publisher := &recordingPublisher{}
 			event := model.Event{
 				ID:        int64(100 + index),
@@ -226,7 +214,7 @@ func TestCommentPayloadSuppressesResolvedRouteAndAuthorSessions(t *testing.T) {
 				Notify:    true,
 				CreatedAt: fixtureTime,
 			}
-			seedIntents(t, database, event, tc.payload["id"].(string))
+			seedIntents(t, database, event, tc.payload.ID)
 			err := publish(ctx, Deps{Store: database, Publisher: publisher}, event, "", routing{route: tc.route}, map[string]struct{}{})
 			if tc.wantErr == nil && err != nil {
 				t.Fatalf("publish comment with mention flags: %v", err)
@@ -253,12 +241,11 @@ func TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute(t *testing.T) {
 		Actor:     model.Actor{Kind: "user", ID: "alice"},
 		Notify:    true,
 		CreatedAt: fixtureTime,
-		Payload: map[string]any{
-			"id":                          "00000000-0000-0000-0000-000000000004",
-			"mentions":                    mentionsOf("old-holder"),
-			"suppress_route":              true,
-			"suppressed_route":            "session:old-holder",
-			"suppressed_route_session_id": "old-holder",
+		Payload: model.CommentEventPayload{
+			Comment:                  model.Comment{ID: "00000000-0000-0000-0000-000000000004", Mentions: mentionOf("old-holder")},
+			SuppressRoute:            true,
+			SuppressedRoute:          "session:old-holder",
+			SuppressedRouteSessionID: new("old-holder"),
 		},
 	}
 	seedMentionDelivery(t, database, "00000000-0000-0000-0000-000000000004", "old-holder", "sent")
@@ -293,12 +280,11 @@ func TestCommentRouteSuppressionFollowsTheResolvedHolder(t *testing.T) {
 		Actor:     model.Actor{Kind: "user", ID: "alice"},
 		Notify:    true,
 		CreatedAt: fixtureTime,
-		Payload: map[string]any{
-			"id":                          "00000000-0000-0000-0000-000000000005",
-			"mentions":                    mentionsOf("s1"),
-			"suppress_route":              true,
-			"suppressed_route":            "role:reviewer",
-			"suppressed_route_session_id": "s1",
+		Payload: model.CommentEventPayload{
+			Comment:                  model.Comment{ID: "00000000-0000-0000-0000-000000000005", Mentions: mentionOf("s1")},
+			SuppressRoute:            true,
+			SuppressedRoute:          "role:reviewer",
+			SuppressedRouteSessionID: new("s1"),
 		},
 	}
 	seedMentionDelivery(t, database, "00000000-0000-0000-0000-000000000005", "s1", "sent")
@@ -323,13 +309,13 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 	const (
 		issueTopic  = "notifications.dispatch.issue.T-1.comment.created"
 		holderTopic = "notifications.agent." + roleHolder
-		routeTopic  = "notifications.role.reviewer"
 	)
+	routeTopic := subjectnamestest.RoleTopic("reviewer")
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
 	rootID := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: roleHolder}, "Root comment", nil)
-	unpinned := []any{map[string]any{"target": "session:" + roleHolder, "delivery": "steer", "session_id": nil}}
+	unpinned := []model.Mention{{Target: "session:" + roleHolder, Delivery: "steer"}}
 	commentNumber := 0
 	for _, tc := range []struct {
 		copy     string
@@ -348,10 +334,10 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 		t.Run(tc.copy+" "+tc.delivery, func(t *testing.T) {
 			commentNumber++
 			commentID := fmt.Sprintf("00000000-0000-0000-0001-%012d", commentNumber)
-			payload := map[string]any{"id": commentID, "mentions": unpinned}
+			payload := model.CommentEventPayload{Comment: model.Comment{ID: commentID, Mentions: unpinned}}
 			var route *string
 			if tc.copy == "author" {
-				payload["reply_to"] = rootID
+				payload.ReplyTo = &rootID
 			} else {
 				route = new("role:reviewer")
 			}
@@ -378,8 +364,8 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 	t.Parallel()
 	const (
 		issueTopic = "notifications.dispatch.issue.T-1.comment.created"
-		routeTopic = "notifications.role.reviewer"
 	)
+	routeTopic := subjectnamestest.RoleTopic("reviewer")
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
@@ -407,13 +393,8 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 			publisher := &recordingPublisher{}
 			event := model.Event{
 				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-				Payload: map[string]any{
-					"id":               commentID,
-					"mentions":         []any{map[string]any{"target": "role:reviewer", "delivery": "steer", "session_id": nil}},
-					"suppress_route":   true,
-					"suppressed_route": "role:reviewer",
-				},
-				Notify: true, CreatedAt: fixtureTime,
+				Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Mentions: []model.Mention{{Target: "role:reviewer", Delivery: "steer"}}}, SuppressRoute: true, SuppressedRoute: "role:reviewer"},
+				Notify:  true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, commentID)
 			err := publish(ctx, withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: new(tc.route)}, map[string]struct{}{})
@@ -669,6 +650,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 		commentID string
 		viaRoute  bool
 		seed      func(t *testing.T, database *store.Store, commentID string)
+		stored    func(t *testing.T, database *store.Store, commentID string)
 		wantKey   string
 	}{
 		{
@@ -702,7 +684,55 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 					t.Fatalf("retry the mention in another mode: %v", err)
 				}
 			},
-			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000003:session:mentioned:steer",
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000003:session:mentioned:steer:2",
+		},
+		{
+			name:      "a failed attempt 2 that an older build keyed as the first",
+			commentID: "00000000-0000-0000-0004-000000000004",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
+				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the key an older build gave each attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.CommentMentionIdempotencyKey(commentID, "session:mentioned", "steer", 1))
+			},
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000004:session:mentioned:steer",
+		},
+		{
+			// The message that the later release carried may have reached the session under that key,
+			// with the text before the edit that mentions the role.
+			name:      "a failed attempt that the later release keyed as the message it carried",
+			commentID: "00000000-0000-0000-0004-000000000005",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the key the later release gave the attempt", `
+					update delivery_intents set dedupe_id = $2 where post_id = $1
+				`, commentID, model.MessageIdempotencyKey(commentID, "steer"))
+			},
+			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000005:role:reviewer:steer",
+		},
+		{
+			// Neither the sweep nor the adoption takes the first attempt any more, so nothing settles it.
+			name:      "an older build's attempt past the window, beside another session's failed Retry",
+			commentID: "00000000-0000-0000-0004-000000000006",
+			seed: func(t *testing.T, database *store.Store, commentID string) {
+				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "pending")
+				seedDelivery(t, database, commentID, "role:reviewer", "new-holder", "failed")
+			},
+			stored: func(t *testing.T, database *store.Store, commentID string) {
+				laterExec(t, database, "the age of the older build's attempt", `
+					update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = now() - interval '73 hours'
+					where comment_id = $1 and attempt = 1
+				`, commentID)
+				laterExec(t, database, "the intent that build did not write", `
+					delete from delivery_intents where post_id = $1 and attempt = 1
+				`, commentID)
+			},
+			wantKey: eventKey,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -710,24 +740,27 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
 			tc.seed(t, database, tc.commentID)
-			payload := map[string]any{
-				"id": tc.commentID,
-				"mentions": append(mentionsOf("mentioned"), map[string]any{
-					"target": "role:reviewer", "delivery": "steer", "session_id": "mentioned",
+			payload := model.CommentEventPayload{Comment: model.Comment{
+				ID: tc.commentID,
+				Mentions: append(mentionOf("mentioned"), model.Mention{
+					Target: "role:reviewer", Delivery: "steer", SessionID: new("mentioned"),
 				}),
-			}
+			}}
 			route, claimant := "session:someone-else", "mentioned"
 			if tc.viaRoute {
 				route, claimant = "session:mentioned", "someone-else"
-				payload["suppress_route"] = true
-				payload["suppressed_route"] = "session:mentioned"
-				payload["suppressed_route_session_id"] = "mentioned"
+				payload.SuppressRoute = true
+				payload.SuppressedRoute = "session:mentioned"
+				payload.SuppressedRouteSessionID = new("mentioned")
 			}
 			event := model.Event{
 				ID: 106, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, tc.commentID)
+			if tc.stored != nil {
+				tc.stored(t, database, tc.commentID)
+			}
 			publisher := &recordingPublisher{}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
 			if err := publish(ctx, deps, event, "", routing{route: &route, claimant: claimant}, map[string]struct{}{}); err != nil {
@@ -765,7 +798,7 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 			name: "plain comment reply",
 			event: model.Event{
 				ID: 1, IssueKey: new("T-1"), Type: "comment.answered", CreatedAt: fixtureTime,
-				Payload: map[string]any{"reply_to": "00000000-0000-0000-0000-000000000010"},
+				Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new("00000000-0000-0000-0000-000000000010")}},
 			},
 			wantRef: "00000000-0000-0000-0000-000000000010",
 		},
@@ -773,9 +806,7 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 			name: "ask reply wins over comment parent",
 			event: model.Event{
 				ID: 2, IssueKey: new("T-1"), Type: "comment.created", CreatedAt: fixtureTime,
-				Payload: map[string]any{
-					"reply_to": "00000000-0000-0000-0000-000000000010", "ask_id": "00000000-0000-0000-0000-000000000020",
-				},
+				Payload: model.CommentEventPayload{Comment: model.Comment{ReplyTo: new("00000000-0000-0000-0000-000000000010"), AskID: new("00000000-0000-0000-0000-000000000020")}},
 			},
 			wantRef: "00000000-0000-0000-0000-000000000020",
 		},

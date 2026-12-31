@@ -8,9 +8,14 @@ go_test(
         "//:.bazelrc",
         "//:.github/actions/setup-bazel/action.yml",
         "//:.github/actions/setup-bazel/home-rc.sh",
+        "//:.github/actions/setup-bazel/name-files/hosts",
         "//:.github/actions/setup-bazel/sandbox.bazelrc",
         "//:.github/actions/setup-bazel/sandbox-rc.sh",
         "//:.github/workflows/ci.yaml",
         "//:.github/workflows/main-cache.yaml",
     ],  # keep
+    deps = [
+        "@cc_mvdan_sh_v3//syntax",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )
