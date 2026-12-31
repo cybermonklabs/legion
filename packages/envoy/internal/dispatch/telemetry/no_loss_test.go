@@ -109,6 +109,10 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
 	}
+	for _, server := range store.Servers() {
+		t.Logf("probe-definer: %s: events.bus_in_mv as stored: %q", server, store.QueryOn(t, server, telemetrytest.Admin, "SELECT create_table_query FROM system.tables WHERE database = 'events' AND name = 'bus_in_mv'"))
+		t.Logf("probe-definer: %s: the schema login's settings: %q", server, store.QueryOn(t, server, telemetrytest.Schema, "SELECT groupArray((name, value)) FROM system.settings WHERE name IN ('default_materialized_view_sql_security', 'default_view_definer', 'ignore_empty_sql_security_in_create_view_query')"))
+	}
 	if servers := store.Servers(); len(servers) != 2 {
 		t.Fatalf("the store runs the servers %v, want two replicas", servers)
 	}
