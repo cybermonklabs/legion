@@ -14,13 +14,13 @@ import (
 )
 
 // PullRequestSight is what the stored rows say to one viewer of a pull request or an issue of GitHub's.
+// It is Hidden where an issue that the viewer does not see holds it, by the stored head or the delivery
+// row, links it, or is named in its title or its branch. An issue that the viewer sees takes nothing
+// from that: a link of its own moves the stored issue, and the title stays. It is Held where an issue
+// that the viewer sees holds it or links it.
 type PullRequestSight struct {
-	// Hidden is set where an issue that the viewer does not see holds it, by the stored head or the
-	// delivery row, links it, or is named in its title or its branch. An issue that the viewer sees
-	// takes nothing from that: a link of its own moves the stored issue, and the title stays.
 	Hidden bool
-	// Held is set where an issue that the viewer sees holds it or links it.
-	Held bool
+	Held   bool
 }
 
 const pullRequestIssuesSQL = `

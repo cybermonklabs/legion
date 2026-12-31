@@ -101,8 +101,6 @@ type MergeBotShadowV2ForTest = mergeBotShadowV2
 
 const MergeBotShadowWorkflowForTest = mergeBotShadowWorkflow
 
-const MergeBotStagingBranchesForTest = mergeBotStagingBranches
-
 type MergeBotStagingCancelV2ForTest = mergeBotStagingCancelV2
 
 type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2

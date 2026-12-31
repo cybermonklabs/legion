@@ -34,6 +34,8 @@ const (
 	vaultLinkedPull   = 907114
 	vaultEarlierPull  = 907115
 	vaultLatePull     = 907118
+	vaultMidnightPull = 907119
+	vaultFrontPull    = 907120
 )
 
 type outsiderLeftPull struct {
@@ -114,6 +116,10 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		}
 		return read
 	}
+	outOfOrder := func(read mergebot.QueueRead) mergebot.QueueRead {
+		read.Groups[0].Entries[0].Position = 3
+		return read
+	}
 	ended := func(number int, at time.Time, run int64, test string) mergebot.Outcome {
 		outcome := shadowOutcome(number, mergebot.OutcomeLeftOwnFailure, at, run, test)
 		outcome.Head = outsiderPullHead(number)
@@ -125,8 +131,13 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		}, {
 			Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(-1, 30), BaseSHA: "base0", Size: 4, Mode: mergebot.ModePrint,
 			Members: []mergebot.Member{{Number: vaultEarlierPull, Head: outsiderPullHead(vaultEarlierPull), Rank: outsiderRank("VAULT-1")}},
+		}, {
+			Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(-1, 10), BaseSHA: "base0", Size: 4, Mode: mergebot.ModePrint,
+			Members: []mergebot.Member{{Number: vaultMidnightPull, Head: outsiderPullHead(vaultMidnightPull), Rank: outsiderRank("VAULT-1")}},
 		}},
 		reads: []mergebot.QueueRead{
+			queued(shadowAt(-1, 50), "g12", vaultFrontPull, hubRankedPull),
+			queued(shadowAt(0, 1), "g12", hubRankedPull),
 			queued(shadowAt(0, 9), "g9", vaultEarlierPull),
 			queued(shadowAt(0, 59), "g1", vaultRankedPull, hubRankedPull),
 			queued(shadowAt(2, 59), "g2", vaultUnrankedPull),
@@ -137,11 +148,14 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 			queued(shadowAt(14, 59), "g8", hubRankedPull, vaultBranchPull),
 			queued(shadowAt(15, 59), "g10", hubRankedPull, 0),
 			queued(shadowAt(16, 59), "g11", hubRankedPull),
+			outOfOrder(queued(shadowAt(17, 50), "g13", vaultTitlePull, hubRankedPull)),
+			queued(shadowAt(17, 59), "g13", hubRankedPull),
 		},
 		outcomes: []mergebot.Outcome{
 			ended(vaultRankedPull, shadowAt(1, 30), 101, "//vault:narwhal_test"),
 			ended(hubRankedPull, shadowAt(7, 30), 104, "//hub:plum_test"),
 			ended(vaultEarlierPull, shadowAt(0, 25), 109, "//left:bongo_test"),
+			ended(vaultMidnightPull, shadowAt(0, 5), 98, "//left:pangolin_test"),
 		},
 		causes: []mergebot.RunCause{
 			{Repo: shadowRepo, Run: 101, Attempt: 1, GroupSHA: "g1", At: shadowAt(1, 30), Verdict: "leaves", Named: []int{vaultRankedPull}, Tests: []string{"//vault:narwhal_test"}},
@@ -155,8 +169,10 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 			{Repo: shadowRepo, Run: 109, Attempt: 1, GroupSHA: "g9", At: shadowAt(0, 25), Verdict: "leaves", Named: []int{vaultEarlierPull}, Tests: []string{"//left:bongo_test"}},
 			{Repo: shadowRepo, Run: 110, Attempt: 1, GroupSHA: "g10", At: shadowAt(16, 30), Verdict: "runs_again", Tests: []string{"//shared:kudu_test"}},
 			{Repo: shadowRepo, Run: 111, Attempt: 1, GroupSHA: "g11", At: shadowAt(17, 30), Verdict: "leaves", Named: []int{vaultLatePull}, Tests: []string{"//shared:loris_test"}},
+			{Repo: shadowRepo, Run: 112, Attempt: 1, GroupSHA: "g12", At: shadowAt(0, 20), Verdict: "leaves", Named: []int{hubRankedPull}, Tests: []string{"//shared:potoo_test"}},
+			{Repo: shadowRepo, Run: 113, Attempt: 1, GroupSHA: "g13", At: shadowAt(18, 30), Verdict: "leaves", Named: []int{hubRankedPull}, Tests: []string{"//shared:tapir_test"}},
 		},
-		bases: map[string]string{"g1": "base1", "g2": "base2", "g3": "base1", "g4": "base1", "g5": "base1", "g6": "base1", "g7": "base1", "g8": "base1", "g9": "base0", "g10": "base1", "g11": "base1"},
+		bases: map[string]string{"g1": "base1", "g2": "base2", "g3": "base1", "g4": "base1", "g5": "base1", "g6": "base1", "g7": "base1", "g8": "base1", "g9": "base0", "g10": "base1", "g11": "base1", "g12": "base0", "g13": "base1"},
 	}
 	tested := slices.Clone(members)
 	for i, pull := range outsiderLeftPulls {
@@ -182,6 +198,8 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 		{id: 109, sha: "g9", branch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-base0", vaultEarlierPull), created: shadowAt(0, 10), conclusion: "failure"},
 		{id: 110, sha: "g10", branch: queueBranch, created: shadowAt(16, 0), conclusion: "failure"},
 		{id: 111, sha: "g11", branch: queueBranch, created: shadowAt(17, 0), conclusion: "failure"},
+		{id: 112, sha: "g12", branch: queueBranch, created: shadowAt(0, 2), conclusion: "failure"},
+		{id: 113, sha: "g13", branch: queueBranch, created: shadowAt(18, 0), conclusion: "failure"},
 	}, []shadowRun{
 		{id: 201, sha: "s1", branch: outsiderStagingBranch, created: shadowAt(10, 0), conclusion: "success"},
 		{id: 202, sha: "s2", branch: "automation/merge-bot/VAULT-1-fix", created: shadowAt(10, 30), conclusion: "success"},
@@ -199,6 +217,7 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 	for _, pull := range slices.Concat([]outsiderLeftPull{
 		{number: vaultRankedPull, head: "VAULT-1", title: "feat: quokka ledger"}, {number: hubRankedPull, head: "HUB-1", title: "feat: plum harvest"},
 		{number: vaultLatePull, title: "fix: the last words of VAULT-1"},
+		{number: vaultFrontPull, title: "fix: the first words of VAULT-1"},
 	}, outsiderLeftPulls) {
 		apitest.WriteHeadOnBase(t, database, shadowRepo, pull.number, outsiderPullHead(pull.number), "open", pull.head, "main")
 		apitest.SeedExec(t, database, "the pull request's title and branch", `update pull_request_heads set title = $1, head_ref = coalesce(nullif($2, ''), head_ref)
@@ -294,8 +313,10 @@ func mergeBotOutsiderHandler(t *testing.T) (http.Handler, func(visibility string
 // layers and hidden by its rank alone: a fixed sentence says that there was one, also where the
 // refusal has no kind. What belongs to a whole batch goes when one of its pull requests is hidden, by
 // its title alone too: a run's tests go although the run lays them to a visible one, and also where
-// its batch is not known, holds an entry that GitHub did not name, or was read before the hidden one
-// that the run lays them to joined it. A branch that somebody pushed by
+// its batch is not known, holds an entry that GitHub did not name, was read before the hidden one
+// that the run lays them to joined it, or held a hidden one by a read of the evening before or by a
+// read out of order. An outcome after midnight, of a run of the evening before, is judged by that
+// evening's rank too. A branch that somebody pushed by
 // hand under the merge bot's prefix is not named. A visible pull request's departure keeps
 // its words where they speak of it or of the layer below it, and where a batch without a hidden one
 // left together; the merge window's line on one that was not ready goes from every batch. A test
@@ -318,7 +339,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 	}
 	markers := append([]string{"VAULT", "vault", "Quokka", "quokka", "Axolotl", "axolotl", "Kakapo", "kakapo",
 		"narwhal", "manatee", "dugong", "quoll", "vicuna", "numbat", "zorilla", "meerkat", "must pass first",
-		"bongo", "kudu", "coati", "caracal", "olingo", "jerboa", "okapi", "tarsier", "loris"}, leftWords(true)...)
+		"bongo", "kudu", "coati", "caracal", "olingo", "jerboa", "okapi", "tarsier", "loris", "pangolin", "potoo", "tapir"}, leftWords(true)...)
 	read := func(request func(target string) *http.Request) map[string]string {
 		t.Helper()
 		answers := map[string]string{}
@@ -335,7 +356,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		"staging": append([]string{"dispatch://VAULT-1/comment/comment-narwhal", "dispatch://HUB-1/comment/comment-plum", `"target":"//shared:numbat_test"`, `"retried":["//shared:numbat_test"]`, "the numbat job", "narwhal",
 			`"target":"//shared:zorilla_test"`, `"retried":["//shared:zorilla_test"]`, "the zorilla job",
 			"the coati job", "caracal", "olingo", "jerboa", "below the plum layer", "the plum_cancelled job"}, slices.Concat(leftWords(true), leftWords(false))...),
-		"shadow":      append([]string{"VAULT-1", "narwhal", "manatee", "dugong", "quoll", "vicuna", "bongo", "kudu", "okapi", "loris", "automation/merge-bot/VAULT-1-fix", "//hub:plum_test", "//hub:plum_rerun_test", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
+		"shadow":      append([]string{"VAULT-1", "narwhal", "manatee", "dugong", "quoll", "vicuna", "bongo", "kudu", "okapi", "loris", "pangolin", "potoo", "tapir", "automation/merge-bot/VAULT-1-fix", "//hub:plum_test", "//hub:plum_rerun_test", "bot_ran_ci"}, slices.Concat(leftWords(true), leftWords(false))...),
 		"journal":     {outsiderPullHead(vaultRankedPull), "the wombat check", "must pass first", "the plum check", "the meerkat check", "the tarsier check"},
 		"tree-checks": {outsiderPullHead(vaultRankedPull)},
 	} {
