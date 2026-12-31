@@ -141,6 +141,12 @@ func (r *runner) add(job Job) {
 	r.notify()
 }
 
+func (r *runner) waits(it *item) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.items, it)
+}
+
 func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
@@ -359,7 +365,7 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 func (r *runner) pointTo(it *item, past int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.starts() || r.past != past {
+	if !r.starts() || r.past != past || !slices.Contains(r.items, it) {
 		return false
 	}
 	blocks := unreadPrompt()
@@ -399,12 +405,12 @@ func (r *runner) settled(it *item) bool {
 	return true
 }
 
-// seek calls look again and again until it says that the place of the item is known. No other step gives
-// the item to the program meanwhile. The runner holds r.mu.
+// seek calls look again and again until it says that the place of the item is known, or the item waits no
+// longer. No other step gives the item to the program meanwhile. The runner holds r.mu.
 func (r *runner) seek(it *item, look func() bool) {
 	it.sought = true
 	r.watchers.Go(func() {
-		for wait := firstLook; !look(); wait = min(2*wait, slowestLook) {
+		for wait := firstLook; r.waits(it) && !look(); wait = min(2*wait, slowestLook) {
 			if backoff.Sleep(r.life, wait) != nil {
 				return
 			}

@@ -31,7 +31,7 @@ type jobs struct {
 // script is what a test decides about a program with jobs, over all its runs. Untold is what the program
 // says of a job with the key untold when the runner asks, and asked counts how often it does. While unread
 // is set, nobody can read the conversation, and while unseen is set, no request to the model followed its last
-// message. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
+// message. looks counts how often the runner looked into it. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
 // jobs in took run instead of those that an update showed, as when Codex dies in the turn. With slow, a look for
 // the result that asks for no request after it lasts until slow is closed.
 type script struct {
@@ -42,6 +42,7 @@ type script struct {
 	asked  atomic.Int64
 	unread atomic.Bool
 	unseen atomic.Bool
+	looks  atomic.Int64
 	silent bool
 }
 
@@ -129,6 +130,7 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 }
 
 func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
+	p.looks.Add(1)
 	if p.unread.Load() {
 		return nil, errors.New("the disk is away")
 	}
