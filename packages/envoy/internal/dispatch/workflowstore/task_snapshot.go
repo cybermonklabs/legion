@@ -540,8 +540,6 @@ func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]
 			case report.TaskFail:
 				step.Result = "failed"
 			}
-		} else if launch.Retired {
-			step.Result = "stopped"
 		}
 		a.Step = &step
 	}
