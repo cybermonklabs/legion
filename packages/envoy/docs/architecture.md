@@ -1415,11 +1415,14 @@ Such a create is used once: a later consumer is not its work, though with fixed 
 The relay log records name each reading ("Relay log records", below): `relay_start`'s `last_seq`, and `consumer_recreated`'s and `boundary_raised`'s `last_seq` and `boundary`.
 A reader of the log takes the highest of these that belong to one stream as that stream's H: no record names the stream, and the sequences of a stream made again start low.
 The relay's first receipt for a sequence at or below its stream's H counts in `envoy_session_delivery_handover_receipts_total`, whatever the frame's delivery count, because an earlier relay could have framed that message and counted its receipt.
+H is what NATS answered: where it names an old end of the stream at that reading, the new relay's first receipts for messages between that end and the last one that the earlier relay was given count as `received`, and not as a hand-over's.
 Every other first receipt counts as `received`, and a later receipt for the same message in the same relay, in any of its runs, counts nothing; a copy whose first answer comes while no client entry of the message is open is a new delivery, which counts a receipt only where the relay counted none for that message ("Outcomes", `refused`, above).
 In one case a later receipt in the same relay counts again: the server lost the session's consumer, and a registration made it again from a start below messages that the relay had completed and a floor had passed, because it had no resume point or because the session's resume record lowered its start.
 The relay has forgotten those messages by then, and its boundary stays where it was, because no create of the relay's own made that consumer.
 So each of them comes again and counts a receipt and `done` a second time: the receipt is `received` above the boundary, and a hand-over receipt at or below it.
 A message that the relay had refused, and forgotten in the same way, counts a second refusal where it is refused again.
+In one case a first receipt counts nothing: the stream lost messages and stored others at their sequences, and the same relay had seen the message at such a sequence completed.
+The new message is sent, and its receipt counts once the relay has forgotten that sequence.
 `PriorDelivered` is the consumer's delivered position as a start read it, or, where the start had messages put back or another process made the consumer again meanwhile, as an update answered.
 `LostDelivered` is the highest delivered position of the consumers on the same stream that came before that one in the same restart, where the session's consumer was made again meanwhile: those that the restart read, where another process made it again, or the one on the gain's list, where another process or another call of this listener did; only the classification of copies reads it.
 Only fixed names have it.
