@@ -353,7 +353,15 @@ await_finish() {
 
 wait_ready() {
   local line
-  line="$(await_line -offset "$listener_start_offset" -match 'envoy-listener ready' -timeout 180s)"
+  if ! line="$(await_line -offset "$listener_start_offset" -match 'envoy-listener ready' -timeout 25s)"; then
+    say "PROBE: run ${TEST_RUN_NUMBER:-?} shard ${TEST_SHARD_INDEX:-?} port ${listener_port}; listener alive: $(kill -0 "$listener_pid" 2>/dev/null && echo yes || echo no); $(date +%T)"
+    tail -c "+$((listener_start_offset + 1))" "$listener_log" | tail -n 60 >&2
+    say "PROBE: sockets on the port:"
+    grep -i ":$(printf '%04X' "$listener_port") " /proc/net/tcp /proc/net/tcp6 2>/dev/null | head -n 5 >&2
+    say "PROBE: listeners on this machine:"
+    for d in /proc/[0-9]*; do tr '\0' ' ' <"$d/cmdline" 2>/dev/null | grep -E '^[^ ]*e2e_refill_binaries/listener' | sed "s#^#${d#/proc/} #" >&2; done
+    return 1
+  fi
   ready_ns="${line%% *}"
   line="$(await_line -offset "$listener_start_offset" -match 'self-health monitor started' -timeout 10s)"
   monitor_ns="${line%% *}"
