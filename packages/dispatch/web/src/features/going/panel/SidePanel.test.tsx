@@ -643,6 +643,60 @@ test("after a reload the panel opens again with every turn of its conversation",
   }
 });
 
+test("after a reload the panel's conversation opens in the panel, not in a bar opened before sign-in is known", async () => {
+  const first = openShell();
+  let stored: ReadonlyMap<string, string> = new Map();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    await followUp(first, "which waits longest");
+    await answered(first, "run-2", "DEMO-7 waits longest.");
+    stored = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({
+    bar: false,
+    saved: [
+      changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
+      changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
+    ],
+    signedIn: false,
+    tab: stored,
+  });
+  try {
+    await flush();
+    await shell.user.click(screen.getByRole("button", { name: "Open the bar" }));
+    await flush();
+    shell.signIn();
+    await flush();
+    expect(within(panel()).getByTestId("plan-run")).toBeTruthy();
+    const bar = screen.getByRole("dialog", { name: "Search" });
+    expect(within(bar).queryByTestId("plan-run")).toBeNull();
+    expect(searchBox().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Continue after a Stop goes on with the question as a question, not as a change", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await shell.user.click(within(panel()).getByRole("button", { name: "Stop" }));
+    await flush();
+    await give(shell, "run-1", "end", { offers: ["continue"], state: "stopped" });
+    await shell.user.click(within(panel()).getByRole("button", { name: "Continue" }));
+    await flush();
+    expect(runsStarted(shell)).toEqual([
+      { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
+      { context: CONTEXT, continues: "run-1", level: "standard", line: "ask", words: ASKED },
+    ]);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("no chip shows for the run the open panel shows, and the chip comes back once the panel closes", async () => {
   const shell = openShell();
   try {

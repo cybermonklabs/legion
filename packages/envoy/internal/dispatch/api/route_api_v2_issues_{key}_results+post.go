@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -58,6 +59,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"has not listed the session. " +
 			"role_not_taken is the named role where it is not the role stored. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
+		Going:    goingapi.Declared{Row: "Record a result on", Words: goingResultWords},
 		Handler:  (&server{Server: s}).recordIssueResultV2,
 		Resource: "results", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},

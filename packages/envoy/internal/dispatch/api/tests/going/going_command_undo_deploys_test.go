@@ -4,70 +4,68 @@ package going_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const undoDeployHead = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+const undoDeployFiling = "Publish the tide tables"
 
 type undoDeployRig struct {
 	testserver.CloseDeployRig
-	alice   http.Handler
-	client  agentwire.Client
-	run     *agentwire.ClaimedRun
-	step    int
-	created string
+	alice  http.Handler
+	client agentwire.Client
+	run    *agentwire.ClaimedRun
+	step   int
 }
 
-func newUndoDeployRig(t *testing.T, closing func()) undoDeployRig {
+func newUndoDeployRig(t *testing.T, filing func()) undoDeployRig {
 	t.Helper()
 	rig := undoDeployRig{CloseDeployRig: testserver.NewCloseDeployRig(t, "", true, false)}
-	canonical, gate := *api.ServerGoingWritesForTest(rig.Served), http.NewServeMux()
+	closed := testwait.Receive(t, "the close of the issue before the run", apitest.StartJSONRequest(t, t.Context(), rig.Handler, http.MethodPost,
+		"/api/v2/issues/"+rig.Key+"/close", map[string]any{
+			"request_id": uuid.NewString(), "expected_revision": apitest.ReadMarkedIssueState(t, rig.Database, rig.Key).LastSeq,
+		}))
+	apitest.RequireCommandStatus(t, "close the issue before the run", closed, http.StatusOK)
+	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "done", true)
+	canonical, gate := testserver.GoingWritesOf(rig.Served).Handler(), http.NewServeMux()
 	gate.Handle("/", canonical)
-	gate.HandleFunc(http.MethodPatch+" "+strings.Replace(goingtools.Issue, "{key}", rig.Key, 1), func(w http.ResponseWriter, r *http.Request) {
-		closing()
+	gate.HandleFunc(http.MethodPost+" /api/v2/issues", func(w http.ResponseWriter, r *http.Request) {
+		filing()
 		canonical.ServeHTTP(w, r)
 	})
-	*api.ServerGoingWritesForTest(rig.Served) = gate
+	testserver.GoingWritesOf(rig.Served).Put(gate)
 	witness := testserver.HeaderCommandWitness(rig.Handler, rig.Database, rig.Served, t.Context())
-	path, client := witness.Propose(t, "Publish the tide tables, then close the older issue",
+	path, client := witness.Propose(t, "Open the closed issue again, then file the tide tables",
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+rig.Key, map[string]any{"status": "triage"}),
 		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
-			"project": apitest.AfterMergeProject, "title": "Publish the tide tables",
-		}),
-		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+rig.Key, map[string]any{"status": "done"}))
+			"project": apitest.AfterMergeProject, "title": undoDeployFiling,
+		}))
 	plan := witness.ReadPlan(t, path)
-	apitest.RequireCommandStatus(t, "approve the create and the close",
+	apitest.RequireCommandStatus(t, "approve the reopening and the filing",
 		witness.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 	rig.alice, rig.client = witness.Alice, client
 	rig.run, rig.step = apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
 
-	answer, err := client.Call(t.Context(), rig.rowCall(0))
-	var created struct{ Key string }
-	if err != nil || answer.Status != http.StatusCreated || json.Unmarshal(answer.Body, &created) != nil || created.Key == "" {
-		t.Fatalf("run the approved create: HTTP %d %s, %v", answer.Status, answer.Body, err)
+	if answer, err := client.Call(t.Context(), rig.rowCall(0)); err != nil || answer.Status != http.StatusOK {
+		t.Fatalf("run the approved reopening: HTTP %d %s, %v", answer.Status, answer.Body, err)
 	}
-	rig.created = created.Key
-	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.created, "verification.md", testserver.LiveDeployCheck(""))
-	apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.CloseRepo, 32, undoDeployHead, rig.created, "main", apitest.AfterMergeM)
-	rig.Record(t, rig.created, "live", "tester", "pass", apitest.AfterMergeC1)
-	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.created, nil, false)
+	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
+	read, err := rig.Served.ReadCloseChecks(t.Context(), rig.Key, nil, false)
 	if err != nil || read == nil {
-		t.Fatalf("read the created issue's live check: %+v, %v", read, err)
+		t.Fatalf("read the reopened issue's live check: %+v, %v", read, err)
 	}
 	if deploys := core.CloseDeploysForTest(read, apitest.CloseRepo).Deploys; len(deploys) != 1 || read.Refusal != nil {
 		t.Fatalf("the undo's close reads %+v and refuses %v, want one sampled deploy and a passing check", deploys, read.Refusal)
@@ -98,26 +96,33 @@ func (rig undoDeployRig) startUndo(t *testing.T) (<-chan *httptest.ResponseRecor
 
 func (rig undoDeployRig) requireUndone(t *testing.T, response *httptest.ResponseRecorder) {
 	t.Helper()
-	apitest.RequireCommandStatus(t, "undo the create", response, http.StatusOK)
+	apitest.RequireCommandStatus(t, "undo the reopening", response, http.StatusOK)
 	undo := apitest.DecodeBody[goingplan.Undo](t, response)
 	if len(undo.Lines) != 1 || undo.Lines[0].Row != 0 || len(undo.Lines[0].Fields) != 1 || !undo.Lines[0].Fields[0].OK {
-		t.Errorf("the undo answered %s, want the create alone, reversed", response.Body)
+		t.Errorf("the undo answered %s, want the reopening alone, reversed", response.Body)
 	}
-	apitest.CloseCheckStatus(t, rig.Database, rig.created, "done", true)
-	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "triage", false)
+	apitest.CloseCheckStatus(t, rig.Database, rig.Key, "done", true)
+	var filed int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from issues where title = $1`, undoDeployFiling).Scan(&filed); err != nil || filed != 0 {
+		t.Errorf("the run's filing, never written, left %d issues (%v), want none", filed, err)
+	}
 }
 
 func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	t.Parallel()
 	rig := newUndoDeployRig(t, func() {})
 	rig.stop(t)
-	guard, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
+	release, err := core.ServerSerializeGoingWritesForTest(rig.Served.Server, t.Context(), rig.run.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer guard.Rollback(context.Background())
+	defer release()
+	guards := testserver.AdvisoryKeyHolders(t, rig.Database, "going_plan_writes:"+rig.run.ID)
+	if len(guards) != 1 {
+		t.Fatalf("the backends %v hold the run's write lock, want the guard's one", guards)
+	}
 	answered, pid := rig.startUndo(t)
-	if response, early := storetest.WaitForQueuedBehind(t, guard, pid, answered); early {
+	if response, early := storetest.WaitForQueuedBehindBackend(t, rig.Database, guards[0], pid, answered); early {
 		t.Fatalf("the undo answered %d %s before it waited for its run", response.Code, response.Body)
 	}
 	if slices.Contains(testserver.AdvisoryKeyHolders(t, rig.Database, "deploy-program-set:"+apitest.CloseRepo, "deploy:"+apitest.CloseRepo+":"+testserver.CloseDeployProgram), pid) {
@@ -130,10 +135,8 @@ func TestAnUndoThatWaitsForItsRunHoldsOffNoDeploy(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	rig.Record(t, rig.created, "live", "tester", "pass", apitest.AfterMergeC2)
-	if err := guard.Rollback(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	rig.Record(t, rig.Key, "live", "tester", "pass", apitest.AfterMergeC2)
+	release()
 	rig.requireUndone(t, testwait.Receive(t, "the undo once its run is free", answered))
 }
 

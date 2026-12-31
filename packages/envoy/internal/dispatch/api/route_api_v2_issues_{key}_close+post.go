@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
@@ -44,6 +45,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
 			"The refusal names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
+		Going:   goingapi.Declared{Row: "Close", Words: map[string]string{"expected_revision": "revision"}},
 		Handler: (&server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
 		Shape: core.RouteShape{

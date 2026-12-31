@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -50,6 +51,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started. Shutdown cancels the late wait, a late withdrawal write and the registry lookup for a late " +
 			"reply. Blocked stop transport calls do not count toward the shutdown drain. The withdrawal write " +
 			"has its own deadline, and Dispatch logs late replies apart from the HTTP result.",
+		Going:    goingapi.Declared{Row: "Stop the turn of", Words: map[string]string{"turn_id": "turn"}},
 		Handler:  (&server{Server: s}).createAgentInterrupt,
 		Resource: "interrupts", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: agentInterruptInput{}},

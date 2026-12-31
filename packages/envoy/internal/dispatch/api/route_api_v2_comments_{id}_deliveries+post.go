@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -18,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its mentions are 400 MENTION_INPUT. A bearer names its session in actor. Answers 201 the attempt as the " +
 			"relay settled it within a second, or pending; a comment with no mentions " +
 			"is 404 COMMENT_NOT_FOUND, as is an id no comment has.",
+		Going:    goingapi.Declared{Row: "Retry a mention of", Words: map[string]string{"delivery": "delivery", "target": "recipient"}},
 		Handler:  (&server{Server: s}).createCommentDeliveryV2,
 		Resource: "deliveries", Kind: core.KindCollectionForAPI, Key: "{attempt}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createCommentDeliveryInput{}},

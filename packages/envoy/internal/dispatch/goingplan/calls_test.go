@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -306,7 +307,7 @@ func TestTheUndoOfARecordARowMadeStandsOnlyWhileItHoldsWhatTheAnswerHeld(t *test
 	post := goingapi.Operation{
 		Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments", Group: "issues",
 		Body: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string"}}}`),
-		Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}"},
+		Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}", Compare: []string{"body", "edited_at"}},
 	}
 	catalogue, err := goingapi.New([]goingapi.Operation{post,
 		{Name: "GET /api/v2/comments/{id}", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}", Group: "comments"},
@@ -339,6 +340,94 @@ func TestTheUndoOfARecordARowMadeStandsOnlyWhileItHoldsWhatTheAnswerHeld(t *test
 		if stands, _, err := UndoStands(ctx, world.lookups(), effect); err != nil || stands != tc.stands {
 			t.Errorf("the Undo of the comment %s stands=%t (%v), want %t", tc.name, stands, err, tc.stands)
 		}
+	}
+}
+
+func TestTheUndoOfAPostThatHoldsASuggestionRejectsItWhileNobodyDecidedIt(t *testing.T) {
+	t.Parallel()
+	reject := goingapi.Undo{Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/state", Body: map[string]any{"state": "rejected"},
+		Compare: []string{"body", "edited_at", "suggestion"}}
+	post := goingapi.Operation{
+		Name: "POST /api/v2/issues/{key}/comments", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/comments", Group: "issues",
+		Body: json.RawMessage(`{"type":"object","required":["body"],"properties":{"body":{"type":"string"},"suggestion":{"type":["object","null"]}}}`),
+		Undo: goingapi.Undo{Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}", Compare: []string{"body", "edited_at"},
+			Held: map[string]goingapi.Undo{"suggestion": reject}},
+	}
+	catalogue, err := goingapi.New([]goingapi.Operation{post,
+		{Name: "GET /api/v2/comments/{id}", Method: http.MethodGet, Pattern: "/api/v2/comments/{id}", Group: "comments"},
+		{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}", Group: "issues"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("build the catalogue: %v", err)
+	}
+	if mounts := catalogue.Mounts(); !mounts[[2]string{reject.Method, reject.Pattern}] {
+		t.Errorf("the catalogue mounts %v, want the call that rejects a suggestion among the writes the bar sends", mounts)
+	}
+	world := &callWorld{catalogue: catalogue, records: map[string]string{"/api/v2/issues/DEMO-1": `{"key":"DEMO-1"}`}, tags: map[string]string{}}
+	answer := json.RawMessage(`{"id":"c9","body":"Use the new map.","edited_at":null,"suggestion":{"replace_with":"New map.","accepted":null},"resolved_by":null}`)
+	for _, tc := range []struct {
+		name, body, method, path, compare string
+		undo                              map[string]any
+	}{
+		{"a suggestion", `{"body":"Use the new map.","suggestion":{"replace_with":"New map."}}`,
+			http.MethodPut, "/api/v2/comments/c9/state", "body,edited_at,suggestion", map[string]any{"state": "rejected"}},
+		{"a plain comment", `{"body":"Use the new map."}`, http.MethodDelete, "/api/v2/comments/c9", "body,edited_at", nil},
+		{"a null suggestion", `{"body":"Use the new map.","suggestion":null}`, http.MethodDelete, "/api/v2/comments/c9", "body,edited_at", nil},
+	} {
+		row := callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":`+tc.body+`}`)
+		row.Fields = []string{"body"}
+		effect, err := CallEffect(world.lookups(), row, http.StatusCreated, answer)
+		if err != nil || effect.Undo == nil || effect.Undo.Method != tc.method || effect.Undo.Path != tc.path ||
+			!reflect.DeepEqual(effect.Undo.Body, tc.undo) {
+			t.Fatalf("the Undo of %s is %+v (%v), want %s %s with the body %v", tc.name, effect.Undo, err, tc.method, tc.path, tc.undo)
+		}
+		if effect.Read != "/api/v2/comments/c9" || strings.Join(effect.Compare, ",") != tc.compare {
+			t.Fatalf("the Undo of %s reads %q and compares %v, want the comment's own read and %s", tc.name, effect.Read, effect.Compare, tc.compare)
+		}
+	}
+	row := callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-1/comments","body":{"body":"Use the new map.","suggestion":{"replace_with":"New map."}}}`)
+	row.Fields = []string{"body", "suggestion"}
+	effect, err := CallEffect(world.lookups(), row, http.StatusCreated, answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, record string
+		stands       bool
+	}{
+		{"open", `{"id":"c9","body":"Use the new map.","edited_at":null,"suggestion":{"replace_with":"New map.","accepted":null},"resolved":false}`, true},
+		{"resolved and undecided", `{"id":"c9","body":"Use the new map.","edited_at":null,"suggestion":{"replace_with":"New map.","accepted":null},"resolved":true}`, true},
+		{"accepted", `{"id":"c9","body":"Use the new map.","edited_at":null,"suggestion":{"replace_with":"New map.","accepted":true},"resolved_by":{"kind":"user","id":"bob@d.example"}}`, false},
+		{"rejected", `{"id":"c9","body":"Use the new map.","edited_at":null,"suggestion":{"replace_with":"New map.","accepted":false}}`, false},
+	} {
+		world.records["/api/v2/comments/c9"] = tc.record
+		read, err := ReadUndo(ctx, world.lookups(), effect)
+		if err != nil || read.Stands != tc.stands {
+			t.Errorf("the Undo of a suggestion %s stands=%t (%v), want %t", tc.name, read.Stands, err, tc.stands)
+		}
+		if !tc.stands && string(read.Record["suggestion"]) == "" {
+			t.Errorf("the read of a suggestion %s answers no record %v, so the card cannot say who decided it", tc.name, read.Record)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		undo goingapi.Undo
+	}{
+		{"beside no Undo of the route's own", goingapi.Undo{Held: map[string]goingapi.Undo{"suggestion": reject}}},
+		{"that names Undos of its own", goingapi.Undo{Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}",
+			Held: map[string]goingapi.Undo{"suggestion": {Method: reject.Method, Pattern: reject.Pattern, Held: map[string]goingapi.Undo{"anchor": reject}}}}},
+		{"that states no call", goingapi.Undo{Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}",
+			Held: map[string]goingapi.Undo{"suggestion": {Compare: []string{"body"}}}}},
+	} {
+		bad := post
+		bad.Undo = tc.undo
+		if _, err := goingapi.New([]goingapi.Operation{bad}, nil, nil); err == nil || !strings.Contains(err.Error(), "Undo") {
+			t.Errorf("an Undo named for a held member %s was taken (%v)", tc.name, err)
+		}
+	}
+	if _, err := goingapi.New([]goingapi.Operation{post}, nil, nil); err != nil {
+		t.Errorf("the control: the post alone, with its held Undo, was refused: %v", err)
 	}
 }
 

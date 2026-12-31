@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -103,6 +104,7 @@ type catalogueReader struct {
 	known     map[string]map[string]map[string]string
 	answers   map[string]heldAnswer
 	rendered  map[string]bool
+	stopped   bool
 }
 
 func (a *answer) readCatalogue(ctx context.Context) error {
@@ -119,11 +121,17 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 	var left []string
 	for tries := 0; tries < bound && r.used < bound && r.chars < readsChars; tries++ {
 		name, err := a.request.Reads.Choose(ctx, r, group, a.held(), left)
+		if r.stopped {
+			return nil
+		}
 		if err != nil || name == "" {
 			return err
 		}
 		left = append(left, name)
 		calls, why, unsaid, err := a.request.Reads.Fill(ctx, r, name, a.request.Level != levelFast)
+		if r.stopped {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -206,7 +214,12 @@ func (r *catalogueReader) Read(ctx context.Context, path string, values url.Valu
 }
 
 func (r *catalogueReader) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-	return r.a.run.Decide(ctx, state, questions)
+	if r.stopped {
+		return nil, errNoCall
+	}
+	found, err := r.a.decideRead(ctx, state, questions, doCatalogue)
+	r.stopped = errors.Is(err, errNoCall)
+	return found, err
 }
 
 // Known gives up to forty of the records the reads so far hold of collection, by member.

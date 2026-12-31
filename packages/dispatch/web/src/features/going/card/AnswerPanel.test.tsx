@@ -3,6 +3,7 @@ import {
   GOING_ERROR_ANSWER_DID_NOT_ARRIVE,
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_EVENT_CHANGED,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
@@ -214,6 +215,19 @@ test("an answer the server replaced shows only the answer that took its place, w
   expect(screen.getByTestId("going-answer-text").textContent).toBe("The second");
   expect(screen.queryByTestId("going-answer-items")).toBeNull();
   expect(screen.queryByTestId("going-answer-replaced")).toBeNull();
+});
+
+test("an answer whose links the server took out shows their words, and says nothing of how the server checked it", () => {
+  const card = draw(
+    answerOf([
+      text("DEMO\\-7 is blocked by DEMO\\-3."),
+      { data: { dropped: 1 }, event: GOING_EVENT_CHANGED },
+      end(0),
+    ])
+  );
+  expect(screen.getByTestId("going-answer-text").textContent).toBe("DEMO-7 is blocked by DEMO-3.");
+  expect(screen.queryByTestId("going-answer-changed")).toBeNull();
+  expect(card.textContent).not.toContain("dropped");
 });
 
 test("an answer the person stopped keeps what it drew, settled, and says they stopped it", () => {

@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"runtime/debug"
-	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
@@ -30,11 +28,17 @@ func (w *Work) Question() question.Run { return questionWork{w} }
 // to a plan, after the answer when they also ask something.
 func (w *Work) answerSettled(ctx context.Context) (string, error) {
 	var line string
-	_, err := w.answerWith(ctx, false, func(ctx context.Context) (question.Settled, error) {
-		settled, found, err := w.settle(ctx)
-		line = settled
-		return found, err
-	})
+	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+	if page := w.run.Page; page != nil {
+		asked.Issue, asked.Project = page.Issue, page.Project
+	}
+	ask := changeplan.AskLine(asked)
+	_, err := w.answerWith(ctx, false, &question.Settle{State: ask.State, Questions: ask.Questions,
+		Read: func(ctx context.Context, found map[string]agentloop.Decision) (question.Settled, error) {
+			settled, answered, err := w.settle(ctx, ask.Read(found))
+			line = settled
+			return answered, err
+		}})
 	switch {
 	case errors.Is(err, question.ErrUnasked):
 		return w.propose(ctx, false)
@@ -46,15 +50,11 @@ func (w *Work) answerSettled(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-// settle reads the line of the run's words as the command bar's first line does, records it on
-// the run, and says what the answer does. A first line of do or file is do. A run with no line
-// whose words the judgment could not read goes on as do, and a run asked as ask stays ask.
-func (w *Work) settle(ctx context.Context) (string, question.Settled, error) {
-	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
-	if page := w.run.Page; page != nil {
-		asked.Issue, asked.Project = page.Issue, page.Project
-	}
-	reading := changeplan.ReadLine(ctx, w.Decide, asked, w.survive)
+// settle takes the line of the run's words from the reading of the command bar's first line
+// judgment, records it on the run, and says what the answer does. A first line of do or file is
+// do. A run with no line whose words the judgment could not read goes on as do, and a run asked as
+// ask stays ask.
+func (w *Work) settle(ctx context.Context, reading question.Reading) (string, question.Settled, error) {
 	if err := ctx.Err(); err != nil {
 		return "", question.Settled{}, err
 	}
@@ -74,13 +74,6 @@ func (w *Work) settle(ctx context.Context) (string, question.Settled, error) {
 		return line, question.Settled{Answers: true}, nil
 	}
 	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
-}
-
-func (w *Work) survive(doing, _ string, then func()) {
-	if recovered := recover(); recovered != nil {
-		w.a.log().Error("dispatch: "+doing+" panicked", "run", w.run.ID, "panic", recovered, "stack", string(debug.Stack()))
-		then()
-	}
 }
 
 // answerFirst answers the question in a request that also asks for a change, and says whether it
@@ -112,7 +105,7 @@ func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
 	return w.answerWith(ctx, thenPlan, nil)
 }
 
-func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle func(context.Context) (question.Settled, error)) (string, error) {
+func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle *question.Settle) (string, error) {
 	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level, Settle: settle}
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
 	for _, turn := range w.run.Earlier {
@@ -137,16 +130,17 @@ func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle func(contex
 }
 
 func (w questionWork) Get(ctx context.Context, label, path string) (question.Read, error) {
-	arguments, err := readArguments(path)
-	if err != nil {
-		return question.Read{}, err
+	arguments, refused := readCall(path)
+	if refused != nil {
+		return question.Read{}, refused
 	}
-	read := heldRead{label: label, tool: agentwire.ReadTool, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
+	read := heldRead{label: label, tool: agentwire.ToolDispatch, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
 	if !w.holding {
-		if read.step, err = w.starts(ctx, label); err != nil {
+		step, err := w.starts(ctx, label)
+		if err != nil {
 			return question.Read{}, err
 		}
-		read.call, read.shown = 1, true
+		read.step, read.call, read.shown = step, 1, true
 	}
 	answer, refusal := w.readAnswer(ctx, path)
 	switch {
@@ -219,6 +213,16 @@ func (w questionWork) ended(ctx context.Context, read heldRead, err error) (ques
 }
 
 func (w questionWork) Hold() { w.holding = true }
+
+// CallsLeft is the run's bound of model calls less the calls it made: those counted when the run
+// was claimed and each call sent since, or the count the server gave with a decision where that is
+// more. A run that names no bound has none.
+func (w questionWork) CallsLeft() (int, bool) {
+	if w.run.CallLimit <= 0 {
+		return 0, false
+	}
+	return max(w.run.CallLimit-int(w.calls.Load()), 0), true
+}
 
 func (w questionWork) Release(ctx context.Context, keep bool) error {
 	held := w.held
@@ -306,28 +310,6 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 		return question.Read{}, refusal
 	}
 	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body}, nil
-}
-
-func readArguments(path string) (json.RawMessage, error) {
-	asked, err := url.Parse(path)
-	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" {
-		return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
-	}
-	values := asked.Query()
-	arguments := map[string]any{}
-	for _, name := range []string{"limit", "offset"} {
-		if value := values.Get(name); value != "" {
-			number, err := strconv.Atoi(value)
-			if err != nil {
-				return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("the %s of %q is no number", name, path)}
-			}
-			arguments[name] = number
-			values.Del(name)
-		}
-	}
-	asked.RawQuery = values.Encode()
-	arguments["path"] = asked.RequestURI()
-	return json.Marshal(arguments)
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
