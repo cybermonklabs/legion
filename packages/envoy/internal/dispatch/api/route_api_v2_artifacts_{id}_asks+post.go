@@ -30,8 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
 		Replay:      core.ReplayKeptOrRecovered(s, (&server{Server: s}).replayDocumentAskV2),
-		IDs:         v2DocumentIDs(),
-		Refusals:    core.AskOpenRefusals(projectDocumentRefusals()...),
+		IDs:         core.V2DocumentIDs(),
+		Refusals:    core.AskOpenRefusals(core.ProjectDocumentRefusals()...),
 		RefusalForm: core.RefusalProblem,
 	}
 })

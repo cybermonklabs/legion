@@ -38,7 +38,7 @@ func TestASessionKeepsItsRelayWhileTheMonitorRepairsTheDurableAfterAnUnansweredR
 	listener.Control.AwaitReached(t, lossFrom, rebind)
 
 	health = listener.Control.Arm(t, barrierListenerBeforeHealthCheck, listenertest.Selector{})
-	relay.stallFirst(1, readSubject)
+	relay.stallFirst(1+len(durableReadRepeatsAfter), readSubject)
 	listener.Control.Release(t, rebind.ID)
 	unanswered := testwait.Next(t, "the rebind's durable read to be kept from the server", &relay.dropped, func(droppedRequest) bool { return true })
 	if unanswered.subject != readSubject || unanswered.reply == "" {
