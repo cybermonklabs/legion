@@ -134,6 +134,7 @@ Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these ev
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.
 A session follows a single notification stream: its listener delivers the body-free receipt, then resolves the stored reference to the available body or marker on the existing topic.
 If the body or marker has expired, a session that already followed the receipt when it was stored, as `ci.>` does, receives the receipt alone.
+While the listener holds no record of such a session, as when its store of session records is not open, the session can get both.
 Any other session receives the message without its body: one that follows only `ci.<event>.>` or one exact topic, one whose `ci.>` is newer than the message, and one that follows `ci.>` under a repository's former name, since the receipt goes out under the current name alone.
 Its payload then has `body_omitted` and no `body_bytes`, and its `event_id`, `source_event_id` and deduplication key are those of the whole message.
 Each is kept for up to 72 hours, and a session that has not received it by then is told that messages may be missing.
