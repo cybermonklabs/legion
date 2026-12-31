@@ -1026,14 +1026,16 @@ func TestARelayDropCatchesTheSubscriptionUpPastAControllerFeed(t *testing.T) {
 	})
 
 	close(stream.Gate)
-	if start, ok := stream.FeedNext(t, database, "feed's events_start").(access.LiveEventsStart); !ok || start.Sub != "feed" || start.Since != strconv.FormatInt(since, 10) {
-		t.Fatalf("first frame = %+v, want feed's events_start from %d", start, since)
+	first := stream.FeedNext(t, database, "feed's events_start")
+	if start, ok := first.(access.LiveEventsStart); !ok || start.Sub != "feed" || start.Since != strconv.FormatInt(since, 10) {
+		t.Fatalf("first frame = %+v, want feed's events_start from %d", first, since)
 	}
 	sent := make([]int64, 0, len(owed))
 	for len(sent) < len(owed) {
-		frame, ok := stream.FeedNext(t, database, "feed's events").(core.LiveEventFrame)
+		next := stream.FeedNext(t, database, "feed's events")
+		frame, ok := next.(core.LiveEventFrame)
 		if !ok {
-			t.Fatalf("frame = %+v after the events %v, want feed's next event rather than its end: what it missed is within the replay's bounds", frame, sent)
+			t.Fatalf("frame = %+v after the events %v, want feed's next event rather than its end: what it missed is within the replay's bounds", next, sent)
 		}
 		sent = append(sent, mustEventFrameID(t, frame))
 	}
@@ -1042,9 +1044,10 @@ func TestARelayDropCatchesTheSubscriptionUpPastAControllerFeed(t *testing.T) {
 	}
 
 	apitest.RenameIssue(t, handler, issue, "Renamed after the catch-up")
-	frame, ok := stream.FeedNext(t, database, "the rename").(core.LiveEventFrame)
+	after := stream.FeedNext(t, database, "the rename")
+	frame, ok := after.(core.LiveEventFrame)
 	if renamed := lastUpdate(t, database, issue); !ok || mustEventFrameID(t, frame) != renamed {
-		t.Fatalf("the caught-up subscription was sent %+v, want the rename %d committed after the catch-up", frame, renamed)
+		t.Fatalf("the caught-up subscription was sent %+v, want the rename %d committed after the catch-up", after, renamed)
 	}
 }
 
