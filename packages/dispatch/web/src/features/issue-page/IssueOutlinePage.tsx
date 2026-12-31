@@ -82,7 +82,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         className={`pt-2 ${PAGE_INSET}`}
         error={issue.error}
         issueKey={route.key}
-        onRetry={() => void issue.refetch()}
+        onRetry={() => issue.refetch()}
         retrying={issue.isFetching}
       />
     );

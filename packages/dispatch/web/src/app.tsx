@@ -69,6 +69,7 @@ import {
   MarginSlotProvider,
   useMarginDrawerState,
 } from "./features/issue-page/margin-slot";
+import { useOpenedDocumentAsks } from "./features/issue-page/opened-document-asks";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
 import { continuesExpiredFollowing } from "./features/issue-page/slots/following";
 import { MarginColumn } from "./features/margin/MarginColumn";
@@ -141,7 +142,8 @@ import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./li
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS, routeAt } from "./route-table";
+import { routeAt } from "./route-loaders";
+import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -288,8 +290,7 @@ function IssuePageFallback(): ReactNode {
 function IssueFrameFallback(): ReactNode {
   usePageReadsPending(true);
   return (
-    // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-    <div aria-busy="true" className="px-3.5 pt-2 md:px-7">
+    <div aria-busy="true" className="px-3 pt-2 min-[761px]:px-6">
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
       <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
       {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -612,6 +613,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
   const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
+  useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
     (stored) => stored === "hidden",
