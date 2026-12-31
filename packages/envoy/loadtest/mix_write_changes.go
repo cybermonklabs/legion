@@ -67,6 +67,7 @@ func (l *mixWeighedLoad) issueChanges(ctx context.Context) (mixKindDraw, error) 
 		return nil, fmt.Errorf("the day's issue changes: %w", err)
 	}
 	days := map[string]int64{}
+	differs := &mixChangeDifferences{}
 	var total int64
 	var raw string
 	var n int64
@@ -78,10 +79,14 @@ func (l *mixWeighedLoad) issueChanges(ctx context.Context) (mixKindDraw, error) 
 		if kind := mixChangeKind(changed); kind != "" {
 			days[kind] += n
 			total += n
+			differs.count(changed, n)
 		}
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("the day's issue changes: %w", err)
+	}
+	if total > 0 {
+		l.weights.changes = differs
 	}
 	var kinds mixKindDraw
 	var small int64

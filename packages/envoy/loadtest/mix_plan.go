@@ -336,7 +336,8 @@ func mixReplayPlanOf(args []string) (mixPlanCounts, error) {
 		"The JSON's made_up names each value the plan makes up that the run reads from the copy's rows, where the run reads it and the requests that carry it;\n"+
 		"one line on stderr says the same. A plan therefore does not show that the copy holds what the run needs.\n"+
 		"With -schedule FILE, every arrival of the window takes the factor of its source minute, from -schedule-start-minute on,\n"+
-		"and the JSON adds schedule: the file's name and sha256, its hour, the start and busiest minutes, and each minute's planned offered count.")
+		"and the JSON adds schedule: the file's name and sha256, its hour, the start and busiest minutes, and each minute's planned offered count.\n"+
+		"With -mean-rate, every minute of the window takes the mean rate of -mix-hour, and the JSON's schedule says so in words.")
 	mf := registerMixFlags(fs)
 	fs.String("source", sourceMix, "the request source: "+sourceMix)
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the schedule and of every draw")

@@ -34,6 +34,8 @@ const mixUnmeasuredBelow = 0.95
 
 const mixMessageEvery = 20
 
+const mixMeanRateFlag = "mean-rate"
+
 const (
 	mixPersonKind    = accesslog.KindUser
 	mixAnonymousKind = accesslog.KindAnonymous
@@ -56,8 +58,9 @@ type mixReplayOptions struct {
 	daemonBrokerTokensFile string
 	schedule               *mixScheduleInput
 	scheduleStart          int
-	// meanRate sends a load by agents at its hour's mean rate, where the schedule that its file names
-	// is of the judged hour's window alone.
+	// meanRate sends the whole window at the mean rate of the mix's hour. A load by agents that names a
+	// schedule is refused without that schedule but for this, since the schedule is of the measured
+	// hour's window alone and a step after it has none.
 	meanRate             bool
 	topUpPath            string
 	topUp                *mixTopUpInput
@@ -83,6 +86,7 @@ type mixFlags struct {
 	daemonBrokerTokensFile *string
 	fs                     *flag.FlagSet
 	scheduleStart          *int
+	meanRate               *bool
 	topUp                  *string
 	searchProfile          *string
 	searchReplaceMissing   *bool
@@ -121,13 +125,15 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 	f.brokerKeyFile = fs.String(mixBrokerKeyFlag, "", "file holding the PEM (EC PRIVATE KEY or PRIVATE KEY) of the P-256 key -broker-token-file's token is bound to, which signs each request's DPoP proof")
 	f.daemonBrokerTokensFile = fs.String(mixDaemonTokensFlag, "", "JSON object mapping each copy project to its daemon's broker token, bound to -broker-key-file; required for daemon-only session writes that the mix names under broker-token")
 	f.scheduleStart = fs.Int("schedule-start-minute", 0, "with -schedule: the source minute, 0 to 59, the measured window starts at (default 0); warm-up stays at the hour's mean rate")
+	f.meanRate = fs.Bool(mixMeanRateFlag, false, "for a step after the measured hour, which has no schedule: send the whole window at the mean rate of -mix-hour, "+
+		"also where -mix is a load by agents that names the measured hour's schedule. Refused with -schedule, -phase-copies and -mix-hour day; loadgen judge -floors "+floorsTenfold+" refuses the step")
 	f.fs = fs
 	return f
 }
 
 func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 	o := mixReplayOptions{mixPath: *f.mix, copyPath: *f.copy, rate: *f.rate, share: *f.share, sessions: *f.sessions, registered: *f.registered, hour: *f.hour,
-		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
+		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies, meanRate: *f.meanRate,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
 	o.topUpPath = *f.topUp
 	o.searchProfilePath = *f.searchProfile
@@ -150,6 +156,10 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		return o, fmt.Errorf("-registered-session-multiple must be from 0 to -session-multiple's %g, not %g", o.sessions, o.registered)
 	case o.phaseCopies < 0:
 		return o, fmt.Errorf("-phase-copies must be at least 1, or 0 for a window, not %d", o.phaseCopies)
+	case o.meanRate && o.phaseCopies > 0:
+		return o, fmt.Errorf("-%s cannot be used with -phase-copies: the pre-window phase is no step of an hour", mixMeanRateFlag)
+	case o.meanRate && o.hour == mixHourDay:
+		return o, fmt.Errorf("-%s cannot be used with -mix-hour day: it sends the mean rate of one hour", mixMeanRateFlag)
 	case o.topUpPath != "" && (o.phaseCopies > 0 || o.only != ""):
 		return o, fmt.Errorf("-mix-top-up cannot be combined with -phase-copies or -mix-only")
 	}
@@ -165,7 +175,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "share", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions")
-	names = append(names, "mix-top-up")
+	names = append(names, "mix-top-up", mixMeanRateFlag)
 	names = append(names, "search-profile", "search-replace-missing", "search-pools")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
@@ -335,6 +345,8 @@ func readCompleteMix(flag, path string) (mixDocument, string, error) {
 		return doc, "", fmt.Errorf("%s %s: %w", flag, path, err)
 	}
 	switch {
+	case doc.JudgedFrom != "":
+		return doc, "", fmt.Errorf("%s %s is the judge's copy of a mix, which holds none of its keys; give the file whose SHA-256 is %s", flag, path, doc.JudgedFrom)
 	case doc.Schema != mixSchema && doc.Schema != mixAgentsSchema:
 		return doc, "", fmt.Errorf("%s %s has schema %d; this loadgen reads schema %d, a day's capture, and schema %d, a load by agents", flag, path, doc.Schema, mixSchema, mixAgentsSchema)
 	case (doc.Schema == mixAgentsSchema) != (doc.Agents != nil):
@@ -808,6 +820,8 @@ func (s *mixSetup) gap(e *mixEntry) string {
 				whose = "the seed's issues"
 			}
 			why = append(why, "its query names handoffs of its issue, and the copy holds none of "+whose)
+		case correlation == correlateDoc && !slices.Contains(routeHoles(e.Route), "key"):
+			why = append(why, "its {slug} names a file of a conversation, and the replay draws none")
 		case correlation == correlateDoc && len(owners) == 0:
 			owner := "issue"
 			if project {

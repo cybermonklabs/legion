@@ -49,7 +49,8 @@ func runJudgeInput(args []string) error {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-embed-query-delays <file>] [-base-build] [-sql-proxy]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json, the restarts, the disturbed pods and the probe lines) into")
-		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, the one file loadgen judge reads; runs in the run's Job.")
+		_, _ = fmt.Fprintln(fs.Output(), "judge-input.json, which loadgen judge reads; runs in the run's Job. Beside it, "+judgedMixFile+" is the mix")
+		_, _ = fmt.Fprintln(fs.Output(), "without its routes' keys, for the judge to take the planned rates from.")
 		_, _ = fmt.Fprintln(fs.Output(), "Its void block holds what a run void for counts for nothing on: the query-embedding answer")
 		_, _ = fmt.Fprintln(fs.Output(), "times the stub embedder drew in the window ("+stubEmbedLogFile+"'s lines ending \", query delay <n>us\")")
 		_, _ = fmt.Fprintln(fs.Output(), "beside -embed-query-delays', each p50, p95 and p99 by nearest rank in microseconds; each Dispatch")
@@ -89,6 +90,17 @@ func runJudgeInput(args []string) error {
 		return err
 	}
 	if err := writeProcessesWindow(*step, *out, j.Run.Window); err != nil {
+		return err
+	}
+	drove, err := findMixFile(*step, *mix)
+	if err != nil {
+		return err
+	}
+	doc, sha, err := readMixDocument(drove)
+	if err != nil {
+		return err
+	}
+	if err := writeJudgedMix(*out, doc, sha); err != nil {
 		return err
 	}
 	newLogger("judge-input").Printf("wrote %s: %d families, %d routes over %d a day, %d replay entries, window %s to %s",
@@ -802,6 +814,10 @@ func findMixFile(step, mixFlag string) (string, error) {
 	case 1:
 		return matches[0], nil
 	case 0:
+		judged := filepath.Join(step, judgedMixFile)
+		if _, err := os.Stat(judged); err == nil {
+			return judged, nil
+		}
 		return "", fmt.Errorf("%s holds no mix-<day>.json; name the mix the run drove with -mix", step)
 	default:
 		return "", fmt.Errorf("%s holds %d mix-<day>.json files; name the one the run drove with -mix", step, len(matches))
@@ -1223,7 +1239,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		if u := sum.Mix.Uploads; u.Of != "" && u.DayFiles > 0 {
 			run.Uploads = &u
 		}
-		run.WriteKinds = sum.Mix.WriteKinds
+		run.WriteKinds, run.Differences = sum.Mix.WriteKinds, sum.Mix.Differences
 		run.Multiples = reportMultiples{
 			Corpus:  sum.Mix.CorpusMultiple,
 			Rate:    sum.Mix.RateMultiple,

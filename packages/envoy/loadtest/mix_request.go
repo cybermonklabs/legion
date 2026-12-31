@@ -219,7 +219,9 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		case resolveNumber:
 			value = cmp.Or(src, "1")
 		case resolveSession:
-			if ids := d.s.registeredIDs(d.ids); len(ids) > 0 {
+			if req.credential == accesslog.KindBrokerToken && mixOwnSessionReads[e.Method+" "+e.Route] {
+				value = mixBrokerSession
+			} else if ids := d.s.registeredIDs(d.ids); len(ids) > 0 {
 				value = ids[r.IntN(len(ids))]
 			}
 		}
