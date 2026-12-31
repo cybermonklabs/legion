@@ -563,8 +563,8 @@ func TestARepeatToAnAgentThatTurnedPrivateAnswersAsForOneNobodyKnows(t *testing.
 		nobody := apitest.WantStatus(t, q.name+" to nobody, repeated", send(unknown), http.StatusConflict)
 		requireAnswersAsUnknown(t, q.name+", repeated", again, fresh)
 		requireAnswersAsUnknown(t, q.name+" to nobody, repeated", nobody, fresh)
-		if apitest.Replayed(again) != apitest.Replayed(nobody) {
-			t.Errorf("%s: only one of the two answers says that it is a repeat: %v, %v", q.name, again.Header(), nobody.Header())
+		if !apitest.Replayed(again) || !apitest.Replayed(nobody) {
+			t.Errorf("%s: an answer does not say that it is a repeat: %v, %v", q.name, again.Header(), nobody.Header())
 		}
 	}
 	if after := asked(); after != before {
