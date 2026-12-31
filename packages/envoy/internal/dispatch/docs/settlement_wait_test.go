@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"context"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -55,8 +56,10 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
 	testwait.Receive(t, "the room's append to reach the store", appends.entered)
 	before := serviceClock.Armed()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), time.Hour)
+	testcleanup.Add(t, cancel)
 	shutdown := make(chan error, 1)
-	go func() { shutdown <- service.Shutdown(testwait.Context(t)) }()
+	go func() { shutdown <- service.Shutdown(ctx) }()
 	testwait.Until(t, "the drain parked in its wait for the room's held append", func() (int, bool) {
 		select {
 		case err := <-shutdown:
@@ -67,8 +70,8 @@ func TestShutdownsDrainWakesOnceWhenARoomsHeldAppendLands(t *testing.T) {
 		return waiters, waiters == 1
 	})
 	parked := wakes.Load()
-	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 1 {
-		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want the drain's budget alone: a wait that polls arms a timer for each poll", extra)
+	if extra := armedBeyond(before, serviceClock.Armed()); len(extra) != 2 {
+		t.Errorf("with the drain parked in its wait the service's clock holds %v beyond what it held before Shutdown, want its drain budget and the caller's deadline less the release reserve: a wait that polls arms a timer for each poll", extra)
 	}
 	testwait.Span(t, held, "a poll in the drain's wait would run on a timer of no clock the test hands the service, "+
 		"so the service's fake does not see it, and nothing in the test's state records a wake that a correct wait never makes; "+

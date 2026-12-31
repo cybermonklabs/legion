@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -93,15 +94,19 @@ func readTaskPullHead(ctx context.Context, q store.Queryer, matchingPull, compet
 
 // ReadOpeningGitHubReference reads the immutable opening subject and any later verification of that subject.
 func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue string, repository *string) (*model.OpeningGitHubReference, error) {
-	var opened struct {
-		ExternalLinks          []model.ExternalLink          `json:"external_links"`
-		OpeningGitHubReference *model.OpeningGitHubReference `json:"opening_github_reference"`
-	}
-	var createdAt time.Time
-	err := q.QueryRow(ctx, `select payload, created_at from events where issue_key = $1 and type = 'issue.created' order by seq limit 1`, issue).Scan(&opened, &createdAt)
+	event := model.Event{Type: model.IssueCreated.Type()}
+	var stored []byte
+	err := q.QueryRow(ctx, `select id, payload, created_at from events where issue_key = $1 and type = $2 order by seq limit 1`, issue, event.Type).Scan(&event.ID, &stored, &event.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if event.Payload, err = model.DecodeEventPayload(event.Type, stored); err != nil {
+		return nil, fmt.Errorf("decode event %d (%s) of issue %s: %w", event.ID, event.Type, issue, err)
+	}
+	opened, err := model.IssueCreated.Payload(event)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +143,7 @@ func ReadOpeningGitHubReference(ctx context.Context, q store.Queryer, issue stri
 	}
 	if head.InRepository != nil && *head.InRepository && commitid.Valid(head.Head) && head.Branch != "" &&
 		(head.Issue == "" || head.Issue == issue) &&
-		(opened.OpeningGitHubReference == nil || head.FactsAt != nil && head.FactsAt.After(createdAt)) {
+		(opened.OpeningGitHubReference == nil || head.FactsAt != nil && head.FactsAt.After(event.CreatedAt)) {
 		reference.Kind = "pull_request"
 	}
 	return reference, nil

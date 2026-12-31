@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -351,13 +352,11 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+	if err := LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{
+		{Repository: row.repo, Number: row.number},
+		{Repository: row.urlRepo, Number: row.number},
+	}); err != nil {
 		return false, failed(err)
-	}
-	for _, key := range []string{row.repo, row.urlRepo} {
-		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
-			return false, failed(err)
-		}
 	}
 	var urlRepo *string
 	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
@@ -384,7 +383,7 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 			return false, failed(err)
 		}
 	} else {
-		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number, nil); err != nil {
+		if moves, err = rekeyAndDropHead(ctx, tx, r.events, row.repo, survivor, row.number); err != nil {
 			return false, failed(err)
 		}
 		if _, err := tx.Exec(ctx, `

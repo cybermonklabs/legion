@@ -57,8 +57,11 @@ function fieldCounts(
   return counts;
 }
 
+const NEW_THREAD_GLYPH = "pencil";
+
 export function ThreadsControls({
   closedOf,
+  onNewThread,
   onView,
   rows,
   tight,
@@ -67,6 +70,7 @@ export function ThreadsControls({
   waiting,
 }: {
   closedOf: ClosedOf;
+  onNewThread: (opener?: HTMLElement) => void;
   onView: (next: ThreadsView) => void;
   rows: readonly ThreadsRow[];
   tight: boolean;
@@ -173,6 +177,7 @@ export function ThreadsControls({
       chips={chips}
       clear={chips.length === 0 ? undefined : () => onView({ ...view, filters: {} })}
       display={display}
+      main={{ icon: NEW_THREAD_GLYPH, label: "New thread", onPress: onNewThread }}
       narrowClearInMore
       narrowDisplayInMore
       search={{

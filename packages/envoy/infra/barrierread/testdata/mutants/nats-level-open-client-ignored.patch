@@ -1,0 +1,14 @@
+# nats-level-open-client-ignored: open admitted clients are omitted from the old-client judgement.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelOldClientsJudgesTotalsAndNoConnection
+--- a/packages/envoy/infra/barrierread/level.go
++++ b/packages/envoy/infra/barrierread/level.go
+@@ -62,7 +62,7 @@
+ 			if clients.Level != nil && *clients.Level >= level {
+ 				continue
+ 			}
+-			left := OldClient{Server: s.Name, Kind: clients.Kind, Level: clients.Level, Open: clients.Open}
++			left := OldClient{Server: s.Name, Kind: clients.Kind, Level: clients.Level, Open: 0}
+ 			if clients.LastEnded != "" && endedWithin(clients.LastEnded, s.VarzAfter.Now, lookback) {
+ 				left.EndedAt = clients.LastEnded
+ 			}

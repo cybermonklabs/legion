@@ -458,6 +458,8 @@ func checkCancellationKeepsBoundPull(t *testing.T, revisedRole string) {
 		t.Fatalf("the refusal must name the unreported head and required archive: %s", missing.Body)
 	}
 	siblingReads := serveTaskArchiveTag(t, rig, repo, siblingTag, sibling)
+	repositoryID, pullID := apitest.TestPullIDs(repo, pull)
+	serveTaskArchivePullHead(rig, repo, pull, repositoryID, pullID, head)
 	input["archives"] = []workflowstore.TaskArchive{{Task: slot.Key, Repository: repo, Tag: siblingTag, Commit: sibling}}
 	other := rig.Call(t, http.MethodPut, path, rig.Daemon, input)
 	apitest.RequireRefused(t, other, http.StatusBadRequest, "PLAN_INPUT")
@@ -586,6 +588,7 @@ func TestCancellationOfAnUnreportedBoundTaskNeedsDispositionBesideAnotherTask(t 
 					t.Fatalf("the origin has no retention tag %s at %s: %v", tag, head, tags)
 				}
 				serveTaskArchiveTag(t, rig, repo, tag, tags[0])
+				serveTaskArchivePullHead(rig, repo, pull, repositoryID, pullID, head)
 				wantArchive = &workflowstore.TaskArchive{Task: slot.Key, Repository: repo, Tag: tag, Commit: head}
 				input["archives"] = []workflowstore.TaskArchive{*wantArchive}
 			}
@@ -647,6 +650,10 @@ func TestCancellationRetainsEveryDurablePullOfTheSlot(t *testing.T) {
 		"archives":      []workflowstore.TaskArchive{archive},
 	}
 	serveTaskArchiveTag(t, rig, repo, firstTag, firstHead)
+	for number, head := range map[int]string{first: firstHead, second: secondHead} {
+		repositoryID, pullID := apitest.TestPullIDs(repo, number)
+		serveTaskArchivePullHead(rig, repo, number, repositoryID, pullID, head)
+	}
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/compare/"+secondHead+"..."+firstHead, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, firstHead)
 	})
@@ -670,25 +677,30 @@ func TestCancellationRetainsEveryDurablePullOfTheSlot(t *testing.T) {
 
 func TestCancellationKeepsTheNewHeadOfAReportedBoundPull(t *testing.T) {
 	t.Parallel()
-	checkCancellationKeepsNewPullHead(t, apitest.DispositionRepo, true, false)
+	checkCancellationKeepsNewPullHead(t, apitest.DispositionRepo, true, false, false)
+}
+
+func TestCancellationKeepsTheProviderHeadWhenTheCachedHeadLosesItsIdentity(t *testing.T) {
+	t.Parallel()
+	checkCancellationKeepsNewPullHead(t, apitest.DispositionRepo, true, false, true)
 }
 
 func TestCancellationKeepsTheNewHeadAfterRepositoryRename(t *testing.T) {
 	t.Parallel()
-	checkCancellationKeepsNewPullHead(t, "acme/renamed-widgets", true, false)
+	checkCancellationKeepsNewPullHead(t, "acme/renamed-widgets", true, false, false)
 }
 
 func TestCancellationRequiresProofOfAnUnreadableLaterHead(t *testing.T) {
 	t.Parallel()
-	checkCancellationKeepsNewPullHead(t, apitest.DispositionRepo, false, false)
+	checkCancellationKeepsNewPullHead(t, apitest.DispositionRepo, false, false, false)
 }
 
 func TestCancellationRejectsArchiveFromAReplacementRepository(t *testing.T) {
 	t.Parallel()
-	checkCancellationKeepsNewPullHead(t, "acme/renamed-widgets", true, true)
+	checkCancellationKeepsNewPullHead(t, "acme/renamed-widgets", true, true, false)
 }
 
-func checkCancellationKeepsNewPullHead(t *testing.T, observedRepo string, verified, reusedName bool) {
+func checkCancellationKeepsNewPullHead(t *testing.T, observedRepo string, verified, reusedName, omitCachedIdentity bool) {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	const repo, pull = apitest.DispositionRepo, 73
@@ -738,7 +750,6 @@ func checkCancellationKeepsNewPullHead(t *testing.T, observedRepo string, verifi
 	if verified {
 		apitest.VerifyFixturePullRepository(t, rig.Database, observedRepo, pull)
 	}
-	before := readTaskWorkflowOf(t, rig)
 	if head, err := workflowstore.ReadTaskPullHead(t.Context(), rig.Database.Pool, observedRepo, pull); err != nil ||
 		head.Head != pushed || head.RepositoryID != repositoryID || head.PullRequestID != pullID || head.State != "open" ||
 		(head.InRepository != nil && *head.InRepository) != verified {
@@ -750,6 +761,16 @@ func checkCancellationKeepsNewPullHead(t *testing.T, observedRepo string, verifi
 			t.Fatalf("the old name must still read the reported head: %+v (%v)", old, err)
 		}
 	}
+	if omitCachedIdentity {
+		apitest.SeedExec(t, rig.Database, "retain a legacy observation without provider IDs", `
+			update pull_request_heads set pull_repository_id = null, pull_request_id = null
+			where repo = $1 and number = $2`, observedRepo, pull)
+		unread, err := workflowstore.ReadTaskPullHeadByID(t.Context(), rig.Database.Pool, pull, repositoryID, pullID)
+		if err != nil || unread.Head != "" {
+			t.Fatalf("the original identity still finds its locally cached head: %+v (%v)", unread, err)
+		}
+	}
+	before := readTaskWorkflowOf(t, rig)
 	archive := workflowstore.TaskArchive{Task: slot.Key, Repository: repo, Tag: oldTag, Commit: reported}
 	input := map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": doc, "version": 2, "tasks": []any{},
@@ -757,6 +778,12 @@ func checkCancellationKeepsNewPullHead(t *testing.T, observedRepo string, verifi
 		"archives":      []workflowstore.TaskArchive{archive},
 	}
 	serveTaskArchiveTag(t, rig, repo, oldTag, reported)
+	installation := int64(77)
+	if observedRepo != repo {
+		installation = 78
+	}
+	reads := serveTaskArchiveTagForInstallation(t, rig, observedRepo, bothTag, pushed, repositoryID, installation)
+	serveTaskArchivePullHead(rig, observedRepo, pull, repositoryID, pullID, pushed)
 	rig.Github.Answer(http.MethodGet, "/repos/"+repo+"/compare/"+pushed+"..."+reported, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, reported)
 	})
@@ -794,7 +821,6 @@ func checkCancellationKeepsNewPullHead(t *testing.T, observedRepo string, verifi
 		}
 	}
 	archive.Repository = observedRepo
-	reads := serveTaskArchiveTagForID(t, rig, observedRepo, bothTag, pushed, repositoryID)
 	rig.Github.Answer(http.MethodGet, "/repos/"+observedRepo+"/compare/"+reported+"..."+pushed, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, reported)
 	})
@@ -893,6 +919,7 @@ func TestCancellationRequiresArchiveAfterAnIntermediateBoundMerge(t *testing.T) 
 				}
 				const tag = "retain-intermediate"
 				serveTaskArchiveTagForID(t, rig, mergedRepo, tag, head, repositoryID)
+				serveTaskArchivePullHead(rig, mergedRepo, pull, repositoryID, pullID, head)
 				input["archives"] = []workflowstore.TaskArchive{{Task: apitest.TaskSlotIn(t, *before, "work").Key, Repository: mergedRepo, Tag: tag, Commit: head}}
 				first = rig.Call(t, http.MethodPut, path, rig.Daemon, input)
 			}
@@ -980,12 +1007,24 @@ func TestCancellationQualifiesJoinedMergeByRepositoryID(t *testing.T) {
 				}
 				tag := "retain-original"
 				serveTaskArchiveTag(t, rig, repo, tag, head)
+				serveTaskArchivePullHead(rig, repo, pull, sourceRepositoryID, sourcePullID, head)
 				input["archives"] = []workflowstore.TaskArchive{{Task: apitest.TaskSlotIn(t, *before, "work").Key, Repository: repo, Tag: tag, Commit: head}}
 				answer = rig.Call(t, http.MethodPut, path, rig.Daemon, input)
 			}
 			apitest.WantStatus(t, "cancel with the original landing or verified archive", answer, http.StatusOK)
 		})
 	}
+}
+
+func serveTaskArchivePullHead(rig testserver.TaskWorkflowRig, repository string, number int, repositoryID, pullID int64, head string) {
+	path := fmt.Sprintf("/repos/%s/pulls/%d", repository, number)
+	rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) {
+		repo := map[string]any{"id": repositoryID, "full_name": repository}
+		core.WriteJSON(w, http.StatusOK, map[string]any{
+			"id": pullID, "number": number, "base": map[string]any{"repo": repo},
+			"head": map[string]any{"sha": head, "repo": repo},
+		})
+	})
 }
 
 // serveTaskArchiveTag answers the remote tag read that verifies a task archive

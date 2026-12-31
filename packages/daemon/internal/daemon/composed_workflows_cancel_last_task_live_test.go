@@ -70,6 +70,11 @@ func planDeliveryCancelLastTask(t *testing.T, name string) {
 			return true
 		}
 		repoPath := "/repos/" + composedSourceRepo
+		if r.Method == http.MethodGet && (r.URL.Path == repoPath+"/actions/workflows/.github/workflows/ci-results.yaml" ||
+			r.URL.Path == repoPath+"/actions/workflows/.github/workflows/ci-results-push.yaml") {
+			http.NotFound(w, r)
+			return true
+		}
 		tagName, isTag := strings.CutPrefix(r.URL.Path, repoPath+"/git/ref/tags/")
 		rangeName, isComparison := strings.CutPrefix(r.URL.Path, repoPath+"/compare/")
 		if r.Method != http.MethodGet || !isComparison && (!isTag || tagName != tag && tagName != wrongTag) {

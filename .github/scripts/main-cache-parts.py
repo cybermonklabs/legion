@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Divide main-cache.yaml's one selection of targets among the machines that build it.
 
-Usage: main-cache-parts.py divide SELECTION DIRECTORY
+Usage: main-cache-parts.py divide|build-parts SELECTION DIRECTORY
 
 SELECTION holds one target label a line, or the one line //... for every target. The script writes
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
@@ -9,41 +9,66 @@ is the workflow's matrix. A target belongs to the part that names the deepest di
 package. The Dispatch layout suite and its shards run together outside the other web tests.
 Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
 The agent-session tests share a job with their control inventory.
+The listener's controls run apart from its other targets, since each compiles and links its own copy
+of a large test binary. A selection gives labels and no rule class, so the name tells a control.
+The runner-bound tests of .github/scripts/ci-larger-parts.py, the shards that one runner cannot finish,
+go to the parts runner-bound-1 to runner-bound-K, dealt as its hosted_parts() deals them. Those jobs
+test every size of test; the others run only the small tests. build-parts, for disk-cache.yaml,
+which builds the parts one after another on one machine and runs no test, puts them all in
+runner-bound-1 instead, so that it builds their test binary once.
 A target below no named directory belongs to `rest`, so a new package needs no edit here.
 It fails, and prints no list, unless the files hold each selected target exactly once.
 
 For //... the targets are //<package>:all for each package that the checkout tracks. Bazel reads
 that as one target where a package has a target of the name `all`, so a BUILD file that names one
 is refused. One that a macro, `exports_files` or `outs` makes is not seen. Bazel lists the non-manual
-rules of the web and scripts packages to separate their targets even on a full selection.
+rules of the web, scripts and listener packages, and of each package of a runner-bound test, to separate
+their targets even on a full selection.
 """
 
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
 
+LARGER = runpy.run_path(str(Path(__file__).with_name('ci-larger-parts.py')))
+BOUND = 'runner-bound'
+
 REST = 'rest'
 PARTS = {
     'daemon': ('packages/daemon',),
-    'sessions': ('packages/daemon/internal/agentsession',),
+    'sessions': ('packages/daemon/internal/agentsession', 'packages/daemon/internal/runtime'),
     'envoy': ('packages/envoy',),
     'libraries': ('packages/envoy/internal',),
     'scenarios': ('packages/envoy/scripts', 'packages/envoy/loadtest'),
+    # The Dispatch packages reached the 3,590 s step limit with 14 tests without a verdict (main
+    # 52725167490). So the API and store packages get a runner of their own.
+    'api': ('packages/envoy/internal/dispatch/api', 'packages/envoy/internal/dispatch/store'),
     'dispatch': ('packages/envoy/internal/dispatch',),
+    # A runner's Build and test step has 3,590 s. Together, the commands took 3,016 s to build and
+    # left 70 tests without a verdict (main 52712848618), and the server and its telemetry tests
+    # left 4 (52703791904). So the listener, the Lean event jobs and telemetry each get a runner.
     'programs': ('packages/envoy/cmd',),
-    'server': ('packages/envoy/cmd/dispatch', 'packages/envoy/internal/dispatch/telemetry'),
+    'listener': ('packages/envoy/cmd/listener',),
+    'events': ('packages/envoy/cmd/event-jobs',),
+    'server': ('packages/envoy/cmd/dispatch',),
+    'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),
-    'layout': ('packages/design', 'packages/envoy-client', 'packages/proof-editor'),
+    'layout': ('packages/design', 'packages/envoy-client', 'packages/pi-envoy', 'packages/proof-editor'),
     'web': ('packages/dispatch',),
 }
 LABEL = re.compile(r'(?:@@?[^/]*)?//([^:]*):[^:]+')
 WEB = '//packages/dispatch:'
 SCRIPTS = '//scripts:'
+LISTENER = '//packages/envoy/cmd/listener:'
+# The packages of the runner-bound tests, whose shards a full selection must name one by one.
+BOUND_PACKAGES = tuple(sorted({test.partition(':')[0] + ':' for test in LARGER['RUNNER_BOUND']}))
+EXPANDED = (WEB, SCRIPTS, LISTENER, *BOUND_PACKAGES)
 
 
 def part_of(label):
@@ -52,6 +77,8 @@ def part_of(label):
         return 'sessions'
     if local.startswith(WEB) and re.fullmatch(r'e2e_layout(_shard_[0-9]+)?', local[len(WEB):]):
         return 'layout'
+    if local.startswith(LISTENER + 'control_'):
+        return 'controls'
     package = local.removeprefix('//').partition(':')[0]
     owners = {
         directory: part
@@ -96,11 +123,14 @@ def targets(selection):
         if not LABEL.fullmatch(line):
             sys.exit(f'::error::{selection}: {line!r} is no target label')
         local = re.sub(r'^@@?//', '//', line)
-        selected.add(local if local.startswith((WEB, SCRIPTS)) else line)
-    for prefix in (WEB, SCRIPTS):
+        selected.add(local if local.startswith(EXPANDED) else line)
+    for prefix in EXPANDED:
         if prefix + 'all' in selected:
             selected.remove(prefix + 'all')
-            selected.update(package_rules(prefix))
+            rules = package_rules(prefix)
+            if missing := sorted(test for test in LARGER['RUNNER_BOUND'] if test.startswith(prefix) and test not in rules):
+                sys.exit(f'::error::{prefix}all has no {missing}: correct RUNNER_BOUND in .github/scripts/ci-larger-parts.py')
+            selected.update(rules)
     suite = WEB + 'e2e_all'
     if suite in selected:
         tests = subprocess.check_output([
@@ -125,11 +155,16 @@ def check(selected, directory):
         sys.exit('\n'.join(f'::error::{directory}: {problem}' for problem in sorted(problems)))
 
 
-def divide(selection, directory):
+def divide(selection, directory, split_bound=True):
     parts = {}
     selected = targets(selection)
+    bound = {label for label in selected if LARGER['bound_test'](label)}
     for label in selected:
-        parts.setdefault(part_of(label), []).append(label)
+        if label not in bound:
+            parts.setdefault(part_of(label), []).append(label)
+    bound_parts = LARGER['hosted_parts'](bound) if split_bound else [sorted(bound)] if bound else []
+    for number, labels in enumerate(bound_parts, 1):
+        parts[f'{BOUND}-{number}'] = labels
     directory.mkdir()
     for part, labels in (parts or {REST: []}).items():
         (directory / f'{part}.txt').write_text(''.join(f'{label}\n' for label in labels))
@@ -139,6 +174,6 @@ def divide(selection, directory):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4 or sys.argv[1] != 'divide':
+    if len(sys.argv) != 4 or sys.argv[1] not in ('divide', 'build-parts'):
         sys.exit(__doc__)
-    divide(Path(sys.argv[2]), Path(sys.argv[3]))
+    divide(Path(sys.argv[2]), Path(sys.argv[3]), split_bound=sys.argv[1] == 'divide')

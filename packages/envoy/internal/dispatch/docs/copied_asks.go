@@ -3,7 +3,6 @@ package docs
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,7 +36,7 @@ func copiedAskSources(
 	return readCopiedAskSources(ctx, tx, artifactID, owner, blocks, unindexed)
 }
 
-func unindexedAskBlockIDs(blocks []askBlock, rows map[string]model.Ask) []string {
+func unindexedAskBlockIDs(blocks []askBlock, rows map[string]asks.Ask) []string {
 	var unindexed []string
 	for _, block := range blocks {
 		if _, indexed := rows[block.id]; !indexed {
@@ -87,13 +86,64 @@ func readCopiedAskSources(
 	if err := found.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied ask sources: %w", err)
 	}
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		for document, pending := range ledger.Asks.OpeningBlocks() {
+			if document == artifactID {
+				continue
+			}
+			var eligible []asks.Ask
+			for _, ask := range pending {
+				if !slices.Contains(unindexed, *ask.BlockID) || settlementRetracted(ask) || deleteWithdrawn(ask) {
+					continue
+				}
+				eligible = append(eligible, ask)
+			}
+			if len(eligible) == 0 {
+				continue
+			}
+			source, registered := ledger.registeredOwner(document)
+			if held, locked := ledger.heldOwner(document); locked {
+				source, registered = held.owner, true
+			}
+			var session *string
+			kind := "doc"
+			if !registered || source.Slug == "" {
+				if err := tx.QueryRow(ctx, `
+					select issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary
+					from artifacts where id = $1
+				`, document).Scan(&source.IssueKey, &source.Project, &session, &source.Slug, &kind, &source.Primary); err != nil {
+					return nil, fmt.Errorf("read a queued copied ask's document: %w", err)
+				}
+			}
+			sameOwner := source.IssueKey != nil && owner.IssueKey != nil && *source.IssueKey == *owner.IssueKey
+			if owner.IssueKey == nil {
+				sameOwner = source.IssueKey == nil && session == nil && source.Project == owner.Project
+			}
+			if !sameOwner {
+				continue
+			}
+			ref := refs.ArtifactRef(source.IssueKey, source.Project, session, source.Slug, kind, source.Primary)
+			for _, ask := range eligible {
+				candidates[*ask.BlockID] = append(candidates[*ask.BlockID], copiedSource{ask: ask, document: ref})
+			}
+		}
+	}
+	for block, matches := range candidates {
+		slices.SortFunc(matches, func(a, b copiedSource) int {
+			if order := a.ask.CreatedAt.Compare(b.ask.CreatedAt); order != 0 {
+				return order
+			}
+			return strings.Compare(a.ask.ID, b.ask.ID)
+		})
+		candidates[block] = matches
+	}
 	if len(candidates) == 0 {
 		return nil, nil
 	}
 	var earlier []string
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) {
+			if block.asks(candidate.ask.Previous()) {
 				break
 			}
 			earlier = append(earlier, candidate.ask.ID)
@@ -108,7 +158,7 @@ func readCopiedAskSources(
 	sources := map[string]copiedSource{}
 	for _, block := range blocks {
 		for _, candidate := range candidates[block.id] {
-			if block.asks(model.NewAskEditPrevious(candidate.ask)) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
+			if block.asks(candidate.ask.Previous()) || histories[candidate.ask.ID].shownBy(block, candidate.ask) {
 				sources[block.id] = candidate
 				break
 			}
@@ -118,7 +168,7 @@ func readCopiedAskSources(
 }
 
 type blockAsks struct {
-	rows    map[string]model.Ask
+	rows    map[string]asks.Ask
 	sources map[string]copiedSource
 	owner   *artifactOwner
 }
@@ -151,7 +201,7 @@ func blockAsksOf(
 	ctx context.Context,
 	tx pgx.Tx,
 	artifactID string,
-	rows map[string]model.Ask,
+	rows map[string]asks.Ask,
 	owner *artifactOwner,
 	blocks []askBlock,
 	copies copySourcesRead,
@@ -189,7 +239,7 @@ func (read blockAsks) askIDs() []string {
 }
 
 type copiedSource struct {
-	ask      model.Ask
+	ask      asks.Ask
 	document string
 }
 
@@ -217,19 +267,33 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
 	asks := askrows.Unchecked(append(slices.Clone(askrows.Bare), askrows.Named)...)
-	return `
-		select ` + askrows.BareOf("a") + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
-		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
-		from artifacts d
-		join ` + asof.AsksOfDocuments(ctx, asks, documents, "$3") + ` on a.block_artifact_id = d.id
-			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
-			and a.block_id = any($1)
+	_, atCut := asof.CutFrom(ctx)
+	ofItsOwner := ""
+	switch {
+	case atCut && owner.IssueKey != nil:
+		ofItsOwner = ` and a.issue_key = $3`
+	case atCut:
+		ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
+	}
+	place := `d`
+	joinPlace := ""
+	if !atCut {
+		place = `place`
+		joinPlace = `
 		left join artifacts place on place.id = case when not a.named then d.id else (
 			select part_of.id from artifacts part_of
 			where part_of.ref_key = (
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
-				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end
+			`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
+				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end`
+	}
+	return `
+		select ` + askrows.BareOf("a") + `, ` + place + `.issue_key, coalesce(` + place + `.project_key, ''), coalesce(` + place + `.slug, ''),
+		       coalesce(` + place + `.kind, ''), coalesce(` + place + `.is_primary, false)
+		from artifacts d
+		join ` + asks + ` a on a.block_artifact_id = d.id
+			and block_id_key(a.block_id) = any(array(select block_id_key(id) from unnest($1::text[]) id))
+			and a.block_id = any($1)` + ofItsOwner + joinPlace + `
 		where ` + documents + ` and d.id <> $2
 		order by a.created_at, a.id
 	`, ownerKey
@@ -262,11 +326,11 @@ func owedCopiesQuery(owner artifactOwner) (string, string) {
 type documentAsks struct {
 	artifactID string
 	owner      artifactOwner
-	asks       []model.Ask
+	asks       []asks.Ask
 }
 
-func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
-	copies, err := lockedCopiesOf(ctx, tx, ahead, documents...)
+func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+	copies, err := lockedCopiesOf(ctx, tx, documents...)
 	if err != nil || len(copies) == 0 {
 		return nil, err
 	}
@@ -276,10 +340,32 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docume
 	return copies, nil
 }
 
-func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, documents ...documentAsks) ([]string, error) {
+func oweIssueCopies(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
+	var copies []string
+	for _, document := range documents {
+		if document.owner.IssueKey == nil {
+			return nil, fmt.Errorf("read issue copies of %s: the document has no issue owner", document.artifactID)
+		}
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
+			return nil, err
+		}
+		copies = append(copies, found...)
+	}
+	slices.Sort(copies)
+	copies = slices.Compact(copies)
+	if len(copies) > 0 {
+		if err := markSettlementPending(ctx, tx, copies, nil, false, true, nil, false); err != nil {
+			return nil, err
+		}
+	}
+	return copies, nil
+}
+
+func lockedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]string, error) {
 	var projects []string
 	for _, document := range documents {
-		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask model.Ask) bool { return ask.BlockID != nil }) {
+		if document.owner.IssueKey == nil && slices.ContainsFunc(document.asks, func(ask asks.Ask) bool { return ask.BlockID != nil }) {
 			projects = append(projects, document.owner.Project)
 		}
 	}
@@ -293,25 +379,12 @@ func lockedCopiesOf(ctx context.Context, tx pgx.Tx, ahead *blockWriteReads, docu
 		}
 	}
 	var copies []string
-	// kept for one release: stored-ask-state
-	if ahead != nil {
-		b := &pgx.Batch{}
-		for _, document := range documents {
-			queueCopiesOf(b, document, &copies)
-		}
-		ahead.queue(b)
-		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+	for _, document := range documents {
+		found, err := copiesOf(ctx, tx, document)
+		if err != nil {
 			return nil, err
 		}
-		ahead.keep()
-	} else {
-		for _, document := range documents {
-			found, err := copiesOf(ctx, tx, document)
-			if err != nil {
-				return nil, err
-			}
-			copies = append(copies, found...)
-		}
+		copies = append(copies, found...)
 	}
 	slices.Sort(copies)
 	return slices.Compact(copies), nil
@@ -346,21 +419,6 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
 	return copies, nil
-}
-
-func queueCopiesOf(b *pgx.Batch, document documentAsks, copies *[]string) {
-	query, args, blocks := copiesStatement(document)
-	if !blocks {
-		return
-	}
-	b.Queue(query, args...).Query(func(rows pgx.Rows) error {
-		found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return fmt.Errorf("read copies of asks: %w", err)
-		}
-		*copies = append(*copies, found...)
-		return nil
-	})
 }
 
 func copiesStatement(document documentAsks) (string, []any, bool) {
@@ -408,17 +466,15 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 	return owner, nil
 }
 
-func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
+func (s *Service) SettleCopiesOf(ctx context.Context, ask asks.Ask) error {
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
 		return err
 	}
-	// kept for one release: stored-ask-state
-	ahead, err := readAheadOfBlockWrite(ctx, tx, document.artifactID)
-	if err != nil {
+	if _, _, err := lockArtifactOwner(ctx, tx, document.artifactID); err != nil {
 		return err
 	}
-	copies, err := owedCopiesOf(ctx, tx, ahead, document)
+	copies, err := owedCopiesOf(ctx, tx, document)
 	if err != nil {
 		return err
 	}
@@ -427,7 +483,7 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
-func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks, error) {
+func blockAskDocument(ctx context.Context, ask asks.Ask) (pgx.Tx, documentAsks, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return nil, documentAsks{}, errUnjoined
@@ -439,7 +495,7 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 	if err != nil {
 		return nil, documentAsks{}, err
 	}
-	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []asks.Ask{ask}}, nil
 }
 
 func likeLiteral(text string) string {
@@ -491,7 +547,7 @@ type askDecision struct {
 	at    time.Time
 }
 
-func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
+func (history askHistory) shownBy(block askBlock, ask asks.Ask) bool {
 	decided, known := history.decidedAt(ask)
 	for _, wording := range history.wordings {
 		if wording.until == 0 || !block.asks(wording.content) {
@@ -504,7 +560,7 @@ func (history askHistory) shownBy(block askBlock, ask model.Ask) bool {
 	return false
 }
 
-func (history askHistory) decidedAt(ask model.Ask) (event int64, known bool) {
+func (history askHistory) decidedAt(ask asks.Ask) (event int64, known bool) {
 	decisions, at := history.answers, time.Time{}
 	switch {
 	case ask.State == "answered" && ask.Answer != nil:
@@ -529,15 +585,14 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 	}
 	defer rows.Close()
 	type askEvent struct {
-		id      int64
+		model.Event
 		ask     string
-		kind    string
 		payload []byte
 	}
 	var events []askEvent
 	for rows.Next() {
 		var event askEvent
-		if err := rows.Scan(&event.id, &event.ask, &event.kind, &event.payload); err != nil {
+		if err := rows.Scan(&event.ID, &event.ask, &event.Type, &event.payload); err != nil {
 			return nil, fmt.Errorf("scan a copied ask's event: %w", err)
 		}
 		events = append(events, event)
@@ -545,34 +600,29 @@ func askHistories(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askH
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate copied asks' events: %w", err)
 	}
-	slices.SortFunc(events, func(a, b askEvent) int { return cmp.Compare(a.id, b.id) })
+	slices.SortFunc(events, func(a, b askEvent) int { return cmp.Compare(a.ID, b.ID) })
 	histories := map[string]askHistory{}
 	for _, event := range events {
-		var payload struct {
-			model.AskEditPrevious
-			Previous   *model.AskEditPrevious `json:"previous"`
-			Answer     *model.AskAnswer       `json:"answer"`
-			Resolution *model.AskResolution   `json:"resolution"`
+		if event.Payload, err = model.DecodeEventPayload(event.Type, event.payload); err != nil {
+			return nil, fmt.Errorf("decode event %d (%s) of copied ask %s: %w", event.ID, event.Type, event.ask, err)
 		}
-		if err := json.Unmarshal(event.payload, &payload); err != nil {
-			return nil, fmt.Errorf("decode copied ask %s's %s event: %w", event.ask, event.kind, err)
-		}
+		asked, _ := model.AskOf(event.Event)
 		history := histories[event.ask]
-		switch event.kind {
+		switch event.Type {
 		case "ask.opened", "ask.edited":
 			if last := len(history.wordings) - 1; last >= 0 && history.wordings[last].until == 0 {
-				history.wordings[last].until = event.id
-			} else if payload.Previous != nil {
-				history.wordings = append(history.wordings, askWording{content: *payload.Previous, until: event.id})
+				history.wordings[last].until = event.ID
+			} else if edit, err := model.AskEdited.Payload(event.Event); err == nil {
+				history.wordings = append(history.wordings, askWording{content: edit.Previous, until: event.ID})
 			}
-			history.wordings = append(history.wordings, askWording{content: payload.AskEditPrevious, from: event.id})
+			history.wordings = append(history.wordings, askWording{content: asks.Ask(asked).Previous(), from: event.ID})
 		case "ask.answered":
-			if payload.Answer != nil {
-				history.answers = append(history.answers, askDecision{event: event.id, at: payload.Answer.At})
+			if asked.Answer != nil {
+				history.answers = append(history.answers, askDecision{event: event.ID, at: asked.Answer.At})
 			}
 		case "ask.resolved":
-			if payload.Resolution != nil && !settlementRetraction(*payload.Resolution) {
-				history.resolutions = append(history.resolutions, askDecision{event: event.id, at: payload.Resolution.At})
+			if asked.Resolution != nil && !settlementRetraction(*asked.Resolution) {
+				history.resolutions = append(history.resolutions, askDecision{event: event.ID, at: asked.Resolution.At})
 			}
 		}
 		histories[event.ask] = history

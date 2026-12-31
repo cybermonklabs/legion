@@ -136,7 +136,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	if claim, ok := r.Context().Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); ok &&
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.Login}) {
-		messageInput.SendRequestKey = &claim.Key
+		messageInput.SendRequestKey = &claim.Logical
 	}
 	message, _, err := s.CreateStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
 	if err != nil {
@@ -364,11 +364,13 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			}
 			read.ReplacedSession = replaced
 		}
+		accesslog.NoteActingSession(r.Context(), session)
 	}
 	return read, true
 }
 
 func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
+	defer core.AuthTimeOf(r.Context()).Span()()
 	route := core.MessageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {

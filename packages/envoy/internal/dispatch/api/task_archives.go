@@ -21,7 +21,7 @@ import (
 type verifiedTaskArchive struct {
 	workflowstore.TaskArchive
 	repositoryID int64
-	boundHeads   map[string]bool
+	boundHeads   map[taskArchivePull]archivedPullHead
 }
 
 func (archive verifiedTaskArchive) matchesRepository(name string, id int64) bool {
@@ -35,6 +35,42 @@ type taskArchivePull struct {
 	repository       string
 	number           int
 	repositoryID, id int64
+}
+
+type archivedPullHead struct {
+	recorded, current string
+	missing           string
+}
+
+func removedPlanTasks(previous *workflowstore.Plan, tasks []workflowstore.PlanTask) map[string]workflowstore.PlanTask {
+	if !previous.TaskForm() {
+		return nil
+	}
+	kept := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		kept[task.TaskKey()] = true
+	}
+	removed := make(map[string]workflowstore.PlanTask)
+	for _, task := range previous.Tasks {
+		if !kept[task.TaskKey()] {
+			removed[task.TaskKey()] = task
+		}
+	}
+	return removed
+}
+
+func readRemovedTaskPulls(ctx context.Context, q core.Queryer, issue string, previous *workflowstore.Plan, tasks []workflowstore.PlanTask) (map[taskArchivePull]bool, error) {
+	pulls := make(map[taskArchivePull]bool)
+	for _, task := range removedPlanTasks(previous, tasks) {
+		bound, err := readTaskArchivePulls(ctx, q, issue, task)
+		if err != nil {
+			return nil, err
+		}
+		for _, pull := range bound {
+			pulls[pull] = true
+		}
+	}
+	return pulls, nil
 }
 
 func readTaskArchivePulls(ctx context.Context, q core.Queryer, issue string, task workflowstore.PlanTask) ([]taskArchivePull, error) {
@@ -133,12 +169,28 @@ func (s *server) verifyTaskArchives(ctx context.Context, issue string, selected 
 				if err != nil {
 					return nil, err
 				}
-				if head.Head != archive.Commit && archivePullHeadKnown(head, issue) && reaches(head.Head) {
-					if verifiedArchive.boundHeads == nil {
-						verifiedArchive.boundHeads = make(map[string]bool)
-					}
-					verifiedArchive.boundHeads[head.Head] = true
+				if !pull.canVerifyArchiveHead(head, issue) {
+					continue
 				}
+				repository := head.Repository
+				if repository == "" {
+					repository = pull.repository
+				}
+				current, err := s.Deps.Attributor.ReadBoundPullHead(ctx, client, repository, pull.number, pull.repositoryID, pull.id)
+				if err != nil {
+					return nil, unverifiedArchivePull(task.ID, pull, head.Head)
+				}
+				if verifiedArchive.boundHeads == nil {
+					verifiedArchive.boundHeads = make(map[taskArchivePull]archivedPullHead, len(pulls))
+				}
+				proof := archivedPullHead{recorded: head.Head, current: current}
+				switch {
+				case head.Head != "" && head.Head != archive.Commit && !reaches(head.Head):
+					proof.missing = head.Head
+				case current != head.Head && current != archive.Commit && !reaches(current):
+					proof.missing = current
+				}
+				verifiedArchive.boundHeads[pull] = proof
 			}
 		}
 		verified[archive.Task] = verifiedArchive
@@ -147,7 +199,7 @@ func (s *server) verifyTaskArchives(ctx context.Context, issue string, selected 
 }
 
 func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, selected *workflowstore.Plan,
-	reasons map[string]string, verified map[string]verifiedTaskArchive,
+	reasons map[string]string, verified map[string]verifiedTaskArchive, locked map[taskArchivePull]bool,
 ) error {
 	if !previous.TaskForm() {
 		if len(verified) != 0 {
@@ -155,16 +207,7 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 		}
 		return nil
 	}
-	kept := make(map[string]bool, len(selected.Tasks))
-	for _, task := range selected.Tasks {
-		kept[task.TaskKey()] = true
-	}
-	removed := make(map[string]workflowstore.PlanTask)
-	for _, task := range previous.Tasks {
-		if !kept[task.TaskKey()] {
-			removed[task.TaskKey()] = task
-		}
-	}
+	removed := removedPlanTasks(previous, selected.Tasks)
 	for key := range verified {
 		if _, dropping := removed[key]; !dropping {
 			return core.Errorf(apicode.PlanInput, "archive for %s does not name a task this plan removes", key)
@@ -173,11 +216,11 @@ func guardRemovedTasks(ctx context.Context, tx pgx.Tx, issue string, previous, s
 	if len(removed) == 0 {
 		return nil
 	}
-	return guardTaskArchives(ctx, tx, issue, removed, reasons, verified)
+	return guardTaskArchives(ctx, tx, issue, removed, reasons, verified, locked)
 }
 
 func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map[string]workflowstore.PlanTask,
-	reasons map[string]string, verified map[string]verifiedTaskArchive,
+	reasons map[string]string, verified map[string]verifiedTaskArchive, locked map[taskArchivePull]bool,
 ) error {
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
@@ -208,7 +251,10 @@ func guardTaskArchives(ctx context.Context, tx pgx.Tx, issue string, removed map
 			return err
 		}
 		for _, pull := range pulls {
-			head, err := verifyBoundTaskPullArchive(ctx, tx, issue, id, pull, archive, reported, reasons[id])
+			if !locked[pull] {
+				return core.ErrReportStale
+			}
+			head, err := verifyBoundTaskPullArchive(ctx, tx, issue, id, pull, archive, reasons[id])
 			if err != nil {
 				return err
 			}
@@ -265,8 +311,26 @@ func archivePullHeadKnown(head workflowstore.TaskPullHead, issue string) bool {
 		commitid.Valid(head.Head) && !commitid.Zero(head.Head)
 }
 
+func (pull taskArchivePull) canVerifyArchiveHead(head workflowstore.TaskPullHead, issue string) bool {
+	if archivePullHeadKnown(head, issue) {
+		return true
+	}
+	return pull.repositoryID > 0 && pull.id > 0 && !head.Ambiguous &&
+		(head.Repository == "" || !head.Identified() && head.Issue == issue && commitid.Valid(head.Head) && !commitid.Zero(head.Head))
+}
+
 func (pull taskArchivePull) readHead(ctx context.Context, q store.Queryer) (workflowstore.TaskPullHead, error) {
-	return workflowstore.ReadTaskPullHeadByID(ctx, q, pull.number, pull.repositoryID, pull.id)
+	head, err := workflowstore.ReadTaskPullHeadByID(ctx, q, pull.number, pull.repositoryID, pull.id)
+	if err != nil || head.Repository != "" || pull.repositoryID <= 0 || pull.id <= 0 {
+		return head, err
+	}
+	// An older observation can hold a newer revision at the original name without its IDs.
+	// It can require more archive history, while only the provider can identify the pull.
+	named, err := workflowstore.ReadTaskPullHead(ctx, q, pull.repository, pull.number)
+	if err != nil || !named.Identified() {
+		return named, err
+	}
+	return head, nil
 }
 
 func taskArchiveReportPlacement(reported *workflowstore.TaskAttempt) *report.Placement {
@@ -281,48 +345,54 @@ func taskArchiveReportPlacement(reported *workflowstore.TaskAttempt) *report.Pla
 	return nil
 }
 
-func (pull taskArchivePull) matchesReport(reported *workflowstore.TaskAttempt) bool {
-	placement := taskArchiveReportPlacement(reported)
-	if placement == nil {
-		return false
+func unverifiedArchivePull(task string, bound taskArchivePull, head string) error {
+	if head != "" {
+		return core.Errorf(apicode.PlanInput, "task %s needs the head %s of its bound pull request %s#%d verified before cancellation",
+			task, head, bound.repository, bound.number)
 	}
-	if pull.repositoryID > 0 && pull.id > 0 {
-		return placement.RepositoryID == pull.repositoryID && placement.PullID == pull.id
-	}
-	return placement.PullRequest == pull.number && strings.EqualFold(placement.Repository, pull.repository)
+	return core.Errorf(apicode.PlanInput, "task %s needs a verified head of its bound pull request %s#%d before cancellation",
+		task, bound.repository, bound.number)
 }
 
 func verifyBoundTaskPullArchive(ctx context.Context, tx pgx.Tx, issue, task string, bound taskArchivePull,
-	archive verifiedTaskArchive, reported *workflowstore.TaskAttempt, reason string,
+	archive verifiedTaskArchive, reason string,
 ) (string, error) {
 	head, err := bound.readHead(ctx, tx)
 	if err != nil {
 		return "", err
 	}
-	if !archivePullHeadKnown(head, issue) {
-		if !head.Ambiguous && bound.matchesReport(reported) && (head.Head == "" || head.Issue == issue && head.Head == reported.Report.Commit) {
-			return "", nil
+	if !bound.canVerifyArchiveHead(head, issue) {
+		var known string
+		if head.Issue == issue {
+			known = head.Head
 		}
-		if head.Issue == issue && head.Head != "" {
-			return "", core.Errorf(apicode.PlanInput, "task %s needs the head %s of its bound pull request %s#%d verified before cancellation",
-				task, head.Head, bound.repository, bound.number)
-		}
-		return "", core.Errorf(apicode.PlanInput, "task %s needs a verified head of its bound pull request %s#%d before cancellation",
-			task, bound.repository, bound.number)
+		return "", unverifiedArchivePull(task, bound, known)
 	}
-	if head.State == "merged" {
+	if head.State == "merged" && archivePullHeadKnown(head, issue) {
 		delivered, err := boundPullDelivered(ctx, tx, issue, bound.number, head)
 		if err != nil || delivered {
 			return "", err
 		}
 	}
+	proof, read := archive.boundHeads[bound]
+	revision := head.Head
+	if revision == "" {
+		revision = proof.current
+	}
+	if !read && revision == "" {
+		return "", unverifiedArchivePull(task, bound, "")
+	}
 	if reason == "" {
-		return "", core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", task, head.Head)
+		return "", core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs an explicit disposition: transfer it or cancel it with its verified remote archive", task, revision)
 	}
-	if !archive.matchesRepository(bound.repository, head.RepositoryID) || archive.Commit != head.Head && !archive.boundHeads[head.Head] {
-		return "", core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", task, head.Head)
+	if !archive.matchesRepository(bound.repository, bound.repositoryID) || !read ||
+		head.Head != proof.recorded && head.Head != proof.current {
+		return "", core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", task, revision)
 	}
-	return head.Head, nil
+	if proof.missing != "" {
+		return "", core.Errorf(apicode.PlanInput, "task %s still holds unmerged work at %s and needs its verified remote archive", task, proof.missing)
+	}
+	return proof.current, nil
 }
 
 func boundPullDelivered(ctx context.Context, q store.Queryer, issue string, number int, head workflowstore.TaskPullHead) (bool, error) {

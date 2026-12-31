@@ -195,6 +195,9 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			assertNotices("before cancellation", 0)
 			const tag = "cancelled-pull-notice-archive"
 			serveTaskArchiveTagForID(t, rig, currentRepo, tag, apitest.TaskWorkflowHead, repositoryID)
+			if tc.bound {
+				serveTaskArchivePullHead(rig, currentRepo, pull, repositoryID, pullID, head.Head)
+			}
 			amendment := map[string]any{
 				"source": "owner", "generation": 1, "artifact_id": doc, "version": 2, "tasks": []map[string]any{keeper},
 				"cancellations": []map[string]string{{"task": "obsolete", "reason": reason}},
@@ -342,6 +345,7 @@ func testCancelledTaskPullNoticeAcrossARename(t *testing.T, legacy bool) {
 
 	const reason = "Cancel the two independent implementations."
 	serveTaskArchiveTagForInstallation(t, rig, renamedRepo, originalTag, apitest.TaskWorkflowHead, repositoryID, 78)
+	serveTaskArchivePullHead(rig, renamedRepo, pull, repositoryID, pullID, apitest.TaskWorkflowHead)
 	serveTaskArchiveTagForID(t, rig, oldRepo, newTag, apitest.TaskWorkflowHead, newRepositoryID)
 	amendment := map[string]any{
 		"source": "owner", "generation": 1, "artifact_id": doc, "version": 2, "tasks": []map[string]any{keeper},

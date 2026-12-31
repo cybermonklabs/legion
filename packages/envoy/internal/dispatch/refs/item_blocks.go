@@ -563,6 +563,13 @@ type NewItemPlan struct {
 	indexing ItemIndexing
 }
 
+// NeverIndexed is the index ReadItemIndex reads of an item no index holds yet, such as one whose
+// insert the calling transaction has just made: never indexed, with no block and no block mention,
+// and its first block numbered 1. A plan against it numbers the item's blocks as its create did.
+func NeverIndexed() ItemIndex {
+	return ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+}
+
 // PlanNewItemIndex is PlanItemIndex of body against the index of an item no index holds yet: the
 // index ReadItemIndex reads of an item whose insert the calling transaction has just made, never
 // indexed, with no block and no block mention. It reads nothing and writes nothing; its document
@@ -570,7 +577,7 @@ type NewItemPlan struct {
 // (BlockExcerpt), and the extraction located came from - is all of the index's, so binding the
 // plan does none.
 func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
-	fresh := ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+	fresh := NeverIndexed()
 	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
 	if err != nil {
 		return NewItemPlan{}, err
@@ -991,15 +998,10 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 	}
 }
 
-// ItemWindows builds an item's windows. Pass one stored id per block, or nil to use
-// empty ids when only the window text or count is needed.
-func ItemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
+func itemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
 	windowed := make([]itemblocks.WindowBlock, len(blocks))
 	for i, block := range blocks {
-		windowed[i] = itemblocks.WindowBlock{Type: block.Type, Text: block.Text}
-		if ids != nil {
-			windowed[i].ID = ids[i]
-		}
+		windowed[i] = itemblocks.WindowBlock{ID: ids[i], Type: block.Type, Text: block.Text}
 	}
 	return itemblocks.Windows(context, windowed)
 }
@@ -1449,6 +1451,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, origins text.Origins) (bool, error) {
+	schema := pmdoc.ServedSchema()
 	tables, err := item.Kind.tables()
 	if err != nil {
 		return false, err
@@ -1467,6 +1470,10 @@ func IndexOwedItemBlocks(ctx context.Context, pool Pool, item OwedItemBlock, ori
 	indexed, err := IndexItemIfOwed(ctx, tx, item.Kind, item.ID, origins)
 	if err != nil {
 		return false, err
+	}
+	reindexPlanned()
+	if pmdoc.ServedSchema() != schema {
+		return false, nil
 	}
 	return indexed, tx.Commit(ctx)
 }
@@ -1571,7 +1578,7 @@ func WriteItemWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID stri
 		return false, markItemBlocksOwed(ctx, tx, kind, tables, itemID)
 	}
 	return true, writeWindows(ctx, tx, kind.WindowKind(), kind.WindowOwnerKey(itemID),
-		ItemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
+		itemWindows(windowContext, blocks, ids), clearItemWindowsOwed(tables, itemID))
 }
 
 // itemWindowText is the blocks the item's stored text splits into, in order, and the context
@@ -1621,7 +1628,7 @@ func itemWindowText(ctx context.Context, tx pgx.Tx, kind ItemKind, tables itemTa
 }
 
 // currentItemBlockIDs is the id the index holds for each of blocks, the item's stored text as it
-// splits now, paired as api's readItemBlockRows pairs them: the item's current block rows in
+// splits now, paired as api's indexedBlocks pairs them: the item's current block rows in
 // body order, one for each block, each standing at that block's identity hash. aligned is false
 // where they do not pair - another count of blocks, or a block whose hash moved - which says the
 // rows were written from another reading of the text than this one.

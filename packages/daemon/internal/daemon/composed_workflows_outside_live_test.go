@@ -203,6 +203,8 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": head})
 		case req.Method == http.MethodGet && req.URL.Path == "/app":
 			_, _ = io.WriteString(w, `{"id":1,"slug":"composed-workflow-app"}`)
+		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
+			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"full_name":"`+composedSourceRepo+`"},{"full_name":"example-org/contributor"}]}`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/hook/deliveries":
 			_, _ = io.WriteString(w, `[]`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/installations":
@@ -227,7 +229,8 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
 			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml",
 		}, req.URL.Path):
-			http.NotFound(w, req)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"path": strings.SplitAfterN(req.URL.Path, "/actions/workflows/", 2)[1], "state": "active"})
 		case req.Method == http.MethodGet && slices.Contains([]string{
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml/runs",
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
@@ -256,7 +259,6 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
 			"DISPATCH_PROOF_ORIGINS=" + front.URL,
-			"DISPATCH_TEST_HOOKS=1",
 			"DISPATCH_TEST_CREATE_STAGED=1",
 			"ENVOY_URL=" + listener.URL,
 		},
