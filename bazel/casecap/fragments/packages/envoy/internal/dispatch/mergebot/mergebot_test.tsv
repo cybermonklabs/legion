@@ -355,7 +355,6 @@
 ["TestStagingSetupDoesNotEraseTestFailureAuthority"]	300
 ["TestStagingSetupEvidenceUsesCheckRunIdentity"]	300
 ["TestStagingSetupOnlyFailureRecoversTheSameCommitWithTheCancelBound"]	300
-["TestStagingSetupRecognizesGraphCIStepIdentities"]	300
 ["TestStagingSetupUsesWorkflowStepIdentityNotMessageWords"]	300
 ["TestStagingSingletonDraftThenReadyMayRestartAtTheSameHeadAndBase"]	300
 ["TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI"]	300

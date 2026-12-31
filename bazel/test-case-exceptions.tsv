@@ -20883,7 +20883,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingSetupDoesNotEraseTestFailureAuthority"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingSetupDoesNotEraseTestFailureAuthority"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingSetupEvidenceUsesCheckRunIdentity"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingSetupOnlyFailureRecoversTheSameCommitWithTheCancelBound"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingSetupRecognizesGraphCIStepIdentities"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingSetupUsesWorkflowStepIdentityNotMessageWords"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingSingletonDraftThenReadyMayRestartAtTheSameHeadAndBase"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingSingletonDraftThenReadyMayRestartAtTheSameHeadAndBase"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingStoredHoldConsumesAHalfEvenWithoutFallbackCI"]	300	-
