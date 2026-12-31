@@ -30,6 +30,14 @@
 // set or a cut it refuses. Each failure prints a line that names its cause. No line holds a
 // login: only --database-url takes one, and no line prints its value.
 //
+// A baseline covers only files that every deployed database ran, because a file that one of them
+// still lacks can need an edit, and the baseline would keep the result of the older text. So the
+// source of a cut is the newest commit of main whose files all of them record, and a file that
+// merged late with a low number stays out of it until a release ran it. The proof of a new
+// baseline compares it with the texts of that commit, and does not see an edit that a covered file
+// got on main later. baseline cut writes the pins, cmd/baseline/history_pins.json, from the headers
+// of the baselines.
+//
 // guards declares the statements that a cut repeats in its baseline (guardStatements). pg_dump
 // writes each row policy, and each GRANT and REVOKE on an object in the database that a clean
 // server shows, with the exceptions below; the baseline repeats from the files what no dump holds,
