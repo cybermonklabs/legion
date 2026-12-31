@@ -119,7 +119,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	const patch, upload, edits, commentEdit = "PATCH /api/v2/issues/{key}", "POST /api/v2/issues/{key}/artifacts", "POST /api/v2/artifacts/{id}/edits", "PATCH /api/v2/comments/{id}"
 	title := `{"title":"A new title"}`
 	outsideScope := api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
-		Message: core.OutsideProjectScopeError(apitest.BrokerTestProject).Error()}))
+		Message: core.OutsideProjectScopeError(core.TiedTo(apitest.BrokerTestProject)).Error()}))
 
 	expect("a read-only token about a missing issue",
 		verdictOf("read-only", readOnlyCaller, planned(patch, core.StepPathForTest{"key": apitest.MissingIssue}, title)),
