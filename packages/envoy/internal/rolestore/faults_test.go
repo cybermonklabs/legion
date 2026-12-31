@@ -81,8 +81,16 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 		blocks = append(blocks, filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", stream, "msgs", "1.blk"))
 	}
 	r.spoil(t, leasesStream, "ACME.architect", "an error")
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+leasesStream)
+	conn := testnats.Connect(t, relay.URL())
+	t.Cleanup(conn.Close)
+	asked, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.js = asked
 	stored := func() {
-		js := r.cluster.JetStream(t)
+		js := r.js
 		for _, stream := range streams {
 			info, err := js.StreamInfo(stream)
 			if err != nil {
@@ -99,11 +107,13 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 		}
 	}
 	stored()
+	relay.Arm(1)
 	r.cluster.Servers[broken].Stop(t)
 	chmod(0)
 	r.cluster.Servers[broken].Start(t)
 	r.cluster.AwaitReady(t)
 	stored()
+	relay.Arm(0)
 	for _, stream := range streams {
 		r.cluster.MoveStreamLeader(t, stream, broken)
 	}
