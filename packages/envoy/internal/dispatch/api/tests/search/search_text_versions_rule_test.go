@@ -219,7 +219,7 @@ func (w *r3World) reopen(t *testing.T) {
 // r3FillFromNoRow empties the keyword table, its cursor and its marks (r3KeywordTables) of the
 // database databaseURL names, fills the table from no row to the cut, and closes its pool again,
 // returning once Postgres lists no session on it, so that it can be copied.
-func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut) {
+func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut, beforeFill func(*store.Store)) {
 	t.Helper()
 	database := r3Open(t, databaseURL, "A")
 	tables := make([]string, len(r3KeywordTables))
@@ -229,11 +229,77 @@ func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut) {
 	if _, err := database.Pool.Exec(t.Context(), "truncate "+strings.Join(tables, ", ")); err != nil {
 		t.Fatalf("empty A's keyword table, its cursor and its marks: %v", err)
 	}
+	beforeFill(database)
 	apitest.FillTextVersionsPast(t, database, cut)
 	testwait.Returns(t, "every connection of A's pool to come back, so the pool closes", database.Pool.Close)
 	if err := storetest.WaitForNoClientSessions(t, databaseURL); err != nil {
 		t.Fatalf("A holds a session after its pool closed, so it cannot be copied: %v", err)
 	}
+}
+
+// r3CatalogSQL is INFRA-9347 proof only: each column, index, constraint, trigger, function, view
+// and sequence value of a database, one line each.
+const r3CatalogSQL = `select x from (
+  select 'column ' || table_schema || '.' || table_name || '.' || column_name || ' ' || data_type || ' ' || coalesce(column_default, '') || ' ' || is_nullable as x
+    from information_schema.columns where table_schema not in ('pg_catalog', 'information_schema')
+  union all select 'index ' || schemaname || '.' || indexname || ' ' || indexdef from pg_indexes where schemaname not in ('pg_catalog', 'information_schema')
+  union all select 'constraint ' || conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) from pg_constraint
+    where connamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+  union all select 'trigger ' || tgrelid::regclass::text || ' ' || tgname || ' ' || pg_get_triggerdef(oid) from pg_trigger where not tgisinternal
+  union all select 'function ' || p.oid::regprocedure::text || ' ' || md5(pg_get_functiondef(p.oid)) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname not in ('pg_catalog', 'information_schema') and p.prokind in ('f', 'p')
+  union all select 'view ' || schemaname || '.' || viewname || ' ' || md5(definition) from pg_views where schemaname not in ('pg_catalog', 'information_schema')
+  union all select 'sequence ' || schemaname || '.' || sequencename || ' ' || coalesce(last_value::text, 'null') from pg_sequences
+) s order by x`
+
+// r3SameDatabase is INFRA-9347 proof only: it requires the A this test copies, once emptied, to
+// hold the catalog (r3CatalogSQL) and, table by table, the rows that the A main restored from a
+// dump of W holds.
+func r3SameDatabase(t *testing.T, restored, copied *store.Store) {
+	t.Helper()
+	read := func(database *store.Store, sql string) []string {
+		rows, err := database.Pool.Query(t.Context(), sql)
+		if err != nil {
+			t.Fatalf("proof: %s: %v", sql, err)
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatalf("proof: %s: %v", sql, err)
+		}
+		return lines
+	}
+	want, got := read(restored, r3CatalogSQL), read(copied, r3CatalogSQL)
+	for _, line := range want {
+		if !slices.Contains(got, line) {
+			t.Errorf("proof: A restored holds %q in its catalog, and A copied does not", line)
+		}
+	}
+	for _, line := range got {
+		if !slices.Contains(want, line) {
+			t.Errorf("proof: A copied holds %q in its catalog, and A restored does not", line)
+		}
+	}
+	const tablesSQL = `select format('%I.%I', n.nspname, c.relname) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind = 'r' and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' order by 1`
+	tables := read(restored, tablesSQL)
+	if !slices.Equal(tables, read(copied, tablesSQL)) {
+		t.Errorf("proof: A restored and A copied hold different tables")
+	}
+	rows, differ := 0, 0
+	for _, table := range tables {
+		sql := "select count(*)::text || ' ' || coalesce(md5(string_agg(t::text, E'\\n' order by t::text)), '') from " + table + " t"
+		wantRows, gotRows := read(restored, sql)[0], read(copied, sql)[0]
+		if wantRows != gotRows {
+			differ++
+			t.Errorf("proof: the table %s holds rows (count md5) %s on A restored and %s on A copied", table, wantRows, gotRows)
+		}
+		var count int
+		if _, err := fmt.Sscan(wantRows, &count); err != nil {
+			t.Fatalf("proof: read the row count of %s: %v", table, err)
+		}
+		rows += count
+	}
+	t.Logf("proof: A copied and A restored: %d catalog lines and %d, %d tables, %d rows on A restored, %d tables differ", len(want), len(got), len(tables), rows, differ)
 }
 
 const (
@@ -435,10 +501,11 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 		t.Fatalf("C's first sweep did %+v and its second %+v; want each to narrow a version, the second one the second half replaced", firstSweep, secondSweep)
 	}
 
+	restored := r3Open(t, clients.Restore(t, clients.Dump(t, w.database, r3KeywordTables...)), "A restored")
 	wURL := w.release(t)
 	keywordless := storetest.CopyOf(t, wURL)
 	w.reopen(t)
-	r3FillFromNoRow(t, keywordless, last.cut)
+	r3FillFromNoRow(t, keywordless, last.cut, func(emptied *store.Store) { r3SameDatabase(t, restored, emptied) })
 	copied := storetest.CopyOf(t, keywordless)
 	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
 	swept, err := textversions.SweepToEnd(ctx, b)
