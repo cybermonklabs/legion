@@ -176,7 +176,6 @@ go_library(
         "sparse.go",
         "sparse_document.go",
         "splice.go",
-        "stream_anchors.go",
         "stream_find.go",
         "stream_read.go",
         "stream_spelling.go",
