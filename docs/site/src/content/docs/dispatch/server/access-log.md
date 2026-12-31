@@ -40,6 +40,15 @@ The maxima cover every caller of the process, so they do not prove which observa
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 
+`path` keeps the words of the route, issue and project keys, session ids, UUIDs and numbers.
+In the place of every other value it holds the route's placeholder, as in `/api/v1/issues/ACME-1/artifacts/{slug}`: that value can be a name that a person or an agent gave, and a document's slug is made from its title.
+Where no route served the request, only the words of the routes, keys, UUIDs and numbers stand, and `{name}` is in the place of each other part, a session id that is no UUID among them.
+To find one document's requests, search for its id, which the `/api/v2/artifacts/{id}` routes hold.
+
+The same holds for Dispatch's other lines: a page in a CSP report, the path in the previous-shared-token warning, and each topic, document address and error hold `{name}` or `{slug}` in the place of a document's name.
+The handler of each of Dispatch's loggers but the access line's, which forms its path itself, puts the slug's placeholder there (`internal/dispatch/text/logform`), so a new line needs no call of its own.
+It knows a slug only by the address or the topic around it: name a document by its id, and log no title, file name or bare slug.
+
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.
 A missing line does not prove that a request never arrived: the `403` for a cookie write from another origin or at a former address, the `421` for a wrong host in local sign-in mode, the `503 NOT_READY` of a process that is starting or stopping, and the `307` that Go's request router gives an unclean path or one without its trailing slash come before any route and write none.
 The `410 API_V1_ENDED` for a request under `/api/v1` that no route serves writes one under the route `unmatched`, so that its `address` and `user_agent` show what still sends it.

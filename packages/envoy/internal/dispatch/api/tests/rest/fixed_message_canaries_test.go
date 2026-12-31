@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -166,9 +167,13 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 	t.Parallel()
 	canary := apitest.PlantedCanary()
 	database := storetest.Open(t)
-	key := testserver.CreateTestIssue(t, testserver.NewSubscribersHandler(t, database, ""), "TEST", "A followed issue")
+	unfollowed := testserver.NewSubscribersHandler(t, database, "")
+	key := testserver.CreateTestIssue(t, unfollowed, "TEST", "A followed issue")
+	document := testserver.CreateProjectDocument(t, unfollowed, "TEST", "quillwort-plan.md", "# Plan\n")
 	topic := "notifications.dispatch.issue." + key + ".>"
-	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{"planner": {topic}, "writer": {topic}}, nil)
+	envoyURL, _ := testserver.NewFakeListener(t, map[string][]string{
+		"planner": {topic}, "writer": {topic}, "scribe": {"notifications.dispatch.document.TEST." + document.Slug + ".>"},
+	}, nil)
 	client := envoy.New(envoyURL, envoy.WithHTTPClient(&http.Client{Transport: failingUnsubscribeBody{canary: canary, next: http.DefaultTransport}}))
 	_, err := client.Unsubscribe(t.Context(), "planner", []string{topic}, envoy.Asker{})
 	apitest.RequireCarries(t, "the listener client's unsubscribe", err, canary)
@@ -182,7 +187,7 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	var logs logtest.Buffer
-	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, nil))
+	deps.Envoy, deps.Logger = client, slog.New(slog.NewTextHandler(&logs, logform.Options()))
 	handler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
 
@@ -221,6 +226,13 @@ func TestAListenersUnsubscribeRefusalTextReachesNeitherTheRemovalNorTheAPILog(t 
 		}) {
 			t.Errorf("the API's log holds no structured unsubscribe warning for %s:\n%s", operation, logs.String())
 		}
+	}
+	ofDocument := "/api/v1/artifacts/" + document.ID + "/subscribers/scribe"
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, ofDocument, nil, "alice"); response.Code != http.StatusAccepted {
+		t.Errorf("DELETE %s answered %d %s, want 202", ofDocument, response.Code, response.Body.String())
+	}
+	if logged := logs.String(); !strings.Contains(logged, "dispatch.document.TEST.{slug}.>") || strings.Contains(logged, document.Slug) {
+		t.Errorf("the API's log holds no form of the document's topic, or holds its slug %s:\n%s", document.Slug, logged)
 	}
 	if strings.Contains(logs.String(), canary) {
 		t.Errorf("the API's log holds the upstream's text:\n%s", logs.String())

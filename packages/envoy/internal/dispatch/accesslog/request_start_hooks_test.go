@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
@@ -20,8 +21,8 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 	clk := clocktest.New(time.Unix(0, 0))
 	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	handler := HandlerOn("/probe", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/crossing" {
+	handler := HandlerOn("/probe/{number}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/probe/1" {
 			close(entered)
 			<-release
 		}
@@ -33,7 +34,7 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 	opened := time.Now()
 	go func() {
 		defer close(done)
-		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/crossing", nil))
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/probe/1", nil))
 	}()
 	<-entered
 	cutoff := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
@@ -41,7 +42,7 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 	<-timer.C
 	close(release)
 	<-done
-	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/after", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/probe/2", nil))
 	finished := time.Now()
 
 	lines := accesslogtest.Lines(logged.String())
@@ -65,7 +66,7 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 		return stamp
 	}
 	t.Logf("window=[%s, %s)\n%s", opened.UTC().Format(time.RFC3339Nano), cutoff.UTC().Format(time.RFC3339Nano), logged.String())
-	for i, path := range []string{"/crossing", "/after"} {
+	for i, path := range []string{"/probe/1", "/probe/2"} {
 		logLine := lines[i]
 		if got := field(logLine, "path"); got != path {
 			t.Fatalf("request %d: got path %q, want %q", i, got, path)
@@ -77,7 +78,7 @@ func TestRequestStartEvidenceAcrossCutoff(t *testing.T) {
 			t.Errorf("%s: completion-only probe must put the request after the cutoff, got %s", path, completion)
 		}
 	}
-	for i, path := range []string{"/crossing", "/after"} {
+	for i, path := range []string{"/probe/1", "/probe/2"} {
 		start := timestamp(lines[i], "request_started_at")
 		if start.IsZero() {
 			continue
@@ -100,7 +101,7 @@ func TestRequestStartEvidenceRequiresTestHooks(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 		}, nil)},
 		{"refused", RefusedRoute, 400, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			Refused(w, r, func(w http.ResponseWriter, _ *http.Request) {
+			Refused(w, r, logform.WordsOf(), func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusBadRequest)
 			}, nil)
 		})},
