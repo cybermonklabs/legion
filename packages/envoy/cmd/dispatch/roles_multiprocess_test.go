@@ -1172,9 +1172,17 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 		return true
 	}
 
-	if !refused() {
-		t.Fatalf("a search at %v answered 200 before the kill, with event %d outstanding", cut, outstanding)
+	requireRefused := func(when string) {
+		t.Helper()
+		if !refused() {
+			t.Fatalf("a search at %v answered 200 %s the kill, with event %d outstanding", cut, when, outstanding)
+		}
+		through, err := time.Parse(time.RFC3339Nano, answer.header.Get(contracts.DispatchAsOfFilledThroughHeader))
+		if err != nil || !through.Equal(reached) {
+			t.Fatalf("the refusal %s the kill names %v (%v) as the time that the fill has reached, want %v", when, through, err, reached)
+		}
 	}
+	requireRefused("before")
 	if !workerHoldIs(t, database, textversions.HoldName, first) {
 		t.Fatal("C does not hold the keyword fill's hold at the kill")
 	}
@@ -1183,9 +1191,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 	if cursor = textversionstest.Cursor(t, database); cursor >= outstanding {
 		t.Fatalf("C's fill reached event %d by its exit, so event %d was not outstanding at the kill", cursor, outstanding)
 	}
-	if !refused() {
-		t.Fatalf("a search at %v answered 200 after the kill, with event %d outstanding", cut, outstanding)
-	}
+	requireRefused("after")
 	step.release(t)
 	testwait.WithinPolling(t, time.Until(killed.Add(keywordFillTakeOverWithin)), 100*time.Millisecond,
 		"the refused search to answer once another worker's fill has caught up", func() bool { return !refused() })
@@ -1365,8 +1371,8 @@ func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
 	c.WaitExit(t, "SIGKILL")
 	d.waitForLoggedLine(t, time.Until(killed.Add(frozenHolderTakeOverWithin)), took)
 	second := rig.holder(ciRecordWatchHold)
-	if second == first {
-		t.Fatalf("D logged that it took the CI record watch's hold, which C's %s still holds", first)
+	if second == "" || second == first {
+		t.Fatalf("D logged that it took the CI record watch's hold, whose live holder is %q; C's was %q", second, first)
 	}
 	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch attached and marked every issue with an open head"))
 
