@@ -57,6 +57,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.legion.wake":                            {"notifications.legion.wake"},
 		"notifications.legion.*.wake":                          {"notifications.legion.INFRA.wake"},
 		"private.*.notifications.legion.*.wake":                {"private.INFRA.notifications.legion.INFRA.wake"},
+		"private.*.notifications.legion.wake":                  {"private.INFRA.notifications.legion.wake"},
 		"notifications.envoy.kept.fence.>":                     {"notifications.envoy.kept.fence.r"},
 		"notifications.envoy.notice.>":                         {"notifications.envoy.notice._.s"},
 		"$KV.envoy_presence.>":                                 {"$KV.envoy_presence.example.ses_a"},

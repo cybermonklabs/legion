@@ -78,6 +78,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:role-storage")},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
+		{"private.*.notifications.legion.wake", "private.*.notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.input.v1.>", "notifications.legion.*.input.v1.>", []string{"WithinProjects(Daemon)"}},
 		{"notifications.envoy.github_rate.>", "notifications.envoy.github_rate.>", []string{"Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"}},
 		{"notifications.envoy.refused_message_end.*", "notifications.envoy.refused_message_end.>", slices.Concat(edge, sessionListeners)},

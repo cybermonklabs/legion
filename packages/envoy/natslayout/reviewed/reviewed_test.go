@@ -172,7 +172,7 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 }
 
 func TestTheWakeRowsNameEachWriter(t *testing.T) {
-	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"} {
+	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)
@@ -347,6 +347,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 		"notifications.envoy.kept.fence", "notifications.envoy.kept.for.*.role", "notifications.envoy.mailbox.role.*.*",
 		"notifications.envoy.mailbox.role.*.cutoff", "notifications.envoy.mailbox.role.*.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier",
 		"notifications.envoy.mark.*", "notifications.envoy.mark.owner", "notifications.envoy.ownerwake",
+		"private.*.notifications.legion.*.wake",
 	}
 	captures := map[string]string{"notifications.envoy.fanout.>": "notifications.envoy.fanout.owner.>"}
 	identities := map[string]string{

@@ -8,7 +8,7 @@
       "notifications.envoy.authority.>",
       "notifications.envoy.retire.>",
       "notifications.legion.*.wake",
-      "private.*.notifications.legion.*.wake",
+      "private.*.notifications.legion.wake",
       "$JS.API.DIRECT.GET.KV_envoy_fanout",
       "$JS.API.STREAM.INFO.KV_envoy_presence",
       "$JS.API.STREAM.INFO.KV_envoy_session_positions"

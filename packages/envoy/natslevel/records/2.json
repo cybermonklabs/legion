@@ -42,6 +42,7 @@
     {"subject":"notifications.legion.wake","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:role-storage"]},
     {"subject":"notifications.legion.*.wake","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:fanout","kind:role-storage"]},
     {"subject":"private.*.notifications.legion.*.wake","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:fanout","kind:role-storage"]},
+    {"subject":"private.*.notifications.legion.wake","exempt":["Dispatch","Listener","ListenerHost","WebhookListener","WebhookListenerHost","kind:fanout","kind:role-storage"]},
     {"subject":"notifications.legion.*.input.v1.>","exempt":["WithinProjects(Daemon)"]},
     {"subject":"notifications.envoy.github_rate.>","exempt":["Daemon","Dispatch","WithinProjects(Daemon)"]},
     {"subject":"notifications.envoy.refused_message_end.>","exempt":["Edge","Listener","ListenerHost","WebhookListener","WebhookListenerHost"]},

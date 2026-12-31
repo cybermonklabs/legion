@@ -14,6 +14,11 @@ import (
 
 const envoyLane = bus.NotificationTopicPrefix + "envoy."
 
+// levelOnePrivateWakes are subjects that no program publishes or reads. The record of login level 1
+// denies them, and a release answers at a level only while it keeps each of the level's denies
+// (natslevel.MayOffer).
+var levelOnePrivateWakes = contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
+
 const (
 	writerBrokerWake    = "kind:" + KindBrokerWake
 	writerCatchupStore  = "kind:" + KindCatchupStore
@@ -107,6 +112,7 @@ func protectedFamilies() []protectedFamily {
 		listenerWritten(envoyLane+"notice.>", writerCatchupStore, writerRoleStorage, writerRoleMove),
 		listenerWritten(bus.LegionWakeTopic, writerRoleStorage),
 		listenerWritten(contracts.LegionWakeSubject("*"), writerFanout, writerRoleStorage),
+		listenerWritten(levelOnePrivateWakes, writerFanout, writerRoleStorage),
 		listenerWritten(bus.PrivateLegionWakeSubjects(), writerFanout, writerRoleStorage),
 		family(contracts.LegionNoticeTopicPrefix+"*."+native.AgentInputSegment+"."+native.AgentInputVersion+".>", "WithinProjects(Daemon)"),
 		family(contracts.GithubRateTopicPrefix+">", "Daemon", "WithinProjects(Daemon)", "Dispatch", "static:legion-daemon", "static:dispatch", "static:dispatch-stg"),
