@@ -435,6 +435,9 @@ type CallRequest struct {
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
 	Prose      bool             `json:"prose,omitempty"`
+	// Untried marks the Last call of an approved change that a run's last try reached after its
+	// time ran out. The server keeps the change as failed for that reason and does not try it.
+	Untried bool `json:"untried,omitempty"`
 	// WithinMS bounds a call of an approved change: the server ends it within so many
 	// milliseconds. The write of a Last call ends early enough in that time for the server to
 	// store its outcome, and the server keeps the change as failed when the call itself failed.

@@ -321,10 +321,14 @@ func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string,
 // keepFailed keeps an approved change whose final try failed as failed, with the words of the
 // refusal its tries met, so that the last try gives each change a result.
 func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	code, told := try.refusal()
+	return a.keepFailedAs(run, request, code, told, refusal)
+}
+
+func (a *AgentListener) keepFailedAs(run context.Context, request agentwire.CallRequest, code apicode.Code, told string, refusal *apirefusal.AgentRefusal) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	if refusal.Code != apicode.AgentCallFailed.FrameName() || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
 		return agentwire.CallAnswer{}, refusal
 	}
-	code, told := try.refusal()
 	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
 	defer done()
 	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
@@ -338,4 +342,11 @@ func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRe
 		return agentwire.CallAnswer{}, refusal
 	}
 	return kept, nil
+}
+
+func (a *AgentListener) keepUntried(ctx context.Context, request agentwire.CallRequest, try goingTry) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
+	if !try.final || request.Row == nil {
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallRefused, "only a run's last try leaves an approved change untried")
+	}
+	return a.keepFailedAs(ctx, request, apicode.AgentLastTryTime, goingRowUntriedWords, GoingAgentRefusal(apicode.AgentCallFailed, "%s", goingRowUntriedWords))
 }
