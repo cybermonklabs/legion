@@ -113,6 +113,7 @@ function PanelBody({
     words: "",
   });
   const taking = state.taking;
+  const setLevel = changeBar.controls?.setLevel;
 
   useEffect(() => {
     if (taking === undefined || taken.current === taking.key) return;
@@ -125,12 +126,14 @@ function PanelBody({
       return;
     }
     if (login === undefined) return;
+    setLevel?.(taking.level);
     const ask = (key: string) => {
       startChangeRun(
         {
           context: taking.place.context,
           continues: undefined,
           key,
+          level: taking.level,
           line: taking.line,
           words: taking.words,
         },
@@ -158,7 +161,7 @@ function PanelBody({
       );
     };
     ask(newSendKey());
-  }, [login, taking]);
+  }, [login, setLevel, taking]);
 
   const wide = state.width === "wide";
   const title = headOf(taking, changeBar.head?.title);

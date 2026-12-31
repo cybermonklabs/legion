@@ -2,12 +2,14 @@ import { newSendKey } from "../../../lib/send-key";
 import type { RunPlace } from "../plan-card/run-api";
 import type { KeptRun } from "../plan-card/run-store";
 import type { RunLine } from "../plan-card/usePlanBar";
+import type { RunLevel } from "../RunControls";
 
 export type PanelWidth = "side" | "wide";
 
 export interface PanelAsk {
   readonly key: string;
   readonly kind: "ask";
+  readonly level: RunLevel;
   readonly line: RunLine;
   readonly place: RunPlace;
   readonly words: string;
@@ -53,10 +55,12 @@ export function panelOpen(): boolean {
 }
 
 export function askInPanel({
+  level = "standard",
   line,
   place,
   words,
 }: {
+  readonly level?: RunLevel | undefined;
   readonly line: RunLine;
   readonly place: RunPlace;
   readonly words: string;
@@ -64,7 +68,7 @@ export function askInPanel({
   told({
     ...state,
     open: true,
-    taking: { key: newSendKey(), kind: "ask", line, place, words },
+    taking: { key: newSendKey(), kind: "ask", level, line, place, words },
   });
 }
 

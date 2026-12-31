@@ -160,6 +160,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/going-plan-wait.e2e.ts",
             "e2e/going-plan-split.e2e.ts",
             "e2e/going-stop-id.e2e.ts",
+            "e2e/going-run-controls.e2e.ts",
             "e2e/inbox-thread-type.e2e.ts",
             "e2e/labels.e2e.ts",
             "e2e/recipients-claim.e2e.ts",

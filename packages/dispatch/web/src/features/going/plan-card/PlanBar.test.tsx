@@ -66,7 +66,12 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     await flush();
 
     expect(writes(bar, "POST", "/api/v2/going-runs")).toEqual([
-      { context: expect.objectContaining({ path: PAGE }), line: "do", words: ASKED },
+      {
+        context: expect.objectContaining({ path: PAGE }),
+        level: "standard",
+        line: "do",
+        words: ASKED,
+      },
     ]);
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(runView().textContent).toContain(ASKED);
