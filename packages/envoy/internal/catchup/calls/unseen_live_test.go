@@ -308,7 +308,7 @@ func TestASessionThatWokeLeavesNoHiddenCopyUntold(t *testing.T) {
 	}
 }
 
-func TestACopyThatWasAskedForKeepsNoHandledMailboxOpen(t *testing.T) {
+func TestAQuestionStandsUntilItsCopyHasComeOrEnded(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
 	const session, came, spoiled = "ses_a", "ses_b", "ses_c"
@@ -316,23 +316,44 @@ func TestACopyThatWasAskedForKeepsNoHandledMailboxOpen(t *testing.T) {
 	s.replaces(session, came, spoiled)
 	first, second := s.holds(came, nil), s.holds(came, nil)
 	s.changeRecord(came, func(record *stores.Session) {
-		record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":%d,"since":1}]`, first.Seq))
+		record.MustAsk = json.RawMessage(fmt.Sprintf(`[{"seq":%d,"since":%d}]`, first.Seq, r.clock.Now().UnixMilli()))
 	})
-	gone, behind := s.holds(spoiled, damaged), s.holds(spoiled, nil)
-	s.oldSays(spoiled, chains.Lost{Gone: gone.Seq, First: 1}, behind.Seq)
+	gone, behind := map[string]uint64{}, map[string][]uint64{}
+	for _, name := range []string{session, spoiled} {
+		gone[name] = s.holds(name, damaged).Seq
+		behind[name] = []uint64{s.holds(name, nil).Seq, s.holds(name, nil).Seq}
+		s.oldSays(name, chains.Lost{Gone: gone[name], First: 1}, behind[name]...)
+	}
 	page := s.mail(session, nil)
 	require.Equal(t, map[string][]uint64{came: {first.Seq, second.Seq}}, seqsOf(page))
+	require.Zero(t, s.fate(ReadLater))
 	s.advance(waitsAtMost)
 	page = s.mail(session, nil)
-	require.Equal(t, map[string][]uint64{came: {first.Seq, second.Seq}, spoiled: {behind.Seq}}, seqsOf(page))
-	require.Len(t, page.Gaps, 1)
-	require.Equal(t, gone.Seq, page.Gaps[0].LastLost)
-	for _, name := range []string{came, spoiled} {
-		require.Len(t, s.numbersIn(name).MustAsk, 1, "a server can still bring it")
-	}
+	require.Equal(t, map[string][]uint64{came: {first.Seq, second.Seq}, spoiled: behind[spoiled]}, seqsOf(page))
+	s.tellsOf(page, spoiled, gone[spoiled])
+	require.Positive(t, s.fate(ReadLater))
+	require.Len(t, s.numbersIn(came).MustAsk, 1)
 	s.saves(session, page)
-	for _, name := range []string{came, spoiled} {
-		require.Empty(t, s.numbersIn(name).MustAsk)
+	require.Empty(t, s.numbersIn(came).MustAsk, "it came in order")
+
+	s.advance(waitsAtMost)
+	page = s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{session: behind[session]}, seqsOf(page), "the own mail waits for no copy that was told as missing")
+	s.tellsOf(page, session, gone[session])
+	s.saves(session, page)
+	for name, number := range gone {
+		asked := s.numbersIn(name).MustAsk
+		require.Len(t, asked, 1, "a server that comes back can still have the copy of %s", name)
+		require.Equal(t, number, asked[0].Seq)
 	}
+	s.stands(session)
+	s.advance(time.Minute)
+	require.Equal(t, map[string]uint64{session: behind[session][1], spoiled: behind[spoiled][1]}, s.stands(session).Newest)
+	require.Equal(t, []string{spoiled}, s.record(session).Unfinished)
+
+	s.fanoutReads(session, s.rowOf(session))
+	s.advance(72 * time.Hour)
+	s.mail(session, nil)
+	require.Empty(t, s.numbersIn(session).MustAsk)
 	s.leavesAfterTwoLooks(session)
 }

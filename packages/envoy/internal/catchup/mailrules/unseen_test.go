@@ -166,6 +166,11 @@ func TestAQuestionGoesOnceAPlaceHasPassedItsNumber(t *testing.T) {
 				t.Fatalf("by %q, place %d: %v, want %v", by, place, got.MustAsk, want)
 			}
 		}
+		owed := record
+		owed.NotedLost = []NumberRange{{5, 7}}
+		if got := MovePlace(owed, placeAt(11), by); !slices.Equal(got.MustAsk, []CopyQuestion{{6, 2}, {12, 3}}) {
+			t.Fatalf("by %q: %v, but a session was told that 6 is missing, and its copy can still come", by, got.MustAsk)
+		}
 	}
 	if !slices.Equal(asked, read) {
 		t.Fatalf("the record that was read has changed to %v", asked)

@@ -309,9 +309,8 @@ func TestAPageBesideASplitChainReadsItsStartOnce(t *testing.T) {
 		{"the_place_is_of_another_session", linked(9, 6), standingOf(copies.Entry{}, chains.Foreign), 0, lossVerdict{Start: &mailrules.StartEntry{}}, []uint64{7}},
 		{"no_answer", linked(9, 6), standingOf(copies.Entry{}, chains.NoAnswer), 0, waits, []uint64{7}},
 		{"no_answer_for_less_than_ten_minutes", linked(9, 6), nil, lossNow - 10*60_000 + 1, waits, []uint64{7}},
-		{"no_answer_for_ten_minutes", linked(9, 6), nil, lossNow - 10*60_000, lossVerdict{Start: &mailrules.StartEntry{}, Settled: []uint64{7}}, []uint64{7}},
-		{"an_answer_after_a_wait", linked(9, 6), here(linked(7, 4)), lossNow - 1,
-			lossVerdict{Losses: passed.Losses, Start: passed.Start, Found: passed.Found, Settled: []uint64{7}}, []uint64{7}},
+		{"no_answer_for_ten_minutes", linked(9, 6), nil, lossNow - 10*60_000, lossVerdict{Start: &mailrules.StartEntry{}}, []uint64{7}},
+		{"an_answer_after_a_wait", linked(9, 6), here(linked(7, 4)), lossNow - 1, passed, []uint64{7}},
 		{"the_first_entry_names_none", linked(9, 0), nil, 0, lossVerdict{}, nil},
 		{"the_first_entry_names_the_place", linked(9, 7), nil, 0, lossVerdict{}, nil},
 	} {

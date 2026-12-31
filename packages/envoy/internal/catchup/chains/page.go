@@ -71,6 +71,17 @@ type Walker struct {
 	Clock clock.Clock
 	// Old may be nil. Then all that the replica does not give out by itself waits.
 	Old Old
+	// Took may be nil. It gets each entry that was read, also one for which the run then has no room, and several at once.
+	Took func(copies.Entry)
+}
+
+func (w *Walker) took(entries ...copies.Entry) {
+	if w.Took == nil {
+		return
+	}
+	for _, entry := range entries {
+		w.Took(entry)
+	}
 }
 
 // Walk reads on from s.After. What it returns counts only once page.Close has agreed.

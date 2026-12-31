@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/copies"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -317,6 +318,40 @@ func TestTheLastCopyWaitsForTheNextOne(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestEachEntryThatIsReadIsNamedAlsoWhereThePageHasNoRoom(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		b := newBox(t)
+		b.chain(0, steps(10, 50)...)
+		b.unreadable(50)
+		from := leader{at: b.at, read: b.read}
+		var mu sync.Mutex
+		var took []uint64
+		w := &Walker{Clock: clock.Real(), Old: &oldReader{says: func(context.Context) (OldRun, error) {
+			return OldRun{Entries: []copies.Entry{{Seq: 7}}}, nil
+		}}, Took: func(entry copies.Entry) {
+			mu.Lock()
+			defer mu.Unlock()
+			took = append(took, entry.Seq)
+		}}
+		run := w.walk(t.Context(), from, Start{Session: reader, Began: time.Now(), Row: rowOf(0, steps(10, 50)...), Copies: 1, Bytes: 1 << 20})
+		require.Equal(t, []uint64{10}, numbersOf(run))
+		slices.Sort(took)
+		require.Equal(t, []uint64{10, 20}, took)
+
+		took = nil
+		for _, seq := range []uint64{30, 50, 60} {
+			w.one(t.Context(), from, reader, seq)
+		}
+		require.Equal(t, []uint64{30}, took, "one that cannot be read and one that is not there have no text")
+
+		took, from.at.Info.State.LastSeq = nil, lastOfAll
+		w.one(t.Context(), from, reader, 30)
+		w.ask(t.Context(), Question{Session: reader, Listed: []uint64{30}})
+		require.Equal(t, []uint64{7, 7}, took, "the old reader brings a single one and a run")
+	})
 }
 
 func TestAShortListIsProvedByItsLowestCopy(t *testing.T) {

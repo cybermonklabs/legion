@@ -53,7 +53,7 @@ func (h *hub) feed(t *testing.T, session string) *fed {
 	return f
 }
 
-func (f *fed) gets(t *testing.T, text string) (native.SessionPlace, string) {
+func (f *fed) gets(t *testing.T, text string, stoodFor time.Duration) (native.SessionPlace, string) {
 	t.Helper()
 	subject := contracts.LegacyAgentSubject(f.session)
 	envelope := fmt.Sprintf(`{"event_id":"event-1","source":"agent","source_event_id":"s-1","topic":%q,"dedupe_key":"key-1","issued_at":1798387100000,"payload_summary":"a summary","payload":%q,"trace_id":"trace-1","sender":{"session_id":"ses_sender","title":""}}`, subject, text)
@@ -67,7 +67,7 @@ func (f *fed) gets(t *testing.T, text string) (native.SessionPlace, string) {
 	require.NoError(t, err)
 	header, err := native.CopyHeader{
 		MailboxID: mailName, MailboxBefore: f.row.Copy, LogID: logName, LogSeq: logged.Sequence, ListSeq: f.row.List.LogSeq,
-		MessageID: strings.Repeat("a", 64), Kind: native.SessionMailCopyKindMessage, LogTime: now.UnixNano(),
+		MessageID: strings.Repeat("a", 64), Kind: native.SessionMailCopyKindMessage, LogTime: now.Add(-stoodFor).UnixNano(),
 	}.Encode()
 	require.NoError(t, err)
 	box, err := native.SessionMailboxSubject(f.session, f.contextID)
@@ -117,8 +117,8 @@ func TestASessionReadsConfirmsAndRefusesItsMail(t *testing.T) {
 	h, auth := startHubWithAuth(t, natsgrant.MailLoginLife)
 	mailStores(t, h)
 	f := h.feed(t, "ses_reads")
-	first, firstText := f.gets(t, "the first")
-	second, secondText := f.gets(t, "the second")
+	first, firstText := f.gets(t, "the first", time.Hour)
+	second, secondText := f.gets(t, "the second", 0)
 	r := startWithoutDuties(t, h.url)
 	h.store.AwaitInterest(t, callSubject(t, f))
 
@@ -159,6 +159,7 @@ func TestASessionReadsConfirmsAndRefusesItsMail(t *testing.T) {
 	} {
 		require.Equal(t, want, r.metric(t, series), series)
 	}
+	require.GreaterOrEqual(t, r.metric(t, `envoy_catchup_copies_total{what="read_later"}`), 2.0, "two pages read the first")
 	require.Equal(t, 1, auth.logins(natsgrant.KindCatchupAnswer))
 	require.NotContains(t, r.logs.String(), "the first")
 }

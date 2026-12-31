@@ -131,11 +131,12 @@ type MailboxFinishFacts struct {
 	LateOpen     bool
 	ReplayOpen   bool
 	UnseenOpen   bool
+	Now          int64
 	MustAsk      []CopyQuestion
 }
 
 // MailboxFinished excludes names whose chain leads elsewhere and reopens every mailbox after loss.
-// A question at or below Place is settled, whatever became of its copy.
+// A question holds its mailbox for 72 hours, whatever the place: until then a server that comes back can have the copy.
 func MailboxFinished(f MailboxFinishFacts) bool {
 	if !f.LeadsHere {
 		return true
@@ -149,7 +150,7 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	if f.GapsOpen || f.LateOpen || f.ReplayOpen || f.UnseenOpen {
 		return false
 	}
-	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return asked.Seq > f.Place }) {
+	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return !asked.endedBy(f.Now) }) {
 		return false
 	}
 	for _, place := range f.Required {
@@ -160,13 +161,14 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	return true
 }
 
-// HandledElsewhere never attributes a daemon instruction to another host.
-func HandledElsewhere(seq, othersPlace, othersUnseen, uncertainThrough uint64, own, wokeOverHandover, daemon bool) string {
+// HandledElsewhere never attributes a daemon instruction to another host. toldMissing says that NotedLost has seq: whoever
+// has passed it may never have got its copy.
+func HandledElsewhere(seq, othersPlace, othersUnseen, uncertainThrough uint64, own, wokeOverHandover, daemon, toldMissing bool) string {
 	if daemon {
 		return ""
 	}
 	if !own || wokeOverHandover {
-		if seq <= uncertainThrough || (own && seq <= othersUnseen) {
+		if seq <= uncertainThrough || (own && (seq <= othersUnseen || toldMissing && seq <= othersPlace)) {
 			return "maybe"
 		}
 		if own && seq <= othersPlace {

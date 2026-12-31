@@ -3,7 +3,7 @@
 # must fail: TestAReplacedMailboxIsFinishedOnlyPastEveryLink/replay_stretch
 --- a/packages/envoy/internal/catchup/mailrules/handover.go
 +++ b/packages/envoy/internal/catchup/mailrules/handover.go
-@@ -141,7 +141,7 @@
+@@ -147,7 +147,7 @@
  	if f.StoreChanged || f.Place < f.Newest {
  		return false
  	}
@@ -11,4 +11,4 @@
 +	if f.GapsOpen || f.LateOpen || f.UnseenOpen {
  		return false
  	}
- 	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return asked.Seq > f.Place }) {
+ 	if slices.ContainsFunc(f.MustAsk, func(asked CopyQuestion) bool { return !asked.endedBy(f.Now) }) {

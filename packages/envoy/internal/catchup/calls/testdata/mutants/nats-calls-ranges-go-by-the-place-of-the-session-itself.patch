@@ -3,9 +3,9 @@
 # must fail: TestAReaderOfAReplacedMailboxDropsNotedRangesByTheHigherPlace
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -265,7 +265,7 @@
- 		next.Gaps, changed = told, true
+@@ -262,7 +262,7 @@
  	}
+ 	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
  	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
 -		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session], Replaced: !b.own,
 +		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session],

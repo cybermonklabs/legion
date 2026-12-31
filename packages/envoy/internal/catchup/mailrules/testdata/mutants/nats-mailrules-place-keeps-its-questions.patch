@@ -3,11 +3,12 @@
 # must fail: TestAQuestionGoesOnceAPlaceHasPassedItsNumber
 --- a/packages/envoy/internal/catchup/mailrules/unseen.go
 +++ b/packages/envoy/internal/catchup/mailrules/unseen.go
-@@ -71,7 +71,6 @@
+@@ -73,7 +73,7 @@
  	}
  	*moved = place
  	record.Refused = slices.DeleteFunc(slices.Clone(record.Refused), func(refused RefusalReservation) bool { return refused.Seq <= place.Seq })
--	record.MustAsk = slices.DeleteFunc(slices.Clone(record.MustAsk), func(asked CopyQuestion) bool { return asked.Seq <= place.Seq })
+-	record.MustAsk = slices.DeleteFunc(slices.Clone(record.MustAsk), func(asked CopyQuestion) bool { return asked.Seq <= place.Seq && !record.Noted(asked.Seq) })
++	record.MustAsk = slices.DeleteFunc(slices.Clone(record.MustAsk), func(asked CopyQuestion) bool { return false })
  	return record
  }
  

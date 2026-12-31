@@ -3,16 +3,13 @@
 # must fail: TestARowFromBeforeARecoveryStillCounts
 --- a/packages/envoy/internal/catchup/chains/fetch.go
 +++ b/packages/envoy/internal/catchup/chains/fetch.go
-@@ -77,7 +77,11 @@
- 	for try := 1; ctx.Err() == nil; try++ {
+@@ -81,6 +81,9 @@
  		value, err := w.once(ctx, from, seq)
  		if err == nil {
--			return readAs(session, value)
-+			read := readAs(session, value)
+ 			read := readAs(session, value)
 +			if read.entry.Header.MailboxID != from.at.Name {
 +				read.found = Foreign
 +			}
-+			return read
- 		}
- 		if !errors.Is(err, bus.ErrNoMessage) {
- 			break
+ 			if read.found == Here {
+ 				w.took(read.entry)
+ 			}

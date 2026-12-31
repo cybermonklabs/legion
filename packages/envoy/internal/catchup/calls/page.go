@@ -107,10 +107,6 @@ func (b *mailbox) reads(ctx context.Context, one readOne, now int64) {
 	}
 }
 
-func (b *mailbox) noted(number uint64) bool {
-	return slices.ContainsFunc(b.numbers.NotedLost, func(lost mailrules.NumberRange) bool { return lost.From <= number && number <= lost.To })
-}
-
 func accessOf(judged copies.Judged) string {
 	switch judged.Disposition {
 	case "copy":
@@ -136,7 +132,7 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 	b.verdict = lossesOf(b.facts(now, store))
 	b.losses = append(b.losses, b.verdict.Losses...)
 	for _, number := range b.verdict.Expired {
-		if number > b.place().Seq && !b.noted(number) {
+		if number > b.place().Seq && !b.numbers.Noted(number) {
 			b.expired++
 		}
 	}
@@ -244,7 +240,7 @@ func (b *mailbox) handledElsewhere(entry copies.Entry) string {
 		uncertain = maybe.Seq
 	}
 	others := b.numbers.OthersPlace.Seq
-	word := mailrules.HandledElsewhere(entry.Seq, others, unseen, uncertain, b.own, others != 0, isInput(entry))
+	word := mailrules.HandledElsewhere(entry.Seq, others, unseen, uncertain, b.own, others != 0, isInput(entry), b.numbers.Noted(entry.Seq))
 	return cmp.Or(word, native.SessionHandledElsewhereNo)
 }
 
@@ -264,6 +260,7 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
 		next.Gaps, changed = told, true
 	}
+	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
 	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
 		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session], Replaced: !b.own,
 	})
@@ -273,15 +270,8 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
 	if noted.Write {
 		next, changed = noted.Record, true
 	}
-	asked := slices.DeleteFunc(slices.Clone(next.MustAsk), func(q mailrules.CopyQuestion) bool { return slices.Contains(b.verdict.Settled, q.Seq) })
-	for _, number := range b.verdict.MustAsk {
-		if !slices.ContainsFunc(asked, func(q mailrules.CopyQuestion) bool { return q.Seq == number }) {
-			asked = append(asked, mailrules.CopyQuestion{Seq: number, Since: now})
-		}
-	}
-	if !slices.Equal(asked, next.MustAsk) {
-		next.MustAsk, changed = asked, true
-	}
+	next.MustAsk = mailrules.AskFor(next.MustAsk, b.verdict.MustAsk, now)
+	changed = changed || !slices.Equal(next.MustAsk, b.numbers.MustAsk)
 	if len(b.hidden) != 0 {
 		var write bool
 		next, write = mailrules.NoteWithheld(next, b.hidden, b.seen)

@@ -4,13 +4,12 @@
 # must fail: TestMailReceiptAndRefuseWaitForAListThatNobodyHasLookedFor
 --- a/packages/envoy/internal/catchup/calls/receipt.go
 +++ b/packages/envoy/internal/catchup/calls/receipt.go
-@@ -110,10 +110,10 @@
+@@ -144,9 +144,9 @@
  	if err != nil {
  		return native.SessionPlaces{}, err
  	}
 -	leaves := c.mayLeave(ctx, c.store, c.session, behind, look)
 +	_ = c.mayLeave(ctx, c.store, c.session, behind, look)
- 	now := c.settings.Clock.Now().UnixMilli()
  	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
 -		forms.LeaveUnfinished(record, leaves, now)
 +		forms.LeaveUnfinished(record, nil, now)

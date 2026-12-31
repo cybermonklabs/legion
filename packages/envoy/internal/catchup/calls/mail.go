@@ -53,6 +53,7 @@ type mailCall struct {
 	began   time.Time
 	noted   map[string]string
 
+	walker chains.Walker
 	names  *lists.Names
 	here   []string
 	copies int
@@ -167,7 +168,7 @@ func (m *mailCall) replacedMailboxes(ctx context.Context, at lists.State) (boxes
 		}
 		m.here = append(m.here, leadingHere(read)...)
 		for _, each := range read {
-			finished, err := each.finished()
+			finished, err := each.finished(m.settings.Clock.Now().UnixMilli())
 			if err != nil {
 				return nil, 0, err
 			}
@@ -251,11 +252,13 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 		box.begins(m.request.After)
 	}
 	m.copies, m.bytes = native.SessionMailPageMaxCopies, mailrules.AnswerMaxBytes
+	m.walker = *m.settings.Walker
+	m.walker.Took = m.counts
 	page := m.store.OpenMailboxPage(at.Mailboxes)
 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
 	defer cancel()
 	one := func(ctx context.Context, session string, seq uint64) single {
-		entry, found := m.settings.Walker.One(ctx, page, session, seq)
+		entry, found := m.walker.One(ctx, page, session, seq)
 		return single{entry, found}
 	}
 	for _, box := range boxes {
@@ -301,12 +304,18 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	return r, nil
 }
 
+func (m *mailCall) counts(entry copies.Entry) {
+	if entry.Body != nil && m.settings.Clock.Now().Sub(time.Unix(0, entry.Header.LogTime)) > time.Minute {
+		m.settings.Copies(ReadLater, 1)
+	}
+}
+
 func (m *mailCall) walk(ctx context.Context, page *stores.MailboxPage, box *mailbox, reach uint64) {
 	if m.copies <= 0 || m.bytes <= 0 {
 		box.run = chains.Run{Stop: chains.More}
 		return
 	}
-	box.run = m.settings.Walker.Walk(ctx, page, chains.Start{
+	box.run = m.walker.Walk(ctx, page, chains.Start{
 		Session: box.at.Session, Began: m.began, After: box.from.Seq, Row: box.at.Row, Reach: reach, Copies: m.copies, Bytes: m.bytes,
 	})
 	for _, entry := range box.run.Entries {

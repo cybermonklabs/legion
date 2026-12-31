@@ -1,0 +1,14 @@
+# nats-calls-word-forgets-what-was-told: a page tells the session that woke nothing of the copies that its reader was told are missing.
+# package: ./internal/catchup/calls/
+# must fail: TestHandledElsewhereOfEachCopy/it_woke_and_another_one_was_told_that_it_is_missing
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -240,7 +240,7 @@
+ 		uncertain = maybe.Seq
+ 	}
+ 	others := b.numbers.OthersPlace.Seq
+-	word := mailrules.HandledElsewhere(entry.Seq, others, unseen, uncertain, b.own, others != 0, isInput(entry), b.numbers.Noted(entry.Seq))
++	word := mailrules.HandledElsewhere(entry.Seq, others, unseen, uncertain, b.own, others != 0, isInput(entry), false)
+ 	return cmp.Or(word, native.SessionHandledElsewhereNo)
+ }
+ 

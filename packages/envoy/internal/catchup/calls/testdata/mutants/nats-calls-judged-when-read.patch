@@ -3,8 +3,8 @@
 # must fail: TestAWithheldCopyIsNotedBeforeThePage
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -270,6 +270,10 @@
- 		entry, found := m.settings.Walker.One(ctx, page, session, seq)
+@@ -261,6 +261,10 @@
+ 		entry, found := m.walker.One(ctx, page, session, seq)
  		return single{entry, found}
  	}
 +	viewer, unread := m.viewer(ctx, at, true)
@@ -14,7 +14,7 @@
  	for _, box := range boxes {
  		m.walk(entries, page, box, 0)
  	}
-@@ -296,10 +300,6 @@
+@@ -287,10 +291,6 @@
  	r.first = closed.Info.State.FirstSeq
  	m.names = nil
  	if err := m.proves(ctx); err != nil {

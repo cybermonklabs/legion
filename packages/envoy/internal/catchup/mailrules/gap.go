@@ -233,8 +233,9 @@ type MailboxLossFacts struct {
 // by itself. after is where the page begins, as NewStretch takes it; a loss at or below it is of that
 // number alone. The same write drops each older range that the place has passed, if the mailbox begins
 // above the place. It keeps one on which a loss of this call rests, since NewStretch needs it to pass
-// that loss. Of more than 256 ranges those that the place has passed go or are joined first, and none
-// is joined across the place.
+// that loss, and one with a number of MustAsk, since MovePlace needs it to keep that question. Of more
+// than 256 ranges those that the place has passed go or are joined first, of them those without such a
+// number before the others, and none is joined across the place.
 func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) MailboxRecoveryDecision {
 	place := record.PlaceFor(f.Replaced).Seq
 	var discovery Gap
@@ -276,13 +277,16 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 	restsOn := func(each NumberRange) bool {
 		return slices.ContainsFunc(named, func(lost NumberRange) bool { return lost.From <= each.To && each.From <= lost.To })
 	}
+	askedFor := func(each NumberRange) bool {
+		return slices.ContainsFunc(record.MustAsk, func(asked CopyQuestion) bool { return each.From <= asked.Seq && asked.Seq <= each.To })
+	}
 	for _, older := range record.NotedLost {
-		if older.To > place || f.First <= place || restsOn(older) {
+		if older.To > place || f.First <= place || restsOn(older) || askedFor(older) {
 			noted = append(noted, older)
 		}
 	}
 	out := record
-	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(joinTouchingRanges(noted), place, restsOn)
+	out.Gaps, out.NotedLost = decision.Gaps, boundNotedRanges(joinTouchingRanges(noted), place, restsOn, askedFor)
 	out.PassedUnseen, out.OthersPassedUnseen = record.PassedUnseen.toldBy(f.Losses), record.OthersPassedUnseen.toldBy(f.Losses)
 	return MailboxRecoveryDecision{Record: out, Write: true}
 }
@@ -311,19 +315,23 @@ func mailboxLossRange(start, previous, last uint64, fanout *Position) NumberRang
 	return NumberRange{max(start, previous) + 1, last}
 }
 
-func boundNotedRanges(noted []NumberRange, place uint64, restsOn func(NumberRange) bool) []NumberRange {
-	kept, passed := noted[:0], 0
-	for i, next := range noted {
-		if next.To <= place {
-			if len(kept)+len(noted)-i > notedRangesMax && !restsOn(next) {
-				continue
+func boundNotedRanges(noted []NumberRange, place uint64, restsOn, askedFor func(NumberRange) bool) []NumberRange {
+	over := len(noted) - notedRangesMax
+	for _, also := range []bool{false, true} {
+		noted = slices.DeleteFunc(noted, func(each NumberRange) bool {
+			if over <= 0 || each.To > place || restsOn(each) || askedFor(each) && !also {
+				return false
 			}
-			passed++
-		}
-		kept = append(kept, next)
+			over--
+			return true
+		})
 	}
-	above := joinLowestRanges(kept[passed:], notedRangesMax-min(passed, 1))
-	return append(joinLowestRanges(kept[:passed], notedRangesMax-len(above)), above...)
+	passed := 0
+	for passed < len(noted) && noted[passed].To <= place {
+		passed++
+	}
+	above := joinLowestRanges(noted[passed:], notedRangesMax-min(passed, 1))
+	return append(joinLowestRanges(noted[:passed], notedRangesMax-len(above)), above...)
 }
 
 func joinLowestRanges(ranges []NumberRange, most int) []NumberRange {

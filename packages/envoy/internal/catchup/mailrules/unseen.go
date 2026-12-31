@@ -40,8 +40,9 @@ func NoteWithheld(record MailboxNumbers, hidden, seen []uint64) (out MailboxNumb
 }
 
 // MovePlace moves the place that counts for the reader, and never back: Place where by is empty, and OthersPlace where
-// by is a session that reads this one's mailbox. It drops each refused number and each question that the place has
-// passed. The highest hidden number between the place at which this reader's page begins and the new one becomes
+// by is a session that reads this one's mailbox. It drops each refused number that the place has passed, and each question
+// but those for a number of NotedLost: a session was told that this copy is missing, and a server can still bring it. The
+// highest hidden number between the place at which this reader's page begins and the new one becomes
 // PassedUnseen or OthersPassedUnseen, and inside a range that is the new place itself. Without one the older number stays.
 //
 // Only the session's own place takes numbers out of Withheld, and OthersPassedUnseen once it has passed that. A receipt
@@ -72,7 +73,7 @@ func MovePlace(record MailboxNumbers, place Position, by string) MailboxNumbers 
 	}
 	*moved = place
 	record.Refused = slices.DeleteFunc(slices.Clone(record.Refused), func(refused RefusalReservation) bool { return refused.Seq <= place.Seq })
-	record.MustAsk = slices.DeleteFunc(slices.Clone(record.MustAsk), func(asked CopyQuestion) bool { return asked.Seq <= place.Seq })
+	record.MustAsk = slices.DeleteFunc(slices.Clone(record.MustAsk), func(asked CopyQuestion) bool { return asked.Seq <= place.Seq && !record.Noted(asked.Seq) })
 	return record
 }
 

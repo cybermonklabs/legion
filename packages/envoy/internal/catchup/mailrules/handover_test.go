@@ -109,8 +109,10 @@ func TestAReplacedMailboxIsFinishedOnlyPastEveryLink(t *testing.T) {
 		{"late copy", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, LateOpen: true}, false},
 		{"replay stretch", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, ReplayOpen: true}, false},
 		{"unseen copy", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, UnseenOpen: true}, false},
-		{"must ask", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, MustAsk: []CopyQuestion{{4, 1}, {10, 1}}}, false},
-		{"must ask up to the place", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, MustAsk: []CopyQuestion{{4, 1}, {9, 1}}}, true},
+		{"must ask", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS, MustAsk: []CopyQuestion{{10, 1}}}, false},
+		{"must ask up to the place", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS, MustAsk: []CopyQuestion{{4, 1}}}, false},
+		{"must ask for 72 hours", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS + 1, MustAsk: []CopyQuestion{{4, 1}, {9, 1}}}, true},
+		{"must ask for one of two", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 9, Newest: 9, BehindKnown: true, Now: mailKeptMS + 1, MustAsk: []CopyQuestion{{4, 1}, {9, 2}}}, false},
 		{"present stay mark", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 30, Newest: 30, Change: presentStay, BehindKnown: true, BehindChange: &presentStay}, false},
 		{"earlier stay mark", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 30, Newest: 30, Change: presentStay, BehindKnown: true, BehindChange: &earlierStay}, true},
 		{"unread mark", MailboxFinishFacts{LeadsHere: true, FanoutPassed: 30, Required: []uint64{30}, Place: 30, Newest: 30, Change: presentStay, BehindKnown: false}, false},
@@ -139,16 +141,18 @@ func TestAHandoverThatWentBackHoldsTheMailboxUntilFanoutPassesIt(t *testing.T) {
 func TestHandledElsewhereNamesWhatOthersCouldHaveDone(t *testing.T) {
 	for _, tc := range []struct {
 		seq, place, unseen, before uint64
-		own, woke, daemon          bool
+		own, woke, daemon, told    bool
 		want                       string
 	}{
-		{5, 7, 5, 0, true, true, false, "maybe"}, {6, 7, 5, 0, true, true, false, "yes"}, {8, 7, 5, 0, true, true, false, "no"},
-		{6, 7, 5, 10, true, true, false, "maybe"},
-		{5, 7, 5, 10, true, true, false, "maybe"}, {5, 7, 5, 10, false, false, false, "maybe"}, {5, 7, 5, 10, true, false, false, "no"},
-		{5, 7, 5, 10, true, true, true, ""},
-		{6, 7, 5, 0, false, false, false, "no"}, {5, 7, 5, 0, true, false, false, "no"},
+		{5, 7, 5, 0, true, true, false, false, "maybe"}, {6, 7, 5, 0, true, true, false, false, "yes"}, {8, 7, 5, 0, true, true, false, false, "no"},
+		{6, 7, 5, 10, true, true, false, false, "maybe"},
+		{5, 7, 5, 10, true, true, false, false, "maybe"}, {5, 7, 5, 10, false, false, false, false, "maybe"}, {5, 7, 5, 10, true, false, false, false, "no"},
+		{5, 7, 5, 10, true, true, true, false, ""},
+		{6, 7, 5, 0, false, false, false, false, "no"}, {5, 7, 5, 0, true, false, false, false, "no"},
+		{6, 7, 5, 0, true, true, false, true, "maybe"}, {8, 7, 5, 0, true, true, false, true, "no"},
+		{6, 7, 5, 0, false, false, false, true, "no"}, {6, 7, 5, 0, true, true, true, true, ""},
 	} {
-		if got := HandledElsewhere(tc.seq, tc.place, tc.unseen, tc.before, tc.own, tc.woke, tc.daemon); got != tc.want {
+		if got := HandledElsewhere(tc.seq, tc.place, tc.unseen, tc.before, tc.own, tc.woke, tc.daemon, tc.told); got != tc.want {
 			t.Fatalf("%+v: %q", tc, got)
 		}
 	}

@@ -3,8 +3,8 @@
 # must fail: TestAReaderPassesAHiddenCopyBelowAPartOfAPage
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -280,7 +280,7 @@
- 	}
+@@ -274,7 +274,7 @@
+ 	changed = changed || !slices.Equal(next.MustAsk, b.numbers.MustAsk)
  	if len(b.hidden) != 0 {
  		var write bool
 -		next, write = mailrules.NoteWithheld(next, b.hidden, b.seen)

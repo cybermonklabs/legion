@@ -139,12 +139,12 @@ func (c *receiptCall) try(ctx context.Context) (native.SessionPlaces, error) {
 		}
 		behind[i].At.State, places[mailbox.Session] = at, place
 	}
-	look, err := looked(behind)
+	now := c.settings.Clock.Now().UnixMilli()
+	look, err := looked(behind, now)
 	if err != nil {
 		return native.SessionPlaces{}, err
 	}
 	leaves := c.mayLeave(ctx, c.store, c.session, behind, look)
-	now := c.settings.Clock.Now().UnixMilli()
 	at, place, err := c.write(ctx, own.State, facts.Mailboxes[0], own.Record.ContextID, func(record *stores.Session) {
 		forms.LeaveUnfinished(record, leaves, now)
 	})

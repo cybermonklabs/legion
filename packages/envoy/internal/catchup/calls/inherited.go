@@ -22,7 +22,7 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 	if err != nil {
 		return out, err
 	}
-	look, err := looked(read)
+	look, err := looked(read, c.settings.Clock.Now().UnixMilli())
 	if err != nil {
 		return out, err
 	}

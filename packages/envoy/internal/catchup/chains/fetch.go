@@ -53,6 +53,9 @@ func (w *Walker) one(ctx context.Context, from leader, session string, seq uint6
 	if err != nil {
 		return copies.Entry{}, NoAnswer
 	}
+	if found == Here {
+		w.took(entry)
+	}
 	return entry, found
 }
 
@@ -77,7 +80,11 @@ func (w *Walker) get(ctx context.Context, from leader, session string, seq uint6
 	for try := 1; ctx.Err() == nil; try++ {
 		value, err := w.once(ctx, from, seq)
 		if err == nil {
-			return readAs(session, value)
+			read := readAs(session, value)
+			if read.found == Here {
+				w.took(read.entry)
+			}
+			return read
 		}
 		if !errors.Is(err, bus.ErrNoMessage) {
 			break

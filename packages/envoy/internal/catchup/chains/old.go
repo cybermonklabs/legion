@@ -73,6 +73,7 @@ func (w *Walker) ask(ctx context.Context, q Question) Run {
 	if err != nil {
 		return waits
 	}
+	w.took(answer.Entries...)
 	if answer.WrongRow {
 		return Run{Stop: Waits, Why: ForNewest}
 	}

@@ -69,7 +69,8 @@ type lossVerdict struct {
 	// EndsBefore is the number before which the page ends with a wait, and 0 if it waits for none. A page that waits tells
 	// no loss, since the entry that it waits for can name what seems to stand beside the chain.
 	EndsBefore uint64
-	// MustAsk are the numbers that have to stand in must_ask before the page goes out, and Settled those that leave it.
+	// MustAsk are the numbers that have to stand in must_ask before the page goes out, last the one at which it waits.
+	// Settled are those that leave it, since their copies are known to have ended.
 	MustAsk []uint64
 	Settled []uint64
 	// Expired are the numbers whose copies have ended before this page could read them.
@@ -141,7 +142,7 @@ func (j *lossJudge) gone() {
 		return
 	}
 	if known {
-		j.settles(0, last)
+		j.settles(last)
 	}
 	j.verdict.Expired = numbers
 	since, open := mailrules.LostGapStart(j.Now, nil)
@@ -168,7 +169,6 @@ func (j *lossJudge) splitChain() {
 		j.verdict.EndsBefore = first.Seq
 		return
 	}
-	j.settles(j.After, j.After)
 	if passed {
 		since, open := mailrules.LostGapStart(j.Now, nil)
 		j.loses(named-1, named, since, open)
@@ -193,9 +193,9 @@ func (j *lossJudge) waitedEnough(number uint64) bool {
 	})
 }
 
-func (j *lossJudge) settles(from, to uint64) {
+func (j *lossJudge) settles(through uint64) {
 	for _, q := range j.MustAsk {
-		if q.Seq >= from && q.Seq <= to {
+		if q.Seq <= through {
 			j.verdict.Settled = append(j.verdict.Settled, q.Seq)
 		}
 	}

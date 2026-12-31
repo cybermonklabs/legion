@@ -2,6 +2,7 @@ package mailrules
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -116,7 +117,7 @@ func TestAMailboxRecoveryNotesTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 		{5, true, true, "maybe"}, {11, true, true, "maybe"}, {12, true, true, "no"},
 		{7, true, false, "no"},
 	} {
-		if word := HandledElsewhere(tc.seq, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, tc.own, tc.woke, false); word != tc.want {
+		if word := HandledElsewhere(tc.seq, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, tc.own, tc.woke, false, false); word != tc.want {
 			t.Fatalf("copy %d, own %v, woke %v: %q, want %q", tc.seq, tc.own, tc.woke, word, tc.want)
 		}
 	}
@@ -141,7 +142,7 @@ func TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled(t *testing.T) {
 	if !got.Write || !reflect.DeepEqual(got.Record, want) {
 		t.Fatalf("got %+v, want only the gap and the uncertain number beside %+v", got, record)
 	}
-	if word := HandledElsewhere(11, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, false, false, false); word != "maybe" {
+	if word := HandledElsewhere(11, got.Record.OthersPlace.Seq, 0, got.Record.MaybeUpTo.Seq, false, false, false, false); word != "maybe" {
 		t.Fatalf("a copy that others may have handled after the backup is %q", word)
 	}
 	facts.RecordsRestored, facts.Newest = false, 40
@@ -186,5 +187,61 @@ func TestAnUnchangedMailboxPartCapsNothing(t *testing.T) {
 	got = RecoverMailbox(record, facts)
 	if !got.Write || got.Record.Place.Seq != 10 || got.Record.OthersPlace.Seq != 10 || len(got.Record.Refused) != 2 {
 		t.Fatalf("the unchanged store part capped the fan-out loss: %+v", got)
+	}
+}
+
+func TestOfTooManyQuestionsTheLowestGo(t *testing.T) {
+	full := make([]CopyQuestion, 256)
+	for i := range full {
+		full[i] = CopyQuestion{uint64(i + 10), 1}
+	}
+	backwards := slices.Clone(full)
+	slices.Reverse(backwards)
+	for _, each := range []struct {
+		name    string
+		saved   []CopyQuestion
+		numbers []uint64
+		want    []CopyQuestion
+	}{
+		{"nothing_new", full, nil, full},
+		{"there_is_room", full[1:], []uint64{300}, slices.Concat(full[1:], []CopyQuestion{{300, 2}})},
+		{"each_stands_already", full, []uint64{12, 265}, full},
+		{"a_newer_one_comes", full, []uint64{300}, slices.Concat(full[1:], []CopyQuestion{{300, 2}})},
+		{"several_newer_ones_come", full, []uint64{300, 301, 302}, slices.Concat(full[3:], []CopyQuestion{{300, 2}, {301, 2}, {302, 2}})},
+		{"the_newest_stands_first", backwards, []uint64{300}, slices.Concat(backwards[:255], []CopyQuestion{{300, 2}})},
+		{"the_page_waits_at_the_lowest", full, []uint64{300, 10}, slices.Concat(full[:1], full[2:], []CopyQuestion{{300, 2}})},
+		{"the_page_comes_to_wait_at_the_lowest", full, []uint64{5}, slices.Concat(full[1:], []CopyQuestion{{5, 2}})},
+	} {
+		t.Run(each.name, func(t *testing.T) {
+			read := slices.Clone(each.saved)
+			if got := AskFor(each.saved, each.numbers, 2); !slices.Equal(got, each.want) {
+				t.Fatalf("got %v, want %v", got, each.want)
+			}
+			if !slices.Equal(each.saved, read) {
+				t.Fatalf("the questions that were read have changed to %v", each.saved)
+			}
+		})
+	}
+}
+
+func TestAQuestionLeavesOnceItsCopyHasEnded(t *testing.T) {
+	asked := []CopyQuestion{{9, 1}, {4, 1}, {5, 2}, {6, 1}, {3, 2}}
+	read := slices.Clone(asked)
+	for _, tc := range []struct {
+		name  string
+		ended []uint64
+		now   int64
+		want  []CopyQuestion
+	}{
+		{"each_is_younger_than_72_hours", nil, mailKeptMS, read},
+		{"those_up_to_the_place_after_72_hours", nil, mailKeptMS + 1, []CopyQuestion{{9, 1}, {5, 2}, {3, 2}}},
+		{"each_up_to_the_place_a_moment_later", nil, mailKeptMS + 2, []CopyQuestion{{9, 1}}},
+		{"those_that_the_mailbox_has_lost", []uint64{3, 9}, mailKeptMS, []CopyQuestion{{4, 1}, {5, 2}, {6, 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StillToAsk(asked, tc.ended, 6, tc.now); !slices.Equal(got, tc.want) || !slices.Equal(asked, read) {
+				t.Fatalf("got %v, want %v and the input as it was", got, tc.want)
+			}
+		})
 	}
 }

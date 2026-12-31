@@ -68,6 +68,9 @@ const (
 	Rejected  Fate = "refused"
 	Repeated  Fate = "repeated"
 	Expired   Fate = "expired"
+	// ReadLater is a text that Mail has read more than a minute after the log stored its message, whether or not it then
+	// went out.
+	ReadLater Fate = "read_later"
 )
 
 type Calls struct {

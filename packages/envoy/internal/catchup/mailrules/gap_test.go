@@ -554,6 +554,23 @@ func TestANotedRangeStaysUntilThePlacePassedItAndTheMailboxBeginsAboveThePlace(t
 	}
 }
 
+func TestANotedRangeStaysWhileOneOfItsNumbersIsAskedFor(t *testing.T) {
+	for by, places := range map[string][2]uint64{"": {5, 0}, "n": {0, 5}} {
+		record := MailboxNumbers{
+			MailboxID: "m", Place: Position{Seq: places[0]}, OthersPlace: Position{Seq: places[1]},
+			NotedLost: []NumberRange{{2, 2}, {4, 5}}, MustAsk: []CopyQuestion{{5, 1}},
+		}
+		eight := MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", LastLost: 8}, Previous: 7, LostThrough: 8}
+		got := NoteMailboxLoss(record, Position{Seq: 5}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, First: 6, Losses: []MailboxLoss{eight}, Replaced: by != ""})
+		if !got.Write || !slices.Equal(got.Record.NotedLost, []NumberRange{{4, 5}, {8, 8}}) {
+			t.Fatalf("by %q: %v, want the range of 5 beside that of 8", by, got.Record.NotedLost)
+		}
+		if moved := MovePlace(got.Record, placeAt(8), by); !slices.Equal(moved.MustAsk, record.MustAsk) {
+			t.Fatalf("by %q: nobody asks for the copy of 5 any more: %v", by, moved.MustAsk)
+		}
+	}
+}
+
 func TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsItsOwnLoss(t *testing.T) {
 	above := func(count int) []NumberRange {
 		ranges := make([]NumberRange, count)
@@ -572,16 +589,19 @@ func TestNotedRangesOverTheirBoundGoBelowThePlaceFirstSoThatAnUnreadNumberKeepsI
 	for _, tc := range []struct {
 		name  string
 		noted []NumberRange
+		asked []CopyQuestion
 		loss  MailboxLoss
 		want  []NumberRange
 	}{
-		{"the_lowest_passed_range_goes", slices.Concat([]NumberRange{{2, 2}, {6, 6}}, above(254)), at(1001), slices.Concat([]NumberRange{{6, 6}}, above(254), []NumberRange{last})},
-		{"only_as_many_go_as_must", slices.Concat([]NumberRange{{2, 2}, {4, 4}, {6, 6}}, above(253)), at(1001), slices.Concat([]NumberRange{{4, 4}, {6, 6}}, above(253), []NumberRange{last})},
-		{"the_range_of_this_write_stays", slices.Concat([]NumberRange{{4, 4}, {6, 6}}, above(254)), at(2), slices.Concat([]NumberRange{{2, 2}, {6, 6}}, above(254))},
-		{"two_above_are_joined_where_none_below_can_go", above(256), at(6), slices.Concat([]NumberRange{{6, 6}, {9, 11}}, above(256)[2:])},
+		{"the_lowest_passed_range_goes", slices.Concat([]NumberRange{{2, 2}, {6, 6}}, above(254)), nil, at(1001), slices.Concat([]NumberRange{{6, 6}}, above(254), []NumberRange{last})},
+		{"only_as_many_go_as_must", slices.Concat([]NumberRange{{2, 2}, {4, 4}, {6, 6}}, above(253)), nil, at(1001), slices.Concat([]NumberRange{{4, 4}, {6, 6}}, above(253), []NumberRange{last})},
+		{"the_range_of_this_write_stays", slices.Concat([]NumberRange{{4, 4}, {6, 6}}, above(254)), nil, at(2), slices.Concat([]NumberRange{{2, 2}, {6, 6}}, above(254))},
+		{"two_above_are_joined_where_none_below_can_go", above(256), nil, at(6), slices.Concat([]NumberRange{{6, 6}, {9, 11}}, above(256)[2:])},
+		{"one_that_is_asked_for_goes_behind_the_others", slices.Concat([]NumberRange{{2, 2}, {6, 6}}, above(254)), []CopyQuestion{{2, 1}}, at(1001), slices.Concat([]NumberRange{{2, 2}}, above(254), []NumberRange{last})},
+		{"the_lowest_goes_where_each_is_asked_for", slices.Concat([]NumberRange{{2, 2}, {6, 6}}, above(254)), []CopyQuestion{{6, 1}, {2, 1}}, at(1001), slices.Concat([]NumberRange{{6, 6}}, above(254), []NumberRange{last})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: 7}, NotedLost: tc.noted}
+			record := MailboxNumbers{MailboxID: "m", Place: Position{Seq: 7}, NotedLost: tc.noted, MustAsk: tc.asked}
 			got := NoteMailboxLoss(record, Position{Seq: 7}, MailboxLossFacts{ID: gapOne, JoinedID: gapTwo, Losses: []MailboxLoss{tc.loss}})
 			if !got.Write || !slices.Equal(got.Record.NotedLost, tc.want) {
 				t.Fatalf("got %d ranges %v, want %v", len(got.Record.NotedLost), got.Record.NotedLost, tc.want)

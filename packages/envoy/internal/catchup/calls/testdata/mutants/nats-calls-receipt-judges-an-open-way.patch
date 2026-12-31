@@ -3,13 +3,13 @@
 # must fail: TestAReceiptLeavesANameWhoseWayIsBeingWritten
 --- a/packages/envoy/internal/catchup/calls/replaced.go
 +++ b/packages/envoy/internal/catchup/calls/replaced.go
-@@ -254,9 +254,6 @@
- func looked(read []replaced) (map[string]bool, error) {
+@@ -255,9 +255,6 @@
+ func looked(read []replaced, now int64) (map[string]bool, error) {
  	look := make(map[string]bool, len(read))
  	for _, each := range read {
 -		if each.turning {
 -			continue
 -		}
- 		finished, err := each.finished()
+ 		finished, err := each.finished(now)
  		if err != nil {
  			return nil, err

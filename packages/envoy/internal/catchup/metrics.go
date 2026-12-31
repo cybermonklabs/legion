@@ -81,8 +81,8 @@ func newSeries(s *Service) series {
 		}}),
 		dropped: s.registry.NewFixedCounter("envoy_catchup_heartbeats_dropped_total", "Heartbeats that the NATS client dropped, since the replica did not take them fast enough."),
 		calls:   newCallCounter(s.registry),
-		copies: s.registry.NewFixedCounter("envoy_catchup_copies_total", "Copies of mail by what became of them. confirmed and refused count a copy once, repeated each time that a page has it again.", metrics.Label{Name: "what", Values: []string{
-			string(calls.Confirmed), string(calls.Rejected), string(calls.Repeated), string(calls.Expired),
+		copies: s.registry.NewFixedCounter("envoy_catchup_copies_total", "Copies of mail by what became of them. confirmed and refused count a copy once, repeated each time that a page has it again, read_later each time that a text is read more than a minute after the log stored its message.", metrics.Label{Name: "what", Values: []string{
+			string(calls.Confirmed), string(calls.Rejected), string(calls.Repeated), string(calls.Expired), string(calls.ReadLater),
 		}}),
 		callsDropped:   s.registry.NewFixedCounter("envoy_catchup_calls_dropped_total", "Calls of sessions, other than heartbeats, that the NATS client dropped, since the replica did not take them fast enough."),
 		answersRefused: s.registry.NewFixedCounter("envoy_catchup_answers_refused_total", "Answers that the NATS server refused after the replica had sent them."),

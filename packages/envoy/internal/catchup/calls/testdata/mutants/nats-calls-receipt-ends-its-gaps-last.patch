@@ -1,6 +1,5 @@
-# nats-calls-receipt-ends-its-gaps-last: a receipt ends the gaps that it names only once the rest of it is stored, so a full record gets no room.
+# nats-calls-receipt-ends-its-gaps-last: a receipt ends the gaps that it names only once the rest of it is stored, so a receipt whose places are refused ends none of its gaps.
 # package: ./internal/catchup/calls/
-# must fail: TestFullRecordsGetRoomAfterALossOfTheMailboxes
 # must fail: TestAReceiptEndsItsGapsAlsoWhereNothingElseOfItCounts
 --- a/packages/envoy/internal/catchup/calls/receipt.go
 +++ b/packages/envoy/internal/catchup/calls/receipt.go

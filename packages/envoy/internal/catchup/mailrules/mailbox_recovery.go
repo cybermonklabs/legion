@@ -1,15 +1,56 @@
 package mailrules
 
+import (
+	"cmp"
+	"slices"
+)
+
 // LateCopy names a copy returned after its original page.
 type LateCopy struct {
 	Position Position
 	GivenAt  int64
 }
 
-// CopyQuestion retains when a mailbox number first needed a server read.
+// CopyQuestion retains when a mailbox number first needed a server read. Its copy was stored before Since.
 type CopyQuestion struct {
 	Seq   uint64
 	Since int64
+}
+
+func (q CopyQuestion) endedBy(now int64) bool { return now-q.Since >= mailKeptMS }
+
+// StillToAsk leaves out of saved the numbers in ended, and those at or below place that have stood for 72 hours. Above
+// place that time does not count, since the next page would ask for the number anew and wait for it once more.
+func StillToAsk(saved []CopyQuestion, ended []uint64, place uint64, now int64) []CopyQuestion {
+	return slices.DeleteFunc(slices.Clone(saved), func(question CopyQuestion) bool {
+		return slices.Contains(ended, question.Seq) || question.Seq <= place && question.endedBy(now)
+	})
+}
+
+const questionsMax = 256
+
+// AskFor adds those of numbers that saved lacks, each since now. A page waits at the last of numbers. Of more than 256 the
+// lowest go, so those at or below the place first, but never the one at which the page waits. A number that goes here is
+// not asked for again, and its copy does not come late.
+func AskFor(saved []CopyQuestion, numbers []uint64, now int64) []CopyQuestion {
+	if len(numbers) == 0 {
+		return saved
+	}
+	asked := slices.Clone(saved)
+	for _, number := range numbers {
+		if !slices.ContainsFunc(asked, func(question CopyQuestion) bool { return question.Seq == number }) {
+			asked = append(asked, CopyQuestion{Seq: number, Since: now})
+		}
+	}
+	over := len(asked) - questionsMax
+	if over <= 0 {
+		return asked
+	}
+	waits := numbers[len(numbers)-1]
+	mayGo := slices.DeleteFunc(slices.Clone(asked), func(question CopyQuestion) bool { return question.Seq == waits })
+	slices.SortFunc(mayGo, func(a, b CopyQuestion) int { return cmp.Compare(a.Seq, b.Seq) })
+	last := mayGo[over-1].Seq
+	return slices.DeleteFunc(asked, func(question CopyQuestion) bool { return question.Seq <= last && question.Seq != waits })
 }
 
 // MailboxSeq counts a copy number only under its mailbox identity.
@@ -43,6 +84,11 @@ func (n MailboxNumbers) PlaceFor(replaced bool) Position {
 		return n.OthersPlace
 	}
 	return n.Place
+}
+
+// Noted says that a session was told that the copy with this number is missing.
+func (n MailboxNumbers) Noted(number uint64) bool {
+	return slices.ContainsFunc(n.NotedLost, func(lost NumberRange) bool { return lost.From <= number && number <= lost.To })
 }
 
 // MailboxRecoveryPart contains the old part and the recovery boundary for one changed identity part.

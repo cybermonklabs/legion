@@ -235,7 +235,7 @@ func (r replaced) arrival() mailrules.MailboxFinishFacts {
 	return facts
 }
 
-func (r replaced) finished() (bool, error) {
+func (r replaced) finished(now int64) (bool, error) {
 	if !r.Here {
 		return true, nil
 	}
@@ -247,17 +247,18 @@ func (r replaced) finished() (bool, error) {
 	facts.Place, facts.Newest = numbers.PlaceFor(true).Seq, newestIn(r.At.State)
 	facts.StoreChanged = numbers.MailboxID != "" && numbers.MailboxID != r.At.Mailboxes.Name
 	facts.GapsOpen, facts.LateOpen, facts.ReplayOpen = len(numbers.Gaps) != 0, len(numbers.Late) != 0, numbers.GivenAgain != nil
-	facts.UnseenOpen, facts.MustAsk = len(mailrules.UnseenLosses(numbers, r.Session, r.reader)) != 0, numbers.MustAsk
+	facts.UnseenOpen = len(mailrules.UnseenLosses(numbers, r.Session, r.reader)) != 0
+	facts.Now, facts.MustAsk = now, numbers.MustAsk
 	return mailrules.MailboxFinished(facts), nil
 }
 
-func looked(read []replaced) (map[string]bool, error) {
+func looked(read []replaced, now int64) (map[string]bool, error) {
 	look := make(map[string]bool, len(read))
 	for _, each := range read {
 		if each.turning {
 			continue
 		}
-		finished, err := each.finished()
+		finished, err := each.finished(now)
 		if err != nil {
 			return nil, err
 		}
