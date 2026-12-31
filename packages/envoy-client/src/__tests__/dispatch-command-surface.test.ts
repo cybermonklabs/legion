@@ -143,7 +143,7 @@ function answerFor(
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
     case "POST /api/v1/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
-    case "GET /api/v1/priorities":
+    case "GET /api/v2/priorities":
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
@@ -833,12 +833,22 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_check",
     call: "create with no served requirement",
-    args: { issue: ISSUE, under: askSource, text: "Count the rows.", negative_control: "Drop one." },
+    args: {
+      issue: ISSUE,
+      under: askSource,
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
   },
   {
     tool: "dispatch_check",
     call: "served address that is no requirement",
-    args: { issue: ISSUE, serves: [checkRef], text: "Count the rows.", negative_control: "Drop one." },
+    args: {
+      issue: ISSUE,
+      serves: [checkRef],
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
   },
   {
     tool: "dispatch_check",

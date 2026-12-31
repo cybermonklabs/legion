@@ -32,7 +32,6 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { everyRow } from "./every-row";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -48,8 +47,13 @@ import type {
   MyAgreementRow,
   MyAgreementsResponse,
   MyRepliesResponse,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
   ReferenceTarget,
 } from "./types";
+import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
 export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
@@ -676,23 +680,57 @@ export const listingFirstPageQuery = (listing: IssueListing, open = false) =>
     getNextPageParam: (): number | undefined => undefined,
   });
 
+const LARGEST_PAGE = 200;
+
+const wholePriorityList = wholeList<PrioritiesV2, PriorityRow>({
+  keptChanging: "The priorities kept changing while they were read. Try again.",
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsMoveUp: true,
+  rowsOf: ({ items }) => items,
+});
+
 export const prioritiesQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "full", ...projects],
-    queryFn: () => api.listPriorities(projects.length ? { project: [...projects] } : {}),
+    queryFn: async (): Promise<PrioritiesV2> => {
+      const { first, rows } = await wholePriorityList((page) =>
+        api.listPriorities({ project: [...projects], ...page })
+      );
+      return { ...first, items: rows };
+    },
   });
 
 export const prioritySummaryQuery = (projects: readonly string[] = []) =>
   queryOptions({
     queryKey: ["priorities", "summary", ...projects],
-    queryFn: () =>
-      api.listPriorities({ summary: true, ...(projects.length ? { project: [...projects] } : {}) }),
+    queryFn: () => api.listPriorities({ project: [...projects], limit: 0 }),
   });
+
+async function everyPriorityAct(id: string): Promise<PriorityAct[]> {
+  for (let walk = 0; walk < WALKS; walk += 1) {
+    const acts: PriorityAct[] = [];
+    for (;;) {
+      const last = acts.at(-1);
+      const { items, total } = await api.listPriorityActs(id, {
+        limit: LARGEST_PAGE,
+        offset: last === undefined ? 0 : acts.length - 1,
+        sort: "at",
+      });
+      const read = items ?? [];
+      if (last !== undefined && JSON.stringify(read[0]) !== JSON.stringify(last)) break;
+      const next = last === undefined ? read : read.slice(1);
+      acts.push(...next);
+      if (next.length === 0 || acts.length >= total) return acts;
+    }
+  }
+  throw new Error("The history kept changing while it was read. Try again.");
+}
 
 export const priorityHistoryQuery = (id: string) =>
   queryOptions({
     queryKey: ["priorities", "history", id],
-    queryFn: () => api.getPriorityHistory(id),
+    queryFn: async () => (await everyPriorityAct(id)).reverse(),
   });
 
 const LIVE = {
@@ -770,18 +808,25 @@ export const myAgreementsQuery = (askIds: readonly string[]) =>
     },
   });
 
-export function listAllProjectDocuments(
+const wholeProjectDocumentList = wholeList<PageOfArtifactV2, ArtifactV2>({
+  keptChanging: "The documents kept changing while they were read. Try again.",
+  keyOf: ({ id }) => id,
+  limit: LARGEST_PAGE,
+  rowsOf: ({ items }) => items,
+});
+
+export async function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  return everyRow((offset) =>
+  const { rows } = await wholeProjectDocumentList((page) =>
     api.listProjectArtifacts(project, {
       issue: "none",
       ...(includeDeleted ? { include_deleted: true } : {}),
-      limit: 200,
-      offset,
+      ...page,
     })
   );
+  return rows;
 }
 
 export const projectDocumentsQuery = (project: string) =>

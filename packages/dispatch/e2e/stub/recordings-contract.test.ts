@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   AskResolutionSchema,
@@ -784,6 +785,50 @@ const MINTED = {
   token: "dsp_planted_0123456789abcdef",
 };
 
+async function capturing(quietMs?: number) {
+  let handle: ((route: Route) => Promise<unknown>) | undefined;
+  const page = {
+    route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
+      handle = handler;
+    },
+  };
+  const captured = await captureReads(page as unknown as Pick<Page, "route">, quietMs);
+  const send = async (method: string, url: string, answer: unknown, answeredAt?: Promise<void>) => {
+    let outcome = "";
+    const route = {
+      abort: async () => {
+        outcome = "abort";
+      },
+      continue: async () => {
+        outcome = "continue";
+      },
+      fetch: async () => {
+        await answeredAt;
+        return {
+          body: async () => Buffer.from(JSON.stringify(answer)),
+          headers: () => ({ "content-type": "application/json" }),
+          headersArray: () => [{ name: "content-type", value: "application/json" }],
+          status: () => 200,
+          statusText: () => "OK",
+        };
+      },
+      fulfill: async () => {
+        outcome = "fulfill";
+      },
+      request: () => ({
+        headersArray: async () => [],
+        headerValue: async () => "application/json",
+        method: () => method,
+        postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
+        url: () => url,
+      }),
+    };
+    await handle?.(route as unknown as Route);
+    return outcome;
+  };
+  return { captured, send };
+}
+
 describe("every committed recording answers what the generated contract declares", () => {
   test("there is at least one recording to check", () => {
     expect(files.length).toBeGreaterThan(0);
@@ -987,13 +1032,7 @@ describe("every committed recording answers what the generated contract declares
   });
 
   test("a recording run sends a mint and a /api/v2 write on unkept, and keeps the rest", async () => {
-    let handle: ((route: Route) => Promise<unknown>) | undefined;
-    const page = {
-      route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
-        handle = handler;
-      },
-    };
-    const captured = await captureReads(page as unknown as Pick<Page, "route">);
+    const { captured, send } = await capturing();
     const live = "http://127.0.0.1:4319";
     const done: string[] = [];
     for (const [method, path] of [
@@ -1004,27 +1043,8 @@ describe("every committed recording answers what the generated contract declares
       ["GET", "/api/v1/me/agent-tokens"],
       ["PATCH", "/api/v1/issues/CORE-1"],
     ] as const) {
-      const answer = Buffer.from(JSON.stringify(method === "POST" ? MINTED : {}));
-      const route = {
-        abort: async () => done.push(`abort ${method} ${path}`),
-        continue: async () => done.push(`continue ${method} ${path}`),
-        fetch: async () => ({
-          body: async () => answer,
-          headers: () => ({ "content-type": "application/json" }),
-          headersArray: () => [{ name: "content-type", value: "application/json" }],
-          status: () => 200,
-          statusText: () => "OK",
-        }),
-        fulfill: async () => done.push(`fulfill ${method} ${path}`),
-        request: () => ({
-          headersArray: async () => [],
-          headerValue: async () => "application/json",
-          method: () => method,
-          postDataBuffer: () => (method === "GET" ? null : Buffer.from("{}")),
-          url: () => `${live}${path}`,
-        }),
-      };
-      await handle?.(route as unknown as Route);
+      const outcome = await send(method, `${live}${path}`, method === "POST" ? MINTED : {});
+      done.push(`${outcome} ${method} ${path}`);
     }
     expect(done).toEqual([
       "fulfill GET /api/v2/projects/CORE/issues?status=todo",
@@ -1035,7 +1055,7 @@ describe("every committed recording answers what the generated contract declares
       "fulfill PATCH /api/v1/issues/CORE-1",
     ]);
     expect(
-      captured.log.entries.map(
+      captured.har.log.entries.map(
         ({ request }) => `${request.method} ${request.url.slice(live.length)}`
       )
     ).toEqual([
@@ -1043,7 +1063,27 @@ describe("every committed recording answers what the generated contract declares
       "GET /api/v1/me/agent-tokens",
       "PATCH /api/v1/issues/CORE-1",
     ]);
-    expect(JSON.stringify(captured)).not.toContain(MINTED.token);
+    expect(JSON.stringify(captured.har)).not.toContain(MINTED.token);
+  });
+
+  test("a recording settles once the request a row left out as it ended is answered and kept", async () => {
+    const { captured, send } = await capturing(1);
+    const answer = Promise.withResolvers<void>();
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, answer.promise);
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries).toHaveLength(1);
+  });
+
+  test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {
+    const { captured, send } = await capturing(200);
+    const kept = captured.settled().then(() => captured.har.log.entries.length);
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, sleep(20));
+    expect(await kept).toBe(1);
+    expect(await left).toBe("fulfill");
   });
 
   test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {

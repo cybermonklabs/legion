@@ -566,8 +566,8 @@ export function issuePatchRequest(key: string, input: Body<"/api/v1/issues/{key}
   return writeRequest("patch", "/api/v1/issues/{key}", { key }, input);
 }
 
-export function priorityPatchRequest(id: string, input: Body<"/api/v1/priorities/{id}", "patch">) {
-  return writeRequest("patch", "/api/v1/priorities/{id}", { id }, input);
+export function priorityPatchRequest(id: string, input: Body<"/api/v2/priorities/{id}", "patch">) {
+  return writeRequest("patch", "/api/v2/priorities/{id}", { id }, input);
 }
 
 export function statusChangeRequest(
@@ -1620,16 +1620,16 @@ export class DispatchApiClient {
     return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
   }
 
-  listPriorities(query: Query<"/api/v1/priorities", "get"> = {}) {
-    return this.read("/api/v1/priorities", {}, query);
+  listPriorities(query: Query<"/api/v2/priorities", "get">) {
+    return this.read("/api/v2/priorities", {}, query);
   }
 
-  createPriority(input: Body<"/api/v1/priorities", "post">, bounds: WriteBounds) {
-    return this.post("/api/v1/priorities", {}, input, bounds);
+  createPriority(input: Body<"/api/v2/priorities", "post">, bounds: WriteBounds) {
+    return this.post("/api/v2/priorities", {}, input, bounds);
   }
 
-  getPriorityHistory(id: string) {
-    return this.read("/api/v1/priorities/{id}/history", { id });
+  listPriorityActs(id: string, query: Query<"/api/v2/priorities/{id}/acts", "get">) {
+    return this.read("/api/v2/priorities/{id}/acts", { id }, query);
   }
 
   getInbox() {

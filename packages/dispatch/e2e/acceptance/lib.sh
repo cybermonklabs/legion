@@ -575,10 +575,12 @@ fleet_serves_merge() {
 # shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
 largest_priority() {
   local largest
-  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  fetch "$work/priorities" "$base/api/v2/priorities?limit=200" -H "@$work/auth"
   [[ "$code" == 200 ]] ||
-    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
-  largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
+    cannot_measure "GET /api/v2/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
+  jq -e '.total == (.items | length)' "$work/priorities" >/dev/null 2>&1 ||
+    cannot_measure "GET /api/v2/priorities?limit=200 answered $(jq -c '[(.items | length), .total]' "$work/priorities" 2>/dev/null) as [rows, total]: the largest priority can be on another page"
+  largest="$(jq -r '[.items[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
     | sort_by(-.open) | .[0] // empty | "\(.id) \(.open)"' "$work/priorities" 2>/dev/null)" || largest=''
   read -r priority open_issues <<<"$largest" || true
   [[ -n "${priority:-}" && "${open_issues:-0}" =~ ^[1-9][0-9]*$ ]] ||
