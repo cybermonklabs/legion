@@ -119,6 +119,8 @@ func TestTheBootGivesAnOlderPluginsIdleWorkerItsPhaseTaskWithItsRelaunch(t *test
 	t.Parallel()
 	floor := api.TaskPluginFloor()
 	r := floorRig(t)
+	// The boot gives the task after the lane's boot pass, so the lane's next sweep moves the process.
+	r.o.orphanSweep = time.Second
 	issue := r.issue(1)
 	old := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	old.PluginContract = floor - 1
@@ -261,6 +263,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 	boot := func(t *testing.T, keep bool) (*pauseDaemonRig, string, supervise.Claim, supervise.Delivery) {
 		t.Helper()
 		r := floorRig(t)
+		r.o.orphanSweep = time.Second
 		issue := r.issue(1)
 		old := r.running(issue, claim.RoleArchitect, supervise.StateIdle)
 		old.PluginContract = floor - 1

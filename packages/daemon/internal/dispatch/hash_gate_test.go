@@ -61,7 +61,7 @@ func TestHashGateApprovalReadsTheVerdict(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		body, ok := bodies[strings.TrimPrefix(r.URL.Path, "/api/v1/artifacts/")]
+		body, ok := bodies[strings.TrimPrefix(r.URL.Path, "/api/v2/artifacts/")]
 		if r.Method != http.MethodGet || !ok {
 			t.Errorf("request = %s %s, want GET of one fixture", r.Method, r.URL.Path)
 			http.NotFound(w, r)
