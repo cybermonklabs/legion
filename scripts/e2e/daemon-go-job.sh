@@ -115,6 +115,11 @@ daemon_go_tools_tar() {
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
+copy_checkout=true
+if [ -z "$patch" ] && [ "$ref" = "$(git -C "$root" rev-parse HEAD)" ] &&
+  [ -z "$(git -C "$root" status --porcelain --untracked-files=normal)" ]; then
+  copy_checkout=false
+fi
 IFS= read -r -d '' TMPDIR < <(realpath -mz -- "$TMPDIR") ||
   refuse 'cannot resolve TMPDIR; set it to a directory the client can write'
 [[ $TMPDIR != *$'\n'* ]] || refuse 'TMPDIR must not contain a newline'
@@ -365,11 +370,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-# Bazel reads the tested tree, never the working tree: a file git ignores leaves the working tree
-# clean, and a glob that matched it there matches nothing in CI's checkout.
-query_root=$work/query
-mkdir "$query_root"
-GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
+query_root=$root
+if [ "$copy_checkout" = true ]; then
+  query_root=$work/query
+  mkdir "$query_root"
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index -a --prefix="$query_root/"
+fi
 pg_command=$("$root/.github/scripts/postgres-service-settings.sh" --command)
 bazel=bazel
 if ! command -v "$bazel" >/dev/null; then
