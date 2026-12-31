@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -237,6 +238,8 @@ func TestConcurrentGraphWritesKeepItsInvariants(t *testing.T) {
 		seeds[i] = uint64(crossingSeed + i)
 	}
 	seedName := func(seed uint64) string { return fmt.Sprintf("seed %d", seed) }
+	var counting sync.Mutex
+	drawn, commits := map[string]int{}, map[string]int{}
 	rigs := sideBySide(t, seeds, seedName, func(t *testing.T, rig *dependencyRig, _ int, seed uint64) {
 		random := rand.New(rand.NewPCG(seed, 0))
 		roles := forest(random)(t, rig, fmt.Sprintf("P%d", seed))
@@ -246,12 +249,22 @@ func TestConcurrentGraphWritesKeepItsInvariants(t *testing.T) {
 			if answer.Code/100 != 2 && answer.Code/100 != 4 && !conflict {
 				t.Errorf("%s answered %d %s", writes[i].kind, answer.Code, answer.Body)
 			}
+			counting.Lock()
+			drawn[writes[i].kind]++
+			commits[writes[i].kind] += committed([]*httptest.ResponseRecorder{answer})
+			counting.Unlock()
 		}
 		if ring := roles.ring(); len(ring) != 0 {
 			t.Errorf("the writes closed a ring: %v", ring)
 		}
 		roles.requireNoChildOpenAtItsParentsAcceptance()
 	})
+	t.Logf("drawn %v, committed %v", drawn, commits)
+	for _, kind := range drawnKinds {
+		if commits[kind] == 0 {
+			t.Errorf("%q commits in none of its %d draws, so the seeds say nothing of it", kind, drawn[kind])
+		}
+	}
 	for _, rig := range rigs {
 		requireNoDeadlock(t, rig, logged)
 	}

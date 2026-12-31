@@ -24,6 +24,9 @@ import (
 
 const closedIssue = `status = 'done', closed_at = now()`
 
+// atLeastOne is a row whose serial orders commit different numbers of writes.
+const atLeastOne = -1
+
 type raceRow struct {
 	name            string
 	seed            dependencySeed
@@ -225,15 +228,15 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{reparenting("middle0", "top10"), reparenting("bottom0", "middle10")},
 		},
 		{
-			name: "a reopened child beside the acceptance of its parent", seed: parent(foreignChild(closedIssue)), openUnderClosed: true, commits: -1,
+			name: "a reopened child beside the acceptance of its parent", seed: parent(foreignChild(closedIssue)), openUnderClosed: true, commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{accepting, movingTo("child", "in_progress")},
 		},
 		{
-			name: "a new child beside the acceptance of its parent", seed: parent(foreignChild(closedIssue)), openUnderClosed: true, commits: -1,
+			name: "a new child beside the acceptance of its parent", seed: parent(foreignChild(closedIssue)), openUnderClosed: true, commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{accepting, createFor("P")},
 		},
 		{
-			name: "a reopened child beside the close of its parent", commits: -1,
+			name: "a reopened child beside the close of its parent", commits: atLeastOne,
 			seed: parent(func(roles dependencyRoles) {
 				ruled(roles)
 				roles.plant("child", "P")
@@ -242,7 +245,7 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{movingTo("P", "done"), movingTo("child", "in_progress")},
 		},
 		{
-			name: "a new child beside the close of its parent", seed: parent(ruled), commits: -1,
+			name: "a new child beside the close of its parent", seed: parent(ruled), commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{movingTo("P", "done"), childOf("P")},
 		},
 		{
@@ -278,7 +281,7 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{importing("B", needing("A")), blocking("A", "B")},
 		},
 		{
-			name: "an import of a plan that binds a child beside the move of that child", commits: -1,
+			name: "an import of a plan that binds a child beside the move of that child", commits: atLeastOne,
 			seed: both.then(func(roles dependencyRoles) { roles.inProjectOf("B").plant("child", "B") }),
 			writes: []func(dependencyRoles) *http.Request{
 				importing("B", func(roles dependencyRoles) []map[string]any { return []map[string]any{delegated(roles)} }), reparenting("child", "A"),
@@ -289,7 +292,7 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{restoring("B", "b1", "X/x1"), restoring("Y", "y1", "A/a1")},
 		},
 		{
-			name: "a plan that drops a task beside a plan that needs it", commits: -1,
+			name: "a plan that drops a task beside a plan that needs it", commits: atLeastOne,
 			seed:   both.then(func(roles dependencyRoles) { roles.selects("A", apitest.GraphTask("made"), apitest.GraphTask("rest")) }),
 			writes: []func(dependencyRoles) *http.Request{planning("A", 2, working("rest")), planning("B", 1, working("work", "A/made"))},
 		},
@@ -329,7 +332,7 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{movingTo("A", "done"), movingTo("below", "todo")},
 		},
 		{
-			name: "a create under an issue that moves and closes", seed: parent(ruled), commits: -1,
+			name: "a create under an issue that moves and closes", seed: parent(ruled), commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{reparenting("P", "R"), movingTo("P", "done"), childOf("P")},
 		},
 		{
@@ -342,7 +345,7 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{blocking("one", "two"), blocking("two", "one"), reparenting("R root", "above")},
 		},
 		{
-			name: "a fold beside a new child", commits: -1,
+			name: "a fold beside a new child", commits: atLeastOne,
 			seed: func(t *testing.T, rig *dependencyRig, project string) dependencyRoles {
 				roles := kindNamed(t, "a fold").seed(t, rig, project)
 				ruled(roles)
@@ -353,7 +356,7 @@ func raceRows() []raceRow {
 			},
 		},
 		{
-			name: "a state write that closes an issue and unlinks its children beside a new child", commits: -1,
+			name: "a state write that closes an issue and unlinks its children beside a new child", commits: atLeastOne,
 			seed: parent(func(roles dependencyRoles) {
 				ruled(roles)
 				roles.plant("child", "P")
@@ -407,11 +410,11 @@ func raceRows() []raceRow {
 			writes: []func(dependencyRoles) *http.Request{movingTo("I", "backlog"), reparenting("moved root", "below")},
 		},
 		{
-			name: "an admission beside the reopen of its blocker", seed: kindNamedSeed("check_admission"), commits: -1,
+			name: "an admission beside the reopen of its blocker", seed: kindNamedSeed("check_admission"), commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{kindNamedRequest("check_admission"), movingTo("blocker", "todo")},
 		},
 		{
-			name: "an admission beside a plan of its blocker", seed: kindNamedSeed("check_admission"), commits: -1,
+			name: "an admission beside a plan of its blocker", seed: kindNamedSeed("check_admission"), commits: atLeastOne,
 			writes: []func(dependencyRoles) *http.Request{kindNamedRequest("check_admission"), planning("blocker", 1, working("work"))},
 		},
 		{
@@ -636,8 +639,12 @@ func TestTwoWritesThatTogetherBreakTheGraphCommitOne(t *testing.T) {
 			for i, write := range order {
 				answers[i] = rig.Serve(requests[write])
 			}
-			if want := cmp.Or(row.commits, len(order)); want > 0 && committed(answers) != want {
-				t.Fatalf("the order %v commits %d writes, want %d:\n%s\n%s", order, committed(answers), want, roles.outcome(inOrder(order, answers)), bodies(answers))
+			want, got := cmp.Or(row.commits, len(order)), committed(answers)
+			if row.commits == atLeastOne {
+				want = max(got, 1)
+			}
+			if got != want {
+				t.Fatalf("the order %v commits %d writes, want %d:\n%s\n%s", order, got, want, roles.outcome(inOrder(order, answers)), bodies(answers))
 			}
 			serial[roles.outcome(inOrder(order, answers))] = order
 		}

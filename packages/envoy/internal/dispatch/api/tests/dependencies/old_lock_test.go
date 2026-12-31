@@ -46,21 +46,27 @@ func besides(t *testing.T, database *store.Store, backend uint32, what, sql stri
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestEachDependencyWriteAndAWriteOfTheBuildBeforeWaitOnEachOther(t *testing.T) {
-	kinds := slices.DeleteFunc(dependencyKinds(), func(kind dependencyKind) bool { return kind.noDeploymentLock })
-	sideBySide(t, kinds, kindName, func(t *testing.T, rig *dependencyRig, i int, kind dependencyKind) {
-		roles := kind.seed(t, rig, fmt.Sprintf("OLD%d", i+1))
-		before := hold(t, rig.Database, statement(deploymentLock))
-		write := start(t, rig.Handler, kind.request(roles), appendsEvent)
-		write.waitsBehind(t, rig.Database, before)
-		before.release(t)
-		next := besides(t, rig.Database, write.arrives(t), "a write of the build before", deploymentLock)
-		if answer := write.answers(t); answer.Code/100 != 2 {
-			t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
-		}
-		if err := testwait.Receive(t, "the write of the build before", next); err != nil {
-			t.Errorf("the write of the build before: %v", err)
-		}
-	})
+	rig := newDependencyRig(t)
+	for i, name := range []string{
+		"a create with blockers", "blocked_by", "a verified close", "a close by a state write",
+		"a plan that needs an issue", "an import of a plan that needs an issue",
+	} {
+		t.Run(name, func(t *testing.T) {
+			kind := kindNamed(t, name)
+			roles := kind.seed(t, rig, fmt.Sprintf("OLD%d", i+1))
+			before := hold(t, rig.Database, statement(deploymentLock))
+			write := start(t, rig.Handler, kind.request(roles), appendsEvent)
+			write.waitsBehind(t, rig.Database, before)
+			before.release(t)
+			next := besides(t, rig.Database, write.arrives(t), "a write of the build before", deploymentLock)
+			if answer := write.answers(t); answer.Code/100 != 2 {
+				t.Errorf("%s answered %d %s", kind.name, answer.Code, answer.Body)
+			}
+			if err := testwait.Receive(t, "the write of the build before", next); err != nil {
+				t.Errorf("the write of the build before: %v", err)
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -63,19 +64,22 @@ func newDependencyRig(t *testing.T) *dependencyRig {
 
 func sideBySide[C any](t *testing.T, cases []C, name func(C) string, run func(t *testing.T, rig *dependencyRig, i int, c C)) []*dependencyRig {
 	t.Helper()
+	apitest.UseQualifiedPlanWriter(t)
 	rigs := make([]*dependencyRig, 4)
-	for lane := range rigs {
-		rigs[lane] = newDependencyRig(t)
-	}
+	var next atomic.Int64
 	var lanes sync.WaitGroup
-	for lane, rig := range rigs {
+	for lane := range rigs {
 		lanes.Go(func() {
-			for i := lane; i < len(cases); i += len(rigs) {
-				t.Run(name(cases[i]), func(t *testing.T) { run(t, rig, i, cases[i]) })
+			rigs[lane] = newDependencyRig(t)
+			for i := int(next.Add(1)) - 1; i < len(cases); i = int(next.Add(1)) - 1 {
+				t.Run(name(cases[i]), func(t *testing.T) { run(t, rigs[lane], i, cases[i]) })
 			}
 		})
 	}
 	lanes.Wait()
+	if slices.Contains(rigs, nil) {
+		t.FailNow()
+	}
 	return rigs
 }
 
