@@ -361,6 +361,22 @@ for (const [loop, state, reason] of [
   });
 }
 
+test("a completion point no receipt proves reads as unknown with the reason, never 0", () => {
+  const series = show(pages.selfParent).querySelector('[data-figure="series"]');
+  const rows = [...(series?.querySelectorAll("[data-chart-values] li") ?? [])].map(text);
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows.filter((row) => /: 0 done\b|\bof 0\b/.test(row))).toEqual([]);
+  expect(rows.some((row) => /: done count unknown of \d+/.test(row))).toBe(true);
+  expect(text(series?.querySelector("details .overview-gap"))).toBe(selfParentReason);
+  expect(text(series?.querySelector("p"))).toMatch(/^1 done of \d+ in scope at /);
+  // A complete receipt proves the populated root's points, so its 0 points stay, with no reason.
+  const proved = show(pages.populated).querySelector('[data-figure="series"]');
+  const provedRows = [...(proved?.querySelectorAll("[data-chart-values] li") ?? [])].map(text);
+  expect(provedRows.some((row) => /: 0 done of \d+/.test(row))).toBe(true);
+  expect(provedRows.filter((row) => /unknown of/.test(row))).toEqual([]);
+  expect(proved?.querySelector("details .overview-gap")).toBeNull();
+});
+
 /** The populated page with the given check-in fields replaced. */
 const withCheckin = (checkin: Partial<Checkin>): Page => ({
   ...pages.populated,

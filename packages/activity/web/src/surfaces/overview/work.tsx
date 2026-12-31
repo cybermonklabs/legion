@@ -446,39 +446,53 @@ export function WorkCards({
       </Card>
       <Card title="Scope and completions">
         <Claimed block figure="series" claim={claims.series} value={work.history?.points}>
-          {(points) => <CompletionsChart points={points} />}
+          {(points) => <CompletionsChart points={points} reason={claims.series.detail} />}
         </Claimed>
       </Card>
     </div>
   );
 }
 
-function CompletionsChart({ points }: { points: readonly CompletionPoint[] }) {
+/** One point as a reader says it: a count no receipt proves reads as unknown, never 0. */
+function pointText({ done, total }: CompletionPoint) {
+  const doneText = done === null ? "done count unknown" : `${formatCount(done)} done`;
+  return `${doneText} of ${total === null ? "an unknown number" : formatCount(total)}`;
+}
+
+function CompletionsChart({
+  points,
+  reason,
+}: {
+  points: readonly CompletionPoint[];
+  reason: string | null;
+}) {
   const latest = points.at(-1);
   if (!latest) return <NoRows label="No completion history for this selection" />;
+  const unproved = points.some(({ done, total }) => done === null || total === null);
   return (
     <>
       <p className="overview-section-note overview-muted">
-        {formatCount(latest.done)} done of {formatCount(latest.total)} in scope at{" "}
-        <Timestamp at={latest.at} />.
+        {pointText(latest)} in scope at <Timestamp at={latest.at} />.
         {latest.unknown > 0 && ` State unknown for ${formatCount(latest.unknown)}.`}
       </p>
       <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
         <CompletionsPlot
           points={points}
-          label={`Recorded issue states across the window, ending with ${latest.done} known done of ${latest.total}.`}
+          label={`Recorded issue states across the window, ending with ${pointText(latest)}.`}
         />
       </Suspense>
       <details className="overview-muted">
         <summary>Read chart values</summary>
         <ul data-chart-values>
-          {points.map(({ at, total, done, unknown }) => (
-            <li key={at}>
-              <Timestamp at={at} />: {done} done of {total}
-              {unknown > 0 && ` · ${unknown} unknown`}
+          {points.map((point) => (
+            <li key={point.at} data-unproved={point.done === null || undefined}>
+              <Timestamp at={point.at} />: {pointText(point)}
+              {point.unknown > 0 && ` · ${point.unknown} unknown`}
             </li>
           ))}
         </ul>
+        {/* The line breaks at each such point; the reason says why its count is unknown. */}
+        {unproved && reason && <p className="overview-gap">{reason}</p>}
       </details>
     </>
   );

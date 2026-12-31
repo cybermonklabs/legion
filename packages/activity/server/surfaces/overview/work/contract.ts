@@ -47,7 +47,14 @@ const counts = z.strictObject({
 const history = z.strictObject({
   basis: z.literal("scope-at-end"),
   points: z.array(
-    z.strictObject({ at: timestampSchema, total: count, done: count, unknown: count })
+    z.strictObject({
+      at: timestampSchema,
+      /** Null for a 0 when the selection's issues are not proved; `claims.series` has the reason. */
+      total: count.nullable(),
+      /** Null for a 0 when the selection's issues are not proved; `claims.series` has the reason. */
+      done: count.nullable(),
+      unknown: count,
+    })
   ),
 });
 export const validationSchema = z.strictObject({

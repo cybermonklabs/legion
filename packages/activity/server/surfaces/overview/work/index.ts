@@ -210,6 +210,8 @@ export function readWork(
         }
       : null;
   const seriesClaim = issueCountClaim(claims.series, issueGap, history?.points.at(-1)?.done ?? 0);
+  // The same rule holds for every point of the series: a 0 no receipt proves is unknown.
+  const unproved = (count: number | null) => (issueGap !== undefined && count === 0 ? null : count);
   const checkpoint = checkpointOf(read, since);
   const { rows, last, beforeFirstEvent, ...card } = readShouldMove(
     tables,
@@ -227,7 +229,17 @@ export function readWork(
   return {
     ...work,
     counts,
-    history: seriesClaim.state === "unknown" ? null : history,
+    history:
+      seriesClaim.state === "unknown" || history === null
+        ? null
+        : {
+            ...history,
+            points: history.points.map((point) => ({
+              ...point,
+              total: unproved(point.total),
+              done: unproved(point.done),
+            })),
+          },
     asOf: iso(read.to),
     observedAt: iso(observedAt),
     claims: {

@@ -158,6 +158,11 @@ describe("Overview issue figures", () => {
     for (const claim of Object.values(page.claims)) expect(claim.state).toBe("complete");
     expect(page.agentHours.state).toBe("complete");
     expect(page.shouldMoveRows).toEqual(["DEMO-6"]);
+    // A complete receipt proves each point, so the series keeps its 0 points before the finish.
+    const points = page.history?.points ?? [];
+    expect(points.at(-1)).toMatchObject({ done: 1, total: 5 });
+    expect(points.some(({ done }) => done === 0)).toBe(true);
+    expect(points.filter(({ done, total }) => done === null || total === null)).toEqual([]);
   });
 
   test("proved empty: a complete receipt proves each 0", async () => {
@@ -421,6 +426,15 @@ describe.each([
     parents: { "DEMO-2": ["DEMO-3", "DEMO-1"], "DEMO-3": ["DEMO-2", "DEMO-1"] },
     unplaced: 2,
     unknown: ["blocked", "done", "finished", "linkedSessions"],
+    series: "unknown",
+  },
+  {
+    loop: "a parent cycle that leaves the done issue",
+    // DEMO-2 (blocked) and DEMO-6 (should move) name each other; DEMO-3 stays done under DEMO-1.
+    parents: { "DEMO-2": ["DEMO-6", "DEMO-1"], "DEMO-6": ["DEMO-2", "DEMO-1"] },
+    unplaced: 2,
+    unknown: ["blocked", "shouldMove", "unclaimed"],
+    series: "lower bound",
   },
   {
     loop: "an issue that names itself as parent",
@@ -428,8 +442,9 @@ describe.each([
     parents: { "DEMO-6": ["DEMO-6", "DEMO-1"] },
     unplaced: 1,
     unknown: ["shouldMove", "unclaimed"],
+    series: "lower bound",
   },
-] as const)("Overview issue figures with $loop", ({ parents, unplaced, unknown }) => {
+] as const)("Overview issue figures with $loop", ({ parents, unplaced, unknown, series }) => {
   let looped: Fixture;
   let page: Figures;
 
@@ -447,6 +462,17 @@ describe.each([
   test("each figure the loop takes issues from is unknown or a lower bound, never 0", () => {
     for (const figure of unknown) expect([figure, page.values[figure]]).toEqual([figure, null]);
     expectNoBareZero(page, loopReason(unplaced));
+  });
+
+  test("each completion point is unknown or a lower bound, never 0", () => {
+    if (series === "unknown") expect(page.history).toBeNull();
+    else {
+      const points = page.history?.points ?? [];
+      expect(points.at(-1)?.done).toBe(1);
+      expect(points.filter(({ done, total }) => done === 0 || total === 0)).toEqual([]);
+      expect(points.some(({ done }) => done === null)).toBe(true);
+      expect(page.claims.series).toMatchObject({ state: "partial", detail: loopReason(unplaced) });
+    }
   });
 
   test("an empty root under the same receipt shows each figure as unknown", async () => {
