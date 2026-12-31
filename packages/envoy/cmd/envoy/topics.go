@@ -2,39 +2,47 @@ package main
 
 const environmentHelp = `Environment
 
-  ENVOY_CONFIG_FILE                 Absolute path to envoy.json.
-  OMP_PROFILE, PI_CODING_AGENT_DIR   Select the Oh My Pi profile's settings.
-  CLAUDE_CODE_CHILD_SESSION         Enables Claude Code's child-session settings.
-  CLAUDE_CONFIG_DIR                 Directory holding Claude Code settings.
-  OPENCODE_CONFIG_DIR               Directory holding OpenCode settings.
-  XDG_CONFIG_HOME, HOME              Default settings directory, in that order.
-  ENVOY_URL                         Listener URL.
-  ENVOY_NATS_URL                    Legacy setting used to enable Envoy; the command uses HTTP.
-  ENVOY_TOKEN_FILE, ENVOY_TOKEN      Listener bearer, in that order, before envoy.json.
-  ENVOY_MAX_TIME                    Listener request time bound.
-  ENVOY_MACHINE_ID                   Default broadcast machine; otherwise the system hostname.
-  ENVOY_AGENT_SOCKET                Unix socket for the calling session.
-  ENVOY_AGENT_SOCKET_KIND           Set to go-harness for turn-bound writes.
-  ENVOY_SESSION_ID                  Session override under a running agent harness.
-  OMP_SESSION_ID, AGENT_SESSION_OMP_ID, CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID,
-  DISPATCH_SESSION_ID               Candidate session IDs under the running harness.
-  OMPCODE, CLAUDECODE               Agent markers under a matching harness.
-  AGENT_SECRETS_SESSION             Trade name when a session cannot be detected.
-  AGENT_SECRETS_URL                 Broker URL.
-  AGENT_SECRETS_MACHINE_IDENTITY    Broker identity kind.
-  AGENT_SECRETS_MACHINE_AUDIENCE    Broker identity audience.
-  AGENT_SECRETS_MACHINE_TOKEN_FILE  File containing the machine identity token.
-  AGENT_SECRETS_POOL_AUDIENCE       Workload pool audience.
-  AGENT_SECRETS_POOL_ACCOUNT        Account for workload pool exchange.
-  AGENT_SECRETS_DEVICE_LOGIN_FILE   Location of the broker device login.
-  AGENT_SECRETS_SIGNIN_CLIENT_ID    Sign-in client identifier.
-  AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE  File containing the sign-in client secret.
-  SLACK_POST_SECRET_NAME            Broker secret name for Slack posting.
-  NO_COLOR                          Disable color when set and nonempty.
+Settings file and listener:
+  ENVOY_CONFIG_FILE                 Path of envoy.json; checked first.
+  PI_CODING_AGENT_DIR               Holds envoy.json when OMP_PROFILE is set and not default.
+  OMP_PROFILE                       Oh My Pi profile; see PI_CODING_AGENT_DIR.
+  CLAUDE_CONFIG_DIR                 Holds envoy.json when CLAUDE_CODE_CHILD_SESSION is 1.
+  CLAUDE_CODE_CHILD_SESSION         1 selects CLAUDE_CONFIG_DIR.
+  OPENCODE_CONFIG_DIR               Holds envoy.json.
+  XDG_CONFIG_HOME                   Holds legion/envoy.json.
+  HOME                              Holds .config/legion/envoy.json; checked last.
+  ENVOY_URL                         Listener URL; turns Envoy on unless envoy.json sets enabled.
+  ENVOY_NATS_URL                    A server here turns Envoy on unless envoy.json sets enabled.
+  ENVOY_TOKEN_FILE                  File that holds the listener bearer; checked first.
+  ENVOY_TOKEN                       Listener bearer; after ENVOY_TOKEN_FILE, before envoy.token.
 
-The Go command trades credentials itself. ENVOY_CREDENTIAL_COMMAND selected the
-credential command used by the shell script. HOSTNAME and TMPDIR were inputs to
-that script's machine and temporary-file handling.`
+Session:
+  ENVOY_AGENT_SOCKET                Socket of the calling session; its answer names the session.
+  ENVOY_AGENT_SOCKET_KIND           go-harness: writes are bound to the harness's turn.
+  ENVOY_SESSION_ID                  Session under any harness, checked before its own variables.
+  OMP_SESSION_ID                    Session under Oh My Pi.
+  CLAUDE_CODE_SESSION_ID            Session under Claude Code.
+  AGENT_SESSION_OMP_ID              Session under Codex.
+  CODEX_THREAD_ID                   Session under Codex when AGENT_SESSION_OMP_ID names none.
+  DISPATCH_SESSION_ID               Session under any harness when its own variables name none.
+  OMPCODE                           Marks an agent session under Oh My Pi.
+  CLAUDECODE                        Marks an agent session under Claude Code.
+
+Broker credential, traded when no bearer is set:
+  AGENT_SECRETS_URL                 Broker URL.
+  AGENT_SECRETS_MACHINE_IDENTITY    kubernetes, metadata, pool or github-actions; unset, no trade.
+  AGENT_SECRETS_MACHINE_TOKEN_FILE  File that holds the machine identity token.
+  AGENT_SECRETS_MACHINE_AUDIENCE    Audience of the machine identity token.
+  AGENT_SECRETS_POOL_AUDIENCE       Workload identity pool of the pool identity.
+  AGENT_SECRETS_POOL_ACCOUNT        Service account of the pool identity.
+  ACTIONS_ID_TOKEN_REQUEST_URL      Token URL of the github-actions identity.
+  ACTIONS_ID_TOKEN_REQUEST_TOKEN    Request token of the github-actions identity.
+  GCE_METADATA_HOST                 Metadata server of the metadata identity.
+  AGENT_SECRETS_KEY_DIR             Directory of the kubernetes identity's key.pem.
+  AGENT_SECRETS_PROJECTS            Projects the traded credential names.
+  AGENT_SECRETS_SESSION             Session the trade names when no session is detected.
+
+ENVOY_CREDENTIAL_COMMAND and ENVOY_MAX_TIME, settings of the shell script, are not read.`
 
 const outputHelp = `Output
 
