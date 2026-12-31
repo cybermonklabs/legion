@@ -285,6 +285,28 @@ test("Discard on the last row of the sign-in page's kept list moves focus to the
   }
 });
 
+test("a second Enter on Discard drops no other change that the sign-in page keeps", async () => {
+  const user = userEvent.setup();
+  const { client, writes } = await refusedWhileSignedOut([
+    "CORE-1 set to done",
+    "CORE-2 set to done",
+  ]);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <KeptWrites />
+    </QueryClientProvider>
+  );
+  try {
+    act(() => screen.getAllByRole("button", { name: "Discard" })[0]?.focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(writes.rows().map(({ label }) => label)).toEqual(["CORE-2 set to done"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Discard on the last row of the not-kept list moves focus to the kept list's Discard", async () => {
   const user = userEvent.setup();
   const { client, writes } = await refusedWhileSignedOut(["CORE-1 set to done"]);
