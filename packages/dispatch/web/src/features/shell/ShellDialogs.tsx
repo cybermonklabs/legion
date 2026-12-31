@@ -4,10 +4,11 @@ import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { useProjectHere } from "../conversation-tree/tree-here";
-import { parseIssuePath } from "../refs/page-routes";
+import { scopeAtCursor } from "../search/bar-scope";
+import { useBarScope } from "../search/useBarScope";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
-import { caretPlace, NOTHING_SAID, useEarlyWords } from "./early-words";
+import { type EarlyWords, NOTHING_SAID, type SayEarly, useEarlyWords } from "./early-words";
 import { appKeymap, DIALOG_SCOPE, type KeyBindingDescription, useKeymap } from "./keymap";
 
 export function ShellDialogs({
@@ -37,14 +38,12 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
     setWasOpen(open);
     say({
       ...NOTHING_SAID,
-      openedAt: open ? { ...caretPlace(), actions: appKeymap.actions() } : undefined,
+      openedAt: open ? { actions: appKeymap.actions(), block: scopeAtCursor() } : undefined,
     });
   }
-  const { pathname, search } = useLocation();
-  const project = useProjectHere(pathname, search);
   useKeymap(
     DIALOG_SCOPE,
-    open && parts === undefined
+    open
       ? [
           {
             effect: "moves the reader",
@@ -60,9 +59,22 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
   if (parts !== undefined) {
     return <parts.SearchPalette early={words} onClose={onClose} open={open} />;
   }
-  return open ? (
+  return open ? <WaitingSearch onClose={onClose} say={say} words={words} /> : null;
+}
+
+function WaitingSearch({
+  onClose,
+  say,
+  words,
+}: {
+  onClose: () => void;
+  say: SayEarly;
+  words: EarlyWords;
+}): ReactNode {
+  const { header } = useBarScope("", words.openedAt);
+  return (
     <EarlyDialog
-      bar={project === undefined ? "plain" : parseIssuePath(pathname, search) ? "issue" : "project"}
+      bar={header}
       field="Search"
       name="Search"
       onClose={onClose}
@@ -72,7 +84,7 @@ export function ShellSearch({ onClose, open }: { onClose: () => void; open: bool
       type="search"
       words={words}
     />
-  ) : null;
+  );
 }
 
 function Shortcuts({

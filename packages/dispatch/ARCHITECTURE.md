@@ -204,6 +204,9 @@ It starts the opened page's own scripts, and on a Markdown page the Markdown eng
 It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
 Fetch hints in the page were tried in its place and downloaded each page script twice.
 
+`KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only Search, which loads after the first draw, and the pages use them.
+A file that is not in the list goes to the scripts of the pages that share it, and those have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.
+
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.
 

@@ -9,7 +9,7 @@ import {
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { documentRouteOf } from "../refs/page-routes";
-import type { CaretPlace } from "../shell/early-words";
+import type { Opening } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
 import {
   type BarScopeLevel,
@@ -30,12 +30,12 @@ export interface BarScope {
   readonly context: { path: string; project: string; issue: string; block: string };
 }
 
-export function useBarScope(query: string, openedAt?: CaretPlace): BarScope {
+export function useBarScope(query: string, openedAt?: Opening): BarScope {
   const address = usePageAddress();
   const [opened] = useState(() => address);
   const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
   const pageProject = projectOfPage(opened.pathname, unknownToShell);
-  const [cursor] = useState(() => scopeAtCursor(openedAt));
+  const [cursor] = useState(() => (openedAt === undefined ? scopeAtCursor() : openedAt.block));
   const blockScope = cursor?.label;
   const projectScope = scopeOfProject(opened.pathname, unknownToShell);
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");

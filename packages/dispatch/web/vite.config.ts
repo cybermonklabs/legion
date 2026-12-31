@@ -86,7 +86,6 @@ const KEPT_IN_FIRST_SCRIPT = [
   "features/going/answer-status.ts",
   "features/refs/kind-icons.tsx",
   "features/refs/ref-picker.ts",
-  "features/search/bar-scope.ts",
   "features/search/search-model.ts",
   "features/search/useTieredSearch.ts",
 ].map(sourceFile);

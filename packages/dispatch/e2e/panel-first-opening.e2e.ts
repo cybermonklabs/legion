@@ -5,9 +5,16 @@ import type { Locator, Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { issueOption, issueSearchIn, setLiveSessions, shownAgentRows } from "./agents";
-import { createAsk, createIssue, createProject, patchIssue, userHeaders } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createProject,
+  createProjectDocument,
+  patchIssue,
+  userHeaders,
+} from "./api";
 import { defineRule, selectWords } from "./ask-card";
-import { documentEditor, openSpec } from "./editor";
+import { documentEditor, openSpec, placeCaretIn } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { control, controlRow, filterPicker } from "./filters";
 import { nextFrames } from "./frames";
@@ -369,12 +376,11 @@ test("Back after Enter in Search before its script has come closes it, and nothi
     const came = page.waitForResponse(DIALOGS);
     dialogs.release();
     await (await came).finished();
-    await nextFrames(page);
-    await expect(bar(page)).toHaveCount(0);
+    await page.keyboard.press("/");
+    await expect(bar(page).getByRole("listbox", { name: "Search results" })).toBeVisible();
+    await expect(barField(page), "Search opened by itself").toHaveValue("");
     expect(page.url(), "the Enter acted after Back").toBe(list);
 
-    await page.keyboard.press("/");
-    await expect(barField(page)).toHaveValue("");
     await page.keyboard.type("infr");
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL((url) => url.pathname.startsWith("/projects/INFRA"));
@@ -466,26 +472,65 @@ test("Search opened on an issue before its script has come lists the commands th
   }
 });
 
-for (const [where, path] of [
-  ["the Inbox", "/"],
-  ["a project", "/projects/CORE/issues"],
-  ["an issue", "/issues/CORE-1"],
-] as const) {
+const BLOCK =
+  "The harbour crew reads this paragraph aloud before the first ship of the day comes in.";
+
+async function openDocument(page: Page): Promise<void> {
+  const { artifact } = await createProjectDocument("CORE", {
+    content: `# Harbour notes\n\n${BLOCK}\n`,
+    name: "harbour-notes.md",
+  });
+  await page.goto(`/projects/CORE/documents/${artifact.slug}`, { waitUntil: "commit" });
+  await expect(documentEditor(page)).toContainText(BLOCK);
+}
+
+async function openAt(page: Page, path: string): Promise<void> {
+  await page.goto(path, { waitUntil: "commit" });
+  await expect(page.getByText("First opening row").first()).toBeVisible();
+}
+
+for (const { acts, open, where } of [
+  { acts: null, open: (page: Page) => openAt(page, "/"), where: "the Inbox" },
+  {
+    acts: "the project CORE",
+    open: (page: Page) => openAt(page, "/projects/CORE/issues"),
+    where: "a project",
+  },
+  {
+    acts: "CORE-1",
+    open: async (page: Page) => {
+      await openAt(page, "/projects/CORE/issues");
+      await page.getByRole("checkbox", { exact: true, name: "Select CORE-1" }).check();
+    },
+    where: "a project with a row selected",
+  },
+  { acts: "CORE-1", open: (page: Page) => openAt(page, "/issues/CORE-1"), where: "an issue" },
+  { acts: "harbour-notes.md", open: openDocument, where: "a document" },
+  {
+    acts: "harbour-notes.md",
+    open: async (page: Page) => {
+      await openDocument(page);
+      await placeCaretIn(documentEditor(page), "before", BLOCK);
+    },
+    where: "a document with the cursor in a block",
+  },
+]) {
   // SLOW(>=2s): the page is drawn, and Search is measured at two widths before and after its script comes.
   test(`the field of Search stays in its place on ${where} as its script comes @webkit @firefox`, async ({
     browser,
   }) => {
     const wide = { height: 900, width: 1440 };
     const narrow = { height: 900, width: 390 };
-    const context = await asUser(browser, "alice", { viewport: narrow });
+    const context = await asUser(browser, "alice", { viewport: wide });
     try {
       const page = await context.newPage();
       const dialogs = await holdPanels(page, DIALOGS);
-      await page.goto(path, { waitUntil: "commit" });
-      await expect(page.getByText("First opening row").first()).toBeVisible();
+      await open(page);
       await dialogs.asked;
       await page.keyboard.press(`${await modKey(page)}+k`);
       await expect(barField(page)).toBeFocused();
+      const line = bar(page).getByTestId("search-scope");
+      await expect(line).toBeHidden();
       const places = async () => {
         await page.setViewportSize(narrow);
         const phone = await barField(page).boundingBox();
@@ -500,6 +545,8 @@ for (const [where, path] of [
       await expect(bar(page).getByText("Loading…")).toBeVisible();
       await scriptComes(page, dialogs.release, DIALOGS);
       await expect(bar(page).getByText("Loading…")).toHaveCount(0);
+      if (acts === null) await expect(line).toHaveCount(0);
+      else await expect(line).toContainText(`Acting on ${acts}`);
       expect(await places()).toEqual(before);
     } finally {
       await context.close();

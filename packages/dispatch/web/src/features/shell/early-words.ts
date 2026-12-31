@@ -1,23 +1,13 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import type { scopeAtCursor } from "../search/bar-scope";
 import type { KeymapAction } from "./keymap";
 
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
-export interface CaretPlace {
-  readonly anchor: Node | null;
-  readonly focused: Element | null;
-}
-
-export function caretPlace(): CaretPlace {
-  return {
-    anchor: window.getSelection()?.anchorNode ?? null,
-    focused: document.activeElement,
-  };
-}
-
-interface Opening extends CaretPlace {
+export interface Opening {
   readonly actions: KeymapAction[];
+  readonly block: ReturnType<typeof scopeAtCursor>;
 }
 
 interface Said {

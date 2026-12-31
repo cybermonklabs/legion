@@ -65,7 +65,7 @@ import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
 import { KeyHints } from "../shell/KeyHints";
-import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
+import { appKeymap, type KeymapAction } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
@@ -486,16 +486,6 @@ function PaletteDialog({
   const [actions] = useState(() => early?.openedAt?.actions ?? appKeymap.actions());
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
   useTakeCaret(early, inputRef);
-  useKeymap(DIALOG_SCOPE, [
-    {
-      effect: "moves the reader",
-      id: "search-close",
-      inEditable: true,
-      keys: "$mod+k",
-      label: "Close search",
-      run: onClose,
-    },
-  ]);
   const searchText = query.trim();
   const needle = searchText.toLowerCase();
   const tooShort = searchText.length < 2;

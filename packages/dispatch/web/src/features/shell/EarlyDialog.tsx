@@ -29,7 +29,7 @@ export function EarlyDialog({
   type,
   words,
 }: {
-  bar?: "issue" | "plain" | "project";
+  bar?: ReactNode;
   field: string;
   maxLength?: number;
   name: string;
@@ -84,14 +84,7 @@ export function EarlyDialog({
         {bar === undefined ? (
           <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
         ) : null}
-        {bar === "issue" || bar === "project" ? (
-          <div
-            aria-hidden="true"
-            className={`-mx-3 -mt-3 border-b px-3 py-2 ${bar === "issue" ? "text-sm" : "text-xs"} ${borderDefault}`}
-          >
-            &nbsp;
-          </div>
-        ) : null}
+        {bar == null ? null : <div className="invisible -mx-3 -mt-3">{bar}</div>}
         <Field label={field} labelHidden>
           <Input
             aria-disabled={held || undefined}

@@ -136,9 +136,24 @@ const dialogs = [
     key: "?",
     most: "1000",
     name: "Keyboard shortcuts",
+    roles: ["searchbox", "searchbox"],
   },
-  { field: "Title", kept: "", key: "c", most: "1000", name: "Create issue" },
-  { field: "Search", kept: "", key: "/", most: null, name: "Search" },
+  {
+    field: "Title",
+    kept: "",
+    key: "c",
+    most: "1000",
+    name: "Create issue",
+    roles: ["textbox", "textbox"],
+  },
+  {
+    field: "Search",
+    kept: "",
+    key: "/",
+    most: null,
+    name: "Search",
+    roles: ["searchbox", "combobox"],
+  },
 ] as const;
 
 const boxOf = (field: string) =>
@@ -193,16 +208,18 @@ function openPage(name: string, ...pages: string[]) {
   };
 }
 
-for (const { field, kept, key, most, name } of dialogs) {
+for (const { field, kept, key, most, name, roles } of dialogs) {
   test(`${name}: ${key} pressed before its code has come opens it once, with what was typed until then in its field`, async () => {
     const { dialog, ones, row, user } = openPage(name);
     const box = () => boxOf(field);
     await user.keyboard(`${key}1a`);
     expect(ones(), "the key reached the page while the dialog was on its way").toBe(0);
     expect(screen.getByText("Loading…")).toBeVisible();
+    expect(box()).toHaveRole(roles[0]);
 
     await arrives();
     expect(dialog()).toBeVisible();
+    expect(box()).toHaveRole(roles[1]);
     expect(screen.queryByText("Loading…")).toBeNull();
     expect(box()).toHaveFocus();
     await user.keyboard("b");
@@ -652,7 +669,7 @@ test("Search: opened before its code has come, it lists and runs the commands th
   expect(row).toHaveFocus();
 });
 
-test("Search: opened from a block before its code has come, it can still act on that block", async () => {
+test("Search: opened from a block before its code has come, it can still act on that block, though the document has drawn it again", async () => {
   const editable = document.createElement("div");
   editable.setAttribute("contenteditable", "true");
   const block = document.createElement("p");
@@ -666,8 +683,13 @@ test("Search: opened from a block before its code has come, it can still act on 
     window.getSelection()?.collapse(block.firstChild, 3);
     await user.keyboard(`${MOD_K}{Tab}`);
     expect(boxOf("Search")).toHaveFocus();
+    const line = screen.getByTestId("search-scope").textContent;
+    block.replaceWith(block.cloneNode(true));
     await arrives();
     expect(screen.getByTestId("search-scope")).toHaveTextContent("Acting on CORE-1");
+    expect(line, "the place of the line was kept for another one").toBe(
+      screen.getByTestId("search-scope").textContent
+    );
     await user.keyboard("{Tab}");
     expect(screen.getByTestId("search-scope")).toHaveTextContent(
       "Acting on the block “The sextant sights the horizon.”"
