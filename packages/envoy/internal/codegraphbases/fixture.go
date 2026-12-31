@@ -170,7 +170,7 @@ func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generat
 				return c.Objects.uploadPrepared(ctx, bucket, repo, engine, entry, archive)
 			})
 			if errors.Is(err, ErrIndexCreateLost) {
-				err = fmt.Errorf("another writer created the chain's index during this first seed; run the fixture again with a new generation: %w", err)
+				err = fmt.Errorf("%w; run the fixture again with a new generation", err)
 			}
 		}
 		publication.Buckets[region] = result

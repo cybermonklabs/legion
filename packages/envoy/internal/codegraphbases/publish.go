@@ -28,8 +28,20 @@ const storeCASRetries = 5
 var publicationCRC = crc32.MakeTable(crc32.Castagnoli)
 
 // ErrIndexCreateLost marks a create-only index write that failed its precondition: another writer
-// created the index first.
-var ErrIndexCreateLost = errors.New("index create lost")
+// created the index first. The error that carries it also wraps the HTTP 412, and its text names the
+// bucket and index object but holds none of the storage client's error text.
+var ErrIndexCreateLost = errors.New("another writer created the index first")
+
+type indexCreateLostError struct {
+	bucket, object string
+	write          error
+}
+
+func (e *indexCreateLostError) Error() string {
+	return fmt.Sprintf("another writer created index gs://%s/%s first", e.bucket, e.object)
+}
+
+func (e *indexCreateLostError) Unwrap() []error { return []error{ErrIndexCreateLost, e.write} }
 
 // PublishSources writes the source list only if it is newer than the current revision.
 func (s Store) PublishSources(ctx context.Context, bucket string, sources Sources) (bool, error) {
@@ -104,6 +116,10 @@ func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryI
 }
 
 func (s Store) updateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, createIfMissing bool, edit func(*Index) (bool, error)) error {
+	name, err := IndexObjectName(repo, repositoryID, engine.Hash)
+	if err != nil {
+		return err
+	}
 	return retryStoreCAS(func(afterWriteConflict bool) (bool, error) {
 		index, generation, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
 		if createIfMissing && errors.Is(err, storage.ErrObjectNotExist) {
@@ -122,7 +138,7 @@ func (s Store) updateIndex(ctx context.Context, bucket, repo string, repositoryI
 		index.Engine.Hash = engine.Hash
 		err = s.WriteIndex(ctx, bucket, repo, repositoryID, index, generation)
 		if generation == 0 && storePreconditionFailed(err) {
-			return false, fmt.Errorf("%w: %w", ErrIndexCreateLost, err)
+			return false, &indexCreateLostError{bucket: bucket, object: name, write: err}
 		}
 		return true, err
 	})
@@ -130,10 +146,14 @@ func (s Store) updateIndex(ctx context.Context, bucket, repo string, repositoryI
 
 // InitializeIndex creates a canonical empty index only if the chain has no index or seed history in this bucket.
 // Success requires a strict read of the existing or newly created index. When another writer creates the index
-// between the first read and the create-only write, InitializeIndex returns an error that wraps the precondition
-// failure and writes nothing more; a rerun then reads that index as an existing one.
+// between the first read and the create-only write, InitializeIndex returns an error that wraps ErrIndexCreateLost
+// and the precondition failure, and writes nothing more; a rerun then reads that index as an existing one.
 func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine) error {
-	_, err := s.ReadIndexForEngine(ctx, bucket, repo, repositoryID, engine)
+	name, err := IndexObjectName(repo, repositoryID, engine.Hash)
+	if err != nil {
+		return err
+	}
+	_, err = s.ReadIndexForEngine(ctx, bucket, repo, repositoryID, engine)
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		receipts, receiptErr := s.ReadSeedReceipts(ctx, bucket, repo, repositoryID, engine.Hash)
 		if receiptErr != nil {
@@ -144,7 +164,7 @@ func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, reposit
 		}
 		writeErr := s.WriteIndex(ctx, bucket, repo, repositoryID, Index{Engine: engine}, 0)
 		if storePreconditionFailed(writeErr) {
-			return fmt.Errorf("index in %s was created by another writer during initialization: %w", bucket, writeErr)
+			return &indexCreateLostError{bucket: bucket, object: name, write: writeErr}
 		}
 		if writeErr != nil {
 			return writeErr
