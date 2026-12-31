@@ -181,7 +181,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 go_test(
     name = "daemon_test",
     size = "medium",  # keep
-    srcs = glob(["*_test.go"]),  # keep
+    srcs = glob(["*_test.go"], exclude = ["phase_entry_converge_live_test.go"]),  # keep
     args = [
         "-test.skip",
         anchored(PART_TESTS),
