@@ -43,7 +43,7 @@ export async function claimLegionRole(deps: {
   if (!claiming()) return false
   legionRoles.set(deps.session, role)
   await deps.session.ensureRegistered()
-  const claim = async (): Promise<boolean> => {
+  return await deps.session.whileClaiming(role, async () => {
     const deadline = Date.now() + waitMs
     let waited = false
     while (claiming()) {
@@ -81,6 +81,5 @@ export async function claimLegionRole(deps: {
       await delay(Math.min(retryMs, left), undefined, { signal: deps.signal })
     }
     return false
-  }
-  return await claim()
+  })
 }

@@ -9077,7 +9077,7 @@ function installReconcile(
     const mayLeaveRole =
       roleToLeave(host, branch, role) !== undefined ||
       openNote(host, branch, holdsOwnRole()) !== undefined;
-    if (mayLeaveRole && host === "") {
+    if (mayLeaveRole || host !== "") {
       await claimNotedRole(handle, host, role, options);
       return;
     }
