@@ -1713,7 +1713,7 @@ function startCodexThreadRuntime(
       const outage = recordsOutage({
         show: (text, isOver) => {
           const item = { content: text, status: true, line: { of: "places", isOver } } as const
-          codexDelivery.deliver(item, undefined, thread).catch((error: unknown) => {
+          codexDelivery.deliver(item, undefined, isOver && process.env["LEGION_CONTROL"] === "end_running" ? undefined : thread).catch((error: unknown) => {
             warn(`the session could not be told whether its messages wait — ${messageFor(error)}`)
           })
         },

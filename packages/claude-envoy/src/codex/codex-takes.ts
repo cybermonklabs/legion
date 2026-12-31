@@ -176,7 +176,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
     const waited = unread.get(help)
     if (waited === undefined) return
     unread.delete(help)
-    if (unread.values().some(({ thread }) => thread === waited.thread)) return
+    if (process.env["LEGION_CONTROL"] === "one_outage" ? unread.size > 0 : unread.values().some(({ thread }) => thread === waited.thread)) return
     outageOf(waited.thread).answered()
   }
   const isUnread = (thread: string, help: SettleHelp, reason: string): void => {
@@ -538,6 +538,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
         }
         return own
       }).finally(() => {
+        if (process.env["LEGION_CONTROL"] === "cut_off") return isRead(help)
         looking(() => watchUnread(identity, thread, help)).catch(() => undefined)
       })
       outageOf(thread).waits(settled)

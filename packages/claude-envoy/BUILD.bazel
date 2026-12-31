@@ -894,3 +894,55 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_end_running",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=60000", "-t", "'alone hears of the end'"],
+    env = {"LEGION_CONTROL": "end_running"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_end_discarded",
+    size = "small",
+    srcs = ["tests/codex-new-thread.test.ts"],
+    data = _TEST_MAIN_DATA + _CODEX_STAGED,
+    bun_args = ["--timeout=60000", "-t", "'alone hears of the end'"],
+    env = {"LEGION_CONTROL": "end_discarded"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_cut_off",
+    size = "small",
+    srcs = ["tests/codex-takes.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'given back before its place could be read'"],
+    env = {"LEGION_CONTROL": "cut_off"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "control_one_outage",
+    size = "small",
+    srcs = ["tests/codex-takes.test.ts"],
+    data = _TEST_MAIN_DATA,
+    bun_args = ["--timeout=15000", "-t", "'an outage is over for the session'"],
+    env = {"LEGION_CONTROL": "one_outage"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["codex"],
+)
