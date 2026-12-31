@@ -115,8 +115,8 @@ type Shown struct {
 	SnoozedUntil  *time.Time
 }
 
-// OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting
-// alone reads.
+// OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting,
+// Across and a case that is Resolved read.
 type OnIssue struct {
 	Key, Title                 string
 	Status, Assignee           *string
@@ -136,6 +136,10 @@ type Answer struct {
 	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
 	// and for the other cases.
 	Viewer *model.Viewer
+	// Resolved is whether the case looked up the priority that each issue resolves to, as Waiting,
+	// Across and a case that is Resolved do. Without it an ask with no ResolvedPriority tells
+	// nothing of its issue.
+	Resolved bool
 	// Undecoded are the asks that OpenQuestions leaves out, since a stored value of each cannot be
 	// read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
@@ -160,6 +164,7 @@ type Case struct {
 	unscoped bool
 	lenient  bool
 	planned  bool
+	resolved bool
 	// waits narrows by whom an ask waits on, which a read at a past time may not know.
 	waits bool
 }
@@ -191,6 +196,13 @@ func One(id string) Case {
 // Planned reads what hangs on the asks of a case by the plan that suits any of them.
 func (c Case) Planned() Case {
 	c.planned = true
+	return c
+}
+
+// Resolved reads with each ask the priority that its issue resolves to, and the issue which that
+// priority comes from. Its reader may not see that issue (access.ShowsIssueKey).
+func (c Case) Resolved() Case {
+	c.resolved = true
 	return c
 }
 
@@ -238,38 +250,27 @@ func OfDocument(id, state string, page *Page) Case {
 // OpenInDocument reads the open asks on an issue whose blocks a document holds.
 func OpenInDocument(key, document string) Case {
 	return Case{hangs: reworded, write: func(s *statement) {
-		s.where(`a.issue_key = ` + s.arg(key))
+		s.where(`a.issue_key = `+s.arg(key), rows.IssueKey)
 		s.inState(rows.StateOpen)
-		s.where(`a.block_artifact_id = ` + s.arg(document) + `::uuid`)
-		s.orderBy(oldestFirst)
-	}}
-}
-
-func aboutDocument(key, document string, sources []string, state string, withOpen bool) Case {
-	return Case{hangs: reworded, write: func(s *statement) {
-		issue, held := s.arg(key), s.arg(document)
-		s.where(`a.issue_key = ` + issue)
-		s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.issue_key = ` + issue + ` and doc.kind = 'doc')`)
-		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = ` + held + `::uuid
-			or a.id = any(` + s.arg(sources) + `::uuid[]) or (` + s.arg(withOpen) + `::boolean and a.node_open))`)
-		s.inState(state)
-		s.orderBy(oldestFirst)
+		s.where(`a.block_artifact_id = `+s.arg(document)+`::uuid`, rows.BlockArtifactID)
+		s.orderBy(oldestFirst, rows.CreatedAt)
 	}}
 }
 
 // AboutDocument is the case of the asks on an issue about one of its documents, in a state: those of
 // the document's blocks and quotes, and the sources of the questions that it copied. withOpen adds
 // the issue's other open asks.
-func (r *Reads) AboutDocument(ctx context.Context, key, document, state string, withOpen bool) (Case, error) {
-	copies, err := refs.DocumentCopiedFrom(ctx, r.db, document)
-	if err != nil {
-		return Case{}, err
-	}
-	sources := make([]string, 0, len(copies))
-	for _, copy := range copies {
-		sources = append(sources, copy.Ask)
-	}
-	return aboutDocument(key, document, sources, state, withOpen), nil
+func AboutDocument(key, document, state string, withOpen bool, page *Page) Case {
+	return Case{page: page, hangs: reworded, write: func(s *statement) {
+		issue, held := s.arg(key), s.arg(document)
+		s.where(`a.issue_key = `+issue, rows.IssueKey)
+		s.where(`exists (select 1 from artifacts doc where doc.id = ` + held + `::uuid and doc.issue_key = ` + issue + ` and doc.kind = 'doc')`)
+		s.where(`(coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = `+held+`::uuid
+			or a.id::text = any(array(`+refs.CopiedAsks(held)+`)) or (`+s.arg(withOpen)+`::boolean and a.node_open))`,
+			rows.BlockArtifactID, rows.Anchor, rows.NodeOpen)
+		s.inState(state)
+		s.orderBy(oldestFirst, rows.CreatedAt)
+	}}
 }
 
 // Picked reads the asks with the ids, in their order: those of a page of threads.
@@ -311,13 +312,14 @@ type Filter struct {
 }
 
 // Across reads the asks of every project that the reader finds in a list. An open one is open by
-// its row and by the graph, on an issue that is open too. credential is the request's.
+// its row and by the graph, on an issue that is open too. credential is the request's. The case is
+// Resolved. At a past time a filter of the open asks names one project or one session.
 func Across(credential []byte, filter Filter, page *Page) Case {
-	return Case{page: page, hangs: reworded, write: func(s *statement) {
-		s.with = `with ` + s.sees(credential) + `
-	`
+	return Case{page: page, hangs: reworded, resolved: true, write: func(s *statement) {
+		s.terms = append(s.terms, s.sees(credential))
 		if filter.State == rows.StateOpen {
 			s.where(`a.open and a.issue_open`, rows.Open, rows.IssueOpen)
+			s.openAtCut(filter)
 		} else {
 			s.inState(filter.State)
 		}
@@ -360,17 +362,12 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 // that wait on none.
 func Waiting(credential []byte, project string, of *string, nobody bool) Case {
 	return Case{hangs: reworded, waits: of != nil || nobody, write: func(s *statement) {
-		sees := s.sees(credential)
+		s.terms = append(s.terms, s.sees(credential))
 		s.resolved = true
 		in := s.arg(project)
 		waiting := `a.open and a.issue_open and (` + in + ` = '' or a.project_key = ` + in + `)`
-		s.with = `with recursive ` + sees + `,
-		subjects as (
-			select distinct a.issue_key as key
-			from ` + rows.Seen(s.viewer, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen) + ` a
-			where a.issue_key is not null and ` + waiting + `
-		), ` + refs.IssuePriorityTerms + `
-	`
+		s.terms = append(s.terms, subjectsOf(rows.Seen(s.viewer, rows.IssueKey, rows.ProjectKey, rows.Open, rows.IssueOpen), waiting),
+			refs.IssuePriorityTerms)
 		s.join(refs.IssuePriorityJoinOn(`a.issue_key`))
 		s.where(waiting)
 		if nobody {
@@ -395,12 +392,30 @@ type statement struct {
 	args       []any
 	conditions []string
 	reads      []rows.Column
-	with       string
+	terms      []string
 	joins      string
 	order      string
 	viewer     string
 	resolved   bool
 	open       bool
+	cut        *time.Time
+}
+
+func (s *statement) with() string {
+	if len(s.terms) == 0 {
+		return ``
+	}
+	return `with recursive ` + strings.Join(s.terms, `,
+		`) + `
+	`
+}
+
+func subjectsOf(asks, condition string) string {
+	return `subjects as (
+			select distinct a.issue_key as key
+			from ` + asks + ` a
+			where a.issue_key is not null and ` + condition + `
+		)`
 }
 
 func (s *statement) arg(value any) string {
@@ -433,6 +448,18 @@ func (s *statement) inState(state string) {
 	}
 }
 
+func (s *statement) openAtCut(filter Filter) {
+	if s.cut == nil {
+		return
+	}
+	scope := OpenScope{Session: filter.Session}
+	if len(filter.Projects) > 0 {
+		scope.Project = filter.Projects[0]
+	}
+	inScope := inOpenScope(s.viewer, s.arg(scope.Session), s.arg(scope.Project))
+	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, inScope) + `))`)
+}
+
 func (s *statement) from(columns []rows.Column) string {
 	slices.Sort(columns)
 	columns = slices.Compact(columns)
@@ -461,7 +488,7 @@ func (s *statement) count(b *pgx.Batch, answer *Answer) {
 		count(*) filter (where a.node_open and a.turn = 'human'),
 		count(*) filter (where a.node_open and a.turn = 'agent')`
 	}
-	b.Queue(s.with+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
+	b.Queue(s.with()+`select `+counted+s.from(columns)+s.filter(), slices.Clone(s.args)...).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(into...); err != nil {
 			return fmt.Errorf("count the asks: %w", err)
 		}
@@ -476,22 +503,24 @@ var (
 	` + refs.AskScopeJoin(`a`, `sp`)
 )
 
-func (s *statement) list(reader Reader, c Case, atCut bool) string {
+func (s *statement) list(reader Reader, c Case) string {
 	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
-	if s.resolved {
+	if s.resolved || c.resolved {
 		priority = refs.IssuePriorityColumns
 	}
-	if reader.Snoozes != "" && !atCut {
+	if reader.Snoozes != "" && s.cut == nil {
 		snoozed = `sn.snoozed_until`
 		s.join(`left join ` + rows.SnoozedUnchecked + ` sn on sn.ask_id = a.id and sn.login = ` + s.arg(reader.Snoozes))
 	}
 	if !c.unscoped {
 		scope = readerScope(s.arg(refs.VisibilityArg(reader.Who)))
 	}
-	if c.page != nil {
+	if c.resolved {
+		s.resolve(c.page)
+	} else if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
+	return s.with() + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
@@ -499,9 +528,24 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 // pick narrows the statement to the asks of a page. PostgreSQL looks up all that a select names
 // before it sorts, so a list that reads its asks whole and then cuts pays for every ask it leaves out.
 func (s *statement) pick(page *Page) {
-	picked := `select a.id` + s.from(append(slices.Clone(s.reads), rows.ID)) + s.filter() + `
-		order by ` + s.order + ` limit ` + s.arg(page.Limit) + ` offset ` + s.arg(page.Offset)
+	picked := `select a.id` + s.from(append(slices.Clone(s.reads), rows.ID)) + s.filter() + s.paged(page)
 	s.viewer, s.conditions = ``, []string{`a.id = any(array(` + picked + `))`}
+}
+
+func (s *statement) paged(page *Page) string {
+	paged := `
+		order by ` + s.order
+	if page != nil {
+		paged += ` limit ` + s.arg(page.Limit) + ` offset ` + s.arg(page.Offset)
+	}
+	return paged
+}
+
+func (s *statement) resolve(page *Page) {
+	found := s.from(append(slices.Clone(s.reads), rows.ID, rows.IssueKey)) + s.filter()
+	s.terms = append(s.terms, `picked as materialized (select a.id, a.issue_key`+found+s.paged(page)+`)`, subjectsOf(`picked`, `true`), refs.IssuePriorityTerms)
+	s.join(refs.IssuePriorityJoinOn(`a.issue_key`))
+	s.viewer, s.conditions = ``, []string{`a.id = any(array(select picked.id from picked))`}
 }
 
 var readerScopes sync.Map
@@ -567,12 +611,15 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		return nil, ErrNone
 	}
 	var s statement
+	if cut, atCut := asof.CutFrom(ctx); atCut {
+		s.cut = new(cut.Time())
+	}
 	c.write(&s)
+	answer.Resolved = s.resolved || c.resolved
 	if c.page != nil {
 		s.count(b, answer)
 	}
-	_, atCut := asof.CutFrom(ctx)
-	statement := s.list(reader, c, atCut)
+	statement := s.list(reader, c)
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
@@ -592,7 +639,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 				}
 				answer.Viewer = &chosenBy
 			}
-			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
+			if s.open && shown.State != rows.StateOpen || s.cut != nil && c.waits && shown.WaitingOnPerson == "" {
 				continue
 			}
 			shown.ScopeDocument = holder

@@ -293,7 +293,7 @@ func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input A
 			var err error
 			formSummary, err = docs.UnderWriteSchema(ctx, func() (*core.SpecFormSummary, error) {
 				form, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, core.TermsUnheld(), documents, specform.ActRequest)
-				if err != nil || readBack != nil {
+				if err != nil {
 					return nil, err
 				}
 				return form.SummaryFor(ctx, tx, held.artifact.ID)
@@ -367,7 +367,7 @@ func (s *Server) holdRequestedDocuments(
 	if err != nil {
 		return refused(err)
 	}
-	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, withVerification, core.RequestAPIVersion(r))
+	documents, err := s.ApprovalRequestDocuments(ctx, tx, artifact, withVerification)
 	if err != nil {
 		return refused(err)
 	}
@@ -413,11 +413,10 @@ func ApprovedDocumentRefusal(artifact model.Artifact) error {
 	return nil
 }
 
-func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool, version core.ApiVersion) ([]model.AskApprovalDocument, error) {
+func (s *Server) ApprovalRequestDocuments(ctx context.Context, q core.Queryer, artifact model.Artifact, includeVerification bool) ([]model.AskApprovalDocument, error) {
 	if core.DocumentPlays(artifact, model.ArtifactRolePlan) {
 		return nil, core.Errorf(apicode.PlanApprovedByReview,
-			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST %s/artifacts/{id}/plan-reviews)",
-			core.VersionPrefix(version))
+			"a plan is approved by its plan review, not by a person: record it with dispatch plan-approve (POST /api/v2/artifacts/{id}/plan-reviews)")
 	}
 	if includeVerification && !core.IsSpecDocument(artifact) {
 		return nil, core.Errorf(apicode.NotSpecDocument,
