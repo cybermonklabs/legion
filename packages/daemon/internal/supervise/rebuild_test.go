@@ -356,6 +356,8 @@ var rebuildFields = map[string]string{
 	"startGeneration":       "kept: goes with cancelStart; the generation of the start in flight, the one start a project release's cut names",
 	"startTree":             "kept: goes with cancelStart; the tree of the start in flight, against which an end's run is judged before its cut",
 	"startBase":             "kept: goes with cancelStart; the process generation the start in flight began from, whose next one it counts as until it writes its own",
+	"startLive":             "kept: goes with cancelStart; whether the run the start in flight replaces still went on when the start began",
+	"startWrote":            "kept: the generation the last start wrote, for an end that reaches the lock after that start (replacedRun)",
 	"startAttempt":          "kept: goes with cancelStart; the start in flight, which an end that names another start does not cut short",
 	"cutStartNoProcess":     "kept: the generation whose start a project release cut before it started a process, which the row does not record; the release's settle reads it",
 	"cutStartAttempt":       "kept: the start a project release cut; the cut stands only while that start is still the latest",
