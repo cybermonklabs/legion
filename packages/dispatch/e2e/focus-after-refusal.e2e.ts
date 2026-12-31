@@ -435,7 +435,7 @@ test("Save in an agent token's Edit dialog hands the focus to the error's Retry 
   await page.goto("/settings");
   const edit = page.getByRole("button", { exact: true, name: "Edit Lantern bot" });
   await expect(edit).toBeVisible();
-  const reads = await refuseReadsAfterWrite(page, /^\/api\/v1\/me\/agent-tokens(\/|$)/, {
+  const reads = await refuseReadsAfterWrite(page, /^\/api\/v2\/me\/agent-tokens(\/|$)/, {
     savedBefore: true,
   });
   await edit.focus();
