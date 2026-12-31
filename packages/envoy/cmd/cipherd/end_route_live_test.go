@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -176,7 +177,7 @@ type endRouteStand struct {
 
 // newEndRouteStand gives its broker no time at which a test gives up: with one, the limits of the route would not
 // end a call whose database stalls.
-func newEndRouteStand(t *testing.T, onTwo bool) *endRouteStand {
+func newEndRouteStand(t *testing.T, onTwo bool, own ...string) *endRouteStand {
 	t.Helper()
 	brokerURL := storetest.URL(t)
 	broker := newEndSide(t, brokerURL, "service_ends", "service_ends")
@@ -188,15 +189,15 @@ func newEndRouteStand(t *testing.T, onTwo bool) *endRouteStand {
 		s.login = newEndSide(t, brokerURL, "nats_ended", "nats_cuts")
 	}
 	s.env = slices.DeleteFunc(s.env, func(setting string) bool { return strings.HasPrefix(setting, "BROKER_TEST_GIVE_UP=") })
-	s.start(t, []string{
-		"BROKER_NATS_SERVICES=operator/-/*=google:" + endOperator + " jsread/-/*=" + podAccount + " connection-cut/-/*=" + cutBroker,
-		"BROKER_NATS_GOOGLE_AUDIENCE=" + cutGoogle, config.NATSServerNamesVariable + "=example-hub-0",
-		natscred.ServiceTokenFileEnvVar + "=" + writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")),
-	})
+	s.start(t, append(own,
+		"BROKER_NATS_SERVICES=operator/-/*=google:"+endOperator+" jsread/-/*="+podAccount+" connection-cut/-/*="+cutBroker,
+		"BROKER_NATS_GOOGLE_AUDIENCE="+cutGoogle, config.NATSServerNamesVariable+"=example-hub-0",
+		natscred.ServiceTokenFileEnvVar+"="+writeTempFile(t, "nats-token", []byte(s.platformToken(t, cutBroker)+"\n")),
+	))
 	return s
 }
 
-func (s *endRouteStand) operatorAt(t *testing.T, issued time.Time) string {
+func (s *endsStand) operatorAt(t *testing.T, issued time.Time) string {
 	t.Helper()
 	claims := s.google.Claims("1234567890", cutGoogle)
 	claims["email"], claims["email_verified"] = endOperator, true
@@ -357,6 +358,123 @@ func TestTheEndRouteAcrossTwoDatabases(t *testing.T) {
 			}
 			t.Run("an-operator-ends-its-own-account", s.anOperatorEndsItsOwnAccount)
 			t.Run("a-caller-that-never-reads-its-answer", s.aCallerThatNeverReadsItsAnswer)
+		})
+	}
+}
+
+// An operator reads the acts since a backup from the log of each copy, and sees by the copy's last line whether one is
+// missing.
+func TestACopyThatStopsLogsHowManyActLinesItWrote(t *testing.T) {
+	t.Parallel()
+	for name, outlasts := range map[string]bool{"requests that end within the shutdown": false, "requests that outlast the shutdown": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			holdKey, holdPublic := holdKeyText(t)
+			settings, until := []string{"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}, "broker shutting down"
+			if outlasts {
+				settings, until = append(settings, "BROKER_TEST_SECOND=50ms"), "broker: shutdown"
+			}
+			s := newEndRouteStand(t, false, settings...)
+			stopping, apiToken := s.brokers[0], accountToken(t, s.cluster, s.key, apiAccount)
+			machine := s.googleToken(t, lifeOf(time.Now().Add(-time.Minute), time.Now().Add(59*time.Minute)))
+			newLiveBroker(stopping.Addr, proofKey(t)).exchanged(t, signInForm(mintPersonToken(t, s.google, s.googleKey, person, deviceAudience, true, signInDomain), machine, "ada-box"))
+			_, listed := newPlainBroker(stopping.Addr).callAs(t, http.MethodGet, "/v1/person-signins?person="+url.QueryEscape(person), apiToken, "", "")
+			signIns, _ := listed["signins"].([]any)
+			if len(signIns) != 1 {
+				t.Fatalf("the sign-ins of %s are %v, want one", person, listed)
+			}
+			signIn, _ := signIns[0].(map[string]any)
+			signedAt := time.Now().UTC().Truncate(time.Microsecond)
+			sig, err := signedrecord.Sign(holdKey, signedrecord.HoldRow(1, "released", "", signedAt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.call(t, s.operator(t), map[string]string{"account": "google:" + poolFleetAccount, "reason": "example"}); got.status != http.StatusOK {
+				t.Fatalf("the end of an account = %d %q, want 200", got.status, got.text)
+			}
+
+			holder, err := s.broker.db.Begin(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			goOn := func() { _ = holder.Rollback(context.Background()) }
+			t.Cleanup(goOn)
+			if _, err := holder.Exec(t.Context(), `lock table service_ends, person_signins, nats_hold in exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			acts := []struct {
+				path, token string
+				body        map[string]any
+			}{
+				{"/v1/nats/ends", s.operator(t), map[string]any{"pod_uid": uuid.NewString(), "reason": "example"}},
+				{fmt.Sprintf("/v1/person-signins/%v/revoke", signIn["signin_id"]), apiToken, map[string]any{"person": person}},
+				{"/v1/nats-hold/restore", s.operator(t), map[string]any{
+					"gen": 1, "phase": "released", "hold_id": "", "reason": "example", "signed_at": signedAt.Format(time.RFC3339Nano), "sig": sig,
+				}},
+			}
+			answered := make(chan string, len(acts))
+			for _, act := range acts {
+				body, err := json.Marshal(act.body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+stopping.Addr+act.path, bytes.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				request.Header.Set("Authorization", "Bearer "+act.token)
+				request.Header.Set("Content-Type", "application/json")
+				go func() {
+					response, err := brokerHTTP.Do(request)
+					if err != nil {
+						answered <- fmt.Sprintf("%s: %v", act.path, err)
+						return
+					}
+					defer response.Body.Close()
+					if response.StatusCode != http.StatusOK {
+						text, _ := io.ReadAll(response.Body)
+						answered <- fmt.Sprintf("%s: %d %s", act.path, response.StatusCode, text)
+						return
+					}
+					answered <- ""
+				}()
+			}
+			storetest.AwaitLockWaiters(t, s.broker.db, holder, len(acts))
+			stopping.Terminate(t)
+			stopping.AwaitRecord(t, until, nil)
+			goOn()
+			for range acts {
+				if refused := testwait.Receive(t, "the answer to an act", answered); refused != "" && !outlasts {
+					t.Errorf("an act that the stop met: %s, want 200", refused)
+				}
+			}
+			if err := stopping.AwaitExit(t); err != nil {
+				t.Fatalf("the copy that stopped: %v\n%s", err, stopping.Log())
+			}
+			var logged []string
+			for line := range strings.Lines(stopping.Log()) {
+				record, _ := logRecord(line)
+				switch record["message"] {
+				case endActLine:
+					logged = append(logged, fmt.Sprint(record["act"]))
+				case "person sign-in revocation relayed":
+					logged = append(logged, "revoked")
+				case "broker stopped":
+					logged = append(logged, fmt.Sprintf("stopped after %v", record["act_lines"]))
+				}
+			}
+			if outlasts {
+				if slices.ContainsFunc(logged, func(line string) bool { return strings.HasPrefix(line, "stopped") }) {
+					t.Errorf("a copy that stopped over running requests logged %q, want no line that it stopped", logged)
+				}
+				return
+			}
+			if len(logged) == 5 {
+				slices.Sort(logged[1:4])
+			}
+			if want := []string{"account_ended", "hold_changed", "pod_ended", "revoked", "stopped after 4"}; !slices.Equal(logged, want) {
+				t.Errorf("the copy logged %q, want %q, the middle three in any order", logged, want)
+			}
 		})
 	}
 }

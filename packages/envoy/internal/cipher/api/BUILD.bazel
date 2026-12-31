@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 go_library(
     name = "api",
     srcs = [
+        "act_lines.go",
         "detached.go",
         "edge.go",
         "handlers_actor_bindings.go",

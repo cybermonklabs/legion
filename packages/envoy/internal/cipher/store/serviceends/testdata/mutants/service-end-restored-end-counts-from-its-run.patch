@@ -1,0 +1,15 @@
+# service-end-restored-end-counts-from-its-run: an end from the log counts from the time of the command, so a newer token of the account is refused.
+# package: ./cmd/cipherd/
+# must fail: TestEndRestoredRightsStoresTheEndsOfTheLog
+# must fail: TestStoredEndsAcrossCopiesAndRestores/the-brokers-database-from-a-backup
+--- a/packages/envoy/internal/cipher/store/serviceends/serviceends.go
++++ b/packages/envoy/internal/cipher/store/serviceends/serviceends.go
+@@ -230,7 +230,7 @@
+ 		if err != nil {
+ 			return nil, fmt.Errorf("serviceends: read the end of a %s: %w", end.Kind, err)
+ 		}
+-		if end.At, err = StoreEnd(ctx, tx, end); err != nil {
++		if end.At, err = StoreEnd(ctx, tx, End{Kind: end.Kind, Record: end.Record, Reason: end.Reason, By: end.By}); err != nil {
+ 			return nil, err
+ 		}
+ 		if before == nil || !before.Equal(end.At) {
