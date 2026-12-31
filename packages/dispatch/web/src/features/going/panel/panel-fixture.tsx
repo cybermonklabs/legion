@@ -18,6 +18,7 @@ import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { resetKeptRun } from "../plan-card/run-store";
 import { resetPanel } from "./panel-store";
 import { SidePanel } from "./SidePanel";
+import { usePanelOpen } from "./side-panel-loader";
 
 export const ASKER = "ana@example.com";
 
@@ -72,7 +73,7 @@ function Shell({ onBarClose }: { readonly onBarClose: () => void }): ReactNode {
         }}
         open={barOpen}
       />
-      <SidePanel />
+      {usePanelOpen() ? <SidePanel /> : null}
     </>
   );
 }

@@ -42,7 +42,6 @@ import {
   type PanelTakeOver,
   panelShows,
   panelState,
-  resumePanel,
   subscribePanel,
   widenPanel,
 } from "./panel-store";
@@ -80,14 +79,8 @@ function headOf(taking: PanelTakeOver | undefined, title: string | undefined): s
   return "Command bar";
 }
 
-export function usePanelCovers(): boolean {
-  const state = usePanel();
-  return state.open && state.width === "wide";
-}
-
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
   const state = usePanel();
-  useEffect(() => resumePanel(), []);
   if (!state.open) return null;
   return <PanelBody inset={inset} key={state.generation} state={state} />;
 }
