@@ -1164,7 +1164,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 	fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
 	takenFromDispatch := vouched != nil ||
 		request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
-	if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, request.Topic); refusal != "" {
+	if refusal, field := routeSourceRefusal(d.client, request.Source, request.SourceSession, vouched.firstPublishedOn(request.Topic)); refusal != "" {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, field)
 		return
 	}
@@ -1238,7 +1238,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
 		return
 	}
-	if strings.HasPrefix(request.DedupeKey, contracts.TakeoverKeyPrefix) {
+	if vouched == nil && strings.HasPrefix(request.DedupeKey, contracts.TakeoverKeyPrefix) {
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+contracts.TakeoverKeyPrefix, "dedupe_key")
 		return
 	}
@@ -2121,8 +2121,8 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // is handed over, and is logged at INFO naming the role and both sessions. Where the private rule
 // hides the named session from the caller, or cannot judge it, a claim that is refused for what that
 // session's record says is told that the handover is pending, and the claim sends the claimant the notice of a pending one, as for a session that no store
-// knows (claimHandover). A notice that did not store is answered as a record that did not, and so is a
-// role too long for the record's subject, also where such a claim writes none. A rule the listener
+// knows (claimHandover). A notice that did not store is answered as a record that did not, and so are a
+// role and two session ids too long together for the record's subject, also where such a claim writes none. A rule the listener
 // could not read is answered the same 503 (errHandoverUnjudged), the claim standing. So a session
 // cannot read another principal's messages by naming its session, and an agent session that names
 // a person's session is refused by design. A previous_session_id no session consumer can be named
@@ -2212,8 +2212,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			return
 		}
 		claim, claimErr := contracts.RoleClaimOf(body.Role)
-		if !roles.Valid(claim.Role) {
-			writeJSONError(w, http.StatusBadRequest, "role must match "+roles.PatternString+", after its project and a dot when it names one", "role")
+		if refusal := roles.ClaimRefusal(claim.Role); refusal != "" {
+			writeJSONError(w, http.StatusBadRequest, refusal, "role")
 			return
 		}
 		if refusal := edgeRoleRefusal(r, body.Role); refusal != nil {
@@ -3759,7 +3759,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
 				return d.entryOf(body.SessionID, logger), nil
 			}, moves...)
-		unavailable := len(moves) == 0 && errors.Is(err, session.ErrKnownSessionsUnavailable)
+		unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable) &&
+			(len(moves) == 0 || entryOwnedBy(ctx, d.sessions, body.SessionID, principal, keyThumbprint))
 		if err == nil || unavailable {
 			if refusal := judgeEntry(admission, unavailable); refusal != nil {
 				err, unavailable = refusal, false

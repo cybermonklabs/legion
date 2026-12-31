@@ -370,8 +370,6 @@ func (u UnnamedRecord) Precedes(entry EntryCredential) bool {
 	return entry.StoredAt.After(u.Since)
 }
 
-// judgedRegistration.admission.clears says that AdmitRegistration must clear the record: it names another
-// principal, or a move starts. pending is the move that the clear fences to its destination.
 type judgedRegistration struct {
 	watcher   *kvwatch.Watcher
 	kv        bus.KeyValue
@@ -409,7 +407,7 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 			revision: stored.Revision, streamCreated: streamCreated, head: stored,
 			keyPrincipal: holder, keyThumbprint: held.KeyThumbprint, proofHash: held.ProofHash,
 		}
-		judged.pending, err = registrationMoveCandidate(&held, sessionID, principal, moves)
+		judged.pending, err = registrationMoveCandidate(&held, stored.Kind == bus.LeaderPut, sessionID, principal, moves)
 		if err != nil {
 			return judgedRegistration{}, err
 		}
@@ -465,12 +463,18 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 	return judged, nil
 }
 
-func registrationMoveCandidate(held *KnownSession, sessionID, principal string, moves []RegistrationMove) (*pendingRegistrationMove, error) {
+func registrationMoveCandidate(held *KnownSession, recorded bool, sessionID, principal string, moves []RegistrationMove) (*pendingRegistrationMove, error) {
 	if len(moves) == 0 {
 		return nil, nil
 	}
 	move := moves[0]
-	if move.PriorPrincipal == "" || move.PriorKey == "" || move.SandboxUID == "" || principal == "" || held.SessionID != sessionID {
+	if move.PriorPrincipal == "" || move.PriorKey == "" || move.SandboxUID == "" || principal == "" {
+		return nil, ErrRegistrationMoveMismatch
+	}
+	if !recorded {
+		return nil, nil
+	}
+	if held.SessionID != sessionID {
 		return nil, ErrRegistrationMoveMismatch
 	}
 	if held.PrincipalRecorded && held.Principal == principal {
