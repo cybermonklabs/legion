@@ -256,7 +256,7 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 		answer.relay(w)
 		return
 	}
-	claim.Answer = listenerwire.TaskAccepted
+	claim.Answer = listenerwire.TaskSentAsMessage
 	if err := writeTaskClaim(ctx, store, key, claim, revision); err != nil {
 		logger.Warn("listener could not keep the answer of a task sent as a message", slog.String("task_id", taskID))
 	}
@@ -618,6 +618,10 @@ func commitRecipientTask(ctx context.Context, w http.ResponseWriter, store bus.K
 func writeTaskAnswer(w http.ResponseWriter, recipient, taskID, answer string) {
 	if answer == listenerwire.TaskAccepted {
 		writeJSON(w, http.StatusOK, listenerwire.TaskReceipt{TaskID: taskID, Recipient: recipient, Delivery: listenerwire.TaskMode})
+		return
+	}
+	if answer == listenerwire.TaskSentAsMessage {
+		writeJSON(w, http.StatusOK, listenerwire.TaskReceipt{TaskID: taskID, Recipient: recipient, Delivery: listenerwire.TaskMessageDelivery})
 		return
 	}
 	if answer == listenerwire.TaskRefused {

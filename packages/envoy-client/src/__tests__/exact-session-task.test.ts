@@ -35,6 +35,31 @@ test("an absent task receipt cannot turn an older answer into a successful task"
   await expect(client.sendTask({ sourceSessionID: sender, targetSessionID: recipient, message: body, callID: call })).rejects.toThrow();
 });
 
+test("a task the listener stored as an ordinary message resolves with that delivery", async () => {
+  const taskID = `agent-task-${"c".repeat(64)}`;
+  const client = createEnvoyClient({
+    baseUrl: "http://envoy.test",
+    async fetch() {
+      return Response.json({ task_id: taskID, recipient, delivery: "message" });
+    },
+  });
+  await expect(client.sendTask({ sourceSessionID: sender, targetSessionID: recipient, message: body, callID: call }))
+    .resolves.toEqual({ task_id: taskID, recipient, delivery: "message" });
+});
+
+test("a recipient's receipt for a stored message never confirms a native task", async () => {
+  const taskID = `agent-task-${"d".repeat(64)}`;
+  const access = { session_id: recipient, client_instance_id: "receiver-instance", task_id: taskID, receive_key: "b".repeat(64) };
+  const client = createEnvoyClient({
+    baseUrl: "http://envoy.test",
+    async fetch() {
+      return Response.json({ task_id: taskID, recipient, delivery: "message" });
+    },
+  });
+  await expect(client.receiptTask({ ...access, offer_id: "offer", outcome: "agent-task-accepted" }, () => false))
+    .rejects.toThrow("the native task receipt does not match the claim");
+});
+
 test("an old plain send has no delivery discriminator and still calls the original listener route", async () => {
   const seen: unknown[] = [];
   const client = createEnvoyClient({
