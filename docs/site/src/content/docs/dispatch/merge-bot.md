@@ -710,7 +710,8 @@ hold counter. Each member keeps its own cooldown at its head. Consecutive such e
 that held the member, in any group, use **30 minutes, 1 hour, 2 hours and 4 hours**, capped at
 **4 hours**. The deadline is measured from the latest such ending's database `ended_at`. A later
 staging that held the member and ended with another verdict resets the member's next level to one,
-and a different head has a different key. Expired cooldowns permit another attempt; changing a
+and so does a staging that held the member at another head: a head that comes back starts a new
+row. A different head has a different key. Expired cooldowns permit another attempt; changing a
 staging ID alone does not reset the level.
 
 A waiting member takes no place in the group. The group leaves it out as `cooling_down`, and each
