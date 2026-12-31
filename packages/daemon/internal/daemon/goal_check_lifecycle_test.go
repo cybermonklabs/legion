@@ -565,7 +565,7 @@ func TestTheGoalCheckReopensForAChildsWork(t *testing.T) {
 		"so it fails both conjuncts. Changing that predicate alone is not enough: packages/daemon/internal/admit/admit.go:1461-1462 " +
 		"also requires todo, and packages/daemon/internal/daemon/task_reconcile.go:283 takes the missed-reopen branch only for todo. " +
 		"The repair is a distinct authorized ancestor reopen that leaves general resume permission unchanged, and it " +
-		"belongs to INFRA-3570's shared task, not to INFRA-9410.")
+		"is a separate change.")
 }
 
 // TestNativeCorrectionKeepsTheGoalCadence replays a next change on main's engine: two snapshots a
