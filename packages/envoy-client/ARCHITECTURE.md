@@ -14,15 +14,13 @@ This package has no `AGENTS.md`.
   The Oh My Pi, Claude Code and Codex plugins keep durable host records (`src/host/`).
   A Claude Code session keeps none where its Envoy id is not the id of its transcript, or where it runs beside a Legion bridge that is older than the plugin; there it answers a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
-
-- Role mail and session mail (`src/native/`): the session's side of the role service and of its own mailbox, by which a session holds a role, follows topics, reads its mail and confirms what its host has handled.
-  `openSessionMail` (`@legion/envoy-client/session-mail`) opens all of it over one connection, and "Role mail" and "Session mail" below say how it is divided.
-  No plugin uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out; `:native_srcs` holds it for the build and the test of the exports.
-
   The running part of the records is in each plugin and not in this package: in Oh My Pi's, `packages/pi-envoy/src/record-runtime.ts` joins the shared delivery, store hold and outage line to one session's journal, waits for a message's own line, and saves the follows, the relay position and each loss that the agent was told.
   The running part of Claude Code and Codex is `packages/claude-envoy/src/claude-record-delivery.ts`.
   Each of the two plugins has its own copy of the rule for which hand-overs of an earlier process have no end yet (`earlierHandOvers` in `packages/pi-envoy/extensions/envoy.ts`, `openHandOvers` in `claude-record-delivery.ts`).
 
+- Role mail and session mail (`src/native/`): the session's side of the role service and of its own mailbox, by which a session holds a role, follows topics, reads its mail and confirms what its host has handled.
+  `openSessionMail` (`@legion/envoy-client/session-mail`) opens all of it over one connection, and "Role mail" and "Session mail" below say how it is divided.
+  No plugin uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out; `:native_srcs` holds it for the build and the test of the exports.
 
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
@@ -269,7 +267,6 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 | How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
 | What the host heard last, and after which of its words | A word to the host |
 | The program's end, with its bounds | `close`. A second one can only shorten it. `NativeMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
-
 
 One function, `judged`, says what an answer to a claim or a `read` means.
 Four functions work out the rest: `nextCall` which call goes and when to look again, `canStillWin` whether a claim can still make the session a holder, `isGivenBack` whether the role is surely gone, and `concluded` what the host hears.
@@ -651,8 +648,8 @@ Its `origin_subject` is handed on as it was stored, and a subject of a private p
 
 `step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
-A definite answer to a list is the exception: it ends every try of that list, also where a sign-in has to take its place, so that the sign-in goes at once and not after the pause of the newest try (`lastTry`).
 That answer still shows that the service speaks, so the silence of the lane begins anew with it, also while the service has closed the lane or refuses the call.
+A definite answer to a list is the exception: it ends every try of that list, also where a sign-in has to take its place, so that the sign-in goes at once and not after the pause of the newest try (`lastTry`).
 A `bad_request` to an older try counts for nothing, because it says nothing of the call that goes now, and it stays an older one also once the newer try has its answer.
 The same holds for a read that a page has answered, and for one from before the mailbox was left or the list was lost.
 Once a page has settled the newest read and no try of it is out, any other answer to such a read lets the next one go, because the pause belonged to the read that is over.
@@ -660,7 +657,6 @@ An answer to a read from before the mailbox was left or the list was lost ends n
 A read from before the host put a message off is no such one: the next read asks the same.
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
 A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
-A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
 A wait that the service named holds for the service.
 A wait that a page named is that page's mailbox's alone, also where the page itself was dropped: it ends early by a page of another mailbox, or by the answer to a heartbeat, a receipt or a refusal that went out after that page and names another one.
 No live copy ends it and no answer to an older call, since both can speak of a time before the page.
