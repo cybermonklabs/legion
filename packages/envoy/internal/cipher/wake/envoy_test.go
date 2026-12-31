@@ -36,6 +36,8 @@ func (a *accountTokens) Read() (string, error) {
 	return token, nil
 }
 
+func (*accountTokens) Forget() {}
+
 func staticAccount(token string) *accountTokens { return &accountTokens{tokens: []string{token}} }
 
 func listenerClient(t *testing.T) *http.Client {

@@ -191,7 +191,11 @@ export function ThreadList({
             <section aria-label="Resolved" className="space-y-3">
               {resolvedThreads.map((thread) => card(thread))}
             </section>
-          ) : null}
+          ) : (
+            resolvedThreads
+              .filter((thread) => actionFailures.has(thread.key))
+              .map((thread) => card(thread))
+          )}
         </>
       )}
     </div>

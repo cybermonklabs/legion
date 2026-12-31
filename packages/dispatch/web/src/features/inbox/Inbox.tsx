@@ -147,7 +147,7 @@ import {
   useAskAssign,
 } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
-import { focusAnswerField } from "./answer-place";
+import { changeFormIn, focusAnswerField, focusChangeForm } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
@@ -2067,8 +2067,16 @@ function InboxBody({
   /** Change answer's press, on a row of Done (R4): the ask's card opens in its change form with
    *  no page between - the row is selected and its card opens in the reading column, or below
    *  1280 px in the row's reading view. The row keeps the place it had (`keepPlace`). The form
-   *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. */
+   *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. Where
+   *  the form is already open, the press takes the reader into it and leaves its words. */
   const changeAnswer = (answered: AnsweredAsk, pressed: HTMLElement) => {
+    const open = answerChangeUnderWay(answered.id)
+      ? changeFormIn(regionRef.current, answered.id)
+      : null;
+    if (open !== null) {
+      focusChangeForm(open);
+      return;
+    }
     const fromRow = rowAround(pressed);
     changeWatch.start(
       true,
@@ -2090,6 +2098,10 @@ function InboxBody({
               paneRef.current
           )),
     }));
+    const { queryKey } = askThreadQuery(answered.id);
+    if (queryClient.getQueryState(queryKey)?.status === "error") {
+      void queryClient.refetchQueries({ exact: true, queryKey });
+    }
     if (pane) openRow(rowId({ answered, kind: "answered" }));
   };
   const changeOwed = useCallback((press: number) => press > changeSpent.current, []);
@@ -4858,25 +4870,24 @@ function InboxBody({
           <LoadingSkeleton label="Loading your inbox" />
         ) : emptyMessage === undefined ? null : (
           <EmptyState
-            action={
-              emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
-                <Button
-                  onClick={() => {
-                    clearPressed.current = true;
-                    clearFilters();
-                  }}
-                  ref={clearHandOff}
-                >
-                  Clear filters
-                </Button>
-              ) : undefined
-            }
             elementTiming="inbox-content"
             label="Inbox empty state"
             marks={{ [EMPTY_ATTRIBUTE]: "" }}
             message={emptyMessage}
             tabIndex={-1}
-          />
+          >
+            {emptyMessage === NOTHING_MATCHES_FILTERS && clearFilters !== undefined ? (
+              <Button
+                onClick={() => {
+                  clearPressed.current = true;
+                  clearFilters();
+                }}
+                ref={clearHandOff}
+              >
+                Clear filters
+              </Button>
+            ) : undefined}
+          </EmptyState>
         )}
         {doneShowMore}
       </ListFrame>
@@ -5074,10 +5085,11 @@ function InboxBody({
             hidden={mode === "reading" && selectedRow !== undefined}
             nextCursor={threads.nextCursor}
             onNearEnd={threads.showMore}
-            renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
             rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
             rows={drawn[0]?.rows ?? []}
-          />
+          >
+            {(row) => renderRow(ALL_GROUP_KEY, row)}
+          </DismissedWindow>
         ) : (
           <ul className="space-y-3">
             {drawn.flatMap(({ band, rows: visible }, index) =>
@@ -5100,8 +5112,7 @@ function InboxBody({
                   }
                   toggleFold(key);
                 },
-                renderRow: (row) => renderRow(band.key, row),
-                rows: visible,
+                rows: visible.map((row) => renderRow(band.key, row)),
               })
             )}
           </ul>

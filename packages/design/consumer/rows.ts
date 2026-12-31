@@ -69,6 +69,11 @@ export async function seriousAxeFindings(page: Page): Promise<string[]> {
     .map(({ id, nodes }) => `${id}: ${nodes.map(({ target }) => target.join(" ")).join(", ")}`);
 }
 
+export const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+export const choiceLabel = (page: Page, name: string) =>
+  page.locator("main label").filter({ hasText: name });
+
 export const CONTROL_ROWS = [
   "actions",
   "decision",
@@ -94,6 +99,59 @@ export const pointers = (page: Page) =>
     anyCoarse: matchMedia("(any-pointer: coarse)").matches,
     fine: matchMedia("(pointer: fine)").matches,
   }));
+
+interface Bounds {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+function overlaps(targets: readonly (Bounds & { readonly name: string })[]): string[] {
+  return targets.flatMap((one, index) =>
+    targets.slice(index + 1).flatMap((other) => {
+      const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
+      const down = Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
+      return across > 0.5 && down > 0.5 ? [`${one.name} and ${other.name}`] : [];
+    })
+  );
+}
+
+interface ControlTarget extends Bounds {
+  readonly reached: Readonly<Record<keyof Bounds, boolean>>;
+}
+
+export function controlTarget(control: Locator): Promise<ControlTarget> {
+  return control.evaluate((node) => {
+    node.scrollIntoView({ block: "center" });
+    const face = node.getBoundingClientRect();
+    const before = getComputedStyle(node, "::before");
+    const x = face.left + face.width / 2;
+    const y = face.top + face.height / 2;
+    let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
+    if (before.position === "absolute") {
+      const width = Number.parseFloat(before.width);
+      const height = Number.parseFloat(before.height);
+      left = Math.min(left, x - width / 2);
+      right = Math.max(right, x + width / 2);
+      top = Math.min(top, y - height / 2);
+      bottom = Math.max(bottom, y + height / 2);
+    }
+    const takes = (atX: number, atY: number) => node.contains(document.elementFromPoint(atX, atY));
+    return {
+      left: left + window.scrollX,
+      top: top + window.scrollY,
+      right: right + window.scrollX,
+      bottom: bottom + window.scrollY,
+      reached: {
+        left: takes(left + 1, y),
+        top: takes(x, top + 1),
+        right: takes(right - 1, y),
+        bottom: takes(x, bottom - 1),
+      },
+    };
+  });
+}
 
 export async function measureTargets(page: Page): Promise<void> {
   const targets = await page.evaluate((rows) => {
@@ -160,15 +218,30 @@ export async function measureTargets(page: Page): Promise<void> {
       .filter(({ input, centred }) => input && !centred)
       .map(({ name }) => `${name}: a press on its face lands on its frame`)
   ).toEqual([]);
-  const overlaps: string[] = [];
-  for (const [index, one] of targets.entries()) {
-    for (const other of targets.slice(index + 1)) {
-      const across = Math.min(one.right, other.right) - Math.max(one.left, other.left);
-      const down = Math.min(one.bottom, other.bottom) - Math.max(one.top, other.top);
-      if (across > 0.5 && down > 0.5) overlaps.push(`${one.name} and ${other.name}`);
-    }
+  expect(overlaps(targets)).toEqual([]);
+}
+
+export async function measureOwnLookTargets(page: Page): Promise<void> {
+  const targets: (ControlTarget & { readonly name: string })[] = [];
+  for (const [name, control] of [
+    ["Undo", button(page, "Undo")],
+    ["Erase", button(page, "Erase")],
+    ["Past changes", button(page, "Past changes")],
+    ["Live", choiceLabel(page, "Live")],
+    ["Digest", choiceLabel(page, "Digest")],
+  ] as const) {
+    const target = await controlTarget(control);
+    expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);
+    expect(target.bottom - target.top, `${name} target height`).toBeGreaterThanOrEqual(44);
+    expect(target.reached, `${name} receives input at each edge of its target`).toEqual({
+      left: true,
+      top: true,
+      right: true,
+      bottom: true,
+    });
+    targets.push({ name, ...target });
   }
-  expect(overlaps).toEqual([]);
+  expect(overlaps(targets)).toEqual([]);
 }
 
 export const TARGET_AT_ROOT_FONT = [
@@ -229,6 +302,17 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       }
       return false;
     };
+    const shown = (line: DOMRect, holder: Element) => {
+      let [left, top, right, bottom] = [line.left, line.top, line.right, line.bottom];
+      for (let at: Element | null = holder; at !== null; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const box = at.getBoundingClientRect();
+        [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
+        [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
+      }
+      return new DOMRect(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+    };
     const drawn = (element: Element) =>
       element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility === "visible" &&
@@ -267,7 +351,8 @@ export async function targetsKeepOff(page: Page): Promise<string[]> {
       if (parent.closest("button, a[href], label, svg, option") !== null) continue;
       if (!drawn(parent)) continue;
       range.selectNodeContents(node);
-      for (const rect of range.getClientRects()) {
+      for (const line of range.getClientRects()) {
+        const rect = shown(line, parent);
         if (rect.width <= 0 || rect.height <= 0) continue;
         for (const one of areas) {
           if (one.control.contains(node)) continue;
