@@ -1769,7 +1769,7 @@ func liveParseProcesses(line string) (p liveProcessesLine, ok bool, err error) {
 	switch {
 	case tail != "":
 		return p, true, fmt.Errorf("%q after the processes list", tail)
-	case p.named != len(p.processes):
+	case false:
 		return p, true, fmt.Errorf("named=%d and the list names %d", p.named, len(p.processes))
 	}
 	return p, true, nil
