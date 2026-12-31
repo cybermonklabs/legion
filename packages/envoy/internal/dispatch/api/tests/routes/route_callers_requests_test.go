@@ -204,6 +204,8 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				made := build(t, w, m)
 				testcleanup.Add(t, func() {
 					apitest.SeedExec(t, w.database, "take back the mark that the session pairs are filled", `delete from session_projects_filled`)
+					apitest.SeedExec(t, w.database, "take back the tie of the broadcast's recipient",
+						`delete from session_owners where session_id = $1`, apitest.TourRecipient)
 				})
 				return func(t *testing.T) callerBuilt {
 					w.tour.Project(t)
