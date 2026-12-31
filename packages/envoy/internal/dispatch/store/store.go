@@ -123,6 +123,9 @@ type openOptions struct {
 	sizes               PoolSizes
 	leaseCallers        *LeaseCallers
 	idleSessionEnded    func(EndedSession)
+	applicationName     string
+	hasApplicationName  bool
+	noStatementTimeout  bool
 	locking             pgmigrate.Locking
 	indexBuildBudget    time.Duration
 	hasIndexBuildBudget bool
@@ -154,6 +157,26 @@ func WithLocking(locking pgmigrate.Locking) OpenOption {
 // sitting idle in a transaction. A process reads that at its next statement on the connection.
 func WithIdleSessionEnded(ended func(EndedSession)) OpenOption {
 	return func(options *openOptions) { options.idleSessionEnded = ended }
+}
+
+// WithApplicationName selects the root connection identity after DSN, environment and service
+// expansion, which each separate pool puts before its own name (separateConfig). An empty value
+// clears that identity, and each separate pool then goes by its own name alone.
+func WithApplicationName(application string) OpenOption {
+	return func(options *openOptions) {
+		options.applicationName = application
+		options.hasApplicationName = true
+	}
+}
+
+// WithNoStatementTimeout sets statement_timeout to 0 in the root connection's startup parameters
+// after DSN, environment and service expansion, in place of the role's default and of any spelling
+// of the setting the supplied configuration carries. A separate pool that sends a statement_timeout
+// of its own keeps it.
+func WithNoStatementTimeout() OpenOption {
+	return func(options *openOptions) {
+		options.noStatementTimeout = true
+	}
 }
 
 // WithDecorator opens the pool under decorators, as NewPool does.
@@ -224,6 +247,12 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
+	}
+	if options.hasApplicationName {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "application_name", options.applicationName)
+	}
+	if options.noStatementTimeout {
+		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "statement_timeout", "0")
 	}
 	config.ConnConfig.Tracer = withFailedPreparationCleanup(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning

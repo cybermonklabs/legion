@@ -216,18 +216,30 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   person's own prefix of a Cloud Storage bucket, whose stored value names the account, the bucket
   and the domain of its people:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com", "bucket": "<bucket>", "domain": "<domain>"}`
-  ([Concepts](/legion/broker/concepts/#a-persons-user-data)). When you delete an
-  `azure-login` secret, also delete the federated credential that trusts its subject,
+  ([Concepts](/legion/broker/concepts/#a-persons-user-data)). Use `slack-login` for a rotating Slack
+  login, whose stored value names the client, Slack's token endpoint and the refresh token that
+  starts the login's chain:
+  `{"client_id": "<client id>", "token_url": "https://slack.com/api/oauth.v2.user.access", "refresh_token": "xoxe-…"}`;
+  the broker releases the access token alone, and only once the deployment sets
+  `BROKER_SLACK_CHAIN_KMS_KEY`
+  ([Concepts](/legion/broker/concepts/#requests-and-grants)). Use `google-session` for a signed
+  assertion that names the session, for Google Workload Identity Federation, whose stored value names
+  the Cloud KMS key version that signs it and the accounts each service may assert
+  ([Concepts](/legion/broker/concepts/#google-session-grants)). A `google-session` secret is
+  `--tier agent` alone, and releases nothing until the deployment binds it to that key version in
+  `BROKER_GOOGLE_SESSION_SECRETS`, an administrator's setting ([Operate](/legion/broker/operate/)).
+  When you delete an `azure-login` secret, also delete the federated credential that trusts its subject,
   `system:serviceaccount:cipher-azure:<NAME>`, unless you mean to make a secret of that name again:
   a secret made later with that name mints the same subject, so it signs in wherever that subject
   is still trusted. An `anthropic-federation`
   secret is `--tier human` alone, a person approves every release of it (the model judge decides
   none, whatever the profiles file says), and its federation rule's `token_lifetime_seconds` must be
   3600 or less, or the broker refuses its tokens. A `google-service-account`, an
-  `anthropic-federation` and a `userdata` secret are an administrator's to write and to set a new
-  value for, not a self-service step, even for the person who owns one: which account the broker
-  mints for is the deployment's choice, bound to the secret's name in
-  `BROKER_SERVICE_ACCOUNT_SECRETS`, and a secret the deployment has bound to nothing releases no
+  `anthropic-federation`, a `userdata` and a `google-session` secret are an administrator's to write
+  and to set a new value for, not a self-service step, even for the person who owns one: which
+  account the broker mints for, or which key version signs, is the deployment's choice, bound to the
+  secret's name in `BROKER_SERVICE_ACCOUNT_SECRETS` or, for `google-session`,
+  `BROKER_GOOGLE_SESSION_SECRETS`, and a secret the deployment has bound to nothing releases no
   token at all, however good its value. Ask whoever runs your deployment to create it and bind it.
   Use `none`, or omit the flag, for a stored secret. A type needs a broker that reads the `type`
   tag: against an earlier one, whose settings name no `secret_type_tag`, `create --type`, `set`
@@ -354,9 +366,9 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   `allow`, and refuses it otherwise (`proxy-narrowed-profiles`). A profile's own `allow` is refused
   unless its source carries this tag, so taking a narrowing away needs a change of the file and a
   change of the tag. `retag --proxy-narrowed none` removes it.
-- **`--max-grant`** is optional, except with `--admin true`, `--type google-service-account` and
-  `--type anthropic-federation`, where each needs it, of an hour or less. It is the longest
-  `--ttl` a request for this secret may use.
+- **`--max-grant`** is optional, except with `--admin true`, `--type google-service-account`,
+  `--type google-session` and `--type anthropic-federation`, where each needs it, of an hour or
+  less. It is the longest `--ttl` a request for this secret may use.
   It must be a duration of at least one second.
 - **`--default-grant session`** is optional. A request with no `--ttl` for secrets that all carry it
   gets a grant that lasts until its session ends, instead of the default: 15 minutes when any
@@ -736,8 +748,8 @@ as it was. A retag that names `none` beside another change is refused before it 
 So is a retag that would leave a `github-app` secret without `--github-owners`, as the broker would
 then refuse to serve it, one that names `--github-owners` on a secret of another type, one that
 names `--scopes` on a secret of another type, and one that would leave an `admin`,
-`google-service-account` or `anthropic-federation` secret without a `--max-grant` of an hour or
-less.
+`google-service-account`, `google-session` or `anthropic-federation` secret without a `--max-grant`
+of an hour or less.
 Run the removal and the other change as two retags:
 
 ```console
