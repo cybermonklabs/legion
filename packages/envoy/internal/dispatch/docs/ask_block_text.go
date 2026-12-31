@@ -89,7 +89,7 @@ func (s *Service) SetAskBlockText(
 			return nil
 		}
 	}
-	err := s.applyLiveOperation(ctx, artifactID, actor, options, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, options, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
@@ -185,7 +185,7 @@ func (s *Service) SetAskBlockText(
 			updateErr = pmdoc.Update(transaction, fragment, next)
 		})
 		return updateErr
-	})
+	}))
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		var unrepresentable *ErrAskBlockUnrepresentable
 		if errors.As(err, &unrepresentable) {

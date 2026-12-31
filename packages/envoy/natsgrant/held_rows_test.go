@@ -315,11 +315,17 @@ func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 	}
 	contextID, otherContext := strings.Repeat("0", 64), strings.Repeat("1", 64)
 	alone := "NativeSession(ses_a, " + contextID + ")"
-	own := []string{alone + ": envoy.catchup.v1.heartbeat.session.ses_a." + contextID}
+	own := []string{
+		alone + ": envoy.catchup.v1.heartbeat.session.ses_a." + contextID,
+		alone + ": envoy.catchup.v1.list.session.ses_a." + contextID,
+		alone + ": envoy.catchup.v1.mail.session.ses_a." + contextID,
+		alone + ": envoy.catchup.v1.receipt.session.ses_a." + contextID,
+		alone + ": envoy.catchup.v1.refuse.session.ses_a." + contextID,
+	}
 	require.Equal(t, own, catchupPublishers(natslayout.Layout{}, nil, grantTable(t), nil))
 	for _, row := range []struct{ name, holder, subject string }{
 		{"any verb", alone, "*.session.ses_a." + contextID},
-		{"a verb that it has not", alone, "mail.session.ses_a." + contextID},
+		{"a verb that it has not", alone, "read.session.ses_a." + contextID},
 		{"another session", alone, "heartbeat.session.ses_b." + contextID},
 		{"any session", alone, "heartbeat.session.*." + contextID},
 		{"its own id under another context", alone, "heartbeat.session.ses_a." + otherContext},
