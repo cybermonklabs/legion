@@ -1201,14 +1201,20 @@ func TestOrdinaryAdmissionReadsKeepTheirWakeWhenRetried(t *testing.T) {
 		rig := newNativeIssueReconcileRig(t)
 		rig.leaveUnread(t)
 		todo := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" })
-		hint := intake.IssueHint{Issue: todo.Key, Revision: todo.Seq, Reload: true}
-		done := make(chan error, 1)
-		if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
-			t.Fatal("the issue worker refused the ordinary reload")
+		rig.client.mu.Lock()
+		rig.client.logErrs = map[string]error{todo.Key: errors.New("the fixture cannot read the running root's history")}
+		rig.client.mu.Unlock()
+		rig.w.wakeTaskAdmission(todo.Key)
+		rig.w.reconcileOwed(t.Context())
+		if !rig.w.taskIssues.owesRetry() {
+			t.Fatal("the ordinary read did not owe a reload of the running root")
 		}
-		if err := testwait.Receive(t, "the issue worker's ordinary reload", done); err != nil {
-			t.Fatalf("the worker could not check the root's history: %v", err)
-		}
+		rig.client.mu.Lock()
+		delete(rig.client.logErrs, todo.Key)
+		rig.client.mu.Unlock()
+
+		rig.w.taskIssues.retry(t.Context())
+		testwait.Eventually(t, "the worker's history read to owe another admission listing", rig.w.owesIssueReconcile)
 
 		rig.w.reconcileOwed(t.Context())
 		rig.settleNativeAdmission(t)
