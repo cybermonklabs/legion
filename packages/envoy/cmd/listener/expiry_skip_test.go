@@ -368,7 +368,7 @@ func TestMailThatExpiredBehindASettledMessageIsALossUnlessASavedPositionCoversIt
 	done := func(times int) func(t *testing.T, rig *expiryRig, settled, _ uint64) {
 		return func(t *testing.T, rig *expiryRig, settled, _ uint64) {
 			for range times {
-				_ = rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+				rig.answered(t, settled)
 			}
 		}
 	}
@@ -421,7 +421,7 @@ func TestALossKnownOnlyByTheMessageBeforeItSharesNoKeyWithAnother(t *testing.T) 
 	rig.requireOwed(t, "after the walk", settled, forbidden)
 	access.makePrivate(t, "PRIV")
 	rig.ageOut(t, forbidden)
-	_ = rig.relays.settleAnswered(rig.sessionID, session.ExpiryKey{StreamID: rig.streamID(t), Sequence: settled})
+	rig.answered(t, settled)
 	rig.leave(t)
 	back := expiryReturn{confirms: true}
 	first := rig.comeBack(t, back)
@@ -463,7 +463,7 @@ func TestAMessageAnsweredBesideASettlingWriteIsNoLoss(t *testing.T) {
 							standIn.reply(frames[1], bus.RelayReplyDone)
 							// Its acknowledgement waits for its own write, and that one for the write held here.
 							testwait.Eventually(t, "the listener to take the second answer", func() bool {
-								return rig.relays.answeredExpiry(rig.sessionID, streamID)(second)
+								return rig.relays.answeredExpiry(rig.sessionID, streamID)(session.ExpiryCandidate{Sequence: second})
 							})
 						})
 					}

@@ -431,7 +431,7 @@ func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
 	})
 	const otherProject = "OTHR"
 	apitest.RequireTaken(t, "create the other project",
-		rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": otherProject, "name": otherProject}), http.StatusCreated)
+		rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": otherProject, "name": otherProject}), http.StatusCreated)
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Parent of the change", nil)
 	listed := rig.Issue(t, apitest.PrivateTestProject, "Changed issue of the listed project", nil)
 	other := rig.Issue(t, otherProject, "Changed issue of the other project", nil)
