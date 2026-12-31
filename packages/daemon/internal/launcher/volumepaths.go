@@ -14,6 +14,11 @@ func RoleStateHome(slot string) string {
 	return RoleStateHomeRoot + "/" + slot
 }
 
+// CodegraphBuildLock is the pod's CodeGraph full-build lock, which each role's agent and the warm-up take, so that one
+// full build runs in the pod at a time (packages/daemon/docker/codegraph/codegraph-build-lock.py). It lies beside the
+// roles' state homes, in scratch/state, which the volume trimmer keeps; no role is named .codegraph.
+const CodegraphBuildLock = VolumeRoot + "/scratch/state/.codegraph/build.lock"
+
 type EntryRule string
 
 const (
