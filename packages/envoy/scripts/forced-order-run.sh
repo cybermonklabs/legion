@@ -8,6 +8,14 @@ binaries=$root/$3
 test2json=$root/$4
 matrix=$5
 [[ $matrix != - ]] || matrix=
+subtests=
+if [[ $matrix == */* ]]; then
+  subtests=${matrix#*/}
+  matrix=${matrix%%/*}
+fi
+count=${FORCED_ORDER_COUNT:-1}
+[[ $count =~ ^[1-9][0-9]*$ ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT '$count' is no whole number of 1 or more" >&2; exit 2; }
+[[ $count == 1 || -n $subtests ]] || { echo "forced-order-run.sh: FORCED_ORDER_COUNT $count repeats only a matrix case of the form <test>/<subtest pattern>, and the matrix argument '$5' is none" >&2; exit 2; }
 shift 5
 [ "$#" -gt 0 ] || { echo "forced-order-run.sh: no packages to run" >&2; exit 2; }
 events_dir=${TEST_UNDECLARED_OUTPUTS_DIR:-$TEST_TMPDIR}
@@ -30,24 +38,25 @@ list_tests() (
 )
 
 run_case() {
-  local path=$1 binary=$2 name=$3 events status=0
+  local path=$1 binary=$2 name=$3 subtests=${4:-} count=${5:-1} events status=0
   events=$(mktemp "$events_dir/$name.XXXXXX.jsonl")
   (
     cd "$root/$module/$path" || exit
     "$test2json" -t -p "$import_prefix/$path" "$binary" \
-      -test.paniconexit0 -test.v=test2json -test.count=1 \
-      -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}$"
+      -test.paniconexit0 -test.v=test2json -test.count="$count" \
+      -test.timeout "${GO_TEST_TIMEOUT:-10m}" -test.run "^${name}\$${subtests:+/$subtests}"
   ) >"$events" || status=$?
   jq -j '.Output // empty' "$events"
   if (( status != 0 )); then
     echo "FAIL $import_prefix/$path (test process exited $status)" >&2
     return "$status"
   fi
-  if ! jq -es --arg name "$name" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
-    any(.[]; .Test == $name and
-      (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))
+  if ! jq -es --arg name "$name" --arg subtests "$subtests" --argjson count "$count" --arg may_skip " ${FORCED_ORDER_MAY_SKIP:-} " '
+    ([.[] | select(.Test == $name and
+      (.Action == "pass" or (.Action == "skip" and ($may_skip | contains(" " + $name + " ")))))] | length >= $count) and
+    ($subtests == "" or ([.[] | select(.Action == "pass" and ((.Test // "") | startswith($name + "/")))] | length >= $count))
   ' "$events" >/dev/null; then
-    echo "FAIL $import_prefix/$path ($name did not pass)" >&2
+    echo "FAIL $import_prefix/$path ($name did not pass $count time(s)${subtests:+ with a subtest that matches $subtests})" >&2
     return 1
   fi
   echo "ok $import_prefix/$path"
@@ -67,10 +76,12 @@ for package; do
     if [[ -n $matrix ]]; then
       if [[ $name == "$matrix" ]]; then
         matrix_found=1
-      elif (( shard != 0 )) || [[ -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
+        run_case "$path" "$binary" "$name" "$subtests" "$count" || failed=1
+      elif (( shard != 0 )) || [[ -n $subtests || -n ${FORCED_ORDER_INTAKE_R3_TREATMENT:-} ]]; then
         continue
+      else
+        run_case "$path" "$binary" "$name" || failed=1
       fi
-      run_case "$path" "$binary" "$name" || failed=1
     else
       index=$seen
       seen=$((seen + 1))

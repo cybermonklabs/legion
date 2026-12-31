@@ -13,6 +13,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -528,7 +529,9 @@ func TestAStandbyDecisionGivesBackNothingPastItsHandOverBound(t *testing.T) {
 		item, _ := relaying.storeEvent(t, agent)
 		items = append(items, item)
 	}
-	requireFrames(t, standIn.receive(t, held), items...)
+	first := standIn.receive(t, 1)
+	standIn.reply(first[0], bus.RelayReplyReceived)
+	requireFrames(t, append(first, standIn.receive(t, held-1)...), items...)
 	awaitAckState(t, relaying.consumers, sessionID, held, 0)
 	naked := watchConsumerNaks(t, relaying, sessionID)
 
@@ -565,7 +568,7 @@ func logRecordTime(t *testing.T, record map[string]any) time.Time {
 }
 
 type heldTakeKV struct {
-	natsgo.KeyValue
+	jetstream.KeyValue
 	reached chan struct{}
 	release chan struct{}
 	held    sync.Once
@@ -582,21 +585,21 @@ func (k *heldTakeKV) hold() {
 // Release lets the held take go on.
 func (k *heldTakeKV) Release() { k.let.Do(func() { close(k.release) }) }
 
-func (k *heldTakeKV) Create(key string, value []byte) (uint64, error) {
+func (k *heldTakeKV) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
 	k.hold()
-	return k.KeyValue.Create(key, value)
+	return k.KeyValue.Create(ctx, key, value, opts...)
 }
 
-func (k *heldTakeKV) Update(key string, value []byte, last uint64) (uint64, error) {
+func (k *heldTakeKV) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	k.hold()
-	return k.KeyValue.Update(key, value, last)
+	return k.KeyValue.Update(ctx, key, value, last)
 }
 
 func holdTake(t *testing.T, rig *receiverRig) *heldTakeKV {
 	t.Helper()
 	kv := rig.lease.kv
-	held := &heldTakeKV{KeyValue: kv.Legacy(), reached: make(chan struct{}), release: make(chan struct{})}
-	rig.lease.kv = bus.NewKeyValue(held, kv.WatchHandle(), kv.Streams())
+	held := &heldTakeKV{KeyValue: kv.WatchHandle(), reached: make(chan struct{}), release: make(chan struct{})}
+	rig.lease.kv = bus.NewKeyValue(kv.Legacy(), held, kv.Streams())
 	t.Cleanup(held.Release)
 	return held
 }

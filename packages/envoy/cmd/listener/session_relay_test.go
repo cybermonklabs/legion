@@ -3002,7 +3002,9 @@ func TestARelayWhoseFramePublishFailedOnItsConnectionBeforeItLostTheSessionStill
 		}
 	}
 	rig.relays.setOwned(endlessTerm())
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), first)
+	frames := standIn.collect(t, 1, 10*time.Second)
+	requireFrames(t, frames, first)
+	standIn.reply(frames[0], bus.RelayReplyReceived)
 	testwait.Receive(t, "the relay of session "+sessionID+" to reach its second frame's publish", reached)
 	awaitAckState(t, rig.consumers, sessionID, 2, 0)
 
@@ -3127,7 +3129,9 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 		},
 		handedOver: func() time.Duration { return time.Minute },
 	})
-	requireFrames(t, standIn.collect(t, 1, 10*time.Second), stored)
+	frames := standIn.collect(t, 1, 10*time.Second)
+	requireFrames(t, frames, stored)
+	standIn.reply(frames[0], bus.RelayReplyReceived)
 	awaitAckState(t, observer, sessionID, 1, 0)
 
 	testwait.Until(t, "the relay of session "+sessionID+" to wait in its pull for its next message", func() (string, bool) {
@@ -3175,7 +3179,7 @@ func TestARelayWhosePullEndedAtItsBoundWhileItsConnectionWasDownHandsOverWholeAf
 		t.Fatalf("%d records report a whole hand-over of session %s, want exactly 1:\n%s", len(reports), sessionID, logs)
 	}
 	if returned, ok := reports[0]["returned"].(float64); !ok || returned != 1 {
-		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 1, the frame the stand-in left unanswered:\n%v", sessionID, reports[0]["returned"], reports[0])
+		t.Fatalf("the hand-over line of session %s counts returned %#v, want the number 1, the frame the stand-in took with a receipt and never settled:\n%v", sessionID, reports[0]["returned"], reports[0])
 	}
 }
 
@@ -3527,11 +3531,15 @@ func TestATermThatComesBackRestartsASessionOnlyOnceItsStoppedRunHandedBack(t *te
 	})
 }
 
-func holdReplies(t *testing.T, rig *relayRig) (arrived, reading <-chan struct{}, letGo func()) {
+func holdReplies(t *testing.T, rig *relayRig, passing int32) (arrived, reading <-chan struct{}, letGo func()) {
 	t.Helper()
 	first, waiting, let := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var arriving, reached, letting sync.Once
+	var passed atomic.Int32
 	rig.relays.beforeReply = func() {
+		if passed.Add(1) <= passing {
+			return
+		}
 		arriving.Do(func() { close(first) })
 		<-let
 	}
@@ -3545,7 +3553,7 @@ func TestARelayReadsAnAnswerHeldUnreadBeforeItPausesOnTheReceiptWait(t *testing.
 	t.Parallel()
 	rig, fake := newRelayRigOnFakeClock(t)
 	sessionID := "ses_relay_unread_wait_" + id.New()
-	arrived, reading, letGo := holdReplies(t, rig)
+	arrived, reading, letGo := holdReplies(t, rig, 0)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	now := fake.Now()
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -3569,7 +3577,7 @@ func TestARelayReadsAnAnswerHeldUnreadBeforeItHandsItsFramesBack(t *testing.T) {
 	t.Parallel()
 	rig, _ := newRelayRigOnFakeClock(t)
 	sessionID := "ses_relay_unread_handback_" + id.New()
-	arrived, reading, letGo := holdReplies(t, rig)
+	arrived, reading, letGo := holdReplies(t, rig, 0)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
@@ -4633,14 +4641,16 @@ func TestARelayStoppedPastItsLeaseGivesBackNothingAndOneStoppedInsideItGivesBack
 			held, _, term := heldLongLease(t, leaseClock)
 			sessionID := "ses_hand_back_bound_" + id.New()
 
-			naked := watchConsumerNaks(t, rig, sessionID)
-
-			startSessionStandIn(t, rig.url, sessionID, nil)
+			standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 			rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
-			_, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
-			_, secondSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+			warm, warmSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 			reached := make(chan struct{}, 1)
-			rig.relays.publish = func(ctx context.Context, _ *natsgo.Msg, _ bus.ConsumerBound) error {
+			var armed atomic.Bool
+			realPublish := rig.relays.delivery.consumers.Publish
+			rig.relays.publish = func(ctx context.Context, msg *natsgo.Msg, bound bus.ConsumerBound) error {
+				if !armed.Load() {
+					return realPublish(ctx, msg, bound)
+				}
 				select {
 				case reached <- struct{}{}:
 				default:
@@ -4653,8 +4663,16 @@ func TestARelayStoppedPastItsLeaseGivesBackNothingAndOneStoppedInsideItGivesBack
 				untilLoss:  func() time.Duration { return held.UntilLoss(term) },
 				handedOver: func() time.Duration { return held.UntilHandedOver(term) },
 			})
+			warmed := standIn.receive(t, 1)
+			requireFrames(t, warmed, warm)
+			standIn.reply(warmed[0], bus.RelayReplyDone)
+			awaitAckState(t, rig.consumers, sessionID, 0, warmSeq)
+			naked := watchConsumerNaks(t, rig, sessionID)
+			armed.Store(true)
+			_, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+			_, secondSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 			testwait.Receive(t, "the relay of session "+sessionID+" to reach its first frame's publish", reached)
-			awaitAckState(t, rig.consumers, sessionID, 2, 0)
+			awaitAckState(t, rig.consumers, sessionID, 2, warmSeq)
 			if err := rig.relays.delivery.consumers.ReadDelivered(testwait.Context(t)); err != nil {
 				t.Fatalf("read what the server delivered to the session-consumer connection: %v", err)
 			}
@@ -4882,7 +4900,7 @@ func relayAnswersOnceTheSessionLeft(t *testing.T, answered, prefix, why string, 
 	var arrived, reading <-chan struct{}
 	letReplies := func() {}
 	if answered == "handing over" {
-		arrived, reading, letReplies = holdReplies(t, rig)
+		arrived, reading, letReplies = holdReplies(t, rig, 1)
 	}
 	var armed atomic.Bool
 	reached, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -4909,7 +4927,9 @@ func relayAnswersOnceTheSessionLeft(t *testing.T, answered, prefix, why string, 
 		item, seq := rig.storeEvent(t, agent)
 		items, seqs = append(items, item), append(seqs, seq)
 	}
-	frames := standIn.receive(t, 3)
+	frames := standIn.receive(t, 1)
+	standIn.reply(frames[0], bus.RelayReplyReceived)
+	frames = append(frames, standIn.receive(t, 2)...)
 	requireFrames(t, frames, items...)
 	awaitAckState(t, rig.consumers, sessionID, 3, 0)
 	answer := func() {

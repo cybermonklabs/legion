@@ -2869,6 +2869,17 @@ func newListenerDeliveryHarnessAt(t *testing.T, client *bus.Client, now func() t
 
 func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
+	return newListenerDeliveryHarnessLedger(t, client, interests, now, stores, testDeliveryLedger(t, client.Conn, "test-machine", "boot-test"), sessionOptions...)
+}
+
+func newEdgeListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
+	ledger, _ := newDeliveryLedger(nil, "test-machine", deliveryHandlingLimit)
+	return newListenerDeliveryHarnessLedger(t, client, client.Conn, nil, nil, ledger, sessionOptions...)
+}
+
+func newListenerDeliveryHarnessLedger(t *testing.T, client *bus.Client, interests *natsgo.Conn, now func() time.Time, stores []store.OpenOption, ledger dedupe.Ledger, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
+	t.Helper()
 	sessionClock := clocktest.New(time.Now())
 	if now == nil {
 		now = sessionClock.Now
@@ -2904,7 +2915,7 @@ func newListenerDeliveryHarnessOver(t *testing.T, client *bus.Client, interests 
 		registry:              registry,
 		sessions:              sessions,
 		machineID:             "test-machine",
-		ledger:                testDeliveryLedger(t, client.Conn, "test-machine", "boot-test"),
+		ledger:                ledger,
 		logger:                logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)),
 		messagesReceived:      met.NewCounter("test_messages_received", "test"),
 		messagesDelivered:     met.NewCounter("test_messages_delivered", "test"),

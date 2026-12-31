@@ -36,8 +36,8 @@ const (
 // as its first delivery, and the old pod sends no pull request to the consumer the next owner
 // recreated and publishes no acknowledgement to it, though a registration of the session reaches
 // the old pod after the take-over, as the plugin's heartbeat does, and its term's end then reaches
-// its relays. The session answers none of its frames here, so any acknowledgement the old pod
-// published would be a nak of its hand-back (sessionRelays.handOverLeft).
+// its relays. The session answers only the first frame of each pull, with a receipt that acknowledges
+// nothing, so any acknowledgement the old pod published would be a nak of its hand-back (sessionRelays.handOverLeft).
 //
 // The old pod holds 16 frames under its receive term (oldPodTakesTerm). The take-over passes its
 // term's end without telling it (outlive): its term's context stays live, as a pod cut off from its
@@ -145,7 +145,9 @@ func (r *oldPodRig) holdsFrames(t *testing.T) (stored []uint64, outlive func(), 
 		_, seq := r.old.storeEvent(t, contracts.LegacyAgentSubject(r.sessionID))
 		stored = append(stored, seq)
 	}
-	for i, frame := range r.standIn.receive(t, oldPodFrames) {
+	first := r.standIn.receive(t, 1)
+	r.standIn.reply(first[0], bus.RelayReplyReceived)
+	for i, frame := range append(first, r.standIn.receive(t, oldPodFrames-1)...) {
 		if frame.seq != stored[i] || frame.listener() != r.old.relays.inbox {
 			t.Fatalf("frame %d was seq %d from %s, want seq %d from the old pod at %s", i+1, frame.seq, frame.listener(), stored[i], r.old.relays.inbox)
 		}
@@ -231,6 +233,9 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
 				t.Fatalf("frame %d after the take-over was seq %d from %s, want seq %d from the old pod at %s", i+1, frame.seq, frame.listener(), want, old.relays.inbox)
 			}
 			withHeldRelayFrame(t, old, frame, func(*relayFrame) {})
+			if i == 0 {
+				standIn.reply(frame, bus.RelayReplyReceived)
+			}
 			rePulledSeqs = append(rePulledSeqs, strconv.FormatUint(frame.seq, 10))
 		}
 	}
@@ -278,6 +283,9 @@ func oldPodLivesOnPastTheTakeOver(t *testing.T, row oldPodOrder) {
 			continue
 		}
 		back = append(back, frame)
+		if len(back) == 1 {
+			standIn.reply(frame, bus.RelayReplyReceived)
+		}
 	}
 	if lateAcks != nil {
 		late := hooks.Events(testnats.ClientPublish, testnats.After(afterTakeOver),
@@ -356,6 +364,9 @@ func oldPodsHandBackHeldPastItsLossDeadline(t *testing.T) {
 			t.Fatalf("the session took seq %d from %s after the take-over, want every frame from the next owner at %s", frame.seq, frame.listener(), next.relays.inbox)
 		}
 		back = append(back, frame)
+		if len(back) == 1 {
+			standIn.reply(frame, bus.RelayReplyReceived)
+		}
 	}
 
 	acks := "$JS.ACK." + bus.Stream + "." + consumer + "."

@@ -31,9 +31,9 @@ import (
 // ack floor, once each, in stream order and under the same event ids, and the session takes nothing
 // from the old pod.
 //
-// Each row holds the old pod's relay at its first frame's publish (sessionRelays.publish), cuts
-// the session-consumer link, and lets the publish go on into its wait for the connection, which
-// the goroutines' traces show (framePublishWaitsForItsConnection). It then ends the term, or lets
+// Each row has the session answer a warm-up message, after which the pull asks for more than one,
+// holds the old pod's relay at its next frame's publish (sessionRelays.publish), cuts the link, and
+// lets the publish wait for the connection (framePublishWaitsForItsConnection). It then ends the term, or lets
 // its loss deadline pass, with the run's own context live, since the relay loop has not cancelled
 // the run, and only then brings the link back. A publish that waited on the run's context alone
 // sent the frame from the old pod once the link was back, past its term's end or its loss
@@ -112,14 +112,20 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 
 	sessionID := "ses_frame_fence_" + id.New()
 	var nextListener atomic.Pointer[string]
+	var warmEvent atomic.Pointer[string]
 	standIn := startSessionStandIn(t, url, sessionID, func(frame relayedFrame) []string {
 		if next := nextListener.Load(); next != nil && frame.listener() == *next {
+			return answerDone(frame)
+		}
+		if warm := warmEvent.Load(); warm != nil && frame.item.EventID == *warm {
 			return answerDone(frame)
 		}
 		return nil
 	})
 	old.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	agent := contracts.LegacyAgentSubject(sessionID)
+	warm, warmSeq := old.storeEvent(t, agent)
+	warmEvent.Store(&warm.EventID)
 	first, firstSeq := old.storeEvent(t, agent)
 	second, _ := old.storeEvent(t, agent)
 
@@ -139,8 +145,9 @@ func frameSentOnlyInItsTerm(t *testing.T, c frameFenceCase) {
 	}
 
 	old.relays.setOwned(c.term)
+	requireFrames(t, standIn.receive(t, 1), warm)
 	testwait.Receive(t, "the relay of session "+sessionID+" to reach its first frame's publish", reached)
-	awaitAckState(t, old.consumers, sessionID, 2, 0)
+	awaitAckState(t, old.consumers, sessionID, 2, warmSeq)
 
 	conn := consumersClient.Connection()
 	link.Cut()

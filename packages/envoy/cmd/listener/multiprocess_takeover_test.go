@@ -666,7 +666,7 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	publisher := mpConnectPublisher(t, uri)
 
 	stop := publisher.every(100*time.Millisecond, sessions...)
-	mpEventually(t, 10*time.Second, "the first messages to arrive", func() bool { return len(publisher.all()) >= 20 })
+	mpEventually(t, 10*time.Second, "the first messages to arrive", func() bool { return len(publisher.all()) >= 10 })
 	var heal func()
 	cut := publisher.quiesce(t, serving, func() { heal = a.relay.cutConnection(mpReceiveConnection(a.instance)) })
 	t.Cleanup(func() { heal() })
@@ -682,20 +682,17 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 	}
 	t.Logf("%s logged %s", a.instance, released)
 	var violation string
-	if testwait.Holds(20*time.Second, mpPoll, func() bool {
+	for held := time.Now().Add(20 * time.Second); violation == "" && time.Now().Before(held); testwait.Pause(mpPoll) {
 		record := publisher.stored(t, bus.ListenerStateBucket, bus.ListenerLeaseKey(mpMachine))
 		if record["holder"] != b.instance || record["released"] == true {
 			violation = fmt.Sprintf("%s into the cut the lease record names %v (released %v), want %s holding it",
 				time.Since(cut).Round(time.Millisecond), record["holder"], record["released"], b.instance)
-			return true
-		}
-		if a.active() {
+		} else if a.active() {
 			_, body := a.health()
 			violation = fmt.Sprintf("%s into the cut %s reports itself active again: %v", time.Since(cut).Round(time.Millisecond), a.instance, body)
-			return true
 		}
-		return false
-	}) {
+	}
+	if violation != "" {
 		t.Fatal(violation)
 	}
 	stop()
@@ -710,8 +707,10 @@ func TestTwoPodsReceiveConnectionLostHandsOverWithin15s(t *testing.T) {
 		b.instance, taken.Round(time.Millisecond), a.instance, first.Sub(cut).Round(time.Millisecond), len(messages))
 
 	heal()
+	healed := time.Now()
 	mpWaitStandby(t, a, 30*time.Second)
-	serving.requireOnceFor(t, messages, mpQuiet)
+	t.Logf("%s answered standby %s after the heal", a.instance, time.Since(healed).Round(time.Millisecond))
+	serving.requireOnceFor(t, messages, max(mpPoll, mpQuiet-time.Since(healed)))
 	watch.requireServed(t, cut)
 }
 

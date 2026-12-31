@@ -106,7 +106,9 @@ func (rig *besideRig) holderFrame(t *testing.T, within time.Duration) time.Time 
 	}
 }
 
-// A lease holder whose term must settle - here one that took a dead holder's record - subscribes
+const deadSubscribedHolderRecord = `{"holder":"pod-dead","boot":"0123456789abcdef","subscribed":true}`
+
+// A lease holder whose term must settle - here one that took a dead subscriber's record - subscribes
 // beside a push binding it finds rather than waiting it out (durableReceiver.serve), and that
 // binding can be a pod that delivers without a lease, whose relays act on the session consumers
 // until its join stands it by and for the hand-over bound that decision gives them
@@ -143,7 +145,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 	t.Run("the joining race", func(t *testing.T) {
 		const machineID = "box-beside-joining"
 		rig := startBesideRig(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, deadSubscribedHolderRecord)
 		take := holdTake(t, rig.a)
 		joinRigLease(rig.a)
 		testwait.Receive(t, "pod-a's take of the dead holder's record", take.reached)
@@ -169,7 +171,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 	t.Run("no pod standing by", func(t *testing.T) {
 		const machineID = "box-beside-never"
 		rig := startBesideRig(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, deadSubscribedHolderRecord)
 		acquired := rig.startHolder(t)
 		sent := rig.holderFrame(t, 10*time.Second)
 		limit := rig.b.lease.besideCap()
@@ -182,7 +184,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 	t.Run("a holder that received before the join read the bucket", func(t *testing.T) {
 		const machineID = "box-beside-late"
 		rig := startBesideRig(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, deadSubscribedHolderRecord)
 		rig.startHolder(t)
 		rig.b.awaitRecord(t, "pod-b's, subscribed", func(record leaseRecord) bool { return record.Holder == "pod-b" && record.Subscribed })
 		joinRigLease(rig.a)
@@ -196,7 +198,7 @@ func TestASettlingHolderBesideAPodWithoutALeaseRestartsItsRelaysOnlyOnceThatPodC
 		const machineID = "box-beside-second"
 		rig := startBesideRig(t, machineID)
 		c, relaysC := rig.startWaitingPod(t, machineID)
-		putLeaseRecord(t, rig.url, machineID, deadHolderRecord)
+		putLeaseRecord(t, rig.url, machineID, deadSubscribedHolderRecord)
 		take := holdTake(t, rig.a)
 		joinRigLease(rig.a)
 		testwait.Receive(t, "pod-a's take of the dead holder's record", take.reached)

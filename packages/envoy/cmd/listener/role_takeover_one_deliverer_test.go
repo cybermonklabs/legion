@@ -271,7 +271,7 @@ func TestTheRelaySaysItCopiedARoleMessageOnlyWhereItStoredTheCopy(t *testing.T) 
 				}
 			}
 			before := len(storedEnvelopes(t, harness.client, bus.KeptRoleSubject(role)))
-			relays := &sessionRelays{cfg: cfg, logger: cfg.logger}
+			relays := &sessionRelays{cfg: cfg, logger: cfg.logger, term: endlessTerm()}
 			msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject(reader), Data: marshalListenerEnvelope(t, item),
 				StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
 			taken := relays.takeOverCheckedFrame(ctx, reader, "stream-1", msg, checkedStoredFrame(t, msg.Subject, msg.Data), nil)
