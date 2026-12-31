@@ -2814,7 +2814,8 @@ func (m *sessionRelays) edgeJudges(sessionID string, judge func(projects []strin
 	narrowing := false
 	if m.sessions != nil {
 		var names bool
-		if names, narrowing = entryNames(m.sessions, sessionID, projects); !names {
+		entry, _ := m.sessions.Get(sessionID)
+		if names, narrowing = entryNames(m.sessions, entry, projects); !names {
 			return frameGivesBack()
 		}
 	}
