@@ -477,7 +477,6 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	if err := resolveDestinations(ctx, deps, events); err != nil {
 		return batchResult{}, err
 	}
-	observeAcceptedControllerFeeds(ctx, deps, events)
 	resolveRoleHolders(ctx, deps, events)
 	planMentionCopyOrder(ctx, deps, events)
 	chains := planChains(events)
