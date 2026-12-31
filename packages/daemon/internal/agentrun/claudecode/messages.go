@@ -25,22 +25,24 @@ const (
 )
 
 type turn struct {
-	model  string
-	cost   float64
-	status int
-	result *result
+	model     string
+	cost      float64
+	status    int
+	exhausted bool
+	result    *result
 }
 
 type result struct {
-	Cost    float64  `json:"total_cost_usd"`
-	Failed  bool     `json:"is_error"`
-	Status  int      `json:"api_error_status"`
-	Subtype string   `json:"subtype"`
-	Text    string   `json:"result"`
-	Errors  []string `json:"errors"`
-	ID      string   `json:"uuid"`
-	Origin  origin   `json:"origin"`
-	Prompts []string `json:"user_message_uuids"`
+	Cost           float64  `json:"total_cost_usd"`
+	Failed         bool     `json:"is_error"`
+	Status         int      `json:"api_error_status"`
+	TerminalReason string   `json:"terminal_reason"`
+	Subtype        string   `json:"subtype"`
+	Text           string   `json:"result"`
+	Errors         []string `json:"errors"`
+	ID             string   `json:"uuid"`
+	Origin         origin   `json:"origin"`
+	Prompts        []string `json:"user_message_uuids"`
 }
 
 var ownWork = []string{"task-notification", "peer", "coordinator", "observer", "observer-activity"}
@@ -104,11 +106,13 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		Message json.RawMessage `json:"message"`
 	}
 	var message struct {
-		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		State   string `json:"state"`
-		Command string `json:"command_uuid"`
-		Status  int    `json:"error_status"`
+		Type       string `json:"type"`
+		Subtype    string `json:"subtype"`
+		State      string `json:"state"`
+		Command    string `json:"command_uuid"`
+		Status     int    `json:"error_status"`
+		Attempt    int    `json:"attempt"`
+		MaxRetries int    `json:"max_retries"`
 	}
 	if json.Unmarshal(params, &raw) != nil || json.Unmarshal(raw.Message, &message) != nil {
 		return agentrun.Signal{}
@@ -125,6 +129,7 @@ func (c *Claude) Extension(method string, params json.RawMessage) agentrun.Signa
 		return agentrun.Signal{Took: message.Command}
 	case message.Subtype == "api_retry":
 		c.turn.status = message.Status
+		c.turn.exhausted = message.Type == "system" && message.Attempt > 0 && message.Attempt == message.MaxRetries
 	case message.Type == "result":
 		var ended result
 		if json.Unmarshal(raw.Message, &ended) != nil {
@@ -213,6 +218,9 @@ func (t turn) failure(failure error) journal.TurnError {
 	if status != 0 {
 		read.Code = strconv.Itoa(status)
 		read.Retryable = helps(status)
+		read.ProviderCode = t.result != nil && t.result.Failed &&
+			(t.result.Status != 0 || t.exhausted && t.result.TerminalReason == "api_error") &&
+			status >= 100 && status <= 599
 	}
 	return read
 }

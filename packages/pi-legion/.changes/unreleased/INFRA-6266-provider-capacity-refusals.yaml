@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Legion plugin reports HTTP 429 and 529 provider capacity refusals to the daemon, including refusals that Oh My Pi retries.
+time: 2026-12-31T06:43:52Z
+custom:
+  Issue: INFRA-6266

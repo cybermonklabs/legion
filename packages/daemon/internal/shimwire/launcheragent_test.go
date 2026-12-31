@@ -134,6 +134,23 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 	}
 }
 
+func TestALauncherTurnEndRoundTripsItsProviderCode(t *testing.T) {
+	t.Parallel()
+	const line = `{"type":"launcher_turn_ended","id":"end-3","generation":9,"session":"ses_1","end":{"turn":"turn-3","number":3,"reason":"failed","at":"2026-12-29T07:00:00Z",` +
+		`"error":{"code":"529","message":"overloaded","providerCode":true}}}`
+	frame, err := Decode([]byte(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != line {
+		t.Fatalf("the round trip produced %s, want %s", got, line)
+	}
+}
+
 func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 	order := func(change func(*LauncherStart)) error {
 		frame := agentOrder()

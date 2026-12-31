@@ -32,18 +32,21 @@ type Pacer struct {
 	now     func() time.Time
 	at      func(time.Time, func())
 
-	mu      sync.Mutex
-	boot    int64
-	queues  [2][]*Place
-	run     int
-	seq     uint64
-	turns   int
-	pending time.Time
-	held    bool
+	mu       sync.Mutex
+	boot     int64
+	queues   [2][]*Place
+	run      int
+	seq      uint64
+	turns    int
+	pending  time.Time
+	held     bool
+	timer    uint64
+	draining bool
+	capacity capacityState
 }
 
 func NewPacer(l *Limiter, now func() time.Time, at func(time.Time, func())) *Pacer {
-	return &Pacer{limiter: l, now: now, at: at}
+	return &Pacer{limiter: l, now: now, at: at, capacity: capacityState{ordering: make(chan struct{}, 1)}}
 }
 
 func (p *Pacer) SetBoot(boot int64) {
@@ -207,7 +210,7 @@ func (p *Pacer) join(q Queue, kept *KeptPlace) *Place {
 		pl.boot, pl.turnBoot, pl.seq, pl.joinedAt, pl.joined = p.boot, p.boot, p.seq, now, p.turns
 	}
 	p.enqueue(pl)
-	if p.held {
+	if p.held || p.capacity.hold != nil {
 		p.wait(pl)
 		p.mu.Unlock()
 		return pl
@@ -218,11 +221,12 @@ func (p *Pacer) join(q Queue, kept *KeptPlace) *Place {
 		p.mu.Unlock()
 		return pl
 	}
-	p.pending, p.held = turn, true
+	p.held = true
+	arm := p.schedule(turn)
 	p.wait(pl)
 	p.mu.Unlock()
 
-	p.at(turn, p.turn)
+	arm()
 	return pl
 }
 
@@ -246,7 +250,11 @@ func (p *Pacer) wait(pl *Place) {
 }
 
 func (p *Pacer) dueAfter(turns int) time.Time {
-	return p.pending.Add(time.Duration(turns) * p.limiter.Pace())
+	pace := p.limiter.Pace()
+	if p.capacity.hold != nil || p.draining {
+		pace = p.limiter.Interval()
+	}
+	return p.pending.Add(time.Duration(turns) * pace)
 }
 
 func (p *Pacer) letOut(pl *Place, now time.Time, turns int, late time.Duration) {
@@ -265,30 +273,71 @@ func (p *Pacer) letOut(pl *Place, now time.Time, turns int, late time.Duration) 
 	}
 }
 
-func (p *Pacer) turn() {
+func (p *Pacer) schedule(at time.Time) func() {
+	p.pending = at
+	p.timer++
+	timer := p.timer
+	return func() { p.at(at, func() { p.turn(timer) }) }
+}
+
+func (p *Pacer) turn(timer uint64) {
+	p.mu.Lock()
+	if timer != p.timer {
+		p.mu.Unlock()
+		return
+	}
 	now := p.now().Round(0)
+	pl := p.head()
+	notify := false
+	if p.capacity.hold != nil {
+		if now.Before(p.pending) {
+			arm := p.schedule(p.pending)
+			p.mu.Unlock()
+			arm()
+			return
+		}
+		p.capacity.hold = nil
+		p.capacity.pruneRefusals(now)
+		notify = p.capacity.note(p.capacity.ended)
+		p.draining = pl != nil
+		if pl == nil {
+			p.limiter.resumeAfterHold(p.capacity.since, now)
+		}
+	}
+
 	var (
 		release func(Let)
 		let     Let
-		next    time.Time
-		arm     bool
+		arm     func()
 	)
-
-	p.mu.Lock()
+	if pl != nil || (p.held && !p.draining) {
+		p.turns++
+	}
 	p.held = false
-	p.turns++
-	if pl := p.head(); pl != nil {
+	if pl != nil {
+		if p.draining {
+			p.limiter.spendWithoutBurst(now)
+		}
 		p.letOut(pl, now, p.turns-pl.joined, now.Sub(p.pending))
 		release, let, pl.release = pl.release, pl.let, nil
 	}
-	if len(p.queues[First])+len(p.queues[Second]) > 0 {
-		next = p.limiter.Reserve(now)
-		p.pending, p.held, arm = next, true, true
+	if p.head() != nil {
+		p.held = true
+		if p.draining {
+			arm = p.schedule(now.Add(p.limiter.Interval()))
+		} else {
+			arm = p.schedule(p.limiter.Reserve(now))
+		}
+	} else {
+		p.draining = false
 	}
 	p.mu.Unlock()
 
-	if arm {
-		p.at(next, p.turn)
+	if arm != nil {
+		arm()
+	}
+	if notify {
+		p.notifyCapacityEvents()
 	}
 	if release != nil {
 		release(let)

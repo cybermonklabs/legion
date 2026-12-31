@@ -175,10 +175,25 @@ type TurnOutcomeResponse struct {
 }
 
 type ActivityRequest struct {
-	ClaimToken Token           `json:"claimToken"`
-	SessionID  string          `json:"sessionId"`
-	Secret     string          `json:"secret"`
-	Activity   SessionActivity `json:"activity"`
+	ClaimToken           Token             `json:"claimToken,omitempty"`
+	SessionID            string            `json:"sessionId,omitempty"`
+	Secret               string            `json:"secret,omitempty"`
+	BootToken            string            `json:"bootToken,omitempty"`
+	Generation           uint64            `json:"generation,omitempty"`
+	Activity             SessionActivity   `json:"activity,omitzero"`
+	CapacityRefusalCount uint64            `json:"capacityRefusalCount,omitempty"`
+	CapacityRefusals     []CapacityRefusal `json:"capacityRefusals,omitzero"`
+}
+
+const (
+	MaxCapacityRefusals   = 8
+	CapacityRefusalWindow = time.Minute
+)
+
+type CapacityRefusal struct {
+	Ordinal uint64 `json:"ordinal"`
+	Status  int    `json:"status"`
+	AgeMS   *int64 `json:"ageMs"`
 }
 
 type SessionActivity struct {

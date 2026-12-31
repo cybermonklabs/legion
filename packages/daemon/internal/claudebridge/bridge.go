@@ -145,6 +145,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	b := &bridge{cfg: cfg, ctx: ctx, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.reports = startTurnReports(cfg, b.log)
+	defer b.reports.stopCapacityRefusals()
 	stop := make(chan struct{})
 	defer close(stop)
 	b.toShim = newOutput("the shim", cfg.Stdout, stop, b.log)
@@ -611,6 +612,7 @@ func (b *bridge) fromClaude(line []byte) {
 		State            string          `json:"state"`
 		TerminalReason   string          `json:"terminal_reason"`
 		APIErrorStatus   json.RawMessage `json:"api_error_status"`
+		RetryErrorStatus json.RawMessage `json:"error_status"`
 		Model            string          `json:"model"`
 		Response         struct {
 			RequestID string `json:"request_id"`
@@ -631,6 +633,8 @@ func (b *bridge) fromClaude(line []byte) {
 	case "system":
 		if head.Subtype == "init" {
 			b.systemInit(head.Model, decoded[[]string](head.UserMessageUUIDs))
+		} else if head.Subtype == "api_retry" {
+			b.reports.capacityRefused(decoded[string](head.UUID), decoded[int](head.RetryErrorStatus))
 		}
 	case "command_lifecycle":
 		b.commandLifecycle(head.CommandUUID, head.State)
@@ -641,7 +645,7 @@ func (b *bridge) fromClaude(line []byte) {
 	case "control_response":
 		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
 	case "result":
-		b.result(resultLine{
+		res := resultLine{
 			subtype:        head.Subtype,
 			isError:        head.IsError,
 			errors:         head.Errors,
@@ -650,7 +654,11 @@ func (b *bridge) fromClaude(line []byte) {
 			users:          decoded[[]string](head.UserMessageUUIDs),
 			numTurns:       decoded[int](head.NumTurns),
 			user:           decoded[string](head.UserMessageUUID),
-		})
+		}
+		if providerFailed(res) {
+			b.reports.capacityRefused(decoded[string](head.UUID), res.httpStatus)
+		}
+		b.result(res)
 	}
 }
 

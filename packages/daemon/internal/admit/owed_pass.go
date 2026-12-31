@@ -32,6 +32,11 @@ func (a *Admission) UseOwedPassTimer(timer OwedPassTimer) {
 	a.owedTimer = timer
 }
 
+// RetryProviderCapacityAdmissions schedules the ordinary pass after the provider hold ends.
+func (a *Admission) RetryProviderCapacityAdmissions() {
+	a.oweDebt(true, true)
+}
+
 func (a *Admission) OwedPasses() (owed, paid uint64, last PassReport) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

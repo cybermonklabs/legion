@@ -72,9 +72,7 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
-		check := func() (int64, error) {
-			return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
-		}
+		check := func() (int64, error) { return w.checkTaskGrant(ctx, client, r) }
 		if !r.MoveToActive || r.LocalRevision > r.Revision {
 			return check()
 		}
@@ -87,6 +85,8 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 			Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
 				var err error
 				revision, err = check()
+				// A deferred sender cannot establish that another sender of the same
+				// reservation has not crossed the network boundary.
 				return revision == 0 && err == nil, err
 			},
 			DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
@@ -94,6 +94,34 @@ func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispa
 		return revision, errors.Join(err, cleanupErr)
 	})
 	return nil
+}
+
+func (w *workflowRuntime) checkTaskGrant(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	if !r.MoveToActive {
+		return w.sendTaskGrant(ctx, client, r)
+	}
+	var revision int64
+	err := store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		pause, found, err := store.OpenOrLastPauseTx(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return err
+		}
+		if found && !pause.Ended() {
+			return &store.AlreadyPausedError{Standing: pause}
+		}
+		revision, err = w.sendTaskGrant(ctx, client, r)
+		return err
+	})
+	return revision, err
+}
+
+func (w *workflowRuntime) sendTaskGrant(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	release, ok := w.admission.BeginProviderAdmission()
+	if !ok {
+		return 0, admit.ErrTaskGrantCapacityHeld
+	}
+	defer release()
+	return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
 }
 
 func (w *workflowRuntime) useRankWake() {

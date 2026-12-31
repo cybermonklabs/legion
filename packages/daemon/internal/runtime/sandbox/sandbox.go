@@ -421,6 +421,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	}
 	r.launchers = newLaunchers(opts.LeakCheckSetting, opts.LeakCheck, opts.KeptPodStart, opts.MemoryGuardKilled,
 		opts.ControllerMemoryGuardKilled, opts.VolumeReported, opts.AgentRuns, r.log)
+	r.launchers.Now = r.now
 	r.launchers.Reported = r.launcherReported
 	r.Agents = r.launchers.Agents()
 	r.podShapes = podShapes(r)

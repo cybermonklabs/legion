@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -445,6 +447,7 @@ type Deps struct {
 	WorkingCopy             func(ctx context.Context, c Claim, d Delivery) (task string, news []byte, err error)
 	TreeClosable            func(ctx context.Context, c Claim) (bool, error)
 	ClaimActivity           func(ctx context.Context, token claim.Token, generation uint64) (ActivityReport, bool, error)
+	CapacityReceipt         func(ctx context.Context, token claim.Token, generation, ordinal uint64) (previous uint64, err error)
 	PluginContract          int
 	PluginRelaunchable      bool
 	NoPluginInstall         func(c Claim) bool
@@ -614,6 +617,7 @@ type Machine struct {
 	carryPending          bool
 	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
+	capacityReports       capacityReports
 	sendAsked             func()
 	askFirst              bool
 	restoredTurn          bool
@@ -1766,6 +1770,93 @@ func (m *Machine) Claim() Claim {
 		return copyClaim(m.Published())
 	}
 	return m.current()
+}
+
+type capacityReports struct {
+	generation uint64
+	count      uint64
+	ordinal    uint64
+}
+
+type CapacityObservation struct {
+	Status int
+	At     time.Time
+}
+
+// CapacityRefusalCount returns the latest authenticated count for the current launch.
+func (m *Machine) CapacityRefusalCount() uint64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.capacityReports.generation != m.claim.Generation || m.claim.State == StateQueued || IsGone(m.claim.State) {
+		return 0
+	}
+	return m.capacityReports.count
+}
+
+// TakeCapacityRefusals checks the launch again under the claim lock and takes each recent refusal once.
+func (m *Machine) TakeCapacityRefusals(ctx context.Context, req claim.ActivityRequest, received time.Time) ([]CapacityObservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.rereadWait(); err != nil {
+		return nil, err
+	}
+	c := m.claim
+	if c.Generation != req.Generation || c.State == StateQueued || IsGone(c.State) ||
+		m.processGone || !c.ProcessEndedAt().IsZero() {
+		return nil, claim.StaleGeneration
+	}
+	if req.BootToken != "" {
+		if subtle.ConstantTimeCompare(c.BootTokenHash, HashBootToken(req.BootToken)) != 1 {
+			return nil, claim.InvalidBootToken
+		}
+	} else {
+		hash := sha256.Sum256([]byte(req.Secret))
+		if !c.HoldsSession(req.SessionID) || subtle.ConstantTimeCompare(c.CapabilityHash, hash[:]) != 1 {
+			return nil, claim.InvalidSecret
+		}
+	}
+
+	kept := &m.capacityReports
+	if kept.generation != req.Generation {
+		*kept = capacityReports{generation: req.Generation}
+	}
+	kept.count = max(kept.count, req.CapacityRefusalCount)
+	refusals := slices.Clone(req.CapacityRefusals)
+	slices.SortStableFunc(refusals, func(a, b claim.CapacityRefusal) int {
+		return cmp.Compare(a.Ordinal, b.Ordinal)
+	})
+	recent := refusals[:0]
+	through := kept.ordinal
+	for _, refusal := range refusals {
+		if refusal.Ordinal <= through || *refusal.AgeMS > claim.CapacityRefusalWindow.Milliseconds() {
+			continue
+		}
+		recent = append(recent, refusal)
+		through = refusal.Ordinal
+	}
+	if len(recent) == 0 {
+		return nil, nil
+	}
+	if m.deps.CapacityReceipt == nil {
+		return nil, errors.New("the daemon has no store to record a capacity refusal")
+	}
+	writing, cancel := m.bounded(ctx)
+	defer cancel()
+	previous, err := m.deps.CapacityReceipt(writing, c.Token, req.Generation, through)
+	if err != nil {
+		return nil, err
+	}
+	kept.ordinal = max(previous, through)
+	var accepted []CapacityObservation
+	for _, refusal := range recent {
+		if refusal.Ordinal > previous {
+			accepted = append(accepted, CapacityObservation{
+				Status: refusal.Status,
+				At:     received.Add(-time.Duration(*refusal.AgeMS) * time.Millisecond),
+			})
+		}
+	}
+	return accepted, nil
 }
 
 // SendReportReturn tells only the session still working under the report's process launch.

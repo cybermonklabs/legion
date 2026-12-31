@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -43,6 +44,7 @@ type taskwayRuns struct {
 	post        func(claim.Token, supervise.Event) bool
 	log         *slog.Logger
 	recorder    taskwayRunRecorder
+	capacity    func(string, int, time.Time, time.Time)
 	reports     *savedReports
 	now         func() time.Time
 	launches    taskwayLaunchReader
@@ -214,6 +216,12 @@ func (t *taskwayRuns) serve(agents *taskway.Agents, runs *taskway.Registry, post
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.agents, t.runs, t.post, t.recorder, t.now, t.log = agents, runs, post, recorder, now, log
+}
+
+func (t *taskwayRuns) reportCapacityRefusals(report func(string, int, time.Time, time.Time)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.capacity = report
 }
 
 func (t *taskwayRuns) sends(reports savedReports) {
@@ -450,20 +458,28 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
 	return shimwire.LauncherStartTaskAnswer{}, false
 }
 
-func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded) error {
+func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded, received time.Time, current bool) error {
 	t.mu.RLock()
-	runs, recorder, now, log, shorten := t.runs, t.recorder, t.now, t.log, t.shorten
+	runs, recorder, log, shorten := t.runs, t.recorder, t.log, t.shorten
+	capacity := t.capacity
 	t.mu.RUnlock()
-	if runs == nil || recorder == nil || now == nil {
+	if runs == nil || recorder == nil {
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
 	}
 	run, ordered := runs.AgentRun(token)
 	if !ordered || run.PodUID != podUID {
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
-	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
+	saved, err := recorder.SaveTurnEnd(ctx, token, ended, received)
 	if err != nil {
 		return err
+	}
+	end := ended.End
+	if status := end.Error.CapacityStatus(); saved && capacity != nil && current &&
+		end.Reason == launcherwire.EndReasonFailed && status != 0 {
+		if live, ok := runs.AgentRun(token); ok && live.PodUID == podUID && live.Generation == ended.Generation {
+			capacity(string(token), status, end.At, received)
+		}
 	}
 	if shorten != nil {
 		shorten(token)

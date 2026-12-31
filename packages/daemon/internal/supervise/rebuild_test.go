@@ -362,6 +362,7 @@ var rebuildFields = map[string]string{
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
 	"answering":             "kept: the early answer of the decision HandleAnswering runs, set and cleared by that decision's handle",
 	"turnOutcomeFailed":     "kept: HandleTurnOutcome reads it and clears it after the rebuild",
+	"capacityReports":       "kept: a rebuild leaves the watermark of refusals already given to this daemon's in-memory hold",
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
@@ -1526,5 +1527,49 @@ func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
 	}
 	if n := h.m.rereadDropped[kindOf(StreamTurnEnd{})]; n != 0 {
 		t.Fatalf("the read owed dropped %d turn ends; a numbered end is held for the read, not dropped", n)
+	}
+}
+
+func TestEachNewCapacityRefusalOfAClaimReachesTheHoldOnce(t *testing.T) {
+	t.Parallel()
+	const boot = "capacity-launch"
+	var ordinal uint64
+	writeErr := errors.New("the receipt write was refused")
+	m := &Machine{
+		claim: Claim{Generation: 7, State: StateLaunching, BootTokenHash: HashBootToken(boot)},
+		deps: Deps{CapacityReceipt: func(_ context.Context, _ claim.Token, generation, received uint64) (uint64, error) {
+			if generation != 7 {
+				t.Fatalf("recorded capacity for generation %d, want 7", generation)
+			}
+			if writeErr != nil {
+				return 0, writeErr
+			}
+			previous := ordinal
+			ordinal = max(ordinal, received)
+			return previous, nil
+		}},
+	}
+	received := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	req := claim.ActivityRequest{Generation: 7, BootToken: boot, CapacityRefusalCount: 2,
+		CapacityRefusals: []claim.CapacityRefusal{
+			{Ordinal: 2, Status: 529, AgeMS: new(int64(25))},
+			{Ordinal: 1, Status: 429, AgeMS: new(int64(50))},
+		},
+	}
+	want := []CapacityObservation{{Status: 429, At: received.Add(-50 * time.Millisecond)},
+		{Status: 529, At: received.Add(-25 * time.Millisecond)}}
+	if got, err := m.TakeCapacityRefusals(t.Context(), req, received); !errors.Is(err, writeErr) || len(got) != 0 {
+		t.Fatalf("refused receipt write returned refusals %+v, error %v", got, err)
+	}
+	writeErr = nil
+	if got, err := m.TakeCapacityRefusals(t.Context(), req, received); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("received refusals %+v, error %v, want %+v", got, err, want)
+	}
+	if got, err := m.TakeCapacityRefusals(t.Context(), req, received); err != nil || len(got) != 0 || m.CapacityRefusalCount() != 2 {
+		t.Fatalf("replay returned refusals %+v, error %v, count %d", got, err, m.CapacityRefusalCount())
+	}
+	m.claim.Generation = 8
+	if got, err := m.TakeCapacityRefusals(t.Context(), req, received); !errors.Is(err, claim.StaleGeneration) || len(got) != 0 || m.CapacityRefusalCount() != 0 {
+		t.Fatalf("stale launch returned refusals %+v, error %v, count %d", got, err, m.CapacityRefusalCount())
 	}
 }

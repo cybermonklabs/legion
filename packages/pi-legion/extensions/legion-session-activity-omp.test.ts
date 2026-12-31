@@ -175,8 +175,8 @@ async function startRolePane(): Promise<RolePane> {
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname === "/legion/v1/claims/activity") {
       const parsed = LegionActivityRequest.safeParse(body);
-      if (parsed.success) reports.push(parsed.data.activity);
-      else malformed.push(JSON.stringify(body));
+      if (!parsed.success) malformed.push(JSON.stringify(body));
+      else if (parsed.data.activity !== undefined) reports.push(parsed.data.activity);
       return new Response(null, { status: 204 });
     }
     if (url.pathname === "/legion/v1/grants") {

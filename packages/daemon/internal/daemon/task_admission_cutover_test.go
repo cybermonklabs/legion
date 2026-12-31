@@ -3,23 +3,31 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"net/http/httptrace"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 func TestTaskAdmissionBootDoesNotResendLegacyWorkerEntry(t *testing.T) {
@@ -111,6 +119,156 @@ func TestTaskAdmissionGrantWakesCurrentIssueAfterCommit(t *testing.T) {
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the post-grant workflow read", "the grant must wake the current issue after its slot commits", woken)
 	if taskAdmissionSlot(t.Context(), t, r, unlabelled) {
 		t.Fatalf("unlabelled issue %s received an admission slot", unlabelled)
+	}
+}
+
+func TestAProviderHoldWaitsForTheCheckedDispatchGrant(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		pacer := wakepace.NewPacer(wakepace.New(8, 1, nil), time.Now, func(time.Time, func()) {})
+		w := workflowRuntime{admission: admit.New(nil, nil, 1, "LEGION", quietLogger())}
+		w.admission.UseProviderCapacityHold(pacer.CapacityHeld, pacer.BeginAdmission)
+		pacer.ReportCapacityRefusal("first", 429, time.Now())
+		pacer.ReportCapacityRefusal("second", 529, time.Now())
+		innerWritten := make(chan struct{})
+		finishDispatch := make(chan struct{})
+		var heldAtDispatch bool
+		client := dispatch.New("https://dispatch.example", 1, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.WroteRequest != nil {
+				trace.WroteRequest(httptrace.WroteRequestInfo{})
+			}
+			close(innerWritten)
+			<-finishDispatch
+			heldAtDispatch = pacer.CapacityHeld()
+			if req.Method != http.MethodPatch || req.URL.Path != "/api/v1/issues/LEGION-1" ||
+				req.Header.Get("Idempotency-Key") != "legion:admission:grant-1" {
+				t.Errorf("Dispatch grant request = %s %s, key %s", req.Method, req.URL, req.Header.Get("Idempotency-Key"))
+			}
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{
+				"Content-Type": {"application/json"}, dispatch.IdempotencyKeyHeader: {req.Header.Get(dispatch.IdempotencyKeyHeader)},
+			},
+				Body: io.NopCloser(strings.NewReader(`{"key":"LEGION-1","status":"in_progress","last_seq":2,"labels":["legion"],"admission_checked":true}`))}, nil
+		}))
+		type checkedGrant struct {
+			revision int64
+			err      error
+		}
+		checked := make(chan checkedGrant, 1)
+		reservation := record.SlotReservation{Slot: record.Slot{Issue: "LEGION-1"}, ID: "grant-1", Revision: 1, MoveToActive: true}
+		go func() {
+			revision, err := w.sendTaskGrant(t.Context(), client, reservation)
+			checked <- checkedGrant{revision, err}
+		}()
+		<-innerWritten
+		reported := make(chan struct{})
+		go func() {
+			pacer.ReportCapacityRefusal("first", 429, time.Now())
+			close(reported)
+		}()
+		synctest.Wait()
+		heldBeforeDispatch := pacer.CapacityHeld()
+		close(finishDispatch)
+		result := <-checked
+		<-reported
+		if heldBeforeDispatch || heldAtDispatch {
+			t.Fatal("provider hold began before the checked Dispatch grant completed")
+		}
+		if result.err != nil || result.revision != 2 || !pacer.CapacityHeld() {
+			t.Fatalf("checked grant = %+v, hold active = %t", result, pacer.CapacityHeld())
+		}
+	})
+}
+
+func TestProviderCapacityExpiryKeepsThePausedGrantUnsent(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	ctx := t.Context()
+	issue := r.rootAt(r.key(1), phase.Admitted)
+	r.seedRoot(issue)
+	pool, records := r.st.Pool(), record.NewStore()
+	at := time.Now().UTC()
+	var reservation record.SlotReservation
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		reservation, err = records.ReserveAdmissionSlot(ctx, tx, issue, record.Slot{Issue: issue.Key, AdmittedAt: at}, 1, true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	admission := admit.New(records, nil, 1, r.cfg.Project, quietLogger())
+	var sent []string
+	admission.UseTaskGrantFence(func(_ context.Context, row record.SlotReservation) (int64, error) {
+		sent = append(sent, row.ID)
+		return 0, nil
+	})
+	w := workflowRuntime{pool: pool, records: records, admission: admission, dispatchProject: r.cfg.Project, taskIssues: &taskIssueQueue{}}
+	paused, _, err := r.st.Pause(ctx, store.PauseRequest{
+		Project: r.cfg.Project, By: store.PauseActor{Kind: store.PauseByOperator}, At: at, Reason: "keep the grant unsent",
+		StopRow: func(_ store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
+			t.Fatalf("pause fixture has an unexpected live role: %+v", stop)
+			return store.PauseRow{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.readTaskGrantChecks(ctx); err != nil || len(sent) != 0 {
+		t.Fatalf("the paused expiry sent %v; read error %v", sent, err)
+	}
+	endLegionPause(t, pool, paused.ID, at.Add(time.Second))
+	if _, err := w.readTaskGrantChecks(ctx); err != nil || !slices.Equal(sent, []string{reservation.ID}) {
+		t.Fatalf("after the pause, grant sends %v, want %s on the original reservation; read error %v", sent, reservation.ID, err)
+	}
+}
+
+func TestAPauseAfterPreflightDefersTheCheckedDispatchGrant(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	ctx := t.Context()
+	issue := r.rootAt(r.key(1), phase.Admitted)
+	r.seedRoot(issue)
+	pool, records := r.st.Pool(), record.NewStore()
+	var reservation record.SlotReservation
+	now := time.Now().UTC()
+	if err := store.TransactAdmission(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		reservation, err = records.ReserveAdmissionSlot(ctx, tx, issue, record.Slot{Issue: issue.Key, AdmittedAt: now}, 1, true)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	paused, _, err := r.st.Pause(ctx, store.PauseRequest{
+		Project: r.cfg.Project, By: store.PauseActor{Kind: store.PauseByOperator}, At: now, Reason: "pause after the reservation was read",
+		StopRow: func(_ store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
+			t.Fatalf("pause fixture has an unexpected live role: %+v", stop)
+			return store.PauseRow{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := workflowRuntime{pool: pool, dispatchProject: r.cfg.Project, admission: admit.New(records, nil, 1, r.cfg.Project, quietLogger())}
+	var sent []string
+	client := dispatch.New("https://dispatch.example", 1, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		sent = append(sent, req.Header.Get("Idempotency-Key"))
+		body, err := json.Marshal(map[string]any{"key": issue.Key, "status": "in_progress",
+			"last_seq": 2, "labels": []string{"legion"}, "admission_checked": true})
+		if err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{
+			"Content-Type": {"application/json"}, dispatch.IdempotencyKeyHeader: {req.Header.Get(dispatch.IdempotencyKeyHeader)},
+		},
+			Body: io.NopCloser(strings.NewReader(string(body)))}, nil
+	}))
+	var standing *store.AlreadyPausedError
+	if revision, err := w.checkTaskGrant(ctx, client, reservation); revision != 0 || !errors.As(err, &standing) || len(sent) != 0 {
+		t.Fatalf("the checked grant crossed a late project pause: revision %d, error %v, sent %v", revision, err, sent)
+	}
+	endLegionPause(t, pool, paused.ID, now.Add(time.Second))
+	if revision, err := w.checkTaskGrant(ctx, client, reservation); revision != 2 || err != nil ||
+		!slices.Equal(sent, []string{"legion:admission:" + reservation.ID}) {
+		t.Fatalf("the original checked grant did not issue once after resume: revision %d, error %v, sent %v", revision, err, sent)
 	}
 }
 

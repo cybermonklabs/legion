@@ -86,6 +86,7 @@ import {
   CAPABILITY_TICK_MS,
   createCapabilitySchedule,
 } from "../src/capability-schedule";
+import { createCapacityRefusalReporter } from "../src/capacity-refusals";
 import { createClaimSession } from "../src/claim-session";
 import { classifySession, requiredEnvironment } from "../src/classify";
 import { controllerProcess } from "../src/controller-process";
@@ -274,6 +275,18 @@ export default function legionExtension(pi: PiApi): void {
 
   const activityPeriodMs = sessionActivityPeriodMs(process.env, logger);
   const mayLogActivityFailure = createFailureLogGate(Date.now);
+  const mayLogCapacityFailure = createFailureLogGate(Date.now);
+  const capacityRefusals = createCapacityRefusalReporter({
+    send: (request, signal) => roleDaemon().activity(request, { signal }),
+    failed: (claim, error) => {
+      if (mayLogCapacityFailure(claim.claimToken)) {
+        logger.warn("legion: this launch's capacity refusals did not reach the daemon", {
+          issue: claim.issue,
+          error: messageFor(error),
+        });
+      }
+    },
+  });
   let lastActivity: SessionActivityReport | undefined;
   let betweenTurnsOpen = false;
   const reportActivity = async (
@@ -602,6 +615,8 @@ export default function legionExtension(pi: PiApi): void {
         if (paneContext !== undefined) {
           void reportActivity(paneContext, { turnEnd: false });
         }
+        const claim = paneClaim();
+        if (claim !== undefined) void capacityRefusals.report(claim);
       }, activityPeriodMs);
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
       if (capabilityClaim !== undefined) {
@@ -979,8 +994,10 @@ export default function legionExtension(pi: PiApi): void {
       closedWithNoPass,
     });
     const outcome = turnOutcomes.report(sessionID, event);
+    const claim = subagent ? undefined : claimSession.capability(sessionID);
     await Promise.all([
       outcome,
+      claim === undefined ? undefined : capacityRefusals.observe(claim, event),
       closedWithNoPass ? endClosedTurn(turnOutcomes.runReply(), context) : undefined,
     ]);
   });
