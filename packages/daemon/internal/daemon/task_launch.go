@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -479,10 +480,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			name = string(podSlot)
 		}
 	} else {
-		var err error
-		if tree, err = w.bootStore.IssueTree(ctx, issue); err != nil {
+		placed, err := w.bootStore.IssueTree(ctx, issue)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
+		tree = placed
 	}
 	mayLaunch := func(ctx context.Context) (bool, error) {
 		if afterClose {
