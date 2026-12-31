@@ -338,6 +338,53 @@ func TestKeeperKeepsAnUnfencedWriteUntilItsCheckpointIsAcknowledged(t *testing.T
 	}
 }
 
+func TestKeeperReportsALauncherThatKeptTheFenceAndNoRecords(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn, _ := connectWithTables(t)
+	files := keeperFiles
+	files.Sources = KeeperSourcesPath(files.Transcript)
+	const listed = "{\"session\":\"source\",\"complete\":true,\"sources\":[]}\n"
+	sources := func(KeeperFiles, KeeperRow) KeeperSourceEvidence {
+		return KeeperSourceEvidence{KeeperRow: KeeperRow{Content: []byte(listed)}, Comparison: KeeperTranscriptCovered}
+	}
+	open := func(generation uint64, owner string) KeeperOpening {
+		t.Helper()
+		opened, err := AcquireKeeper(ctx, conn, opening(generation, owner), files, nil, sources)
+		if err != nil {
+			t.Fatalf("acquire generation %d: %v", generation, err)
+		}
+		return opened
+	}
+	for generation := range uint64(3) {
+		if state := open(generation+1, "new"); state.Unfenced != nil {
+			t.Fatalf("start %d of a launcher that keeps records reports the unfenced write %+v, want none", generation+1, state.Unfenced)
+		}
+	}
+	old := open(4, "old").KeeperState
+	old.KeepsRecords = false
+	if err := keeperTransaction(ctx, conn, func(p pinned) error { return storeKeeper(ctx, p, old) }); err != nil {
+		t.Fatal(err)
+	}
+	want := UnfencedWrite{ID: "return", PreviousByteLen: old.TranscriptBytes, CurrentByteLen: old.TranscriptBytes}
+	if state := open(5, "return"); state.Unfenced == nil || *state.Unfenced != want {
+		t.Fatalf("the return reports the unfenced write %+v, want %+v", state.Unfenced, want)
+	}
+	again := open(6, "after a crash")
+	if again.Unfenced == nil || *again.Unfenced != want {
+		t.Fatalf("after a crash the unfenced write is %+v, want %+v", again.Unfenced, want)
+	}
+	if list, whole := KeeperSourceLines(again.Rows[files.Sources].Content); !whole || string(list) != listed {
+		t.Fatalf("a return that wrote no unfenced byte left the source list %q, want %q", list, listed)
+	}
+	if err := AcknowledgeKeeperTakeover(ctx, conn, again.Fence, want.ID); err != nil {
+		t.Fatal(err)
+	}
+	if state := open(7, "later"); state.Unfenced != nil {
+		t.Fatalf("an acknowledged return came back: %+v", state.Unfenced)
+	}
+}
+
 func TestKeeperReportsAnOldImagesRowOfATranscriptItNeverBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

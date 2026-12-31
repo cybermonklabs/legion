@@ -7,9 +7,9 @@
  // names this listener and leaves the hub out is judged like any other, although the hub refuses it:
  // the listener alone serves its session, which then keeps its path if the entry names the hub later.
  func (p *Provider) IntrospectServedPathAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
-+	if hub, err := p.introspectAs(ctx, token, p.paths.Hub, func(error) {}, noPath); err != nil || !hub.Active {
-+		return p.introspectAs(ctx, token, reader, func(error) {}, storedPath)
++	if hub, err := p.introspectAs(ctx, token, p.paths.Hub, func(error) {}, noPath, false); err != nil || !hub.Active {
++		return p.introspectAs(ctx, token, reader, func(error) {}, storedPath, false)
 +	}
- 	return p.introspectAs(ctx, token, reader, func(error) {}, servedPath)
+ 	return p.introspectAs(ctx, token, reader, func(error) {}, servedPath, false)
  }
  

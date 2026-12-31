@@ -1,0 +1,15 @@
+# nats-people-late-write-has-a-longer-limit: a late write goes on after its second.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestOnlyAnAnswerThatTakesNothingAwayIsHandedOutBeforeItIsStored/a_full_member_not_held/shared
+# must fail: TestAnswersHandedOutFirstAreWrittenTwoAtATimeAndWaitInABoundedNumber
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -247,6 +247,8 @@
+ type personWrite func(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error)
+ 
+ func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, kindAsOf time.Time, held *bool, asOf time.Time, notHeldUntil *time.Time) (bool, error) {
++	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
++	defer cancel()
+ 	if err := k.turns.Acquire(ctx, 1); err != nil {
+ 		return false, err
+ 	}

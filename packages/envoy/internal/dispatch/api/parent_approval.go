@@ -267,7 +267,7 @@ func (s *server) takeParentApproval(ctx context.Context, key, project string, ac
 		for i, document := range documents {
 			named[i] = document.named()
 		}
-		_, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, tx, named, specform.ActParentApproval)
+		_, err := s.Deps.SpecForm.RefuseSpecForm(ctx, tx, core.HoldTerms(tx), named, specform.ActParentApproval)
 		return parentJudgment{documents: documents}, err
 	}
 	judged, err := docs.UnderWriteSchema(ctx, judge)

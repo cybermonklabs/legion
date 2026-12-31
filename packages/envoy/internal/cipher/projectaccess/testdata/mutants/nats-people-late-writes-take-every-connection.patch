@@ -1,0 +1,14 @@
+# nats-people-late-writes-take-every-connection: every late write goes to the database at once.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAnswersHandedOutFirstAreWrittenTwoAtATimeAndWaitInABoundedNumber
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -80,7 +80,7 @@
+ 	kept := &keeping{
+ 		keeper:           keeper,
+ 		unstored:         semaphore.NewWeighted(maxCached),
+-		turns:            semaphore.NewWeighted(writesAtOnce),
++		turns:            semaphore.NewWeighted(maxCached),
+ 		log:              log,
+ 		unkept:           map[string]unkeptKind{},
+ 		kindRemoveFailed: map[string]struct{}{},

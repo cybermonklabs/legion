@@ -91,7 +91,7 @@ func TestTheGroupDefaultTakesAChangeOfTheTextOfItsRunningTaskAlone(t *testing.T)
 				const otherDocument = "7b2e1d4f-3c8e-4f6b-8d92-4e5f6a7b8c91"
 				id, fact.Plan.ArtifactID, fact.Plan.Version = fmt.Sprintf("plan:%s:%d:%s:3", key, gen, otherDocument), otherDocument, 3
 			}
-			assertPlanRefusal(t, pool, engine, key, gen, id, applyFacts(t, pool, engine)(id, fact), planNotTakenOfB(key), before)
+			assertPlanRefusal(t, pool, engine, key, gen, id, applyFacts(t, pool, engine)(id, fact), defaultGroupPlanRefused(), before)
 		})
 	}
 }

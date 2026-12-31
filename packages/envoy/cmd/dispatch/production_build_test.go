@@ -4,12 +4,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
@@ -71,6 +76,57 @@ func TestTheProductionServerRefusesToStartWithATestSetting(t *testing.T) {
 				t.Errorf("the production server started with %s=1 ended with %d, want 1 and %q:\n%s%s", name, code, want, out, errOut)
 			}
 		})
+	}
+}
+
+func TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy(t *testing.T) {
+	t.Parallel()
+	const manifest = "../../loadtest/cluster/manifests/dispatch.yaml"
+	b, err := os.ReadFile(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{}
+	placeholder := regexp.MustCompile(`__[A-Z_]+__`)
+	for objects := yaml.NewDecoder(bytes.NewReader(b)); ; {
+		var object struct {
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Containers []struct {
+							Name string
+							Env  []struct {
+								Name, Value string
+								ValueFrom   map[string]any `yaml:"valueFrom"`
+							}
+						}
+					}
+				}
+			}
+		}
+		if err := objects.Decode(&object); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			t.Fatalf("%s: %v", manifest, err)
+		}
+		for _, container := range object.Spec.Template.Spec.Containers {
+			if container.Name != "envoy-dispatch" {
+				continue
+			}
+			for _, variable := range container.Env {
+				env[variable.Name] = placeholder.ReplaceAllString(variable.Value, "loadtest")
+				if variable.ValueFrom != nil {
+					env[variable.Name] = strings.Repeat("5e", 32)
+				}
+			}
+		}
+	}
+	if env["DATABASE_URL"] == "" {
+		t.Fatalf("%s gives the envoy-dispatch container no DATABASE_URL: %v", manifest, env)
+	}
+	env["DATABASE_URL"] = "postgres://dispatch@127.0.0.1:5432/dispatch"
+	if code, out, errOut := runProductionBuild(t, env, "config", "check"); code != 0 {
+		t.Errorf("the production build's config check of %s ended with %d, want 0:\n%s%s", manifest, code, out, errOut)
 	}
 }
 

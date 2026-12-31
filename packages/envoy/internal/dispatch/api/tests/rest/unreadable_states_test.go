@@ -79,21 +79,17 @@ type unreadableStateCall struct {
 
 func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core.ApiRouteForTest, tool string, arguments map[string]any,
 	missing string) (unreadableStateCall, string, error) {
-	entry, held := catalogue.Lookup(tool)
-	if !held {
-		return unreadableStateCall{}, "", fmt.Errorf("the catalogue holds no action %s", tool)
+	sent, err := testserver.GoingCallOf(catalogue, tool, arguments, "")
+	if err != nil {
+		return unreadableStateCall{}, "", err
 	}
-	chosen, _, filled := core.ChooseGoingRouteForTest(entry, arguments, "")
-	if !filled {
-		return unreadableStateCall{}, "", fmt.Errorf("no row of %s takes the call", tool)
-	}
-	name := chosen.Method + " " + chosen.Pattern
-	argument := core.GoingRoutePathForTest(&chosen)["id"]
+	name := sent.Route.Method + " " + sent.Route.Pattern
+	argument := core.GoingRoutePathForTest(&sent.Route)["id"]
 	row, _ := arguments[argument].(string)
 	route, mounted := routes[name]
 	hidden := route.HidesRow != nil
 	switch {
-	case len(core.GoingRoutePathForTest(&chosen)) != 1 || argument == "":
+	case len(core.GoingRoutePathForTest(&sent.Route)) != 1 || argument == "":
 		return unreadableStateCall{}, "", fmt.Errorf("%s names its row by no {id} alone", name)
 	case uuid.Validate(row) != nil:
 		return unreadableStateCall{}, "", fmt.Errorf("%s names the row %q, no whole id", name, row)
@@ -104,11 +100,7 @@ func unreadableStateCallAt(catalogue core.GoingCatalogue, routes map[string]core
 	}
 	absent := maps.Clone(arguments)
 	absent[argument] = missing
-	call := unreadableStateCall{route: route, argument: argument, keyed: core.KeyedMethodForTest(route)}
-	var err error
-	if call.row, err = testserver.GoingCallOf(catalogue, tool, arguments, ""); err != nil {
-		return unreadableStateCall{}, "", err
-	}
+	call := unreadableStateCall{route: route, argument: argument, keyed: core.KeyedMethodForTest(route), row: sent}
 	if call.missing, err = testserver.GoingCallOf(catalogue, tool, absent, ""); err != nil {
 		return unreadableStateCall{}, "", err
 	}

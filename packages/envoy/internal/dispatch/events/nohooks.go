@@ -4,7 +4,7 @@ package events
 
 type horizonHooks struct{}
 
-func (horizonHooks) observationBoundaryRead() {}
-func (horizonHooks) observationParked()       {}
-func (horizonHooks) observationStarted()      {}
-func (horizonHooks) ownRunAwaited()           {}
+func (horizonHooks) afterObservationBoundaryForTest() {}
+func (horizonHooks) afterObservationParkedForTest()   {}
+func (horizonHooks) afterObservationStartedForTest()  {}
+func (horizonHooks) beforeOwnRunAwaitedForTest()      {}

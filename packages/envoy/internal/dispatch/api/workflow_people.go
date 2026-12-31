@@ -293,11 +293,8 @@ func (s *server) declareWorkflowWait(writer workflowWaitWriter, input workflowst
 	if ask.State == "resolved" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.AskNotOpen, "the ask was closed before the declaration")
 	}
-	payload := map[string]any{"wait_id": writer.id, "ask_id": input.AskID, "ask_revision": input.AskRevision}
-	if deadline != nil {
-		payload["deadline"] = deadline
-	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(writer.issue).Event("workflow.wait.declared", writer.actor, payload))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitDeclared.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor,
+		model.WorkflowWaitDeclaredEventPayload{WaitID: writer.id, AskID: input.AskID, AskRevision: input.AskRevision, Deadline: deadline}))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}
@@ -346,17 +343,17 @@ func (s *server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}
-	payload := map[string]any{"wait_id": writer.id, "disposition": input.Disposition}
+	payload := model.WorkflowWaitAcknowledgedEventPayload{WaitID: writer.id, Disposition: input.Disposition}
 	if input.DeadlineEvent > 0 {
 		if held.Declared == nil || held.Declared.ID != input.DeadlineEvent || held.Deadline == nil || held.Answered != nil || s.Clock().Now().Before(*held.Deadline) {
 			return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the declaration does not match a due deadline for this wait")
 		}
-		payload["deadline_event_id"] = input.DeadlineEvent
+		payload.DeadlineEventID = input.DeadlineEvent
 	} else {
 		if held.Answered == nil || held.Answered.ID != input.AnswerEvent {
 			return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the answer event does not match the event owed by this wait")
 		}
-		payload["answer_event_id"] = input.AnswerEvent
+		payload.AnswerEventID = input.AnswerEvent
 	}
 	if held.AcknowledgedEventID != nil {
 		if held.Disposition == input.Disposition {
@@ -367,7 +364,7 @@ func (s *server) acknowledgeWorkflowWait(writer workflowWaitWriter, input workfl
 	if !held.Current && input.Disposition != "superseded" {
 		return workflowstore.WorkflowWait{}, nil, core.Errorf(apicode.IssueChanged, "the declaration is no longer current")
 	}
-	event, err := s.AppendEvent(ctx, tx, core.IssueOwner(writer.issue).Event("workflow.wait.acknowledged", writer.actor, payload))
+	event, err := s.AppendEvent(ctx, tx, model.WorkflowWaitAcknowledged.New(core.IssueOwner(writer.issue).Event("", writer.actor, nil), writer.actor, payload))
 	if err != nil {
 		return workflowstore.WorkflowWait{}, nil, err
 	}

@@ -458,12 +458,16 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const eu = within(table).getByRole("button", { name: "Collapse eu" });
   expect(eu).toHaveAttribute("aria-expanded", "true");
+  expect(eu).toHaveTextContent(/^eu$/);
+  expect(eu.querySelector("svg")).toHaveAttribute("data-icon", "chevron-down");
   expect(eu.closest("td")).toHaveAttribute("colspan", "5");
   expect(within(table).getByText("2 deploys")).toBeInTheDocument();
   await user.click(eu);
   expect(listed(table)).toEqual(["d2"]);
   const folded = within(table).getByRole("button", { name: "Expand eu" });
   expect(folded).toHaveAttribute("aria-expanded", "false");
+  expect(folded).toHaveTextContent(/^eu$/);
+  expect(folded.querySelector("svg")).toHaveAttribute("data-icon", "chevron-right");
   await user.click(folded);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 });

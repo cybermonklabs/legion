@@ -3,6 +3,8 @@ package workflowstore
 import (
 	"context"
 	"errors"
+	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -10,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 )
 
 type TaskNeed = model.TaskNeed
@@ -107,6 +110,8 @@ const (
 	IssueDelivery
 	TaskResult
 	TaskDelivery
+	neededTaskResult
+	neededTaskDelivery
 )
 
 // DependencyNode names a milestone on an issue or on one original task occurrence.
@@ -116,9 +121,12 @@ type DependencyNode struct {
 	Milestone DependencyMilestone
 }
 
-// DependencyGraph reads plans and issue links in the transaction that holds the dependency lock.
+// DependencyGraph reads plans and issue links, the issues of one level of a walk together. A need
+// for a task of another issue is resolved in the level that loads that issue, so that the holder
+// is asked for the issue before its plan is read.
 type DependencyGraph struct {
 	q      store.Queryer
+	holder treelocks.Holder
 	issues map[string]*dependencyIssue
 }
 
@@ -129,31 +137,64 @@ type dependencyIssue struct {
 	blockers []string
 }
 
-func NewDependencyGraph(q store.Queryer) *DependencyGraph {
-	return &DependencyGraph{q: q, issues: make(map[string]*dependencyIssue)}
+// NewDependencyGraph answers a graph that asks holder for the issues of a level before it reads
+// them. A nil holder reads without locks.
+func NewDependencyGraph(q store.Queryer, holder treelocks.Holder) *DependencyGraph {
+	return &DependencyGraph{q: q, holder: holder, issues: make(map[string]*dependencyIssue)}
 }
 
-func (g *DependencyGraph) issue(ctx context.Context, key string) (*dependencyIssue, error) {
-	if issue, ok := g.issues[key]; ok {
-		return issue, nil
-	}
-	var issue dependencyIssue
-	err := g.q.QueryRow(ctx, `
-		select coalesce(i.parent_key, ''),
-		       array(select child.key from issues child where child.parent_key = i.key order by child.key),
-		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
-		from issues i where i.key = $1`, key).Scan(&issue.parent, &issue.children, &issue.blockers)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	if err == nil {
-		issue.plan, err = NewestPlan(ctx, g.q, key)
-		if err != nil {
-			return nil, err
+func (g *DependencyGraph) load(ctx context.Context, keys []string) error {
+	loaded := make(map[string]*dependencyIssue)
+	var unread []string
+	for _, key := range keys {
+		if g.issues[key] == nil && loaded[key] == nil {
+			loaded[key] = &dependencyIssue{}
+			unread = append(unread, key)
 		}
 	}
-	g.issues[key] = &issue
-	return &issue, nil
+	if len(unread) == 0 {
+		return nil
+	}
+	if err := g.hold(ctx, unread); err != nil {
+		return err
+	}
+	rows, err := g.q.Query(ctx, `
+		select i.key, coalesce(i.parent_key, ''),
+		       array(select child.key from issues child where child.parent_key = i.key order by child.key),
+		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
+		from issues i where i.key = any($1)`, unread)
+	if err != nil {
+		return err
+	}
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var key string
+		var issue dependencyIssue
+		err := row.Scan(&key, &issue.parent, &issue.children, &issue.blockers)
+		loaded[key] = &issue
+		return key, err
+	})
+	if err != nil {
+		return err
+	}
+	if err := g.hold(ctx, found); err != nil {
+		return err
+	}
+	plans, err := NewestPlans(ctx, g.q, found)
+	if err != nil {
+		return err
+	}
+	for key, plan := range plans {
+		loaded[key].plan = plan
+	}
+	maps.Copy(g.issues, loaded)
+	return nil
+}
+
+func (g *DependencyGraph) hold(ctx context.Context, issues []string) error {
+	if g.holder == nil {
+		return nil
+	}
+	return g.holder.Hold(ctx, issues)
 }
 
 func issueMilestone(issue string, milestone DependencyMilestone) DependencyNode {
@@ -164,11 +205,24 @@ func taskMilestone(issue string, task PlanTask, milestone DependencyMilestone) D
 	return DependencyNode{Issue: issue, TaskKey: task.TaskKey(), Milestone: milestone}
 }
 
-func (g *DependencyGraph) prerequisites(ctx context.Context, node DependencyNode) ([]DependencyNode, error) {
-	issue, err := g.issue(ctx, node.Issue)
-	if err != nil {
-		return nil, err
+func (g *DependencyGraph) resolve(node DependencyNode) (DependencyNode, bool) {
+	if node.Milestone != neededTaskResult && node.Milestone != neededTaskDelivery {
+		return node, true
 	}
+	plan := g.issues[node.Issue].plan
+	producer := plan.TaskByKey(node.TaskKey)
+	if producer == nil {
+		return DependencyNode{}, false
+	}
+	milestone := TaskResult
+	if node.Milestone == neededTaskDelivery && plan.SeparatelyMerges(*producer) {
+		milestone = TaskDelivery
+	}
+	return taskMilestone(plan.Issue, *producer, milestone), true
+}
+
+func (g *DependencyGraph) prerequisites(node DependencyNode) []DependencyNode {
+	issue := g.issues[node.Issue]
 	plan := issue.plan
 	var inputs []DependencyNode
 	start := issueMilestone(node.Issue, IssueStart)
@@ -210,14 +264,14 @@ func (g *DependencyGraph) prerequisites(ctx context.Context, node DependencyNode
 		}
 	case TaskResult, TaskDelivery:
 		if !plan.TaskForm() {
-			return nil, nil
+			return nil
 		}
 		task := plan.TaskByKey(node.TaskKey)
 		if task == nil {
-			return nil, nil
+			return nil
 		}
 		if node.Milestone == TaskResult {
-			return g.taskPrerequisites(ctx, plan, *task)
+			return taskPrerequisites(plan, *task)
 		}
 		addTask(*task, TaskResult)
 		if plan.SeparatelyMerges(*task) {
@@ -229,46 +283,43 @@ func (g *DependencyGraph) prerequisites(ctx context.Context, node DependencyNode
 			}
 		}
 	}
-	return inputs, nil
+	return inputs
 }
 
-func (g *DependencyGraph) taskPrerequisites(ctx context.Context, plan *Plan, task PlanTask) ([]DependencyNode, error) {
+func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 	inputs := []DependencyNode{issueMilestone(plan.Issue, IssueStart)}
 	if task.ChildIssue != "" {
 		inputs = append(inputs, issueMilestone(task.ChildIssue, IssueClose))
 	}
 	needsDelivery := !task.Checking() && !task.Joins()
-	addTask := func(producerPlan *Plan, producer PlanTask, ready bool) {
+	addTask := func(producer PlanTask, ready bool) {
 		milestone := TaskResult
-		if !ready && needsDelivery && producerPlan.SeparatelyMerges(producer) {
+		if !ready && needsDelivery && plan.SeparatelyMerges(producer) {
 			milestone = TaskDelivery
 		}
-		inputs = append(inputs, taskMilestone(producerPlan.Issue, producer, milestone))
+		inputs = append(inputs, taskMilestone(plan.Issue, producer, milestone))
 	}
 	for _, id := range taskNeeds(task) {
 		if producer := plan.taskByID(id); producer != nil {
-			addTask(plan, *producer, false)
+			addTask(*producer, false)
 		}
 	}
 	for _, id := range task.Attests {
 		if producer := plan.taskByID(id); producer != nil {
-			addTask(plan, *producer, true)
+			addTask(*producer, true)
 		}
 	}
 	for _, need := range task.QualifiedNeeds {
-		if need.TaskKey == "" {
-			inputs = append(inputs, issueMilestone(need.Issue, IssueDelivery))
-			continue
+		milestone := neededTaskResult
+		switch {
+		case need.TaskKey == "":
+			milestone = IssueDelivery
+		case needsDelivery:
+			milestone = neededTaskDelivery
 		}
-		source, err := g.issue(ctx, need.Issue)
-		if err != nil {
-			return nil, err
-		}
-		if producer := source.plan.TaskByKey(need.TaskKey); producer != nil {
-			addTask(source.plan, *producer, false)
-		}
+		inputs = append(inputs, DependencyNode{Issue: need.Issue, TaskKey: need.TaskKey, Milestone: milestone})
 	}
-	return inputs, nil
+	return inputs
 }
 
 func (p *Plan) mergeContributors(task PlanTask) map[string]bool {
@@ -315,12 +366,22 @@ func (g *DependencyGraph) Path(ctx context.Context, sources []DependencyNode, go
 		frontier = append(frontier, step{to: source})
 	}
 	for depth := 0; len(frontier) != 0; depth++ {
+		issues := make([]string, len(frontier))
+		for i, at := range frontier {
+			issues[i] = at.to.Issue
+		}
+		if err := g.load(ctx, issues); err != nil {
+			return nil, err
+		}
 		var next []step
 		for len(frontier) != 0 {
 			last := len(frontier) - 1
 			at := frontier[last]
 			frontier = frontier[:last]
-			node := at.to
+			node, exists := g.resolve(at.to)
+			if !exists {
+				continue
+			}
 			if _, seen := parents[node]; seen {
 				continue
 			}
@@ -336,11 +397,7 @@ func (g *DependencyGraph) Path(ctx context.Context, sources []DependencyNode, go
 				slices.Reverse(path)
 				return path, nil
 			}
-			inputs, err := g.prerequisites(ctx, node)
-			if err != nil {
-				return nil, err
-			}
-			for _, input := range inputs {
+			for _, input := range g.prerequisites(node) {
 				edge := step{from: node, to: input}
 				if node.Issue == input.Issue {
 					frontier = append(frontier, edge)
@@ -354,12 +411,23 @@ func (g *DependencyGraph) Path(ctx context.Context, sources []DependencyNode, go
 	return nil, nil
 }
 
-// PlanCycle returns a cycle through the changed plan's own milestones.
+// ReadAll reads what Path from the same sources can read, whatever its goal. It ends without an
+// error where Path refuses a walk past maxIssueLinks; math.MaxInt sets no limit.
+func (g *DependencyGraph) ReadAll(ctx context.Context, sources []DependencyNode, maxIssueLinks int) error {
+	_, err := g.Path(ctx, sources, DependencyNode{}, maxIssueLinks)
+	if errors.Is(err, ErrDependencyPathDepth) {
+		return nil
+	}
+	return err
+}
+
+// PlanCycle returns a cycle through the changed plan's own milestones. It first reads all that
+// they wait on, with no limit of issue links and with plan in the place of the stored plan.
 func (g *DependencyGraph) PlanCycle(ctx context.Context, plan *Plan) ([]DependencyNode, error) {
-	issue, err := g.issue(ctx, plan.Issue)
-	if err != nil {
+	if err := g.load(ctx, []string{plan.Issue}); err != nil {
 		return nil, err
 	}
+	issue := g.issues[plan.Issue]
 	selected := issue.plan
 	issue.plan = plan
 	defer func() { issue.plan = selected }()
@@ -371,36 +439,37 @@ func (g *DependencyGraph) PlanCycle(ctx context.Context, plan *Plan) ([]Dependen
 			roots = append(roots, taskMilestone(plan.Issue, task, TaskDelivery))
 		}
 	}
+	if err := g.ReadAll(ctx, roots, math.MaxInt); err != nil {
+		return nil, err
+	}
 	seen := make(map[DependencyNode]bool)
 	active := make(map[DependencyNode]int)
 	var path []DependencyNode
-	var visit func(DependencyNode) ([]DependencyNode, error)
-	visit = func(node DependencyNode) ([]DependencyNode, error) {
+	var visit func(DependencyNode) []DependencyNode
+	visit = func(node DependencyNode) []DependencyNode {
 		if index, ok := active[node]; ok {
-			return append(slices.Clone(path[index:]), node), nil
+			return append(slices.Clone(path[index:]), node)
 		}
 		if seen[node] {
-			return nil, nil
+			return nil
 		}
 		seen[node] = true
 		active[node] = len(path)
 		path = append(path, node)
-		inputs, err := g.prerequisites(ctx, node)
-		if err != nil {
-			return nil, err
-		}
-		for _, input := range inputs {
-			if cycle, err := visit(input); err != nil || len(cycle) > 0 {
-				return cycle, err
+		for _, need := range g.prerequisites(node) {
+			if input, exists := g.resolve(need); exists {
+				if cycle := visit(input); len(cycle) > 0 {
+					return cycle
+				}
 			}
 		}
 		path = path[:len(path)-1]
 		delete(active, node)
-		return nil, nil
+		return nil
 	}
 	for _, root := range roots {
-		if cycle, err := visit(root); err != nil || len(cycle) > 0 {
-			return cycle, err
+		if cycle := visit(root); len(cycle) > 0 {
+			return cycle, nil
 		}
 	}
 	return nil, nil
