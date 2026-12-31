@@ -200,6 +200,7 @@ type keptFile struct {
 	stopped   bool
 	lost      error
 	confirmed confirmedPrefix
+	restored  time.Time
 }
 
 type confirmedPrefix struct {
@@ -637,6 +638,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	f.source, f.tail, f.digest = f.saved, lastWindow(row.Content), digestOf(row.Content)
 	f.spans = []keptSpan{{end: f.source}}
 	f.dev, f.ino = fileID(info)
+	f.restored = info.ModTime()
 	return nil
 }
 
@@ -870,8 +872,8 @@ func (k *claudeKeeper) behind(session string, transcript *keptFile, placeholder 
 	if err != nil || transcript.stopped {
 		return true
 	}
-	if transcript.extends && transcript.size == 0 && transcript.mtime.IsZero() {
-		return info.Size() != transcript.saved
+	if transcript.mtime.IsZero() {
+		return info.Size() != transcript.saved || !info.ModTime().Equal(transcript.restored)
 	}
 	return info.Size() != transcript.size || !info.ModTime().Equal(transcript.mtime)
 }
