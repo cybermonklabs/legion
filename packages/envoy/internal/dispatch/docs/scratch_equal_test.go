@@ -19,7 +19,7 @@ func TestScratchEqualParagraphsAfterTheSettlement(t *testing.T) {
 			ctx := t.Context()
 			database, service := blockIndexService(t)
 			holdRoomsResident(t, service)
-			document := writeIndexedDocument(t, database, service, "equal", "The same paragraph.\n\nThe same paragraph.\n")
+			document := writeIndexedDocument(t, database, service, "equal", "The same paragraph.\n\nThe same paragraph.\n\nThe last paragraph.\n")
 			settle(t, database, document)
 			live := func() (ids []string) {
 				t.Helper()
@@ -46,9 +46,9 @@ func TestScratchEqualParagraphsAfterTheSettlement(t *testing.T) {
 			was := live()
 			t.Logf("live IDs at first %v", was)
 
-			// The index still holds an earlier version, whose first paragraph had another text.
+			// The index still holds an earlier version, whose last paragraph had another text.
 			for _, sql := range []string{
-				`update document_blocks set text_sha256 = encode(sha256('Another text.'), 'hex') where artifact_id = $1 and position = (select min(position) from document_blocks where artifact_id = $1)`,
+				`update document_blocks set text_sha256 = encode(sha256('Another text.'), 'hex') where artifact_id = $1 and position = (select max(position) from document_blocks where artifact_id = $1)`,
 				`update document_block_versions set version = null, windows_owed_at = now() where artifact_id = $1`,
 			} {
 				if _, err := database.Pool.Exec(ctx, sql, document); err != nil {
@@ -77,8 +77,8 @@ func TestScratchEqualParagraphsAfterTheSettlement(t *testing.T) {
 				t.Fatalf("the pass beside the unsettled removal answered %t, %v", windowed, err)
 			}
 			beside := covered()
-			t.Logf("beside the unsettled removal: live %v, window and covers %v, swapped %t", live(), beside, slices.Equal(beside[1:], []string{was[1], was[0]}))
-			if !slices.Equal(beside[1:], []string{was[1], was[0]}) {
+			t.Logf("beside the unsettled removal: live %v, window and covers %v, swapped %t", live(), beside, slices.Equal(beside[1:], []string{was[1], was[0], was[2]}))
+			if !slices.Equal(beside[1:], []string{was[1], was[0], was[2]}) {
 				t.Fatalf("the set-up made no swap: the live IDs were %v, and the window covers %v", was, beside)
 			}
 
