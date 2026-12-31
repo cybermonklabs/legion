@@ -3,8 +3,8 @@
 # must fail: TestThePrivateWakeFamilyTakesTheSubjectOfAPrivateProjectsWakes
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -371,7 +371,7 @@
- // this module publishes on the lane; the account layout crosses it from fan-out's account
+@@ -380,7 +380,7 @@
+ // publishes there, and the account layout crosses the lane from its account and from fan-out's
  // (natslayout).
  func PrivateLegionWakeSubjects() string {
 -	return contracts.PrivateSubject("*", LegionWakeTopic)
