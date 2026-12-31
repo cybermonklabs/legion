@@ -113,3 +113,80 @@ func TestReadinessRepairWaitsLongerAfterEachUncoveredReadInARow(t *testing.T) {
 		t.Fatalf("a run of the repair at %v, before the time %v it asked for, read #7 again; waits %v", clk.Now(), due, waits)
 	}
 }
+
+// The readiness repair judges which facts are due and which later time to ask for by one time, taken
+// before it selects them: a pull request whose asked time (retry_at) falls while the run reads others
+// is not due at the selection, so the run asks for that time.
+//
+// Fails where the repair takes the time again after its rules read and asks only for times after
+// that one: a retry_at between the two times is neither read nor asked for.
+func TestReadinessRepairAsksForARetryTimeThatFallsDuringItsRun(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base"), windowTestPull(8, "main")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	if err := r.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// #8's own read is not the subject: its facts are #7's, stored below.
+	_ = r.sweepGitHubReadiness(ctx)
+	if readGitHubReadinessTest(t, r) == nil {
+		t.Fatal("setup: the sweep stored no facts of #7")
+	}
+	now := clk.Now()
+	asked := now.Add(10 * time.Second)
+	tag, err := r.pool.Exec(ctx, `update pull_request_window_facts f set github_readiness = s.github_readiness,
+			github_readiness_invalidated_at = null,
+			github_readiness_fence = jsonb_build_object('head', f.head_sha, 'retry', true, 'retries', 1,
+				'retry_at', case f.number when 7 then $1::timestamptz else $2::timestamptz end)
+		from pull_request_window_facts s
+		where f.repo = 'acme/widgets' and f.number in (7, 8) and s.repo = f.repo and s.number = 7
+			and exists (select from pull_request_heads h where lower(h.repo) = f.repo and h.number = f.number and h.state = 'open')`,
+		now, asked)
+	if err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("setup: owe #7 a retry now and #8 one at %v: %v (%d open rows)", asked, err, tag.RowsAffected())
+	}
+	fake.mu.Lock()
+	fake.readinessRuleTime = func(string) { clk.Set(clk.Now().Add(30 * time.Second)) }
+	fake.mu.Unlock()
+	reads := readinessReadsOfSeven(fake)
+	next, _ := r.refreshGitHubReadiness(ctx)
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatalf("setup: the repair at %v did not read #7, due then", now)
+	}
+	if next.IsZero() || next.After(asked) {
+		t.Fatalf("the repair that started at %v and read the rules until %v asked to run again at %v, not by #8's asked time %v", now, clk.Now(), next, asked)
+	}
+}
+
+// A read the readiness repair owes that stores nothing, as where GitHub's batch does not answer the
+// pull request, leaves the facts owed with no asked time: the repair asks to run again after
+// windowReadinessRetryAfter.
+//
+// Fails where the repair asks to run again only at the asked times reads stored, so a pull request
+// whose read stored nothing waits for a wake that may never come.
+func TestReadinessRepairAsksAgainAfterAnOwedReadThatStoredNothing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	deliverRulesetWake(t, r)
+	settleRulesetWake(t, r)
+	fake.mu.Lock()
+	fake.omitDirect = map[int]bool{7: true}
+	fake.mu.Unlock()
+	reads := readinessReadsOfSeven(fake)
+	before := clk.Now()
+	next, err := r.refreshGitHubReadiness(ctx)
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatalf("setup: the repair at %v did not ask GitHub for #7, owed by the wake", before)
+	}
+	if next.IsZero() || next.After(before.Add(windowReadinessRetryAfter)) {
+		t.Fatalf("after a read of #7 that GitHub did not answer (%v) the repair asked to run again at %v; want by %v", err, next, before.Add(windowReadinessRetryAfter))
+	}
+}
