@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/waysback"
@@ -197,6 +198,83 @@ func TestTheRunnerRefusesEachDaemonBeforeItsFirstWrite(t *testing.T) {
 				t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
 			}
 		})
+	}
+}
+
+// TestTheRunnerRefusesAStepItCannotRunBeforeAnyWayBackRuns plants a step the runner refuses below a
+// valid way back that raises a notice. The valid way back is the newer one, so it would run first;
+// its notice in the output would say that a way back ran before the refusal.
+func TestTheRunnerRefusesAStepItCannotRunBeforeAnyWayBackRuns(t *testing.T) {
+	t.Parallel()
+	const ran = "the way back of runner_noticing ran"
+	restore := plantedMigration(plantedVersion+1, "restore_only", "It carries no way back: a rollback past it needs the database restored from a backup taken before it applied.")
+	restore.SQL += "create table runner_refused (id int);\n"
+	for _, tc := range []struct {
+		name    string
+		refused migrations.Migration
+		says    string
+	}{
+		{"an optional block", plantWithTable(plantedVersion+1, "optional", "runner_refused", 1, "-- Block A: once, only where no dump was taken."), "optional part"},
+		{"an index built concurrently", plantWithTable(plantedVersion+1, "concurrent", "runner_refused", 1, "create index concurrently if not exists runner_refused_id on runner_refused (id);"), "CONCURRENTLY"},
+		{"a project placeholder", plantWithTable(plantedVersion+1, "placeholder", "runner_refused", 1, "delete from runner_refused where id::text = '<PROJECT>';"), "<PROJECT>"},
+		{"a header that asks for a restore", restore, "restored from a backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			noticing := plantWithTable(plantedVersion+2, "noticing", "runner_noticing", 2, "do $$ begin raise notice '"+ran+"'; end $$;")
+			set := plantMigrations(t, st, tc.refused, noticing)
+			before := databaseState(t, st)
+			result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, everyVersion)), Migrations: set})
+			if result.Code != waysback.ExitRefused || !strings.Contains(out, strings.TrimSuffix(tc.refused.Name, ".up.sql")) || !strings.Contains(out, tc.says) {
+				t.Fatalf("the runner exited %d, want 3 and a refusal that names %s and says %q", result.Code, tc.refused.Name, tc.says)
+			}
+			if strings.Contains(out, ran) || strings.Contains(out, "ran the way back of") {
+				t.Fatalf("the way back of %s ran before the runner refused %s", noticing.Name, tc.refused.Name)
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+			}
+		})
+	}
+}
+
+// TestTheRunnerRunsAKindsProcedureBeforeItDeletesTheRowsItLeaves gives attestation_record's
+// procedure a body that only says how many rows of its kind it reads: the run's delete of the kind
+// comes after the procedures, so the procedure reads the queued row, and the delete then takes it.
+func TestTheRunnerRunsAKindsProcedureBeforeItDeletesTheRowsItLeaves(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	row := queueOutbox(t, st, "attestation_record", "LEGION-1", `{}`)
+	const file = "attestation_record_way_back.sql"
+	files := SQLFiles()
+	files[file] = "do $$ begin raise notice 'attestation_record rows the procedure reads: %', (select count(*) from outbox where kind = 'attestation_record' and project = '<PROJECT>'); end $$;\n"
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t), file), SQLFiles: files})
+	if result.Code != waysback.ExitDone {
+		t.Fatalf("the runner exited %d, want 0", result.Code)
+	}
+	if !strings.Contains(out, "attestation_record rows the procedure reads: 1") {
+		t.Fatal("the procedure of attestation_record did not read the queued row of its kind: the run deleted it before the procedure ran")
+	}
+	if queued(t, st, row) {
+		t.Error("the attestation_record row that its procedure left is still queued after the run")
+	}
+}
+
+func TestTheRunnerRefusesARowWhoseRuleNamesAProcedureThatDoesNotApply(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	row := queueOutbox(t, st, "attestation_record", "LEGION-1", `{}`)
+	before := databaseState(t, st)
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(belowTaskway(t))})
+	if result.Code != waysback.ExitRefused || !strings.Contains(out, "attestation_record") || !strings.Contains(out, "attestation_record_way_back.sql, which does not apply") {
+		t.Fatalf("the runner exited %d, want 3 and a refusal of the attestation_record row whose procedure does not apply", result.Code)
+	}
+	if !queued(t, st, row) {
+		t.Error("a refused run deleted the attestation_record row")
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+		t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
 	}
 }
 
