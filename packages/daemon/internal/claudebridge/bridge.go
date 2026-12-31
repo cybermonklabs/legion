@@ -71,6 +71,8 @@ type delivery struct {
 	correlated bool
 	place      *correlation
 	late       bool
+	notSaid    bool
+	doubted    bool
 }
 
 func (d delivery) first() string { return cmp.Or(d.repeats, d.uuid) }
@@ -126,6 +128,8 @@ type bridge struct {
 	command                    string
 	commandInit, commandResult bool
 	queue, taking, unsettled   []delivery
+	canCancel                  bool
+	cancels                    []askedCancel
 	issued                     map[string]issuedInput
 	firsts                     map[string]firstInput
 	lastResponse               string
@@ -211,7 +215,7 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		b.writeUser("/rename "+cfg.Title, nil, "")
 	} else {
 		b.initializeBound = cfg.clock().After(initializeTimeout)
-		b.writeControl(initializeID, "initialize")
+		b.writeControl(initializeID, map[string]string{"subtype": "initialize"})
 	}
 
 	var (
@@ -291,6 +295,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			b.initializeBound = nil
 			b.log.Printf("no response to initialize within %v; releasing held input", initializeTimeout)
 			b.releaseStartup()
+		case <-b.cancelBound():
+			b.expireCancel()
 		case <-claudeSettled:
 		case <-b.toShim.wrote:
 			b.toShim.written()
@@ -504,7 +510,7 @@ func (b *bridge) joinHeldCopy(d delivery) bool {
 	if first == "" {
 		return false
 	}
-	same := func(held delivery) bool { return held.first() == first }
+	same := func(held delivery) bool { return held.first() == first && (d.repeats == "" || !held.doubted) }
 	for _, held := range [][]delivery{b.taking, b.queue, b.unsettled} {
 		i := slices.IndexFunc(held, same)
 		if i < 0 {
@@ -519,9 +525,10 @@ func (b *bridge) joinHeldCopy(d delivery) bool {
 		b.log.Printf("Envoy delivery %s takes the place of %s", d.id, earlier.id)
 		earlier.refuse(codeRepeatPending, "a later copy of the message took its place")
 		earlier.id, earlier.answer, earlier.correlated = d.id, d.answer, d.correlated
-		earlier.place, earlier.late = d.place, false
+		earlier.place, earlier.late, earlier.notSaid = d.place, false, d.notSaid
 		if slices.ContainsFunc(b.unsettled, same) {
 			earlier.giveBackPlace()
+			b.askBack(*earlier)
 		}
 		return true
 	}
@@ -612,9 +619,11 @@ func (b *bridge) fromClaude(line []byte) {
 		TerminalReason   string          `json:"terminal_reason"`
 		APIErrorStatus   json.RawMessage `json:"api_error_status"`
 		Model            string          `json:"model"`
+		Capabilities     json.RawMessage `json:"capabilities"`
 		Response         struct {
-			RequestID string `json:"request_id"`
-			Subtype   string `json:"subtype"`
+			RequestID string          `json:"request_id"`
+			Subtype   string          `json:"subtype"`
+			Response  json.RawMessage `json:"response"`
 		} `json:"response"`
 	}
 	if err := json.Unmarshal(line, &head); err != nil {
@@ -630,7 +639,9 @@ func (b *bridge) fromClaude(line []byte) {
 		}
 	case "system":
 		if head.Subtype == "init" {
-			b.systemInit(head.Model, decoded[[]string](head.UserMessageUUIDs))
+			users := decoded[[]string](head.UserMessageUUIDs)
+			b.noteCapabilities(decoded[[]string](head.Capabilities), users)
+			b.systemInit(head.Model, users)
 		}
 	case "command_lifecycle":
 		b.commandLifecycle(head.CommandUUID, head.State)
@@ -639,7 +650,7 @@ func (b *bridge) fromClaude(line []byte) {
 		b.writeClaude(map[string]any{"type": "control_response", "response": map[string]string{
 			"subtype": "error", "request_id": head.RequestID, "error": "the Legion Claude Code bridge serves no control request"}})
 	case "control_response":
-		b.controlResponse(head.Response.RequestID, head.Response.Subtype)
+		b.controlResponse(head.Response.RequestID, head.Response.Subtype, head.Response.Response)
 	case "result":
 		b.result(resultLine{
 			subtype:        head.Subtype,
@@ -663,6 +674,10 @@ type resultLine struct {
 	users          []string
 	user           string
 	numTurns       int
+}
+
+func (res resultLine) names(uuid string) bool {
+	return uuid != "" && (res.user == uuid || slices.Contains(res.users, uuid))
 }
 
 func (res resultLine) takes(uuid string) bool {
@@ -718,6 +733,7 @@ func (b *bridge) openLifecycle(input, state string) {
 	case "started":
 		if b.turn == "" && d.echoed && !d.started {
 			b.log.Printf("Claude Code still has the input of Envoy delivery %s", d.id)
+			d.doubted = false
 			b.taking = append(b.taking, *d)
 			b.unsettled = slices.Delete(b.unsettled, i, i+1)
 			b.beginRun("")
@@ -737,10 +753,7 @@ func (b *bridge) openLifecycle(input, state string) {
 
 func (b *bridge) confirmOpen(i int) {
 	d := b.unsettled[i]
-	if given, issued := b.issued[d.uuid]; issued {
-		given.confirmed = true
-		b.issued[d.uuid] = given
-	}
+	b.confirm(d.uuid)
 	d.respond(nil)
 	b.unsettled = slices.Delete(b.unsettled, i, i+1)
 }
@@ -876,8 +889,7 @@ func (b *bridge) echoed(uuid string) {
 		return
 	}
 	if issued && !replayOnly && (own || given.started) {
-		given.confirmed = true
-		b.issued[uuid] = given
+		b.confirm(uuid)
 	}
 	if own {
 		b.native.taken = true
@@ -912,18 +924,19 @@ func answerAll(deliveries []delivery, err error) {
 	}
 }
 
-func (b *bridge) endTaking(dropped, completed, echoed bool) {
+func (b *bridge) endTaking(dropped, completed bool) {
 	for _, d := range b.taking {
 		switch {
 		case dropped || !d.correlated:
 			d.respond(errNotTaken)
-		case echoed:
+		case completed && d.echoed:
 			d.respond(nil)
 		default:
 			b.log.Printf("Envoy delivery %s stays open: Claude Code ended its step without saying whether it took it", d.id)
 			d.started = d.started || completed
 			d.giveBackPlace()
 			b.unsettled = append(b.unsettled, d)
+			b.askBack(d)
 		}
 	}
 	b.taking = nil
@@ -940,13 +953,10 @@ func (b *bridge) result(res resultLine) {
 		b.releaseStartup()
 		return
 	}
-	for i := len(b.unsettled) - 1; i >= 0; i-- {
-		d := b.unsettled[i]
-		if res.takes(d.uuid) || d.echoed && res.numTurns > 0 && (res.user == d.uuid || slices.Contains(res.users, d.uuid)) {
-			b.confirmOpen(i)
-		}
+	if res.numTurns > 0 {
+		b.ran(res)
 	}
-	matches := b.native.uuid != "" && (res.user == b.native.uuid || slices.Contains(res.users, b.native.uuid))
+	matches := res.names(b.native.uuid)
 	if b.commandResult && !matches {
 		b.commandResult = false
 		b.log.Printf("ignoring the %s result of the command Claude Code is running", res.subtype)
@@ -967,6 +977,23 @@ func (b *bridge) result(res resultLine) {
 		b.echoed(b.native.uuid)
 	}
 	b.finishStep(res, false)
+}
+
+func (b *bridge) ran(res resultLine) {
+	b.noteLifecycle(res.user, "started")
+	for _, input := range res.users {
+		b.noteLifecycle(input, "started")
+	}
+	for i := len(b.unsettled) - 1; i >= 0; i-- {
+		d := &b.unsettled[i]
+		if !res.names(d.uuid) {
+			continue
+		}
+		d.started = true
+		if d.echoed || res.takes(d.uuid) {
+			b.confirmOpen(i)
+		}
+	}
 }
 
 func (b *bridge) anotherTurnsResult(res resultLine) {
@@ -1007,15 +1034,18 @@ func (b *bridge) finishStep(res resultLine, reported bool) {
 	completed := b.native.ended && !b.native.dropped
 	echoed := b.native.echoed && completed
 	if given, issued := b.issued[b.native.uuid]; issued {
-		given.confirmed, given.dropped = given.confirmed || echoed, dropped
+		given.dropped = dropped
 		b.issued[b.native.uuid] = given
+	}
+	if echoed {
+		b.confirm(b.native.uuid)
 	}
 	b.native = nativeStep{}
 	b.foreignTurn = false
 	pending := b.pendingStop != nil
 	aborted := pending && res.interrupted()
 	stopOutcome, withdrawn := b.settleStop(dropped, aborted, stepped)
-	b.endTaking(dropped, completed, echoed)
+	b.endTaking(dropped, completed)
 	if !reported {
 		own := ownResult{res: res}
 		if aborted {

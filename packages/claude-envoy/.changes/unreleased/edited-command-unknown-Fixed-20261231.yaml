@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Where a killed session had started a command, its person is told once that the result is not known,
+  also when Dispatch's receipt gets lost. If Dispatch refuses that word for good, the session is told,
+  also for a command that its person wrote by an edit.
+time: 2026-12-31T07:00:00Z
+custom:
+  Issue: INFRA-8612

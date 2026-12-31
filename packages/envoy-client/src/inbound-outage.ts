@@ -112,6 +112,7 @@ export interface InboundUnavailable {
   noRelay(error: unknown, relayMissing?: string): void;
   refused(error: unknown): void;
   accepted(): void;
+  sessionChanged(): void;
 }
 
 export interface InboundUnavailableOptions {
@@ -171,6 +172,9 @@ export function inboundUnavailable(
       if (last === undefined || stopping()) return;
       told = undefined;
       restored?.(last);
+    },
+    sessionChanged() {
+      if (!(process.env["LEGION_CONTROL"] === "told-forgotten")) told = undefined;
     },
   };
 }
