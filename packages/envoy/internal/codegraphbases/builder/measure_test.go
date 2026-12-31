@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 func TestCgroupPeakReadsTheJobGroup(t *testing.T) {
@@ -67,6 +69,67 @@ func TestCgroupPeakReadsLegacyJobMemory(t *testing.T) {
 	report.readMemory(root, membership)
 	if report.CgroupPeakBytes == nil || *report.CgroupPeakBytes != 4200000 || report.CgroupFile != path || report.CgroupError != "" {
 		t.Fatalf("Job measurement = %+v", report)
+	}
+}
+
+// Ruling 191 item 7: the engine's heap limit is three quarters of the Job's memory limit,
+// rounded down to whole MiB. The memory limit is the cgroup v2 memory.max or the cgroup v1
+// memory.limit_in_bytes of the Job's group; when that file is unreadable or sets no limit, it is
+// the memory limit that jobspec renders for the Job.
+func TestNodeHeapLimitIsThreeQuartersOfTheJobMemoryLimit(t *testing.T) {
+	t.Parallel()
+	rendered := resource.MustParse(jobspec.JobMemory)
+	jobMemory := rendered.Value()
+	const v2, v1 = "0::/kube/builder\n", "0::/\n4:cpu,cpuacct:/other\n2:memory:/kube/builder\n"
+	for _, tc := range []struct {
+		name, membership, file, body string
+		limit                        int64 // the memory limit the heap limit derives from
+		fromFile                     bool  // whether that limit is the one in file
+	}{
+		{"v2 group", v2, "kube/builder/memory.max", "8589934595\n", 8<<30 + 3, true},
+		{"v2 group, not MiB aligned", v2, "kube/builder/memory.max", "5000000007\n", 5000000007, true},
+		{"v1 memory controller", v1, "memory/kube/builder/memory.limit_in_bytes", "6442450944\n", 6 << 30, true},
+		{"v2 max", v2, "kube/builder/memory.max", "max\n", jobMemory, false},
+		{"v2 unreadable", v2, "", "", jobMemory, false},
+		{"v2 zero", v2, "kube/builder/memory.max", "0\n", jobMemory, false},
+		{"v2 not a byte count", v2, "kube/builder/memory.max", "8 GiB\n", jobMemory, false},
+		{"v1 without a limit", v1, "memory/kube/builder/memory.limit_in_bytes", "9223372036854771712\n", jobMemory, false},
+		{"no membership", "", "kube/builder/memory.max", "8589934595\n", jobMemory, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			// The hierarchy roots hold other limits, which the Job's group must not take.
+			writeCgroupFile(t, filepath.Join(root, "memory.max"), "1073741824\n")
+			writeCgroupFile(t, filepath.Join(root, "memory", "memory.limit_in_bytes"), "2147483648\n")
+			wantSource := "job-memory"
+			if tc.file != "" {
+				writeCgroupFile(t, filepath.Join(root, tc.file), tc.body)
+			}
+			if tc.fromFile {
+				wantSource = filepath.Join(root, tc.file)
+			}
+			got, source := nodeHeapLimit(root, []byte(tc.membership))
+			if want := threeQuartersMiB(tc.limit); got != want || source != wantSource {
+				t.Fatalf("heap limit = %d bytes from %q, want %d bytes from %q", got, source, want, wantSource)
+			}
+		})
+	}
+}
+
+// threeQuartersMiB is floor(0.75 × limit / 1 MiB) MiB, in bytes, computed without rounding.
+func threeQuartersMiB(limit int64) int64 {
+	mib := new(big.Int).Div(new(big.Int).Mul(big.NewInt(limit), big.NewInt(3)), big.NewInt(4<<20))
+	return mib.Int64() << 20
+}
+
+func writeCgroupFile(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
 

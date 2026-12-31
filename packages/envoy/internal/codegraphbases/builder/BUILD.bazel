@@ -34,6 +34,7 @@ go_library(
         "@com_github_klauspost_compress//zstd",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
+        "@io_k8s_apimachinery//pkg/api/resource",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//iterator",
     ] + select({
@@ -84,6 +85,7 @@ go_test(
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
+        "@io_k8s_apimachinery//pkg/api/resource",
         "@org_golang_google_api//googleapi",
         "@org_golang_google_api//option",
     ],
