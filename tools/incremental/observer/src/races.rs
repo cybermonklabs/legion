@@ -93,6 +93,11 @@ pub struct Races {
 }
 
 impl Races {
+    pub fn sizes(&self) -> String {
+        let of = [self.numbers.len(), self.changes.len(), self.shared.len(), self.below.len()];
+        format!(" race-numbers {} race-changes {} race-shared {} race-below {}", of[0], of[1], of[2], of[3])
+    }
+
     pub fn note(&mut self, key: &[u8], by: usize, how: u8) {
         self.note_at(key, by, how, self.now.load(Relaxed));
     }
@@ -200,6 +205,7 @@ impl Races {
 
     /// The files with more than one name to which a unit wrote and another one beside it too.
     pub fn numbers(&self, beside: &dyn Fn(&Change) -> Beside) -> Vec<(Vec<u8>, String)> {
+        let _took = crate::world::held::Part::new(14);
         let mut found = Vec::new();
         for number in &self.shared {
             let name = &self.numbers[number];

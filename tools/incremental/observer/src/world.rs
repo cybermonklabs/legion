@@ -376,9 +376,39 @@ impl World {
         self.state().spans.begins(first);
     }
 
+    /// How long the lists are that only grow.
+    fn sizes(&self) {
+        let state = self.state();
+        let most = |of: &Map<(u64, u64), Vec<usize>>| of.values().map(Vec::len).max().unwrap_or(0);
+        let mut text = format!(
+            "sizes answers {} places {} at {} at-longest {} by-file {} by-file-longest {} by-right {} by-right-longest {}",
+            state.answers.len(),
+            state.places.len(),
+            state.at.len(),
+            state.at.values().map(Vec::len).max().unwrap_or(0),
+            state.by_file.len(),
+            most(&state.by_file),
+            state.by_right.len(),
+            most(&state.by_right),
+        );
+        text += &state.owned.sizes();
+        text += &state.spans.sizes();
+        drop(state);
+        text += &self.order.sizes();
+        held::says(&text);
+    }
+
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.st.lock().unwrap_or_else(|held| held.into_inner())
+    #[track_caller]
+    fn state(&self) -> Held<'_> {
+        let line = std::panic::Location::caller().line();
+        let state = self.st.try_lock().ok().unwrap_or_else(|| {
+            let since = std::time::Instant::now();
+            let state = self.st.lock().unwrap_or_else(|held| held.into_inner());
+            held::waited(since);
+            state
+        });
+        Held { state, line, since: std::time::Instant::now() }
     }
 
     fn digests(&self) -> MutexGuard<'_, Cache> {
@@ -758,7 +788,9 @@ impl World {
     /// Asks one question about a path, for the unit whose thread this is. Gives whether it is a new one for that unit.
     fn ask(&self, tid: i32, path: &[u8], kind: u8, look: Look) -> bool {
         let mut state = self.state();
+        let at = held::now();
         let Some(who) = state.doer(tid) else { return false };
+        held::part(0, at);
         let target = who.span;
         if self.gave_away.load(Relaxed) && mem::may_less(tid) {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
@@ -767,6 +799,7 @@ impl World {
         let began = state.spans.began(target);
         let (mut waited_for, mut ahead) = (None, None);
         let (known, to, there) = loop {
+            let since = held::now();
             let mut known = state.places.get(&*key(path, kind)).copied();
             // Somebody can have turned a link since another span asked. Then the path leads elsewhere, also where the same is there, such
             // as nothing. A turn while this span runs is a gap at the link itself, so where this one has the answer nobody looks.
@@ -774,32 +807,41 @@ impl World {
             // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
             let is_given = state.spans.is_given(target);
             let asked = known.filter(|place| state.answers[*place].by != target && (is_given || !has));
+            held::part(1, since);
             // Others wait for the state, so the look at what somebody was told before comes without it. It is as good as one that comes
             // now while the clock of the files stands. A call of the work that changes something there closes the version first.
             if ahead.is_none() && asked.is_some() && right(kind).is_none() {
                 let at = mem::tick();
                 drop(state);
+                let since = held::now();
                 ahead = Some((at, answer::stat(path, false)));
+                held::part(20, since);
                 #[cfg(test)]
                 tests::comes_after_the_look(path, at);
                 state = self.state();
                 continue;
             }
             let mut there = ahead.filter(|(at, _)| asked.is_some() && *at == mem::tick()).map(|(_, there)| there);
-            if let Some(place) = asked
-                && state.leads_elsewhere(place, path, kind, began, &mut there)
-            {
+            let since = held::now();
+            let is_elsewhere = asked.is_some_and(|place| state.leads_elsewhere(place, path, kind, began, &mut there));
+            held::part(2, since);
+            if let Some(place) = asked.filter(|_| is_elsewhere) {
                 self.close_one(&mut state, place);
                 known = None;
             }
+            let since = held::now();
             let to = state.leads(known, path, kind, began, &mut there);
+            held::part(3, since);
             order::comes_to(&to);
             if let Some(place) = known.filter(|_| has)
                 && !(is_given && self.is_another_now(&mut state, place, there))
             {
                 return false;
             }
-            let Some((turn, call)) = state.missed(&to.name, target) else { break (known, to, there) };
+            let since = held::now();
+            let missed = state.missed(&to.name, target);
+            held::part(4, since);
+            let Some((turn, call)) = missed else { break (known, to, there) };
             // Another thread of the unit can be at making it: the recorder hears of a call before the kernel makes it.
             let Some(call) = call.filter(|call| call.tid != tid && waited_for != Some(turn)) else {
                 let what = "the unit made it, and somebody else took it away while the work ran";
@@ -812,7 +854,9 @@ impl World {
             // The path can lead elsewhere by now.
             state = self.state();
         };
+        let since = held::now();
         let (owner, is_back) = state.owned.owner_and_back(&to, kind, target, &|by| state.spans.is_own(by, target));
+        held::part(5, since);
         if is_back {
             state.spans.gap(target, "moved", path, BACK.to_owned());
         }
@@ -870,8 +914,10 @@ impl World {
             state.owned.lists(&to.name); // so that a look at the end can say whether it was away
         }
         self.first.fetch_add(1, Relaxed);
+        let since = held::now();
         let place = state.place(path, kind);
         state.note_leads(place, kind, &to);
+        held::part(7, since);
         state.answers[place].by = target;
         let was_listed = state.answers[place].names.is_some();
         if state.answers[place].right != 0
@@ -881,10 +927,13 @@ impl World {
         {
             state.by_right.entry((there.st_dev, there.st_ino)).or_default().push(place);
         }
+        let since = held::now();
         let gap = look(self, &mut state.answers[place]);
+        held::part(6, since);
         if !was_listed && state.answers[place].names.is_some() {
             state.answers[place].listed = state.owned.tick();
         }
+        let since = held::now();
         let had = &state.answers[place];
         for at in [had.stamp.map(|(at, _)| at), had.link_at.map(|(at, _)| at)].into_iter().flatten() {
             let same = state.by_file.entry((at.dev, at.ino)).or_default();
@@ -893,6 +942,7 @@ impl World {
             }
         }
         state.spans.note(target, Item::Path(place, kind), who.program);
+        held::part(8, since);
         if let Some((kind, what)) = gap {
             state.spans.gap(target, kind, path, what);
         }
@@ -916,7 +966,7 @@ impl World {
     }
 
     /// The same for whoever goes on with the state.
-    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (MutexGuard<'_, State>, Place) {
+    fn way_with(&self, tid: i32, path: &[u8], follow: bool) -> (Held<'_>, Place) {
         let mut state = self.state();
         let mut to = state.owned.place(path, follow);
         // Somebody can turn a link while the way is noted. What the call does then, it does where the link leads now.
@@ -969,8 +1019,10 @@ impl World {
         }
         let is_ours = |state: &State, span| state.spans.is_own(span, target) || state.spans.is_own(target, span);
         // Most are of other units, so all are asked for that at once.
+        let many = earlier.len();
         earlier.retain(|one| one.can_be_of(|span| is_ours(&state, span)));
         drop(state);
+        held::earlier(&[1, many, earlier.len(), usize::from(changes)]);
         let is_late = |what: &str| {
             self.gap_at(tid, "process", path, what);
             self.state().late.insert(target);
@@ -987,9 +1039,11 @@ impl World {
                     continue;
                 }
             }
+            held::earlier(&[0, 0, 0, 0, 1]);
             if !one.is_on_its_way() {
                 continue;
             }
+            held::earlier(&[0, 0, 0, 0, 0, 1]);
             let own = own.get_or_insert_with(|| {
                 let mut state = self.state();
                 [false, true].map(|follow| Arc::new(state.owned.place(path, follow)))
@@ -1003,6 +1057,7 @@ impl World {
             if goes_by.is_some_and(|path| !self.can_meet(own, path, [changes, one.changes()])) {
                 continue;
             }
+            held::earlier(&[0, 0, 0, 0, 0, 0, 1]);
             let Some(places) = one.places() else {
                 is_late(
                     "an earlier call of the unit was read for too long, and it can have changed what this one finds here",
@@ -1272,6 +1327,7 @@ impl World {
     /// Whether an answer about a path is another one now, though the work did not change it. Then these answers are closed. `itself` is
     /// what somebody has just found at the path itself.
     fn is_another_now(&self, state: &mut State, place: usize, itself: Option<There>) -> bool {
+        let _took = crate::world::held::Part::new(9);
         let had = &mut state.answers[place];
         if let (Some(right), Some(may)) = (right(had.right), &had.may) {
             had.moved |= *may != answer::may(&had.path, right);
@@ -1509,6 +1565,7 @@ impl World {
 
     /// Something else is at a place from now on, with all that is below it.
     fn close_below(&self, state: &mut State, name: &[u8]) {
+        let _took = crate::world::held::Part::new(12);
         let is_below = |to: &Place, name: &[u8]| below(&to.name, name) || to.by.iter().any(|at| below(at, name));
         let is_it = |place: &&usize| state.answers[**place].leads.iter().flatten().any(|to| is_below(to, name));
         let places: Vec<usize> = state.places.values().filter(is_it).copied().collect();
@@ -2257,6 +2314,9 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        if held::call() {
+            self.sizes();
+        }
         self.doings.takes();
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call
@@ -2358,6 +2418,7 @@ impl World {
 
     /// The directories on the way to what is in a list of uses outside the units. For a unit, [`Races`] says who changed one.
     fn were_away(&self, whose: usize, list: &str) {
+        let _took = crate::world::held::Part::new(17);
         let state = &mut *self.state();
         let State { owned, spans, answers, .. } = state;
         let uses: Vec<(&Arc<Place>, usize)> = spans
@@ -2380,6 +2441,7 @@ impl World {
     /// still. Else what they rest on can be of the one that is there now. And where it took something away and looked again, there has to
     /// be nothing still.
     fn left(&self, target: usize) {
+        let _took = crate::world::held::Part::new(16);
         let held = std::mem::take(&mut self.state().spans.targets[target].held);
         for (name, number) in held.into_iter().filter(|(_, number)| number.is_some()) {
             if answer::directory(&name).map(|there| there.number) != number {
@@ -3334,6 +3396,7 @@ impl World {
     /// The facts of a list of uses, and what of them moved while the work ran. `target` is the span whose list it is, and
     /// `results` what that unit was to make.
     fn facts(&self, items: &[Item], target: usize, results: &[PathBuf]) -> (Vec<Fact>, Vec<Gap>) {
+        let _took = crate::world::held::Part::new(18);
         let to_look_at = open_ones(&self.state().answers, items);
         let mut now = look_again(&to_look_at);
         let state = &mut *self.state();
@@ -3725,6 +3788,7 @@ impl World {
     /// Each look of a unit at a place that somebody beside it changed: the path, the kind and the unit that did it. An empty name
     /// is what belongs to no unit.
     fn looks_beside(&self, state: &State, target: usize, more: &[usize]) -> Vec<(Vec<u8>, u8, String)> {
+        let _took = crate::world::held::Part::new(21);
         let (spans, all) = (&state.spans, &state.owned.races);
         let beside = |at: Option<usize>| move |change: &races::Change| spans.who_changed(change, target, at);
         let is_over = |change: &races::Change, at: usize| spans.was_over(change, at);
@@ -3763,6 +3827,7 @@ impl World {
     /// Notes with whom a unit raced: each unit that ran beside it and changed what it looked at, with the first such place. What
     /// changed there and belongs to no unit is a gap, since nothing can keep the two apart the next time.
     fn raced(&self, state: &State, target: usize, parts: &[&[u8]], seen: &mut Seen) {
+        let _took = held::Part::new(15);
         let mut found: BTreeMap<String, String> = BTreeMap::new();
         for (path, kind, unit) in self.looks_beside(state, target, &[]) {
             let named = self.named(&path);
@@ -3787,6 +3852,7 @@ impl World {
     /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
     /// `parts` for which paths, with all below them, the client answers.
     pub fn seen_of(&self, unit: Option<&str>, results: &[PathBuf], parts: &[PathBuf]) -> Seen {
+        let _took = crate::world::held::Part::new(19);
         let mut seen = Seen::default();
         let listens = Listens::new();
         self.has_moved(0); // the calls of threads that are gone
@@ -4233,6 +4299,207 @@ impl World {
 
     pub fn gaps_of_all(&self) -> Vec<String> {
         self.state().spans.targets.iter().flat_map(|of| of.gaps.keys().map(|gap| gap.what.clone())).collect()
+    }
+}
+
+/// The lock on the state, for a count and not for a product.
+struct Held<'a> {
+    state: MutexGuard<'a, State>,
+    line: u32,
+    since: std::time::Instant,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = State;
+    fn deref(&self) -> &State {
+        &self.state
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut State {
+        &mut self.state
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        held::was(self.line, self.since);
+    }
+}
+
+pub mod held {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    const LINES: usize = 8192;
+    static TAKEN: [AtomicU64; LINES] = [const { AtomicU64::new(0) }; LINES];
+    static NANOS: [AtomicU64; LINES] = [const { AtomicU64::new(0) }; LINES];
+    static LONGEST: [AtomicU64; LINES] = [const { AtomicU64::new(0) }; LINES];
+    static WAITED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static SLEPT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+
+    fn nanos(since: Instant) -> u64 {
+        since.elapsed().as_nanos() as u64
+    }
+
+    pub fn was(line: u32, since: Instant) {
+        let (at, took) = (line as usize % LINES, nanos(since));
+        TAKEN[at].fetch_add(1, Relaxed);
+        NANOS[at].fetch_add(took, Relaxed);
+        LONGEST[at].fetch_max(took, Relaxed);
+    }
+
+    pub fn waited(since: Instant) {
+        WAITED[0].fetch_add(1, Relaxed);
+        WAITED[1].fetch_add(nanos(since), Relaxed);
+    }
+
+    #[allow(dead_code)]
+    pub fn slept(since: Instant) {
+        SLEPT[0].fetch_add(1, Relaxed);
+        SLEPT[1].fetch_add(nanos(since), Relaxed);
+    }
+
+    pub const PARTS: [&str; 24] = [
+        "ask:doer",
+        "ask:has",
+        "ask:leads-elsewhere",
+        "ask:leads",
+        "ask:missed",
+        "ask:owner",
+        "ask:look",
+        "ask:place",
+        "ask:lists",
+        "another-now",
+        "names:look-at",
+        "names:realpath",
+        "close-below",
+        "order:comes",
+        "races:numbers",
+        "raced",
+        "left",
+        "were-away",
+        "facts",
+        "seen-of",
+        "look-ahead",
+        "looks-beside",
+        "names:moves",
+        "is-a-name",
+    ];
+    static PART: [[AtomicU64; 2]; 24] = [const { [const { AtomicU64::new(0) }; 2] }; 24];
+
+    pub fn now() -> Instant {
+        Instant::now()
+    }
+
+    pub fn part(at: usize, since: Instant) {
+        PART[at][0].fetch_add(1, Relaxed);
+        PART[at][1].fetch_add(nanos(since), Relaxed);
+    }
+
+    /// Waits for an earlier call, by what of it is waited for: how many, how many over 200 us, and how long all.
+    static WAITS: [[AtomicU64; 4]; 4] = [const { [const { AtomicU64::new(0) }; 4] }; 4];
+    pub static ASIDE: AtomicU64 = AtomicU64::new(0);
+    pub static THREADS: AtomicU64 = AtomicU64::new(0);
+
+    /// Calls that found earlier ones, those in all, those of its own unit, calls that change a name, own ones asked whether they are on
+    /// their way, that are, and whose path can meet.
+    static EARLIER: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+    static MOST: AtomicU64 = AtomicU64::new(0);
+
+    pub fn earlier(more: &[usize]) {
+        for (all, more) in EARLIER.iter().zip(more) {
+            all.fetch_add(*more as u64, Relaxed);
+        }
+        MOST.fetch_max(more.get(2).map_or(0, |own| *own as u64), Relaxed);
+    }
+
+    pub struct Wait(pub usize, pub Instant);
+
+    impl Drop for Wait {
+        fn drop(&mut self) {
+            let (of, took) = (&WAITS[self.0], nanos(self.1));
+            of[0].fetch_add(1, Relaxed);
+            of[1].fetch_add(took, Relaxed);
+            if took > 200_000 {
+                of[2].fetch_add(1, Relaxed);
+                of[3].fetch_add(took, Relaxed);
+            }
+        }
+    }
+
+    fn own_time() -> String {
+        let text = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        let of: Vec<&str> = text.rsplit(')').next().unwrap_or("").split_whitespace().collect();
+        format!("user {} kernel {} threads {}", of[11], of[12], of[17])
+    }
+
+    /// Counts until it goes.
+    pub struct Part(usize, Instant);
+
+    impl Part {
+        pub fn new(at: usize) -> Self {
+            Self(at, Instant::now())
+        }
+    }
+
+    impl Drop for Part {
+        fn drop(&mut self) {
+            part(self.0, self.1);
+        }
+    }
+
+    pub fn says(text: &str) {
+        let Some(to) = std::env::var_os("OBSERVER_HELD") else { return };
+        let mut to = std::fs::File::options().append(true).create(true).open(to).expect("the file for the lock");
+        to.write_all(format!("{text}\n").as_bytes()).expect("a line about the lists");
+    }
+
+    /// Whether it is time to say how long the lists are.
+    pub fn call() -> bool {
+        let calls = CALLS.fetch_add(1, Relaxed) + 1;
+        if calls % 32_768 != 0 {
+            return false;
+        }
+        let Some(to) = std::env::var_os("OBSERVER_HELD") else { return false };
+        let of = |all: &[AtomicU64; LINES]| -> Vec<u64> { all.iter().map(|one| one.load(Relaxed)).collect() };
+        let (taken, held, longest) = (of(&TAKEN), of(&NANOS), of(&LONGEST));
+        let two = |of: &[AtomicU64; 2]| format!("{} ms {}", of[0].load(Relaxed), of[1].load(Relaxed) / 1_000_000);
+        let mut text = format!(
+            "calls {calls} | taken {} held-ms {} longest-us {} | waited {} | sleeps-under-it {}\n",
+            taken.iter().sum::<u64>(),
+            held.iter().sum::<u64>() / 1_000_000,
+            longest.iter().max().unwrap_or(&0) / 1000,
+            two(&WAITED),
+            two(&SLEPT),
+        );
+        let mut most: Vec<usize> = (0..LINES).filter(|at| taken[*at] > 0).collect();
+        most.sort_by_key(|at| std::cmp::Reverse(held[*at]));
+        for at in most.into_iter().take(25) {
+            text += &format!(
+                "line {at} taken {} held-ms {} longest-us {}\n",
+                taken[at],
+                held[at] / 1_000_000,
+                longest[at] / 1000
+            );
+        }
+        let mut to = std::fs::File::options().append(true).create(true).open(to).expect("the file for the lock");
+        for (name, [many, took]) in PARTS.iter().zip(&PART) {
+            text += &format!("part {name} times {} us {}\n", many.load(Relaxed), took.load(Relaxed) / 1000);
+        }
+        for (kind, of) in ["span", "path", "places", "ends"].iter().zip(&WAITS) {
+            let [many, all, long, took] = [0, 1, 2, 3].map(|at| of[at].load(Relaxed));
+            text += &format!("wait {kind} times {many} us {} over-200us {long} us {}\n", all / 1000, took / 1000);
+        }
+        let [calls, all, own, change, asked, open, meet] = [0, 1, 2, 3, 4, 5, 6].map(|at| EARLIER[at].load(Relaxed));
+        text += &format!("earlier calls {calls} all {all} own {own} own-longest {} changing {change} ", MOST.load(Relaxed));
+        text += &format!("asked {asked} on-way {open} can-meet {meet}\n");
+        text += &format!("aside {} new-threads {} {}\n", ASIDE.load(Relaxed), THREADS.load(Relaxed), own_time());
+        to.write_all(text.as_bytes()).expect("a block about the lock");
+        calls % 262_144 == 0
     }
 }
 

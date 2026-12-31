@@ -128,6 +128,11 @@ thread_local! {
 }
 
 impl Order {
+    pub fn sizes(&self) -> String {
+        let all = self.all();
+        format!(" order-last {} order-changing {}", all.of.len(), all.changing.len())
+    }
+
     fn all(&self) -> MutexGuard<'_, Last> {
         self.all.lock().unwrap_or_else(|held| held.into_inner())
     }
@@ -150,6 +155,7 @@ impl Order {
 
     /// This thread of the recorder begins to read a call.
     pub fn comes(&self, call: &Call) {
+        let _took = crate::world::held::Part::new(13);
         let changes = changes_names(call);
         let heard = Arc::new(Heard {
             call: *call,
@@ -276,20 +282,20 @@ impl Heard {
     /// Whose it is, or nobody's where it asked for nothing. While nobody knows that, this waits. `None` where that takes too long.
     pub fn span(&self) -> Option<Option<usize>> {
         let is_known = || self.span.get().is_some() || self.places.get().is_some();
-        self.until(is_known).then(|| self.span.get().copied())
+        self.until(0, is_known).then(|| self.span.get().copied())
     }
 
     /// The one path that it goes by, where it is not read yet. Nothing in it where it is read, so that its places say more. `None` where that
     /// takes too long.
     pub fn path(&self) -> Option<Option<&[u8]>> {
         let is_read = || self.places.get().is_some();
-        self.until(|| is_read() || self.path.get().is_some())
+        self.until(1, || is_read() || self.path.get().is_some())
             .then(|| self.path.get().filter(|_| !is_read()).map(|path| &path[..]))
     }
 
     /// The places to which it comes, once it is read. `None` where that takes too long.
     pub fn places(&self) -> Option<&[Arc<Place>]> {
-        self.until(|| self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
+        self.until(2, || self.places.get().is_some()).then(|| self.places.get().map_or(&[][..], |places| places))
     }
 
     /// Whether the kernel can still be at it.
@@ -303,14 +309,18 @@ impl Heard {
 
     /// Waits until the kernel is through with it, and says whether it is.
     pub fn ends(&self) -> bool {
-        self.until(|| !self.is_on_its_way())
+        self.until(3, || !self.is_on_its_way())
     }
 
     /// Waits until something is so of it, or it is over. Says whether that came in time. Most often it comes at once, and a sleep takes
     /// longer than that. Where it does not, another thread serves meanwhile.
-    fn until(&self, is_so: impl Fn() -> bool) -> bool {
+    fn until(&self, kind: usize, is_so: impl Fn() -> bool) -> bool {
         const SOON: Duration = Duration::from_micros(200);
+        if self.is_over() || is_so() {
+            return true;
+        }
         let (began, mut aside) = (Instant::now(), None);
+        let _wait = crate::world::held::Wait(kind, began);
         while !self.is_over() && !is_so() {
             let waited = began.elapsed();
             if waited >= mem::MADE_WITHIN {

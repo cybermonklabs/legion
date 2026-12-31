@@ -157,6 +157,15 @@ pub fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 impl Owned {
+    pub fn sizes(&self) -> String {
+        let written = self.written.values().map(Vec::len).max().unwrap_or(0);
+        let turns = self.turns.values().map(Vec::len).max().unwrap_or(0);
+        let mut text = format!(" paths {} made {} written {}", self.paths.len(), self.made.len(), self.written.len());
+        text += &format!(" written-longest {written} taken {} turns {}", self.taken.len(), self.turns.len());
+        text += &format!(" turns-longest {turns}");
+        text + &self.names.sizes() + &self.races.sizes()
+    }
+
     /// Where a path leads. `follow` says whether a link at its end is followed.
     pub fn place(&mut self, path: &[u8], follow: bool) -> Place {
         self.names.at(self.races.now.load(Relaxed));

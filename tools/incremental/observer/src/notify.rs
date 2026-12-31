@@ -149,6 +149,7 @@ impl Threads {
         if all.len() >= most || self.now().is_over {
             return Ok(false);
         }
+        crate::world::held::THREADS.fetch_add(1, Relaxed);
         let (threads, begin, tid) = (self.clone(), begin.clone(), Arc::new(AtomicI32::new(0)));
         let own = tid.clone();
         let thread = std::thread::Builder::new().spawn(move || {
@@ -174,6 +175,7 @@ pub struct Aside(Option<Arc<Threads>>);
 
 /// This thread is about to wait for another call of the work.
 pub fn stands_aside() -> Aside {
+    crate::world::held::ASIDE.fetch_add(1, Relaxed);
     SERVES.with_borrow(|serves| {
         let serves = serves.as_ref().filter(|(threads, begin)| threads.calls_one(begin));
         Aside(serves.map(|(threads, _)| threads.clone()))

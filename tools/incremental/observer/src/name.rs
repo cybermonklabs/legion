@@ -115,6 +115,18 @@ pub enum Turn {
 const LINKS: usize = 40;
 
 impl Names {
+    pub fn sizes(&self) -> String {
+        let of = [
+            self.turned.len(),
+            self.plain.len(),
+            self.seen.len(),
+            self.dirs.len(),
+            self.swapped.len(),
+            self.stamped.len(),
+        ];
+        format!(" turned {} plain {} seen {} dirs {} swapped {} stamped {}", of[0], of[1], of[2], of[3], of[4], of[5])
+    }
+
     /// Says how many units began or ended until now, before anybody asks.
     pub fn at(&mut self, now: usize) -> &mut Self {
         self.now = (now, mem::tick());
@@ -233,6 +245,7 @@ impl Names {
         self.plain.remove(name);
         self.seen.remove(name);
         if turn == Turn::Moves {
+            let _took = crate::world::held::Part::new(22);
             self.plain.retain(|dir, _| !below(dir, name));
             self.seen.retain(|dir, _| !below(dir, name));
         }
@@ -270,7 +283,10 @@ impl Names {
     /// Whether the way to a directory goes through a link by now, though it is at its own text: where it was moved, and a link
     /// to it was put in its place, or in the place of one above it.
     fn is_by_link(&self, dir: &[u8]) -> bool {
-        ups(dir).any(|up| self.turned.get(up) == Some(&true)) && mem::realpath(dir).as_deref() != Some(dir)
+        ups(dir).any(|up| self.turned.get(up) == Some(&true)) && {
+            let _took = crate::world::held::Part::new(11);
+            mem::realpath(dir).as_deref() != Some(dir)
+        }
     }
 
     /// Looks at a directory that was at its own text the last time, whenever that was.
@@ -281,6 +297,7 @@ impl Names {
     }
 
     fn look_at(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
+        let _took = crate::world::held::Part::new(10);
         let there = answer::directory(dir);
         #[cfg(test)]
         let there = tests::NEXT_LOOK.take().or(there);
@@ -328,6 +345,7 @@ impl Names {
 /// directory itself, the time comes before the new name. So the next look finds it no more. If it is there again later, that move gave it
 /// another time once more, and the look after that says so.
 fn is_in_between(dir: &[u8], found: &Directory) -> bool {
+    let since = std::time::Instant::now();
     // Whoever is at it can lose the processor in between.
     let looks = (0..50).map(|turn| {
         std::thread::sleep(Duration::from_micros(if turn == 0 { 0 } else { 40 }));
@@ -336,7 +354,10 @@ fn is_in_between(dir: &[u8], found: &Directory) -> bool {
     let mut others = looks.skip_while(|now| now.as_ref() == Some(found));
     let is_its =
         |now: Option<Directory>| now.is_none_or(|now| now.number != found.number || found.is_in_the_middle_of(&now));
-    others.next().is_some_and(is_its)
+    let is = others.next().is_some_and(is_its);
+    crate::world::held::slept(since);
+    crate::world::held::part(23, since);
+    is
 }
 
 #[cfg(test)]
