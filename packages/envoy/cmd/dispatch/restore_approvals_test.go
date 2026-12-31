@@ -176,6 +176,30 @@ func readDatabaseWrites(t *testing.T, ctx context.Context, database *pgx.Conn) d
 	return writes
 }
 
+func seedAskWithoutNode(t *testing.T, ctx context.Context, database *store.Store, project string) {
+	t.Helper()
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ($1 || '-1', $1, 1, 'One', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into asks (issue_key, author, question) values ($1 || '-1', '{"kind":"user","id":"alice"}', 'Ship it?')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, project); err != nil {
+			t.Fatalf("seed an ask with no graph node in the project %s: %s: %v", project, statement, err)
+		}
+	}
+}
+
+func requireFirstPhaseOwed(t *testing.T, ctx context.Context, database *store.Store, when string, want bool) {
+	t.Helper()
+	owed, err := graphcensus.ObjectsOwed(ctx, database)
+	if err != nil {
+		t.Fatalf("read whether the step's first phase is owed %s: %v", when, err)
+	}
+	if owed != want {
+		t.Fatalf("%s the step's first phase is owed: %t, want %t", when, owed, want)
+	}
+}
+
 type restoredDocument struct {
 	name, id string
 	written  bool
@@ -425,10 +449,9 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)
 	}
+	seedAskWithoutNode(t, ctx, migrated, "OWED")
+	requireFirstPhaseOwed(t, ctx, migrated, "after an ask with no graph node was written", true)
 	beforeWrites = readDatabaseWrites(t, ctx, database)
-	if beforeWrites.unmarkedAsks == 0 {
-		t.Fatal("no ask row the legacy producer wrote waits for the step's first phase")
-	}
 	if code, printed := builds.runRestoreExit(t, databaseURL, true); code != 1 || !strings.Contains(printed, docs.ErrDryRunOwesBackfill.Error()) {
 		t.Fatalf("the dry run over a database whose first phase is owed exited %d and printed:\n%s\nwant exit 1 refusing it", code, printed)
 	}
@@ -438,6 +461,7 @@ func TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments(t *testing.T) {
 	if _, err := graphcensus.BackfillObjects(ctx, migrated); err != nil {
 		t.Fatalf("run the step's first phase: %v", err)
 	}
+	requireFirstPhaseOwed(t, ctx, migrated, "after the step's first phase ran", false)
 	beforeWrites = readDatabaseWrites(t, ctx, database)
 	beforeSpec = readDocumentState(t, ctx, database, specA, asksOfA...)
 	beforeDecisions := readDocumentState(t, ctx, database, decisionsA)
