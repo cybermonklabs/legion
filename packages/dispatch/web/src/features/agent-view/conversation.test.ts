@@ -1507,6 +1507,7 @@ describe("the subagents a call's line remembers from the session's list", () => 
     expect(shown(mergeReplay(held, [states(9, other)]))).toEqual(newest);
     expect(shown(mergeHistory(held, [states(1, other)]))).toEqual(newest);
     expect(shown(mergeHistory(held, [states(1, other, true)]))).toEqual(newest);
+    expect(shown(applyFrames(held, [states(10, other)]))).toEqual(newest);
     const later = [
       ["Scout", 12, "running"],
       ["Writer", 21, "completed"],
@@ -1519,6 +1520,16 @@ describe("the subagents a call's line remembers from the session's list", () => 
     ] as const;
     expect(mergeReplay(held, [states(9, older)])).toBe(held);
     expect(mergeHistory(held, [states(1, older)])).toBe(held);
+  });
+
+  test("a live result that arrives after an earlier page takes its own words and keeps the page's newer child state", () => {
+    const live = applyFrames(EMPTY_CONVERSATION, [call, result(5, [["Scout", "running"]])]);
+    const paged = mergeHistory(live, [result(20, [["Scout", "completed"]])]);
+    const late = result(14, [["Scout", "running"]]);
+    const state = applyFrames(paged, [{ ...late, result: { ...late.result, output: "Started." } }]);
+    expect(shown(state)).toEqual(["completed"]);
+    expect(state.results.c1?.output).toBe("Started.");
+    expect(shown(applyFrames(state, [result(21, [["Scout", "running"]])]))).toEqual(["running"]);
   });
 
   test("a failed result an earlier page puts in place of a live one says its children as the newest of page and list", () => {

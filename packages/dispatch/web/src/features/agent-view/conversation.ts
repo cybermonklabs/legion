@@ -229,10 +229,13 @@ export function applyRenderableFrame(
     if (frame.seq <= cleared) return state;
     const key = `t:${frame.result.toolCallId}`;
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
+    const { toolCallId } = frame.result;
+    const held = Object.hasOwn(state.results, toolCallId) ? state.results[toolCallId] : undefined;
+    const result = held === undefined ? frame.result : withNewerChildren(frame.result, held);
     return {
       ...state,
       applied: { ...state.applied, [key]: frame.seq },
-      results: { ...state.results, [frame.result.toolCallId]: frame.result },
+      results: { ...state.results, [toolCallId]: result },
     };
   }
   if (frame.kind === "commands") {
