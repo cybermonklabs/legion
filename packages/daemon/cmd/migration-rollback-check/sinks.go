@@ -415,6 +415,7 @@ const (
 	nodeResults
 	nodeUse
 	nodeWritten
+	nodeAppended
 )
 
 // goScope is what the scan reads beside the Go files: each file a //go:embed directive can name,
@@ -518,6 +519,20 @@ type goFlow struct {
 	paramAlias      map[*types.TypeParam]*types.TypeParam
 	pendingReach    []pendingReach
 	convertedFields map[*types.Var]token.Pos
+
+	// jumps holds each function with a goto. ListAppends is each append step v = append(v, ...)
+	// of a builder of a list of strings, listBuilders those builders, and appendCalls every append;
+	// appended is what appendedInto finds, and filling the lists roomValues reads now. Makes and
+	// fillStores are what filled reads. Ordered.go records them.
+	jumps        map[ast.Node]bool
+	listAppends  map[*ast.CallExpr]*types.Var
+	listBuilders map[*types.Var]bool
+	appendCalls  []*ast.CallExpr
+	appended     map[token.Pos][]*ast.CallExpr
+	appendedSize int
+	filling      map[ast.Node]bool
+	makes        map[*ast.CallExpr]makeAt
+	fillStores   map[*types.Var][]fillAt
 }
 
 // pendingCall is a call whose meaning the walk can tell only once it has read the whole source.
@@ -598,8 +613,17 @@ func scanGoSQL(sources map[string]string, modules goModules, scope goScope) (*go
 		typeArgs:        map[*types.TypeParam][]types.Type{},
 		paramAlias:      map[*types.TypeParam]*types.TypeParam{},
 		convertedFields: map[*types.Var]token.Pos{},
+
+		jumps:        map[ast.Node]bool{},
+		listAppends:  map[*ast.CallExpr]*types.Var{},
+		listBuilders: map[*types.Var]bool{},
+		appended:     map[token.Pos][]*ast.CallExpr{},
+		filling:      map[ast.Node]bool{},
+		makes:        map[*ast.CallExpr]makeAt{},
+		fillStores:   map[*types.Var][]fillAt{},
 	}
 	flow.walk(flow.index)
+	flow.settleListBuilders()
 	if len(flow.builders) > 0 {
 		flow.walk(flow.indexBuilder)
 	}
@@ -759,6 +783,9 @@ func isStringTyped(info *types.Info, expr ast.Expr) bool {
 // index records what one node of the source tells the flow.
 func (flow *goFlow) index(info *types.Info, node ast.Node, stack []ast.Node) {
 	flow.effects(info, node, stack)
+	if call, ok := flow.builtinCall(node, "append"); ok && len(call.Args) > 0 {
+		flow.appendCalls = append(flow.appendCalls, call)
+	}
 	switch n := node.(type) {
 	case *ast.FuncDecl:
 		if fn, ok := info.Defs[n.Name].(*types.Func); ok {
@@ -779,6 +806,12 @@ func (flow *goFlow) index(info *types.Info, node ast.Node, stack []ast.Node) {
 		}
 	case *ast.AssignStmt:
 		flow.assign(info, n)
+		flow.listAppend(info, n, stack)
+		flow.listFill(info, n, stack)
+	case *ast.BranchStmt:
+		if n.Tok == token.GOTO {
+			flow.jumps[enclosingFunc(stack)] = true
+		}
 	case *ast.ValueSpec:
 		flow.valueSpec(info, n)
 	case *ast.RangeStmt:
@@ -838,6 +871,14 @@ func packageLevel(v *types.Var) bool {
 
 // localString gives the local string variable expr names, nil for any other expression.
 func localString(info *types.Info, expr ast.Expr) *types.Var {
+	if v := localVar(info, expr); v != nil && isString(v.Type()) {
+		return v
+	}
+	return nil
+}
+
+// localVar gives the local variable expr names, nil for any other expression.
+func localVar(info *types.Info, expr ast.Expr) *types.Var {
 	ident, ok := ast.Unparen(expr).(*ast.Ident)
 	if !ok || ident.Name == "_" {
 		return nil
@@ -847,7 +888,7 @@ func localString(info *types.Info, expr ast.Expr) *types.Var {
 		obj = info.Uses[ident]
 	}
 	v, ok := obj.(*types.Var)
-	if !ok || v.IsField() || v.Parent() == nil || packageLevel(v) || !isString(v.Type()) {
+	if !ok || v.IsField() || v.Parent() == nil || packageLevel(v) {
 		return nil
 	}
 	return v.Origin()
@@ -2025,7 +2066,7 @@ func (flow *goFlow) indexBuilder(info *types.Info, node ast.Node, stack []ast.No
 		if expr == nil {
 			return nil
 		}
-		if v := localString(info, expr); v != nil && flow.builders[v] {
+		if v := localVar(info, expr); v != nil && flow.builders[v] {
 			return v
 		}
 		return nil
@@ -2059,7 +2100,7 @@ func (flow *goFlow) indexBuilder(info *types.Info, node ast.Node, stack []ast.No
 			if !ok || !flow.builders[v.Origin()] {
 				continue
 			}
-			a := flowAssignment{how: assignZero, pos: name.Pos()}
+			a := flowAssignment{how: assignZero, pos: name.Pos(), typ: v.Type()}
 			switch {
 			case len(n.Values) == len(n.Names):
 				a = flowAssignment{how: assignValue, expr: n.Values[i], pos: n.Values[i].Pos()}
@@ -2130,10 +2171,12 @@ func (flow *goFlow) builderAt(v *types.Var, at ast.Node, env flowEnv) originSet 
 // other adds to them. A loop that builds the variable from its own value is unrolled when it
 // ranges over a list literal, or over a package-level list the source only reads; any other
 // refuses. A read in a function literal, which can run at any time, and a read without a place,
-// see every value.
+// see every value, and so does every read in a function with a goto, which can run its
+// assignments in any order; there an assignment that reads the builder refuses.
 func (flow *goFlow) fold(v *types.Var, at token.Pos, path []ast.Node, env flowEnv) originSet {
 	declFn := enclosingFunc(flow.declPath[v])
-	all := path == nil || enclosingFunc(path) != declFn
+	jumps := flow.jumps[declFn]
+	all := path == nil || enclosingFunc(path) != declFn || jumps
 	values := flow.initial(v, env)
 	steps := flow.steps[v]
 	for i := 0; i < len(steps); i++ {
@@ -2142,12 +2185,20 @@ func (flow *goFlow) fold(v *types.Var, at token.Pos, path []ast.Node, env flowEn
 			values = flow.literalStep(v, step, values, env)
 			continue
 		}
+		if jumps {
+			if step.add || step.self {
+				values.add(flow.unordered(v, "a string a function that jumps with goto builds from its own value", step.node.Pos()))
+			} else {
+				values = union(values, flow.stepValue(v, step, values, env))
+			}
+			continue
+		}
 		loop := buildLoop(v, step.path)
 		builds := loop != nil && flow.loopBuilds(v, loop, declFn)
 		if !all && step.node.End() > at {
 			if within(at, loop) {
 				if builds {
-					values.add(unknownAt("a string a loop builds from its own value, read inside the loop", at))
+					values.add(flow.unordered(v, "a string a loop builds from its own value, read inside the loop", at))
 				} else {
 					values = union(values, flow.stepValue(v, step, values, env))
 				}
@@ -2160,9 +2211,9 @@ func (flow *goFlow) fold(v *types.Var, at token.Pos, path []ast.Node, env flowEn
 				end++
 			}
 			if !all && within(at, loop) {
-				values.add(unknownAt("a string a loop builds from its own value, read inside the loop", at))
+				values.add(flow.unordered(v, "a string a loop builds from its own value, read inside the loop", at))
 			} else {
-				values = flow.unroll(v, loop, steps[i:end+1], values, env, declFn)
+				values = flow.unroll(v, loop, steps[i:end+1], values, env, declFn, all)
 			}
 			i = end
 			continue
@@ -2283,9 +2334,13 @@ func definite(path []ast.Node, at token.Pos) bool {
 }
 
 // unroll folds the steps of a loop into values, once for each element of the list it ranges over,
-// in order, with the range variables bound to each element and its index.
-func (flow *goFlow) unroll(v *types.Var, loop ast.Node, steps []*flowStep, values originSet, env flowEnv, declFn ast.Node) originSet {
-	refuse := func(why string) originSet { return union(values, unknownAt(why, loop.Pos())) }
+// in order, with the range variables bound to each element and its index. Each iteration walks the
+// loop's body: a step that always runs replaces the values, one that may run adds to them, and one
+// a branch the check decides skips does nothing; after a break that may end the loop every later
+// step adds. For a read that sees every value each step adds, since the read can come between any
+// two. A builder of a list the walk cannot unroll gives its loose lists.
+func (flow *goFlow) unroll(v *types.Var, loop ast.Node, steps []*flowStep, values originSet, env flowEnv, declFn ast.Node, all bool) originSet {
+	refuse := func(why string) originSet { return union(values, flow.unordered(v, why, loop.Pos())) }
 	rangeStmt, ok := loop.(*ast.RangeStmt)
 	if !ok {
 		return refuse("a string a loop builds from its own value, which the check unrolls only over a list literal")
@@ -2300,26 +2355,12 @@ func (flow *goFlow) unroll(v *types.Var, loop ast.Node, steps []*flowStep, value
 			}
 		}
 	}
-	items, ok := flow.unrollItems(rangeStmt)
+	items, ok := flow.unrollItems(rangeStmt, env)
 	if !ok {
 		return refuse("a string a loop builds from its own value over a list that is no literal the source only reads")
 	}
 	info := flow.program.infoAt(loop.Pos())
-	rangeVar := func(expr ast.Expr) *types.Var {
-		ident, ok := expr.(*ast.Ident)
-		if !ok {
-			return nil
-		}
-		obj := info.Defs[ident]
-		if obj == nil {
-			obj = info.Uses[ident]
-		}
-		if v, ok := obj.(*types.Var); ok {
-			return v.Origin()
-		}
-		return nil
-	}
-	key, value := rangeVar(rangeStmt.Key), rangeVar(rangeStmt.Value)
+	key, value := rangeVariable(info, rangeStmt.Key), rangeVariable(info, rangeStmt.Value)
 	for _, v := range []*types.Var{key, value} {
 		for _, a := range flow.assigns[v] {
 			if v != nil && a.expr != rangeStmt.X {
@@ -2327,40 +2368,60 @@ func (flow *goFlow) unroll(v *types.Var, loop ast.Node, steps []*flowStep, value
 			}
 		}
 	}
+	label := loopLabel(steps[0].path, loop)
+	stopped := reachNo
 	for index, item := range items {
-		iteration := maps.Clone(env)
-		if iteration == nil {
-			iteration = flowEnv{}
+		bound := maps.Clone(env)
+		if bound == nil {
+			bound = flowEnv{}
 		}
 		if key != nil {
-			iteration[key] = one(origin{kind: numberOrigin, text: strconv.Itoa(index), pos: item.Pos()})
+			bound[key] = one(origin{kind: numberOrigin, text: strconv.Itoa(index), pos: item.Pos()})
 		}
 		if value != nil {
-			iteration[value] = union(flow.eval(item, env))
+			bound[value] = union(flow.eval(item, env))
 		}
+		walk := &iteration{flow: flow, info: info, loop: rangeStmt, label: label, key: key, value: value, index: index, item: item, reached: map[ast.Node]reach{}}
+		walk.list(rangeStmt.Body.List, reachYes)
 		for _, step := range steps {
 			if enclosingFunc(step.path) != declFn {
-				values = flow.literalStep(v, step, values, iteration)
+				values = flow.literalStep(v, step, values, bound)
 				continue
 			}
-			next := flow.stepValue(v, step, values, iteration)
-			if definite(step.path, rangeStmt.Body.Rbrace) {
-				values = union(next)
-			} else {
-				values = union(values, next)
+			runs, ok := walk.reached[step.node]
+			if !ok {
+				runs = reachMaybe
+			}
+			if all || stopped != reachNo {
+				runs = min(runs, reachMaybe)
+			}
+			switch runs {
+			case reachYes:
+				values = union(flow.stepValue(v, step, values, bound))
+			case reachMaybe:
+				values = union(values, flow.stepValue(v, step, values, bound))
 			}
 		}
+		if walk.stop == reachYes {
+			break
+		}
+		stopped = max(stopped, walk.stop)
 	}
 	return values
 }
 
-// unrollItems gives the elements a range reads, in order: those of a slice or array literal, or of
+// unrollItems gives the elements a range reads, in order: those of a slice or array literal, of
 // the literal a package-level variable holds when the source only ranges over it or reads its
-// elements.
-func (flow *goFlow) unrollItems(rangeStmt *ast.RangeStmt) ([]ast.Expr, bool) {
+// elements, or of the literal env binds a parameter to.
+func (flow *goFlow) unrollItems(rangeStmt *ast.RangeStmt, env flowEnv) ([]ast.Expr, bool) {
 	var lit *ast.CompositeLit
 	info := flow.program.infoAt(rangeStmt.Pos())
 	x := ast.Unparen(rangeStmt.X)
+	if v := localVar(info, x); v != nil {
+		if bound := flow.boundList(v, env); bound != nil {
+			x = bound
+		}
+	}
 	if call, ok := x.(*ast.CallExpr); ok {
 		// A function of the source that returns a copy of a package-level list gives its
 		// elements in order.
@@ -2472,20 +2533,8 @@ func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *t
 		return nil, false
 	}
 	field = field.Origin()
-	if _, converted := flow.convertedFields[field]; converted {
+	if !flow.literalOnly(field) {
 		return nil, false
-	}
-	for _, a := range flow.assigns[field] {
-		if !a.literal {
-			return nil, false
-		}
-	}
-	if owner := flow.owners[field]; owner != nil {
-		_, outside := flow.outside[owner]
-		_, decoded := flow.decoded[owner]
-		if outside || decoded {
-			return nil, false
-		}
 	}
 	index := selection.Index()[0]
 	values := originSet{}
@@ -2754,6 +2803,9 @@ func (flow *goFlow) builtin(call *ast.CallExpr, fun ast.Expr, index int, env flo
 	}
 	switch {
 	case name == "append" && index == 0 && len(call.Args) > 0:
+		if values, ok := flow.appendSequence(call, env); ok {
+			return values
+		}
 		lists := originSet{}
 		loosen := func(values originSet) {
 			for o := range values {
@@ -3218,6 +3270,23 @@ func (flow *goFlow) products(items []ast.Expr, rest originSet) ([][]string, bool
 func (flow *goFlow) join(lists, separators originSet, pos token.Pos) originSet {
 	seps, values := flow.textsOf(separators, pos, false)
 	for o := range lists {
+		if elements, written, ok := flow.ordered(o, pos); ok {
+			if written != nil {
+				values.add(written)
+				continue
+			}
+			sequences, ok := flow.productsOf(elements, pos, values)
+			if !ok {
+				values.add(unknownAt(fmt.Sprintf("a join of more than %d lists of strings", maxStrings), pos))
+				continue
+			}
+			for _, sequence := range sequences {
+				for _, sep := range seps {
+					values[textAt(strings.Join(sequence, sep.(string)), pos)] = struct{}{}
+				}
+			}
+			continue
+		}
 		switch {
 		case o.kind == unknownOrigin:
 			values[o] = struct{}{}
@@ -3442,12 +3511,31 @@ func (flow *goFlow) elements(values originSet, pos token.Pos, keys bool) originS
 	for o := range values {
 		switch o.kind {
 		case listOrigin:
+			if elements, written, ok := flow.ordered(o, pos); ok {
+				switch {
+				case written != nil:
+					found.add(written)
+				case keys:
+					for i := range elements {
+						found[origin{kind: numberOrigin, text: strconv.Itoa(i), pos: pos}] = struct{}{}
+					}
+				default:
+					for _, element := range elements {
+						found.add(element)
+					}
+				}
+				continue
+			}
 			if written := flow.changed(o, pos); written != nil {
 				found.add(written)
 				continue
 			}
 			if keys && o.loose {
 				found.add(unknownAt("an index of a list append built", pos))
+				continue
+			}
+			if o.loose {
+				found.add(flow.looseElements(o, pos))
 				continue
 			}
 			if !keys {
@@ -3490,8 +3578,25 @@ func (flow *goFlow) element(info *types.Info, values originSet, index ast.Expr, 
 	for o := range values {
 		switch o.kind {
 		case listOrigin:
+			if elements, written, ok := flow.ordered(o, pos); ok {
+				switch {
+				case written != nil:
+					found.add(written)
+				case at >= 0 && at < len(elements):
+					found.add(elements[at])
+				case at < 0:
+					for _, element := range elements {
+						found.add(element)
+					}
+				}
+				continue
+			}
 			if written := flow.changed(o, pos); written != nil {
 				found.add(written)
+				continue
+			}
+			if o.loose {
+				found.add(flow.looseElements(o, pos))
 				continue
 			}
 			found.add(flow.gapZero(o, pos))
@@ -3546,13 +3651,20 @@ func (flow *goFlow) slice(info *types.Info, values originSet, e *ast.SliceExpr) 
 func (flow *goFlow) copyTables(table ast.Expr) originSet {
 	found := originSet{}
 	for o := range flow.eval(table, nil) {
+		elements, written, ordered := flow.ordered(o, table.Pos())
 		switch {
-		case o.kind == listOrigin && !o.loose && !keyed(o):
-			if written := flow.changed(o, table.Pos()); written != nil {
+		case ordered || o.kind == listOrigin && !o.loose && !keyed(o):
+			if !ordered {
+				written = flow.changed(o, table.Pos())
+				for _, item := range flow.listItems(o, false) {
+					elements = append(elements, flow.eval(item, nil))
+				}
+			}
+			if written != nil {
 				found.add(written)
 				continue
 			}
-			sequences, ok := flow.products(flow.listItems(o, false), found)
+			sequences, ok := flow.productsOf(elements, table.Pos(), found)
 			if !ok {
 				found.add(unknownAt(fmt.Sprintf("a COPY into more than %d tables", maxStrings), o.pos))
 				continue
@@ -3839,7 +3951,13 @@ func (flow *goFlow) sequences(items []argItem, env flowEnv) [][]originSet {
 		var next [][]originSet
 		for _, o := range values.sorted() {
 			var elements []originSet
-			if written := flow.changed(o, item.expr.Pos()); written != nil {
+			if ordered, written, ok := flow.ordered(o, item.expr.Pos()); ok {
+				if written != nil {
+					elements = []originSet{written}
+				} else {
+					elements = ordered[min(item.from, len(ordered)):]
+				}
+			} else if written := flow.changed(o, item.expr.Pos()); written != nil {
 				elements = []originSet{written}
 			} else if o.kind == listOrigin && keyed(o) {
 				elements = []originSet{unknownAt("arguments a keyed list literal gives", item.expr.Pos())}

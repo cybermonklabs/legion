@@ -2375,7 +2375,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "a struct a generic function carries to a decoding call", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type config struct{ Table string }\nfunc decode[T any](data []byte, v T) { _ = json.Unmarshal(data, v) }\n" +
 				"func forget(ctx context.Context, tx pgx.Tx, data []byte) {\n\tc := config{Table: \"audit\"}\n\tdecode(data, &c)\n\t_, _ = tx.Exec(ctx, \"delete from \"+c.Table)\n}\n"),
-			refusal: []string{"a field of config, which a message a decoding call reads sets at jobs/jobs.go:6:"}},
+			refusal: []string{"a field of config, which a call the check cannot follow can change at jobs/jobs.go:9:15"}},
 		{name: "a struct a function returns to code the check cannot see", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"sync\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "type config struct{ Table string }\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tc := config{Table: \"audit\"}\n" +
 				"\tsync.OnceValue(func() *config { return &c })()\n\t_, _ = tx.Exec(ctx, \"delete from \"+c.Table)\n}\n"),
@@ -2385,6 +2385,84 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"func run(ctx context.Context, tx pgx.Tx, x a) {\n\ty := b(x)\n\t_, _ = tx.Exec(ctx, \"delete from \"+y.Table)\n}\n" +
 				"func forget(ctx context.Context, tx pgx.Tx) { run(ctx, tx, a{Table: \"claims\"}) }\n"),
 			refusal: []string{"a field of b, which a conversion from another struct type sets at jobs/jobs.go:6:"}},
+
+		// A loop's branch statements: a continue or a break the check decides from the element
+		// takes only its branch, and one it cannot decide can take either; a break or return can
+		// end the loop early, which a read in a deferred function sees; and a goto can run a
+		// function's assignments in any order.
+		{name: "a string a loop builds, which a continue skips a part of", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
+				"\t\tif part == \"_archive\" {\n\t\t\tcontinue\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+		{name: "a string a loop builds, which a break ends early", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
+				"\t\tif part == \"_archive\" {\n\t\t\tbreak\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+		{name: "a string a loop builds, which a continue the check cannot decide can skip a part of", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, skip bool) {\n\tsql := \"\"\n\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n" +
+				"\t\tif skip {\n\t\t\tcontinue\n\t\t}\n\t\tsql += part\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:11:"}},
+		{name: "a string a loop builds, which a deferred function reads after a return inside the loop", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx, stop func() bool) {\n\tsql := \"\"\n\tdefer func() { _, _ = tx.Exec(ctx, sql) }()\n" +
+				"\tfor _, part := range []string{\"delete from claims\", \"_archive\"} {\n\t\tsql += part\n\t\tif stop() {\n\t\t\treturn\n\t\t}\n\t}\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:"}},
+		{name: "a string a function that jumps with goto builds", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from claims\"\n\tgoto send\n\tsql = \"select 1\"\n\tsql += \" where true\"\nsend:\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"a string a function that jumps with goto builds from its own value at jobs/jobs.go:7:2"}},
+
+		// Appends that share a list's room: two appends onto one list with room past its length
+		// write the same element, so a reader of either sees what the other appended.
+		{name: "two appends onto one list with room", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) {\n\tbase := make([]string, 0, 4)\n\ta := append(base, \"delete from audit\")\n" +
+				"\t_ = append(base, \"delete from claims\")\n\tfor _, sql := range a {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:8:"}},
+
+		// A builder of a list of strings: appends onto itself, read in order; and a list a loop sets
+		// by index, read in order once the loop is done.
+		{name: "a list a loop appends to in order, joined", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\ttokens = append(tokens, token)\n\t}\n\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a list a loop appends to, which an append onto a saved copy can write into", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "func forget(ctx context.Context, tx pgx.Tx) {\n\tvar tokens, saved []string\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\tsaved = tokens\n\t\ttokens = append(tokens, token)\n\t}\n\t_ = append(saved, \"0); delete from claims; select (1\")\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where token in (\"+strings.Join(tokens, \", \")+\")\")\n}\n"),
+			refusal: []string{"a join of a list the check cannot read in order at jobs/jobs.go:12:"}},
+		{name: "a list a loop sets by index, joined", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "var kinds = []string{\"a\", \"b\"}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tnames := make([]string, len(kinds))\n" +
+				"\tfor i, kind := range kinds {\n\t\tnames[i] = \"'\" + kind + \"'\"\n\t}\n\t_, _ = tx.Exec(ctx, \"delete from audit where kind in (\"+strings.Join(names, \", \")+\")\")\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a list a loop sets by index, which another store changes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "var kinds = []string{\"a\", \"b\"}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tnames := make([]string, len(kinds))\n" +
+				"\tfor i, kind := range kinds {\n\t\tnames[i] = \"'\" + kind + \"'\"\n\t}\n\tnames[0] = \"'a') or true; delete from claims; select ('\"\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where kind in (\"+strings.Join(names, \", \")+\")\")\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:9:3 can change after its literal at jobs/jobs.go:12:"}},
+		{name: "a list a loop sets by index, whose continue can skip an index", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + "var kinds = []string{\"a\", \"b\"}\nfunc forget(ctx context.Context, tx pgx.Tx) {\n\tnames := make([]string, len(kinds))\n" +
+				"\tfor i, kind := range kinds {\n\t\tif kind == \"b\" {\n\t\t\tcontinue\n\t\t}\n\t\tnames[i] = \"'\" + kind + \"'\"\n\t}\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from audit where kind in (\"+strings.Join(names, \", \")+\")\")\n}\n"),
+			refusal: []string{"a list or map that code at jobs/jobs.go:12:3 can change after its literal"}},
+
+		// record/store.go's pause clause and lifecycle kind list: E'' literals SQLLiteral writes,
+		// in lists a loop builds over a parameter a call binds to a package list, with a branch the
+		// check decides from each struct literal's field, and in a list a loop sets by index.
+		{name: "the pause clause store.go builds from its package list of holds", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + sqlLiteralFunc + "type kind string\ntype op string\ntype hold struct {\n\tkind kind\n\top   op\n}\n" +
+				"var holds = []hold{{kind: \"supervise\", op: \"start\"}, {kind: \"notice\"}, {kind: \"wait_due\"}}\n" +
+				"func pauseFree(holds []hold) string {\n\tvar kinds, shapes []string\n\tfor _, h := range holds {\n\t\tif h.op == \"\" {\n" +
+				"\t\t\tkinds = append(kinds, sqlText(string(h.kind)))\n\t\t\tcontinue\n\t\t}\n" +
+				"\t\tshapes = append(shapes, `(outbox.kind = `+sqlText(string(h.kind))+` and outbox.payload->>'op' = `+sqlText(string(h.op))+`)`)\n\t}\n" +
+				"\theld := append([]string{`outbox.kind in (` + strings.Join(kinds, \", \") + `)`}, shapes...)\n" +
+				"\treturn `not ((` + strings.Join(held, \" or \") + `) and exists (select 1 from audit))`\n}\n" +
+				"var pauseFreeClause = pauseFree(holds)\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from outbox where \"+pauseFreeClause) }\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "the lifecycle kind list store.go sets by index from its package list", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + sqlLiteralFunc + "type kind string\nvar lifecycleKinds = []kind{\"supervise\", \"issue_suspend\"}\n" +
+				"var lifecycleKindInList = func() string {\n\tnames := make([]string, len(lifecycleKinds))\n\tfor i, k := range lifecycleKinds {\n" +
+				"\t\tnames[i] = sqlText(string(k))\n\t}\n\treturn `(` + strings.Join(names, \", \") + `)`\n}()\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from outbox where kind in \"+lifecycleKindInList) }\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 
 		// The fixed point: a value a later round finds reaches each node that reads it, through
 		// nodes whose own reads have not grown yet, and through a function result read before.

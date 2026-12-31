@@ -79,6 +79,11 @@ func outsideEffect(path, name string) listEffect {
 		return effectChanges
 	case "context":
 		return effectKeeps
+	case "encoding/json":
+		switch name {
+		case "Marshal", "MarshalIndent", "Valid":
+			return effectReads // each reads its argument and gives new bytes
+		}
 	case "os/exec":
 		if name == "Command" || name == "CommandContext" {
 			return effectReads // each copies its arguments into the new command
