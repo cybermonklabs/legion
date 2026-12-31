@@ -2,6 +2,7 @@ package atefake
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,9 +21,13 @@ import (
 // then the leader is a zombie that still answers signal 0. The fake ends a
 // cgroup through cgroup.kill, which names no process, so the cgroup rows check
 // that no signal by number came after the reap and that the cgroup is gone.
+// The leader starts a child that does not exit on its own. After the fake
+// cleans up, the test checks that the child is gone or is a zombie, because
+// the child's new parent may not reap it.
 // Where the fake cannot make a cgroup, a link to a directory that holds
 // cgroup.events stands for one: kill writes cgroup.kill through the link, reads
-// "populated 0" and removes the link.
+// "populated 0" and removes the link. The link kills no process, so those rows
+// do not check the child.
 func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 	for _, row := range []struct {
 		name           string
@@ -52,7 +57,7 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 			s, c := fixture(t, Config{
 				Workers: map[string]map[string]string{"a": nil, "b": nil},
 				Templates: map[string]Template{"test": {Command: []string{
-					"sh", "-c", `echo $$ > "$ATEFAKE_VOLUME/pid.tmp" && mv "$ATEFAKE_VOLUME/pid.tmp" "$ATEFAKE_VOLUME/pid"; while [ ! -e "$ATEFAKE_VOLUME/exit" ]; do sleep .01; done`,
+					"sh", "-c", `sleep 1000 & echo $$ $! > "$ATEFAKE_VOLUME/pid.tmp" && mv "$ATEFAKE_VOLUME/pid.tmp" "$ATEFAKE_VOLUME/pid"; while [ ! -e "$ATEFAKE_VOLUME/exit" ]; do sleep .01; done`,
 				}}},
 			})
 			ref, uid := actor(t, c, nil)
@@ -61,17 +66,26 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 			paths, err := s.Paths(ref)
 			must(t, err)
 			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(paths.Volume, "exit"), nil, 0600) })
-			var pid int
+			var pid, childPID int
 			if !eventually(func() bool {
 				data, err := os.ReadFile(filepath.Join(paths.Volume, "pid"))
 				if err != nil {
 					return false
 				}
-				pid, err = strconv.Atoi(strings.TrimSpace(string(data)))
+				_, err = fmt.Sscan(string(data), &pid, &childPID)
 				return err == nil
 			}) {
-				t.Fatal("the actor's leader did not write its process ID")
+				t.Fatal("the actor's leader did not write its process ID and its child's")
 			}
+			child, err := os.FindProcess(childPID)
+			must(t, err)
+			childEnded := false
+			t.Cleanup(func() {
+				if !childEnded {
+					_ = child.Kill()
+				}
+				_ = child.Release()
+			})
 			var fake cgroup
 			var fakeDir string
 			if row.cgroup {
@@ -111,6 +125,13 @@ func TestGroupKillComesBeforeTheLeaderIsReaped(t *testing.T) {
 			}) {
 				t.Fatal("the fake did not clean up after the leader exited")
 			}
+			if forced {
+				t.Log("the link kills no process, so the test does not check the child")
+			} else if eventually(func() bool { return ended(t, childPID) }) {
+				childEnded = true
+			} else {
+				t.Errorf("child %d of leader %d still runs after the fake cleaned up", childPID, pid)
+			}
 			if row.cgroup {
 				if _, err := os.Lstat(string(group)); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("cgroup %s is still there after its leader exited: %v", group, err)
@@ -141,6 +162,27 @@ func fakeCgroup(t *testing.T) (cgroup, string) {
 	link := filepath.Join(t.TempDir(), "atefake-cgroup")
 	must(t, os.Symlink(dir, link))
 	return cgroup(link), dir
+}
+
+func ended(t *testing.T, pid int) bool {
+	t.Helper()
+	if exited(pid) {
+		return true
+	}
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	data, err := readProcessFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+		return true
+	}
+	must(t, err)
+	stat := string(data)
+	end := strings.LastIndexByte(stat, ')')
+	if end < 0 || end+2 >= len(stat) {
+		t.Fatalf("unreadable stat of process %d: %q", pid, stat)
+	}
+	return stat[end+2] == 'Z' || stat[end+2] == 'X'
 }
 
 // When the fake cannot wait for the leader to exit, reap waits through
