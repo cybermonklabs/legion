@@ -631,8 +631,9 @@ The four share one module, which pins their dependency versions, and one image; 
 - Before a request's first storing write takes a connection, one shared check resolves its credential again if the last resolution was more than one second ago.
   This check runs outside the transaction, leaves fast requests without another identity read, and excludes background work, an architecture import that callers can share, and an approved command-bar change.
   Its credential resolution contributes to the request's one authentication-time observation; the preceding wait does not.
+  A write that takes its turn (`Pool.BeginInTurn`) runs the check once, before it waits: the check can ask the broker, and a write whose turn is up holds up each later write of its issue.
   Only a storing transaction that commits successfully completes this check for the request; a rollback or failed commit leaves it due after another wait.
-  The same check asks once more just before the write commits, because a write can wait for a lock with its transaction already open (`store.WithBeforeWriteCommit`, `core.CredentialStandsOn`).
+  The same check asks once more just before the write commits, because a write can wait after it: in memory for its turn, or for a lock with its transaction already open (`store.WithBeforeWriteCommit`, `core.CredentialStandsOn`).
   It asks only when the last answer is more than four seconds old, or one second for a broker token.
   A process can use an identity (`identity.IdentityCacheTTL`) and a broker's answer (`oauthwire.MaxValidFor`) for a time after the credential ended, and each of those times with its age here stays below the ten seconds that a revocation has.
   This question reads the database on the write's own connection: a second one, taken while the first is held, could wait on a pool that such writes fill.
