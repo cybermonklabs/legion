@@ -36,7 +36,6 @@ func Around(stores roleservice.Stores, hook Hook) roleservice.Stores {
 	stores.Mail = aroundMail{stores.Mail, hook}
 	stores.Groups = aroundGroups{stores.Groups, hook}
 	stores.Presence = aroundPresence{stores.Presence, hook}
-	stores.Marks = aroundMarks{stores.Marks, hook}
 	stores.Projects = aroundProjects{stores.Projects, hook}
 	stores.Notices = aroundNotices{stores.Notices, hook}
 	return stores
@@ -126,19 +125,6 @@ func (p aroundPresence) Read(ctx context.Context, session, process string) (role
 
 func (p aroundPresence) Known(ctx context.Context) (map[roleservice.Process]bool, error) {
 	return around(ctx, p.hook, Call{Name: "Presence.Known"}, func() (map[roleservice.Process]bool, error) { return p.Presence.Known(ctx) })
-}
-
-type aroundMarks struct {
-	roleservice.Marks
-	hook Hook
-}
-
-func (m aroundMarks) Read(ctx context.Context, session string) (rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{"Marks.Read", session}, func() (rolelease.Mark, error) { return m.Marks.Read(ctx, session) })
-}
-
-func (m aroundMarks) Standing(ctx context.Context) (map[string]rolelease.Mark, error) {
-	return around(ctx, m.hook, Call{Name: "Marks.Standing"}, func() (map[string]rolelease.Mark, error) { return m.Marks.Standing(ctx) })
 }
 
 type aroundProjects struct {

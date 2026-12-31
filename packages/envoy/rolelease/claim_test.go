@@ -39,42 +39,21 @@ func replacing(session string) func(*native.RoleClaimRequest) {
 func TestClaimDecisions(t *testing.T) {
 	columns := []string{"another, soft", "another, hard", "another, hard, epoch as seen", "another, hard, epoch changed", "itself", "its next process"}
 	lines := map[string][]string{
-		"no lease":                            {"new", "new", "new", "new", "new", "new"},
-		"a lease that only notes a gap":       {"new", "new", "new", "new", "new", "new"},
-		"released":                            {"new", "new", "new", "new", "new", "new"},
-		"live":                                {"held", "new", "new", "held", "same", "held"},
-		"seen 300 s ago":                      {"held", "new", "new", "held", "same", "held"},
-		"seen 301 s ago":                      {"new", "new", "new", "held", "same", "new"},
-		"seen 2 h ago":                        {"new", "new", "new", "held", "same", "new"},
-		"no presence":                         {"new", "new", "new", "held", "same", "new"},
-		"no presence, store 300 s old":        {"wait", "new", "new", "held", "same", "wait"},
-		"no presence, store 301 s old":        {"new", "new", "new", "held", "same", "new"},
-		"presence unread":                     {"wait", "new", "new", "held", "same", "wait"},
-		"handed back 299 s ago, live":         {"held", "new", "new", "held", "new", "held"},
-		"handed back 300 s ago, live":         {"new", "new", "new", "new", "new", "new"},
-		"suspended":                           {"held", "new", "new", "held", "same", "new"},
-		"suspended, seen now":                 {"held", "new", "new", "held", "same", "held"},
-		"suspended, presence unread":          {"held", "new", "new", "held", "same", "wait"},
-		"suspended, handed back 1 h ago":      {"held", "new", "new", "held", "new", "new"},
-		"mark ended just now":                 {"new", "new", "new", "held", "same", "new"},
-		"mark unknown, live":                  {"wait", "new", "new", "held", "same", "held"},
-		"mark unknown, no presence":           {"wait", "new", "new", "held", "same", "new"},
-		"mark unknown, handed back 1 h, live": {"wait", "new", "new", "wait", "new", "wait"},
-		"key, suspended":                      {"held", "new", "new", "held", "new", "new"},
-		"key over a gap, suspended":           {"held", "new", "new", "held", "new", "new"},
-		"key, mark unknown":                   {"wait", "new", "new", "wait", "new", "new"},
-		"key, mark ended 299 s ago":           {"held", "new", "new", "held", "new", "new"},
-		"key, mark ended 299 s ago, live":     {"held", "new", "new", "held", "new", "new"},
-		"key, mark ended 300 s ago":           {"new", "new", "new", "new", "new", "new"},
-		"key, no mark":                        {"new", "new", "new", "new", "new", "new"},
-		"key of a former holder, released":    {"new", "new", "new", "new", "new", "new"},
-		"key and lease of one, suspended":     {"held", "new", "new", "held", "same", "new"},
+		"no lease":                      {"new", "new", "new", "new", "new", "new"},
+		"a lease that only notes a gap": {"new", "new", "new", "new", "new", "new"},
+		"released":                      {"new", "new", "new", "new", "new", "new"},
+		"live":                          {"held", "new", "new", "held", "same", "held"},
+		"seen 300 s ago":                {"held", "new", "new", "held", "same", "held"},
+		"seen 301 s ago":                {"new", "new", "new", "held", "same", "new"},
+		"seen 2 h ago":                  {"new", "new", "new", "held", "same", "new"},
+		"no presence":                   {"new", "new", "new", "held", "same", "new"},
+		"no presence, store 300 s old":  {"wait", "new", "new", "held", "same", "wait"},
+		"no presence, store 301 s old":  {"new", "new", "new", "held", "same", "new"},
+		"presence unread":               {"wait", "new", "new", "held", "same", "wait"},
+		"handed back 299 s ago, live":   {"held", "new", "new", "held", "new", "held"},
+		"handed back 300 s ago, live":   {"new", "new", "new", "new", "new", "new"},
 	}
 	table(t, columns, lines, func(t *testing.T, f rolelease.Facts, column, want string) {
-		standing := f.Lease.Epoch
-		if f.Lease.None() && f.Key != nil {
-			standing = f.Key.Epoch
-		}
 		var d rolelease.ClaimDecision
 		who, process := "s2", "p2"
 		switch column {
@@ -83,7 +62,7 @@ func TestClaimDecisions(t *testing.T) {
 		case "another, hard":
 			d = claim(f, session(who, "ACME"), process, hard)
 		case "another, hard, epoch as seen":
-			d = claim(f, session(who, "ACME"), process, hard, ifEpoch(standing))
+			d = claim(f, session(who, "ACME"), process, hard, ifEpoch(f.Lease.Epoch))
 		case "another, hard, epoch changed":
 			d = claim(f, session(who, "ACME"), process, hard, ifEpoch(7))
 		case "itself":
@@ -93,13 +72,9 @@ func TestClaimDecisions(t *testing.T) {
 			who = "s1"
 			d = claim(f, session(who, "ACME"), process, soft)
 		}
-		last := f.Lease.Epoch
-		if f.Key != nil {
-			last = max(last, f.Key.Epoch)
-		}
 		switch want {
 		case "new":
-			if d.Answer.Result != native.RoleClaimResultHeld || d.Answer.HolderEpoch <= last || d.Next == nil {
+			if d.Answer.Result != native.RoleClaimResultHeld || d.Answer.HolderEpoch <= f.Lease.Epoch || d.Next == nil {
 				t.Fatalf("answered %+v, writes %+v", d.Answer, d.Next)
 			}
 			if h := d.Next.Holder; h == nil || h.Session != who || h.Process != process || h.Principal != "ann" || h.Context != ctxB || !h.ClaimedAt.Equal(now) || !h.HandedBackAt.IsZero() || !reflect.DeepEqual(h.Sees, seeing("ACME")) {
@@ -121,8 +96,8 @@ func TestClaimDecisions(t *testing.T) {
 				t.Fatalf("answered %+v", d.Answer)
 			}
 		}
-		if won := d.Answer.Result == native.RoleClaimResultHeld; !won && d.Next != nil || d.DropKey != (won && f.Key != nil && f.Key.Session != who) || d.Link != nil {
-			t.Errorf("answered %+v, and writes %+v, link %+v, drops the key: %v", d.Answer, d.Next, d.Link, d.DropKey)
+		if d.Answer.Result != native.RoleClaimResultHeld && d.Next != nil || d.Link != nil {
+			t.Errorf("answered %+v, and writes %+v, link %+v", d.Answer, d.Next, d.Link)
 		}
 		if d.Next != nil {
 			if _, err := rolelease.EncodeLease(*d.Next); err != nil {
@@ -173,7 +148,6 @@ func TestARefusedClaimNamesAHolderThatTheCallerSees(t *testing.T) {
 		{"one that handed the role back", facts(heldBy(handedBack(minute)), seen(minute)), session("s2", "ACME"), &back},
 		{"a session of another project", facts(works("CORE"), seen(minute)), session("s2", "ACME"), nil},
 		{"a session whose projects nobody knows", facts(heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} }), seen(minute)), session("s2", "ACME"), nil},
-		{"a suspended one whose state nobody knows", facts(heldBy(), suspended, noPresenceAnswer), session("s2", "ACME"), nil},
 	} {
 		d := claim(row.f, row.by, "p2", soft)
 		if d.Answer.Reason != native.RoleClaimRefusalHeldByOther || !reflect.DeepEqual(d.Answer.Holder, row.want) {
@@ -212,14 +186,9 @@ func TestALinkNeedsTheLeaseAndOnePrincipal(t *testing.T) {
 		{"a live one, by a process without an id", facts(heldBy(), seen(0)), ann, "", soft, "s1", true, true},
 		{"a live one that another session names", facts(heldBy(), seen(0)), ann, "p1", soft, "s0", false, false},
 		{"a live one, hard", facts(heldBy(), seen(0)), ann, "p2", hard, "s1", true, true},
-		{"a suspended one", facts(heldBy(), suspended), ann, "p1", soft, "s1", false, false},
-		{"a suspended one, hard", facts(heldBy(), suspended), ann, "p2", hard, "s1", true, true},
-		{"one whose mark nobody knows", facts(heldBy(), markUnknown, seen(0)), ann, "p1", soft, "s1", false, false},
 		{"one that handed the role back", facts(heldBy(handedBack(minute))), ann, "p2", soft, "s1", true, true},
 		{"one that handed the role back long ago", facts(heldBy(handedBack(time.Hour)), seen(0)), ann, "p2", soft, "s1", true, true},
 		{"one that released the role", facts(released(ago(minute), time.Time{})), ann, "p2", soft, "s1", true, false},
-		{"one that only a key names", facts(leaseless(), keyOfS1), ann, "p2", soft, "s1", true, false},
-		{"one that a standing key names, hard", facts(leaseless(), keyOfS1, suspended), ann, "p2", hard, "s1", true, false},
 		{"itself", facts(heldBy()), session("s1", "ACME"), "p2", soft, "s1", true, false},
 	} {
 		d := claim(row.f, row.by, row.process, row.mode, replacing(row.previous))
@@ -248,10 +217,8 @@ func TestTheLeaseHoldsThePrincipalThatItsHolderNamedLast(t *testing.T) {
 	if d := claim(at(first), as("s1", ""), "p1", soft); d.Answer.HolderEpoch != first.Epoch || d.Next != nil {
 		t.Errorf("a claim that names nobody: %+v, writes %+v", d.Answer, d.Next)
 	}
-	for what, f := range map[string]rolelease.Facts{"the lease": facts(*first), "the key of a suspended role": facts(leaseless(), keyOfS1, suspended)} {
-		if d := claim(f, as("s1", ""), "p2", soft); d.Next == nil || d.Next.Holder.Process != "p2" || d.Next.Holder.Principal != "ann" {
-			t.Errorf("with %s, the next process names nobody: %+v, writes %+v", what, d.Answer, d.Next)
-		}
+	if d := claim(facts(*first), as("s1", ""), "p2", soft); d.Next == nil || d.Next.Holder.Process != "p2" || d.Next.Holder.Principal != "ann" {
+		t.Errorf("the next process names nobody: %+v, writes %+v", d.Answer, d.Next)
 	}
 	for principal, linked := range map[string]bool{"bob": true, "ann": false} {
 		if d := claim(at(named.Next), as("s2", principal), "p2", hard, replacing("s1")); d.Next == nil || (d.Link != nil) != linked {
@@ -299,9 +266,6 @@ func TestEpochRisesOnlyWithTheHolder(t *testing.T) {
 	}
 	rises(t, "another session", claim(at(*first, 2), session("s2", "ACME"), "p2", soft), first.Epoch)
 	rises(t, "another process of the session", claim(at(*first, 2), session("s1", "ACME"), "p2", soft), first.Epoch)
-	ahead := facts(leaseless(), keyOfS1, suspended)
-	ahead.Key.Epoch = uint64(now.UnixMicro()) + 7
-	rises(t, "the session of a key that is ahead of the clock", claim(ahead, session("s1", "ACME"), "p2", soft), ahead.Key.Epoch)
 	slow := at(*first, 0)
 	slow.Now = now.Add(-9 * time.Second)
 	rises(t, "a replica whose clock is behind", claim(slow, session("s2", "ACME"), "p2", hard), first.Epoch)
@@ -344,30 +308,15 @@ func TestReleasedLeaseKeepsItsEpoch(t *testing.T) {
 	}
 }
 
-func TestAReleaseDropsAKeyWhoeverItNames(t *testing.T) {
-	f := facts(heldBy(func(l *rolelease.Lease) { l.Holder.Session = "s2" }), keyOfS1)
-	if d := rolelease.Release(f, session("s2"), oldEpoch, native.RoleReleaseModeRelease); !d.DropKey || d.Next == nil {
-		t.Errorf("a release beside the key of a former holder: %+v", d)
-	}
-}
-
 // TestWhoMayActAsTheHolder holds the one rule under a read, a receipt, a refusal and a release. In its
 // table "lost" is superseded, and "again" is a role without a lease.
 func TestWhoMayActAsTheHolder(t *testing.T) {
 	columns := []string{"the holder", "the holder with an older epoch", "another session with this epoch"}
 	held := []string{"done", "lost", "lost"}
 	lines := map[string][]string{
-		"no lease":                         {"again", "again", "again"},
-		"a lease that only notes a gap":    {"again", "again", "again"},
-		"released":                         {"lost", "lost", "lost"},
-		"key, suspended":                   {"again", "again", "lost"},
-		"key over a gap, suspended":        {"again", "again", "lost"},
-		"key, mark unknown":                {"again", "again", "wait"},
-		"key, mark ended 299 s ago":        {"again", "again", "lost"},
-		"key, mark ended 299 s ago, live":  {"again", "again", "lost"},
-		"key, mark ended 300 s ago":        {"again", "again", "again"},
-		"key, no mark":                     {"again", "again", "again"},
-		"key of a former holder, released": {"lost", "lost", "lost"},
+		"no lease":                      {"again", "again", "again"},
+		"a lease that only notes a gap": {"again", "again", "again"},
+		"released":                      {"lost", "lost", "lost"},
 	}
 	for state := range states {
 		if _, ok := lines[state]; !ok {
@@ -376,9 +325,6 @@ func TestWhoMayActAsTheHolder(t *testing.T) {
 	}
 	table(t, columns, lines, func(t *testing.T, f rolelease.Facts, column, want string) {
 		by, epoch := session("s1"), f.Lease.Epoch
-		if f.Lease.None() && f.Key != nil {
-			epoch = f.Key.Epoch
-		}
 		switch column {
 		case "the holder with an older epoch":
 			epoch--
@@ -386,13 +332,13 @@ func TestWhoMayActAsTheHolder(t *testing.T) {
 			by = session("s2")
 		}
 		standing := map[string]rolelease.Standing{
-			"done": rolelease.StandingHeld, "lost": rolelease.StandingSuperseded, "again": rolelease.StandingClaimAgain, "wait": rolelease.StandingUnknown,
+			"done": rolelease.StandingHeld, "lost": rolelease.StandingSuperseded, "again": rolelease.StandingClaimAgain,
 		}[want]
 		if got := rolelease.MayAct(f, by, epoch); got != standing {
 			t.Errorf("MayAct = %v, want %v", got, standing)
 		}
 		result := map[string]string{
-			"done": native.RoleEndResultDone, "lost": native.RoleEndResultSuperseded, "again": native.RoleEndResultClaimAgain, "wait": native.RoleEndResultUnavailable,
+			"done": native.RoleEndResultDone, "lost": native.RoleEndResultSuperseded, "again": native.RoleEndResultClaimAgain,
 		}[want]
 		for _, mode := range []string{native.RoleReleaseModeRelease, native.RoleReleaseModeHandBack} {
 			d := rolelease.Release(f, by, epoch, mode)
@@ -405,9 +351,6 @@ func TestWhoMayActAsTheHolder(t *testing.T) {
 			repeat := mode == native.RoleReleaseModeHandBack && f.Lease.Holder != nil && !f.Lease.Holder.HandedBackAt.IsZero()
 			if (d.Next != nil) != (want == "done" && !repeat) {
 				t.Errorf("%s: writes %+v", mode, d.Next)
-			}
-			if d.DropKey != (want == "done" && mode == native.RoleReleaseModeRelease && f.Key != nil) {
-				t.Errorf("%s: drops the key: %v", mode, d.DropKey)
 			}
 		}
 	})

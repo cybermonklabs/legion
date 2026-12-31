@@ -26,56 +26,34 @@ func asks(mode string) func(*rolelease.SendInput) {
 	return func(in *rolelease.SendInput) { in.Delivery = rolelease.Delivery{Asked: true, Mode: mode} }
 }
 
-func knowsStored(in *rolelease.SendInput) { in.KnowsStored = true }
-
 func alreadyThere(in *rolelease.SendInput) { in.Found = true }
 
 func TestSendDecisions(t *testing.T) {
-	columns := []string{"a session", "a session, connected_only", "a daemon that knows stored", "an older daemon", "an operator without a session"}
-	delivered := []string{"delivered", "delivered", "delivered", "delivered", "delivered"}
-	nobody := []string{"stored", "session_stopped", "unclaimed", "unclaimed", "no_source_session"}
-	lapsed := []string{"stored", "session_stopped", "holder_lapsed", "holder_lapsed", "no_source_session"}
-	asleep := []string{"stored", "session_stopped", "stored", "holder_lapsed", "no_source_session"}
-	unseen := []string{"stored", "wait", "wait", "wait", "wait"}
-	unsure := []string{"stored", "session_stopped", "wait", "wait", "no_source_session"}
+	columns := []string{"a session", "a session, connected_only", "a daemon", "an operator without a session"}
+	delivered := []string{"delivered", "delivered", "delivered", "delivered"}
+	nobody := []string{"stored", "session_stopped", "unclaimed", "no_source_session"}
+	lapsed := []string{"stored", "session_stopped", "holder_lapsed", "no_source_session"}
+	unseen := []string{"stored", "wait", "wait", "wait"}
 	lines := map[string][]string{
-		"no lease":                            nobody,
-		"a lease that only notes a gap":       nobody,
-		"released":                            nobody,
-		"live":                                delivered,
-		"seen 300 s ago":                      delivered,
-		"seen 301 s ago":                      lapsed,
-		"seen 2 h ago":                        lapsed,
-		"no presence":                         lapsed,
-		"no presence, store 300 s old":        unseen,
-		"no presence, store 301 s old":        lapsed,
-		"presence unread":                     unseen,
-		"handed back 299 s ago, live":         delivered,
-		"handed back 300 s ago, live":         nobody,
-		"suspended":                           asleep,
-		"suspended, seen now":                 asleep,
-		"suspended, presence unread":          asleep,
-		"suspended, handed back 1 h ago":      asleep,
-		"mark ended just now":                 lapsed,
-		"mark unknown, live":                  delivered,
-		"mark unknown, no presence":           {"stored", "session_stopped", "wait", "holder_lapsed", "no_source_session"},
-		"mark unknown, handed back 1 h, live": unsure,
-		"key, suspended":                      asleep,
-		"key over a gap, suspended":           asleep,
-		"key, mark unknown":                   unsure,
-		"key, mark ended 299 s ago":           lapsed,
-		"key, mark ended 299 s ago, live":     lapsed,
-		"key, mark ended 300 s ago":           nobody,
-		"key, no mark":                        nobody,
-		"key of a former holder, released":    nobody,
-		"key and lease of one, suspended":     asleep,
+		"no lease":                      nobody,
+		"a lease that only notes a gap": nobody,
+		"released":                      nobody,
+		"live":                          delivered,
+		"seen 300 s ago":                delivered,
+		"seen 301 s ago":                lapsed,
+		"seen 2 h ago":                  lapsed,
+		"no presence":                   lapsed,
+		"no presence, store 300 s old":  unseen,
+		"no presence, store 301 s old":  lapsed,
+		"presence unread":               unseen,
+		"handed back 299 s ago, live":   delivered,
+		"handed back 300 s ago, live":   nobody,
 	}
 	table(t, columns, lines, func(t *testing.T, f rolelease.Facts, column, want string) {
 		in := map[string]rolelease.SendInput{
 			"a session":                     sending(t, f, fromSession),
 			"a session, connected_only":     sending(t, f, fromSession, connectedOnly),
-			"a daemon that knows stored":    sending(t, f, fromDaemon, knowsStored),
-			"an older daemon":               sending(t, f, fromDaemon),
+			"a daemon":                      sending(t, f, fromDaemon),
 			"an operator without a session": sending(t, f, fromOperator),
 		}[column]
 		d := rolelease.Send(in)
@@ -190,7 +168,6 @@ func TestAHolderGetsOnlyADeliveryModeThatItTakes(t *testing.T) {
 		{"it is silent, and takes none", facts(heldBy(), seen(minutes), takes()), fromSession, []func(*rolelease.SendInput){asks("steer")}, "refused", "forbidden_mode"},
 		{"it is silent, and a daemon asks", facts(heldBy(), seen(minutes), takes()), fromDaemon, []func(*rolelease.SendInput){asks("steer")}, "refused", "holder_lapsed"},
 		{"it is silent, and the message needs a running agent", facts(heldBy(), seen(minutes), takes()), fromSession, []func(*rolelease.SendInput){asks("steer"), connectedOnly}, "refused", "session_stopped"},
-		{"it is suspended, and takes none", facts(heldBy(), seen(minutes), suspended, takes()), fromDaemon, []func(*rolelease.SendInput){asks("steer"), knowsStored}, "refused", "forbidden_mode"},
 		{"it handed the role back", facts(released(ago(minute), time.Time{}), seen(0), takes()), fromSession, []func(*rolelease.SendInput){asks("steer")}, "stored", ""},
 		{"nobody holds the role", facts(leaseless(), takes()), fromSession, []func(*rolelease.SendInput){asks("steer")}, "stored", ""},
 		{"the message is there already", facts(heldBy(), seen(0), takes()), fromSession, []func(*rolelease.SendInput){asks("steer"), alreadyThere}, "stored", ""},

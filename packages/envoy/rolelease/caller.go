@@ -48,14 +48,12 @@ const (
 //
 // Principal is an opaque text that is only compared, and goes into no log and no message. That of a session
 // is a digest, since the text behind it can hold an address. It is empty for a session whose sign-in names
-// none: two such sessions are not known to belong to one person. Owner is the program that suspends and
-// resumes the session.
+// none: two such sessions are not known to belong to one person.
 type Caller struct {
 	Kind      CallerKind
 	Principal string
 	Session   string
 	Context   string
-	Owner     string
 	Projects  []string
 	SeesAll   bool
 }
