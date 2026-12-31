@@ -214,6 +214,10 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 			return "the comment has no mark and is no orphan"
 		case row.quote != comment.quote:
 			return fmt.Sprintf("the orphan's quote is %q, want %q", row.quote, comment.quote)
+		case !holdsQuote && !ownInNamed && slices.ContainsFunc(onePlaceTextblocks(before), func(block *pmdoc.Node) bool {
+			return block.ID() == comment.block && strings.Contains(onePersonText(block.Children), comment.quote)
+		}):
+			return ""
 		case len(own) == 1 && (len(own[0].blocks) == 1 || !holdsQuote):
 			return "the comment is an orphan, though its words stood in one place"
 		case !holdsQuote && ownInNamed:
@@ -244,13 +248,28 @@ func onePersonFault(comment onePlaceAnchor, before, after *pmdoc.Node, row onePl
 	if row.quote == comment.quote && quoteAsWords(comment.quote).MatchString(pmdoc.TextContent(onePlaceTextblocks(after)[blocks[0]])) {
 		return ""
 	}
-	drawn := strings.Split(drawPlaces(after, comment.mark, comment.id), " | ")[blocks[0]]
-	quote := drawn[strings.Index(drawn, "[")+1 : strings.LastIndex(drawn, "]")]
-	quote = strings.NewReplacer("[", "", "]", "").Replace(quote)
-	if row.quote != quote {
+	marked := onePlaceTextblocks(after)[blocks[0]].Children
+	isOwn := func(run *pmdoc.Node) bool { return carriesOnePlaceMark(run, comment.mark, comment.id) }
+	for !isOwn(marked[len(marked)-1]) {
+		marked = marked[:len(marked)-1]
+	}
+	if quote := onePersonText(marked[slices.IndexFunc(marked, isOwn):]); row.quote != quote {
 		return fmt.Sprintf("the quote is %q, want %q", row.quote, quote)
 	}
 	return ""
+}
+
+func onePersonText(runs []*pmdoc.Node) string {
+	var text strings.Builder
+	broken := false
+	for _, run := range runs {
+		if run.Type == "hardbreak" && !broken {
+			text.WriteString(" ")
+		}
+		text.WriteString(run.Text)
+		broken = run.Type == "hardbreak"
+	}
+	return text.String()
 }
 
 func quoteAsWords(quote string) *regexp.Regexp {
