@@ -916,19 +916,34 @@ func cutReadsEachCase(t *testing.T, database *store.Store, run func(t *testing.T
 
 func cutReadsSchedule(t *testing.T, database *store.Store, keepMessage string, visit func(c cutReadsCase) bool) {
 	t.Helper()
+	var fixtureBytes int64
+	if err := database.Pool.QueryRow(t.Context(), "select pg_database_size(current_database())").Scan(&fixtureBytes); err != nil {
+		t.Logf("nearest fixture size unavailable: %v", err)
+	} else {
+		t.Logf("nearest fixture before mutations: %d bytes", fixtureBytes)
+	}
+	began := time.Now()
+	deadline, _ := t.Deadline()
+	t.Logf("nearest schedule begins with %s before Go deadline", time.Until(deadline))
 	for _, every := range cutReadsChangeEveries {
 		if every > 0 {
+			t.Logf("nearest change 1/%d begins after %s", every, time.Since(began))
 			cutReadsChangeEvery(t, database, every, keepMessage)
+			t.Logf("nearest change 1/%d ends after %s", every, time.Since(began))
 		}
 		for _, c := range cutReadsCasesOf(every) {
 			if c.few {
+				t.Logf("nearest visibility setup for %s begins after %s", c.Name(), time.Since(began))
 				cutReadsFewItems(t, database, true)
+				t.Logf("nearest visibility setup for %s ends after %s", c.Name(), time.Since(began))
 			}
 			if !visit(c) {
 				return
 			}
 			if c.few {
+				t.Logf("nearest visibility reset for %s begins after %s", c.Name(), time.Since(began))
 				cutReadsFewItems(t, database, false)
+				t.Logf("nearest visibility reset for %s ends after %s", c.Name(), time.Since(began))
 			}
 		}
 	}
