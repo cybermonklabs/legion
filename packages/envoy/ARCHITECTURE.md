@@ -1357,6 +1357,9 @@ The four share one module, which pins their dependency versions, and one image; 
   Health's body reports the current life's state beside whether the connection is up, and neither decides a status once an outcome has settled.
   The one probe that restarts a process and reads the reply path is ECS's replacement of a task that fails its load balancer target group's check, on `aws:Dispatch` behind a `listener`; no other probe that restarts a process reads it.
 
+- `GET /healthz` needs no credential, so of a failed read of GitHub it gives only the kind (`githubreads.Failure.Public`).
+  The words of the failure can name an issue, a branch or a file of a private project, so the server logs them instead.
+
 - Each rule that a write the capability route can plan a step for (a binding of the going catalogue, or a non-GET `/api/v2` route with a command binding) runs on its caller, its inputs or its stored rows is one predicate that the write and `POST /api/v2/me/capability-checks` both call, or, where only the write itself or an outside service decides it, a rule the route names at call time, with each rule the write meets after it.
   A refusal that only a lock not taken in time or another writer's concurrent change decides, or that only stored state no write of this server produces can cause, is neither.
   The layers a request meets and the judges the route runs for them come from one ordered table, so the route decides a step's rules in the order its write meets them.
@@ -1814,8 +1817,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So `logging.NewWithWriter` writes at most the first 4 KiB of each text and 16 KiB of each list, whoever sent them, and `logging.MaskText` at most 16 KiB of a line, each masked before it is cut.
   A value of a type keeps its shape, with each text and list inside it bounded so.
   One that is still over 32 KiB of JSON then leaves its type and length alone, since a cut through its JSON would hide the base64 of a credential from the mask.
+  An entry that does not fit in the 16 KiB of its list is left out whole, with all that follow it, and the line says how many; so a long list inside a list can be left out as one entry.
   `eventline` bounds each text of a line and of a handed record in the same way before it queues them, because the queue holds 4 MiB, and a text whose length a caller chooses would push the lines of others out of it.
-  A text that is cut or masked and is the base64 of a credential keeps its length alone, since no mask finds a form in base64 that has lost a part of it.
+  A text over those 4 KiB that is the base64 of a credential keeps its length alone, since no mask finds a form in base64 that has lost a part of it.
+  A shorter one is whole when the mask of its line reads it.
   The listener keeps less of a text of a request, and masks and cuts it with `credentialform.MaskCut`, which reads the first 16 KiB of it and no more: the path, host, method and `User-Agent` of a request, what a registration supplies (`callerText`), a value or a header from GitHub (`githubLogBodyField`), the broker's answer (`excerpt`) and a name (`store.DiagnosticName`).
   `keptFailure`, which keeps both ends of an error's text, masks the whole of it first.
   Three texts are cut and not masked before it: the workflow file and event that `internal/contracts` logs where a subject is too long, the consumer names' answer in `internal/bus`, and the key id of a token in `internal/oidc`.
@@ -2788,6 +2793,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the fields that a caller writes are masked before they are cut (`accesslog.ClipShown`, and `clipCallerField` for the lines on a shared token).
   An id that tells callers apart is cut and never masked (`accesslog.ClipID`): the share that a request is charged to, whose line shows it masked, and the caller and the session of a search's record, which decide whose search it is.
   A mask would give two people whose logins hold a credential's form one text, and with it each other's searches.
+  A key of a write keeps its session cut too, so a line masks the start of a credential at the end of an id of just that length.
   The code that holds a secret of no form must keep it out of its errors.
   A reader of this tree's own build takes that form alone (`dispatchlog.ServerLines`).
   A reader that can meet an older build takes the older forms too (`dispatchlog.ServerLinesEitherForm`).
@@ -2920,7 +2926,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - Each session of a Dispatch server process ends its `application_name` with the process's identity, a random UUID (`store.WithIdentity`), and the events outbox's hold names its holder by it.
   A take-over cannot find a session that hides the identity (a name set by hand, a connection opened outside `store.Pool`), so name one through `Pool.SessionName`.
-  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, an index build's session and the meaning vector prewarm pass's reading transactions (`internal/dispatch/store/maintenance_identity.go`).
+  Some maintenance sessions keep an exact name for other processes to compare: a step of the search index compaction, an index build's session and the meaning vector prewarm pass's reading transactions (in `internal/dispatch/store`: `search_index_compaction.go`, `index_builds.go`, `background_give_way.go` and `maintenance_identity.go`).
   If such a process freezes inside a transaction, only the session's idle limit ends it: 30 seconds for a compaction step (`SearchIndexStepIdleTimeout`), 15 seconds for the others.
   None of them locks a row that the outbox needs, so the first batch does not wait for them.
   When a process takes a lapsed hold, it finds the replaced holder's transactions in the same database and under the same login, and ends only the sessions that wait for their client inside a transaction begun before the lapse (`internal/dispatch/outbox/replaced_sessions.go`).
