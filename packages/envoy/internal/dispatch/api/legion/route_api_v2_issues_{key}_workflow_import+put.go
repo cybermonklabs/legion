@@ -248,6 +248,13 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if err != nil {
 			return nil, err
 		}
+		// A converted merger's failing report returns the work it merges only when the merger's return
+		// rule holds, as for a live report. The older workflow already took this report, so the import
+		// does not refuse it: only the merger's own attempt fails, and the work keeps its pass.
+		if decision == report.TaskFail && workflowstore.ConvertedMerger(attempt) &&
+			apiMoveCore.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
+			failedTasks = []string{attempt.ID}
+		}
 		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failedTasks); err != nil {
 			return nil, err
 		}
