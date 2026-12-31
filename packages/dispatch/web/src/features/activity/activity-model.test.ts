@@ -480,3 +480,28 @@ test("an event of a type this build does not know reads as its type", () => {
     ["recorded event artifact.archived"],
   ]);
 });
+
+test("a row that stands for an event its reader may not see draws no line", () => {
+  const rows = [
+    message(1, "2026-10-25T09:00:00Z"),
+    { ...message(2, "2026-10-26T09:00:00Z"), payload: {}, type: "event.withheld" },
+    message(3, "2026-10-25T10:00:00Z"),
+  ] as DispatchEvent[];
+  const items = buildActivityItems({ events: rows, lastReadSeq: 3, today: "2026-10-27" });
+  expect(items.map((item) => (item.kind === "event" ? item.seq : item.kind))).toEqual([
+    "day-divider",
+    3,
+    1,
+  ]);
+});
+
+test("a result that its reader may not see reads as a result of the check alone", () => {
+  const check = { result_id: "res-1", check_issue: "CORE-1", check_block_id: "k1" };
+  const cut = (type: string, payload: object = check) =>
+    activityDescription({ ...projectEvent, issue_key: "CORE-1", payload, type } as DispatchEvent);
+  expect(cut("result.recorded")).toEqual(["recorded a result for check k1"]);
+  expect(cut("result.retracted")).toEqual(["retracted a result of check k1"]);
+  expect(cut("result.superseded", { ...check, supersedes: "res-0" })).toEqual([
+    "replaced the result for check k1",
+  ]);
+});

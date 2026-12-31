@@ -355,6 +355,8 @@ _CODEX_NEW_THREAD_TESTS = ["tests/codex-new-thread.test.ts"]
 
 _CODEX_NEW_THREAD_HELD_ROWS = "(a message that a killed process|with a role, after) "
 
+_CODEX_NEW_THREAD_NOTICE_TESTS = ["tests/codex-new-thread-notices.test.ts"]
+
 _CODEX_TAKEOVER_TESTS = ["tests/codex-record-takeover.test.ts"]
 
 _CODEX_TAKEOVER_MARK_ROWS = "(a marked|where an earlier release.s hook) "
@@ -374,7 +376,14 @@ _CODEX_RECORD_TESTS = [
     "tests/codex-record-sync.test.ts",
 ]
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + [
+_WRITER_ORDER_TESTS = ["tests/mod-writer-orders.test.ts"]
+
+_PROGRAM_TESTS = [
+    "tests/fallback-server.test.ts",
+    "tests/stop-open-asks-hook.test.ts",
+]
+
+_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values()
     for test_file in test_files
@@ -508,7 +517,7 @@ bun_test(
 bun_test(
     name = "bun_test_records",
     size = "small",
-    srcs = _RECORD_TESTS,
+    srcs = _RECORD_TESTS + _WRITER_ORDER_TESTS,
     data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
@@ -518,7 +527,7 @@ bun_test(
 bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
-    srcs = _TRANSCRIPT_SOURCES_TESTS,
+    srcs = _TRANSCRIPT_SOURCES_TESTS + _PROGRAM_TESTS,
     data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
@@ -566,7 +575,7 @@ bun_test(
         ),
         (
             "bun_test_codex_new_thread_rest",
-            _CODEX_NEW_THREAD_TESTS,
+            _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS,
             [
                 "-t",
                 "'^(?!%s)'" % _CODEX_NEW_THREAD_HELD_ROWS,
@@ -659,7 +668,7 @@ bun_test(
         size = "small",
         srcs = test_files,
         bun_args = ["--timeout=30000"],
-        data = _TEST_MAIN_DATA,
+        data = _TEST_MAIN_DATA + (["//packages/daemon/internal/runtime:codex.go"] if name == "bun_test_codex_role_server" else []),
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,

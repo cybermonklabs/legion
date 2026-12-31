@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The background pass that reads a document's references again no longer deadlocks with a save of the same document.
+  It takes the document's owner lock before it writes, as each save does.
+time: 2026-12-30T19:45:00Z
+custom:
+  Issue: INFRA-7301

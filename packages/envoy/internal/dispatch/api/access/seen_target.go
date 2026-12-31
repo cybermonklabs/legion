@@ -28,7 +28,7 @@ var (
 		where t.thread_id = any($1::uuid[]) and not ` + inboxsql.ThreadVisible("t.project_key", "$2") + `
 		union all
 		select m.id::text from messages m
-		where m.id = any($1::uuid[]) and m.issue_key is null and (` + access.MessageClause("m", "$2") + `) is not true`
+		where m.id = any($1::uuid[]) and m.issue_key is null and (` + core.MarkedMessageSeen("m", "$2") + `) is not true`
 	unseenThreadStatement = `select exists (` + unseenThreadsStatement + `)`
 )
 
