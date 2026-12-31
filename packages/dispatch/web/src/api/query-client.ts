@@ -393,6 +393,16 @@ export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
   return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
 }
 
+/** A page that has a read's answer keeps it when a later read fails, unless the server refused
+ *  the reader. */
+export function hasNothingToShow(read: {
+  readonly data: unknown;
+  readonly error: unknown;
+  readonly isError: boolean;
+}): boolean {
+  return read.isError && (read.data === undefined || isReadRefusal(read.error));
+}
+
 const waitingForPaused = new WeakSet<QueryClient>();
 
 export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T {

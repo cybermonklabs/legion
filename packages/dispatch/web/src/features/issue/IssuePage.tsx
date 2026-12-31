@@ -1,4 +1,4 @@
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
   type ComponentProps,
@@ -18,8 +18,8 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
-import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
+import { hasNothingToShow } from "../../api/query-client";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
@@ -80,10 +80,6 @@ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
-
-function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError">): boolean {
-  return read.isError && (read.data === undefined || isReadRefusal(read.error));
-}
 
 export function IssuePage(): ReactNode {
   const { hash, pathname, search } = useLocation();

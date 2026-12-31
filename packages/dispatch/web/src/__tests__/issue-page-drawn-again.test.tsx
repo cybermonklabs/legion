@@ -4,7 +4,8 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
-import { api } from "../api/client";
+import { ApiError, api } from "../api/client";
+import { issueQuery } from "../api/queries";
 import type { Comment, IssueDetails } from "../api/types";
 import { AuthGate, DASHBOARD_ROUTES } from "../app";
 import { readComment } from "../features/issue-page/outline-fixtures";
@@ -342,3 +343,33 @@ test.each(["folding", "zoom"] as const)(
     );
   }
 );
+
+for (const [failure, error, stays] of [
+  ["with 502", new ApiError(502, { code: "BAD_GATEWAY", error: "no server" }), true],
+  ["with 403", new ApiError(403, { code: "FORBIDDEN", error: "not yours" }), false],
+] as const) {
+  test(`a later read of the issue that fails ${failure} ${stays ? "leaves the page as it stands" : "takes the page away"}`, async () => {
+    const releaseInbox = drawnAgainStubs("inbox");
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const { queryKey } = issueQuery(issue.key, true);
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={[`/issues/${issue.key}/conversation?issue_page=new`]}>
+            <AuthGate />
+          </MemoryRouter>
+        </QueryClientProvider>
+      );
+      const column = await screen.findByTestId("issue-column");
+      stubs.push(spyOn(api, "getIssue").mockRejectedValue(error));
+      await act(() => client.invalidateQueries({ exact: true, queryKey }));
+      await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe("error"));
+      await act(nextFrame);
+      expect(column.isConnected).toBe(stays);
+    } finally {
+      await act(releaseInbox);
+    }
+  });
+}
