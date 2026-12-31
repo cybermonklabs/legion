@@ -247,7 +247,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
 		return
 	}
-	unlogged := accesslog.ClosedByClientOrDeadline(w, err) || callerLogsFailure(w)
+	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {

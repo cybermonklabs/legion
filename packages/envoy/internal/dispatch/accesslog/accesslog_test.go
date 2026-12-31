@@ -413,7 +413,7 @@ func TestTheReadDeadlineTakesTheCutFieldOfAPastTimeRead(t *testing.T) {
 }
 
 //nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
-func TestClosedByClientOrDeadlineAlsoAnswersForTheReadDeadline(t *testing.T) {
+func TestClosedByClientAlsoAnswersForTheReadDeadline(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		cause   error
@@ -442,11 +442,11 @@ func TestClosedByClientOrDeadlineAlsoAnswersForTheReadDeadline(t *testing.T) {
 			}
 			skipped := false
 			Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				skipped = ClosedByClientOrDeadline(unwrapping{w}, test.err)
+				skipped = ClosedByClient(unwrapping{w}, test.err)
 				w.WriteHeader(http.StatusBadGateway)
 			}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(ctx))
 			if skipped != test.skipped {
-				t.Errorf("ClosedByClientOrDeadline = %v, want %v", skipped, test.skipped)
+				t.Errorf("ClosedByClient = %v, want %v", skipped, test.skipped)
 			}
 			carries(t, line(t, access), test.status)
 			if got := strings.Count(logged.Lines(closedByClientMessage), "\n"); got != test.debug {

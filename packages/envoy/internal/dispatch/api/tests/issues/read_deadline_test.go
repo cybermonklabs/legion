@@ -54,6 +54,30 @@ func TestAStreamedListingOutlivesTheDefaultFromItsStart(t *testing.T) {
 	}
 }
 
+func TestAStreamedListingTakesLongerThanTheDefaultForItsRosterAndAgainForItsFirstFetch(t *testing.T) {
+	t.Parallel()
+	roster := &apitest.FakeRoster{}
+	roster.Set("ses-read-bounds", "read-bounds")
+	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: statements, EnvoyURL: testserver.RosterListenerURL(t, roster)})
+	const issues, slow = 12, 25 * time.Second
+	seedSmallStreamIssues(t, database, "RDL", issues)
+	apitest.SeedExec(t, database, "route the issues", `update issues set route = 'role:read-bounds' where project_key = 'RDL'`)
+	setIssueStreamBound(served, time.Minute)
+	setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, _ pgx.Tx) error {
+		if fetch == 1 {
+			statements.Clock.Advance(slow)
+		}
+		return nil
+	})
+	response := statements.Read(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues?project=RDL&route_status=live", nil, "alice"),
+		map[string]time.Duration{"left join route_roster r": slow})
+	var listed []displaymodel.IssueSummary
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &listed) != nil || len(listed) != issues {
+		t.Fatalf("a listing whose roster read and first fetch take %s each answered %d %s, want all %d issues", slow, response.Code, response.Body.String(), issues)
+	}
+}
+
 func TestAStreamedArtifactListingOutlivesTheDefaultFromItsStart(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}

@@ -111,7 +111,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	}
 	owner, name, _ = strings.Cut(repository, "/")
 	warn := func(message string, err error) {
-		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClientOrDeadline(w, err) {
+		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
 			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)
 		}
 	}

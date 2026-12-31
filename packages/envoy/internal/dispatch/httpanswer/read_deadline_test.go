@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -409,43 +410,53 @@ func TestAWholeAnswerWhoseHeaderWentBeforeTheReadBoundIsNotCut(t *testing.T) {
 
 func TestTheReadBoundEndsWithItsRequest(t *testing.T) {
 	t.Parallel()
-	served := 0
-	alive := make(chan error, 1)
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		served++
-		if served == 1 {
-			DeclareReadBound(w, readBoundForTest)
-			awaitReadEnd(r)
-			return
-		}
-		pause := time.NewTimer(readBoundForTest * 3 / 4)
-		defer pause.Stop()
-		select {
-		case <-pause.C:
-		case <-r.Context().Done():
-		}
-		alive <- context.Cause(r.Context())
-		_, _ = io.WriteString(w, "the second read")
-	})
-	_, listener := startTransport(t, handler, Options{Bounds: Bounds{Read: time.Minute, Whole: time.Minute}})
-	client, _ := dialTransport(t, listener)
-	reader := bufio.NewReader(client)
-	for index, want := range []int{http.StatusServiceUnavailable, http.StatusOK} {
-		if _, err := io.WriteString(client, "GET /read HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
-			t.Fatal(err)
-		}
-		response, err := http.ReadResponse(reader, nil)
-		if err != nil {
-			t.Fatalf("read the answer to request %d on the connection: %v", index+1, err)
-		}
-		if _, err := io.Copy(io.Discard, response.Body); err != nil {
-			t.Fatal(err)
-		}
-		if response.StatusCode != want {
-			t.Fatalf("request %d on the connection answered %d, want %d", index+1, response.StatusCode, want)
-		}
-	}
-	if cause := <-alive; cause != nil {
-		t.Errorf("the second request's context ended within its own bound: %v", cause)
+	const byDefault = time.Minute
+	for _, row := range []struct {
+		name    string
+		declare func(w http.ResponseWriter)
+		ends    time.Duration
+	}{
+		{"the first ends at a shorter bound that it declares", func(w http.ResponseWriter) { DeclareReadBound(w, time.Second) }, time.Second},
+		{"the first ends at the default", func(http.ResponseWriter) {}, byDefault},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			served := 0
+			alive := make(chan error, 1)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				served++
+				if served == 1 {
+					row.declare(w)
+					fake.Advance(row.ends)
+					awaitReadEnd(r)
+					return
+				}
+				fake.Advance(byDefault - time.Millisecond)
+				alive <- context.Cause(r.Context())
+				_, _ = io.WriteString(w, "the second read")
+			})
+			_, listener := startTransport(t, handler, Options{Clock: fake, Bounds: Bounds{Read: byDefault, Whole: time.Minute}})
+			client, _ := dialTransport(t, listener)
+			reader := bufio.NewReader(client)
+			for index, want := range []int{http.StatusServiceUnavailable, http.StatusOK} {
+				if _, err := io.WriteString(client, "GET /read HTTP/1.1\r\nHost: localhost\r\n\r\n"); err != nil {
+					t.Fatal(err)
+				}
+				response, err := http.ReadResponse(reader, nil)
+				if err != nil {
+					t.Fatalf("read the answer to request %d on the connection: %v", index+1, err)
+				}
+				if _, err := io.Copy(io.Discard, response.Body); err != nil {
+					t.Fatal(err)
+				}
+				if response.StatusCode != want {
+					t.Fatalf("request %d on the connection answered %d, want %d", index+1, response.StatusCode, want)
+				}
+			}
+			if cause := <-alive; cause != nil {
+				t.Errorf("the second request's context ended a millisecond before the whole default: %v", cause)
+			}
+		})
 	}
 }

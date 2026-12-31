@@ -1670,9 +1670,12 @@ func markClosedByClient(w http.ResponseWriter) *recorder {
 
 const closedByClientMessage = "dispatch: request closed by its client"
 
-// ClosedByClient reports whether err failed the request w answers because the request's own
-// client closed it before the answer (a page that navigated away, a closed tab, a search the bar
-// replaced): err is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
+// ClosedByClient reports whether err failed the request w answers because the request had ended
+// before its answer, so that a guard of a warning or error line writes none: its own client closed
+// it, or the answer boundary's read deadline ended it.
+//
+// Its client closed it (a page that navigated away, a closed tab, a search the bar replaced): err
+// is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
 // client ended the request (MarkClosedByClient). Whether a 57014 came from the server's cancel of
 // the statement (store's request-abort handler) or from the statement's own bound, which can end
 // it while that cancel is on its way, the request's own context decides, as store.ClientLeft's
@@ -1687,40 +1690,28 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // other failure that reaches a request its client also ended, as a dependency's answer can land
 // together with the close, is that failure and reports false; so does a cancel the client did not
 // cause - a handler's own context, the server's lifetime - which leaves the request's context
-// live, the read deadline (ClosedByClientOrDeadline), a cancel at or after the deadline a stream
+// live, a cancel at or after the deadline a stream
 // recorded (Stream.Deadline), which is the server's timeout, and a writer that hides the
 // request's (core.KeyedAnswer). The debug line carries no part of err: its chain carries whatever
 // the request wrapped it in, the caller's own identity among it, and the request line already
 // names the route and the caller (CodeQL go/clear-text-logging).
+//
+// The read deadline ended it: err is ErrReadDeadline, or one of the errors above on a request whose
+// context ended with that cause. It marks no client close and writes no debug line, since the
+// boundary answers the request with its 503.
 func ClosedByClient(w http.ResponseWriter, err error) bool {
-	if !endedWithItsContext(err) {
-		return false
-	}
-	rec := markClosedByClient(w)
-	if rec == nil {
-		return false
-	}
-	rec.log().Debug(closedByClientMessage)
-	return true
-}
-
-// ClosedByClientOrDeadline reports what ClosedByClient reports, and also true where err failed the
-// request w answers because the answer boundary's read deadline ended its context: err is
-// ErrReadDeadline, or one of the errors ClosedByClient takes on a request whose context ended with
-// that cause. A guard of an error line calls it, so neither a client's close nor the deadline
-// writes one. The deadline
-// marks no client close and writes no debug line: the boundary answers the request with its 503.
-func ClosedByClientOrDeadline(w http.ResponseWriter, err error) bool {
 	if errors.Is(err, ErrReadDeadline) {
 		return true
 	}
 	if !endedWithItsContext(err) {
 		return false
 	}
-	if rec, _ := requestRecorder(w); rec != nil && EndedByReadDeadline(rec.request) {
+	if rec := markClosedByClient(w); rec != nil {
+		rec.log().Debug(closedByClientMessage)
 		return true
 	}
-	return ClosedByClient(w, err)
+	rec, _ := requestRecorder(w)
+	return rec != nil && EndedByReadDeadline(rec.request)
 }
 
 func endedWithItsContext(err error) bool {

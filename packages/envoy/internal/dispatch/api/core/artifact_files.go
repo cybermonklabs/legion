@@ -33,7 +33,7 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 		return false
 	}
 	if err := s.Deps.Files.Put(r.Context(), sha, input.contentType, input.content); err != nil {
-		if !accesslog.ClosedByClientOrDeadline(w, err) {
+		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: store an uploaded file", append([]any{"sha256", sha, "size", len(input.content)}, apirefusal.LogFields(err)...)...)
 		}
 		WriteError(w, r, apicode.FileStoreUnavailable, "the file store did not accept the upload")
@@ -148,7 +148,7 @@ func (s *Server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 			WriteError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
-		if !accesslog.ClosedByClientOrDeadline(w, err) {
+		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: read a file version from the file store", append([]any{"artifact", artifactID, "version", number, "sha256", *sha}, apirefusal.LogFields(err)...)...)
 		}
 		WriteError(w, r, apicode.FileStoreUnavailable, "the file store did not return this file")

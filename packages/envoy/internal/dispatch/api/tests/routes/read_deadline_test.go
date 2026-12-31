@@ -226,6 +226,23 @@ func TestARealReadWaitingOnALockEndsAtTheDefault(t *testing.T) {
 	requireNoErrorLine(t, logged)
 }
 
+func TestADocumentSocketWhoseRoomReadTheDefaultEndsWritesNoErrorLine(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	statements := &deadlineStatements{}
+	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Logger: logger, Tracer: statements})
+	server, _ := apitest.AnswerSocketServer(t, rig.Handler, httpanswer.Options{Bounds: httpanswer.Bounds{Read: apitest.ApiReadBound}, Logger: logger})
+	apitest.LockArtifacts(t, rig.Database)
+	path := "/ws/doc/" + rig.Private.Document
+	status, heard, code := apitest.DocumentSocketAnswer(t, "ws"+strings.TrimPrefix(server.URL, "http")+path, http.Header{"X-Dispatch-User": {apitest.BrokerTestPerson}})
+	if status != http.StatusServiceUnavailable || code != apicode.RequestTimeout.Name() {
+		t.Fatalf("a document socket whose room read waits past the default answered %d %s, want 503 %s", status, heard, apicode.RequestTimeout.Name())
+	}
+	requireCutStatementsGone(t, rig.Database, "the room read", statements)
+	apitest.RequireReadDeadlineLine(t, apitest.AccessLineOf(t, logged, http.MethodGet, path))
+	requireNoErrorLine(t, logged)
+}
+
 func TestAHandlerThatAnswersItsOwnErrorAfterTheDefaultKeepsItsErrorLine(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()

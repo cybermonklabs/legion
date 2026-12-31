@@ -31,6 +31,7 @@ go_test(
     embed = [":deliveryrank"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",

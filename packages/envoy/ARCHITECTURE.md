@@ -845,7 +845,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A route whose code bounds a read longer than the default declares its bound right before the read that bound covers, and again before each later read that has a bound of its own, so one read's time takes nothing from the next one's.
   A route whose answers production's access log shows reaching their header after the default declares its bound before its first database read; a bound that is one route's alone is that route's `Deadline` in the route table.
   When the deadline passed before the header, the boundary sends `503 REQUEST_TIMEOUT` in place of whatever the handler answers or declares, since it cannot tell a complete answer from one whose reads the deadline cut; a recovered panic keeps its fixed 500, and an `http.ErrAbortHandler` after the 503 counts as the handler's return.
-  The access log tells this deadline from a client's close by the context's cause, and an error line that a client's close skips is skipped for it too (`accesslog.ClosedByClientOrDeadline`).
+  The access log tells this deadline from a client's close by the context's cause, and an error line that a client's close skips is skipped for it too (`accesslog.ClosedByClient`, and `store.EndedByClient` where the code holds no response).
 
 - Recovery before transport commitment discards stale headers, keeping a `Connection: close` that the server or a layer set, and returns the fixed JSON 500.
   After commitment or a socket upgrade, recovery closes the connection without sending a second status.
