@@ -2823,11 +2823,11 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Its changes rolled back, the other listings and the pass applied, and the next owed pass tries the listing again. `failures` counts its failures in a row, up to `limit`.
 - **`admission: a retained listing failed in owed passes in a row and is dropped; a later listing of its issue queues it again`** (an error with `issue`, `seq`, `failures` and `error`).
   The listing failed in 6 owed passes in a row, and the owed pass stopped trying it. The issue's record stays as it was: Dispatch's change at `seq` is not applied.
-  At most five minutes after the drop the daemon reads the issue again (the next line), which queues the listing again where the record still differs from Dispatch; a boot or another listing of the issue does too. The read comes five minutes after the first drop of a wait, and a later drop joins that read, so its issue is read sooner.
+  Five minutes after the first drop of a wait, the daemon asks the issue reconcile to read each issue dropped since (the next line); a later drop joins that wait, so its issue is asked for sooner. That reconcile reads the issue from Dispatch and queues the listing again where the record still differs; a boot or another listing of the issue does too.
   Where the same `error` comes back each time, fix its cause.
 - **`admission: the issues of dropped retained listings are listed again`** (an info line with `issues` and `after`).
-  `after` (five minutes) after a drop, the daemon read again each issue whose listing it dropped since its last such read. Drops within that wait join the one read.
-  A read that fails then owes admission another read of the issue.
+  `after` (five minutes) after the first drop of a wait, the daemon asked the issue reconcile to read each issue in `issues` again; drops within that wait join it.
+  The line means the reads are queued, not done. The issue reconcile reads each issue next; where a read fails, admission owes the issue another read, which the issue reconcile makes at its retry interval.
 - **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
   Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then
