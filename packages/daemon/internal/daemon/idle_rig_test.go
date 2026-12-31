@@ -728,7 +728,7 @@ func (r *idleWakeRig) logFile() io.Writer {
 	return r.daemonLog
 }
 
-const idleRigLogTailBytes = 32 << 10
+const idleRigLogTailBytes = 16 << 20
 
 func idleRigLogTail(name string) (tail string, omitted int64, err error) {
 	file, err := os.Open(name)

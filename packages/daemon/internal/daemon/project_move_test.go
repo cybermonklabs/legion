@@ -150,6 +150,14 @@ func (m *projectMove) restartOn(t *testing.T, cluster *issueSandboxAPI, rd *move
 	r.options.wakePaceClock = nil
 	t.Logf("restarted daemon health after %s", time.Since(rd.restarted))
 	if observePacing {
+		diag := time.AfterFunc(60*time.Second, func() {
+			now := m.claimsNow()
+			for _, token := range rd.stopped {
+				t.Logf("DIAG stopped %s: %+v", token, now[token])
+			}
+			t.Logf("DIAG wakes waiting: %+v", r.api.state().WakesWaiting)
+		})
+		defer diag.Stop()
 		moveEventually(t, "at least two of the boot's starts waiting in the pacing", func() bool {
 			wakesHeld = 0
 			for _, wake := range r.api.state().WakesWaiting {
