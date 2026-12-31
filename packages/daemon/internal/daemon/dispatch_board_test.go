@@ -339,13 +339,6 @@ func (b *liveDispatch) listing() {
 	b.lists = true
 }
 
-// stopListing ends what listing started: the board again lists no issue, as before listing.
-func (b *liveDispatch) stopListing() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.lists = false
-}
-
 func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
 	b.retainIssueUpdate(key, seq, status, parent, daemon, "status")
 }

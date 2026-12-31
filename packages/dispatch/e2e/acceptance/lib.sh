@@ -209,7 +209,7 @@ person_send() { request "cookie:$login" "$@"; }
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
 
 close_issue() {
-  send PATCH "/api/v1/issues/$1" "$(jq -cn --argjson a "$(actor)" '{status: "done", actor: $a}')"
+  send PATCH "/api/v2/issues/$1" "$(jq -cn --argjson a "$(actor)" '{status: "done", actor: $a}')"
   [[ "$status" == 200 ]] ||
     printf '%s: could not close %s: HTTP %s: %s\n' "$driver" "$1" "$status" "$(body)" >&2
 }
@@ -269,7 +269,7 @@ seeded_catalogue() {
 
 # shellcheck disable=SC2034 # $checked_assignee is this function's answer, read by its caller
 checked_issue() {
-  send POST /api/v1/issues "$(jq -cn --arg p "$2" --arg t "$3" --argjson a "$(actor)" \
+  send POST /api/v2/issues "$(jq -cn --arg p "$2" --arg t "$3" --argjson a "$(actor)" \
     '{project: $p, title: $t, spec: "An issue whose verification document holds one check.", force: true, actor: $a}')"
   want_status 201 "$1" "create the issue \"$3\" in $2"
   checked_key="$(jq -er '.key' "$work/body")" || fail "$1" "create the issue \"$3\" in $2" "no key: $(body)"
