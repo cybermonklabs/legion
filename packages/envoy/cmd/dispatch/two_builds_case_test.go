@@ -20,11 +20,26 @@ import (
 	"github.com/reearth/ygo/encoding"
 	ygsync "github.com/reearth/ygo/sync"
 
+	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
+
+func connectRoomBus(t *testing.T, endpoint, role string, keys auth.SigningKeys) *envoybus.Rooms {
+	t.Helper()
+	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+role, []string{endpoint}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		t.Fatalf("connect %s to the room bus: %v", role, err)
+	}
+	t.Cleanup(func() { _ = rooms.Close() })
+	testwait.Eventually(t, role+"'s connection to the room bus", rooms.Connected)
+	return rooms
+}
 
 type roomProofBrowser struct {
 	doc        *crdt.Doc
@@ -330,11 +345,6 @@ type processRoomFaults struct {
 	RereadOff    bool     `json:"reread_off,omitempty"`
 	OwnerClosed  bool     `json:"owner_closed,omitempty"`
 	Held         int      `json:"held,omitempty"`
-}
-
-var legacyRoomStateChannels = []string{
-	"dispatch_doc_head", "dispatch_doc_changed", "dispatch_doc_removed", "dispatch_issue_open_changed",
-	"dispatch_doc_query", "dispatch_doc_answer",
 }
 
 func setProcessRoomFaults(t *testing.T, process *dispatchProcess, faults processRoomFaults) {

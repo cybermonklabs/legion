@@ -6,6 +6,7 @@ go_library(
     name = "accesslog",
     srcs = [
         "accesslog.go",
+        "edit.go",
         "lines.go",
         "metrics.go",
         "request_start_nohooks.go",
@@ -21,6 +22,7 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/store/sqlstate",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
         "@com_github_google_uuid//:uuid",
@@ -33,6 +35,7 @@ go_test(
     name = "accesslog_test",
     srcs = [
         "accesslog_test.go",
+        "edit_test.go",
         "github_calls_test.go",
         "lines_test.go",
         "metrics_test.go",

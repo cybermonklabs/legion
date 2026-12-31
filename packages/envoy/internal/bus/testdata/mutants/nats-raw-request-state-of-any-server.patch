@@ -1,0 +1,16 @@
+# nats-raw-request-state-of-any-server: a raw request takes a stream state that names no leader, or another peer as the leader.
+# package: ./internal/bus/
+# must fail: TestARawRequestIsAskedAgainWhileAnotherServerThanTheLeaderAnswers/a_state_that_names_no_leader
+# must fail: TestARawRequestIsAskedAgainWhileAnotherServerThanTheLeaderAnswers/a_state_that_names_another_peer_as_the_leader
+# must fail: TestARawRequestIsAskedAgainWhileAnotherServerThanTheLeaderAnswers/a_state_from_a_server_without_a_term
+--- a/packages/envoy/internal/bus/leader_request.go
++++ b/packages/envoy/internal/bus/leader_request.go
+@@ -60,7 +60,7 @@
+ 	}
+ 	switch {
+ 	case said.Error == nil && family == streamInfoFamily:
+-		return answeredByLeader(said.Cluster, said.Config.Replicas)
++		return nil
+ 	case said.Error == nil || !notTheLeaders(said.Error):
+ 		return nil
+ 	case BucketMissing(said.Error):
