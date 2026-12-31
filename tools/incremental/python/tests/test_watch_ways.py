@@ -5,6 +5,7 @@ stage read counts by a name of the project's own code, and for each other way th
 
 from __future__ import annotations
 
+import contextlib
 import decimal
 import importlib
 import os
@@ -16,12 +17,16 @@ import sys
 import warnings
 import types
 from collections.abc import Callable, Iterator
+from typing import Any
 
-import numpy
 import pytest
 
 import incremental_watch as watch
 from tests.test_watch_kept import Finish, load, read_own, root, stage  # noqa: F401
+
+numpy: Any = None
+with contextlib.suppress(ImportError):
+    import numpy
 
 LIBRARY = """
 import importlib, contextvars, threading
@@ -97,11 +102,11 @@ WAYS_OUT = {
     ),
     "how numpy prints": (
         "import numpy; numpy.set_printoptions(precision=len(text))",
-        "return numpy.get_printoptions()['precision']",
+        "import numpy; return numpy.get_printoptions()['precision']",
     ),
     "the seed of numpy": (
         "import numpy; numpy.random.seed(len(text))",
-        "return numpy.random.random()",
+        "import numpy; return numpy.random.random()",
     ),
     "the C library": (
         "import ctypes; ctypes.CDLL(None).srand(len(text))",
@@ -118,19 +123,25 @@ WAYS_OUT = {
 }
 
 
-USES = "import ctypes, decimal, lib, numpy, os, pickle, random, signal, socket, string, warnings\n"
+WAYS = [
+    pytest.param(way, marks=pytest.mark.skipif("numpy" in way and numpy is None, reason="no numpy"))
+    for way in WAYS_OUT
+]
+USES = "import ctypes, decimal, lib, os, pickle, random, signal, socket, string, warnings\n"
 
 
 @pytest.fixture(autouse=True)
 def as_before(root: pathlib.Path) -> Iterator[None]:  # noqa: F811
-    state, exact, print_as = random.getstate(), decimal.getcontext().prec, numpy.get_printoptions()
-    of_numpy, handler = numpy.random.get_state(), signal.getsignal(signal.SIGUSR1)
+    state, exact = random.getstate(), decimal.getcontext().prec
+    handler = signal.getsignal(signal.SIGUSR1)
+    of_numpy = numpy and (numpy.random.get_state(), numpy.get_printoptions())
     (root / "shared.py").write_text("kept = []\n")
     with warnings.catch_warnings():
         yield
     random.setstate(state)
-    numpy.random.set_state(of_numpy)
-    numpy.set_printoptions(**print_as)
+    if of_numpy:
+        numpy.random.set_state(of_numpy[0])
+        numpy.set_printoptions(**of_numpy[1])
     signal.signal(signal.SIGUSR1, handler)
     decimal.getcontext().prec = exact
     socket.setdefaulttimeout(None)
@@ -151,7 +162,7 @@ def _asks(load: Callable[..., types.ModuleType], asks: str) -> types.ModuleType:
 
 
 @pytest.mark.parametrize("is_between", [False, True])
-@pytest.mark.parametrize("way", WAYS_OUT)
+@pytest.mark.parametrize("way", WAYS)
 @pytest.mark.usefixtures("lib")
 def test_what_an_import_read_counts_for_each_later_stage(
     way: str,
@@ -174,7 +185,7 @@ def test_what_an_import_read_counts_for_each_later_stage(
 
 
 @pytest.mark.parametrize("is_global", [False, True])
-@pytest.mark.parametrize("way", WAYS_OUT)
+@pytest.mark.parametrize("way", WAYS)
 @pytest.mark.usefixtures("lib")
 def test_what_a_stage_read_counts_for_a_later_one_or_that_one_says_so(
     way: str,

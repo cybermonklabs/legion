@@ -1384,7 +1384,7 @@ COUNTS = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.
 # The overlay is in a user namespace of its own. No process outside of it says there what it has, and none was started by a stage.
 ALONE_THERE = """
 from incremental_watch import _stage
-_stage._is_younger = lambda process: False
+_stage._can_be_of_a_stage = lambda process: False
 """
 # On an overlay each process is asked who has the notes, but only once so many stayed: here after each stage.
 ASKS_EACH_TIME = ALONE_THERE + """
@@ -1442,14 +1442,31 @@ def test_where_nobody_may_see_what_a_later_process_has_the_notes_stay(monkeypatc
         return real(path, *given)
 
     monkeypatch.setattr(builtins, "open", refuses)
-    monkeypatch.setattr(_stage, "_is_younger", lambda process: True)
+    monkeypatch.setattr(_stage, "_can_be_of_a_stage", lambda process: True)
     _stage._find_writers()
     assert all(one._has_others for one in left)
     assert _stage._most_notes == 2 * _stage._MANY_NOTES
     monkeypatch.setattr(_stage, "_most_notes", _stage._MANY_NOTES)
-    monkeypatch.setattr(_stage, "_is_younger", lambda process: False)
+    monkeypatch.setattr(_stage, "_can_be_of_a_stage", lambda process: False)
     _stage._find_writers()
     assert not any(one._has_others for one in left), "the others can be none that a stage started"
+
+
+def test_which_process_can_be_one_that_a_stage_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    can_be = _stage._can_be_of_a_stage
+    later = subprocess.Popen(["sleep", "60"])
+    try:
+        assert can_be(str(later.pid))
+        assert not can_be(str(os.getppid())), "it was there before"
+        user = os.getuid()
+        monkeypatch.setattr(os, "getuid", lambda: user + 1)
+        assert not can_be(str(later.pid)), "another user's"
+        monkeypatch.setattr(os, "getuid", lambda: 0)
+        assert can_be(str(later.pid)), "root can start one for anybody"
+    finally:
+        later.kill()
+        later.wait()
+    assert not can_be(str(later.pid)), "it is over"
 
 
 LOOKS_BY_C = "import ctypes; ctypes.CDLL(None).access(b'{}', 0)"

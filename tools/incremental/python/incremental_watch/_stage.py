@@ -1031,7 +1031,7 @@ def _find_writers() -> None:
             except (FileNotFoundError, ProcessLookupError):
                 continue
             except OSError:
-                if _is_younger(process):  # it can be one that a stage started
+                if _can_be_of_a_stage(process):
                     had.update(in_doubt)
                     break
                 continue
@@ -1044,10 +1044,18 @@ def _find_writers() -> None:
 _NOTES = re.compile(r"/([^/\n]+\.notes)")
 
 
-def _is_younger(process: str) -> bool:
-    """Whether it began after this process."""
+def _can_be_of_a_stage(process: str) -> bool:
+    """Whether it began after this process, for the same user. Only what root starts can go on for
+    another one with what it had mapped."""
     its, own = _state(process), _state(os.getpid())
-    return bool(its) and int(its[2]) >= int(own[2])
+    if not its or int(its[2]) < int(own[2]):
+        return False
+    try:
+        with open(f"/proc/{process}/status") as file:
+            users = [line.split()[1] for line in file if line.startswith("Uid:")]
+    except OSError:
+        return True
+    return os.getuid() == 0 or users == [str(os.getuid())]
 
 
 def pause() -> None:
