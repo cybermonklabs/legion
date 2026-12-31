@@ -122,6 +122,9 @@ var routePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).recordCheckResult(arg0, arg1)
 	},
+	AuthorizeStoredSuccess: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 []byte) bool {
+		return (&server{Server: apiMoveServer}).authorizeStoredResult(arg0, arg1, arg2)
+	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/issues/{key}/results"),
 	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{

@@ -119,6 +119,33 @@ func (s *server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	})
 }
 
+// authorizeStoredResult holds the repeat of a result to the project of its check, which can be another
+// than that of the issue in the path.
+func (s *server) authorizeStoredResult(w http.ResponseWriter, r *http.Request, stored []byte) bool {
+	var answer struct {
+		Result struct {
+			CheckIssueKey string `json:"check_issue_key"`
+			CheckBlockID  string `json:"check_block_id"`
+		} `json:"result"`
+	}
+	err := json.Unmarshal(stored, &answer)
+	if err == nil {
+		r, _, _, err = s.RequestViewerOf(r)
+	}
+	var tie core.ProjectTie
+	if err == nil {
+		tie, err = s.CallerProject(r)
+	}
+	if err == nil {
+		err = refuseHiddenResultCheck(r.Context(), s.Deps.Store.Pool, tie, answer.Result.CheckIssueKey, answer.Result.CheckBlockID)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
 func (s *server) answerRole(issueKey, named string, stored core.IssueActorRole, session string) (notice, notTaken string) {
 	const later = " A later release refuses a result that names a role."
 	taken := named != "" && named == stored.Role
