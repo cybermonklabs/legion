@@ -160,7 +160,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   In the Claude Code and Codex plugins a controller's private lane is the exception: only the holder of its role may read it, so the next registration leaves it out, and a post that the session had not received by then neither shows there nor counts as handled there.
   The client releases no ended topic by itself, since it cannot know that nothing is owed any more: a later message can arrive while an earlier one was lost on its way and comes again, and the listener names no message below which everything has come.
   An owed frame whose saved time cannot be read counts as owed to each ended topic that its subject fits, until it comes again: a refusal would stop each start of the session, and leaving it out would let the resume point pass it.
-  `adoptFollows` restores listener-only topics with follow time 0 so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an ended topic: only an actual follow calls `resumeFollows`, and only `unfollow` drops one.
+  `adoptFollows` restores listener-only topics with follow time 0, or with the time that the host saved for them, so backlog before the start is not hidden, and `setFollowed` never cancels an end or drops an ended topic: only an actual follow calls `resumeFollows`, and only `unfollow` drops one.
   An end holds for the main conversation alone: a host with subagents says with `isForSubagent` that later mail is for one of them, or the relay would answer it `done` before the host sees it.
   Same-stream `consumer_start` clears only refused debts below that start, never frames still in the host; stream recreation clears old debts and keeps the end.
   A refused message holds the resume point back only while somebody follows it: the listener does not send it again once its topic is left, so the point would stand still, and each start would ask for everything after it.
@@ -173,7 +173,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The client measures the episode because only it knows why the host refused, and only it sees past that give-up, which ends what the listener can time of one frame.
 
 - `roleHeldBy` and `mayActOnRoleRecord` are the one role rule of every client on the listener's path: a lookup confirms a hold only for this session and for this process, or for a claim that names no process, and a record another process wrote is acted on only while this process holds no role.
-  The listener frees on a release only the claims of the process that sent it, so a second client on a live session's id can neither renew nor release the first one's claim.
+  For the note of a role that a process asked for, a role that this process only restored from a record does not count as held, so the note is still acted on.
+  The listener frees on a release only the claims of the process that the release names, so a second client on a live session's id renews and releases only its own claims, and names another process only to end what a killed one left.
+  `listenerRoleKey` says whether two names are one role to the listener, as `alpha` and `_.alpha` are, so a client compares roles through it.
+  The listener names no holder to a caller that may not see it, and `setRole` reads that refusal as any other, with `UNNAMED_HOLDER` in place of the session id.
+
+- `roleClaimMayLand` says whether a claim that failed may still give the role: one of its attempts got no answer, or an answer that does not say what happened.
+  Such a claim can also reach the listener after the client gave it up, so a client gives the role back again and again for `LATE_ROLE_CLAIM_MS`.
+  That is five minutes, the listener's live window: Linux stops sending the data of a closed connection after about two minutes, and the listener works on a claim for less than five seconds.
 
 - A session process registers only through its one `registrationLane` (`src/registration-lane.ts`): one registration at a time, in the order asked for, and a session's DELETE after that session's registration in flight.
   So the outcome the lane reads last is always that of the newest registration, and the retry it keeps never has to work out which of several overlapping registrations an outcome belongs to.

@@ -1016,6 +1016,22 @@ test("a controller that lost its role shows the notices from before it learned s
   }
 })
 
+test("a controller that takes another role shows the notices from before the move, and none from after", async () => {
+  const { starting, post } = await formerController(sessionOptions, async () => ({
+    claimed: true,
+    interest: noInterest(SESSION),
+    warnings: [],
+  }))
+  const session = await starting
+  try {
+    await session.rememberRole("reviewer")
+    expect(await post(4, -60)).toEqual({ answer: "done", shown: 1 })
+    expect(await post(5, 60)).toEqual({ answer: "done", shown: 0 })
+  } finally {
+    await session.shutdown()
+  }
+})
+
 testOnBothPaths(
   "a controller that gets its role back is shown its notices again",
   async (optionsOn) => {

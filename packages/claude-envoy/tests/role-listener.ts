@@ -1,0 +1,178 @@
+import { ROLE_TOPIC_PREFIX } from "@legion/contracts"
+import {
+  createEnvoyClient,
+  EnvoyApiError,
+  type EnvoyClient,
+  EnvoyUnansweredError,
+  listenerRoleKey,
+} from "@legion/envoy-client/transport"
+import { executeEnvoyTool, startChannelSession } from "../src/envoy-channel-server"
+import { SessionIdentity } from "../src/session-identity"
+import { noInterest, recordingClient, sessionOptions, waitFor } from "./channel-session-harness"
+
+export type RoleStep = "ask" | "answer" | "record" | "give back"
+
+interface RoleClaim {
+  readonly session: string
+  readonly instance: string
+}
+
+export function roleListener(sessionID: string) {
+  const claims = new Map<string, RoleClaim>()
+  const registered = new Map<string, string>()
+  const lapsed = new Set<string>()
+  const silent = new Map<string, "unasked" | "answer lost">()
+  const calls: string[] = []
+  const cuts: PromiseWithResolvers<void>[] = []
+  let failingGiveBacks = 0
+  let registrations = 0
+  let next: { readonly step: RoleStep; readonly role: string; reached(): void } | undefined
+
+  const passes = async (step: RoleStep, role: string): Promise<void> => {
+    if (next?.step !== step || next.role !== role) return
+    const cut = Promise.withResolvers<void>()
+    cuts.push(cut)
+    next.reached()
+    next = undefined
+    await cut.promise
+  }
+
+  const client: EnvoyClient = {
+    ...createEnvoyClient({
+      baseUrl: "http://envoy.test",
+      fetch: () => Promise.reject(new Error("the stand-in listener does not serve this request")),
+    }),
+    ...recordingClient([], {
+      subscribe: async (input) => {
+        registrations += 1
+        registered.set(input.sessionID, input.clientInstanceID ?? "")
+        return noInterest(input.sessionID)
+      },
+      unregisterSession: async ({ sessionID: session, clientInstanceID: instance }) => {
+        const holding = registered.get(session)
+        if (!holding || !instance || holding === instance) registered.delete(session)
+      },
+      setRole: async (input) => {
+        const { sessionID: session, role, soft, previousSessionID } = input
+        const { clientInstanceID: instance = "" } = input
+        calls.push(`ask ${role}`)
+        await passes("ask", role)
+        if (silent.get(role) === "unasked") {
+          throw new EnvoyUnansweredError("the listener did not answer")
+        }
+        registered.set(session, registered.get(session) ?? "")
+        const key = listenerRoleKey(role)
+        const held = claims.get(key)
+        if (held !== undefined && !lapsed.has(held.instance)) {
+          const isKnown = held.session === session || held.session === previousSessionID
+          if (held.instance !== instance || (soft === true && !isKnown)) {
+            return { claimed: false, holder: held.session }
+          }
+        }
+        claims.set(key, { session, instance })
+        if (silent.has(role)) throw new EnvoyUnansweredError("the listener did not answer")
+        await passes("answer", role)
+        return { claimed: true, interest: noInterest(session), warnings: [] }
+      },
+      unsubscribe: async ({ sessionID: session, topics, clientInstanceID: instance }) => {
+        for (const topic of topics) {
+          if (!topic.startsWith(ROLE_TOPIC_PREFIX)) continue
+          const role = topic.slice(ROLE_TOPIC_PREFIX.length)
+          await passes("give back", role)
+          calls.push(`give back ${role} of ${instance}`)
+          if (failingGiveBacks > 0) {
+            failingGiveBacks -= 1
+            throw new Error("the listener did not answer")
+          }
+          const key = listenerRoleKey(role)
+          const held = claims.get(key)
+          if (held?.session === session && held.instance === instance) claims.delete(key)
+        }
+      },
+      getRole: async (role) => {
+        const held = claims.get(listenerRoleKey(role))
+        if (held === undefined) {
+          throw new EnvoyApiError({
+            method: "GET",
+            url: `http://envoy.test/v1/roles/${role}`,
+            status: 404,
+            responseBody: JSON.stringify({ error: "role not found" }),
+          })
+        }
+        const { session: holder, instance } = held
+        return {
+          role,
+          holder,
+          ...(instance === "" ? {} : { client_instance_id: instance }),
+          last_seen: 1,
+          state: "live",
+        }
+      },
+    }),
+  }
+
+  return {
+    calls,
+    client,
+    passes,
+    holders: (): Record<string, string> =>
+      Object.fromEntries(Array.from(claims, ([role, { instance }]) => [role, instance])),
+    registered: (): readonly string[] => [...registered.keys()],
+    give: (role: string, claim: RoleClaim): void => {
+      registered.set(claim.session, claim.instance)
+      claims.set(listenerRoleKey(role), claim)
+    },
+    free: (role: string): void => {
+      claims.delete(listenerRoleKey(role))
+    },
+    lapse: (instance: string): void => {
+      lapsed.add(instance)
+    },
+    silence: (role: string, how: "unasked" | "answer lost" = "unasked"): void => {
+      silent.set(role, how)
+    },
+    answerAgain: (): void => silent.clear(),
+    failGiveBacks: (count: number): void => {
+      failingGiveBacks = count
+    },
+    cutAt(step: RoleStep, role: string): Promise<void> {
+      const { promise, resolve: reached } = Promise.withResolvers<void>()
+      next = { step, role, reached }
+      return promise
+    },
+    resume(): void {
+      for (const cut of cuts.splice(0)) cut.resolve()
+    },
+    endCuts(): void {
+      for (const cut of cuts.splice(0)) cut.reject(new Error("the test ended"))
+    },
+    async heartbeats(): Promise<void> {
+      const from = registrations
+      await waitFor(async () => registrations >= from + 2, "two heartbeats")
+    },
+    async start(
+      stateDirectory: string,
+      clientInstanceID: string,
+      extra: Parameters<typeof sessionOptions>[2] = {},
+    ) {
+      const notices: string[] = []
+      const identity = new SessionIdentity(sessionID, "/tmp")
+      const session = await startChannelSession(
+        sessionOptions(identity, stateDirectory, {
+          client,
+          clientInstanceID,
+          notifier: {
+            notification: async ({ content }) => {
+              notices.push(content)
+            },
+          },
+          ...extra,
+        }),
+      )
+      const runtime = { identity, client, session, clientInstanceID }
+      const take = (role: string): Promise<unknown> =>
+        executeEnvoyTool(runtime, "envoy_role_set", { role })
+      return { session, notices, take }
+    },
+  }
+}

@@ -268,7 +268,12 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   decided on the standing claim: the listener grants it to the process that claim names, grants
   it once nobody renewed that claim inside its live window, and otherwise refuses it naming this
   very session, which keeps the role and the record here and asks again on the next heartbeat.
-  Only a refusal naming a different session ends the role and removes the record. Every claim
+  Only a refusal naming another session ends the role and removes the record, and the agent is
+  told once which session holds the role. A session id from before a `/clear` is no other session
+  while the listener names this process's client instance id with it, or at a start that of the
+  process that wrote the record: the role stays, and this process ends the older claim. It ends
+  the registration that its own claim made too, and one that a killed process's claim made stays
+  until it lapses. Every claim
   that lands, the tool's, a restore's, a heartbeat's or a Legion pane's, writes each warning the
   listener answers it with to stderr, naming the role and the session, such as that it handed over
   no message of the replaced session and why; `envoy_role_set` also returns them beside the
@@ -280,12 +285,22 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   built before a release stated its process can hand this session's role lane back without
   freeing the claim, which the listener marks rather than frees, so the mark is read as a role
   this process does not hold and the next heartbeat claims it back, its grant a fresh record
-  with no mark. This process hands no lane back itself. Shutdown (stdin end, SIGTERM, SIGINT, or the SIGHUP a
-  closing pane sends the whole process group) drains NATS and deregisters the session, naming
+  with no mark. This process hands a role lane back only when the session has taken another role,
+  and names the process that held the older one. Shutdown (stdin end, SIGTERM, SIGINT, or the SIGHUP
+  a closing pane sends the whole process group) drains NATS and deregisters the session, naming
   this process's client instance id, so the listener removes the registry entry only while it
-  still carries that id or none, and every topic hand-back names it too, so a release frees only
-  the role claims this process holds; a release the holder's own renewal beat under each of the
+  still carries that id or none, and every other topic hand-back names it too, so a release frees
+  only the role claims of the process it names; a release the holder's own renewal beat under each of the
   route's three conditional deletes fails rather than reporting one it did not make.
+- A session holds one role. Once the listener confirms the role that `envoy_role_set` asks for, this
+  process gives the older role back, and the answer names it in `released`. A role that is not free
+  yet waits in `${CLAUDE_PLUGIN_DATA}/roles/<session-id>.left.json`, and each heartbeat and the next
+  process of the session try again. A role whose request got no answer waits there too, and is given
+  back for five minutes, in case the listener granted it. Roles asked for at once are taken one after
+  the other. If the session id changes or Legion gives a role before the answer comes, or the new
+  role cannot be saved, `envoy_role_set` fails, the session keeps the role it has, and this process
+  gives the new one back. In an agent to which Legion gave a role, `envoy_role_set` refuses another
+  one and sends nothing.
 - The SessionStart hook writes `<session-id>.envoy-sources.ndjson` beside the session's transcript in
   `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
   session ids alone, one JSON object per line for each start that says something new: which Envoy

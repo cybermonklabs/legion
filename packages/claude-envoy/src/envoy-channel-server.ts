@@ -109,8 +109,10 @@ import {
 import {
   EnvoyToolOperation,
   envoyToolSpecs,
+  heldRoleText,
   keyTakenDetails,
   keyTakenText,
+  lostRoleText,
   publishConfirmationText,
   publishResultDetails,
   sendConfirmationText,
@@ -128,9 +130,13 @@ import {
   expandSubscriptionTopics,
   holderStateOf,
   isBusUnanswered,
+  LATE_ROLE_CLAIM_MS,
+  listenerRoleKey,
+  listenerRoleName,
   mayActOnRoleRecord,
   mergeInterestSources,
   newClientInstanceID,
+  roleClaimMayLand,
   roleHeldBy,
   type SubscribeResult,
   withoutCredentialOncePerSession,
@@ -255,6 +261,7 @@ import {
   phaseHookToolDefinition,
   phaseStallFile,
 } from "./legion-phase-hook"
+import { refuseLegionRoleMove } from "./legion-role-claim"
 import {
   answerLegionTool,
   LEGION_TOOL_NAME,
@@ -273,16 +280,23 @@ import {
 } from "./replay-state"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
 import {
+  type AskedRole,
   askedRoleFile,
+  type LeftRole,
+  leftRolesFile,
   pruneStaleSessionHandoffs,
   pruneStaleSessionRoles,
+  type RoleRecord,
+  readAskedRole,
   readForkedFrom,
+  readLeftRoles,
   readPersistedRole,
   readSessionHandoff,
   roleStateFile,
   SessionIdentity,
   sessionHandoffFile,
   UnparseableRoleRecordError,
+  writeLeftRoles,
   writePersistedRole,
 } from "./session-identity"
 import {
@@ -346,6 +360,14 @@ function undefinedOnNotFound(error: unknown): undefined {
   if (error instanceof EnvoyApiError && error.details.status === 404) return undefined
   throw error
 }
+
+function undefinedOnUnparseable(error: unknown): undefined {
+  if (error instanceof UnparseableRoleRecordError) return undefined
+  throw error
+}
+
+const sameRole = (role: string, other: string | undefined): boolean =>
+  other !== undefined && listenerRoleKey(role) === listenerRoleKey(other)
 
 export const MCP_SERVER_INFO = { name: "envoy", version: packageVersion } as const
 
@@ -1081,8 +1103,12 @@ interface ChannelSessionOf<Event> {
   topics(): readonly string[]
   follow(topics: readonly string[]): Promise<FollowResult>
   unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
-  rememberRole(role: string): Promise<void>
-  whileClaiming<Answer>(role: string, claim: () => Promise<Answer>): Promise<Answer>
+  rememberRole(role: string, isWanted?: () => boolean): Promise<void>
+  whileClaiming<Answer>(
+    role: string,
+    claim: (released?: string) => Promise<Answer>,
+    sessionID?: string,
+  ): Promise<Answer>
   role(): "held" | "none" | "not known"
   stopping(): boolean
   onRoleRegained(hook: RoleRegainHook): void
@@ -4089,19 +4115,27 @@ function installDeliveryOpening(
   return { registeredInterests, adoptRegisteredInterests, openDelivery }
 }
 
+interface RoleRequest {
+  readonly role: string
+  readonly sessionID: string
+  readonly refuseMove: () => void
+}
+
+interface RoleMove extends RoleRequest {
+  readonly file: string
+  readonly leaves: LeftRole | undefined
+  isGranted: boolean
+}
+
 function installRoleRecord(
   options: DispatchSessionOptions,
   scope: ChannelSetupPart & RelayPart,
   vars: ChannelSessionState,
 ) {
-  const { identity, sessionStderr, showNotice, followedTopics } = scope
-  const writeRoleRecord = async (file: string, role: string): Promise<void> => {
+  const { identity, serialized, sessionStderr, showNotice, followedTopics, deregister } = scope
+  const writeRoleRecord = async (file: string, record: AskedRole): Promise<void> => {
     if (vars.shuttingDown) return
-    await (options.writePersistedRole ?? writePersistedRole)(file, {
-      session_id: identity.id,
-      role,
-      client_instance_id: options.clientInstanceID,
-    })
+    await (options.writePersistedRole ?? writePersistedRole)(file, record)
   }
 
   const removeRoleRecord = async (file: string): Promise<void> => {
@@ -4109,12 +4143,322 @@ function installRoleRecord(
     await rm(file, { force: true })
   }
 
-  const claimAskedRole = async (askedBy: string): Promise<"settled" | "pending"> => {
+  const dropRoleRecord = async (file: string): Promise<void> => {
+    await removeRoleRecord(file).catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: could not remove the role record ${file} (${messageFor(error)})\n`,
+      )
+    })
+  }
+
+  const ownRecord = (role: string): RoleRecord => ({
+    session_id: identity.id,
+    role,
+    client_instance_id: options.clientInstanceID,
+  })
+
+  const olderRecord = async (): Promise<
+    { readonly file: string; readonly record: RoleRecord } | undefined
+  > => {
+    const file = roleStateFile(options.stateDirectory, vars.roleTransferFrom ?? identity.id)
+    const record = await readPersistedRole(file).catch(undefinedOnUnparseable)
+    if (record === undefined) return undefined
+    const mayAct = mayActOnRoleRecord(
+      record.client_instance_id,
+      options.clientInstanceID,
+      vars.heldRole !== undefined,
+    )
+    return mayAct ? { file, record } : undefined
+  }
+
+  const leftFile = (): string => leftRolesFile(options.stateDirectory, identity.id)
+
+  const readLeft = async (): Promise<readonly LeftRole[]> =>
+    (await readLeftRoles(leftFile()).catch(undefinedOnUnparseable)) ?? []
+
+  const writeLeft = async (left: readonly LeftRole[]): Promise<void> => {
+    if (vars.shuttingDown) return
+    await writeLeftRoles(leftFile(), left)
+  }
+
+  const roleToLeave = (
+    role: string,
+    askedBy: string | undefined,
+    recorded: RoleRecord | undefined,
+  ): LeftRole | undefined => {
+    if (vars.heldRole !== undefined) {
+      if (sameRole(vars.heldRole, role)) return undefined
+      return {
+        role: vars.heldRole,
+        session_id: vars.roleTransferFrom ?? identity.id,
+        left_by: options.clientInstanceID,
+      }
+    }
+    if (recorded === undefined || sameRole(recorded.role, role)) return undefined
+    return {
+      role: recorded.role,
+      session_id: recorded.session_id,
+      left_by: recorded.client_instance_id === askedBy ? askedBy : undefined,
+    }
+  }
+
+  const moveToRole = async (
+    role: string,
+    askedBy: string | undefined,
+    isClaimed: boolean,
+  ): Promise<string | undefined> => {
+    const older = await olderRecord()
+    const left = await readLeft()
+    if (vars.shuttingDown) return undefined
+    const leaves = roleToLeave(role, askedBy, older?.record)
+    const others = left.filter((each) => !sameRole(each.role, role))
+    if (leaves !== undefined) {
+      await writeLeft([...others.filter((each) => !sameRole(each.role, leaves.role)), leaves])
+    } else if (others.length < left.length) await writeLeft(others)
+    const file = roleStateFile(options.stateDirectory, identity.id)
+    await writeRoleRecord(
+      file,
+      isClaimed ? ownRecord(role) : { ...ownRecord(role), client_instance_id: askedBy },
+    )
+    if (leaves !== undefined) endRole({ identity, vars, followedTopics, role: leaves.role })
+    if (isClaimed) holdRole({ identity, vars, followedTopics, role })
+    else vars.heldRole = undefined
+    if (older !== undefined && older.file !== file) await dropRoleRecord(older.file)
+    return leaves?.role
+  }
+
+  let requestedRole: string | undefined
+  let leftFailureReported = false
+  const leftNotGiven = (error: unknown): false => {
+    if (!leftFailureReported) {
+      leftFailureReported = true
+      sessionStderr(
+        `envoy-channel: could not give back a role that this session left (${messageFor(error)}); retrying every heartbeat\n`,
+      )
+    }
+    return false
+  }
+
+  const giveBack = async (left: LeftRole, isWanted: boolean): Promise<boolean> => {
+    const { role, session_id: leftUnder, left_by: leftBy } = left
+    if (leftBy === undefined) {
+      if (leftUnder !== identity.id) return true
+      const holding = await options.client.getRole(role).catch(undefinedOnNotFound)
+      if (holding?.holder !== leftUnder) return true
+      if (vars.shuttingDown) return false
+      const claim = await options.client.setRole({
+        sessionID: leftUnder,
+        role,
+        soft: true,
+        clientInstanceID: options.clientInstanceID,
+      })
+      if (!claim.claimed) return claim.holder !== leftUnder
+      logRoleClaimWarnings(warnOnStderr, role, leftUnder, claim.warnings)
+    }
+    for (const sessionID of isWanted ? [leftUnder] : new Set([leftUnder, identity.id])) {
+      if (vars.shuttingDown) return false
+      await options.client.unsubscribe({
+        sessionID,
+        topics: [ROLE_TOPIC_PREFIX + role],
+        clientInstanceID: leftBy ?? options.clientInstanceID,
+      })
+    }
+    if (leftUnder === identity.id || leftBy !== options.clientInstanceID) return true
+    if (vars.shuttingDown) return false
+    await deregister(leftUnder)
+    return true
+  }
+
+  const giveBackLeft = async (): Promise<void> => {
+    if (vars.shuttingDown) return
+    try {
+      const left = await readLeftRoles(leftFile())
+      if (left.length === 0) return
+      const file = roleStateFile(options.stateDirectory, identity.id)
+      const recorded = await readPersistedRole(file).catch(undefinedOnUnparseable)
+      const wanted = [vars.heldRole, recorded?.role, requestedRole]
+      const owed: LeftRole[] = []
+      for (const each of left) {
+        const isWanted = wanted.some((role) => sameRole(each.role, role))
+        const stays = vars.shuttingDown || (isWanted && each.session_id === identity.id)
+        const mayLand = each.until !== undefined && Date.now() < each.until
+        const isGiven = !stays && (await giveBack(each, isWanted).catch(leftNotGiven))
+        if (!isGiven || mayLand) owed.push(each)
+      }
+      if (owed.length < left.length) await writeLeft(owed)
+      if (owed.length === 0) leftFailureReported = false
+    } catch (error) {
+      leftNotGiven(error)
+    }
+  }
+
+  let restoredRole: string | undefined
+  const holdsOwnRole = (): boolean => vars.heldRole !== undefined && vars.heldRole !== restoredRole
+
+  const noteAskedRole = async (file: string, role: string): Promise<LeftRole | undefined> => {
+    const own = options.clientInstanceID
+    const earlier = await readAskedRole(file).catch(undefinedOnUnparseable)
+    if (
+      earlier !== undefined &&
+      !sameRole(earlier.role, role) &&
+      !sameRole(earlier.role, vars.heldRole) &&
+      mayActOnRoleRecord(earlier.client_instance_id, own, holdsOwnRole())
+    ) {
+      const others = (await readLeft()).filter((each) => !sameRole(each.role, earlier.role))
+      const owed: LeftRole = {
+        role: earlier.role,
+        session_id: earlier.session_id,
+        left_by: earlier.client_instance_id === own ? own : undefined,
+      }
+      await writeLeft([...others, owed])
+    }
+    const leaves = roleToLeave(role, own, (await olderRecord())?.record)
+    await writeRoleRecord(file, { ...ownRecord(role), leaves })
+    requestedRole = role
+    return leaves
+  }
+
+  const takeRole = async (role: string): Promise<void> => {
+    if (vars.shuttingDown) return
+    const isNew = !sameRole(role, vars.heldRole)
+    await moveToRole(role, options.clientInstanceID, true)
+    if (isNew) vars.registrationFailed = false
+    vars.roleTransferFrom = undefined
+    await giveBackLeft()
+  }
+
+  const checkMove = ({ role, sessionID, refuseMove }: RoleRequest): void => {
+    if (vars.shuttingDown) throw new RoleClaimStoppingError(role)
+    if (identity.id !== sessionID) {
+      throw new Error(`the session changed before it got the role ${role}, so its own role stays`)
+    }
+    refuseMove()
+  }
+
+  let roleMoves: Promise<unknown> = Promise.resolve()
+  let running: RoleMove | undefined
+
+  const giveBackOwnClaim = async (
+    role: string,
+    holder: string,
+    writer?: string,
+  ): Promise<boolean> => {
+    const holding = await options.client.getRole(role)
+    const heldBy = holding.client_instance_id
+    if (holding.holder !== holder || !heldBy) return false
+    if (heldBy !== options.clientInstanceID && heldBy !== writer) return false
+    await giveBack({ role, session_id: holder, left_by: heldBy }, true)
+    return true
+  }
+
+  const rememberRole = async (role: string, isWanted?: () => boolean): Promise<void> => {
+    if (running === undefined) return await takeRole(role)
+    running.isGranted = true
+    checkMove(running)
+    if (isWanted?.() === false) throw new Error(`nothing waits for the role ${role} any more`)
+    await takeRole(role)
+    if (vars.shuttingDown) throw new RoleClaimStoppingError(role)
+  }
+
+  const endFailedMove = async (move: RoleMove, error: unknown): Promise<void> => {
+    const { file, role, sessionID, leaves, isGranted } = move
+    requestedRole = undefined
+    if (vars.shuttingDown) return
+    const isOwed = isGranted || roleClaimMayLand(error)
+    const isSessionLeft = identity.id !== sessionID
+    if (isOwed && (isSessionLeft || !sameRole(role, vars.heldRole))) {
+      const owed: LeftRole = {
+        role,
+        session_id: sessionID,
+        left_by: options.clientInstanceID,
+        until: isGranted ? undefined : Date.now() + LATE_ROLE_CLAIM_MS,
+      }
+      try {
+        const others = (await readLeft()).filter(
+          (each) => !sameRole(each.role, role) && !sameRole(each.role, leaves?.role),
+        )
+        await writeLeft([...others, owed])
+      } catch (failure) {
+        sessionStderr(
+          `envoy-channel: could not save that the role ${role} is to be given back (${messageFor(failure)}); its request stays noted\n`,
+        )
+        return
+      }
+    }
+    await dropRoleRecord(file)
+    if (isGranted || isSessionLeft) await giveBackLeft()
+  }
+
+  const moveRole = <Answer>(
+    request: RoleRequest,
+    claim: (released?: string) => Promise<Answer>,
+  ): Promise<Answer> => {
+    const answer = roleMoves.then(async (): Promise<Answer> => {
+      const file = askedRoleFile(options.stateDirectory, request.sessionID)
+      const leaves = await serialized(async () => {
+        checkMove(request)
+        return await noteAskedRole(file, request.role)
+      })
+      const move: RoleMove = { ...request, file, leaves, isGranted: false }
+      running = move
+      try {
+        const claimed = await claim(leaves?.role)
+        requestedRole = undefined
+        await dropRoleRecord(file)
+        return claimed
+      } catch (error) {
+        await serialized(() => endFailedMove(move, error))
+        throw error
+      } finally {
+        running = undefined
+      }
+    })
+    roleMoves = answer.catch(() => undefined)
+    return answer
+  }
+
+  const tellOfRole = (role: string, text: string, sessionID: string): void => {
+    showNotice(text, undefined, sessionID).catch((error: unknown) => {
+      sessionStderr(
+        `envoy-channel: the session could not be told about the role ${role} — ${messageFor(error)}\n`,
+      )
+    })
+  }
+
+  const dropLostRole = async (role: string, file: string): Promise<void> => {
+    if (sameRole(role, vars.heldRole)) vars.heldRole = undefined
+    endRole({ identity, vars, followedTopics, role })
+    await dropRoleRecord(file)
+  }
+
+  const loseRole = async (role: string, holder: string, file: string): Promise<void> => {
+    const sessionID = identity.id
+    await dropLostRole(role, file)
+    tellOfRole(role, lostRoleText(role, holder), sessionID)
+  }
+
+  const returnToLeftRole = async ({ role, leaves }: AskedRole): Promise<void> => {
+    const older = await olderRecord()
+    if (older === undefined || !sameRole(older.record.role, role)) return
+    if (leaves === undefined) return await dropLostRole(role, older.file)
+    await writeRoleRecord(older.file, {
+      session_id: leaves.session_id,
+      role: leaves.role,
+      client_instance_id: leaves.left_by,
+    })
+  }
+
+  let toldRole: string | undefined
+  const claimAskedRole = async (askedBy: string): Promise<"settled" | "pending" | undefined> => {
     const file = askedRoleFile(options.stateDirectory, askedBy)
-    const asked = await readPersistedRole(file)
+    const asked = await readAskedRole(file)
     if (vars.shuttingDown) return "pending"
-    if (asked === undefined || asked.client_instance_id === options.clientInstanceID) {
-      return "settled"
+    if (
+      asked === undefined ||
+      asked.client_instance_id === options.clientInstanceID ||
+      !mayActOnRoleRecord(asked.client_instance_id, options.clientInstanceID, holdsOwnRole())
+    ) {
+      return undefined
     }
     const { role } = asked
     const sessionID = identity.id
@@ -4126,29 +4470,47 @@ function installRoleRecord(
       clientInstanceID: options.clientInstanceID,
     })
     if (vars.shuttingDown) return "pending"
-    if (claim.claimed) {
-      logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
-      await rememberHeldRole({ options, identity, vars, followedTopics, writeRoleRecord, role })
-    } else {
-      if (claim.holder === sessionID) return "pending"
-      showNotice(
+    if (!claim.claimed && claim.holder !== sessionID) {
+      tellOfRole(
+        role,
         `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claim.holder} holds it.`,
-        undefined,
         sessionID,
-      ).catch((error: unknown) => {
-        sessionStderr(
-          `envoy-channel: the session could not be told that it does not have the role ${role} — ${messageFor(error)}\n`,
-        )
-      })
+      )
+      await returnToLeftRole(asked)
+      await removeRoleRecord(file)
+      return undefined
     }
+    if (claim.claimed) logRoleClaimWarnings(warnOnStderr, role, sessionID, claim.warnings)
+    const left = await moveToRole(role, asked.client_instance_id, claim.claimed)
+    const released = left ?? asked.leaves?.role
+    if (released !== undefined && toldRole !== role) {
+      toldRole = role
+      tellOfRole(role, heldRoleText(role, released), sessionID)
+    }
+    if (!claim.claimed) return "pending"
     await removeRoleRecord(file)
     return "settled"
   }
 
   const restoreRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
-    const held = await restoreHeldRole(previousSessionID)
-    const asked = await claimAskedRole(previousSessionID)
-    return held === "pending" ? held : asked
+    const holdsRole = holdsOwnRole()
+    const restoreHeld = async (): Promise<"settled" | "pending"> => {
+      try {
+        return await restoreHeldRole(previousSessionID)
+      } finally {
+        restoredRole = holdsRole ? undefined : vars.heldRole
+      }
+    }
+    let settled: "settled" | "pending" | undefined
+    try {
+      settled = await claimAskedRole(previousSessionID)
+    } catch (error) {
+      await restoreHeld()
+      throw error
+    }
+    settled ??= await restoreHeld()
+    if (settled === "settled") restoredRole = undefined
+    return settled
   }
 
   const restoreHeldRole = async (previousSessionID: string): Promise<"settled" | "pending"> => {
@@ -4175,18 +4537,19 @@ function installRoleRecord(
     })
     if (vars.shuttingDown) return "pending"
     if (!claim.claimed) {
-      if (claim.holder === identity.id) return "pending"
-      if (claim.holder !== persisted.session_id) {
-        endRole({ identity, vars, followedTopics, role: persisted.role })
-        await removeRoleRecord(previousFile)
-      }
+      const { holder } = claim
+      if (holder === sessionID) return "pending"
+      if (holder === persisted.session_id) return "settled"
+      const isOwn = await giveBackOwnClaim(persisted.role, holder, persisted.client_instance_id)
+      if (isOwn || vars.shuttingDown) return "pending"
+      await loseRole(persisted.role, holder, previousFile)
       return "settled"
     }
     logRoleClaimWarnings(warnOnStderr, persisted.role, sessionID, claim.warnings)
     holdRole({ identity, vars, followedTopics, role: persisted.role })
     const currentFile = roleStateFile(options.stateDirectory, identity.id)
     if (previousFile !== currentFile) await removeRoleRecord(previousFile)
-    await writeRoleRecord(currentFile, persisted.role)
+    await writeRoleRecord(currentFile, ownRecord(persisted.role))
     return "settled"
   }
 
@@ -4238,13 +4601,11 @@ function installRoleRecord(
     })
     if (vars.shuttingDown) return
     if (!result.claimed) {
-      if (result.holder !== identity.id) {
-        vars.heldRole = undefined
-        endRole({ identity, vars, followedTopics, role })
-        await removeRoleRecord(roleStateFile(options.stateDirectory, identity.id))
-        return
-      }
-      await refreshRoleRecord()
+      const { holder } = result
+      const isOwn = holder === sessionID || (await giveBackOwnClaim(role, holder))
+      if (vars.shuttingDown) return
+      if (isOwn) await refreshRoleRecord()
+      else await loseRole(role, holder, roleStateFile(options.stateDirectory, sessionID))
       return
     }
     logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)
@@ -4267,7 +4628,14 @@ function installRoleRecord(
     }
   }
 
-  return { writeRoleRecord, removeRoleRecord, restoreRole, reassertRole, transferRole }
+  return {
+    rememberRole,
+    moveRole,
+    giveBackLeft,
+    restoreRole,
+    reassertRole,
+    transferRole,
+  }
 }
 
 type RoleRecordPart = ReturnType<typeof installRoleRecord>
@@ -4493,22 +4861,6 @@ function turnMessageOf(context: TurnRowContext): string | undefined {
   return routedTurnState(context)?.messageOf(context.row)
 }
 
-interface HeldRoleContext {
-  readonly options: Pick<DispatchSessionOptions, "stateDirectory">
-  readonly identity: Pick<SessionIdentity, "id">
-  readonly vars: Pick<ChannelSessionState, "shuttingDown" | "heldRole" | "relay">
-  readonly followedTopics: Pick<ChannelTopics, "topics">
-  readonly writeRoleRecord: RoleRecordPart["writeRoleRecord"]
-  readonly role: string
-}
-
-async function rememberHeldRole(context: HeldRoleContext): Promise<void> {
-  const { options, identity, vars, followedTopics, writeRoleRecord, role } = context
-  if (vars.shuttingDown) return
-  holdRole({ identity, vars, followedTopics, role })
-  await writeRoleRecord(roleStateFile(options.stateDirectory, identity.id), role)
-}
-
 interface DispatchIdleContext {
   readonly routers: PersonTurnSetup["routers"]
   readonly landing: PersonTurnSetup["landing"]
@@ -4584,8 +4936,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     releaseAtListener,
     inboundOutage,
     registrations,
-    writeRoleRecord,
-    removeRoleRecord,
+    rememberRole,
+    moveRole,
+    giveBackLeft,
     restoreRole,
     reassertRole,
     transferRole,
@@ -4667,8 +5020,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }
       await serialized(async () => {
         if (vars.shuttingDown) return
+        await transferRole()
         if (handedOffFrom !== undefined) {
-          await transferRole()
           sessionStderr(
             `envoy: session id changed ${handedOffFrom} -> ${identity.id}; re-registered\n`,
           )
@@ -4676,7 +5029,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         if (vars.shuttingDown) return
         await reassertRole(vars.registrationFailed)
         if (vars.shuttingDown) return
-        await transferRole()
+        await giveBackLeft()
         await syncRegisteredInterests()
       })
       vars.registrationFailed = false
@@ -4728,7 +5081,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       `envoy-channel: the first registration failed (${messageFor(error)}); ${registrations.retryingText("the next heartbeat retries")}\n`,
     )
   })
-  await serialized(() => restoreStartRole({ identity, vars, restoreRole, sessionStderr }))
+  await serialized(async () => {
+    await restoreStartRole({ identity, vars, restoreRole, sessionStderr })
+    await giveBackLeft()
+  })
   for (const prune of [
     staleHandoffPrune({ options }),
     ...staleDispatchPrunes({ options }),
@@ -4847,7 +5203,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
 
   options.startSignal?.removeEventListener("abort", closeRecords)
 
-  return {
+  const channel: ChannelSession = {
     delivery,
     ...(turnStop === undefined ? {} : { turnStop }),
     topics: () => followedTopics.topics(),
@@ -4937,19 +5293,12 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     messageOf(row) {
       return turnMessageOf({ vars, row })
     },
-    async rememberRole(role) {
-      await serialized(() =>
-        rememberHeldRole({ options, identity, vars, followedTopics, writeRoleRecord, role }),
-      )
+    async rememberRole(role, isWanted) {
+      await serialized(() => rememberRole(role, isWanted))
     },
-    async whileClaiming(role, claim) {
-      const file = askedRoleFile(options.stateDirectory, identity.id)
-      await writeRoleRecord(file, role)
-      try {
-        return await claim()
-      } finally {
-        await removeRoleRecord(file)
-      }
+    async whileClaiming(role, claim, sessionID = identity.id) {
+      const refuseMove = (): void => refuseLegionRoleMove(channel, role)
+      return await moveRole({ role, sessionID, refuseMove }, claim)
     },
     async ensureRegistered() {
       if (!registrations.acceptedAfter(0)) await registrations.register()
@@ -5018,6 +5367,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },
   }
+  return channel
 }
 
 export interface ChannelToolRuntime {
@@ -5119,22 +5469,25 @@ export async function executeEnvoyTool(
       return sessionsOnMachine(sessions, args.machine)
     }
     case EnvoyToolOperation.setRole: {
-      const args = parseArguments(spec, input)
-      refuseClaimWhileStopping(runtime.session, args.role)
+      const role = listenerRoleName(parseArguments(spec, input).role)
+      refuseClaimWhileStopping(runtime.session, role)
+      refuseLegionRoleMove(runtime.session, role)
       const sessionID = identity.id
-      return await runtime.session.whileClaiming(args.role, async () => {
+      return await runtime.session.whileClaiming(role, async (released) => {
         const result = await runtime.client.setRole({
           sessionID,
-          role: args.role,
+          role,
           clientInstanceID: runtime.clientInstanceID,
         })
-        refuseClaimWhileStopping(runtime.session, args.role)
-        if (!result.claimed) throw new Error(`role ${args.role} is held by ${result.holder}`)
-        logRoleClaimWarnings(warnOnStderr, args.role, sessionID, result.warnings)
-        await runtime.session.rememberRole(args.role)
-        return result.warnings.length === 0
-          ? result.interest
-          : { ...result.interest, warnings: result.warnings }
+        refuseClaimWhileStopping(runtime.session, role)
+        if (!result.claimed) throw new Error(`role ${role} is held by ${result.holder}`)
+        logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)
+        await runtime.session.rememberRole(role)
+        return {
+          ...result.interest,
+          ...(released === undefined ? {} : { released }),
+          ...(result.warnings.length === 0 ? {} : { warnings: result.warnings }),
+        }
       })
     }
     case EnvoyToolOperation.getRole: {
