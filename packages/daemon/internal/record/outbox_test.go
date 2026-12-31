@@ -1822,7 +1822,6 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 					t.Errorf("the message = %q, want it to name %q", message, want)
 				}
 			}
-			// The route's refusal code depends on whether the claim serves an imported launch.
 			if strings.Contains(message, "HANDOFF_") {
 				t.Errorf("the message = %q, want it to name no refusal code", message)
 			}
