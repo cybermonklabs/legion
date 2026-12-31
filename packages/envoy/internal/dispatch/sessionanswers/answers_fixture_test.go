@@ -150,6 +150,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.issue("AN-4", 4, "The reader's earlier work", new("session:"+answersReader), nil)
 	f.items = f.writeItems()
 	f.writeNoise()
+	f.exec(`insert into session_reached_projects (session_id, project_key) select 'reached-' || n, 'AN' from generate_series(1, 2000) n`)
 	f.send()
 	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
