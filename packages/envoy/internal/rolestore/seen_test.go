@@ -49,7 +49,7 @@ func newMemoryScene(t *testing.T, r *rig) *memoryScene {
 
 func (s *memoryScene) opens(url string) roleservice.Stores {
 	s.Helper()
-	stores, end, err := rolestore.Open(testwait.Context(s.T), s.client(s.T, url), s.seen, nil, slog.New(slog.DiscardHandler))
+	stores, end, err := rolestore.Open(testwait.Context(s.T), s.client(s.T, url), s.calls, s.seen, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
 		s.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 	seen := rolestore.NewSeen(time.Now)
 	opens := func(url string, seen *rolestore.Seen) roleservice.Stores {
 		t.Helper()
-		stores, end, err := rolestore.Open(testwait.Context(t), r.client(t, url), seen, nil, slog.New(slog.DiscardHandler))
+		stores, end, err := rolestore.Open(testwait.Context(t), r.client(t, url), r.calls, seen, nil, slog.New(slog.DiscardHandler))
 		if err != nil {
 			t.Fatal(err)
 		}

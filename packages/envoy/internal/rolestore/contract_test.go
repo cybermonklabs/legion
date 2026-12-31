@@ -1,6 +1,8 @@
 package rolestore_test
 
 import (
+	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -106,6 +109,25 @@ func TestStoreContract(t *testing.T) {
 				return stored
 			}}
 		})
+	})
+	t.Run("notices without the calls", func(t *testing.T) {
+		r.empty(t, bus.Stream)
+		calls := r.clientAs(t, r.cluster.URL(), r.pusher)
+		stores, end, err := rolestore.Open(t.Context(), client, calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(end)
+		calls.Close()
+		if err := stores.Notices.Push(t.Context(), storetest.PushSubject, nil); !errors.Is(err, nats.ErrConnectionClosed) {
+			t.Errorf("a push says %v, want %v", err, nats.ErrConnectionClosed)
+		}
+		if err := stores.Notices.Store(t.Context(), storetest.NoticeSubject, "notice.role.3", nil); err != nil {
+			t.Errorf("store a notice: %v", err)
+		}
+		if stored, err := testnats.StoredMessages(r.js, bus.Stream); err != nil || len(stored) != 1 {
+			t.Errorf("%d notices are stored (%v), want one", len(stored), err)
+		}
 	})
 	t.Run("held", func(t *testing.T) {
 		storetest.TestHeld(t, func(t *testing.T) storetest.HeldRig {
