@@ -11,10 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-var (
-	AgeFillBatch     = ageFillBatch
-	ReconcilePending = reconcilePending
-)
+var AgeFillBatch = ageFillBatch
 
 type TestWorker struct{ runner }
 
@@ -39,8 +36,6 @@ func (w *TestWorker) UnderHoldWithNoTick(ctx context.Context, hold *duty.Hold, w
 	w.Wake = wake
 	return w.underHold(ctx, hold, nil)
 }
-
-func (w *TestWorker) ReconcileBatchSize(n int) { w.reconcileBatchSize = n }
 
 func (w *TestWorker) MarkBatchSize(n int) { w.markBatchSize = n }
 
