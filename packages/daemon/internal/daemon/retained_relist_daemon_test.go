@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -45,6 +46,7 @@ type relistBoard struct {
 	rows    []map[string]any
 	events  map[string][]relistEvent
 	shown   map[string]int
+	refuse  func(*http.Request) bool
 }
 
 func (b *relistBoard) row(key string) map[string]any {
@@ -67,6 +69,10 @@ func (b *relistBoard) serve(t *testing.T) string {
 	server := httptest.NewServer(sharedScratchBroker().answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
+		if b.refuse != nil && b.refuse(r) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		path := r.URL.Path
 		var body any
 		if r.Method == http.MethodGet {
@@ -131,12 +137,8 @@ func (b *relistBoard) show(key string) any {
 func (b *relistBoard) snapshot(row map[string]any) dispatch.WorkflowSnapshot {
 	key, status := row["key"].(string), row["status"].(string)
 	labels, _ := row["labels"].([]string)
-	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: b.project, Revision: row["last_seq"].(int64), Status: status,
+	return dispatch.WorkflowSnapshot{Issue: key, Project: b.project, Revision: row["last_seq"].(int64), Status: status,
 		Open: status != record.DoneStatus, Labeled: dispatch.CarriesLegionLabel(labels)}
-	if parent, found := row["parent"].(string); found && parent != "" {
-		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: parent}
-	}
-	return snapshot
 }
 
 func (b *relistBoard) page(key string, query url.Values) []json.RawMessage {
@@ -168,12 +170,12 @@ func (b *relistBoard) page(key string, query url.Values) []json.RawMessage {
 	return out
 }
 
-func relistIssueUpdated(project, key string, id, seq int64, status, rank, parent string, changed ...string) relistEvent {
+func relistIssueUpdated(project, key string, labels []string, id, seq int64, status, rank, parent string, changed ...string) relistEvent {
 	var under any
 	if parent != "" {
 		under = parent
 	}
-	payload := map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": []string{dispatch.LegionLabel},
+	payload := map[string]any{"key": key, "title": key, "status": status, "rank": rank, "labels": labels,
 		"resolved_repo": "acme/widgets", "blocked_by": []string{}, "parent": under, "changed": changed}
 	raw, err := json.Marshal(map[string]any{"id": id, "issue_key": key, "project": project, "seq": seq, "type": "issue.updated", "notify": true,
 		"actor": map[string]any{"kind": "user", "id": "a-person"}, "created_at": time.Date(2026, 12, 30, 12, 0, int(seq), 0, time.UTC),
@@ -196,12 +198,6 @@ func newRelistDaemonRig(t *testing.T, refused int) relistDaemonRig {
 	cfg := workflowConfig(t, workflowNATS(t))
 	project := cfg.Project
 	root, moved := project+"-1", project+"-2"
-	ctx := context.Background()
-	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(func() { st.Close() })
 	labels := []string{dispatch.LegionLabel}
 	board := &relistBoard{project: project, events: map[string][]relistEvent{}, shown: map[string]int{}}
 	board.rows = []map[string]any{
@@ -210,33 +206,71 @@ func newRelistDaemonRig(t *testing.T, refused int) relistDaemonRig {
 		{"key": moved, "title": moved, "status": "todo", "rank": "B", "labels": labels, "last_seq": int64(3), "resolved_repo": "acme/widgets",
 			"blocked_by": []string{}, "parent": root},
 	}
-	board.events[root] = []relistEvent{relistIssueUpdated(project, root, 9101, 1, "todo", "A", "", "status")}
+	board.events[root] = []relistEvent{relistIssueUpdated(project, root, labels, 9101, 1, "todo", "A", "", "status")}
 	board.events[moved] = []relistEvent{
-		relistIssueUpdated(project, moved, 9201, 1, "todo", "B", "", "status"),
-		relistIssueUpdated(project, moved, 9202, 2, record.DoneStatus, "B", "", "status"),
-		relistIssueUpdated(project, moved, 9203, 3, "todo", "B", root, "status", "parent"),
+		relistIssueUpdated(project, moved, labels, 9201, 1, "todo", "B", "", "status"),
+		relistIssueUpdated(project, moved, labels, 9202, 2, record.DoneStatus, "B", "", "status"),
+		relistIssueUpdated(project, moved, labels, 9203, 3, "todo", "B", root, "status", "parent"),
 	}
+	done := record.Issue{Key: moved, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: moved,
+		Title: moved, Phase: phase.Done, Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, HandedOver: true, Rank: "B",
+		TodoMoveSeq: 1, LastDispatchSeq: 2}
+	return startRelistDaemon(t, cfg, board, root, done, refused, fmt.Sprintf("new.key = '%s' and new.parent = '%s'", moved, root))
+}
+
+func newRelistChildRig(t *testing.T, refused int) relistDaemonRig {
+	t.Helper()
+	cfg := workflowConfig(t, workflowNATS(t))
+	project := cfg.Project
+	root, child := project+"-1", project+"-2"
+	labels, unlabelled := []string{dispatch.LegionLabel}, []string{}
+	board := &relistBoard{project: project, events: map[string][]relistEvent{}, shown: map[string]int{}}
+	board.rows = []map[string]any{
+		{"key": root, "title": root, "status": "todo", "rank": "A", "labels": labels, "last_seq": int64(1), "resolved_repo": "acme/widgets",
+			"blocked_by": []string{}},
+		{"key": child, "title": child, "status": "todo", "rank": "B", "labels": unlabelled, "last_seq": int64(4), "resolved_repo": "acme/widgets",
+			"blocked_by": []string{}, "parent": root},
+	}
+	board.events[root] = []relistEvent{relistIssueUpdated(project, root, labels, 9101, 1, "todo", "A", "", "status")}
+	board.events[child] = []relistEvent{
+		relistIssueUpdated(project, child, unlabelled, 9201, 1, "todo", "B", root, "status"),
+		relistIssueUpdated(project, child, unlabelled, 9202, 2, record.DoneStatus, "B", root, "status"),
+		relistIssueUpdated(project, child, unlabelled, 9203, 3, "backlog", "B", root, "status"),
+		relistIssueUpdated(project, child, unlabelled, 9204, 4, "todo", "B", root, "status"),
+	}
+	parent := root
+	done := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: root,
+		Parent: &parent, Title: child, Phase: phase.Done, Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B",
+		TodoMoveSeq: 1, LastDispatchSeq: 2}
+	return startRelistDaemon(t, cfg, board, root, done, refused, fmt.Sprintf("new.key = '%s' and new.generation > 2", child))
+}
+
+func startRelistDaemon(t *testing.T, cfg config.Config, board *relistBoard, root string, moved record.Issue, refused int, refuses string) relistDaemonRig {
+	t.Helper()
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
 	cfg.DispatchURL = board.serve(t)
-	token, err := claim.ProjectToken(project)
+	token, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
 	records := record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		live := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: root,
+		live := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: root,
 			Title: root, Phase: phase.Admitted, Generation: 1, Status: "todo", DispatchStatus: "todo", HandedOver: true, Rank: "A", LastDispatchSeq: 1}
-		done := record.Issue{Key: moved, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: moved,
-			Title: moved, Phase: phase.Done, Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, HandedOver: true, Rank: "B",
-			TodoMoveSeq: 1, LastDispatchSeq: 2}
-		for _, write := range []record.Issue{live, done} {
+		for _, write := range []record.Issue{live, moved} {
 			if _, err := seedIssueAt(ctx, tx, records, write, write.Phase); err != nil {
 				return err
 			}
 		}
 		return records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: now})
 	}); err != nil {
-		t.Fatalf("record the live root and the done root: %v", err)
+		t.Fatalf("record the live root and %s: %v", moved.Key, err)
 	}
 	if _, err := st.OpenTreeLifecycle(ctx, token, root, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatalf("open the lifecycle of %s: %v", root, err)
@@ -246,12 +280,11 @@ func newRelistDaemonRig(t *testing.T, refused int) relistDaemonRig {
 		fmt.Sprintf(`create function relist9179_refuse_move() returns trigger language plpgsql security definer as $$
 begin
   if nextval('relist9179_move_tries') <= %d then
-    raise exception 'relist9179: the test database refuses the move of %% under %%, try %%', new.key, new.parent, currval('relist9179_move_tries');
+    raise exception 'relist9179: the test database refuses the write of %% at generation %%, try %%', new.key, new.generation, currval('relist9179_move_tries');
   end if;
   return new;
 end $$`, refused),
-		fmt.Sprintf(`create trigger relist9179_refuse_move before insert or update on issues for each row when (new.key = '%s' and new.parent = '%s') execute function relist9179_refuse_move()`,
-			moved, root),
+		fmt.Sprintf(`create trigger relist9179_refuse_move before insert or update on issues for each row when (%s) execute function relist9179_refuse_move()`, refuses),
 	} {
 		if _, err := st.Pool().Exec(ctx, statement); err != nil {
 			t.Fatalf("prepare the test database: %s: %v", statement, err)
@@ -262,7 +295,7 @@ end $$`, refused),
 	o.retainedRelistAfter = 3 * time.Second
 	logs := &syncBuffer{}
 	startDaemonLogging(t, cfg, o, jsonLogger(logs))
-	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved}
+	return relistDaemonRig{st: st, board: board, logs: logs, root: root, moved: moved.Key}
 }
 
 func (r relistDaemonRig) await(t *testing.T, what string, within time.Duration, holds func() bool) {
@@ -363,7 +396,7 @@ func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNo
 	row["status"], row["last_seq"] = record.DoneStatus, int64(4)
 	delete(row, "parent")
 	r.board.events[r.moved] = append(r.board.events[r.moved],
-		relistIssueUpdated(r.board.project, r.moved, 9204, 4, record.DoneStatus, "B", "", "status", "parent"))
+		relistIssueUpdated(r.board.project, r.moved, []string{dispatch.LegionLabel}, 9204, 4, record.DoneStatus, "B", "", "status", "parent"))
 	before := r.board.shown[r.moved]
 	r.board.mu.Unlock()
 	stored := readIssue(t, r.st.Pool(), r.moved)
@@ -393,5 +426,56 @@ func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNo
 	if got.Parent != nil || got.Status != record.DoneStatus || got.Phase != phase.Done || got.Generation != 2 || got.LastDispatchSeq != 4 {
 		t.Fatalf("%s after the relist = parent %v, status %s, phase %s, generation %d, cursor %d; want the close at seq 4 taken: a done root, generation 2, cursor 4",
 			r.moved, got.Parent, got.Status, got.Phase, got.Generation, got.LastDispatchSeq)
+	}
+}
+
+// TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails: a done child in a live tree, with no legion label and
+// no task that names it, which Dispatch moved to backlog at 3 and to todo at 4. The test database refuses its
+// readmission six times, so admission drops its retained listing. The relist 3 s after the drop reads the issue, and
+// Dispatch refuses that read of the child's event log once. The issue worker hands admission no such child, so only
+// admission's own read of the issue admits it again; no further listing of the project comes.
+func TestAnUnlabelledChildIsAdmittedAgainAfterARelistWhoseReadFails(t *testing.T) {
+	t.Parallel()
+	r := newRelistChildRig(t, 6)
+	var refused, listed int
+	r.board.mu.Lock()
+	r.board.refuse = func(req *http.Request) bool {
+		if r.lines(t, retainedRelistMsg) == 0 {
+			return false
+		}
+		switch path := req.URL.Path; {
+		case path == "/api/v2/issues" || path == "/api/v1/issues":
+			listed++
+		case refused == 0 && strings.HasSuffix(path, "/issues/"+r.moved+"/events"):
+			refused++
+			return true
+		}
+		return false
+	}
+	r.board.mu.Unlock()
+	readmitted := func() bool {
+		got := readIssue(t, r.st.Pool(), r.moved)
+		return got != nil && got.Generation == 3 && got.Status == "todo"
+	}
+	r.await(t, "the drop of the retained listing at the sixth failure", 3*time.Minute, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
+	r.await(t, "the relist's refused read of the child's event log", time.Minute, func() bool {
+		r.board.mu.Lock()
+		defer r.board.mu.Unlock()
+		return refused == 1
+	})
+	if readmitted() {
+		t.Fatalf("%s was admitted again before the relist's read failed: the case's premise", r.moved)
+	}
+	r.await(t, "the child admitted again after the relist whose read failed", 2*time.Minute, readmitted)
+	r.state(t)
+	got := readIssue(t, r.st.Pool(), r.moved)
+	if got.TodoMoveSeq != 4 || got.ReadmittedSeq != 4 || got.LastDispatchSeq != 4 {
+		t.Fatalf("%s after the readmission: move %d, re-admitted at %d, cursor %d; want the move at 4 taken", r.moved, got.TodoMoveSeq, got.ReadmittedSeq,
+			got.LastDispatchSeq)
+	}
+	r.board.mu.Lock()
+	defer r.board.mu.Unlock()
+	if listed != 0 {
+		t.Fatalf("the daemon listed the project %d times after the relist; want the child admitted again by its own read", listed)
 	}
 }
