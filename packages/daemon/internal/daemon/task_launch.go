@@ -37,7 +37,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 	if err != nil {
 		return err
 	}
-	if pending || slot.Ready {
+	if taskSlotTakes(slot, pending) {
 		if !pending {
 			var basis string
 			if len(slot.DependencyInputs) != 0 {
@@ -85,7 +85,7 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 		return nil
 	}
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
-	if err != nil || team == "" || team != slot.TeamRun {
+	if err != nil || !taskSlotRunsOn(slot, team) {
 		return err
 	}
 	attempt, selected := selectedTaskAttempt(snapshot, slot, team)
@@ -97,6 +97,54 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 
 func taskSlotLaunchReady(slot dispatch.WorkflowTaskSlot) bool {
 	return slot.LaunchReady && slot.Attempt != "" && slot.ClosedAt == nil && !slot.Cancelled
+}
+
+// taskSlotTakes says the roster takes slot from Dispatch, which opens the slot's next attempt
+// (taskAttemptDispatchOpens), rather than launching its selected attempt: the slot is ready, or a take of it is
+// pending. The release's forecast of the next boot decides by the same rule.
+func taskSlotTakes(slot dispatch.WorkflowTaskSlot, pending bool) bool {
+	return pending || slot.Ready
+}
+
+// taskSlotRunsOn says the roster launches slot's selected attempt for team, the team run the issue's task custody
+// holds. The release's forecast of the next boot decides by the same rule.
+func taskSlotRunsOn(slot dispatch.WorkflowTaskSlot, team string) bool {
+	return taskSlotLaunchReady(slot) && team != "" && team == slot.TeamRun
+}
+
+// taskAttemptDispatchOpens is the attempt Dispatch opens when the roster takes slot: one of the plan's task, linked to
+// the slot's attempt, else to the slot's newest attempt (workflowstore.TaskWorkflow.insertTaskAttempt), which
+// taskAgentKey follows to the task's worker. It reports no task where the plan holds none for the slot. The snapshot
+// does not order attempts, so the newest is the one no other attempt of the slot links to, and where several are, it
+// reports the link unknown.
+func taskAttemptDispatchOpens(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) (opened dispatch.WorkflowAttempt, task, linked bool) {
+	if snapshot.Plan == nil {
+		return opened, false, false
+	}
+	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID })
+	if at == -1 {
+		return opened, false, false
+	}
+	opened = dispatch.WorkflowAttempt{TaskKey: slot.Key, PlanID: snapshot.Plan.ID, Definition: snapshot.Plan.Tasks[at],
+		Previous: slot.Attempt}
+	if opened.Previous != "" {
+		return opened, true, true
+	}
+	var newest []string
+	for _, a := range snapshot.Attempts {
+		if a.TaskKey == slot.Key && !slices.ContainsFunc(snapshot.Attempts, func(later dispatch.WorkflowAttempt) bool {
+			return later.TaskKey == slot.Key && later.Previous == a.ID
+		}) {
+			newest = append(newest, a.ID)
+		}
+	}
+	if len(newest) > 1 {
+		return opened, true, false
+	}
+	if len(newest) == 1 {
+		opened.Previous = newest[0]
+	}
+	return opened, true, true
 }
 
 func selectedTaskAttempt(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, team string) (dispatch.WorkflowAttempt, bool) {
