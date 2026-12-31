@@ -245,6 +245,48 @@ func TestAnOldMessageEndsWhereTheListenerServes(t *testing.T) {
 	}
 }
 
+func TestTheSenderIsToldWhicheverReleaseStoredTheText(t *testing.T) {
+	complete := func(more string) string {
+		return `{"event_id":"e-1","source":"agent","source_event_id":"source-1","topic":"notifications.role.ACME.reviewer","dedupe_key":"m-1",` +
+			`"payload_summary":"hello","trace_id":"trace-1",` + more + `}`
+	}
+	for _, row := range []struct {
+		what, text string
+		supported  bool
+	}{
+		{"a text without the fields that this release requires", `{"event_id":"e-1","payload":"hello"}`, false},
+		{"a time in a form that a plain decoder refuses", complete(`"issued_at":1e3`), true},
+		{"a second member whose name differs in case", complete(`"issued_at":1000,"Event_id":"other"`), true},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			if supported := native.StatedEnvelope([]byte(row.text)) != nil; supported != row.supported {
+				t.Fatalf("this release takes %s: %t, want %t", row.text, supported, row.supported)
+			}
+			s := plainScene(t)
+			s.send(sender, "m-1", nil)
+			subject := s.world.Mail.Stored()[0]
+			c, err := s.world.Mail.Read(t.Context(), subject)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.world.Mail.End(t.Context(), subject, c.Sequence); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.world.Mail.Put(t.Context(), subject, c.Meta, []byte(row.text)); err != nil {
+				t.Fatal(err)
+			}
+			s.world.Pass(72 * time.Hour)
+			if err := s.engine.Pass(t.Context()); err != nil || waiting(t, s) != 0 || len(notices(s)) != 1 {
+				t.Fatalf("Pass = %v with %d copies left and %d notices, want none and one", err, waiting(t, s), len(notices(s)))
+			}
+			var told contracts.Envelope
+			if err := json.Unmarshal(notices(s)[0].Body, &told); err != nil || told.SourceEventID != "e-1" {
+				t.Errorf("the letter is about the message %q (%v), want e-1", told.SourceEventID, err)
+			}
+		})
+	}
+}
+
 // Nobody can say who sent it, so it stays, and an alarm is raised by its count. A pass that failed for it
 // would fail each minute, and hide every other failure.
 func TestACopyThatCannotBeDecodedFailsNoPass(t *testing.T) {
