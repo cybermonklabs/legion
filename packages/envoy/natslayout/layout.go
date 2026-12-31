@@ -39,8 +39,8 @@ const (
 const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
-// It is only ever a move's source: an accounts block cannot declare it, and a layout places no user
-// in it, since it loses JetStream as soon as the render declares any account.
+// It is only ever a move's source: NATS's own releases refuse an accounts block that declares it, and a
+// layout places no user in it, since it loses JetStream as soon as the render declares any account.
 const SourceGlobal = "$G"
 
 const readerAccountPrefix = "READER_"
