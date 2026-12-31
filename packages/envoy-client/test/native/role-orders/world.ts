@@ -4,14 +4,16 @@ import type { RoleActor, RoleActorOptions } from "../../../src/native/role-actor
 import { KNOWN } from "../envelope-text";
 import { asksWho, Calls, epochOf, type Flight, type Verb } from "./calls";
 import { RoleJudge, type Word } from "./judge";
-import { ME, ROLE, RoleService } from "./service";
+import { HOLDS_IT, ME, ROLE, RoleService } from "./service";
 
 const START_MS = 1_800_000_000_000;
 const HEARTBEAT_MS = 90_000;
 const NAMED_MS = 60_000;
 const LONG_NAMED_MS = 600_000;
+const LONGEST_NAMED_MS = 14 * 60_000;
 const ARRIVES_AT_LAST_MS = 605_000;
 const REST_MS = 18 * 60_000;
+const LOOKS_ARE_OVER_MS = 15 * 60_000;
 const MOST_CALLS = 400;
 const MOST_STEPS_AT_ONCE = 100;
 const ENDS_SOON_MS = 1_000;
@@ -38,6 +40,8 @@ const OTHER_EVENTS = [
   "other takes",
   "other releases",
   "leases are lost",
+  "an old lease comes back",
+  "the lease before comes back",
   "earlier process holds",
   "earlier process ends",
   "rights go",
@@ -53,11 +57,17 @@ const OTHER_EVENTS = [
   "receipt answer lost",
   "release answer lost",
   "claim told to wait long",
+  "release told to wait long",
+  "release told to wait long and carried out",
+  "claim refused in its own name",
   "old claim arrives",
   "old claim answers",
+  "claim newest arrives",
+  "read newest arrives",
   "claim arrives again",
   "pages are slow",
   "a page comes",
+  "a quarter of an hour",
 ] as const;
 
 export type OrderEvent =
@@ -153,7 +163,7 @@ export class OrderWorld {
 
   rest(answered: Set<string> = new Set()): void {
     if (this.#isDown && this.#overAt === undefined) this.play("connection");
-    if (this.#overAt === undefined && this.#run(answered) === "played before") return;
+    if (this.#overAt === undefined && this.#run(REST_MS, answered) === "played before") return;
     if (this.#overAt !== undefined) this.#judgeEnd(this.#overAt);
     else if (this.calls.all.length <= MOST_CALLS) this.judge.rested();
   }
@@ -347,6 +357,21 @@ export class OrderWorld {
         if (hold === undefined) return false;
         service.loseLeases();
         return true;
+      case "an old lease comes back": {
+        const { lastOfOurs } = service;
+        if (lastOfOurs === undefined || service.ours !== undefined) return false;
+        service.restore({ ...lastOfOurs, handedBack: false, isLate: true });
+        judge.restored();
+        return true;
+      }
+      case "the lease before comes back": {
+        const { before } = service;
+        if (before === undefined) return false;
+        service.restore({ ...before, handedBack: false, isLate: true });
+        if (word !== undefined && service.ours === undefined) word.mustWin = false;
+        judge.restored();
+        return true;
+      }
       case "earlier process holds":
         if (hold !== undefined || service.isEarlierProcessLive) return false;
         service.grant(ME.session, "p0", this.#now);
@@ -374,6 +399,7 @@ export class OrderWorld {
       case "connection breaks":
         if (this.#isDown) return false;
         calls.connection += 1;
+        judge.breaks();
         judge.upAt = Number.POSITIVE_INFINITY;
         this.#actor.on({ kind: "down" });
         return true;
@@ -401,6 +427,21 @@ export class OrderWorld {
         return this.#overAt === undefined;
       case "claim told to wait long":
         return this.#putOff("claim", LONG_NAMED_MS);
+      case "release told to wait long":
+        return this.#putOff("release", LONGEST_NAMED_MS);
+      case "release told to wait long and carried out": {
+        const flight = calls.first("release");
+        if (flight === undefined || flight.isServed) return false;
+        this.#answerTo(flight);
+        return this.#putOff("release", LONGEST_NAMED_MS);
+      }
+      case "claim refused in its own name": {
+        const flight = calls.first("claim");
+        if (flight === undefined || flight.isServed || !flight.isAllowed) return false;
+        flight.served = { result: "refused", reason: "held_by_other", holder: HOLDS_IT };
+        this.#deliver(flight);
+        return true;
+      }
       case "old claim arrives": {
         const flight = calls.oldClaim();
         if (flight === undefined) return false;
@@ -416,8 +457,17 @@ export class OrderWorld {
         this.#deliver(flight);
         return true;
       }
+      case "claim newest arrives":
+      case "read newest arrives": {
+        const verb = event === "claim newest arrives" ? "claim" : "read";
+        const flight = calls.newest(verb);
+        if (flight === undefined || flight.isServed || flight === calls.first(verb)) return false;
+        this.#serve(flight);
+        return true;
+      }
       case "claim arrives again": {
         const flight = calls.of("claim").find((claim) => claim.isServed && !claim.isPutOff);
+        if (flight && flight.sentAt + ARRIVES_AT_LAST_MS <= this.#now) return false;
         if (flight === undefined || service.ours !== undefined) return false;
         service.answer(flight.request, flight.isAllowed, this.#now, true);
         judge.isDoubled = true;
@@ -433,6 +483,10 @@ export class OrderWorld {
         this.#deliver(page);
         return true;
       }
+      case "a quarter of an hour":
+        if (isEnding || this.#isDown) return false;
+        this.#run(LOOKS_ARE_OVER_MS);
+        return true;
       default:
         return this.#playCall(event);
     }
@@ -441,12 +495,8 @@ export class OrderWorld {
   #playCall(event: string): boolean {
     const verb = VERBS.find((name) => event.startsWith(`${name} `));
     if (verb === undefined) throw new Error(`no event is ${event}`);
-    const flight = event.endsWith(" newest served")
-      ? this.calls
-          .of(verb)
-          .filter((one) => this.calls.isHere(one) && !one.isLost)
-          .at(-1)
-      : this.calls.first(verb);
+    const isNewest = event.endsWith(" newest served");
+    const flight = isNewest ? this.calls.newest(verb) : this.calls.first(verb);
     if (flight === undefined) return false;
     switch (event.slice(verb.length + 1)) {
       case "arrives":
@@ -478,6 +528,7 @@ export class OrderWorld {
     service.isAllowed = isAllowed;
     judge.isRefused = false;
     judge.refusedAt = undefined;
+    judge.rightsAt = this.#now;
     const { word } = judge;
     if (judge.isLetGo && (word?.kind === "release" || word?.kind === "hand_back")) {
       judge.mode = word.kind;
@@ -491,7 +542,10 @@ export class OrderWorld {
         at: this.#now,
         mustWin: false,
         isEnded: false,
+        isLeftToKnown: false,
         claims: 0,
+        looks: 0,
+        freeEpoch: undefined,
       };
     }
     this.#connects();
@@ -505,6 +559,7 @@ export class OrderWorld {
 
   #connects(): void {
     this.judge.moves += 1;
+    this.judge.breaks();
     this.calls.connection += 1;
     this.judge.upAt = this.#now;
   }
@@ -512,10 +567,14 @@ export class OrderWorld {
   #beat(): boolean {
     const { length } = this.calls.all;
     const isDue = this.judge.isLookDue(this.#now);
+    const isClaimDue = this.judge.isClaimDue(this.#now);
     this.judge.moves += 1;
     this.#actor.on({ kind: "beat" });
     if (isDue && !this.judge.hasAskedSince(length)) {
       this.judge.fail("no look goes with the heartbeat");
+    }
+    if (isClaimDue && !this.calls.of("claim").some(({ id }) => id > length)) {
+      this.judge.fail("no claim goes with the heartbeat after new rights");
     }
     return true;
   }
@@ -552,10 +611,10 @@ export class OrderWorld {
     }
   }
 
-  #run(answered: Set<string>): "played" | "played before" {
+  #run(ms: number, answered?: Set<string>): "played" | "played before" {
     const { calls } = this;
     this.#arePagesSlow = false;
-    const until = this.#now + REST_MS;
+    const until = this.#now + ms;
     let beatAt = this.#now + HEARTBEAT_MS;
     let isAnswered = false;
     for (let turn = 0; turn < 600 && this.#overAt === undefined; turn += 1) {
@@ -574,7 +633,7 @@ export class OrderWorld {
         this.#serve(first);
         continue;
       }
-      if (!isAnswered) {
+      if (!isAnswered && answered !== undefined) {
         isAnswered = true;
         const state = this.key(1);
         if (answered.has(state)) return "played before";
@@ -648,6 +707,7 @@ export class OrderWorld {
       this.#inside,
       this.#until,
       this.#arePagesSlow,
+      service.lastOfOurs?.epoch,
       grain === 1 ? service.past : undefined,
     ];
     return JSON.stringify([...state, this.#overAt, calls.busyUntil()], (name, value) =>
