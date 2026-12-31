@@ -44,8 +44,19 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		t.Fatalf("the API holds no Sandbox %s with a pod to make an older release's", issue.pod)
 	}
 	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{ImageContract: older})
+	pendingRow := func() string {
+		row := ""
+		if err := rig.pool.QueryRow(t.Context(), `select delivery_id || ' task_launch=' || coalesce(task_launch::text, 'null') || ' confirmed_at=' || coalesce(confirmed_at::text, 'null')
+			from pending_task_deliveries where claim_token = $1`, string(token)).Scan(&row); err != nil {
+			return "unread: " + err.Error()
+		}
+		return row
+	}
+	t.Logf("DIAG before the deliver: claim %s state %s generation %d pending %+v; pending_task_deliveries row: %s",
+		token, registered.State, registered.Generation, registered.Pending, pendingRow())
 	if status, body := rig.api.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/deliver",
 		api.DeliverRequest{Task: "Carry on with the plan."}, true); status != http.StatusOK {
+		t.Logf("DIAG after the refusal: pending_task_deliveries row: %s", pendingRow())
 		t.Fatalf("the operator's deliver to %s answered %d %s, want 200", token, status, body)
 	}
 
