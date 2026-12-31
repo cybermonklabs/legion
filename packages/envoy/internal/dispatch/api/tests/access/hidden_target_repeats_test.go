@@ -223,7 +223,15 @@ func TestARepeatByWhoLostTheAskAnswersAsForAMissingOne(t *testing.T) {
 		missing := rig.SendWrite(c.write, apitest.MissingIssue, apitest.MissingAsk, c.event, soon, sees, missingKey)
 		t.Logf("ROW %s: %d %s", c.write.Name(), again.Code, strings.TrimSpace(again.Body.String()))
 		private := strings.NewReplacer(missingKey, c.key, apitest.MissingAsk, c.ask, apitest.MissingIssue, c.issue)
-		if differences := apitest.AnswerDifferences(again, missing, private); len(differences) > 0 {
+		if c.write.Body == blank {
+			// The route refuses this body before it looks for the issue. So the repeat for the lost one is refused anew, with
+			// the reason, and the one for the missing one has the code of its kept refusal alone.
+			lost, reason := testserver.RefusalOf(t, again)
+			gone, kept := testserver.RefusalOf(t, missing)
+			if again.Code != missing.Code || lost != gone || reason == kept || kept != wordsOfAnyKeptRefusal {
+				t.Errorf("%s: the repeat for the lost issue answers %d %s, and for a missing one %d %s, want one status and one code", c.write.Name(), again.Code, again.Body.String(), missing.Code, missing.Body.String())
+			}
+		} else if differences := apitest.AnswerDifferences(again, missing, private); len(differences) > 0 {
 			t.Errorf("%s: the repeat for the lost ask %s", c.write.Name(), strings.Join(differences, "; "))
 		}
 		if after := rig.AskWritten(t, c.issue, c.ask); after != c.held {
