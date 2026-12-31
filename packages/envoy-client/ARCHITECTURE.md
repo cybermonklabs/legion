@@ -565,6 +565,7 @@ Its `origin_subject` is handed on as it was stored, and a subject of a private p
 
 `step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
+A definite answer to a list is the exception: it ends every try of that list, also where a sign-in has to take its place, so that the sign-in goes at once and not after the pause of the newest try (`lastTry`).
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
 A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
 A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
@@ -586,7 +587,8 @@ A number that came while another mailbox was the present one is never named so, 
 A message that the host has counts in `at_host` under the highest number that the pages and the taken live copies of the present mailbox have shown it under (`countAtHost`), and one that the host has put off counts until it is finished.
 A refusal keeps no number of its own: it goes under the number of its message in the present reading (`shownAt`), since the service can have given an older number to another message.
 A message that a page only hides stays in the reading at its number.
-Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill and holds up no end.
+Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill.
+An end waits for such a refusal until the first page of the connection has come, and further where that page says `more` and none of its copies waits for the host, since the next page can show the message then (`isRefusalAhead`).
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
 While the program ends, a pause of the library's own for either is cut to one second before that end (`hurry`), so that one more try can still be answered, or the next program would get the message again.
 A wait that the service has named is not cut, and neither is the pause of a try that is still out, that of a receipt which was answered with a lower place, or one that would leave less than 250 ms between two tries.

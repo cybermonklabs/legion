@@ -6,7 +6,7 @@ type Edit = Control["edits"][number];
 export const SECOND_ANSWER: readonly Edit[] = [
   [
     "session-answers.ts",
-    'settle(turn, "list", isNew ? Infinity : call);',
+    'settle(turn, "list", isNew ? Infinity : lastTry(turn, attempt));',
     'settle(turn, "list", call);',
   ],
   [

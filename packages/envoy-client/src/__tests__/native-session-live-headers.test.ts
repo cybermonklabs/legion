@@ -4,6 +4,7 @@ import {
   sessionLiveSubject,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
+import { headers } from "@nats-io/nats-core";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { Bench } from "../../test/native/mail-bench";
 
@@ -41,10 +42,14 @@ test("LV14: a push for a role and a word without headers move nothing of the ses
   await bench.run(100);
   const subject = sessionLiveSubject(SESSION, tokenAnswerContextId(rightsTo("ACME"), SESSION));
   bench.server.publish(subject, "no copy");
+  const ofStream = headers();
+  ofStream.set("Nats-Stream", "ENVOY_MAILBOXES");
+  bench.server.publish(subject, "no copy", { headers: ofStream });
   await bench.run(100);
   bench.store(1);
   await bench.run(100);
   expect(bench.seen).toEqual(["role-1", "m1"]);
+  expect(bench.mail.status().dropped).toBe(1);
   expect(reads(bench, before)).toEqual([]);
   expect(bench.calls("refuse")).toEqual([]);
   bench.mail.crash();

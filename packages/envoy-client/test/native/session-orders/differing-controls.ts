@@ -58,8 +58,8 @@ export const DIFFERING_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-calls.ts",
-        "    elsewhereUntil(elsewhere, { kind, store }) > sendAt;\n",
-        "    elsewhereUntil(elsewhere, { kind, store }) > sendAt && sendAt < 0;\n",
+        'store: mailbox.store ?? "" }) > sendAt;',
+        'store: mailbox.store ?? "" }) > sendAt && sendAt < 0;',
       ],
     ],
     expects: /^end: the end of the list waits for something else/,

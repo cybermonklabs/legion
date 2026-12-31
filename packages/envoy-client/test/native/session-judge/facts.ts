@@ -172,6 +172,8 @@ export interface Facts {
   readonly taken: ReadonlyMap<string, Taken>;
   readonly highestById: ReadonlyMap<string, NumberedCopy>;
   readonly dropped: ReadonlyMap<string, Dropped>;
+  /** @internal The highest number under which a live copy has shown each message while another mailbox was the present one. */
+  readonly shownAway: ReadonlyMap<string, NumberedCopy>;
   readonly passed: ReadonlySet<string>;
   readonly had: Had;
   readonly putOff: ReadonlyMap<string, number>;
