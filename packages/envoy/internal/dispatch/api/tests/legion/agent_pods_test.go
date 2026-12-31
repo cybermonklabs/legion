@@ -177,35 +177,45 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 		byOwnerLabel  = "fresh-pod-session"
 		foreignOwner  = "control@other.example"
 		byStoredOwner = "stored-pod-session"
+		usedHidden    = "hidden-pod-session"
 	)
 	listener := agentPodTestServer(t, `[
 		{"session_id":"fresh-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
+		{"session_id":"hidden-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
 		{"session_id":"stored-pod-session","host":"wrong-pod","machine_label":"control-devpods"}
 	]`)
 	reader := agentPodTestReader(t, []map[string]string{
 		apitest.AgentPodBinding(byOwnerLabel, "fresh-pod", "control"),
 		apitest.AgentPodBinding(byStoredOwner, "stored-pod", "outsider"),
+		apitest.AgentPodBinding(usedHidden, "hidden-pod", "outsider"),
 	}, nil)
 	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
 		testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, foreignOwner, "full", "")
 		apitest.SeedExec(t, f.Rig.Database, "record the second session's owner",
 			`insert into session_owners (session_id, login) values ($1, $2)`, byStoredOwner, apitest.SightControl)
+		apitest.SeedExec(t, f.Rig.Database, "record that the third session's credential named HIDDEN",
+			`insert into agent_sessions (id, project_key, target_project_keys) values ($1, $2::text, array[$2::text, $3::text])`, usedHidden, apitest.SightSeen, apitest.SightHidden)
 	})
-	check := func(t *testing.T) {
+	token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightControl, "a token that names SEEN", nil).Token
+	apitest.SeedExec(t, f.Rig.Database, "hold the token to SEEN", `update agent_tokens set projects = array[$1::text] where owner = $2`, apitest.SightSeen, apitest.SightControl)
+	const ofControlsToken = "the token of " + apitest.SightControl
+	check := func(t *testing.T, wants map[string][]string) {
 		t.Helper()
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
 				target := prefix + route
 				if route != "/agents" {
-					target += "?id=" + byOwnerLabel + "&id=" + byStoredOwner
+					target += "?id=" + byOwnerLabel + "&id=" + byStoredOwner + "&id=" + usedHidden
 				}
-				for _, viewer := range []struct {
-					login string
-					want  []string
-				}{{apitest.SightControl, []string{byOwnerLabel, byStoredOwner}}, {apitest.SightOutsider, nil}, {foreignOwner, nil}} {
-					response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, viewer.login)
+				for viewer, want := range wants {
+					var response *httptest.ResponseRecorder
+					if viewer == ofControlsToken {
+						response = apitest.AgentRequest(t, f.Rig.Handler, http.MethodGet, target, nil, token)
+					} else {
+						response = apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, viewer)
+					}
 					if response.Code != http.StatusOK {
-						t.Fatalf("GET %s as %s: %d %s", target, viewer.login, response.Code, response.Body.String())
+						t.Fatalf("GET %s as %s: %d %s", target, viewer, response.Code, response.Body.String())
 					}
 					var items []struct {
 						SessionID string `json:"session_id"`
@@ -224,16 +234,25 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 						got = append(got, item.SessionID)
 					}
 					slices.Sort(got)
-					if !slices.Equal(got, viewer.want) {
-						t.Errorf("GET %s as %s: sessions %q, want %q", target, viewer.login, got, viewer.want)
+					if !slices.Equal(got, want) {
+						t.Errorf("GET %s as %s: sessions %q, want %q", target, viewer, got, want)
 					}
 				}
 			}
 		}
 	}
-	t.Run("backfill complete", check)
+	t.Run("backfill complete", func(t *testing.T) {
+		check(t, map[string][]string{
+			apitest.SightControl: {byOwnerLabel, usedHidden, byStoredOwner}, ofControlsToken: {byStoredOwner},
+			apitest.SightOutsider: {byStoredOwner}, foreignOwner: {byStoredOwner},
+		})
+	})
 	apitest.SeedExec(t, f.Rig.Database, "remove the session-project backfill marker", `delete from session_projects_filled`)
-	t.Run("backfill unfinished", check)
+	t.Run("backfill unfinished", func(t *testing.T) {
+		check(t, map[string][]string{
+			apitest.SightControl: {byOwnerLabel, byStoredOwner}, ofControlsToken: nil, apitest.SightOutsider: nil, foreignOwner: nil,
+		})
+	})
 }
 
 func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {

@@ -52,7 +52,7 @@ func TestDocumentClauseAndItemClauseAnswerAsItemOwnerClauseOverEveryOwner(t *tes
 		"spec":   {"alice": false, "bob": true, "carol's token naming PRIV": true, "bob's token naming PRIV": true, "the server": true},
 		"notes":  {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
 		"plan":   {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
-		"shot":   {"alice": false, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
+		"shot":   {"alice": true, "bob": false, "carol's token naming PRIV": true, "bob's token naming PRIV": false, "the server": true},
 	}
 	owned := []struct {
 		kind, clause, owner, rows string
