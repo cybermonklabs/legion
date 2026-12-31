@@ -1828,6 +1828,13 @@ func TestSameBlockPlanSelectionsKeepOriginalChildExecution(t *testing.T) {
 		map[string]string{"parent": ancestor.Key}), http.StatusOK)
 	requireOriginalChild("the parent's move under the ancestor")
 	testserver.WriteTaskApprovalSpec(t, rig.TaskWorkflowRig, ancestor, 2, "Return two entries from the unrelated archive.")
+	ended, err := tour.Database.Pool.Exec(t.Context(), `
+		update workflow_run_launches set ended_at = transaction_timestamp()
+		where issue_key = $1 and run_id = $2 and launch = 1 and binding_id = $3 and ended_at is null
+	`, child.Issue.Key, attempt, binding)
+	if err != nil || ended.RowsAffected() != 1 {
+		t.Fatalf("plant an end on the original confirmed child launch: %v, %v", ended, err)
+	}
 	requireOriginalChild("the ancestor's later spec draft")
 	apitest.ApproveVersion(t, tour.Handler, ancestor.Document, "alice", 2)
 	requireOriginalChild("the approval of the ancestor's later spec")
