@@ -308,9 +308,9 @@ func (w *turnWriter) awaitStep(ctx context.Context, elsewhere turnLock) (inLine 
 		return false, nil
 	}
 	if w.queue.hasNoNumber(w.turn) {
+		w.step.waited = true
 		left := w.step.gives - time.Since(w.step.began)
 		if left > 0 {
-			w.step.waited = true
 			return false, w.pauseStep(ctx, elsewhere, left)
 		}
 		w.endGivingWay()

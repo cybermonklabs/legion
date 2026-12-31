@@ -72,6 +72,7 @@ go_test(
         "added_build_test.go",
         "allocation_isolation_test.go",
         "audit_record_test.go",
+        "background_pass_test.go",
         "base_observation_test.go",
         "bot_outcomes_test.go",
         "bot_scope_test.go",

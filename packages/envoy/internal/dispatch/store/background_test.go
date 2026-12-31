@@ -116,22 +116,41 @@ func TestAStepGivesWayToEachWriteAndThenKeepsItsPlace(t *testing.T) {
 
 func TestTheStepsOfAPassLetTheWritesGoFirstForOneTime(t *testing.T) {
 	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(3)
-	process := newTurnProcess(t, database, "step-pass", quickTurns)
-	pass := WithBackgroundPass(turnBackground(t))
-	for index, issue := range issues {
-		holder := process.begin(turnRequestContext(t), "the holder", issue)
-		step := process.startStep(WithBackgroundPass(pass), BackgroundStep{Name: "role-copies", Opening: lockAtMost([]Owner{issue}), Work: noWork})
-		process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
-		if index == 0 {
-			testwait.Eventually(t, "the first step to take its place", process.hasStepWithNumber)
-		} else if !process.hasStepWithNumber() {
-			t.Errorf("step %d of the pass lets the writes go first again", index+1)
-		}
-		requireTurnCommit(t, holder)
-		requireStep(t, fmt.Sprintf("step %d", index+1), step)
+	for name, firstTry := range map[string]time.Duration{
+		"the first step waits for its turn":              0,
+		"the first try takes the whole time to give way": quickTurns.GiveWay,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database, issues := openTestStore(t), turnIssues(3)
+			process := newTurnProcess(t, database, "step-pass", quickTurns)
+			pass := WithBackgroundPass(turnBackground(t))
+			var tries atomic.Int32
+			for index, issue := range issues {
+				holder := process.begin(turnRequestContext(t), "the holder", issue)
+				lock := lockAtMost([]Owner{issue})
+				step := process.startStep(WithBackgroundPass(pass), BackgroundStep{
+					Name: "role-copies",
+					Opening: func(ctx context.Context, tx pgx.Tx, most int) error {
+						if tries.Add(1) == 1 {
+							time.Sleep(firstTry)
+						}
+						return lock(ctx, tx, most)
+					},
+					Work: noWork,
+				})
+				process.awaitCounts("the step in memory", turnCounts{inMemory: 1, working: 1})
+				if index == 0 {
+					testwait.Eventually(t, "the first step to take its place", process.hasStepWithNumber)
+				} else if !process.hasStepWithNumber() {
+					t.Errorf("step %d of the pass lets the writes go first again", index+1)
+				}
+				requireTurnCommit(t, holder)
+				requireStep(t, fmt.Sprintf("step %d", index+1), step)
+			}
+			process.requireNobodyLeft()
+		})
 	}
-	process.requireNobodyLeft()
 }
 
 func TestAStepOfManyOwnersEndsWhileRequestsKeepComing(t *testing.T) {
