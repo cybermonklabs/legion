@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -40,10 +41,7 @@ type liveWrite struct {
 	versions           []persistence.Version
 	flushed            *RoomFlush
 	shadow             *roomShadow
-	tree               *pmdoc.Node
-	markdown           string
-	offsets            []pmdoc.BlockOffset
-	layout             *pmdoc.Layout
+	rendered           *pmdoc.RenderedDocument
 	pointRendering     *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
@@ -522,14 +520,36 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering() (renderedTree, bool) {
-	if w.tree == nil {
+	if w.rendered == nil {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, layout: w.layout}, true
+	return w.storedRendering(), true
+}
+
+func (w *liveWrite) storedRendering() renderedTree {
+	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout}
+}
+
+func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
+	known, path := write.rendered, &s.renderPaths.beforeFromWrite
+	if known == nil && startErr == nil && write.pointRendering.madeUnder(schema) {
+		known, path = write.pointRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	return sync.OnceValues(func() (*pmdoc.RenderedDocument, error) {
+		if startErr != nil {
+			return nil, startErr
+		}
+		if known != nil {
+			path.Add(1)
+			return known, nil
+		}
+		s.renderPaths.beforeRendered.Add(1)
+		return renderedDocumentOf(schema, before)
+	})
 }
 
 func (w *liveWrite) releaseFork() {
-	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree = nil, "", nil, nil, nil
+	w.rendered, w.anchorsTree = nil, nil
 }
 
 func (w *liveWrite) abandoned(panicked bool) {

@@ -35,11 +35,18 @@ func ReadUnsharedInTransaction(txn *crdt.Transaction, frag *crdt.YXmlFragment) (
 	if txn == nil {
 		return ValidDocument{}, fmt.Errorf("%w: ReadUnsharedInTransaction requires transaction", ErrSchema)
 	}
-	children, err := readChildrenInTransaction(txn, newUnsharedTexts(), frag, 1)
+	texts := newUnsharedTexts()
+	texts.inexact = &inexactNodes{}
+	children, err := readChildrenInTransaction(txn, texts, frag, 1)
 	if err != nil {
 		return ValidDocument{}, err
 	}
-	return ValidateReadDocument(&Node{Type: "doc", Children: children})
+	valid, err := ValidateReadDocument(&Node{Type: "doc", Children: children})
+	if err != nil {
+		return ValidDocument{}, err
+	}
+	valid.inexact = texts.inexact
+	return valid, nil
 }
 
 func readElementInTransaction(txn *crdt.Transaction, texts *unsharedTexts, e *crdt.YXmlElement, depth int) (*Node, error) {
@@ -51,12 +58,14 @@ func readElementInTransaction(txn *crdt.Transaction, texts *unsharedTexts, e *cr
 		raw[key] = value
 		return true
 	})
-	n := readElementNode(e.NodeName, raw, true)
+	before := texts.inexact.count()
+	n := readElementNode(e.NodeName, raw, true, texts.inexact)
 	children, err := readChildrenInTransaction(txn, texts, &e.YXmlFragment, depth+1)
 	if err != nil {
 		return nil, err
 	}
 	n.Children = children
+	texts.inexact.nameSince(before, n)
 	return n, nil
 }
 
@@ -69,12 +78,14 @@ func readChildrenInTransaction(txn *crdt.Transaction, texts *unsharedTexts, frag
 			var node *Node
 			node, err = readElementInTransaction(txn, texts, c, depth)
 			if err == nil {
+				texts.inexact.note(node.Type == "text")
 				out = append(out, node)
 			}
 		case *crdt.YXmlText:
 			var nodes []*Node
 			nodes, err = texts.read(c, true)
 			if err == nil {
+				texts.inexact.noteText(out, nodes)
 				out = append(out, nodes...)
 			}
 		default:
