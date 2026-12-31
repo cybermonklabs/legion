@@ -184,7 +184,7 @@ func TestViewConfigReportsTheSessionPredicate(t *testing.T) {
 	}{
 		{"no harness", map[string]string{"OMP_SESSION_ID": omp}, nil, false, "", "", false, "", "cipherclient"},
 		{"under omp", map[string]string{"OMP_SESSION_ID": omp}, []agentsession.Process{{PID: 42, Comm: "omp"}}, true, omp, "", false, "omp", "session"},
-		{"a socket", map[string]string{"ENVOY_AGENT_SOCKET": "/nonexistent/agent.sock", "OMP_SESSION_ID": omp}, []agentsession.Process{{PID: 42, Comm: "omp"}}, true, "", "/nonexistent/agent.sock", false, "omp", "socket"},
+		{"a socket", map[string]string{"ENVOY_AGENT_SOCKET": "/nonexistent/agent.sock", "OMP_SESSION_ID": omp}, []agentsession.Process{{PID: 42, Comm: "omp"}}, true, "", "/nonexistent/agent.sock", false, "", "socket"},
 		{"a Go harness socket", map[string]string{"ENVOY_AGENT_SOCKET": "/nonexistent/agent.sock", "ENVOY_AGENT_SOCKET_KIND": "go-harness"}, nil, true, "", "/nonexistent/agent.sock", true, "", "socket"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

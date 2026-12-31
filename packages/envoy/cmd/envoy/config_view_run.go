@@ -24,14 +24,7 @@ func runConfigView(cmd *cobra.Command, _ []string) error {
 	}
 	resolveSeed, resolveBearer := false, false
 	if out.Fields != "" {
-		for _, field := range strings.Split(out.Fields, ",") {
-			switch strings.TrimPrefix(field, "/") {
-			case "seed":
-				resolveSeed = true
-			case "bearer":
-				resolveBearer = true
-			}
-		}
+		resolveSeed, resolveBearer = configCredentialFields(out.Fields)
 	}
 	if resolveSeed {
 		if err := envoyops.CheckSeed(cmd.Context(), config); err != nil {
@@ -48,6 +41,20 @@ func runConfigView(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	return out.Write(cmd.OutOrStdout(), clikit.Composite, append(body, '\n'), configViewText(view))
+}
+
+func configCredentialFields(selection string) (seed, bearer bool) {
+	for _, field := range strings.Split(selection, ",") {
+		switch strings.TrimPrefix(field, "/") {
+		case "seed":
+			seed = true
+		case "bearer":
+			bearer = true
+		default:
+			return false, false
+		}
+	}
+	return seed, bearer
 }
 
 func configOutput(cmd *cobra.Command) (clikit.Output, error) {

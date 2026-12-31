@@ -40,7 +40,8 @@ type BearerView struct {
 // and a broker trade names, and ReplyAddress what a direct message names as source_session; both
 // are nil when none is detected, and nil with a socket, whose GET /session names them and is not
 // read here. Socket is ENVOY_AGENT_SOCKET when set; GoHarness is ENVOY_AGENT_SOCKET_KIND=go-harness.
-// Harness and HarnessPID name the nearest harness ancestor. TradeName says who names the broker
+// Harness and HarnessPID name the nearest harness ancestor; both are nil with a socket, since the
+// predicate reads no ancestry then. TradeName says who names the broker
 // trade's session: "session" (the detected owner session), "socket" (the socket's session) or
 // "cipherclient" (no session is detected, so the broker client chooses from its own environment).
 // Reason is the predicate's one line.
