@@ -282,7 +282,7 @@ func TestAResultsReadNamesTheEarlierFailedReadItAnswersFrom(t *testing.T) {
 		}, commitPullsCause(unheadedCommit), reasonServerError},
 		{"the default branch of a repository the App cannot see", func(t *testing.T) *discoveryRig {
 			rig := oneResultRig(t, appKey, apitest.ParityDefaultBranchCheck, "d1", apitest.MergeCommit)
-			rig.github.Answer(parityRepository+" of "+parityRepo, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+			rig.github.Answer(parityRepository+" of "+parityRepo, apitest.DiscoveryAnswer{Status: http.StatusNotFound, Body: `{"message":"Not Found"}`})
 			return rig
 		}, map[string]string{"dependency": "the default branch of a repository", "repo": parityRepo}, reasonUnseen},
 	} {
@@ -329,7 +329,7 @@ func TestOverlappingResultsReadsEachLogTheirOwnCause(t *testing.T) {
 	reads := []struct {
 		rig    *discoveryRig
 		commit string
-		answer discoveryAnswer
+		answer apitest.DiscoveryAnswer
 		reason string
 	}{
 		{rig, unheadedCommit, discoveryServerError, reasonServerError},

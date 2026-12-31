@@ -140,7 +140,7 @@ func TestAQueuedCommitThatAnotherReadFinishedIsNotAskedAgain(t *testing.T) {
 					t.Fatalf("the other read asked GitHub about %s, want %s", asked, last)
 				}
 				want := fmt.Sprintf("%s pull request 62 at %.7s", model.CommitAtBasis, last)
-				var answer *discoveryAnswer
+				var answer *apitest.DiscoveryAnswer
 				if fails {
 					want, answer = notKnownResult, &discoveryServerError
 				}
