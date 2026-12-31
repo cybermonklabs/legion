@@ -2520,6 +2520,13 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 }
 
 func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+	if pause, holds := m.pauseHolds(); holds && m.claim.Locator != nil {
+		run := func(ctx context.Context) error {
+			return m.launchNow(ctx, charged, exempt, requested, cause)
+		}
+		return m.pauseGate(ctx, &wake{kind: m.pluginRelaunch.waitsUnder(), state: m.claim.State,
+			paid: true, ran: true, run: run, again: run, pluginMark: m.takePluginRelaunch()}, pause)
+	}
 	intent := m.pluginRelaunch
 	m.commitPluginRelaunch()
 	waiting, awaits, credentialWaits, credentialSince := m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince

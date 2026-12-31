@@ -1321,9 +1321,10 @@ What each part is for:
   move into `merging` in that run takes it, so only that move's start of the merger is marked. The
   daemon stores the mark on the merger's claim, and it stands until the merger's session is ready
   or takes a turn, a later start of the merger runs, or the marked launch fails, its issue leaves
-  the start or the claim is over. A daemon restart or a project pause can keep the merger in the first queue.
-  The start a pause writes for the stopped launch keeps it only while the issue stands in `merging` on
-  that start's work. A sign-off an earlier release made counts only where the store's records
+  the start or the claim is over.
+  A daemon restart or a project pause can keep the merger in the first queue.
+  The launch keeps that priority only while the issue stands in `merging` on the work that called for it.
+  A sign-off an earlier release made counts only where the store's records
   prove it outstanding; where they prove neither that nor its use, the merger's start gets no
   sign-off priority, though a waiting message or a charged death still puts it first, and the log
   names it at Warn (`workflow: the merger's start has no proved sign-off priority: ...`); each boot
@@ -1933,10 +1934,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    role at the start of its phase.
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
-   When an issue leaves the workflow (a move to `backlog` or `icebox`), when a claim moves to
-   another tree, for the checking role when a look of a production check ends, at a project pause
-   and at a root agent's exit, the daemon ends the session and keeps it; when the desired state
-   wants the agent again, it starts it, resuming its saved conversation where one is kept.
+   The daemon ends and keeps the session when an issue leaves the workflow, a claim moves to another tree, a production check's look ends for its checking role, or a root agent exits.
+   When the desired state wants the agent again, the daemon starts it and resumes its saved conversation where one is kept.
    A boot session-name conflict fails the claim.
    A retry of a workflow claim uses the issue's current tree, not the tree of its previous launch.
    A claim stays in its assigned tree if the operator still holds the lifetime it was assigned to.

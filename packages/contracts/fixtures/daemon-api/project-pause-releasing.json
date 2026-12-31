@@ -1,4 +1,4 @@
 {
   "code": "PROJECT_RELEASING",
-  "error": "project release 3 runs (started 2026-11-15T08:50:00Z, bound 2026-11-15T09:20:00Z): it waits for each role in a turn or with background work, up to its bound, and for each started agent with an unfinished task, before it stops that pod's roles itself, and a pause would stop those roles under it; nothing was paused and no role was stopped. Pause once the release has finished (legion project release reads it)"
+  "error": "project release 3 runs (started 2026-11-15T08:50:00Z, bound 2026-11-15T09:20:00Z). Pause once the release has finished (legion project release reads it)"
 }

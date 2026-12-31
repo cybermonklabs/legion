@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -84,23 +85,27 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 		return true
 	})
 	sandboxes := rig.kube.sandboxNames()
+	original := rig.claimsByToken()
 	t.Logf("%s: the project's Sandboxes before the pause: %v", check, sandboxes)
 
 	if paused := rig.operatorCommand(check, legion, "project", "pause", "--reason", "E17: the project is paused before its release"); paused.code != 0 {
 		t.Fatalf("legion project pause exited %d, want 0", paused.code)
 	}
-	idleRigEventually(t, "each role stopped by the pause", func() bool {
-		states := rig.roleStates()
+	wantOriginalProcesses := func(after string) {
+		t.Helper()
+		claims := rig.claimsByToken()
 		for _, issue := range issues {
-			if states[rig.token(issue)] != stoppedByAPause {
-				return false
+			token := rig.token(issue)
+			before, now := original[token], claims[token]
+			if before.Locator == nil || now.ProcessGone || now.Generation != before.Generation ||
+				now.Session != before.Session || !reflect.DeepEqual(now.Locator, before.Locator) {
+				t.Errorf("after %s, %s changed its original process: before %+v, after %+v", after, issue.key, before, now)
 			}
 		}
-		return true
-	})
-	t.Logf("%s: each role's state while paused: %v", check, rig.roleStates())
-	if owed := rig.count(`select count(*) from project_pause_stops where launch_owed`); owed != 0 {
-		t.Fatalf("the pause owes %d roles a launch, want none: every role had taken its task, so the resume launches none", owed)
+	}
+	wantOriginalProcesses("Pause")
+	if stopped := rig.count(`select count(*) from project_pause_stops`); stopped != 0 {
+		t.Fatalf("the fresh pause recorded %d stops, want none", stopped)
 	}
 
 	refusedWhilePaused := func(flags ...string) {
@@ -117,12 +122,7 @@ func TestAReleaseIsRefusedWhileItsProjectIsPaused(t *testing.T) {
 		if now := rig.kube.sandboxNames(); !slices.Equal(now, sandboxes) {
 			t.Errorf("the project's Sandboxes after the release %v are %v, want every one of %v", flags, now, sandboxes)
 		}
-		states := rig.roleStates()
-		for _, issue := range issues {
-			if states[rig.token(issue)] != stoppedByAPause {
-				t.Errorf("the claim of %s after the release %v is %s, want it as the pause left it, %s", issue.key, flags, states[rig.token(issue)], stoppedByAPause)
-			}
-		}
+		wantOriginalProcesses(fmt.Sprintf("refused Release %v", flags))
 		if n := rig.count(`select count(*) from project_releases`); n != 0 {
 			t.Errorf("the release %v while paused left %d records, want none", flags, n)
 		}

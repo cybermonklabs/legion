@@ -111,8 +111,8 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 	if strings.TrimSpace(req.Reason) == "" {
 		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs a reason", req.Project)
 	}
-	if req.At.IsZero() || req.StopRow == nil {
-		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs its moment and the builder of its stop rows", req.Project)
+	if req.At.IsZero() {
+		return Pause{}, nil, fmt.Errorf("pause %s: a pause needs its moment", req.Project)
 	}
 	token, err := claim.ProjectToken(req.Project)
 	if err != nil {
@@ -139,18 +139,20 @@ func (s *Store) Pause(ctx context.Context, req PauseRequest) (Pause, []PauseStop
 			req.Project, req.At, string(req.By.Kind), req.By.Session, req.Reason)); err != nil {
 			return fmt.Errorf("write the pause: %w", err)
 		}
-		live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
-		if err != nil {
-			return err
-		}
-		for _, stop := range live {
-			if _, err := OpenPauseStopTx(ctx, tx, pause, stop, req.At); err != nil {
+		if req.StopRow != nil {
+			live, err := liveClaimsOf(ctx, tx, token, pause.HoldsController())
+			if err != nil {
 				return err
 			}
-			if err := queuePauseStopRow(ctx, tx, pause, stop, req.StopRow); err != nil {
-				return err
+			for _, stop := range live {
+				if _, err := OpenPauseStopTx(ctx, tx, pause, stop, req.At); err != nil {
+					return err
+				}
+				if err := queuePauseStopRow(ctx, tx, pause, stop, req.StopRow); err != nil {
+					return err
+				}
+				stops = append(stops, stop)
 			}
-			stops = append(stops, stop)
 		}
 		return nil
 	})
@@ -170,78 +172,6 @@ func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseSt
 	}
 	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
 	return err
-}
-
-func (s *Store) AskPauseStops(ctx context.Context, pause int64, claims []PauseStopClaim, at time.Time,
-	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
-	var asked []PauseStopClaim
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, err := LockPauseTx(ctx, tx, pause)
-		if err != nil {
-			return err
-		}
-		asked, err = askPauseStopsTx(ctx, tx, held, claims, at, stopRow)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("ask pause %d's stops: %w", pause, err)
-	}
-	return asked, nil
-}
-
-func (s *Store) AskLivePauseStops(ctx context.Context, pause int64, at time.Time,
-	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
-	var asked []PauseStopClaim
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		held, err := LockPauseTx(ctx, tx, pause)
-		if err != nil {
-			return err
-		}
-		token, err := claim.ProjectToken(held.Project)
-		if err != nil {
-			return err
-		}
-		live, err := liveClaimsOf(ctx, tx, token, held.HoldsController())
-		if err != nil {
-			return err
-		}
-		asked, err = askPauseStopsTx(ctx, tx, held, live, at, stopRow)
-		return err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("ask pause %d's stops of the live claims: %w", pause, err)
-	}
-	return asked, nil
-}
-
-func askPauseStopsTx(ctx context.Context, tx pgx.Tx, held Pause, claims []PauseStopClaim, at time.Time,
-	stopRow func(Pause, PauseStopClaim) (PauseRow, error)) ([]PauseStopClaim, error) {
-	if held.Ended() {
-		return nil, nil
-	}
-	var asked []PauseStopClaim
-	for _, stop := range claims {
-		var stopped bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from project_pause_stops where pause_id = $1 and claim = $2)`,
-			held.ID, string(stop.Claim)).Scan(&stopped); err != nil {
-			return nil, fmt.Errorf("read pause %d's stop of %s: %w", held.ID, stop.Claim, err)
-		}
-		if stopped {
-			continue
-		}
-		opened, err := OpenPauseStopTx(ctx, tx, held, stop, at)
-		if err != nil {
-			return nil, err
-		}
-		if !opened {
-			continue
-		}
-		if err := queuePauseStopRow(ctx, tx, held, stop, stopRow); err != nil {
-			return nil, err
-		}
-		asked = append(asked, stop)
-	}
-	return asked, nil
 }
 
 type ResumeRequest struct {

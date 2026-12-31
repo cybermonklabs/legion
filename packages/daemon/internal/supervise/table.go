@@ -783,7 +783,7 @@ func fillTable(t *builder) {
 	t.ignore(onWakeTimer, "no wake is waiting: a paced wake of a claim with no process is written launching before it waits, and an end, a failure and an undecided pane each leave the claim without one",
 		StateFailed)
 
-	t.row(onPauseTimer, "the gate held this claim's launch while the project is paused: end the claim's session for the pause, or let the launch out if the pause is over", pauseStopDue,
+	t.row(onPauseTimer, "the gate held this claim's launch: check whether its pause still holds, or let the launch out", pauseStopDue,
 		[]ClaimState{StateQueued, StateLaunching, StateFailed}, live...)
 	t.ignore(onPauseTimer, "no launch is held by the pause's gate: a claim with no process it holds is written launching, and an end, a failure and an undecided pane each leave the claim without one",
 		processless...)

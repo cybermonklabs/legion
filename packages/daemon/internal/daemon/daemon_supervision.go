@@ -400,7 +400,6 @@ const (
 	heldCatchUpsRestoreCall  = "restore held catch-ups"
 	pauseReadCall            = "pause read"
 	holdRecordedSessionsCall = "hold recorded sessions"
-	askLivePauseStopsCall    = "ask live pause stops"
 	expeditePauseStopsCall   = "expedite pause stops"
 	readControllerClaimCall  = "read controller claim"
 	readControllerRecordCall = "read controller record"

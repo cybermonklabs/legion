@@ -1358,8 +1358,7 @@ The `dueAt` the list names is the pacing's estimate of that moment at the read, 
 a later read can name an earlier or a later one.
 A claim that reads `running` out of a turn, or `starting` with its agent registered, it starts
 again in a fresh session at once.
-A project pause's stop of such a claim records the relaunch as owed for the pause's end, even when
-it reaches the claim before the boot raises the relaunch.
+Project Pause holds the relaunch until Resume releases eligible work.
 
 After a boot onto a new plugin contract, the wakes alone understate the wave: the stale-plugin
 lane holds at most one minute of the pacing at a time, so what it has reserved is a minute's
@@ -1908,9 +1907,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   its process ask the runtime to stop or release the process
   before their write, so after their refusal that process is gone. The daemon's next look at the
   claim finds it gone and recovers the claim as a daemon start over the same row would. A refused
-  repair also carries `droppedReports=` and `droppedStops=`, the reports
-  and the project pause's stops that the owed write held, and the line is the only record that they
-  were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
+  repair also carries `droppedReports=` and `droppedStops=`, the reports and any retained Pause
+  stop records that the owed write held. The decision's event is dropped, with the `supervise: an event failed` error beside
   this line. The refusal is told once, as an alert and in a `claim-write-refused` notice to the
   architect described in [An agent keeps failing](#an-agent-keeps-failing). The line is a defect of the daemon or
   of its schema to file, not an outage.

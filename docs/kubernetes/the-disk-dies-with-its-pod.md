@@ -233,7 +233,7 @@ These hold the pod:
   A state that says the launcher holds such an end holds the pod until a later state says it no more (`reportOwed`), so a turn that ended before the restart still holds the pod while its report waits; a report that the launcher sends again and that gets no final answer holds it the same way.
   A run whose process ended while it owed such an end keeps the pod while its claim goes on, until the claim's next run is ordered, whose launcher's state then says what it owes, or the claim ends or fails (`endAtExit`); so a launch into the round's pod keeps the pod too;
 
-- the project's pause: while the project is paused no round opens over a pod and none replaces one, and a round already open waits for the resume, which starts again the roles the pause stopped (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
+- the project's pause: while the project is paused no round opens over a pod and none replaces one, and a round already open waits for Resume (`roundClock.held`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 A claim holds the pod by its task or its activity report only while it records a process in the round's pod and runs one, its state neither `failed` nor `queued`.
 The end of a turn that a launcher holds keeps the pod as above, also after the run's process ended, since the turn's report is on the pod's disk.
