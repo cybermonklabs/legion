@@ -158,11 +158,10 @@ class ReadOnlyDispatch:
             except DispatchRefused:
                 raise
             except urllib.error.HTTPError as error:
-                whole = error.read()
-                body = whole[:400].decode("utf-8", "replace")
-                last, status = f"{error.code} {body}", error.code
+                refusal = refusal_of(error)
+                last, status = f"{error.code} {refusal.body}", error.code
                 if error.code < 500:
-                    raise DispatchRefused(error.code, body, _problem_code(whole)) from error
+                    raise refusal from error
             except Exception as error:  # noqa: BLE001 - a transport error is worth another try
                 last, status = repr(error), None
         raise DispatchUnanswered(path, status, last)
@@ -418,13 +417,22 @@ def _cli_status(text):
 def _problem_code(body):
     try:
         code = json.loads(body)["code"]
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, RecursionError):
         return None
     return code if isinstance(code, str) else None
 
 
+def refusal_of(error):
+    """The DispatchRefused that error, an answer urllib raised, stands for. It closes the answer."""
+    with error:
+        try:
+            whole = error.read()
+        except (OSError, http.client.HTTPException):
+            whole = b""
+    return DispatchRefused(error.code, whole[:400].decode("utf-8", "replace"), _problem_code(whole))
+
+
 def _next_target(headers):
-    # A proxy may join an answer's Link headers with commas into one value.
     for value in headers.get_all("Link") or ():
         for target, parameters in re.findall(r'<([^>]*)>((?:[^",]|"[^"]*")*)', value):
             named = dict(re.findall(r';\s*([\w*-]+)=("[^"]*"|[^";\s]+)', parameters))

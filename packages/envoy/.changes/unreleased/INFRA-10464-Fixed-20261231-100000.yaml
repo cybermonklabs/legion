@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A `move` that puts a list item's only paragraph before or after its own item leaves the document as it is, as each move to where its block already stands does, and names the operation in `unchanged_ops`. After the item, the request answered `500 INTERNAL`. Before the item, the item went to the end of its list.
+time: 2026-12-31T10:00:00Z
+custom:
+  Issue: INFRA-10464
