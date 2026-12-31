@@ -59,6 +59,8 @@ build:remote --remote_timeout=120s
 build:remote --remote_retries=3
 build:remote --build_event_publish_all_actions
 build:remote --jobs=256
+# Experiment only, do not merge: extract the root Bun store on the runner at the build service.
+build:remote --strategy=BunStore=local
 
 build:race --@rules_go//go/config:race
 
