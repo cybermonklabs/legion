@@ -360,7 +360,7 @@ const changedStatements = `   After the source commit, main changed a statement 
      - If it cannot, undo this cut. Make a new cut after a deploy that holds the changed file.`
 
 var calibrationText = steps(`
-The baseline {{.name}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time, on the machines that run the tests of the store. The result gives the new bound.
+The baseline {{.name}} needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time. The result gives the new bound.
 {{- if .goesOn}}
 Until the checkout holds the calibration, coldmigration_test fails.
 {{- if .statements}}

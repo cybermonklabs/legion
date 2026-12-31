@@ -1,5 +1,5 @@
 // Package calibration is the recorded calibration of a cold migration of Dispatch's migration set:
-// what coldmigration measured where CI runs the store's tests, and the counts of shared-buffer
+// what coldmigration measured in a CI job, and the counts of shared-buffer
 // blocks that a cold migration may take for a time. calibration.json holds the calibration in force,
 // which names the newest baseline of the set that it measured. coldmigration writes a record
 // (--calibrate), baseline cut puts it in place, and coldmigration_test takes its bound from it.
