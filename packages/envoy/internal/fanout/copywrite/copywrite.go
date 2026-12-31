@@ -481,7 +481,7 @@ func (w *Writer) settle(session string, known uint64, failed error) (entries, er
 		return nil, fmt.Errorf("copywrite: refused number %d is below known copy %d; recovery is required", at, known)
 	}
 	if numbered && at == 0 {
-		return nil, nil
+		return nil, bus.ExpectedEmptyRefusal(w.cfg.Stream, mailbox(session)+"*", failed)
 	}
 	var newest *nats.RawStreamMsg
 	var err error

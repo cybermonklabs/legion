@@ -73,6 +73,7 @@ A row writer ignores such a result for its row and history, but still settles th
 A server that answers with an error other than a wrong last number or a missing answer has decided: the copy ends with `Refused` and that error.
 Each outcome but `Stored` holds the session: its queue waits until `Known` is called for it, which its callback may do.
 Unreadable copies, a broken chain, a lower number and a header that does not read end the copy with `Unknown`.
+So does a refusal that names number 0 for a write to an empty mailbox: the server could not read whether the mailbox is empty, and each further write would get the same answer.
 The caller must establish the session's state before it calls `Known` again.
 This package does not infer that mail it cannot read was delivered.
 `Close` stops new admission and waits for queued work within its context, including the work of held sessions.
@@ -121,4 +122,5 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`written-behind-a-later-stay`: writes a copy behind an entry of a later stay|`TestACopyIsNotWrittenBehindALaterStay`|
 |`written-behind-another-log`: asks nothing where another log's entry stands|`TestOnlyTheSessionsProcessWritesBehindAnotherLog`|
 |`another-log-asked-once`: asks only after the read that finds another log's entry|`TestAnotherLogsEntryIsAskedAboutUntilTheSessionIsKnownAnew`|
+|`refusal-at-zero-tried-again`: takes a refusal that names 0 for an empty mailbox|`TestARefusalAtZeroEndsTheCopyAndHoldsItsSession`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
