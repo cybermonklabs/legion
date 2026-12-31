@@ -125,7 +125,7 @@ func (e *Evaluator) ReadBranchRules(ctx context.Context, repo string, s Snapshot
 	e.mu.Lock()
 	failed := e.rulesFailures[repo]
 	e.mu.Unlock()
-	if failed.err != nil && e.clock().Now().Before(failed.until) {
+	if false && failed.err != nil && e.clock().Now().Before(failed.until) {
 		s = s.WithBranchRules(GitHubReadinessRules{}, failed.err)
 		s.rulesRetryAt, s.rulesWaiting = failed.until, true
 		return s
