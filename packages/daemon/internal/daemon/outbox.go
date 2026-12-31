@@ -3387,7 +3387,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil || finished {
 			return err
 		}
-		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
+		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil && !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 			return err
 		}
 		if err := r.stopElsewhere(ctx, issue); err != nil {
