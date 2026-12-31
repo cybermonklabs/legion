@@ -229,6 +229,7 @@ type callerFacts struct {
 	tokenID       string
 	actingSession string
 	namedSession  string
+	provedSession string
 }
 
 func (c callerFacts) lineFields() (kind, id, credential string) {
@@ -743,21 +744,21 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 }
 
 // NoteBrokerToken is Note for a secrets-broker access token naming writer (person, service or
-// results run) and session, the session its requests are charged to: the session the token
-// proves (ciphertoken.Caller.Session), or for a delegated token the session that acts for that
-// one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty, the
-// access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
+// results run), proved, the session the token proves (ciphertoken.Caller.Session), and session,
+// the session its requests are charged to: proved, or for a delegated token the session that acts
+// for that one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty,
+// the access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
 // Note replaces the caller (as core.Server.BearerSessionActor does on writes), so search_records keeps holding
 // a broker token's search to the person it acts for. When session is empty, the line keeps
 // caller_kind=broker-token caller=<writer> and Shares charges the line's address.
-func NoteBrokerToken(ctx context.Context, writer, session string) {
+func NoteBrokerToken(ctx context.Context, writer, proved, session string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
-	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, actingSession: session}
+	rec.caller = callerFacts{kind: KindBrokerToken, id: writer, actingSession: session, provedSession: proved}
 	rec.mu.Unlock()
 }
 
@@ -825,10 +826,12 @@ func ActingSession(ctx context.Context) string {
 }
 
 // ChargedSession is the session the request's line is charged to, cut as the line cuts it (Clip):
-// the session a broker token proved, whether or not the request names it, the one a token acts for
-// (NoteActingSession), or the one a Note of KindSession named. It is "" for a line charged to no
-// session, and for a context no request made. A search's record stores it beside its caller, which
-// for a broker token is the person or the service that many sessions share (Caller).
+// the session a broker token proved, whether or not the request names it, or for a delegated token
+// the session that acts for it, the one a token acts for (NoteActingSession), or the one a Note of
+// KindSession named. It is "" for a line charged to no session, and for a context no request made.
+// A search's record stores it beside its caller, which for a broker token is the person or the
+// service that many sessions share (Caller), except for a delegated token, whose search the
+// record holds to the session the token proved (ProvedSession).
 func ChargedSession(ctx context.Context) string {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
@@ -841,6 +844,23 @@ func ChargedSession(ctx context.Context) string {
 		return ""
 	}
 	return Clip(id)
+}
+
+// ProvedSession is the session a broker token proved (ciphertoken.Caller.Session), cut as the line
+// cuts it (Clip). For a delegated token it is the session the token acts for, where ChargedSession
+// is the session that sends the request. It is "" for any other caller, also once a later Note
+// replaces the broker token.
+func ProvedSession(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if rec.caller.kind != KindBrokerToken {
+		return ""
+	}
+	return Clip(rec.caller.provedSession)
 }
 
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such

@@ -14,14 +14,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -246,6 +249,26 @@ func requireOpenedBy(t *testing.T, what string, send sendAs, search, kind, id st
 	}
 }
 
+func requireAnsweredAsNoRecord(t *testing.T, rig *testserver.BrokerTokenRig, send sendAs, what, search, kind, id string, rank int) {
+	t.Helper()
+	missing := uuid.NewString()
+	none := send(http.MethodPost, "/api/v2/search-records/"+missing+"/opened-hits", map[string]any{"kind": kind, "id": id, "rank": rank})
+	requireOpenedHitRefused(t, what+": an id no record has", none, apicode.SearchRecordNotFound)
+	_, noneText := testserver.RefusalOf(t, none)
+	for guess, body := range map[string]map[string]any{
+		"the hit at its rank": {"kind": kind, "id": id, "rank": rank},
+		"a wrong guess":       {"kind": kind, "id": id + "-other", "rank": rank},
+		"a wrong rank":        {"kind": kind, "id": id, "rank": rank + 1},
+	} {
+		response := send(http.MethodPost, "/api/v2/search-records/"+search+"/opened-hits", body)
+		requireOpenedHitRefused(t, what+": "+guess, response, apicode.SearchRecordNotFound)
+		if _, text := testserver.RefusalOf(t, response); strings.ReplaceAll(text, search, missing) != noneText {
+			t.Errorf("%s: %s is refused %q, want the words of an id no record has, %q, but for the id", what, guess, text, noneText)
+		}
+	}
+	requireOpenedHits(t, rig.Database, what+": after its guesses", search)
+}
+
 func TestAnOpenedHitTheCallersTokenMayNotReadIsRefusedAsAWrongGuess(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -253,24 +276,25 @@ func TestAnOpenedHitTheCallersTokenMayNotReadIsRefusedAsAWrongGuess(t *testing.T
 	hidden := apitest.CreateInteractionIssue(t, rig.Handler, "HIDDEN", "Lanternwick tide tables", "Notes on the tide tables.")
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HIDDEN")
 	machine := testserver.NewBrokerCaller(t)
-	listing := func(session, project string) sendAs {
+	const session = "ses_a1a1a1a1a1a1"
+	listing := func(token, project string) sendAs {
 		answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
 		answer.Session, answer.Projects = session, []string{project}
-		rig.Broker.Says("a-token-of-"+session, answer)
-		return holderOf(t, rig, machine, "a-token-of-"+session)
+		rig.Broker.Says(token, answer)
+		return holderOf(t, rig, machine, token)
 	}
-	reads, readsNot := listing("ses_a1a1a1a1a1a1", "HIDDEN"), listing("ses_b2b2b2b2b2b2", "SEEN")
+	reads, readsNot := listing("a-token-of-the-session-for-HIDDEN", "HIDDEN"), listing("a-token-of-the-session-for-SEEN", "SEEN")
 	search, page := searchPageAs(t, rig, reads, "/api/v1/search?q=lanternwick")
 	hiddenRank, seenRank := rankOnPage(t, page, "issue", hidden.Key), rankOnPage(t, page, "issue", seen.Key)
 
 	requireRefusedAsAWrongGuess(t, rig, readsNot, search, "issue", hidden.Key, hiddenRank)
-	requireOpenedBy(t, "the hit of SEEN, for the session that may not read HIDDEN,", readsNot, search, "issue", seen.Key, seenRank)
-	requireOpenedBy(t, "the hit of HIDDEN, for the session that reads it,", reads, search, "issue", hidden.Key, hiddenRank)
-	requireOpenedHits(t, rig.Database, "each hit opened by a session that may read it", search,
+	requireOpenedBy(t, "the hit of SEEN, for the session's token that may not read HIDDEN,", readsNot, search, "issue", seen.Key, seenRank)
+	requireOpenedBy(t, "the hit of HIDDEN, for the session's token that reads it,", reads, search, "issue", hidden.Key, hiddenRank)
+	requireOpenedHits(t, rig.Database, "each hit opened by a token that may read it", search,
 		storedOpenedHit{Rank: seenRank, Kind: "issue", ItemID: seen.Key}, storedOpenedHit{Rank: hiddenRank, Kind: "issue", ItemID: hidden.Key})
 }
 
-func TestAnOpenedHitOfAConversationTheCallerMayNotReadIsRefusedAsAWrongGuess(t *testing.T) {
+func TestAnOpenedHitOfAnotherSessionsConversationIsAnsweredAsNoRecord(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	for _, project := range []string{"HOME", "AWAY"} {
@@ -289,10 +313,44 @@ func TestAnOpenedHitOfAConversationTheCallerMayNotReadIsRefusedAsAWrongGuess(t *
 	search, page := searchPageAs(t, rig, own, "/api/v1/search?q=zebraquill&keywords_only=true")
 	rank := rankOnPage(t, page, "comment", comment)
 
-	requireRefusedAsAWrongGuess(t, rig, other, search, "comment", comment, rank)
+	requireAnsweredAsNoRecord(t, rig, other, "another session of the person", search, "comment", comment, rank)
 	requireOpenedBy(t, "the comment on the conversation's file, for the conversation's session,", own, search, "comment", comment, rank)
 	requireOpenedHits(t, rig.Database, "the hit opened by the conversation's session", search,
 		storedOpenedHit{Rank: rank, Kind: "comment", ItemID: comment})
+}
+
+func TestAnOpenedHitOfASearchTheCallerMayNotListIsAnsweredAsNoRecord(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	open := apitest.CreateInteractionIssue(t, rig.Handler, "OPEN", "Lanternwick harbour wall", "Notes on the harbour wall.")
+	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Lanternwick tide tables", "Notes on the tide tables.")
+	apitest.SeedExec(t, rig.Database, "alice, a full member",
+		`insert into people (email, member_kind) values ('alice', 'full') on conflict (email) do update set member_kind = excluded.member_kind`)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	machine := testserver.NewBrokerCaller(t)
+	maker, other := listingAgent(t, rig, machine, "ses_c3c3c3c3c3c3"), listingAgent(t, rig, machine, "ses_b2b2b2b2b2b2", "OPEN")
+	alice := func(method, target string, body any) *httptest.ResponseRecorder {
+		if method == http.MethodPost {
+			return apitest.KeyedRequest(t, rig.Handler, method, target, body, "alice", uuid.NewString())
+		}
+		return apitest.DispatchRequest(t, rig.Handler, method, target, body, "alice")
+	}
+	search, page := searchPageAs(t, rig, maker, "/api/v1/search?q=lanternwick")
+	rank := rankOnPage(t, page, "issue", open.Key)
+	own, ownPage := searchPageAs(t, rig, alice, "/api/v1/search?q=lanternwick")
+	ownRank := rankOnPage(t, ownPage, "issue", open.Key)
+
+	requireAnsweredAsNoRecord(t, rig, other, "while VAULT is private, another agent of the person", search, "issue", open.Key, rank)
+	requireOpenedBy(t, "while VAULT is private, the agent's hit on its own search", maker, search, "issue", open.Key, rank)
+	requireOpenedBy(t, "while VAULT is private, alice's hit at her sign-in on her own search", alice, own, "issue", open.Key, ownRank)
+	apitest.AccessWrite(t, rig.Database, "make VAULT public", func(tx pgx.Tx) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, rig.Deps.Events, "VAULT", model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	requireOpenedBy(t, "once VAULT is public, the other agent's hit", other, search, "issue", open.Key, rank)
+	stored := storedOpenedHit{Rank: rank, Kind: "issue", ItemID: open.Key}
+	requireOpenedHits(t, rig.Database, "the hits of the agent's search", search, stored, stored)
+	requireOpenedHits(t, rig.Database, "the hits of alice's search", own, storedOpenedHit{Rank: ownRank, Kind: "issue", ItemID: open.Key})
 }
 
 func TestAnOpenedHitOfEachKindIsStoredUntilItsItemIsGone(t *testing.T) {

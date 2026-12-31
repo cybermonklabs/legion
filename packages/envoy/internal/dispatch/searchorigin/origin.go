@@ -52,7 +52,14 @@ func ForStoredRun(callerKind, callerID, client string) Origin {
 func of(r *http.Request, source string) Origin {
 	kind, id := Caller(r.Context())
 	return Origin{source: source, callerKind: kind, callerID: id,
-		actingSession: keep(accesslog.ChargedSession(r.Context())), client: keep(r.UserAgent())}
+		actingSession: keep(makerSession(r.Context())), client: keep(r.UserAgent())}
+}
+
+func makerSession(ctx context.Context) string {
+	if proved := accesslog.ProvedSession(ctx); proved != "" {
+		return proved
+	}
+	return accesslog.ChargedSession(ctx)
 }
 
 func Caller(ctx context.Context) (kind, id string) {
