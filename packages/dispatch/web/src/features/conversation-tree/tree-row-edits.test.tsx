@@ -69,6 +69,7 @@ interface Server {
 }
 
 interface Tree {
+  readonly client: QueryClient;
   readonly row: (id: string) => HTMLElement;
   readonly user: UserEvent;
   readonly view: RenderResult;
@@ -184,11 +185,15 @@ async function withServer(body: (server: Server) => Promise<void>): Promise<void
   }
 }
 
-async function openTree(login: string = READER.id): Promise<Tree> {
+function treeClient(login: string): QueryClient {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
+  return client;
+}
+
+async function openTree(login: string = READER.id, client = treeClient(login)): Promise<Tree> {
   const view = render(
     <QueryClientProvider client={client}>
       <KeymapProvider>
@@ -203,7 +208,7 @@ async function openTree(login: string = READER.id): Promise<Tree> {
     return found;
   };
   await waitFor(() => expect(row(POST)).toBeTruthy());
-  return { row, user: userEvent.setup(), view };
+  return { client, row, user: userEvent.setup(), view };
 }
 
 function leavePage(tree: Tree): void {
@@ -575,6 +580,51 @@ for (const { kind, row: id } of EDITS.filter(
         expect(server.sent).toHaveLength(count);
       }));
   }
+}
+
+function wordsSent(sent: Sent): string {
+  const body = sent.request.body as { readonly body?: string; readonly question?: string };
+  return body.body ?? body.question ?? "";
+}
+
+for (const { kind, row: id } of EDITS.filter(
+  (each) => each.kind === "post" || each.kind === "question"
+)) {
+  test(`a saved ${kind} edited three times, with the first answer held and the tree left for another page and opened again before the third edit, shows the second words when it comes back and ends with the third words on the server; no send of the second words comes after the third`, () =>
+    withServer(async (server) => {
+      const before = textOf(server, id);
+      const held = Promise.withResolvers<void>();
+      server.reply = async (now, request) => {
+        server.reply = stores;
+        await held.promise;
+        return stores(now, request);
+      };
+      const tree = await openTree();
+      await tree.user.type(await editRow(tree, id), " One.");
+      await tree.user.keyboard("{Escape}");
+      await waitFor(() => expect(server.sent).toHaveLength(1));
+      await tree.user.type(await editRow(tree, id), " Two.");
+      await tree.user.keyboard("{Escape}");
+      const second = `${before} One. Two.`;
+      leavePage(tree);
+
+      const back = await openTree(READER.id, tree.client);
+      expect(back.row(id).textContent).toContain(second);
+      const field = await editRow(back, id);
+      expect(field.value).toBe(second);
+      await back.user.type(field, " Three.");
+      await back.user.keyboard("{Escape}");
+      const third = `${second} Three.`;
+      await rest(50);
+      held.resolve();
+      await waitFor(() => expect(textOf(server, id)).toBe(third));
+      await rest(50);
+      const words = server.sent.map(wordsSent);
+      expect(words.lastIndexOf(second), "the second words went out after the third").toBeLessThan(
+        Math.max(words.indexOf(third), 0)
+      );
+      expect(textOf(server, id)).toBe(third);
+    }));
 }
 
 test("when the tree opens, the last row with kept words stands open in its own place with its by-line; another row's kept words go out once the read shows it still holds what they were made on, and a row changed since keeps them with the note and sends nothing", () =>
