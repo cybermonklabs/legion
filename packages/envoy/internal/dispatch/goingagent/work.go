@@ -56,6 +56,7 @@ type Work struct {
 	model   atomic.Int64
 	pace    atomic.Int64
 	tool    atomic.Int64
+	calls   atomic.Int64
 	unsaved atomic.Bool
 
 	mu      sync.Mutex
@@ -69,6 +70,7 @@ type Work struct {
 // wait to be saved until its first model step.
 func NewWork(a *Agent, run agentwire.ClaimedRun) *Work {
 	w := &Work{a: a, run: run}
+	w.calls.Store(int64(run.BudgetUsed.Calls))
 	w.unsaved.Store(true)
 	for _, saved := range run.History {
 		w.step = max(w.step, saved.Step)

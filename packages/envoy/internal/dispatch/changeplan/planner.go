@@ -381,7 +381,7 @@ func (p *planner) load(key string) (bool, error) {
 	return true, p.source.Note(p.ctx, "Read "+key)
 }
 
-func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {
+func (p *planner) stated(state map[string]any) map[string]any {
 	state["request"] = p.request.Words
 	if len(p.done) != 0 {
 		state["already_done"] = p.done
@@ -392,7 +392,11 @@ func (p *planner) decide(state map[string]any, questions map[string]agentloop.Qu
 		state["this_project"] = p.request.Project
 	}
 	p.request.selectionInto(state)
-	raw, err := json.Marshal(state)
+	return state
+}
+
+func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {
+	raw, err := json.Marshal(p.stated(state))
 	if err != nil {
 		return nil, err
 	}
