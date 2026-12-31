@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -106,6 +107,9 @@ func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *stri
 			continue
 		}
 		got, want := strings.Join(hidden.Header().Values(key), ", "), private.Replace(strings.Join(missing.Header().Values(key), ", "))
+		if key == contracts.DispatchAsOfHeader && got != "" && want != "" {
+			continue
+		}
 		if got != want {
 			differences = append(differences, fmt.Sprintf("answers the header %s %q, and a missing one %q, want one answer", key, got, want))
 		}

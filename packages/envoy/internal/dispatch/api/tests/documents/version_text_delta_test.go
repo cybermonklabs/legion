@@ -546,6 +546,7 @@ var deltaVolatileMembers = []deltaVolatile{
 
 var deltaPresenceHeaders = []struct{ route, header, reason string }{
 	{"GET /api/v1/references/questions", "Etag", "the question map's validator is its state sealed under AES-256-GCM with a random nonce on each answer (questionMapETagSeal), so two answers of one state carry two values"},
+	{"GET /api/v2/asks", contracts.DispatchAsOfHeader, "the moment the list was read, which each read takes from its own clock"},
 }
 
 func deltaDifference(route string, whole, delta apitest.AsOfAnswer) string {
