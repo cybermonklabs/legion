@@ -1,0 +1,1008 @@
+package daemon
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// liveTaskWork is the task custody the board holds for an issue whose plan an owner selected with a role on each
+// task, as Dispatch's workflow store holds it (envoy dispatch/workflowstore: task_plan.go SyncTaskPlan,
+// task_custody.go, task_snapshot.go): a slot per task, the attempts teams took of them and the launches the daemon
+// confirmed of each attempt. Since #13801 the daemon starts a phase worker only for such a task
+// (workflow/catch_up.go claimReady gives a ready non-architect claim no step), so an issue a test seeds into its
+// phase holds such a plan in Dispatch.
+type liveTaskWork struct {
+	plan     dispatch.WorkflowPlan
+	slots    []*liveTaskSlot
+	attempts []*liveTaskAttempt
+	requests map[string]liveTaskRequest
+	reads    int
+}
+
+// liveTaskSlot is one workflow_task_slots row: its readiness revision, the attempt that holds it and its release.
+type liveTaskSlot struct {
+	task      dispatch.WorkflowTask
+	readiness int64
+	attempt   string
+	closedAt  *time.Time
+	releaseID string
+	needsMet  bool
+}
+
+// liveTaskRequest is the take a request_id made (task_custody.go TakeTask): its replay grants the same attempt.
+type liveTaskRequest struct {
+	attempt, task, team string
+	readiness           int64
+}
+
+type liveTaskAttempt struct {
+	id, task, team, previous string
+	launches                 []*liveTaskLaunch
+}
+
+// liveTaskLaunch is one workflow_run_launches row of a task attempt, as ConfirmTaskLaunch writes it.
+type liveTaskLaunch struct {
+	number                    uint64
+	bindingID, session, agent string
+	placement                 report.Placement
+	readiness                 int64
+	durable, retired          bool
+	result                    string
+	model                     *string
+	endedAt                   *time.Time
+	text                      *report.SavedTaskText
+}
+
+// selectTaskPlan holds the workflow of key as Dispatch holds an owner's selected plan of tasks: each task's slot at
+// readiness revision 1, open and held by no team (SyncTaskPlan). A task that binds a child issue (child_issue) is
+// the parent's delegation to it: its slot is never ready, and a task that needs it waits until the child closes.
+func (b *liveDispatch) selectTaskPlan(key string, tasks []dispatch.WorkflowTask) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, held := b.issues[key]; !held {
+		b.t.Fatalf("select a task plan of %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	if b.taskWork == nil {
+		b.taskWork = map[string]*liveTaskWork{}
+	}
+	artifact, version := uuid.NewString(), 1
+	work := &liveTaskWork{
+		plan: dispatch.WorkflowPlan{ID: uuid.NewString(), Generation: 1, Source: "owner", ArtifactID: &artifact, Version: &version,
+			Tasks: slices.Clone(tasks)},
+		requests: map[string]liveTaskRequest{},
+	}
+	for _, task := range tasks {
+		work.slots = append(work.slots, &liveTaskSlot{task: task, readiness: 1})
+	}
+	for _, slot := range work.slots {
+		slot.needsMet = b.needsMetLocked(work, slot)
+	}
+	b.taskWork[key] = work
+}
+
+// taskWorkReads counts the workflow snapshots of key the board answered from its task custody.
+func (b *liveDispatch) taskWorkReads(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if work := b.taskWork[key]; work != nil {
+		return work.reads
+	}
+	return 0
+}
+
+// taskAttemptsOf counts the attempts teams took of the tasks of key.
+func (b *liveDispatch) taskAttemptsOf(key string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if work := b.taskWork[key]; work != nil {
+		return len(work.attempts)
+	}
+	return 0
+}
+
+// openDelegations names the children the plan of key delegates a task to that are still open.
+func (b *liveDispatch) openDelegations(key string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var open []string
+	if work := b.taskWork[key]; work != nil {
+		for _, task := range work.plan.Tasks {
+			if task.ChildIssue != "" && b.childOpenLocked(task.ChildIssue) {
+				open = append(open, task.ChildIssue)
+			}
+		}
+	}
+	return open
+}
+
+func liveTaskSlotKey(task dispatch.WorkflowTask) string {
+	if task.BlockID != "" {
+		return task.BlockID
+	}
+	return task.ID
+}
+
+func (w *liveTaskWork) slot(key string) *liveTaskSlot {
+	for _, slot := range w.slots {
+		if liveTaskSlotKey(slot.task) == key {
+			return slot
+		}
+	}
+	return nil
+}
+
+func (w *liveTaskWork) attempt(id string) *liveTaskAttempt {
+	for _, attempt := range w.attempts {
+		if attempt.id == id {
+			return attempt
+		}
+	}
+	return nil
+}
+
+// lastAttempt is the task's latest attempt: the previous_attempt of its next one.
+func (w *liveTaskWork) lastAttempt(task string) *liveTaskAttempt {
+	var last *liveTaskAttempt
+	for _, attempt := range w.attempts {
+		if attempt.task == task {
+			last = attempt
+		}
+	}
+	return last
+}
+
+// childOpenLocked says whether the child a delegation names is still open, as Dispatch's verified close of it
+// (task_dependency_results.go) reads it: a child the board does not hold done.
+func (b *liveDispatch) childOpenLocked(child string) bool {
+	issue, held := b.issues[child]
+	return !held || issue.status != record.DoneStatus
+}
+
+// needsMetLocked says whether each task a slot needs stands: a delegation once its child closed. The board holds no
+// task reports, so a task that needs another role's task waits.
+func (b *liveDispatch) needsMetLocked(work *liveTaskWork, slot *liveTaskSlot) bool {
+	for _, need := range slot.task.Needs {
+		i := slices.IndexFunc(work.plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == need })
+		if i < 0 || work.plan.Tasks[i].ChildIssue == "" || b.childOpenLocked(work.plan.Tasks[i].ChildIssue) {
+			return false
+		}
+	}
+	return true
+}
+
+// refreshTaskReadinessLocked raises the readiness revision of each slot whose needs came to stand or fell, as
+// Dispatch's TaskReadinessChanged does for the dependents of a changed input.
+func (b *liveDispatch) refreshTaskReadinessLocked(key string) {
+	work := b.taskWork[key]
+	if work == nil {
+		return
+	}
+	for _, slot := range work.slots {
+		if met := b.needsMetLocked(work, slot); met != slot.needsMet {
+			slot.needsMet = met
+			slot.readiness++
+		}
+	}
+}
+
+// custodyChangedLocked raises the readiness revision of a slot whose custody changed and of each slot that needs it
+// (workflowstore custodyChanged, task_plan.go TaskReadinessChanged), and appends the task's workflow.task.changed
+// event, as mutateTeamTask does (envoy api/workflow_tasks.go).
+func (b *liveDispatch) custodyChangedLocked(key string, work *liveTaskWork, changed *liveTaskSlot) {
+	changed.readiness++
+	for _, slot := range work.slots {
+		if slot != changed && slices.Contains(slot.task.Needs, changed.task.ID) {
+			slot.readiness++
+		}
+	}
+	b.appendEvent(key, report.TaskChangedEvent, map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, func() map[string]any {
+		return map[string]any{"task": changed.task.ID}
+	})
+}
+
+func (b *liveDispatch) taskSlotReadyLocked(key string, work *liveTaskWork, slot *liveTaskSlot) bool {
+	return b.issues[key].status != record.DoneStatus && slot.closedAt == nil && slot.attempt == "" &&
+		slot.task.ChildIssue == "" && b.needsMetLocked(work, slot)
+}
+
+func (b *liveDispatch) taskSlotLaunchReadyLocked(key string, slot *liveTaskSlot) bool {
+	return b.issues[key].status != record.DoneStatus && slot.attempt != ""
+}
+
+// taskSnapshotLocked sets plan, tasks, attempts, parent and children of a workflow snapshot from the task custody
+// the board holds, as readTaskWorkflowFacts and readWorkflowChildren answer them (task_snapshot.go,
+// workflow_snapshot_facts.go). The step attempts of the issue follow the task attempts.
+func (b *liveDispatch) taskSnapshotLocked(key string, snapshot map[string]any) {
+	issue := b.issues[key]
+	if parent := b.taskWork[issue.parent]; parent != nil {
+		for _, task := range parent.plan.Tasks {
+			if task.ChildIssue == key {
+				snapshot["parent"] = dispatch.WorkflowTaskReference{Issue: issue.parent, TaskKey: liveTaskSlotKey(task)}
+			}
+		}
+	}
+	work := b.taskWork[key]
+	if work == nil {
+		return
+	}
+	work.reads++
+	b.refreshTaskReadinessLocked(key)
+	slots := make([]dispatch.WorkflowTaskSlot, 0, len(work.slots))
+	children := []dispatch.WorkflowChild{}
+	for _, slot := range work.slots {
+		answered := dispatch.WorkflowTaskSlot{ID: slot.task.ID, Key: liveTaskSlotKey(slot.task), Role: slot.task.Role,
+			ReadinessRevision: slot.readiness, Attempt: slot.attempt, ClosedAt: slot.closedAt,
+			Ready: b.taskSlotReadyLocked(key, work, slot), LaunchReady: b.taskSlotLaunchReadyLocked(key, slot)}
+		if held := work.attempt(slot.attempt); held != nil {
+			answered.TeamRun = held.team
+		}
+		if slot.closedAt != nil {
+			answered.ReleaseID = slot.releaseID
+		}
+		if child := slot.task.ChildIssue; child != "" {
+			state := dispatch.WorkflowIssueState{Issue: child, Status: b.issues[child].status, Open: b.childOpenLocked(child)}
+			answered.Child = &state
+			children = append(children, dispatch.WorkflowChild{WorkflowIssueState: state, TaskKey: answered.Key, Labeled: b.issues[child].handed})
+		}
+		slots = append(slots, answered)
+	}
+	attempts := make([]any, 0, len(work.attempts))
+	for _, attempt := range work.attempts {
+		slot := work.slot(attempt.task)
+		launches := make([]any, 0, len(attempt.launches))
+		for _, launch := range attempt.launches {
+			answered := map[string]any{"number": launch.number, "retired": launch.retired, "execution_model": launch.model,
+				"ended_at": launch.endedAt, "placement": launch.placement, "binding_id": launch.bindingID, "readiness_revision": launch.readiness}
+			for field, value := range map[string]string{"session": launch.session, "agent_key": launch.agent, "result": launch.result} {
+				if value != "" {
+					answered[field] = value
+				}
+			}
+			if launch.durable {
+				answered["report_write_route"] = report.DurableWriteRoute
+			}
+			launches = append(launches, answered)
+		}
+		answered := map[string]any{"id": attempt.id, "task": slot.task.ID, "task_key": attempt.task, "team_run": attempt.team,
+			"team_project": b.project, "plan_id": work.plan.ID, "plan_version": *work.plan.Version, "definition": livePlanTaskAnswer(slot.task, false),
+			"inputs": []any{}, "launches": launches, "current": slot.attempt == attempt.id, "pass_stands": false, "delivered": false,
+			"independent_for": []any{}, "findings": []any{}}
+		if attempt.previous != "" {
+			answered["previous_attempt"] = attempt.previous
+		}
+		attempts = append(attempts, answered)
+	}
+	tasks := make([]any, 0, len(work.plan.Tasks))
+	for _, task := range work.plan.Tasks {
+		tasks = append(tasks, livePlanTaskAnswer(task, true))
+	}
+	snapshot["plan"] = map[string]any{"id": work.plan.ID, "issue": key, "generation": work.plan.Generation, "source": work.plan.Source,
+		"artifact_id": work.plan.ArtifactID, "version": work.plan.Version, "tasks": tasks}
+	snapshot["tasks"] = slots
+	snapshot["attempts"] = append(attempts, b.stepAttemptsLocked(key)...)
+	snapshot["children"] = children
+}
+
+// livePlanTaskAnswer answers a task of the selected plan as planRecord shapes it (PlanTask), or as an attempt's
+// definition (AttemptPlanTask), which names no attesters.
+func livePlanTaskAnswer(task dispatch.WorkflowTask, inPlan bool) map[string]any {
+	answer := map[string]any{"id": task.ID, "needs": task.Needs, "guidance": map[string]any{"skills": "", "docs": ""}, "role_prompt": nil}
+	if inPlan {
+		answer["attesters"] = nil
+	}
+	for field, value := range map[string]string{"block_id": task.BlockID, "role": task.Role, "type": task.Type, "agent": task.Agent,
+		"child_issue": task.ChildIssue} {
+		if value != "" {
+			answer[field] = value
+		}
+	}
+	if task.Merges != nil {
+		answer["merges"] = *task.Merges
+	}
+	if task.Workspace != nil {
+		answer["workspace"] = *task.Workspace
+	}
+	return answer
+}
+
+// serveTaskWork answers the daemon's task custody calls on an issue whose task plan the board holds, as Dispatch's
+// routes do (envoy api/workflow_tasks.go, workflow_reports.go): a take, a release's close and open, and the
+// confirmation, the authorization, the execution and the retirement of a launch of a task attempt. It leaves every
+// other call, and a launch of a step run, to the rest of the board.
+func (b *liveDispatch) serveTaskWork(key string, w http.ResponseWriter, req *http.Request) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	work := b.taskWork[key]
+	if work == nil {
+		return false
+	}
+	path := req.URL.Path
+	if rest, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/tasks/"); ok && req.Method == http.MethodPost {
+		task, operation, _ := strings.Cut(rest, "/")
+		switch operation {
+		case "take":
+			b.takeTaskLocked(key, work, task, w, req)
+		case "release/close":
+			b.closeTaskLocked(key, work, task, w, req)
+		case "release/open":
+			b.openTaskLocked(key, work, task, w, req)
+		default:
+			return false
+		}
+		return true
+	}
+	rest, ok := strings.CutPrefix(path, "/api/v2/issues/"+key+"/runs/")
+	parts := strings.Split(rest, "/")
+	if !ok || len(parts) < 3 || parts[1] != "launches" || work.attempt(parts[0]) == nil {
+		return false
+	}
+	attempt := work.attempt(parts[0])
+	number, err := strconv.ParseUint(parts[2], 10, 64)
+	if err != nil || number == 0 {
+		answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "the launch number must be a positive integer")
+		return true
+	}
+	switch {
+	case len(parts) == 4 && parts[3] == "execution" && req.Method == http.MethodPut:
+		b.putTaskLaunchExecutionLocked(attempt, number, w, req)
+	case len(parts) != 3:
+		return false
+	case req.Method == http.MethodPut:
+		b.confirmTaskLaunchLocked(key, work, attempt, number, w, req)
+	case req.Method == http.MethodGet:
+		b.authorizeTaskLaunchLocked(key, work, attempt, number, w, req)
+	case req.Method == http.MethodDelete:
+		b.retireTaskLaunchLocked(attempt, number, w, req)
+	default:
+		return false
+	}
+	return true
+}
+
+func (b *liveDispatch) answerTaskLocked(w http.ResponseWriter, req *http.Request, answer any) {
+	if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
+	}
+}
+
+func liveTaskConflict(w http.ResponseWriter, message string) {
+	answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", message)
+}
+
+func liveTaskInput(w http.ResponseWriter, message string) {
+	answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", message)
+}
+
+func liveTaskMissing(w http.ResponseWriter, message string) {
+	answerRefusal(w, http.StatusNotFound, "RUN_REPORT_NOT_FOUND", message)
+}
+
+// takeTaskLocked answers POST /api/v2/issues/{key}/tasks/{task}/take as TakeTask does (task_custody.go:70): the
+// same request again is granted its attempt while that attempt still holds the slot; a new request takes a ready
+// slot at its readiness revision and opens the task's next attempt. The board models no outside team.
+func (b *liveDispatch) takeTaskLocked(key string, work *liveTaskWork, task string, w http.ResponseWriter, req *http.Request) {
+	var take report.TaskTake
+	if err := json.NewDecoder(req.Body).Decode(&take); err != nil {
+		liveTaskInput(w, "the take is no JSON object: "+err.Error())
+		return
+	}
+	switch {
+	case !liveUUID(take.TeamRun) || !liveUUID(take.RequestID):
+		liveTaskInput(w, "team_run and request_id must be UUIDs")
+		return
+	case take.ReadinessRevision < 1:
+		liveTaskInput(w, "readiness_revision must be positive")
+		return
+	case take.TeamIssue != "" && take.TeamIssue != key:
+		b.t.Errorf("Dispatch request = take of %s task %s for the outside team of %s, which the stand-in does not model", key, task, take.TeamIssue)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	case take.HeldAttempt != "":
+		liveTaskInput(w, "held_attempt requires an outside team")
+		return
+	}
+	slot := work.slot(task)
+	if slot == nil {
+		liveTaskMissing(w, "the task is not in the selected plan")
+		return
+	}
+	if prior, found := work.requests[take.RequestID]; found {
+		if slot.closedAt != nil || slot.attempt != prior.attempt || prior.task != task || prior.team != take.TeamRun ||
+			prior.readiness != take.ReadinessRevision || len(take.DependencyInputs) != 0 {
+			liveTaskConflict(w, "the request took another attempt")
+			return
+		}
+		b.answerTaskLocked(w, req, report.TaskGrant{Task: task, Attempt: prior.attempt, TeamRun: prior.team})
+		return
+	}
+	if held := work.attempt(slot.attempt); held != nil && held.team != take.TeamRun {
+		liveTaskConflict(w, "another team holds the task")
+		return
+	}
+	if !b.taskSlotReadyLocked(key, work, slot) || slot.readiness != take.ReadinessRevision || len(take.DependencyInputs) != 0 {
+		liveTaskConflict(w, "the task is not ready at that readiness revision")
+		return
+	}
+	attempt := &liveTaskAttempt{id: uuid.NewString(), task: task, team: take.TeamRun}
+	if last := work.lastAttempt(task); last != nil {
+		attempt.previous = last.id
+	}
+	work.attempts = append(work.attempts, attempt)
+	work.requests[take.RequestID] = liveTaskRequest{attempt: attempt.id, task: task, team: take.TeamRun, readiness: take.ReadinessRevision}
+	slot.attempt = attempt.id
+	b.custodyChangedLocked(key, work, slot)
+	b.answerTaskLocked(w, req, report.TaskGrant{Task: task, Attempt: attempt.id, TeamRun: take.TeamRun})
+}
+
+// taskLaunchEnds names the launches of each attempt of a task that are not retired, and those retired with a result
+// (task_custody.go:430).
+func taskLaunchEnds(work *liveTaskWork, task string) (active, recorded []report.LaunchEnd) {
+	active, recorded = []report.LaunchEnd{}, []report.LaunchEnd{}
+	for _, attempt := range work.attempts {
+		if attempt.task != task {
+			continue
+		}
+		for _, launch := range attempt.launches {
+			end := report.LaunchEnd{Attempt: attempt.id, Number: int64(launch.number), Result: launch.result}
+			if !launch.retired {
+				active = append(active, end)
+			} else if end.Result != "" {
+				recorded = append(recorded, end)
+			}
+		}
+	}
+	return active, recorded
+}
+
+// heldTaskReleaseLocked checks that the team releasing a slot owns it (workflow_tasks.go heldTaskRelease): the
+// attempt that holds it, else the task's latest attempt, is the team's.
+func heldTaskReleaseLocked(work *liveTaskWork, slot *liveTaskSlot, task, team string, w http.ResponseWriter) bool {
+	if slot.attempt == "" && slot.closedAt != nil {
+		liveTaskConflict(w, "the task is closed and no team holds it")
+		return false
+	}
+	owner := work.attempt(slot.attempt)
+	if owner == nil {
+		owner = work.lastAttempt(task)
+	}
+	if owner == nil || owner.team != team {
+		liveTaskConflict(w, "the team does not hold the task")
+		return false
+	}
+	return true
+}
+
+// closeTaskLocked answers POST .../tasks/{task}/release/close as Dispatch's close route and CloseTask do
+// (workflow_tasks.go:438, task_custody.go:515): the slot closes once, at the release ID given or a new one, and the
+// answer names each launch of the task the caller must end.
+func (b *liveDispatch) closeTaskLocked(key string, work *liveTaskWork, task string, w http.ResponseWriter, req *http.Request) {
+	var input report.TaskCloseInput
+	if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+		liveTaskInput(w, "the close is no JSON object: "+err.Error())
+		return
+	}
+	if input.ReleaseID != "" && !liveUUID(input.ReleaseID) {
+		liveTaskInput(w, "release_id must be a UUID")
+		return
+	}
+	slot := work.slot(task)
+	if slot == nil {
+		liveTaskMissing(w, "the task is not in the selected plan")
+		return
+	}
+	if input.TeamRun == "" && input.Attempt == "" {
+		switch {
+		case input.ReleaseID != "":
+			liveTaskInput(w, "release_id requires a held task attempt")
+			return
+		case slot.attempt != "":
+			liveTaskConflict(w, "a team holds the task")
+			return
+		}
+	} else {
+		if !liveUUID(input.TeamRun) || !liveUUID(input.Attempt) {
+			liveTaskInput(w, "team_run and attempt must be UUIDs")
+			return
+		}
+		if !heldTaskReleaseLocked(work, slot, task, input.TeamRun, w) {
+			return
+		}
+		if slot.attempt != input.Attempt {
+			liveTaskConflict(w, "the attempt does not hold the task")
+			return
+		}
+	}
+	active, _ := taskLaunchEnds(work, task)
+	if slot.closedAt == nil && (input.ReleaseID == "" || slot.releaseID != input.ReleaseID) {
+		now := time.Now().UTC()
+		slot.closedAt, slot.releaseID = &now, input.ReleaseID
+		if slot.releaseID == "" {
+			slot.releaseID = uuid.NewString()
+		}
+		b.custodyChangedLocked(key, work, slot)
+	}
+	b.answerTaskLocked(w, req, report.TaskRelease{Task: task, ReleaseID: slot.releaseID, ClosedAt: slot.closedAt, Launches: active,
+		ScopeEndCensus: true})
+}
+
+// openTaskLocked answers POST .../tasks/{task}/release/open as Dispatch's open route and OpenTask do
+// (workflow_tasks.go:485, task_custody.go:564): for the same release and an end proof naming each launch the close
+// named, it retires every launch of the task and frees the slot.
+func (b *liveDispatch) openTaskLocked(key string, work *liveTaskWork, task string, w http.ResponseWriter, req *http.Request) {
+	var input report.TaskOpenInput
+	if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
+		liveTaskInput(w, "the open is no JSON object: "+err.Error())
+		return
+	}
+	if !liveUUID(input.ReleaseID) || input.TeamRun != "" && !liveUUID(input.TeamRun) {
+		liveTaskInput(w, "release_id and team_run must be UUIDs")
+		return
+	}
+	slot := work.slot(task)
+	if slot == nil {
+		liveTaskMissing(w, "the task is not in the selected plan")
+		return
+	}
+	if input.TeamRun == "" {
+		switch {
+		case input.VerifiedTeamStop:
+			liveTaskInput(w, "verified_team_stop requires a team")
+			return
+		case slot.attempt != "":
+			liveTaskConflict(w, "a team holds the task")
+			return
+		}
+	} else {
+		if !heldTaskReleaseLocked(work, slot, task, input.TeamRun, w) {
+			return
+		}
+		if input.VerifiedTeamStop {
+			liveTaskConflict(w, "a daemon cannot attest a verified team stop")
+			return
+		}
+	}
+	if slot.releaseID != input.ReleaseID {
+		liveTaskConflict(w, "the task was closed by another release")
+		return
+	}
+	if slot.closedAt == nil {
+		b.answerTaskLocked(w, req, report.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: []report.LaunchEnd{}})
+		return
+	}
+	active, recorded := taskLaunchEnds(work, task)
+	if input.Ended == nil || len(active) != len(input.Ended) {
+		liveTaskConflict(w, "the end proof must name each launch that requires an end")
+		return
+	}
+	for _, end := range active {
+		launch := work.attempt(end.Attempt).launch(uint64(end.Number))
+		if launch.bindingID != "" && launch.endedAt != nil && slices.Contains(input.Ended, end) {
+			continue
+		}
+		end.BindingID = launch.bindingID
+		if end.BindingID == "" || !slices.Contains(input.Ended, end) {
+			liveTaskConflict(w, "a confirmed launch is missing from the end proof")
+			return
+		}
+	}
+	for _, attempt := range work.attempts {
+		if attempt.task != task {
+			continue
+		}
+		for _, launch := range attempt.launches {
+			launch.retired = true
+		}
+	}
+	slot.attempt, slot.closedAt = "", nil
+	b.custodyChangedLocked(key, work, slot)
+	b.answerTaskLocked(w, req, report.TaskRelease{Task: task, ReleaseID: slot.releaseID, Launches: recorded})
+}
+
+func (a *liveTaskAttempt) launch(number uint64) *liveTaskLaunch {
+	for _, launch := range a.launches {
+		if launch.number == number {
+			return launch
+		}
+	}
+	return nil
+}
+
+func (a *liveTaskAttempt) latest() *liveTaskLaunch {
+	if len(a.launches) == 0 {
+		return nil
+	}
+	return a.launches[len(a.launches)-1]
+}
+
+// confirmTaskLaunchLocked answers PUT /api/v2/issues/{key}/runs/{attempt}/launches/{number} with a team_run as
+// Dispatch's bindTaskLaunch and ConfirmTaskLaunch do (workflow_tasks.go:840, task_custody.go:828): the current
+// attempt of the team that holds a launch-ready slot binds its next launch at the slot's readiness revision, in the
+// issue's own workspace; the same binding again is confirmed with what Dispatch stored, and its session is set once.
+func (b *liveDispatch) confirmTaskLaunchLocked(key string, work *liveTaskWork, attempt *liveTaskAttempt, number uint64, w http.ResponseWriter, req *http.Request) {
+	var binding report.Binding
+	if err := json.NewDecoder(req.Body).Decode(&binding); err != nil {
+		liveTaskInput(w, "the launch binding is no JSON object: "+err.Error())
+		return
+	}
+	slot := work.slot(attempt.task)
+	switch {
+	case !liveUUID(binding.BindingID):
+		liveTaskInput(w, "binding_id must be a UUID")
+		return
+	case binding.TeamRun == "":
+		liveTaskMissing(w, "this issue and run hold no matching launch or report receipt")
+		return
+	case !liveUUID(binding.TeamRun):
+		liveTaskInput(w, "team_run must be a UUID")
+		return
+	case binding.Start != 0:
+		liveTaskInput(w, "a task launch takes no start ordinal")
+		return
+	case binding.TaskText != nil && binding.TaskText.Text == "":
+		liveTaskInput(w, "a task text must not be empty")
+		return
+	case attempt.team != binding.TeamRun || slot.attempt != attempt.id:
+		liveTaskConflict(w, "the run or launch is not current")
+		return
+	case binding.ReadinessRevision != slot.readiness:
+		liveTaskConflict(w, "the task changed since that readiness revision")
+		return
+	case b.issues[key].status == record.DoneStatus:
+		answerRefusal(w, http.StatusConflict, "ISSUE_CLOSED", "issue "+key+" is closed")
+		return
+	case !b.taskSlotLaunchReadyLocked(key, slot):
+		liveTaskConflict(w, "the task may not launch")
+		return
+	}
+	repository := strings.ToLower(binding.Repository)
+	if repository == "" {
+		repository = liveRepo
+	}
+	placement := report.Placement{Workspace: "issue", PlaceKey: key, Repository: repository, Revision: binding.Revision, PullRequest: binding.PullRequest}
+	if slot.task.Workspace != nil && *slot.task.Workspace != "issue" {
+		placement.Workspace, placement.PlaceKey = *slot.task.Workspace, key+"/"+attempt.task
+	}
+	durable := req.URL.Query().Get("report_write_route") == report.DurableWriteRoute
+	latest := attempt.latest()
+	launch := attempt.launch(number)
+	switch {
+	case launch == nil:
+		want := uint64(1)
+		if latest != nil {
+			want = latest.number + 1
+		}
+		if latest != nil && !latest.retired || number != want {
+			liveTaskConflict(w, fmt.Sprintf("launch %d is not the attempt's next launch", number))
+			return
+		}
+		launch = &liveTaskLaunch{number: number, bindingID: binding.BindingID, session: binding.Session, agent: binding.AgentKey,
+			placement: placement, readiness: binding.ReadinessRevision, durable: durable}
+		attempt.launches = append(attempt.launches, launch)
+	case launch != latest || launch.retired:
+		liveTaskConflict(w, "the launch is not current")
+		return
+	case launch.bindingID != binding.BindingID || launch.placement != placement || launch.durable != durable ||
+		launch.agent != "" && binding.AgentKey != "" && launch.agent != binding.AgentKey:
+		liveTaskConflict(w, "another binding holds the launch")
+		return
+	case binding.Session != "" && launch.session != "" && launch.session != binding.Session:
+		liveTaskConflict(w, "another session holds the launch")
+		return
+	case binding.Session != "" && launch.session == "":
+		launch.session, launch.agent = binding.Session, binding.AgentKey
+	}
+	if binding.TaskText != nil && launch.text == nil {
+		now := time.Now().UTC()
+		launch.text = &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: &now}
+	}
+	confirmed := report.Confirmation{Placement: &launch.placement, TaskText: &report.SavedTaskText{}}
+	if launch.durable {
+		confirmed.ReportWriteRoute = report.DurableWriteRoute
+	}
+	if launch.text != nil {
+		confirmed.TaskText = &report.SavedTaskText{BoundAt: launch.text.BoundAt, ReadAt: launch.text.ReadAt}
+	}
+	b.answerTaskLocked(w, req, confirmed)
+}
+
+// authorizeTaskLaunchLocked answers GET .../runs/{attempt}/launches/{number}?task= as Dispatch's launch
+// authorization does (workflow_tasks.go:523): only the latest launch of the current attempt of a launch-ready slot,
+// asked about by its own session, team and binding, may receive work.
+func (b *liveDispatch) authorizeTaskLaunchLocked(key string, work *liveTaskWork, attempt *liveTaskAttempt, number uint64, w http.ResponseWriter, req *http.Request) {
+	slot := work.slot(req.URL.Query().Get("task"))
+	if slot == nil || liveTaskSlotKey(slot.task) != attempt.task {
+		liveTaskMissing(w, "this issue and run hold no matching launch")
+		return
+	}
+	latest := attempt.latest()
+	if slot.attempt != attempt.id || slot.closedAt != nil || latest == nil || latest.number != number || latest.retired ||
+		b.issues[key].status == record.DoneStatus {
+		liveTaskConflict(w, "the launch is not current")
+		return
+	}
+	session, team, binding := req.Header.Get("X-Dispatch-Task-Session"), req.Header.Get("X-Dispatch-Task-Team"), req.Header.Get("X-Dispatch-Task-Binding")
+	if team != attempt.team || session == "" || session != latest.session {
+		answerRefusal(w, http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "the caller does not hold the launch")
+		return
+	}
+	if !b.taskSlotLaunchReadyLocked(key, slot) {
+		liveTaskConflict(w, "the task may not launch")
+		return
+	}
+	if binding != latest.bindingID {
+		answerRefusal(w, http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "the caller does not hold the launch")
+		return
+	}
+	text := report.SavedTaskText{}
+	if latest.text != nil {
+		text.BoundAt, text.ReadAt = latest.text.BoundAt, latest.text.ReadAt
+	}
+	b.answerTaskLocked(w, req, report.TaskLaunchEligibility{Eligible: true, TaskText: &text})
+}
+
+// putTaskLaunchExecutionLocked answers PUT .../launches/{number}/execution as Dispatch's execution route does
+// (task_custody.go:711): the launch's own team and binding record its model and its end once.
+func (b *liveDispatch) putTaskLaunchExecutionLocked(attempt *liveTaskAttempt, number uint64, w http.ResponseWriter, req *http.Request) {
+	var execution report.LaunchExecution
+	if err := json.NewDecoder(req.Body).Decode(&execution); err != nil {
+		liveTaskInput(w, "the launch execution is no JSON object: "+err.Error())
+		return
+	}
+	switch {
+	case !liveUUID(execution.BindingID) || !liveUUID(execution.TeamRun):
+		liveTaskInput(w, "binding_id and team_run must be UUIDs")
+		return
+	case execution.ExecutionModel == nil && execution.EndedAt == nil && execution.ScopeEnd == nil:
+		liveTaskInput(w, "a launch execution names a model, an end or a scope end")
+		return
+	}
+	launch := attempt.launch(number)
+	switch {
+	case launch == nil:
+		liveTaskMissing(w, "this issue and run hold no matching launch")
+		return
+	case attempt.team != execution.TeamRun || launch.bindingID != execution.BindingID:
+		liveTaskConflict(w, "the launch is bound to another team or binding")
+		return
+	case execution.ExecutionModel != nil && launch.model != nil && *launch.model != *execution.ExecutionModel,
+		execution.EndedAt != nil && launch.endedAt != nil && !launch.endedAt.Equal(*execution.EndedAt):
+		liveTaskConflict(w, "the launch recorded another execution")
+		return
+	}
+	if execution.ExecutionModel != nil {
+		launch.model = execution.ExecutionModel
+	}
+	if execution.EndedAt != nil {
+		ended := execution.EndedAt.UTC()
+		launch.endedAt = &ended
+	}
+	b.answerTaskLocked(w, req, report.LaunchExecutionReceipt{ScopeEnd: execution.ScopeEnd})
+}
+
+// retireTaskLaunchLocked answers DELETE .../launches/{number} of a task attempt as retireReportLaunch does
+// (workflow_reports.go:588) for an attempt without a report: a retired launch answers its end result, any other is
+// retired with the result the query names.
+func (b *liveDispatch) retireTaskLaunchLocked(attempt *liveTaskAttempt, number uint64, w http.ResponseWriter, req *http.Request) {
+	query := req.URL.Query()
+	for name := range query {
+		if name != "cancel" && name != "result" {
+			b.t.Errorf("Dispatch request = %s %s, a launch retirement this board does not model", req.Method, req.URL)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	result := query.Get("result")
+	if result != "" && query.Has("cancel") {
+		liveTaskInput(w, "a checkout mismatch requires ordinary retirement")
+		return
+	}
+	launch := attempt.launch(number)
+	if launch == nil {
+		liveTaskMissing(w, "this issue and run hold no matching launch")
+		return
+	}
+	if result != "" && req.Header.Get("X-Dispatch-Task-Binding") != launch.bindingID || launch.retired && result != "" && result != launch.result {
+		liveTaskConflict(w, "the launch is not current")
+		return
+	}
+	if launch.retired {
+		b.answerTaskLocked(w, req, report.Retirement{Result: launch.result})
+		return
+	}
+	if result != "" && (launch.session != "" || len(launch.placement.Revision) != 40) {
+		liveTaskConflict(w, "only a launch at a commit whose session never started ends in a checkout mismatch")
+		return
+	}
+	launch.retired, launch.result = true, result
+	b.answerTaskLocked(w, req, report.Retirement{Result: result})
+}
+
+// TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease drives the board's task custody through the daemon's own
+// client as the daemon's launch path does (task_launch.go launchSelectedTask, runSelectedTask, releaseTaskGrant): the
+// take of a ready slot and its replay, the confirmations of its first launch without and then with the session, the
+// launch's authorization and execution, and the release's close and open. Each answer and each workflow snapshot
+// holds to Dispatch's contract, and each refusal Dispatch gives a stale or foreign call is given first. A parent's plan
+// that delegates a task to its child holds its own task back until the child closes, and names the child's binding.
+func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
+	t.Parallel()
+	contract := newWorkflowContract(t)
+	board := newLiveDispatch(t, "ACME")
+	const key, parent, child = "ACME-1", "ACME-2", "ACME-3"
+	board.create(key, "in_progress", "", true)
+	board.create(parent, "in_progress", "", true)
+	board.create(child, "in_progress", parent, false)
+	implementer := func(needs ...string) dispatch.WorkflowTask {
+		return dispatch.WorkflowTask{ID: "implementer", BlockID: "implementer", Role: "implementer", Agent: "implementer",
+			Type: "implementation", Needs: append([]string{}, needs...), Merges: new(false)}
+	}
+	board.selectTaskPlan(key, []dispatch.WorkflowTask{implementer()})
+	board.selectTaskPlan(child, []dispatch.WorkflowTask{implementer()})
+	board.selectTaskPlan(parent, []dispatch.WorkflowTask{
+		{ID: "child-1", Role: "implementer", Type: "implementation", Needs: []string{}, ChildIssue: child, Merges: new(false)},
+		implementer("child-1"),
+	})
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	ctx := t.Context()
+	read := func(issue, what string) dispatch.WorkflowSnapshot {
+		t.Helper()
+		status, raw := boardAnswer(t, board, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil)
+		if status != http.StatusOK {
+			t.Fatalf("%s: GET the workflow of %s = %d %s", what, issue, status, raw)
+		}
+		if faults := contract.check("IssueWorkflowSnapshot", raw); len(faults) != 0 {
+			t.Fatalf("%s: the workflow of %s breaks the IssueWorkflowSnapshot contract:\n%s\nanswer: %s", what, issue, strings.Join(faults, "\n"), raw)
+		}
+		snapshot, err := client.WorkflowSnapshot(ctx, issue)
+		if err != nil {
+			t.Fatalf("%s: the daemon's client reads the workflow of %s: %v", what, issue, err)
+		}
+		return snapshot
+	}
+	slotOf := func(snapshot dispatch.WorkflowSnapshot, task string) dispatch.WorkflowTaskSlot {
+		t.Helper()
+		for _, slot := range snapshot.Tasks {
+			if slot.Key == task {
+				return slot
+			}
+		}
+		t.Fatalf("the workflow of %s holds no slot %s: %+v", snapshot.Issue, task, snapshot.Tasks)
+		return dispatch.WorkflowTaskSlot{}
+	}
+	answers := func(name, method, path string, body any) {
+		t.Helper()
+		status, raw := boardAnswer(t, board, method, path, body)
+		if status != http.StatusOK {
+			t.Fatalf("%s %s = %d %s, want 200", method, path, status, raw)
+		}
+		if faults := contract.check(name, raw); len(faults) != 0 {
+			t.Fatalf("%s %s breaks the %s contract:\n%s\nanswer: %s", method, path, name, strings.Join(faults, "\n"), raw)
+		}
+	}
+	refused := func(what string, err error, status int, code string) {
+		t.Helper()
+		if !dispatchRefusalIs(err, status, code) {
+			t.Fatalf("%s: got %v, want %d %s", what, err, status, code)
+		}
+	}
+
+	ready := slotOf(read(key, "the selected plan"), "implementer")
+	if !ready.Ready || ready.LaunchReady || ready.ReadinessRevision != 1 || ready.Attempt != "" || ready.Role != "implementer" {
+		t.Fatalf("the selected task's slot is %+v, want ready at readiness revision 1 and held by no team", ready)
+	}
+	team, request := uuid.NewString(), uuid.NewString()
+	_, err := client.TakeTask(ctx, key, "implementer", dispatch.TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: 2})
+	refused("a take at a readiness revision the slot is not at", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	_, err = client.TakeTask(ctx, key, "implementer", dispatch.TaskTake{TeamRun: "team", RequestID: request, ReadinessRevision: 1})
+	refused("a take by a team that is no UUID", err, http.StatusBadRequest, "RUN_REPORT_INPUT")
+	_, err = client.TakeTask(ctx, key, "reviewer", dispatch.TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: 1})
+	refused("a take of a task the plan does not hold", err, http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	before := read(key, "before the take").Revision
+	answers("TaskGrant", http.MethodPost, "/api/v2/issues/"+key+"/tasks/implementer/take",
+		report.TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: 1})
+	grant, err := client.TakeTask(ctx, key, "implementer", dispatch.TaskTake{TeamRun: team, RequestID: request, ReadinessRevision: 1})
+	if err != nil {
+		t.Fatalf("the take's replay: %v", err)
+	}
+	_, err = client.TakeTask(ctx, key, "implementer", dispatch.TaskTake{TeamRun: uuid.NewString(), RequestID: uuid.NewString(), ReadinessRevision: 2})
+	refused("another team's take of the held task", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	taken := read(key, "the take")
+	held := slotOf(taken, "implementer")
+	if held.Ready || !held.LaunchReady || held.Attempt != grant.Attempt || held.TeamRun != team || held.ReadinessRevision != 2 || taken.Revision <= before {
+		t.Fatalf("the taken slot is %+v at revision %d (before %d), want launch-ready, held by attempt %s of team %s at readiness revision 2 at a later revision",
+			held, taken.Revision, before, grant.Attempt, team)
+	}
+	attempt, found := taskAttemptOf(taken, grant.Attempt)
+	if !found || !attempt.Current || attempt.TaskKey != "implementer" || attempt.TeamRun != team || attempt.Definition.Agent != "implementer" {
+		t.Fatalf("the taken attempt is %+v (found %t), want the current attempt of team %s of the task", attempt, found, team)
+	}
+
+	binding := report.Binding{TeamRun: team, BindingID: uuid.NewString(), AgentKey: "implementer", Repository: liveRepo, ReadinessRevision: 1}
+	_, err = client.ConfirmTaskLaunch(ctx, key, grant.Attempt, 1, binding)
+	refused("a confirmation at a stale readiness revision", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	binding.ReadinessRevision = held.ReadinessRevision
+	_, err = client.ConfirmTaskLaunch(ctx, key, grant.Attempt, 2, binding)
+	refused("a confirmation of a launch past the attempt's next one", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	answers("Confirmation", http.MethodPut, "/api/v2/issues/"+key+"/runs/"+grant.Attempt+"/launches/1?report_write_route=reports", binding)
+	confirmed, err := client.ConfirmTaskLaunch(ctx, key, grant.Attempt, 1, binding)
+	want := report.Placement{Workspace: "issue", PlaceKey: key, Repository: liveRepo}
+	if err != nil || confirmed.Placement == nil || *confirmed.Placement != want || confirmed.TaskText == nil {
+		t.Fatalf("the first launch's confirmation = %+v, %v; want the issue's own workspace %+v and the launch's task text", confirmed, err, want)
+	}
+	binding.Session = "ses-implementer"
+	if again, err := client.ConfirmTaskLaunch(ctx, key, grant.Attempt, 1, binding); err != nil || *again.Placement != want {
+		t.Fatalf("the confirmation with the session = %+v, %v; want the stored placement %+v", again, err, want)
+	}
+	other := binding
+	other.Session = "ses-other"
+	_, err = client.ConfirmTaskLaunch(ctx, key, grant.Attempt, 1, other)
+	refused("another session's confirmation of the bound launch", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	launch := claim.TaskLaunch{Issue: key, Task: "implementer", Attempt: grant.Attempt, Launch: 1}
+	_, err = client.TaskLaunchText(ctx, launch, binding.Session, claim.TaskLaunchProof{TeamRun: team, BindingID: uuid.NewString()})
+	refused("an authorization with another binding", err, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+	if word, err := client.TaskLaunchText(ctx, launch, binding.Session, claim.TaskLaunchProof{TeamRun: team, BindingID: binding.BindingID}); err != nil || !word.Eligible {
+		t.Fatalf("the bound launch's authorization = %+v, %v; want eligible", word, err)
+	}
+	ended := time.Now().UTC().Truncate(time.Microsecond)
+	if err := client.PutTaskLaunchExecution(ctx, key, grant.Attempt, 1, report.LaunchExecution{TeamRun: team, BindingID: binding.BindingID, EndedAt: &ended}); err != nil {
+		t.Fatalf("record the launch's end: %v", err)
+	}
+	later := ended.Add(time.Second)
+	err = client.PutTaskLaunchExecution(ctx, key, grant.Attempt, 1, report.LaunchExecution{TeamRun: team, BindingID: binding.BindingID, EndedAt: &later})
+	refused("another end of the ended launch", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+
+	release := uuid.NewString()
+	_, err = client.CloseTaskRelease(ctx, key, "implementer", dispatch.TaskReleaseClose{TeamRun: uuid.NewString(), Attempt: grant.Attempt, ReleaseID: release})
+	refused("a close by a team that does not hold the task", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	answers("TaskRelease", http.MethodPost, "/api/v2/issues/"+key+"/tasks/implementer/release/close",
+		dispatch.TaskReleaseClose{TeamRun: team, Attempt: grant.Attempt, ReleaseID: release})
+	closed, err := client.CloseTaskRelease(ctx, key, "implementer", dispatch.TaskReleaseClose{TeamRun: team, Attempt: grant.Attempt, ReleaseID: release})
+	if wantEnds := []dispatch.TaskLaunchEnd{{Attempt: grant.Attempt, Number: 1}}; err != nil || closed.ClosedAt == nil || closed.ReleaseID != release ||
+		!slices.Equal(closed.Launches, wantEnds) {
+		t.Fatalf("the close and its replay = %+v, %v; want closed by release %s naming the launches %+v", closed, err, release, wantEnds)
+	}
+	_, err = client.OpenTaskRelease(ctx, key, "implementer", dispatch.TaskReleaseOpen{TeamRun: team, ReleaseID: release, Ended: []dispatch.TaskLaunchEnd{}})
+	refused("an open whose end proof names no launch", err, http.StatusConflict, "RUN_REPORT_CONFLICT")
+	proof := []dispatch.TaskLaunchEnd{{Attempt: grant.Attempt, Number: 1, BindingID: binding.BindingID}}
+	opened, err := client.OpenTaskRelease(ctx, key, "implementer", dispatch.TaskReleaseOpen{TeamRun: team, ReleaseID: release, Ended: proof})
+	if err != nil || opened.ClosedAt != nil || opened.ReleaseID != release {
+		t.Fatalf("the open = %+v, %v; want the release %s opened", opened, err, release)
+	}
+	free := read(key, "the open")
+	if slot := slotOf(free, "implementer"); !slot.Ready || slot.LaunchReady || slot.Attempt != "" || slot.ReadinessRevision != 4 {
+		t.Fatalf("the opened slot is %+v, want ready again, held by no team, at readiness revision 4", slot)
+	}
+	if retired, _ := taskAttemptOf(free, grant.Attempt); retired.Current || len(retired.Launches) != 1 || !retired.Launches[0].Retired {
+		t.Fatalf("the released attempt is %+v, want no longer current and its launch retired", retired)
+	}
+
+	waiting := read(parent, "a parent whose child is open")
+	if slot := slotOf(waiting, "implementer"); slot.Ready || slot.ReadinessRevision != 1 {
+		t.Fatalf("the parent's own task is %+v while its child is open, want not ready at readiness revision 1", slot)
+	}
+	if delegation := slotOf(waiting, "child-1"); delegation.Ready || delegation.Child == nil || delegation.Child.Issue != child || !delegation.Child.Open {
+		t.Fatalf("the parent's delegation is %+v, want never ready and naming its open child %s", delegation, child)
+	}
+	if len(waiting.Children) != 1 || waiting.Children[0].Issue != child || waiting.Children[0].TaskKey != "child-1" {
+		t.Fatalf("the parent's children are %+v, want %s bound to child-1", waiting.Children, child)
+	}
+	if bound := read(child, "the parent's child").Parent; bound == nil || *bound != (dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "child-1"}) {
+		t.Fatalf("the child's parent is %+v, want %s's task child-1", bound, parent)
+	}
+	board.place(child, record.DoneStatus, parent, false)
+	if slot := slotOf(read(parent, "a parent whose child closed"), "implementer"); !slot.Ready || slot.ReadinessRevision != 2 {
+		t.Fatalf("the parent's own task is %+v once its child closed, want ready at readiness revision 2", slot)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -189,6 +190,71 @@ func TestTheBoardsWorkflowAnswerHoldsToDispatchsContract(t *testing.T) {
 	}
 	board.refuseWorkflowReads(key, false)
 	read("the workflow read the board no longer refuses")
+}
+
+// TestTheBoardServesACreatedIssuesHistoryFromItsFirstRevision walks, through the daemon's own client and the walk its
+// reconcile makes of a task issue it has read no history of (intake.ReadTaskMissedStops from revision 0), the history
+// of an issue the board holds from create, through the last_seq the board shows, before and after the daemon comments
+// on it and writes its status. A control first shows the same walk refuses an issue the board holds from place alone,
+// as Dispatch never holds one: it shows revision 1 and serves no event of it.
+func TestTheBoardServesACreatedIssuesHistoryFromItsFirstRevision(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "ACME")
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	walk := func(key string) (dispatch.Issue, error) {
+		t.Helper()
+		issue, err := client.IssueRow(t.Context(), key)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		_, err = intake.ReadTaskMissedStops(t.Context(), client.EventsPage, key, 0, issue.LastSeq)
+		return issue, err
+	}
+
+	const placed, created = "ACME-1", "ACME-2"
+	board.place(placed, "in_progress", "", true)
+	if issue, err := walk(placed); err == nil || !strings.Contains(err.Error(), "Dispatch history of "+placed+" is unavailable at revision 1") {
+		t.Fatalf("control: the walk of %s, placed, through revision %d = %v, want its history unavailable at revision 1", placed, issue.LastSeq, err)
+	}
+
+	board.create(created, "in_progress", "", true)
+	issue, err := walk(created)
+	if err != nil || issue.LastSeq != 1 || issue.Status != "in_progress" {
+		t.Fatalf("the walk of %s, created, through revision %d at %s = %v, want revision 1 in_progress read", created, issue.LastSeq, issue.Status, err)
+	}
+	if err := client.PostComment(t.Context(), created, "the daemon's note", "note-1"); err != nil {
+		t.Fatalf("comment on %s: %v", created, err)
+	}
+	if issue, err = walk(created); err != nil || issue.LastSeq != 2 {
+		t.Fatalf("the walk of %s after a comment through revision %d = %v, want revisions 1 and 2 read", created, issue.LastSeq, err)
+	}
+	if _, err := client.SetStatusAt(t.Context(), issue, "testing"); err != nil {
+		t.Fatalf("write the status of %s: %v", created, err)
+	}
+	if issue, err = walk(created); err != nil || issue.LastSeq != 3 || issue.Status != "testing" {
+		t.Fatalf("the walk of %s after a status write through revision %d at %s = %v, want revisions 1 to 3 read at testing", created, issue.LastSeq, issue.Status, err)
+	}
+	events, err := client.EventsAfter(t.Context(), created, 0)
+	if err != nil {
+		t.Fatalf("read the history of %s: %v", created, err)
+	}
+	var kinds []string
+	for _, raw := range events {
+		var event struct {
+			ID   int64  `json:"id"`
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatalf("decode %s: %v", raw, err)
+		}
+		if held, found, err := client.IssueEvent(t.Context(), created, event.ID); err != nil || !found || !bytes.Equal(bytes.TrimSpace(held), bytes.TrimSpace(raw)) {
+			t.Fatalf("read event %d of %s by its id = %s, %t, %v, want the event its history holds, %s", event.ID, created, held, found, err, raw)
+		}
+		kinds = append(kinds, event.Type)
+	}
+	if want := []string{"issue.created", "comment.created", "issue.updated"}; !slices.Equal(kinds, want) {
+		t.Fatalf("the history of %s holds %q, want %q", created, kinds, want)
+	}
 }
 
 func boardAnswer(t *testing.T, board *liveDispatch, method, path string, body any) (int, []byte) {
