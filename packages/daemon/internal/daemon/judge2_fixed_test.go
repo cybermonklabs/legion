@@ -183,7 +183,8 @@ func TestJudge2AFailedWorkerWhosePhaseMoves(t *testing.T) {
 	o.settled()
 	o.rounds(4)
 	if waits := messages(); len(waits) != 0 {
-		o.bad("the issue left the workflow and these messages still wait for the failed tester: %v", waits)
+		c, _, _ := o.claimOf(tester)
+		o.bad("the issue left the workflow and these messages still wait for the failed tester, whose claim is %s and over=%t: %v", c.State, c.Over, waits)
 	}
 	o.report()
 }
