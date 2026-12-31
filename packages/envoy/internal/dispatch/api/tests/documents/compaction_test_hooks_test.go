@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -58,7 +58,7 @@ func TestTheCompactionHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 						t.Fatalf("hold_ms=%d: status=%d body=%s, want 400 DURATION_INPUT", hold, answer.Code, answer.Body.String())
 					}
 				}
-				if answer := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=1ms", nil, "alice"); answer.Code != http.StatusOK || apitest.DecodeBody[api.WritePauseStateForTest](t, answer).Parked {
+				if answer := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=1ms", nil, "alice"); answer.Code != http.StatusOK || apitest.DecodeBody[apiMoveDocuments.WritePauseStateForTest](t, answer).Parked {
 					t.Fatalf("an invalid hold changed the armed pause: %d %s", answer.Code, answer.Body.String())
 				}
 				if answer := apitest.DispatchRequest(t, handler, http.MethodDelete, pause, nil, "alice"); answer.Code != http.StatusOK {

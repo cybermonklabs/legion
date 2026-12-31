@@ -13,6 +13,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",
+  reportUnsubscribeRequest:
+    "the plugins' report that a session follows a topic no longer (src/host/removals.ts)",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
@@ -80,17 +82,20 @@ test("the shared conversation write route offers both authoring commands", () =>
 });
 
 test("settings write routes name dispatch config", () => {
-  expect(writeRoute("PUT", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");
-  expect(writeRoute("DELETE", "/api/v1/projects/CORE/legion/daemon")?.commands).toContain("config");
-  expect(writeRoute("PUT", "/api/v1/settings/delivery")?.commands).toContain("config");
+  expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
+  expect(writeRoute("DELETE", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
+  expect(writeRoute("PATCH", "/api/v2/projects/CORE")?.commands).toContain("config");
+  expect(writeRoute("PUT", "/api/v2/settings/delivery")?.commands).toContain("config");
   expect(writeRoute("PUT", "/api/v1/projects/CORE/spec-sources/acme/repo")?.commands).toContain(
     "config"
   );
-  expect(writeRoute("DELETE", "/api/v1/settings/delivery")).toBeUndefined();
+  expect(writeRoute("DELETE", "/api/v2/settings/delivery")).toBeUndefined();
 });
 
 test("config writes are rows in the shared route table", () => {
   const rows = [
+    ["PUT", "/api/v2/projects/CORE/legion/daemon", "/api/v2/projects/{key}/legion/daemon"],
+    ["DELETE", "/api/v2/projects/CORE/legion/daemon", "/api/v2/projects/{key}/legion/daemon"],
     ["PUT", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
     ["DELETE", "/api/v1/projects/CORE/legion/daemon", "/api/v1/projects/{key}/legion/daemon"],
     [
@@ -113,6 +118,16 @@ test("config writes are rows in the shared route table", () => {
     ],
     [
       "PUT",
+      "/api/v2/projects/CORE/architecture-sources/acme/repo",
+      "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
+    [
+      "DELETE",
+      "/api/v2/projects/CORE/architecture-sources/acme/repo",
+      "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    ],
+    [
+      "PUT",
       "/api/v1/projects/CORE/spec-sources/acme/repo",
       "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
     ],
@@ -121,6 +136,9 @@ test("config writes are rows in the shared route table", () => {
       "/api/v1/projects/CORE/spec-sources/acme/repo",
       "/api/v1/projects/{key}/spec-sources/{owner}/{repo}",
     ],
+    ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
+    ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
+    ["PUT", "/api/v2/settings/delivery", "/api/v2/settings/delivery"],
     ["PUT", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
     ["DELETE", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
     ["PUT", "/api/v1/settings/delivery", "/api/v1/settings/delivery"],
@@ -130,6 +148,13 @@ test("config writes are rows in the shared route table", () => {
     expect(WRITE_ROUTES).toContainEqual(row);
     expect(writeRoute(method, path)).toEqual(row);
   }
+  expect(writeRoute("PATCH", "/api/v2/projects/CORE")).toEqual({
+    method: "PATCH",
+    pattern: "/api/v2/projects/{key}",
+    commands: ["config"],
+    fieldsNoCommandWrites: ["gated_steps"],
+  });
   expect(writeRoute("PUT", "/api/v1/projects/CORE/gated-steps")).toBeUndefined();
-  expect(writeRoute("PUT", "/api/v1/projects/CORE/delivery-rank-order")).toBeUndefined();
+  expect(writeRoute("PUT", "/api/v2/projects/CORE/gated-steps")).toBeUndefined();
+  expect(writeRoute("PUT", "/api/v2/projects/CORE/delivery-rank-order")).toBeUndefined();
 });

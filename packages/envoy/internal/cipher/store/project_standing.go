@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 )
 
 const MaxKeptMissingProjects = 10_000
@@ -14,7 +17,20 @@ const keepProjectStandingSQL = `insert into project_standing (person, project, v
 	on conflict (person, project) do update set visibility = excluded.visibility, visible = excluded.visible, asked_at = excluded.asked_at
 	where project_standing.asked_at < excluded.asked_at`
 
-func (s *Store) KeepProjectStanding(ctx context.Context, person, project string, standing ProjectStanding) error {
+// endOlderAnswersSQL locks the people's answers in the order in which a loss of the project locks them
+// (oauthstore's hideLostProjects), so that the two never wait for each other.
+const endOlderAnswersSQL = `with older as materialized (select person from project_standing
+		where project = $1 and person <> '' and asked_at < $2 order by person for update)
+	delete from project_standing kept using older where kept.project = $1 and kept.person = older.person`
+
+// KeepProjectStanding keeps Dispatch's answer for person and project, which was asked for when their
+// counts were counts. An answer that shows the project it keeps only while they still are those: a loss
+// can have hidden the project since, by a row with an older time. Else it keeps nothing and answers
+// accesscount.ErrMoved.
+func (s *Store) KeepProjectStanding(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
+	if standing.Visible {
+		return s.keepShownProject(ctx, person, project, standing, counts)
+	}
 	if standing.Visibility != "" {
 		_, err := s.Pool.Exec(ctx, keepProjectStandingSQL, person, project, standing.Visibility, standing.Visible, standing.AskedAt)
 		return err
@@ -26,7 +42,7 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 		if _, err := tx.Exec(ctx, keepProjectStandingSQL, "", project, "", false, standing.AskedAt); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `delete from project_standing where project = $1 and person <> '' and asked_at < $2`, project, standing.AskedAt); err != nil {
+		if _, err := tx.Exec(ctx, endOlderAnswersSQL, project, standing.AskedAt); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `with beyond as materialized (
@@ -37,6 +53,25 @@ func (s *Store) KeepProjectStanding(ctx context.Context, person, project string,
 				and not exists (select 1 from project_standing hidden
 					where hidden.project = missing.project and hidden.person <> '' and hidden.asked_at < missing.asked_at)`,
 			MaxKeptMissingProjects)
+		return err
+	})
+}
+
+// keepShownProject shares the counts before it touches a row, as a loss raises them before it does.
+func (s *Store) keepShownProject(ctx context.Context, person, project string, standing ProjectStanding, counts accesscount.Counts) error {
+	names := []accesscount.Name{accesscount.Project(project)}
+	if person != "" {
+		names = append(names, accesscount.Person(person))
+	}
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		now, err := accesscount.Share(ctx, tx, names)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }) {
+			return accesscount.ErrMoved
+		}
+		_, err = tx.Exec(ctx, keepProjectStandingSQL, person, project, standing.Visibility, standing.Visible, standing.AskedAt)
 		return err
 	})
 }

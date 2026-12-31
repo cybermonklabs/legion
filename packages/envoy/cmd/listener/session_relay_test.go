@@ -2036,7 +2036,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	if change == "admission" {
 		rig.relays.repositories = &edgeRepositories{}
-		rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+		rig.deps.consumers.admissions.admitUnstored(sessionID, []string{"PRIV"})()
 	}
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	if change == "admission" {

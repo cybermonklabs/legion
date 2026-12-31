@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -173,18 +172,14 @@ func (r pullRig) pulls(t *testing.T, consumers string) *sentPulls {
 	return asked
 }
 
-func (r pullRig) names(consumer jetstream.Consumer) consumerNaming {
-	return namesOf(consumer, &fixedNaming{js: r.js})
-}
-
 func (r pullRig) read(t *testing.T, consumer jetstream.Consumer, take jetstream.MessageHandler) (stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
-	return r.readBy(t, consumer, r.names(consumer), take)
+	return r.readBy(t, consumer, lookupsOf(consumer, r.js), take)
 }
 
-func (r pullRig) readBy(t *testing.T, consumer jetstream.Consumer, names consumerNaming, take jetstream.MessageHandler) (stop context.CancelFunc, ended <-chan error) {
+func (r pullRig) readBy(t *testing.T, consumer jetstream.Consumer, js jetstream.JetStream, take jetstream.MessageHandler) (stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
-	reading, err := consumeOwn(consumer, names, consumerSpec(&lockedBuffer{}), func(message jetstream.Msg, _ *jetstream.MsgMetadata) { take(message) })
+	reading, err := consumeOwn(consumer, js, consumerSpec(&lockedBuffer{}), func(message jetstream.Msg, _ *jetstream.MsgMetadata) { take(message) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,87 +192,67 @@ func (r pullRig) readBy(t *testing.T, consumer jetstream.Consumer, names consume
 
 func TestEachReaderHasOneOpenPullHoweverOftenItsConnectionBreaks(t *testing.T) {
 	t.Parallel()
-	for _, names := range []string{"fixed names", "fresh names"} {
-		t.Run(names, func(t *testing.T) {
-			t.Parallel()
-			r := newPullRig(t)
-			asked := r.pulls(t, "*")
-			migrated := migratedPool(t)
-			pool := testpg.ForProject(migrated)
-			spec, conns := consumerSpec(&lockedBuffer{}), []*nats.Conn{r.conn}
-			if names == "fresh names" {
-				cutover(t, migrated, consumernames.CutoverDone)
-				spec = freshSpec(t, &lockedBuffer{}, r.js)
-				var mu sync.Mutex
-				spec.Connect = func(_ context.Context, name string) (*nats.Conn, error) {
-					conn, err := connectAsTheDaemon(t, r.proxy, name)
-					mu.Lock()
-					defer mu.Unlock()
-					conns = append(conns, conn)
-					return conn, err
+	r := newPullRig(t)
+	asked := r.pulls(t, "*")
+	pool, spec := testpg.ForProject(migratedPool(t)), consumerSpec(&lockedBuffer{})
+	consumers, err := OpenConsumers(testwait.Context(t), r.js, pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(consumers.Close)
+	handoffs, err := OpenHandoffs(testwait.Context(t), r.js, pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 2)
+	go func() { ended <- consumers.Run(ctx) }()
+	go func() {
+		ended <- handoffs.Run(ctx, func(context.Context, Handoff, []byte) (bool, error) { return false, nil })
+	}()
+	open := func() map[string]int {
+		pulls := map[string]int{}
+		listed := r.stream.ListConsumers(testwait.Context(t))
+		for info := range listed.Info() {
+			pulls[info.Name] = info.NumWaiting
+		}
+		if err := listed.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return pulls
+	}
+	oneEach := func() bool {
+		pulls := open()
+		for _, n := range pulls {
+			if n != 1 {
+				return false
+			}
+		}
+		return len(pulls) == len(consumers.lanes)+1
+	}
+	testwait.Eventually(t, "one open pull of each reader at the start", oneEach)
+	readers := open()
+	for range 4 {
+		before := asked.byConsumer()
+		r.breaks(t, 1, r.conn)
+		testwait.Eventually(t, "a new pull of each reader after the break", func() bool {
+			now := asked.byConsumer()
+			for reader := range readers {
+				if now[reader] == before[reader] {
+					return false
 				}
 			}
-			consumers, err := OpenConsumers(testwait.Context(t), r.js, pool, spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(consumers.Close)
-			handoffs, err := OpenHandoffs(testwait.Context(t), r.js, pool, spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(handoffs.Close)
-			ctx, stop := context.WithCancel(context.Background())
-			ended := make(chan error, 2)
-			go func() { ended <- consumers.Run(ctx) }()
-			go func() {
-				ended <- handoffs.Run(ctx, func(context.Context, Handoff, []byte) (bool, error) { return false, nil })
-			}()
-			open := func() map[string]int {
-				pulls := map[string]int{}
-				listed := r.stream.ListConsumers(testwait.Context(t))
-				for info := range listed.Info() {
-					pulls[info.Name] = info.NumWaiting
-				}
-				if err := listed.Err(); err != nil {
-					t.Fatal(err)
-				}
-				return pulls
-			}
-			oneEach := func() bool {
-				pulls := open()
-				for _, n := range pulls {
-					if n != 1 {
-						return false
-					}
-				}
-				return len(pulls) == len(consumers.lanes)+1
-			}
-			testwait.Eventually(t, "one open pull of each reader at the start", oneEach)
-			readers := open()
-			for range 4 {
-				before := asked.byConsumer()
-				r.breaks(t, 1, conns...)
-				testwait.Eventually(t, "a new pull of each reader after the break", func() bool {
-					now := asked.byConsumer()
-					for reader := range readers {
-						if now[reader] == before[reader] {
-							return false
-						}
-					}
-					return true
-				})
-			}
-			if !testwait.Holds(10*time.Second, 20*time.Millisecond, oneEach) {
-				t.Errorf("open pulls after four breaks = %v, want one for each reader", open())
-			}
-			stop()
-			for range 2 {
-				if err := testwait.Receive(t, "the readers' end", ended); err != nil {
-					t.Error(err)
-				}
-			}
+			return true
 		})
+	}
+	if !testwait.Holds(10*time.Second, 20*time.Millisecond, oneEach) {
+		t.Errorf("open pulls after four breaks = %v, want one for each reader", open())
+	}
+	stop()
+	for range 2 {
+		if err := testwait.Receive(t, "the readers' end", ended); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -358,21 +333,21 @@ func (c readsWith) Consume(handle jetstream.MessageHandler, options ...jetstream
 	return c.Consumer.Consume(handle, append(options, c.options...)...)
 }
 
-func namesOf(consumer jetstream.Consumer, names consumerNaming) consumerNaming {
+func lookupsOf(consumer jetstream.Consumer, js jetstream.JetStream) jetstream.JetStream {
 	if with, ok := consumer.(readsWith); ok {
-		return keepsOptions{names, with.options}
+		return keepsOptions{js, with.options}
 	}
-	return names
+	return js
 }
 
 type keepsOptions struct {
-	consumerNaming
+	jetstream.JetStream
 	options []jetstream.PullConsumeOpt
 }
 
-func (n keepsOptions) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
-	consumer, err := n.consumerNaming.again(ctx, physical)
-	return readsWith{consumer, n.options}, err
+func (k keepsOptions) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	consumer, err := k.JetStream.Consumer(ctx, stream, name)
+	return readsWith{consumer, k.options}, err
 }
 
 func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *testing.T) {
@@ -646,30 +621,30 @@ func TestAReadersUnexpectedEndIsAnErrorAlsoAfterItsConnectionBroke(t *testing.T)
 }
 
 type lookups struct {
-	consumerNaming
+	jetstream.JetStream
 	asked  atomic.Int64
 	answer func(asked int64) error
 }
 
-func (n *lookups) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
-	if err := n.answer(n.asked.Add(1)); err != nil {
+func (l *lookups) Consumer(ctx context.Context, stream, name string) (jetstream.Consumer, error) {
+	if err := l.answer(l.asked.Add(1)); err != nil {
 		return nil, err
 	}
-	return n.consumerNaming.again(ctx, physical)
+	return l.JetStream.Consumer(ctx, stream, name)
 }
 
 func TestAReaderReadsOnAfterAHubThatIsStartingRefusedItsLookup(t *testing.T) {
 	t.Parallel()
 	r := newPullRig(t)
 	consumer := r.consumer(t, time.Minute)
-	names := &lookups{consumerNaming: r.names(consumer), answer: func(asked int64) error {
+	js := &lookups{JetStream: lookupsOf(consumer, r.js), answer: func(asked int64) error {
 		if asked > 2 {
 			return nil
 		}
 		return &jetstream.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
 	}}
 	handled := make(chan string, 1)
-	_, ended := r.readBy(t, consumer, names, func(message jetstream.Msg) {
+	_, ended := r.readBy(t, consumer, js, func(message jetstream.Msg) {
 		if err := message.DoubleAck(testwait.Context(t)); err != nil {
 			t.Error(err)
 		}
@@ -689,7 +664,7 @@ func TestAReaderAsksAgainWhenItsConnectionBreaksDuringItsLookup(t *testing.T) {
 	r := newPullRig(t)
 	consumer := r.consumer(t, time.Minute)
 	asking, broken := make(chan struct{}), make(chan struct{})
-	names := &lookups{consumerNaming: r.names(consumer), answer: func(asked int64) error {
+	js := &lookups{JetStream: lookupsOf(consumer, r.js), answer: func(asked int64) error {
 		if asked == 1 {
 			close(asking)
 			<-broken
@@ -697,14 +672,14 @@ func TestAReaderAsksAgainWhenItsConnectionBreaksDuringItsLookup(t *testing.T) {
 		return nil
 	}}
 	asked := r.pulls(t, pullReader)
-	r.readBy(t, consumer, names, func(jetstream.Msg) {})
+	r.readBy(t, consumer, js, func(jetstream.Msg) {})
 	testwait.Eventually(t, "the first pull", func() bool { return asked.sent() == 1 })
 	r.proxy.Drop()
 	testwait.Receive(t, "the lookup before the new reading", asking)
 	r.breaks(t, 1, r.conn)
 	close(broken)
 	testwait.Eventually(t, "the pull of the new reading", func() bool { return asked.sent() > 1 })
-	if testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return asked.sent() > 2 }) || names.asked.Load() < 2 {
-		t.Errorf("the reader asked for its consumer %d times and sent %d pulls after the two breaks, want a question after each and one pull", names.asked.Load(), asked.sent()-1)
+	if testwait.Holds(300*time.Millisecond, 10*time.Millisecond, func() bool { return asked.sent() > 2 }) || js.asked.Load() < 2 {
+		t.Errorf("the reader asked for its consumer %d times and sent %d pulls after the two breaks, want a question after each and one pull", js.asked.Load(), asked.sent()-1)
 	}
 }
