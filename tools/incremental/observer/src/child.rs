@@ -394,8 +394,12 @@ unsafe fn install(filter: &Filter, listens: bool) -> i32 {
         if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
             return -errno();
         }
-        let flags = if listens { NEW_LISTENER | WAIT_KILLABLE } else { 0 };
-        let answer = syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, flags, &raw const program) as i32;
+        // Without a listener both calls do the same, and the filter of a container can refuse the first one.
+        let answer = if listens {
+            syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, NEW_LISTENER | WAIT_KILLABLE, &raw const program) as i32
+        } else {
+            prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &raw const program)
+        };
         if answer < 0 { -errno() } else { answer }
     }
 }

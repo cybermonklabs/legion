@@ -17,8 +17,67 @@ use std::time::{Duration, Instant};
 
 const PAGE: usize = 4096;
 
+/// Whether the kernel refuses `process_vm_readv` here, as the filter of a container can. It is asked once, by a read of this process's
+/// own memory, which nothing but such a filter refuses. Then only a thread that is stopped can be read, by the thread that traces it.
+pub fn must_peek() -> bool {
+    #[cfg(test)]
+    if tests::PEEKS.get() {
+        return true;
+    }
+    static MUST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MUST.get_or_init(|| {
+        let (from, mut to) = (0x5ca1_ab1e_u64, 0_u64);
+        let len = size_of::<u64>();
+        let part = iovec { iov_base: (&raw const from).cast_mut().cast(), iov_len: len };
+        let into = iovec { iov_base: (&raw mut to).cast(), iov_len: len };
+        let got = unsafe { process_vm_readv(getpid(), &raw const into, 1, &raw const part, 1, 0) };
+        got != len as isize || to != from
+    })
+}
+
 /// Reads up to `buf.len()` bytes at `at`; fewer where the memory ends at a page boundary.
 fn read(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    if must_peek() { peek(tid, at, buf, false) } else { copy(tid, at, buf) }
+}
+
+/// As [`read`], for a text: what comes after its zero can be missing.
+fn read_text(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    if must_peek() { peek(tid, at, buf, true) } else { copy(tid, at, buf) }
+}
+
+/// Reads through `ptrace`, one word for each call. A thread that stops being readable in the middle gives an error and not the words
+/// until then, since these can be less than what is there. The kernel says ESRCH of a thread that was killed while it stood there, and
+/// the same of one that lives and that this thread may not peek at. Only the first one asks nothing more, so the second gives EPERM.
+fn peek(tid: i32, at: u64, buf: &mut [u8], is_text: bool) -> Result<usize, i32> {
+    const WORD: usize = size_of::<u64>();
+    let mut done = 0;
+    while done < buf.len() {
+        let from = at.checked_add(done as u64).ok_or(EFAULT)?;
+        // A word at such an address never lies on two pages.
+        let skip = from as usize % WORD;
+        let mut word = [0_u8; WORD];
+        // The function of the C library gives the word itself, which can look like an error.
+        if unsafe { syscall(SYS_ptrace, PTRACE_PEEKDATA as c_long, tid, from - skip as u64, word.as_mut_ptr()) } != 0 {
+            return match errno() {
+                EIO | EFAULT if done > 0 => Ok(done),
+                EIO | EFAULT => Err(EFAULT),
+                ESRCH if !is_killed(tid) && !is_ending(tid) => Err(EPERM),
+                error => Err(error),
+            };
+        }
+        let len = (WORD - skip).min(buf.len() - done);
+        let piece = &word[skip..skip + len];
+        buf[done..done + len].copy_from_slice(piece);
+        done += len;
+        if is_text && piece.contains(&0) {
+            break;
+        }
+    }
+    Ok(done)
+}
+
+/// Reads with one call, also while the thread runs.
+fn copy(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
     // The kernel does not split one remote piece, so each page is a piece of its own.
     let mut parts = [iovec { iov_base: std::ptr::null_mut(), iov_len: 0 }; 3];
     let (mut n, mut done) = (0, 0);
@@ -121,12 +180,12 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> 
 fn text_at(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
-    let mut got = read(tid, at, &mut b[..256])?;
+    let mut got = read_text(tid, at, &mut b[..256])?;
     let end = loop {
         match b[..got].iter().position(|c| *c == 0) {
             Some(i) => break i,
             None if got >= b.len() => return Err(EFAULT), // the kernel refuses it too: too long
-            None => match read(tid, at + got as u64, &mut b[got..])? {
+            None => match read_text(tid, at + got as u64, &mut b[got..])? {
                 0 => return Err(EFAULT),
                 n => got += n,
             },
@@ -1197,7 +1256,7 @@ fn text(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
     // Most are short.
     let mut len = 256;
     while all.len() <= 32 * PAGE {
-        let got = read(tid, at + all.len() as u64, &mut piece[..len])?;
+        let got = read_text(tid, at + all.len() as u64, &mut piece[..len])?;
         if let Some(end) = piece[..got].iter().position(|byte| *byte == 0) {
             all.extend_from_slice(&piece[..end]);
             return Ok(all);
@@ -1302,6 +1361,178 @@ mod tests {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
+
+    thread_local! {
+        /// Whether this thread reads as if the kernel refused it `process_vm_readv`.
+        pub static PEEKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A process with the memory that this one has now. It does nothing.
+    struct Copied(i32);
+
+    impl Copied {
+        fn new() -> Self {
+            match unsafe { fork() } {
+                0 => loop {
+                    unsafe { pause() };
+                },
+                pid => {
+                    assert!(pid > 0);
+                    Self(pid)
+                }
+            }
+        }
+
+        /// One that stands still, and that this thread traces.
+        fn stopped() -> Self {
+            let (one, mut status) = (Self::new(), 0);
+            unsafe {
+                assert_eq!(ptrace(PTRACE_SEIZE, one.0, 0, PTRACE_O_EXITKILL as c_ulong), 0);
+                assert_eq!(ptrace(PTRACE_INTERRUPT, one.0, 0, 0), 0);
+                assert_eq!(waitpid(one.0, &raw mut status, __WALL), one.0);
+            }
+            assert!(WIFSTOPPED(status));
+            one
+        }
+    }
+
+    impl Drop for Copied {
+        fn drop(&mut self) {
+            end(self.0);
+        }
+    }
+
+    /// Two pages with these bytes at their end and other ones before, and nothing mapped behind them.
+    struct Pages(*mut u8);
+
+    impl Pages {
+        const SIZE: usize = 2 * PAGE;
+
+        /// No byte is zero, and some words are -1, which the C library gives for an error too.
+        fn byte(at: usize) -> u8 {
+            if at / 8 % 5 == 0 { 0xff } else { (at * 7 % 251) as u8 + 1 }
+        }
+
+        fn new(last: &[u8]) -> Self {
+            let kind = MAP_PRIVATE | MAP_ANONYMOUS;
+            let at = unsafe { mmap(std::ptr::null_mut(), Self::SIZE + PAGE, PROT_READ | PROT_WRITE, kind, -1, 0) };
+            assert_ne!(at, MAP_FAILED);
+            let all = Self(at.cast());
+            for (byte, to) in unsafe { std::slice::from_raw_parts_mut(all.0, Self::SIZE) }.iter_mut().enumerate() {
+                *to = Self::byte(byte);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(last.as_ptr(), all.0.add(Self::SIZE - last.len()), last.len());
+                // Not given back, so that nothing else comes to lie there.
+                assert_eq!(mprotect(at.byte_add(Self::SIZE), PAGE, PROT_NONE), 0);
+                assert_eq!(madvise(at, Self::SIZE, MADV_DOFORK), 0);
+                assert_eq!(madvise(at.byte_add(Self::SIZE), PAGE, MADV_DONTFORK), 0);
+            }
+            all
+        }
+
+        /// The address of the byte that lies so many before the end.
+        fn before_end(&self, bytes: usize) -> u64 {
+            self.0 as u64 + (Self::SIZE - bytes) as u64
+        }
+    }
+
+    impl Drop for Pages {
+        fn drop(&mut self) {
+            assert_eq!(unsafe { munmap(self.0.cast(), Self::SIZE + PAGE) }, 0);
+        }
+    }
+
+    #[test]
+    fn a_peek_gives_what_one_read_gives_up_to_the_last_byte_of_the_memory() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"");
+        let one = Copied::stopped();
+        let (mut whole, mut short, mut none) = (0, 0, 0);
+        let places = (0..=40).chain([PAGE - 3, PAGE, PAGE + 5, Pages::SIZE - 3]);
+        for before in places {
+            for len in (1..=48).chain([PAGE, Pages::SIZE]) {
+                let there = len.min(before);
+                let must = if there == 0 { Err(EFAULT) } else { Ok(there) };
+                *[&mut whole, &mut short, &mut none][if there == len { 0 } else { usize::from(there == 0) + 1 }] += 1;
+                let (mut peeked, mut copied) = (vec![0; len], vec![0; len]);
+                assert_eq!(peek(one.0, pages.before_end(before), &mut peeked, false), must, "{before}, {len}");
+                let bytes: Vec<u8> = (Pages::SIZE - before..).take(there).map(Pages::byte).collect();
+                assert!(peeked[..there] == bytes, "{before}, {len}");
+                if !must_peek() {
+                    assert_eq!(copy(one.0, pages.before_end(before), &mut copied), must, "{before}, {len}");
+                    assert!(copied == peeked, "{before}, {len}");
+                }
+            }
+        }
+        assert!(whole > 0 && short > 0 && none > 0, "{whole}, {short}, {none}");
+    }
+
+    /// A path that lost its end would be a question about another file, and nobody would see that.
+    #[test]
+    fn a_text_whose_zero_is_the_last_byte_of_the_memory_is_read_whole() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        for peeks in [false, true] {
+            PEEKS.set(peeks);
+            for len in (0..=33).chain([255, 256, 257, 4094, 4095]) {
+                let text: Vec<u8> = (0..len).map(|at| b"/\xff\xff\xff\xff\xff\xff\xff\xffname"[at % 13]).collect();
+                let pages = Pages::new(&[&text[..], b"\0"].concat());
+                let one = Copied::stopped();
+                assert!(text_at(one.0, pages.before_end(len + 1)).as_ref() == Ok(&text), "{len} bytes, peeks {peeks}");
+                // What stands behind the zero does not count.
+                let (pages, one) = (Pages::new(&[&text[..], b"\0more"].concat()), drop(one));
+                let ((), one) = (one, Copied::stopped());
+                assert!(text_at(one.0, pages.before_end(len + 5)).as_ref() == Ok(&text), "{len} bytes, peeks {peeks}");
+            }
+            // The kernel refuses one with no zero at its end, and one that is longer than it takes.
+            let (pages, long) = (Pages::new(b"/no/end"), [&[b'n'; 4096][..], b"\0"].concat());
+            assert_eq!(text_at(Copied::stopped().0, pages.before_end(7)), Err(EFAULT), "peeks {peeks}");
+            let pages = Pages::new(&long);
+            assert_eq!(text_at(Copied::stopped().0, pages.before_end(4097)), Err(EFAULT), "peeks {peeks}");
+        }
+        PEEKS.set(false);
+    }
+
+    #[test]
+    fn a_process_that_dies_between_two_words_gives_an_error_and_not_the_words_until_then() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"");
+        let (mut whole, mut dead) = (0, 0);
+        for round in 0..150 {
+            let one = Copied::stopped();
+            let pid = one.0;
+            let (say, said) = std::sync::mpsc::channel();
+            let killer = std::thread::spawn(move || {
+                said.recv().unwrap();
+                let began = Instant::now();
+                while began.elapsed() < Duration::from_micros(round) {}
+                assert_eq!(unsafe { kill(pid, SIGKILL) }, 0);
+            });
+            say.send(()).unwrap();
+            match peek(pid, pages.before_end(Pages::SIZE), &mut [0; Pages::SIZE], false) {
+                Ok(Pages::SIZE) => whole += 1,
+                Err(ESRCH) => dead += 1,
+                other => panic!("{other:?} in round {round}"),
+            }
+            killer.join().unwrap();
+        }
+        assert!(dead > 0, "none died in time, {whole} were whole");
+    }
+
+    /// The kernel gives the same error for both. A dead one asks nothing more, and the other one goes on and asks.
+    #[test]
+    fn a_process_that_nobody_may_peek_at_is_not_taken_for_a_dead_one() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"");
+        let one = Copied::new();
+        let peeks = || peek(one.0, pages.before_end(8), &mut [0; 8], false);
+        assert_eq!(peeks(), Err(EPERM));
+        assert_eq!(unsafe { kill(one.0, SIGKILL) }, 0);
+        while !is_dead(one.0) {
+            std::thread::yield_now();
+        }
+        assert_eq!(peeks(), Err(ESRCH));
+    }
 
     /// The fine clock says nothing of that: the one of the files was up to 20 ms behind it on a busy machine, with ticks of 1 ms.
     #[test]
