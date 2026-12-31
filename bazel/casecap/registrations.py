@@ -25,13 +25,17 @@ def json_object(blob):
     return value
 
 
-class UnresolvedCallbacks(str):
-    """An UNKNOWN for callbacks the check cannot resolve. The action check decides whether it fails."""
+class Unknown(str):
+    """An UNKNOWN about the named targets. The action check decides whether it fails."""
 
-    def __new__(cls, message, target):
+    def __new__(cls, message, *targets):
         finding = super().__new__(cls, message)
-        finding.target = target
+        finding.targets = frozenset(targets)
         return finding
+
+
+class UnresolvedCallbacks(Unknown):
+    """An UNKNOWN for callbacks the check cannot resolve."""
 
 
 def repo_path(value):

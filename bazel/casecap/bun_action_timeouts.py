@@ -21,7 +21,7 @@ from casecap.bun_timeouts import (
 from casecap.capture_bun_registrations import GLOBAL_LAUNCH_INPUTS
 from casecap.graph import EXCEPTIONS, read_rows
 from casecap.registrations import (
-    UnresolvedCallbacks, compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity,
+    Unknown, compare_target, milliseconds, read_bundle, source_positions, source_site, workflow_identity,
 )
 
 CHECKER = Path(__file__).resolve().parent
@@ -34,8 +34,8 @@ VALUE_FLAGS = frozenset((
 ))
 _RECEIPT_DRIVER = "bazel/casecap/capture_bun_registrations.py"
 _RECORDER_PATHS = ("bazel/bun/registration-mode.sh", "bazel/bun/registrations.ts")
-# The packages where an UNKNOWN for unresolved callbacks fails the action check. Elsewhere it is a notice.
-UNRESOLVED_CALLBACK_PACKAGES = "bazel/casecap/unresolved-callback-packages.txt"
+# The packages where an UNKNOWN fails the action check. Elsewhere it is a notice.
+UNKNOWN_FAILS_PACKAGES = "bazel/casecap/unknown-fails-packages.txt"
 _PACKAGE_PATH = re.compile(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*")
 _FIXTURE_HOOK_BOUNDS = {
     ("packages/activity/server/surfaces/overview/deploys.test.ts", None, ("beforeAll",)): 20_000,
@@ -196,7 +196,7 @@ def graph_commands(graph, files, problems, *, unresolved=None, side=""):
         except (ValueError, KeyError, IndexError) as error:
             if unresolved is not None:
                 unresolved.add(label)
-            problems.append(f"UNKNOWN: {side}{label}: {error}")
+            problems.append(Unknown(f"UNKNOWN: {side}{label}: {error}", label))
 
 
 def read_caps(text, targets):
@@ -660,7 +660,7 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
         try:
             thresholds[target] = action_defaults(receipt, command, preloads, before_ids, scanned, graph=base_graph)
         except ValueError as error:
-            yield f"UNKNOWN: base {target}: {error}"
+            yield Unknown(f"UNKNOWN: base {target}: {error}", target)
     for target, receipt in head.items():
         command, preloads = new_launches[target]
         try:
@@ -698,12 +698,22 @@ def runtime_findings(receipts, before_sources, after_sources, scanned, *, graphs
                         proof.append(proved)
                     affected = ownership_impact((old_launch, new_launches[target]), declared,
                                                 ownership_sources, changed_inputs, launch_changed)
-                yield from compare_target(prior, receipt, threshold, hook_grants=hook_grants,
-                                          case_caps=head_caps, prior_hook_grants=prior_hook_grants,
-                                          prior_case_caps=prior_caps, unchanged_sources=unchanged_sources,
-                                          literal_sites=proof, affected=affected)
+                yield from target_findings(target, compare_target(
+                    prior, receipt, threshold, hook_grants=hook_grants, case_caps=head_caps,
+                    prior_hook_grants=prior_hook_grants, prior_case_caps=prior_caps,
+                    unchanged_sources=unchanged_sources, literal_sites=proof, affected=affected))
         except ValueError as error:
-            yield str(error) if str(error).startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {error}"
+            message = str(error)
+            yield Unknown(message if message.startswith("UNKNOWN:") else f"UNKNOWN: head {target}: {message}", target)
+
+
+def target_findings(target, findings):
+    """Mark each UNKNOWN from comparing one target as about that target; a definite finding stays as it is."""
+    for finding in findings:
+        if isinstance(finding, Unknown) or not finding.startswith("UNKNOWN:"):
+            yield finding
+        else:
+            yield Unknown(finding, target)
 
 
 def receipt_packages():
@@ -724,22 +734,22 @@ def runtime_targets(targets, packages):
     return {target for target in targets if packages is None or target_package(target) in packages}
 
 
-def unresolved_callback_packages(revisions, tracked):
-    """The packages where an UNKNOWN for unresolved callbacks fails: those listed at either revision.
+def unknown_fails_packages(revisions, tracked):
+    """The packages where an UNKNOWN fails: those listed at either revision.
 
     A change can add its own package to the list. It cannot remove one, because the list at the
     base still applies to that change. A listed path covers the Bazel packages below it."""
     packages = set()
     for revision, paths in zip(revisions, tracked, strict=True):
-        if UNRESOLVED_CALLBACK_PACKAGES not in paths:
+        if UNKNOWN_FAILS_PACKAGES not in paths:
             continue
-        text = git_files(revision, {UNRESOLVED_CALLBACK_PACKAGES})[UNRESOLVED_CALLBACK_PACKAGES]
+        text = git_files(revision, {UNKNOWN_FAILS_PACKAGES})[UNKNOWN_FAILS_PACKAGES]
         for number, line in enumerate(text.splitlines(), 1):
             package = line.strip()
             if not package or package.startswith("#"):
                 continue
             if not _PACKAGE_PATH.fullmatch(package):
-                raise ValueError(f"{revision}:{UNRESOLVED_CALLBACK_PACKAGES}:{number}: "
+                raise ValueError(f"{revision}:{UNKNOWN_FAILS_PACKAGES}:{number}: "
                                  f"expected a package path, got {package!r}")
             packages.add(package)
     return packages
@@ -760,9 +770,22 @@ def launch_inputs(graph, files, problems, side):
     return commands, unknown
 
 
+def route_findings(findings, enforced, problems, notices):
+    """Send each finding to `problems`, or to `notices` when it is an UNKNOWN whose targets all lie
+    outside the `enforced` packages. A timeout that rose, an UNKNOWN that names no target and an
+    UNKNOWN of the run itself always fail."""
+    for finding in findings:
+        if (notices is not None and enforced is not None and isinstance(finding, Unknown) and finding.targets
+                and not any(enforced_package(target_package(target), enforced) for target in finding.targets)):
+            notices.append(finding)
+        else:
+            problems.append(finding)
+
+
 def check(graph, base, previous_graph, problems, notices=None):
-    """Append failing findings to `problems`. With a `notices` list, an UNKNOWN for unresolved
-    callbacks outside the listed packages goes there instead and does not fail the check."""
+    """Append failing findings to `problems`. With a `notices` list, an UNKNOWN about targets
+    outside the listed packages goes there instead and does not fail the check."""
+    findings, enforced = [], None
     try:
         if not base or previous_graph is None:
             raise ValueError("the trusted base or its Bun rule graph is missing")
@@ -772,16 +795,16 @@ def check(graph, base, previous_graph, problems, notices=None):
 
         revisions = base, "HEAD"
         tracked = tuple(tracked_files(revision) for revision in revisions)
-        enforced = unresolved_callback_packages(revisions, tracked)
+        enforced = unknown_fails_packages(revisions, tracked)
         manifests = {"package.json", "test-case-exceptions.tsv", "bunfig.toml"}
         old, head = (
             shaped_manifests(git_files(revision, {path for path in paths if PurePosixPath(path).name in manifests},
-                                       problems), problems, f"{revision}:")
+                                       findings), findings, f"{revision}:")
             for revision, paths in zip(revisions, tracked, strict=True)
         )
         graphs = previous_graph, graph
-        before_commands, unresolved_base = launch_inputs(previous_graph, old, problems, "base")
-        after_commands, unresolved_head = launch_inputs(graph, head, problems, "head")
+        before_commands, unresolved_base = launch_inputs(previous_graph, old, findings, "base")
+        after_commands, unresolved_head = launch_inputs(graph, head, findings, "head")
         for target, (_, words) in after_commands.items():
             if target in unresolved_base:
                 continue
@@ -789,10 +812,10 @@ def check(graph, base, previous_graph, problems, notices=None):
                 before = command_timeout(before_commands.get(target, ("", ()))[1], enforce=False)
                 after = command_timeout(words, runtime=True)
             except ValueError as error:
-                problems.append(f"{target}: {error}")
+                findings.append(f"{target}: {error}")
                 continue
             if after > before:
-                problems.append(f"{target}: --timeout rose from {before} to {after} ms")
+                findings.append(f"{target}: --timeout rose from {before} to {after} ms")
 
         packages = receipt_packages()
         selected = (runtime_targets(commands.keys() | unknown, packages) for commands, unknown in (
@@ -821,7 +844,7 @@ def check(graph, base, previous_graph, problems, notices=None):
             sources.update(path for _, preloads in launch.values() for path in preloads)
             launches.append(launch)
         for revision, paths, files in zip(revisions, tracked, (old, head), strict=True):
-            files.update(git_files(revision, sources & paths, problems))
+            files.update(git_files(revision, sources & paths, findings))
         inputs, before_ids, after_ids = syntax_inputs(tracked[0], old, head, positions=positions)
         compiler = timeout_compiler() if inputs else None
         scanned = parse_sources(inputs, compiler) if inputs else {}
@@ -833,20 +856,16 @@ def check(graph, base, previous_graph, problems, notices=None):
         changed_paths = set(map(os.fsdecode, subprocess.check_output(
             ["git", "diff", "--name-only", "--no-renames", "-z", *revisions, "--"],
         ).rstrip(b"\0").split(b"\0"))) - {""}
-        for finding in runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
-                                        scanned, graphs=graphs, caps=caps, changed_paths=changed_paths,
-                                        ownership_sources=ownership_sources):
-            if (notices is not None and isinstance(finding, UnresolvedCallbacks)
-                    and not enforced_package(target_package(finding.target), enforced)):
-                notices.append(finding)
-            else:
-                problems.append(finding)
+        findings.extend(runtime_findings(receipts, (before_ids, launches[0]), (after_ids, launches[1]),
+                                         scanned, graphs=graphs, caps=caps, changed_paths=changed_paths,
+                                         ownership_sources=ownership_sources))
         if packages is not None:
             print(f"Bun registrations: runtime capture scoped to {len(packages)} touched packages")
         print(f"Bun registrations: compared {len(receipts[0])} base and {len(receipts[1])} head receipts")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         message = str(error)
-        problems.append(message if message.startswith("UNKNOWN:") else f"UNKNOWN: {message}")
+        findings.append(message if message.startswith("UNKNOWN:") else f"UNKNOWN: {message}")
+    route_findings(findings, enforced, problems, notices)
 
 
 def read_rules(path):
@@ -860,27 +879,33 @@ def command_text(message):
     return message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def notice_package(notice):
+    return ", ".join(sorted({target_package(target) for target in notice.targets}))
+
+
 def report_notices(notices):
     """Print each finding the check does not enforce, and count them per package."""
     if not notices:
         return
-    packages = Counter(target_package(notice.target) for notice in notices)
+    packages = Counter(notice_package(notice) for notice in notices)
     for notice in notices:
-        print(f"::notice::Bun action budget (not enforced in {target_package(notice.target)}): "
-              f"{command_text(notice)}")
+        print(f"::notice::Bun action budget (not enforced in {notice_package(notice)}): {command_text(notice)}")
     counts = ", ".join(f"{package} {count}" for package, count in sorted(packages.items()))
-    print(f"Bun action budget: {len(notices)} unresolved callback notices outside the packages in "
-          f"{UNRESOLVED_CALLBACK_PACKAGES}, which do not fail this check: {counts}")
+    one = len(notices) == 1
+    print(f"Bun action budget: {len(notices)} UNKNOWN {'notice' if one else 'notices'} outside the packages in "
+          f"{UNKNOWN_FAILS_PACKAGES}, which {'does' if one else 'do'} not fail this check: {counts}")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary:
         return
     rows = "".join(f"| {html.escape(package)} | {count} |\n" for package, count in sorted(packages.items()))
     items = "".join(f"- {html.escape(notice)}\n" for notice in notices)
+    these = ("This finding in another package does not" if one
+             else f"These {len(notices)} findings in other packages do not")
     with open(summary, "a", encoding="utf-8") as stream:
         stream.write(
             "### Bun action budget notices\n\n"
-            f"Unresolved Bun callbacks fail this check only in the packages listed in "
-            f"`{UNRESOLVED_CALLBACK_PACKAGES}`. These {len(notices)} findings in other packages do not.\n\n"
+            f"An UNKNOWN fails this check only in the packages listed in `{UNKNOWN_FAILS_PACKAGES}`. "
+            f"{these}. A timeout that rose fails in every package.\n\n"
             f"| Package | Notices |\n| --- | ---: |\n{rows}\n"
             f"<details><summary>Notices</summary>\n\n{items}\n</details>\n\n"
         )

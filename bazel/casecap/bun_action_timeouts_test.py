@@ -16,14 +16,14 @@ from uuid import uuid4
 
 from bazel_patterns import RuleGraph
 from casecap.bun_action_timeouts import (
-    UNRESOLVED_CALLBACK_PACKAGES, OwnershipSources, action_defaults, check, command_timeout, enforced_package,
-    fixture_hook_grants, graph_commands, parse_sources, runtime_findings, syntax_inputs,
-    unresolved_callback_packages,
+    UNKNOWN_FAILS_PACKAGES, OwnershipSources, action_defaults, check, command_timeout, enforced_package,
+    fixture_hook_grants, graph_commands, parse_sources, route_findings, runtime_findings, syntax_inputs,
+    target_findings, unknown_fails_packages,
 )
 from casecap.bun_action_timeouts import main as action_main
 from casecap.bun_timeouts import tracked_files
 from casecap.capture_bun_registrations_test import write_build_events
-from casecap.registrations import UnresolvedCallbacks, compare_target, source_positions, valid_receipt
+from casecap.registrations import Unknown, UnresolvedCallbacks, compare_target, source_positions, valid_receipt
 
 
 _DEPLOYS_PATH = "packages/activity/server/surfaces/overview/deploys.test.ts"
@@ -569,6 +569,7 @@ class BunActionTimeoutTest(TestCase):
                                    include_helper=include_helper)
                 self.assertEqual(len(findings), 1, findings)
                 self.assertTrue(findings[0].startswith(f"UNKNOWN: head {target}:"))
+                self.assertEqual(findings[0].targets, {target})
         later = helper_source.replace("  setDefaultTimeout(bound);\n", "").replace(
             "  beforeEach(() => { marker = 1; });", "  beforeEach(() => { marker = 1; });\n  setDefaultTimeout(bound);")
         reordered = deepcopy(observed)
@@ -587,6 +588,19 @@ class BunActionTimeoutTest(TestCase):
         findings = compare(competing, helper_source, current)
         self.assertEqual(len(findings), 1, findings)
         self.assertTrue(findings[0].startswith(f"UNKNOWN: head {target}:"))
+        self.assertEqual(findings[0].targets, {target})
+
+        # The same competing setter on the base side is an UNKNOWN about this target too.
+        prior, head = {target: current}, {target: deepcopy(observed)}
+        inputs, old_ids, new_ids = syntax_inputs(
+            (entry, helper), {entry: competing, helper: helper_source}, {entry: test_source, helper: helper_source},
+            positions=source_positions(prior, head))
+        launch = {target: (("pkg", args), ())}
+        findings = list(runtime_findings((prior, head), (old_ids, launch), (new_ids, launch), self.parse(inputs),
+                                         graphs=(phase_graph(True), phase_graph(True))))
+        base_unknowns = [finding for finding in findings if finding.startswith(f"UNKNOWN: base {target}:")]
+        self.assertEqual(len(base_unknowns), 1, findings)
+        self.assertEqual(base_unknowns[0].targets, {target})
 
     def test_resolved_launch_does_not_prove_an_elevated_callbacks_ownership(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"
@@ -791,6 +805,8 @@ class BunActionTimeoutTest(TestCase):
                                          self.parse(inputs), graphs=(graph, graph)))
         self.assertEqual(len(findings), 1, findings)
         self.assertIn(f"UNKNOWN: {target}: cannot match the above-default Bun timeouts", findings[0])
+        self.assertIsInstance(findings[0], Unknown)
+        self.assertEqual(findings[0].targets, {target})
 
     def test_same_literal_text_in_distinct_scopes_keeps_its_own_budget(self):
         target, entry = "//pkg:test", "pkg/phase.test.ts"
@@ -1342,9 +1358,9 @@ class BunActionTimeoutTest(TestCase):
                 commit({**recorder, "bazel/casecap/bun_timeouts.py": "", "bazel/test-case-exceptions.tsv": "",
                         **{entry: source("initial") for _, entry in targets.values()}})
                 for number, (base_list, head_list) in enumerate(runs):
-                    base = commit({UNRESOLVED_CALLBACK_PACKAGES: base_list,
+                    base = commit({UNKNOWN_FAILS_PACKAGES: base_list,
                                    **{entry: source(f"base {number}") for _, entry in targets.values()}})
-                    commit({UNRESOLVED_CALLBACK_PACKAGES: head_list,
+                    commit({UNKNOWN_FAILS_PACKAGES: head_list,
                             **{entry: source(f"head {number}") for _, entry in targets.values()}})
                     bundle = Path(directory, f"receipts-{number}")
                     bundle.mkdir()
@@ -1370,7 +1386,7 @@ class BunActionTimeoutTest(TestCase):
         return results
 
     def test_unresolved_callbacks_fail_only_in_the_listed_packages(self):
-        listed = "# Packages whose unresolved callbacks fail.\npackages/activity\n"
+        listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
         unlisted = "# No package.\n"
         finding = ("UNKNOWN: //{package}:test: indistinguishable Bun callbacks in {package}/phase.test.ts have "
                    "unequal or above-default timeouts and their inputs changed.")
@@ -1388,7 +1404,7 @@ class BunActionTimeoutTest(TestCase):
                 self.assertEqual(errors, [f"::error::Bun action budget: {finding}" for finding in findings])
                 if enforced is None:
                     self.assertTrue(status)
-                    self.assertEqual(findings, [f"UNKNOWN: HEAD:{UNRESOLVED_CALLBACK_PACKAGES}:2: expected a package "
+                    self.assertEqual(findings, [f"UNKNOWN: HEAD:{UNKNOWN_FAILS_PACKAGES}:2: expected a package "
                                                 "path, got 'packages/activity # converted'"])
                     self.assertEqual((notices, summary), ([], ""))
                     continue
@@ -1405,11 +1421,15 @@ class BunActionTimeoutTest(TestCase):
                     self.assertIn(f"| {package} | 1 |\n", summary)
                     self.assertIn(f"- {finding.format(package=package)}", summary)
                 counts = ", ".join(f"{package} 1" for package in unenforced)
-                self.assertIn(f"Bun action budget: {len(unenforced)} unresolved callback notices outside the packages "
-                              f"in {UNRESOLVED_CALLBACK_PACKAGES}, which do not fail this check: {counts}", lines)
+                one = len(unenforced) == 1
+                self.assertIn(f"Bun action budget: {len(unenforced)} UNKNOWN {'notice' if one else 'notices'} outside "
+                              f"the packages in {UNKNOWN_FAILS_PACKAGES}, which {'does' if one else 'do'} not fail "
+                              f"this check: {counts}", lines)
+                self.assertIn("This finding in another package does not." if one
+                              else f"These {len(unenforced)} findings in other packages do not.", summary)
 
     def test_the_package_list_is_read_from_both_revisions(self):
-        listed = "# Packages whose unresolved callbacks fail.\npackages/activity\n"
+        listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
         unlisted = "# No package.\n"
         cases = (
             ("listed at both revisions", (listed, listed), {"packages/activity"}),
@@ -1426,7 +1446,7 @@ class BunActionTimeoutTest(TestCase):
                    ("base", (listed + "packages/activity/\n", None), 3))
         with TemporaryDirectory(dir=os.environ.get("TEST_TMPDIR")) as directory, contextlib.chdir(directory):
             subprocess.run(["git", "init", "-q", "--template="], check=True)
-            path = Path(UNRESOLVED_CALLBACK_PACKAGES)
+            path = Path(UNKNOWN_FAILS_PACKAGES)
             path.parent.mkdir(parents=True)
             trees = {}
             for text in {text for _, lists, *_ in (*cases, *invalid) for text in lists}:
@@ -1440,14 +1460,14 @@ class BunActionTimeoutTest(TestCase):
 
             def packages(base_list, head_list):
                 revisions = trees[base_list], trees[head_list]
-                return unresolved_callback_packages(revisions, tuple(tracked[tree] for tree in revisions))
+                return unknown_fails_packages(revisions, tuple(tracked[tree] for tree in revisions))
 
             for shape, lists, expected in cases:
                 with self.subTest(shape=shape):
                     self.assertEqual(packages(*lists), expected)
             for side, lists, line in invalid:
                 with self.subTest(side=side, line=line), self.assertRaisesRegex(
-                        ValueError, f"^{trees[lists[side == 'head']]}:{UNRESOLVED_CALLBACK_PACKAGES}:{line}: "
+                        ValueError, f"^{trees[lists[side == 'head']]}:{UNKNOWN_FAILS_PACKAGES}:{line}: "
                                     "expected a package path"):
                     packages(*lists)
 
@@ -1457,6 +1477,57 @@ class BunActionTimeoutTest(TestCase):
         self.assertFalse(enforced_package("packages/activity-web", enforced))
         self.assertFalse(enforced_package("packages", enforced))
         self.assertFalse(enforced_package("packages/other", enforced))
+
+    def test_unknown_findings_outside_the_listed_packages_are_notices(self):
+        enforced = {"packages/activity"}
+        outside = Unknown("UNKNOWN: base //packages/pi-legion:bun_test: Bun default setters differ",
+                          "//packages/pi-legion:bun_test")
+        callbacks = UnresolvedCallbacks("UNKNOWN: //packages/dispatch:test: indistinguishable Bun callbacks",
+                                        "//packages/dispatch:test")
+        failing = {
+            "an UNKNOWN in a listed package": Unknown("UNKNOWN: head //packages/activity:bun_test: no registrations",
+                                                      "//packages/activity:bun_test"),
+            "an UNKNOWN in a package below a listed one": Unknown("UNKNOWN: //packages/activity/web:test: x",
+                                                                  "//packages/activity/web:test"),
+            "an UNKNOWN about a listed and an unlisted package": Unknown(
+                "UNKNOWN: two targets", "//packages/activity:bun_test", "//packages/pi-legion:bun_test"),
+            "an UNKNOWN that names no target": Unknown("UNKNOWN: no target"),
+            "an UNKNOWN of the run itself": "UNKNOWN: invalid Bun registration receipt manifest",
+            "a launch timeout that rose": "//packages/pi-legion:bun_test: --timeout rose from 5000 to 6000 ms",
+            "an inherited default that rose": (
+                "//packages/pi-legion:bun_test: inherited Bun default rose from 5000 to 6000 ms"),
+            "a case budget above its allowance": "//packages/pi-legion:bun_test: Bun row budget 1 is 20000 ms, above",
+        }
+        for shape, finding in failing.items():
+            with self.subTest(shape=shape):
+                problems, notices = [], []
+                route_findings([outside, finding, callbacks], enforced, problems, notices)
+                self.assertEqual((problems, notices), ([finding], [outside, callbacks]))
+        with self.subTest(shape="no notices list"):
+            problems = []
+            route_findings([outside, callbacks], enforced, problems, None)
+            self.assertEqual(problems, [outside, callbacks])
+        with self.subTest(shape="the list was not read"):
+            problems, notices = [], []
+            route_findings([outside, callbacks], None, problems, notices)
+            self.assertEqual((problems, notices), ([outside, callbacks], []))
+
+        target = "//packages/pi-legion:bun_test"
+        marked = list(target_findings(target, ["UNKNOWN: missing base registrations for x", callbacks,
+                                               f"{target}: Bun row budget 1 is 20000 ms, above the base allowance"]))
+        self.assertIsInstance(marked[0], Unknown)
+        self.assertEqual(marked[0].targets, {target})
+        self.assertIs(marked[1], callbacks)
+        self.assertNotIsInstance(marked[2], Unknown)
+
+        problems = []
+        broken = RuleGraph([json.dumps({"type": "RULE", "rule": {
+            "name": "//pkg:broken", "ruleClass": "sh_test", "attribute": [
+                {"name": "args", "stringListValue": ["--junit"]}]}})])
+        self.assertEqual(list(graph_commands(broken, {}, problems, side="head ")), [])
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIsInstance(problems[0], Unknown)
+        self.assertEqual(problems[0].targets, {"//pkg:broken"})
 
     def skip_if_findings(self, *cases, entry="pkg/phase.test.ts"):
         """Compare one action per case, given as `sources` and receipt `rows` (title, site, budget) per side, with
