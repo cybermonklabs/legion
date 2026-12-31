@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
 	"testing"
 	"time"
@@ -341,6 +342,65 @@ func TestOwnerPlanGroupSurvivesTheMountedWorkflowRead(t *testing.T) {
 		f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if snapshot.Issue != f.Issue.Key || snapshot.Plan == nil || snapshot.Plan.ID != id || snapshot.Plan.Group != "owner" {
 		t.Fatalf("workflow did not return the selected owner-group plan %s of %s: %+v", id, f.Issue.Key, snapshot.Plan)
+	}
+}
+
+func TestTheDaemonsDefaultPlanPassesOverAnOwnerPlanThatStartedNoWork(t *testing.T) {
+	t.Parallel()
+	type planFields struct {
+		Source  string `json:"source"`
+		Group   string `json:"plan_group"`
+		Version *int   `json:"version"`
+		Tasks   []struct {
+			ID      string `json:"id"`
+			BlockID string `json:"block_id"`
+		} `json:"tasks"`
+	}
+	for _, arm := range []struct {
+		name, group, source string
+		started             bool
+	}{
+		{name: "default", group: "default", source: "default"},
+		{name: "owner", group: "owner", source: "owner"},
+		{name: "started", group: "default", source: "owner", started: true},
+	} {
+		t.Run(arm.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewTaskWorkflowRig(t)
+			doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", ":::plan_task{#build}\nBuild the change.\n:::\n")
+			path := "/plans/" + uuid.NewString()
+			owner := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "select the owner's plan before the default steps",
+				f.Call(t, http.MethodPut, path, f.Daemon, map[string]any{
+					"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1,
+					"plan_group": "owner", "tasks": []map[string]any{{"id": "build", "role": "implementer", "merges": false}},
+				}), http.StatusOK))
+			if arm.started {
+				if len(owner.Tasks) != 1 || owner.Tasks[0].BlockID == "" {
+					t.Fatalf("the owner's plan holds the tasks %+v, want build with its block", owner.Tasks)
+				}
+				apitest.WantStatus(t, "take the owner's task", f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(owner.Tasks[0].BlockID)+"/take", f.Daemon,
+					apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), f.Revision(t, "build"))), http.StatusOK)
+			}
+			written := apitest.DecodeBody[planFields](t, apitest.WantStatus(t, "write the default steps of the group "+arm.group,
+				f.Call(t, http.MethodPut, path, f.Daemon, map[string]any{
+					"source": "default", "generation": 1, "plan_group": arm.group, "tasks": []map[string]any{apitest.JoinedTask()},
+				}), http.StatusOK))
+			read := apitest.DecodeBody[struct {
+				Plan *planFields `json:"plan"`
+			}](t, apitest.WantStatus(t, "read the selected plan as a person",
+				f.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+			wantGroup, wantVersion := arm.group, 0
+			if arm.source == "owner" {
+				wantGroup, wantVersion = "owner", 1
+			}
+			for _, plan := range []*planFields{&written, read.Plan} {
+				if plan == nil || plan.Source != arm.source || plan.Group != wantGroup || (plan.Version == nil) != (wantVersion == 0) ||
+					plan.Version != nil && *plan.Version != wantVersion {
+					t.Fatalf("after the default steps of the group %s, the plan is %+v; want the source %s, the group %s and the version %d",
+						arm.group, plan, arm.source, wantGroup, wantVersion)
+				}
+			}
+		})
 	}
 }
 
