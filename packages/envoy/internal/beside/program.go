@@ -203,9 +203,11 @@ type link struct {
 
 	// changing is held for one registration or change at a time, mu for the fields.
 	changing sync.Mutex
-	mu       sync.Mutex
-	asked    asked
-	trouble  error
+	// wanting is since when the session does not have its role.
+	wanting time.Time
+	mu      sync.Mutex
+	asked   asked
+	trouble error
 }
 
 func (l *link) connection(up bool, err error) {
