@@ -754,12 +754,15 @@ impl<'a> Engine<'a> {
         questions: Vec<Question>,
     ) -> Result<Vec<(Question, Option<Answer>)>> {
         let since = self.begin_looks()?.back_to(then, at);
-        let as_read = |question: Question| {
+        // Each answer is read before anybody asks whether it changed: a write between a look and the read is in the answer, and only
+        // a look from after the read shows it ([`World::since`]). All are read first, so that one look at a directory serves all.
+        let read = |question: Question| (self.world.answer(&question), question);
+        let read: Vec<_> = questions.into_iter().map(read).collect();
+        let as_read = |(answer, question): (Option<Answer>, Question)| {
             let is_same = self.world.since(&question, since, false) == Since::Same;
-            let answer = if is_same { self.world.answer(&question) } else { None };
-            (question, answer)
+            (question, answer.filter(|_| is_same))
         };
-        Ok(questions.into_iter().map(as_read).collect())
+        Ok(read.into_iter().map(as_read).collect())
     }
 
     /// Whether each of these questions still has this answer.
