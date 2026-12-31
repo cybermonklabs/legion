@@ -38,6 +38,7 @@ import { freeze, owned } from "./host-records-codex-process";
 import { cutCommand } from "./host-records-cut-command";
 import { Host, type Rig } from "./host-records-host";
 import { ListenerGate } from "./host-records-listener-gate";
+import { roleMoves } from "./host-records-role-moves";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Model } from "./host-records-model";
@@ -1274,6 +1275,30 @@ export class Scenarios {
             (of, words) => this.shown(of, words)
           );
           break;
+        case "role-moves": {
+          const gate = await ListenerGate.open(this.rig.listener, host.dir);
+          try {
+            await host.kill();
+            host.listener = gate.url;
+            await host.start(true);
+            await roleMoves({
+              relay: this.relay,
+              gate,
+              session: host.id,
+              dir: host.dir,
+              takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+              asksFor: (role) => host.promptStarted(`HOST-RECORDS-ROLE:${role}`),
+              shown: (words) => this.shown(host, words),
+              rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+              requests: () => this.model.requests,
+              leave: () => host.kill(),
+              comeBack: () => host.start(true),
+            });
+          } finally {
+            gate.close();
+          }
+          break;
+        }
         case "unsubscribe-refused-at-the-kill":
         case "unsubscribed-by-a-person":
         case "unsubscribed-in-the-other-spelling":

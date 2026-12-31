@@ -134,10 +134,10 @@ export async function claudeLateQuote(
   const carried = late.filter(({ wasCarried }) => wasCarried === true);
   assert(
     carried.every(
-      ({ turnsOfTheLatePrompt, latePromptLines }) =>
-        turnsOfTheLatePrompt === 0 && latePromptLines.length === 0
+      ({ turnsOfTheLatePrompt, latePromptLines, timesInTheLastRequest }) =>
+        turnsOfTheLatePrompt <= 1 && latePromptLines.length === 0 && timesInTheLastRequest === 1
     ),
-    `A prompt that quotes what the agent has read started a turn or showed: ${JSON.stringify(rounds)}`
+    `The agent read a message again in the plugin's late prompt: ${JSON.stringify(rounds)}`
   );
   if (refused.length > 0) throw new Refusal(refused.join("; "));
   if (late.some(({ latePrompt }) => latePrompt.length === 0))

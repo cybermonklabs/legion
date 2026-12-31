@@ -100,6 +100,8 @@ import {
   removedRecords,
   silentRecords,
 } from "./host-records-unanswered-records";
+import { ListenerGate } from "./host-records-listener-gate";
+import { roleMoves } from "./host-records-role-moves";
 import { unsubscribedByAPerson, unsubscribedInTheOtherSpelling } from "./host-records-unsubscribe";
 
 export type CodexContext = {
@@ -1164,6 +1166,37 @@ export class CodexScenarios {
               return rows;
             }
           );
+          break;
+        }
+        case "follows/role-moves": {
+          const host = await this.started(dir);
+          const gate = await ListenerGate.open(this.rig.listener, host.dir, {
+            host: "127.0.0.31",
+            port: Number(new URL(this.rig.listener).port),
+          });
+          try {
+            await host.kill();
+            host.reachListenerBy(gate.url);
+            await host.resume();
+            await roleMoves({
+              relay: this.relay,
+              gate,
+              session: host.id,
+              dir: host.dir,
+              takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+              asksFor: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`, false),
+              shown: async (words) => {
+                await this.shown(host, words);
+                await host.idle();
+              },
+              rows: async (words) => host.shown(words).length,
+              requests: () => this.model.requests,
+              leave: () => host.kill(),
+              comeBack: () => host.resume(),
+            });
+          } finally {
+            gate.close();
+          }
           break;
         }
         case "follows/unsubscribed-by-a-person":

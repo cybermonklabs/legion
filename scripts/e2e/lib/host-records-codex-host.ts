@@ -248,11 +248,15 @@ export class CodexHost {
     this.writeEnvoyConfig(this.rig.dispatch);
     writeFileSync(this.machineTokenFile, "host-records-proof-placeholder", { mode: 0o600 });
   }
-  private writeEnvoyConfig(dispatch: string): void {
+  /** Sends the host's calls of the listener by the route at `url` from its next start on. */
+  reachListenerBy(url: string): void {
+    this.writeEnvoyConfig(this.rig.dispatch, url);
+  }
+  private writeEnvoyConfig(dispatch: string, listener = this.rig.listener): void {
     writeFileSync(
       join(this.home, ".config", "legion", "envoy.json"),
       JSON.stringify({
-        envoy: { enabled: true, url: this.rig.listener, natsUrls: [this.natsUrl] },
+        envoy: { enabled: true, url: listener, natsUrls: [this.natsUrl] },
         dispatch: { enabled: true, serverUrl: dispatch },
       }),
       { mode: 0o600 }
