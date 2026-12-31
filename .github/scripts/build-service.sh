@@ -71,7 +71,8 @@ sign_in() {
   local audience github federated as access name endpoint host from=endpoint resolver address answers line
   [[ ! -s $dir/resolver ]] || from=buildbarn-endpoint
   # The provider's condition, in agent-infra where no pull request of this repository can edit it,
-  # admits this repository's runs on GitHub-hosted runners.
+  # admits a GitHub-hosted job of any of this owner's repositories on a pull_request, push or
+  # workflow_dispatch event, and only when the job names the build-service environment.
   audience=//iam.googleapis.com/$provider
   github=$(curl -fsS --retry 3 --max-time 30 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
     "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$(jq -rn --arg a "$audience" '$a | @uri')" | jq -er .value)
