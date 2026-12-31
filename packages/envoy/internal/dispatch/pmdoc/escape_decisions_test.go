@@ -386,7 +386,9 @@ func TestEachInputOfAnEscapeSearchChangesItsKey(t *testing.T) {
 	}, func(c *escapeKeyCase, core reflect.Value) { c.nodes[1].Attrs.Core = core.Interface().(ImageAttrs) })...)
 	changes = append(changes, attrChanges(t, "a mark's Core", func(c *escapeKeyCase) reflect.Value {
 		return reflect.ValueOf(c.nodes[2].Marks[0].Attrs.Core)
-	}, func(c *escapeKeyCase, core reflect.Value) { c.nodes[2].Marks[0].Attrs.Core = core.Interface().(LinkAttrs) })...)
+	}, func(c *escapeKeyCase, core reflect.Value) {
+		c.nodes[2].Marks[0].Attrs.Core = core.Interface().(LinkAttrs)
+	})...)
 
 	named := map[string]bool{}
 	for _, change := range changes {
