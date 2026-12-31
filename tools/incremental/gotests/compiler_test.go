@@ -32,12 +32,12 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	needsCompiler(t)
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
-	for _, name := range []string{"bin", "early", "include", "lib", "module"} {
+	for _, name := range []string{"bin", "early", "include", "lib", "module", "parts"} {
 		if err := os.Mkdir(at(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for name, value := range map[string]string{"PATH": at("bin") + ":" + os.Getenv("PATH"), "C_INCLUDE_PATH": at("early") + ":" + at("include"), "LD_LIBRARY_PATH": at("lib")} {
+	for name, value := range map[string]string{"PATH": at("bin") + ":" + os.Getenv("PATH"), "C_INCLUDE_PATH": at("early") + ":" + at("include"), "LD_LIBRARY_PATH": at("lib"), "LIBRARY_PATH": at("parts")} {
 		t.Setenv(name, value)
 	}
 	real, err := filepath.EvalSymlinks(realCompiler)
@@ -67,6 +67,11 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	linker, err := exec.LookPath("ld")
 	if err != nil {
 		t.Fatal(err)
+	}
+	// The compiler looks for what a program starts with in lib beside the directory of LIBRARY_PATH, before it does in its own directories.
+	begin, err := exec.Command(real, "-print-file-name=crt1.o").Output()
+	if err != nil || !filepath.IsAbs(string(begin)) {
+		t.Fatalf("the compiler says %q of where a program starts: %v", begin, err)
 	}
 	write := func(name, text string) func() {
 		return func() {
@@ -107,6 +112,8 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 		{"another program of the same version behind CC", func() { madeCompiler{made.file, "1.2", "2"}.start(t, at("real"), made.file, "") }, true, true},
 		{"another compiler that this program starts", func() { copied(t, real, at("real"), "x") }, true, true},
 		{"a linker that comes earlier on PATH", func() { copied(t, linker, at("bin/ld"), "x") }, true, true},
+		{"a file where a program starts, in an earlier directory", func() { copied(t, strings.TrimSpace(string(begin)), at("lib/crt1.o"), "x") }, true, true},
+		{"another one of these", func() { copied(t, strings.TrimSpace(string(begin)), at("lib/crt1.o"), "y") }, true, true},
 		{"another header", write("include/count.h", "2"), true, true},
 		// The next analysis asks the compiler which of the two it reads.
 		{"a header of the same name in an earlier directory", write("early/count.h", "3"), true, false},

@@ -638,6 +638,22 @@ func TestDoubtAModuleThatBeginsBetweenAPackageAndItsRoot(t *testing.T) {
 	}.run(t)
 }
 
+// Once there is a vendor directory the go command takes each module from it, whatever is in it.
+func TestDoubtAVendorDirectoryThatComesToBe(t *testing.T) {
+	doubt{
+		files: map[string]string{
+			"go.mod":         module + "\nrequire example.com/other v1.0.0\n\nreplace example.com/other => ./other\n",
+			"other/go.mod":   "module example.com/other\n\ngo 1.24\n",
+			"other/other.go": "package other\n\nfunc Answer() int { return 42 }\n",
+			"p_test.go":      "package project\n\nimport (\n\t\"testing\"\n\n\t\"example.com/other\"\n)\n\nfunc TestAnswer(t *testing.T) { t.Log(other.Answer()) }\n",
+		},
+		test:   "TestAnswer",
+		engine: true,
+		sees:   writing("vendor/modules.txt", "# nothing\n"),
+		miss:   writing("vendor/README", "nothing\n"),
+	}.run(t)
+}
+
 // go test does not compile the test files of a package that a test only imports, and yet it builds nothing where it can't take one of them in.
 // So an edit there can take the result of the importer away, and no other edit there may start it.
 func TestDoubtATestFileOfAnImportedPackage(t *testing.T) {

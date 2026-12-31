@@ -314,7 +314,12 @@ func (l *looking) compiler(setting, flags, language string) (*driver, error) {
 			parts = append(parts, linker, sum)
 		}
 	}
-	d.sum = digest(parts...)
+	_, list, _ = strings.Cut(places, "\nlibraries: =")
+	list, _, _ = strings.Cut(list, "\n")
+	if sum, err = l.linked(filepath.SplitList(list)); err != nil {
+		return nil, err
+	}
+	d.sum = digest(append(parts, sum)...)
 	said, err = l.says(asked, "-E", "-v", "-x", language, "-")
 	if err != nil {
 		return nil, err
@@ -383,6 +388,49 @@ func (l *looking) started(name string, own []string) (string, error) {
 		return "", nil
 	}
 	return l.program(at)
+}
+
+// linkerTakes are the files that the linker takes into a program beside what the go command gives it: where a program starts, and the libraries
+// that come with the compiler and with C's own library, as far as a package may name them (selfContained in golist.go). Those that the
+// compiler takes for a program that can lie at any place stand in what it says of itself.
+var linkerTakes = func() []string {
+	names := []string{"crt1.o", "crti.o", "crtn.o", "crtbegin.o", "crtend.o", "libgcc_s.so.1", "libc_nonshared.a"}
+	for _, name := range []string{"gcc", "gcc_s", "c", "m", "dl", "pthread", "rt", "util", "resolv"} {
+		names = append(names, "lib"+name+".so", "lib"+name+".a")
+	}
+	return names
+}()
+
+// linked is the digest of these files, each from the first of the compiler's directories that has it. A file that comes to an earlier
+// place takes over.
+func (l *looking) linked(dirs []string) (string, error) {
+	var there, parts []string
+	for _, dir := range dirs {
+		if dir = filepath.Clean(dir); slices.Contains(there, dir) {
+			continue
+		}
+		if _, err := os.Stat(dir); err != nil {
+			l.ask("file", dir)
+			continue
+		}
+		there = append(there, dir)
+	}
+	for _, name := range linkerTakes {
+		for _, dir := range there {
+			at := filepath.Join(dir, name)
+			if _, err := os.Stat(at); err != nil {
+				l.ask("file", at)
+				continue
+			}
+			sum, err := l.content(at)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, name, sum)
+			break
+		}
+	}
+	return digest(parts...), nil
 }
 
 // program is the digest of a program with the libraries that it loads. A script has none: the programs that it runs and the

@@ -430,6 +430,10 @@ func restsOn(ctx context.Context, root string, b *analysis.Binary, settings map[
 	}
 	for _, file := range b.Versions {
 		add("file", file)
+		if filepath.Base(file) == "modules.txt" {
+			// Without that file too, the go command takes all modules from a vendor directory once there is one.
+			add("file", filepath.Dir(file))
+		}
 	}
 	// The go command looks for a module and for a workspace in the directory it runs in and in each one above it, up to
 	// the first that it finds.
