@@ -222,13 +222,23 @@ func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedI
 
 func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	previous := started
+	mark := func(phase string) {
+		now := time.Now()
+		t.Logf("cold-read phase %s elapsed=%s total=%s", phase, now.Sub(previous), now.Sub(started))
+		previous = now
+	}
 	shape := admittedShape{name: coldReadShapeName, markdown: heaviestAdmittedNamed(t, coldReadShapeName)}
+	mark("choose-document")
 	markdown := withSentinelWord(t, shape.markdown)
 	requireStoredCopyWeight(t, shape, markdown)
+	mark("sentinel-equivalence")
 	weight, err := docs.DocumentReadWeightForTest(markdown)
 	if err != nil {
 		t.Fatalf("weigh cache-fill document: %v", err)
 	}
+	mark("weigh-document")
 	if weight > documentReadBudgetForTest/8 {
 		t.Fatalf("cache-fill document weighs %d MiB, want at most docs.ColdReadBudgetDefault/8 (%d MiB)", weight>>20, (documentReadBudgetForTest/8)>>20)
 	}
@@ -240,10 +250,14 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the seed of the cache-fill document: %v", err)
 	}
+	mark("encode-document")
 	memory := newMemoryHarness(t)
+	mark("clone-database")
 	artifactIDs := storeColdReadCopies(t, memory, update, perFill*2)
+	mark("store-copies")
 	memory.env = []string{"DISPATCH_PPROF_PORT=0"}
 	reader := memory.start(t)
+	mark("start-server")
 	memory.env = nil
 	var address string
 	var listening bool
@@ -259,6 +273,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	if !listening {
 		t.Fatalf("the reader logged no line naming its profiler's address:\n%s", reader.outputTail())
 	}
+	mark("profiler-ready")
 	cache := func() docs.ReadCacheFigures {
 		t.Helper()
 		response, err := http.Get("http://" + address + "/debug/vars")
@@ -279,11 +294,23 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 			reader.get(t, "/api/v1/artifacts/"+artifactID+"/text")
 		}
 	}
-	firstPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[:perFill]) })
-	first := cache()
-	secondPeak := reader.peakAboveIdle(t, func() { read(artifactIDs[perFill:]) })
-	second := cache()
+	fill := func(name string, ids []string) (int64, docs.ReadCacheFigures) {
+		cpu := readProcCPUSeconds(reader.pid)
+		peak := reader.peakAboveIdle(t, func() {
+			mark(name + "-window-open")
+			read(ids)
+			mark(name + "-reads")
+		})
+		mark(name + "-window-close")
+		t.Logf("cold-read fill %s server CPU seconds=%.2f", name, readProcCPUSeconds(reader.pid)-cpu)
+		figures := cache()
+		mark(name + "-cache-figures")
+		return peak, figures
+	}
+	firstPeak, first := fill("first", artifactIDs[:perFill])
+	secondPeak, second := fill("second", artifactIDs[perFill:])
 	reader.kill(t)
+	mark("kill")
 	t.Logf("cache eviction: weight %d MiB, %d documents/fill, budget %d MiB, idle %d MiB; first fill: %d entries of %d bytes, peak %d MiB above idle; second fill: %d entries of %d bytes, peak %d MiB above idle",
 		weight>>20, perFill, documentReadBudgetForTest>>20, reader.idle>>20, first.Entries, first.Bytes, firstPeak>>20, second.Entries, second.Bytes, secondPeak>>20)
 	for _, fill := range []struct {
