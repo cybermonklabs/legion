@@ -357,7 +357,7 @@ const foldProject = "FOLD"
 
 func foldIntoAReadableProject(t *testing.T, rig *testserver.LegionStatusRig, owner apitest.LegionCredential, child, reason string) (string, map[string]any) {
 	t.Helper()
-	apitest.RequireTaken(t, "create a visible receiving project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+	apitest.RequireTaken(t, "create a visible receiving project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": foldProject, "name": "Receiving work"}), http.StatusCreated)
 	created := rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": foldProject, "title": "Receiving work"})
@@ -519,7 +519,7 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 	parent := newFoldParentAtTesting(t, rig, apitest.ChildStatusArchitect)
 	child := rig.Issue(t, nil, parent, "testing")
 	const project = "FOLD"
-	apitest.RequireTaken(t, "create the receiving project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+	apitest.RequireTaken(t, "create the receiving project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": project, "name": "Receiving work"}), http.StatusCreated)
 	hidden := rig.IssueIn(t, project, "", "")
 	descendant := rig.IssueIn(t, project, child, "in_progress")
