@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -37,23 +38,7 @@ var (
 	// All Dispatch boot settings that name projects use the same whole-key pattern.
 	projectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
 	rosterServiceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	proxyLedgerRef    = regexp.MustCompile(`^dispatch://(?:[A-Z][A-Z0-9]*|[A-Z][A-Z0-9]*-\d+/(?:artifact/[A-Za-z0-9_.-]+|spec)|[A-Z][A-Z0-9]*/(?:artifact/[A-Za-z0-9_.-]+|spec))$`)
 )
-
-const ownerProxyLedgerSetting = "DISPATCH_OWNER_PROXY_LEDGERS"
-
-func ownerProxyLedgers(value string) (map[string]string, error) {
-	ledgers := make(map[string]string)
-	for _, entry := range strings.Fields(value) {
-		login, ref, ok := strings.Cut(entry, "=")
-		login = strings.ToLower(login)
-		if !ok || login == "" || !proxyLedgerRef.MatchString(ref) || ledgers[login] != "" {
-			return nil, errors.New(ownerProxyLedgerSetting + " requires one login=dispatch://PROJECT entry per owner, separated by spaces. The address can also name a project or issue document.")
-		}
-		ledgers[login] = ref
-	}
-	return ledgers, nil
-}
 
 func exclusionRosterReaders(value string) (map[string]string, error) {
 	const setting = "DISPATCH_EXCLUSION_ROSTER_READERS"
@@ -272,8 +257,8 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	problems.invalid("DISPATCH_SERVED_ORIGINS", err)
 	boot.FormerOrigins, err = parseOriginList("DISPATCH_FORMER_ORIGINS", env.get("DISPATCH_FORMER_ORIGINS"))
 	problems.invalid("DISPATCH_FORMER_ORIGINS", err)
-	boot.OwnerProxyLedgers, err = ownerProxyLedgers(env.get(ownerProxyLedgerSetting))
-	problems.invalid(ownerProxyLedgerSetting, err)
+	boot.OwnerProxyLedgers, err = config.ParseOwnerProxyLedgers(env.get(config.OwnerProxyLedgersSetting))
+	problems.invalid(config.OwnerProxyLedgersSetting, err)
 	// Their hosts beside Dispatch's own addresses are checked with those (checkConversationFrameOrigins).
 	boot.ConversationFrameOrigins, err = parseConversationFrameOrigins(env.get(conversationFrameSetting))
 	problems.invalid(conversationFrameSetting, err)

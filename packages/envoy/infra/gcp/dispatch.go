@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -1967,6 +1968,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
+	}
+	if _, err := config.ParseOwnerProxyLedgers(args.OwnerProxyLedgers); err != nil {
+		return dispatchSettings{}, core.InputErrorf("ownerProxyLedgers", "ownerProxyLedgers: %w", err)
 	}
 	s.ownerProxyLedgers = args.OwnerProxyLedgers
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
