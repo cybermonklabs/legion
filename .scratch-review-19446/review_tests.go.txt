@@ -1,0 +1,134 @@
+
+// ---- Review of #19446 (scratch, not for merge). Each REVIEW-DEFECT test states the sound result;
+// it fails when the carry rule gives the unsound one. Each REVIEW-CONTROL test is the same shape with
+// the reach written as parsed SQL, so a failure there means the harness, not the rule, is wrong.
+
+const reviewTouchGo = "package store\n\nconst touch = `select probe_touch()`\n"
+
+const reviewSecond = daemon + "/internal/store/migrations/20990101000001_probe_second.up.sql"
+
+// TestReviewDefectFunctionReach: R calls probe_touch(). A later new migration replaces probe_touch so
+// that it inserts into probe_owners. R reaches the triggers through probe_touch, so the record must
+// not carry.
+func TestReviewDefectFunctionReach(t *testing.T) {
+	const fn = "create or replace function probe_touch() returns void language sql as $$ insert into probe_owners (owner) values ('x') $$;\n"
+	carryRepository(t, map[string]string{daemon + "/store/touch.go": reviewTouchGo}, nil,
+		map[string]string{recordedProbe: ownersSQL, reviewSecond: fn})
+	out, match := recordAgainstPrevious(t, ownersSQL, ownersFindings)
+	t.Logf("REVIEW function reach: carried=%v output=%q", match != nil, out)
+	if match != nil {
+		t.Errorf("REVIEW-DEFECT function reach: the record carries although R calls probe_touch, which a new migration makes insert into probe_owners: %q", out)
+	}
+}
+
+// TestReviewControlRelationReach is the control for the function case: the same R, and probe_touch is
+// a view over probe_owners (a RangeVar), so the closure adds probe_touch and R's call names it.
+func TestReviewControlRelationReach(t *testing.T) {
+	const view = "create view probe_touch as select owner from probe_owners;\n"
+	carryRepository(t, map[string]string{daemon + "/store/touch.go": reviewTouchGo}, nil,
+		map[string]string{recordedProbe: ownersSQL, reviewSecond: view})
+	out, match := recordAgainstPrevious(t, ownersSQL, ownersFindings)
+	t.Logf("REVIEW relation control: carried=%v output=%q", match != nil, out)
+	if match != nil || !strings.Contains(out, " names probe_touch at "+daemon+"/store/touch.go:3") {
+		t.Errorf("REVIEW-CONTROL relation reach: want no carry because R names probe_touch: %q", out)
+	}
+}
+
+// TestReviewDefectDoRuleReach: R reads and writes claims. A later new migration's DO block adds a rule
+// that copies each insert into claims to probe_owners. The record must not carry.
+func TestReviewDefectDoRuleReach(t *testing.T) {
+	const do = "do $$ begin execute 'create rule probe_copy as on insert to claims do also insert into probe_owners (owner) values (new.token)'; end $$;\n"
+	carryRepository(t, claimsReader, nil, map[string]string{recordedProbe: ownersSQL, reviewSecond: do})
+	out, match := recordAgainstPrevious(t, ownersSQL, ownersFindings)
+	t.Logf("REVIEW DO rule reach: carried=%v output=%q", match != nil, out)
+	if match != nil {
+		t.Errorf("REVIEW-DEFECT DO rule reach: the record carries although a new DO block routes inserts into claims, which R names, to probe_owners: %q", out)
+	}
+}
+
+// TestReviewControlRuleReach is the control for the DO case: the same rule as a plain CREATE RULE,
+// whose relation is a RangeVar, so claims joins the names.
+func TestReviewControlRuleReach(t *testing.T) {
+	const rule = "create rule probe_copy as on insert to claims do also insert into probe_owners (owner) values (new.token);\n"
+	carryRepository(t, claimsReader, nil, map[string]string{recordedProbe: ownersSQL, reviewSecond: rule})
+	out, match := recordAgainstPrevious(t, ownersSQL, ownersFindings)
+	t.Logf("REVIEW rule control: carried=%v output=%q", match != nil, out)
+	if match != nil || !strings.Contains(out, " names claims at ") {
+		t.Errorf("REVIEW-CONTROL rule reach: want no carry because R names claims: %q", out)
+	}
+}
+
+// TestReviewChainOfTwoViews: probe_mid reads probe_owners and shadow.claims reads probe_mid, in the
+// record's own migration, in that order. Only a second pass of the closure adds claims.
+func TestReviewChainOfTwoViews(t *testing.T) {
+	chained := ownersSQL + "create view probe_mid as select owner as token from probe_owners;\ncreate schema shadow;\ncreate view shadow.claims as select token from probe_mid;\n"
+	carryRepository(t, claimsReader, nil, map[string]string{recordedProbe: chained})
+	out, match := recordAgainstPrevious(t, chained, ownersFindings)
+	t.Logf("REVIEW chain: carried=%v output=%q", match != nil, out)
+	if match != nil || !strings.Contains(out, " for claims, probe_mid, "+ownersNames+", in ") {
+		t.Errorf("REVIEW-CHAIN: want no carry, with claims and probe_mid among the names: %q", out)
+	}
+}
+
+// TestReviewDefectZstdSkippableFrame: R holds zstd data that starts with a skippable frame, as pzstd
+// writes. The zstd library unpacks it (checked first), so the search must either find the name or say
+// it cannot see the file.
+func TestReviewDefectZstdSkippableFrame(t *testing.T) {
+	packed := "\x50\x2a\x4d\x18\x04\x00\x00\x00skip" + zstdCompressed(t, filler+"delete from probe_owners;\n")
+	decoder, err := zstd.NewReader(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer decoder.Close()
+	plain, err := decoder.DecodeAll([]byte(packed), nil)
+	if err != nil || !strings.Contains(string(plain), "delete from probe_owners;") {
+		t.Fatalf("REVIEW control: the zstd library does not unpack the skippable-frame sample: %v", err)
+	}
+	carryRepository(t, map[string]string{"testdata/dump.sql.zst": hidden(t, packed)}, nil, map[string]string{recordedProbe: ownersSQL})
+	out, match := recordAgainstPrevious(t, ownersSQL, ownersFindings)
+	t.Logf("REVIEW zstd skippable: carried=%v output=%q", match != nil, out)
+	if match != nil {
+		t.Errorf("REVIEW-DEFECT zstd skippable frame: the record carries although R's zstd file names probe_owners: %q", out)
+	}
+}
+
+// TestReviewTarLinkOut: a symbolic link inside a tar archive whose target leaves the archive stops the
+// carry (no PR test reaches link() for an archive member).
+func TestReviewTarLinkOut(t *testing.T) {
+	var out bytes.Buffer
+	writer := tar.NewWriter(&out)
+	if err := writer.WriteHeader(&tar.Header{Name: "dump/link.sql", Linkname: "../../etc/probe.sql", Mode: 0o777, Typeflag: tar.TypeSymlink}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	carryRepository(t, map[string]string{"testdata/links.tar": out.String()}, nil, map[string]string{recordedProbe: ownersSQL})
+	text, match := recordAgainstPrevious(t, ownersSQL, ownersFindings)
+	t.Logf("REVIEW tar link: carried=%v output=%q", match != nil, text)
+	if match != nil || !strings.Contains(text, "testdata/links.tar!dump/link.sql (a link to ../../etc/probe.sql, outside the tree)") {
+		t.Errorf("REVIEW-TAR-LINK: want no carry, naming the link out of the archive: %q", text)
+	}
+}
+
+// TestReviewFetchFails: the partial clone's promisor remote is gone, so the search cannot fetch R's
+// missing files and the record must not carry (body: "If that fetch fails, the record does not carry").
+func TestReviewFetchFails(t *testing.T) {
+	carryRepository(t, map[string]string{"README.md": "nothing here\n"}, nil, map[string]string{recordedProbe: ownersSQL, "README.md": "the candidate's notes\n"})
+	origin, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, "config", "uploadpack.allowFilter", "true")
+	gitIn(t, "config", "uploadpack.allowAnySHA1InWant", "true")
+	clone := t.TempDir()
+	gitIn(t, "clone", "-q", "--filter=blob:none", "file://"+origin, clone)
+	t.Chdir(clone)
+	t.Setenv("GIT_NO_LAZY_FETCH", "1")
+	gitIn(t, "remote", "set-url", "origin", "file://"+origin+"-gone")
+	out, match := recordAgainstPrevious(t, ownersSQL, ownersFindings)
+	t.Logf("REVIEW fetch fails: carried=%v output=%q", match != nil, out)
+	if match != nil || !strings.Contains(out, "fetch the files of "+commitAt(t, "HEAD~1")+" that this clone lacks") {
+		t.Errorf("REVIEW-FETCH: want no carry, saying the fetch failed: %q", out)
+	}
+}

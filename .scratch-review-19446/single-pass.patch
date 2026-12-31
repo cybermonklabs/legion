@@ -1,0 +1,10 @@
+--- a/packages/daemon/cmd/migration-rollback-check/carry.go
++++ b/packages/daemon/cmd/migration-rollback-check/carry.go
+@@ -167,7 +167,6 @@
+ 			for _, name := range statement.names {
+ 				if name != "" && !found[name] {
+ 					found[name] = true
+-					grew = true
+ 				}
+ 			}
+ 		}
