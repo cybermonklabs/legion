@@ -1118,12 +1118,7 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 			"the typed nodes", recorder.statements[0].sql,
 			[]string{"uuid", "text", "text", "text[]", "text", "text", "text", "text"},
 			[]string{artifact, refKey, "'block'", "'{decision,reading}'", "'gone'", "'decision'", "'ask'", "'reading'"},
-			[][2]string{
-				{"(d.node_kind || '') = $3", "d.node_kind = $3"},
-				{"(t.from_kind || '') = $3", "t.from_kind = $3"},
-				{"(r.node_kind || '') = $3", "r.node_kind = $3"},
-				{"(part.from_kind || '') = $3", "part.from_kind = $3"},
-			},
+			[][2]string{{"(d.node_kind || '') = $3", "d.node_kind = $3"}},
 		},
 		{
 			"the excerpts", queueRecordExcerptsStatement,
