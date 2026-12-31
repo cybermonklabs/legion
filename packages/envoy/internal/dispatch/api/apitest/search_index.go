@@ -268,7 +268,7 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 			select a.id, 1, 'Notes on ' || ` + word("i.number * 7 % 60") + ` || ' and ' || ` + word("(i.number * 11 + 3) % 60") + ` || '. ' ||
 			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
 			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
-		{"the queue with each item's first row alone", `delete from search_items_queue where id not in (select min(id) from search_items_queue group by kind, item_id)`},
+		{"the queue with each item's first row alone", `delete from search_items_queue`},
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
