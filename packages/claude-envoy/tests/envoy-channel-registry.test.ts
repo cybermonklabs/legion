@@ -158,7 +158,12 @@ test("drops local topics named by a human Dispatch subscription removal", async 
 
     expect(session.topics()).toEqual([directSubject])
     expect(calls.filter((call) => call.startsWith("unsubscribe"))).toEqual([
-      "unsubscribe ses_claude notifications.dispatch.issue.DSP-3,notifications.dispatch.issue.DSP-3.>",
+      `unsubscribe ses_claude ${[
+        "notifications.dispatch.issue.DSP-3",
+        "notifications.dispatch.issue.DSP-3.>",
+        "notifications.dispatch.issue.DSP.DSP-3",
+        "notifications.dispatch.issue.DSP.DSP-3.>",
+      ].join(",")}`,
     ])
   } finally {
     await session.shutdown()

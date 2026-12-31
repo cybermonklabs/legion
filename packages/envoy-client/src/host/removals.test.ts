@@ -20,7 +20,9 @@ const ISSUE = "notifications.dispatch.issue.CORE-2";
 const TOPIC = `${ISSUE}.>`;
 const TEAM = "notifications.team.alpha";
 const REQUEST = { eventId: "dispatch-7", topics: [TOPIC] };
-const UNFOLLOW = `unfollow ${ISSUE} ${TOPIC}`;
+const OTHER_ISSUE = "notifications.dispatch.issue.CORE.CORE-2";
+const OTHER_TOPIC = `${OTHER_ISSUE}.>`;
+const UNFOLLOW = `unfollow ${ISSUE} ${TOPIC} ${OTHER_ISSUE} ${OTHER_TOPIC}`;
 const HOUR_MS = 60 * 60_000;
 
 const row = (event_id: string, topics: readonly string[] = [TOPIC]): UnsubscribeRequest => ({
@@ -55,6 +57,7 @@ function removalHost(
     unfollow: async (): Promise<UnfollowAnswer> => "committed",
     open: async (_offset: number): Promise<readonly UnsubscribeRequest[]> => [],
     report: async (): Promise<void> => undefined,
+    tell: async (): Promise<void> => undefined,
   };
   const clock = { now: 0 };
   let turn: Promise<unknown> = Promise.resolve();
@@ -99,7 +102,10 @@ function removalHost(
       steps.push(`unfollow ${topics.join(" ")}`);
       return await answers.unfollow();
     },
-    tell: (text) => steps.push(`tell ${text}`),
+    async tell(text, eventId) {
+      steps.push(`tell ${eventId} ${text}`);
+      await answers.tell();
+    },
     log: (text) => steps.push(`log ${text}`),
     pause: (ms, signal) => {
       const paused = Promise.withResolvers<void>();
@@ -197,6 +203,19 @@ describe("an unsubscribe request", () => {
     expect(f.store.get(REQUEST.eventId)?.state).toBe("reported");
   });
 
+  test.each([
+    ["the longer", TOPIC, OTHER_TOPIC],
+    ["the shorter", OTHER_TOPIC, TOPIC],
+  ] as const)("ends a follow in %s spelling of its topic", async (_, named, topic) => {
+    const f = removalHost();
+    f.follow(topic);
+    await createRemovals(f.host).carryOut({ ...REQUEST, topics: [named] });
+    await settled();
+    expect(f.followed).toEqual(new Set());
+    expect(savedFollows(viewOf(f.records)).state?.topics).toEqual([]);
+    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
+
   test("that comes again leaves a follow made since, also after a restart", async () => {
     const f = removalHost();
     const removals = createRemovals(f.host);
@@ -240,18 +259,42 @@ describe("an unsubscribe request", () => {
     expect(second.steps).toEqual([]);
   });
 
-  test("asks at its turn which topics are still not followed", async () => {
-    const f = removalHost();
-    const busy = Promise.withResolvers<void>();
-    void f.host.inTurn([], () => busy.promise);
-    f.followed.add(ISSUE).add(TOPIC);
-    await createRemovals(f.host).carryOut(REQUEST);
-    f.followed.add(ISSUE).add(TOPIC);
-    busy.resolve();
+  test("leaves at the listener what another process of the session follows since in the other spelling", async () => {
+    const first = removalHost();
+    const second = removalHost(undefined, first.records);
+    for (const { follow } of [first, second]) follow(TOPIC);
+    first.answers.unfollow = async () => "unanswered";
+    await createRemovals(first.host).carryOut(REQUEST);
     await settled();
-    expect(f.steps).not.toContain(UNFOLLOW);
-    expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+    for (const topic of [OTHER_ISSUE, OTHER_TOPIC]) first.follow(topic);
+
+    await createRemovals(second.host).carryOut(REQUEST);
+    await settled();
+    expect(second.steps).toEqual([
+      "dispatch-7 committed",
+      "report dispatch-7",
+      "dispatch-7 reported",
+    ]);
   });
+
+  test.each([
+    ["the same", [ISSUE, TOPIC]],
+    ["the other", [OTHER_ISSUE, OTHER_TOPIC]],
+  ] as const)(
+    "leaves at the listener a follow made again in %s spelling before its turn there",
+    async (_, again) => {
+      const f = removalHost();
+      const busy = Promise.withResolvers<void>();
+      void f.host.inTurn([], () => busy.promise);
+      f.followed.add(ISSUE).add(TOPIC);
+      await createRemovals(f.host).carryOut(REQUEST);
+      for (const topic of again) f.followed.add(topic);
+      busy.resolve();
+      await settled();
+      expect(f.steps.filter((step) => step.startsWith("unfollow"))).toEqual([]);
+      expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+    }
+  );
 
   test("waits until the start has brought the follows back, and the question for requests does not", async () => {
     const other = "notifications.dispatch.issue.CORE-3.message";
@@ -387,6 +430,31 @@ describe("an unsubscribe request", () => {
     createRemovals(f.host, f.store).start();
     await settled();
     expect(f.store.get(REQUEST.eventId)?.state).toBe("reported");
+  });
+
+  test.each([
+    ["was not shown before a kill", () => new Promise<void>(() => undefined)],
+    ["could not be shown", () => Promise.reject(new Error("the terminal is gone"))],
+    [
+      "was cut off as the session was left",
+      async (stopping: AbortController) => stopping.abort(new Error("the session was left")),
+    ],
+  ] as const)("whose refusal %s is told at the next start", async (_, tell) => {
+    const refused = async (): Promise<UnfollowAnswer> => ({ refused: "the topic is locked" });
+    const first = removalHost();
+    first.answers.unfollow = refused;
+    first.answers.tell = () => tell(first.stopping);
+    await createRemovals(first.host).carryOut(REQUEST);
+    await settled();
+    expect(told(first.steps)).toHaveLength(1);
+    expect(first.store.get(REQUEST.eventId)?.state).toBe("taken-out");
+
+    const next = removalHost(first.store);
+    next.answers.unfollow = refused;
+    createRemovals(next.host, next.store).start();
+    await settled();
+    expect(told(next.steps)).toEqual(told(first.steps));
+    expect(next.store.get(REQUEST.eventId)?.state).toBe("refused");
   });
 });
 

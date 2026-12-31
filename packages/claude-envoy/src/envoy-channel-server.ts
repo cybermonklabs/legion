@@ -3927,13 +3927,7 @@ function installRecordRestore(
         save: async (removal) => {
           await active.append([active.record("removal", removal)])
         },
-        tell: (text) => {
-          showNotice(text).catch((error: unknown) => {
-            sessionStderr(
-              `envoy-channel: the session could not be told of a refused unsubscribe — ${messageFor(error)}\n`,
-            )
-          })
-        },
+        tell: (text) => showNotice(text),
         log: (line) => sessionStderr(`envoy-channel: ${line}\n`),
       },
       savedRemovals(opened.view),

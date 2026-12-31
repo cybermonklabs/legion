@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic } from "@legion/contracts";
+import { DISPATCH_TOPIC_PREFIX, normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
 import type { LedgerState } from "../delivery-ledger";
 import {
   answeredByOlderBuild,
@@ -42,7 +42,7 @@ export interface RemovalHost {
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
-  tell(text: string): void;
+  tell(text: string, eventId: string): Promise<void>;
   log(text: string): void;
   readonly pause?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly now?: () => number;
@@ -101,10 +101,15 @@ export function removalClaim(binding: Binding, removal: Removal, now: number): R
   };
 }
 
+const unfollowedIn = (
+  topics: readonly string[],
+  isFollowed: (topic: string) => boolean
+): readonly string[] => topics.filter((topic) => !topicForms(topic).some(isFollowed));
+
 function claimedBefore(records: RecordView, removal: Removal): Removal {
   const saved: Removal = { ...removal, ...savedRemovals(records).get(removal.eventId) };
   const followed = new Set(savedFollows(records).state?.topics);
-  return { ...saved, topics: saved.topics.filter((topic) => !followed.has(topic)) };
+  return { ...saved, topics: unfollowedIn(saved.topics, (topic) => followed.has(topic)) };
 }
 
 export interface FollowRecords {
@@ -217,7 +222,7 @@ export function createRemovals(
   const askListener = (topics: readonly string[]): Promise<ListenerAnswer> =>
     host.inTurn(topics, async () => {
       host.signal.throwIfAborted();
-      const left = topics.filter((topic) => !host.isFollowed(topic));
+      const left = unfollowedIn(topics, (topic) => host.isFollowed(topic));
       return { left, answer: left.length === 0 ? "committed" : await host.unfollow(left) };
     });
 
@@ -231,11 +236,13 @@ export function createRemovals(
         const topics = left.join(", ");
         host.log(`the listener refused to end the subscription to ${topics}: ${answer.refused}`);
         if (removal.state === "refused") return false;
-        await keep({ ...removal, state: "refused" });
-        host.tell(
+        await host.tell(
           `A person asked to end this session's subscription to ${topics}, and Envoy's listener ` +
-            `refused it: ${answer.refused}. The session asks it again at its next start.`
+            `refused it: ${answer.refused}. The session asks it again at its next start.`,
+          removal.eventId
         );
+        host.signal.throwIfAborted();
+        await keep({ ...removal, state: "refused" });
         return false;
       }
       await pause(wait, host.signal);
@@ -303,7 +310,7 @@ export function createRemovals(
     if (!known.has(eventId) && !takenOut.has(eventId)) {
       const removal: Removal = {
         eventId,
-        topics: expandSubscriptionTopics(named),
+        topics: expandSubscriptionTopics(named.map(normalizeSubscriptionTopic).flatMap(topicForms)),
         state: "taken-out",
       };
       takenOut.set(eventId, takeOut(removal));

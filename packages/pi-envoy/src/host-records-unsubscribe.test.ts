@@ -27,6 +27,7 @@ const workDirectory = temporaryDirectories("unsubscribe-");
 const ISSUE = "notifications.dispatch.issue.ACME-7";
 const TOPIC = `${ISSUE}.>`;
 const FORMS = [ISSUE, TOPIC];
+const OTHER_TOPIC = "notifications.dispatch.issue.ACME.ACME-7.>";
 const TEAM = "notifications.team.alpha";
 const EVENT = "dispatch-7";
 const OWN_ROW = `/v1/interests/${RECORDED_SESSION}`;
@@ -267,6 +268,63 @@ describe("a person's unsubscribe", () => {
       const third = await bootRecordedHost("cut-off-third", await killed(next), { dispatch });
       expect(topicsOf(third)).toContain(RECORDED_AGENT);
       expect(topicsOf(third)).not.toContain(TOPIC);
+    })
+  );
+
+  test(
+    "ends a follow in the other spelling of its topic, also after a kill",
+    inRow(async () => {
+      const { dispatch, reports } = requestingDispatch();
+      const host = await bootRecordedHost("spelling", new ConfirmedJournal(), { dispatch });
+      await host.follow(OTHER_TOPIC);
+      expect(topicsOf(host)).toContain(OTHER_TOPIC);
+      host.relay(1, NOTICE);
+      await until(
+        "the report",
+        rowProbe(() => reports.length > 0)
+      );
+      await settle();
+      expect(host.listed(OTHER_TOPIC)).toBe(false);
+
+      const kept = await killed(host);
+      expect(followsIn(kept.rows)?.topics).toEqual([RECORDED_AGENT]);
+      const next = await bootRecordedHost("spelling-next", kept, { dispatch });
+      expect(topicsOf(next)).toContain(RECORDED_AGENT);
+      expect(topicsOf(next)).not.toContain(OTHER_TOPIC);
+    })
+  );
+
+  test(
+    "that the listener refuses is told once, also where a kill came before that was saved",
+    inRow(async () => {
+      const { dispatch } = requestingDispatch();
+      const options: RecordedHostOptions = {
+        dispatch,
+        meets: (path) =>
+          path === RELEASE
+            ? Promise.resolve(Response.json({ error: "the topic is locked" }, { status: 400 }))
+            : undefined,
+      };
+      const isRefused = (row: JournalRow) =>
+        removalsIn([row]).some(({ state }) => state === "refused");
+      const first = await following("refused", options);
+      const journal = first.journal();
+      journal.hold(isRefused);
+      first.relay(1, NOTICE);
+      await until(
+        "the save of the refusal",
+        rowProbe(() => journal.waiting().some(isRefused))
+      );
+      await settle();
+      expect(first.shown("refused it")).toHaveLength(1);
+
+      const next = await bootRecordedHost("refused-next", await killed(first), options);
+      await until(
+        "the refusal to be saved",
+        rowProbe(() => next.journal().reopened().rows.some(isRefused))
+      );
+      await settle();
+      expect(next.shown("refused it")).toEqual([]);
     })
   );
 

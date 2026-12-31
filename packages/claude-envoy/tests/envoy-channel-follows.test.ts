@@ -1,8 +1,10 @@
 import { expect, setSystemTime, test } from "bun:test"
+import { readFile } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient, UnsubscribeRequest } from "@legion/envoy-client/dispatch-http"
 import type { HostRecord } from "@legion/envoy-client/host/records"
-import type { EnvoyClient } from "@legion/envoy-client/transport"
+import { EnvoyApiError, type EnvoyClient } from "@legion/envoy-client/transport"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeHostRecordsFile } from "../src/claude-session"
@@ -344,6 +346,75 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
     }
   },
 )
+
+test("an unsubscribe ends a follow in the other spelling of its topic, also after a restart", async () => {
+  const { registry, open, reported } = unsubscribing(async () => [])
+  const other = "notifications.dispatch.issue.CORE.CORE-2"
+  const nats = new FakeNats()
+  const session = await open(nats)
+  try {
+    await session.follow([`${other}.>`])
+    expect(session.topics()).toEqual(expect.arrayContaining([other, `${other}.>`]))
+    nats.emitRelay(SESSION, REMOVAL)
+    await reported()
+    expect(session.topics()).toEqual([legacyAgentSubject(SESSION)])
+  } finally {
+    await session.shutdown()
+  }
+
+  const next = await open(new FakeNats())
+  try {
+    expect(next.topics()).toEqual([legacyAgentSubject(SESSION)])
+    expect(registry.holds(SESSION)).toEqual([legacyAgentSubject(SESSION)])
+  } finally {
+    await next.shutdown()
+  }
+})
+
+test("a refused unsubscribe whose notice could not be shown is told at the next start", async () => {
+  const { directory, registry, open } = unsubscribing(async () => [])
+  const told: string[] = []
+  const start = (nats: FakeNats, isShown: boolean) =>
+    open(nats, {
+      client: {
+        ...registry.client,
+        unsubscribe: async () => {
+          const url = "http://listener/v1/interests/unsubscribe"
+          throw new EnvoyApiError({ method: "POST", url, status: 400, responseBody: "" })
+        },
+      },
+      notifier: {
+        async notification({ content }) {
+          if (!content.includes("refused it")) return
+          told.push(content)
+          if (!isShown) throw new Error("the terminal is gone")
+        },
+      },
+    })
+  const nats = new FakeNats()
+  const session = await start(nats, false)
+  try {
+    nats.emitRelay(SESSION, REMOVAL)
+    await waitFor(async () => told.length > 0, "the notice of the refusal")
+  } finally {
+    await session.shutdown()
+  }
+
+  const isSavedAsRefused = async () => {
+    const lines = completeLines(await readFile(claudeHostRecordsFile(directory, SESSION), "utf8"))
+    return lines.some((line) => {
+      const { kind, payload } = JSON.parse(line)
+      return kind === "removal" && payload.state === "refused"
+    })
+  }
+  const next = await start(new FakeNats(), true)
+  try {
+    await waitFor(isSavedAsRefused, "the refusal to be saved")
+    expect(told).toHaveLength(2)
+  } finally {
+    await next.shutdown()
+  }
+})
 
 test("an unsubscribe that a stop cuts off before the listener's answer brings the topic back at no later start", async () => {
   const { registry, reports, open, reported } = unsubscribing(async () => [])

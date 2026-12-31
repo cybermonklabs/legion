@@ -86,6 +86,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
   A removal event without an id ends no follow, and the log names its topics.
   It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, since a follow of `X.>` registers both.
+  The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.
+  So a request that names one spelling ends both (`topicForms`), and a follow made again in either one stays.
   The request is saved in one batch with an ordinary `follow-change` (`removalClaim`), so a fork and an older plugin read it as any other unfollow.
   The follow change is the first record of the batch, so a kill that cuts the batch leaves the topic out and the request open.
   Only the first process on a session's records writes the batch; a second one ends in its memory only what the records no longer follow.
@@ -99,6 +101,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   At its turn at the listener, the unfollow leaves out each topic that is followed again by then.
   A request whose topics are all followed again is confirmed without asking the listener.
   Any other request is confirmed only by a success of the listener; a 404 is asked again.
+  The agent gets the notice of a refusal before the refusal is saved, so a kill or a failure between the two loses no notice: the next start tells it again.
+  Oh My Pi knows that notice by the id of the request, so there it shows only once.
   Open requests are asked for at a start, after each gap, and at a connection three days after the last answer, since the relay keeps the notice for 72 hours.
   The report to Dispatch waits for the listener's confirmation, and no message waits for the question, the unfollow or the report.
   Every page of open requests is read before a report goes out, since each report moves the later rows up.

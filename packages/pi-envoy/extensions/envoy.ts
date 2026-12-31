@@ -5334,8 +5334,10 @@ function installDelivery(
       if (sessionOpen(id)) await new FollowSaves().settle(ledger?.released(topics));
       return "committed";
     },
-    tell: (text) => {
-      sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${crypto.randomUUID()}`);
+    async tell(text, eventId) {
+      if (!sendNotice(envoyNoticeText({ notice: text }), `removal-refused.${eventId}`)) {
+        throw new Error("the session could neither show nor save the notice of a refusal");
+      }
     },
     log: (line) => logger.warn(`envoy: ${line}`),
   });
