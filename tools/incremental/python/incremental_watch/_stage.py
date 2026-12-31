@@ -835,6 +835,7 @@ def _before_a_fork() -> None:
         if _notes is not None:
             _fork.number = str(next(_forks))
             told.forks.add(_fork.number)
+            _notes.is_forked()
 
 
 def _in_a_fork() -> None:
