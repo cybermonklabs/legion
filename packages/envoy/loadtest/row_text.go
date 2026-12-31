@@ -88,9 +88,9 @@ func withoutFlattenedCause(err error) string {
 // lastLineLimit is how many characters of a stop's causes its one line in a log holds.
 const lastLineLimit = 4000
 
-// oneLine joins the lines of a message, each of them a cause, for a reader who has the last line of a
+// onOneLine joins the lines of a message, each of them a cause, for a reader who has the last line of a
 // log alone. The causes past lastLineLimit are counted in their place.
-func oneLine(message string) string {
+func onOneLine(message string) string {
 	var causes []string
 	for line := range strings.Lines(message) {
 		if line = strings.TrimSpace(line); line != "" {
