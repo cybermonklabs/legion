@@ -119,7 +119,6 @@ go_library(
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/searchorigin",
-        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/specform",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/dpopreplay",

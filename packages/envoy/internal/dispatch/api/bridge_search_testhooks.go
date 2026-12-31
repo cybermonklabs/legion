@@ -18,6 +18,8 @@ import (
 
 var MisnamedAbsentForTest = misnamedAbsent
 
+var RunSearchCountsOnForTest = runSearchCountsOn
+
 var RunKeyFillOnForTest = runKeyFillOn
 
 const SearchStepAsksAtCutForTest = core.SearchStepAsksAtCutForTest

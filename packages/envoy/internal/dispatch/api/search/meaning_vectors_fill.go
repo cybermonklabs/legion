@@ -23,7 +23,7 @@ func RunMeaningVectorsFill(ctx context.Context, database *store.Store, leases du
 func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pacing FillPacing, retry time.Duration) {
 	retry = cmp.Or(retry, meaningVectorsFillRetry)
 	saidPaused := false
-	RunLeasedFill(ctx, c, leases, "meaning-vectors-fill", FillLoop{
+	RunLeasedFill(ctx, c, leases, "meaning-vectors-fill", retry, FillLoop{
 		Fill: func(ctx context.Context) (int64, error) {
 			var written int64
 			began, lastLog := c.Now(), c.Now()
@@ -74,7 +74,6 @@ func runMeaningVectorsFillOn(ctx context.Context, c clock.Clock, database *store
 			return written, ctx.Err()
 		},
 		Done:           database.MeaningVectorsFillDone,
-		Retry:          retry,
 		Gone:           store.ErrMeaningVectorsFillProgressGone,
 		Table:          "meaning_vectors_fill",
 		ExpectedRetry:  store.ErrMeaningVectorsFillPaused,
