@@ -636,6 +636,15 @@ fn cases() -> Vec<Case> {
             assert!(set.status.success(), "{set:?}");
         })));
     }
+    // Its times say that nobody else moved a directory for a while. Where the work changes them, they do not.
+    for call in ["fchmod", "fchown", "futimens", "fsetxattr", "fremovexattr"] {
+        let step = odd("a directory changed through a descriptor", &["holds-directory", call, "{d}/s"], Want::Same);
+        all.push(step.setup(|d| {
+            write(d.join("s/x"), "");
+            let set = Command::new(ODD).args(["raw", "setxattr"]).arg(d.join("s")).arg("unread").output().unwrap();
+            assert!(set.status.success(), "{set:?}");
+        }));
+    }
     // A container can refuse a real mount, also in a user namespace of the work's own.
     for call in ["mount", "umount2", "pivot_root", "move_mount", "fsmount"] {
         all.push(odd("a try to change where a path leads", &["try", call], gap("namespace: ")));
@@ -677,10 +686,12 @@ fn cases() -> Vec<Case> {
             .during(|d| fs::write(d.join("p"), "x\n").unwrap()),
     );
     let race = odd("a look at the moment that another thread makes the file, 4000 times", &["race", "{d}"], Want::Same);
-    all.push(
-        race.leaves()
-            .change(|d| fs::read_dir(d).unwrap().for_each(|one| fs::remove_file(one.unwrap().path()).unwrap())),
-    );
+    let starved =
+        odd("a look while a thread that hardly gets the processor makes the file", &["starved", "{d}"], Want::Same);
+    for one in [race, starved] {
+        let empty = |d: &Path| fs::read_dir(d).unwrap().for_each(|one| fs::remove_file(one.unwrap().path()).unwrap());
+        all.push(one.leaves().change(empty));
+    }
     let many = |d: &Path| {
         for one in 0..1600 {
             write(d.join(format!("s/f{}-{}-{}", one / 200, one / 50 % 4, one % 50)), "old");
@@ -917,8 +928,16 @@ const NOT_TRIED: &[(&str, &str)] = &[
 
 /// Calls that no case can rest on under gVisor. It does not know the first two. A new attribute moves no time of the file
 /// there, so what the record says of the file is the same whether the call was seen or not.
-const NOT_ON_GVISOR: &[&str] =
-    &["SYS_openat2", "SYS_fchmodat2", "SYS_setxattr", "SYS_lsetxattr", "SYS_removexattr", "SYS_lremovexattr"];
+const NOT_ON_GVISOR: &[&str] = &[
+    "SYS_openat2",
+    "SYS_fchmodat2",
+    "SYS_setxattr",
+    "SYS_lsetxattr",
+    "SYS_removexattr",
+    "SYS_lremovexattr",
+    "SYS_fsetxattr",
+    "SYS_fremovexattr",
+];
 
 macro_rules! numbers {
     ($($name:ident)*) => { &[$((stringify!($name), libc::$name)),*] };
@@ -926,8 +945,8 @@ macro_rules! numbers {
 
 const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_access SYS_alarm SYS_bind SYS_capget SYS_capset SYS_chdir SYS_chmod SYS_chown SYS_chroot SYS_clone SYS_clone3 SYS_connect
-    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmodat SYS_fchmodat2 SYS_fchownat SYS_fcntl
-    SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
+    SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fchmod SYS_fchmodat SYS_fchmodat2 SYS_fchown SYS_fchownat SYS_fcntl
+    SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fremovexattr SYS_fsetxattr SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
     SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr
     SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat SYS_open SYS_openat

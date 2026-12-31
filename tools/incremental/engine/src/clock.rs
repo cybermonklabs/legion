@@ -53,7 +53,7 @@ pub fn is_since((seconds, nanos): (i64, i64), since: SystemTime) -> bool {
 
 /// Whether what had this time at a look before `now` can change again and keep the time, where the system does not say it
 /// ([`crate::start::tells`]).
-pub(crate) fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
+fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
     is_since(changed, now - 5 * TICK)
 }
 
@@ -201,12 +201,6 @@ impl Said {
             Err(error) if error.kind() == io::ErrorKind::NotFound => doubt("is gone".to_owned(), Kind::Gone),
             Err(error) => doubt(format!("cannot be read ({error})"), Kind::Unread),
         }
-    }
-
-    /// Whether what has this look changed before the line came, so that it has not changed since: its file system gave a time
-    /// then, and its time of a change is earlier.
-    pub fn is_before(&self, there: &Metadata) -> bool {
-        matches!(self.0.get(&there.dev()), Some(Ok(time)) if changed(there) < *time)
     }
 
     /// The latest of these times, where nothing of the unit at these paths can have it: then a look from that time on needs

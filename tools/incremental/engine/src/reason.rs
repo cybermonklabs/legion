@@ -27,8 +27,7 @@ pub enum NotUsed {
     Incomplete(Gap),
     /// Nobody vouches that all is in it that its run did.
     Unseen,
-    /// Another plug-in made it, or another version of this one, or a version that could miss something of its unit
-    /// ([`crate::ability::Ability`]).
+    /// Another plug-in made it, or another version of this one.
     Version,
     /// It was withdrawn, or reuse is switched off, or a withdrawal is lost.
     Withdrawn,
@@ -79,7 +78,7 @@ pub enum News {
     Why,
     /// Nothing shows that somebody changed something, whatever the reason names: the unit changed itself what it had read, which a
     /// build from nothing has too, or it says "nothing" of a path where it could not open what is there. The engine says no line of
-    /// such a unit. One that gets no further start in this run is never one of these: its reason is said ([`News::Why`]).
+    /// such a unit.
     Nothing,
 }
 

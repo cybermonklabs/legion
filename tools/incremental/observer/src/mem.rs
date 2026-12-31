@@ -3,6 +3,7 @@
 use crate::answer::{errno, open, path as path_of, read_link};
 use crate::looks::{self, look as look_at};
 use crate::span::Files;
+use crate::world::Call;
 use libc::*;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -11,12 +12,94 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const PAGE: usize = 4096;
 
+/// Whether the kernel refuses `process_vm_readv` here, as the filter of a container can. It is asked once, by a read of this process's
+/// own memory, which nothing but such a filter refuses. Then only a thread that is stopped can be read, by the thread that traces it.
+pub fn must_peek() -> bool {
+    #[cfg(test)]
+    if tests::PEEKS.get() {
+        return true;
+    }
+    static MUST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MUST.get_or_init(|| {
+        let (from, mut to) = (0x5ca1_ab1e_u64, 0_u64);
+        let len = size_of::<u64>();
+        let part = iovec { iov_base: (&raw const from).cast_mut().cast(), iov_len: len };
+        let into = iovec { iov_base: (&raw mut to).cast(), iov_len: len };
+        let got = unsafe { process_vm_readv(getpid(), &raw const into, 1, &raw const part, 1, 0) };
+        got != len as isize || to != from
+    })
+}
+
 /// Reads up to `buf.len()` bytes at `at`; fewer where the memory ends at a page boundary.
 fn read(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    if must_peek() { peek(tid, at, buf, false) } else { copy(tid, at, buf) }
+}
+
+/// As [`read`], for a text: what comes after its zero can be missing.
+fn read_text(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
+    if must_peek() { peek(tid, at, buf, true) } else { copy(tid, at, buf) }
+}
+
+const WORD: usize = size_of::<u64>();
+
+/// Reads through `ptrace`, one word for each call. A thread that stops being readable in the middle gives an error and not the words
+/// until then, since these can be less than what is there.
+fn peek(tid: i32, at: u64, buf: &mut [u8], is_text: bool) -> Result<usize, i32> {
+    let mut done = 0;
+    while done < buf.len() {
+        let from = at.checked_add(done as u64).ok_or(EFAULT)?;
+        // A word at such an address never lies on two pages.
+        let skip = from as usize % WORD;
+        let word = match peek_word(tid, from - skip as u64) {
+            Ok(word) => word,
+            Err(error) => match why_not(tid, error) {
+                EFAULT if done > 0 => return Ok(done),
+                error => return Err(error),
+            },
+        };
+        let len = (WORD - skip).min(buf.len() - done);
+        let piece = &word[skip..skip + len];
+        buf[done..done + len].copy_from_slice(piece);
+        done += len;
+        if is_text && piece.contains(&0) {
+            break;
+        }
+    }
+    Ok(done)
+}
+
+fn peek_word(tid: i32, at: u64) -> Result<[u8; WORD], i32> {
+    let mut word = [0; WORD];
+    // The function of the C library gives the word itself, which can look like an error.
+    let answer = unsafe { syscall(SYS_ptrace, PTRACE_PEEKDATA as c_long, tid, at, word.as_mut_ptr()) };
+    if answer == 0 { Ok(word) } else { Err(errno()) }
+}
+
+/// What `process_vm_readv` would say where a peek gave this error. The kernel has one error for an address that is not there and for a
+/// memory that is closed to this thread, and one for a dead thread and for a living one that this thread does not trace. The call of
+/// a thread fails too at such an address, and a dead one asks nothing more, but the other two go on: they give EPERM.
+fn why_not(tid: i32, error: i32) -> i32 {
+    let mut error = error;
+    if matches!(error, EIO | EFAULT) {
+        let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
+        let is_read = unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } == 0;
+        // The instruction that made the call has two bytes, and is there for certain.
+        let made = regs.rip.wrapping_sub(2) & !(WORD as u64 - 1);
+        match if is_read { peek_word(tid, made) } else { Err(errno()) } {
+            Ok(_) => return EFAULT,
+            Err(other) => error = other,
+        }
+    }
+    if error == ESRCH && (is_killed(tid) || is_ending(tid)) { ESRCH } else { EPERM }
+}
+
+/// Reads with one call, also while the thread runs.
+fn copy(tid: i32, at: u64, buf: &mut [u8]) -> Result<usize, i32> {
     // The kernel does not split one remote piece, so each page is a piece of its own.
     let mut parts = [iovec { iov_base: std::ptr::null_mut(), iov_len: 0 }; 3];
     let (mut n, mut done) = (0, 0);
@@ -119,12 +202,12 @@ pub fn path(tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> 
 fn text_at(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
     let mut b = [0u8; PATH_MAX as usize];
     // Most paths are short: read one small piece first.
-    let mut got = read(tid, at, &mut b[..256])?;
+    let mut got = read_text(tid, at, &mut b[..256])?;
     let end = loop {
         match b[..got].iter().position(|c| *c == 0) {
             Some(i) => break i,
             None if got >= b.len() => return Err(EFAULT), // the kernel refuses it too: too long
-            None => match read(tid, at + got as u64, &mut b[got..])? {
+            None => match read_text(tid, at + got as u64, &mut b[got..])? {
                 0 => return Err(EFAULT),
                 n => got += n,
             },
@@ -231,11 +314,7 @@ fn is_opening(tid: i32) -> bool {
 /// Whether a thread can be in the middle of one of these calls. The recorder read it, and it has made no other one since.
 pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
     let Ok(stat) = text_of(format!("/proc/{tid}/stat")) else { return !is_gone(tid) };
-    let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next();
-    // It has ended or is ending, or it is stopped, and then it waits for the tracer with a call that nobody has read yet.
-    if state.is_none_or(|state| "ZXTt".contains(state)) || state_in(&stat).is_some_and(|end| end.is_near) {
-        return false;
-    }
+    let Some(state) = goes_on(&stat) else { return false };
     match text_of(format!("/proc/{tid}/syscall")) {
         // Where it runs, no number is there, and nothing says whether it does so inside a call.
         Ok(now) => {
@@ -243,9 +322,79 @@ pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
             call.is_none_or(|call: c_long| calls.contains(&call))
         }
         // gVisor has no such file. There a thread that sleeps is in a call that waits for something, and to open is none.
-        Err(ENOENT) => state != Some('S'),
+        Err(ENOENT) => state != 'S',
         Err(_) => true,
     }
+}
+
+/// How long anybody waits for a call that the recorder let go on.
+pub const MADE_WITHIN: Duration = Duration::from_secs(5);
+
+/// A call that the recorder let go on, since somebody first asked whether the kernel is through with it.
+pub struct Way {
+    call: Call,
+    /// When somebody first asked or last saw the thread in the call, and how long the thread had run by then.
+    had: Mutex<(Instant, Option<Duration>)>,
+}
+
+impl Way {
+    pub fn of(call: &Call) -> Self {
+        Self { call: *call, had: Mutex::new((Instant::now(), has_run(call.tid))) }
+    }
+
+    /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor. One that runs is
+    /// through once it has run for a while: no call that makes a file takes a processor for so long. But an `open` that waits until another
+    /// process lets go of the file looks for that at each tick of the clock. So the while begins anew when it is seen in the call.
+    pub fn is_over(&self) -> bool {
+        const RUNS_FOR: Duration = Duration::from_millis(2);
+        let mut had = self.had.lock().unwrap_or_else(|held| held.into_inner());
+        let is_in = is_in_call(&self.call);
+        if is_in == Some(true) {
+            *had = (Instant::now(), has_run(self.call.tid));
+        }
+        let has_run_on = || match (had.1, has_run(self.call.tid)) {
+            (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
+            _ => had.0.elapsed() >= RUNS_FOR,                             // the kernel does not count it
+        };
+        !is_in.unwrap_or_else(|| !has_run_on())
+    }
+}
+
+/// Waits until the kernel is through with a call that the recorder let go on.
+pub fn until_made(call: &Call) {
+    let (way, began) = (Way::of(call), Instant::now());
+    while !way.is_over() && began.elapsed() < MADE_WITHIN {
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// Whether a thread is in this very call. `None` where it runs or waits for a processor, since then the kernel says nothing about a call.
+fn is_in_call(call: &Call) -> Option<bool> {
+    if text_of(format!("/proc/{}/stat", call.tid)).map_or_else(|_| is_gone(call.tid), |stat| goes_on(&stat).is_none()) {
+        return Some(false);
+    }
+    let text = text_of(format!("/proc/{}/syscall", call.tid)).ok()?;
+    let mut words = text.split_ascii_whitespace();
+    let number: i32 = words.next()?.parse().ok()?;
+    let args = words.take(6).map(|word| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok());
+    Some(number == call.nr && args.eq(call.args.map(Some)))
+}
+
+/// How long a thread has had a processor until now.
+fn has_run(tid: i32) -> Option<Duration> {
+    #[cfg(test)]
+    if !tests::is_counted(tid) {
+        return None;
+    }
+    let text = text_of(format!("/proc/{tid}/schedstat")).ok()?;
+    text.split_ascii_whitespace().next()?.parse().ok().map(Duration::from_nanos)
+}
+
+/// The state of a thread that can be in the middle of a call. `None` where it has ended or is ending, and where it is stopped: then it waits
+/// for the tracer behind its call, or with one that nobody has read yet.
+fn goes_on(stat: &str) -> Option<char> {
+    let state = stat[stat.rfind(')').map_or(0, |at| at + 1)..].trim_start().chars().next()?;
+    (!"ZXTt".contains(state) && state_in(stat).is_none_or(|end| !end.is_near)).then_some(state)
 }
 
 /// Adds the regular file at a name in `/proc/<tid>/fd`. `None` where nobody can tell which one it is.
@@ -1119,7 +1268,7 @@ fn text(tid: i32, at: u64) -> Result<Vec<u8>, i32> {
     // Most are short.
     let mut len = 256;
     while all.len() <= 32 * PAGE {
-        let got = read(tid, at + all.len() as u64, &mut piece[..len])?;
+        let got = read_text(tid, at + all.len() as u64, &mut piece[..len])?;
         if let Some(end) = piece[..got].iter().position(|byte| *byte == 0) {
             all.extend_from_slice(&piece[..end]);
             return Ok(all);
@@ -1147,23 +1296,32 @@ pub fn below(first: i32) -> Vec<i32> {
 
 /// How long ago this time of a file was at least. One without nanoseconds is of a file system that keeps whole seconds, or steps of
 /// two: what has that time can have come at any moment in them.
-pub fn age_ms(t: (i64, i64)) -> i64 {
+fn age_ms(t: (i64, i64)) -> i64 {
     let mut now: timespec = unsafe { std::mem::zeroed() };
     unsafe { clock_gettime(CLOCK_REALTIME, &mut now) };
     let step = if t.1 == 0 { 2000 } else { 0 };
-    #[cfg(test)]
-    let step = step - tests::LATER_MS.get();
     (now.tv_sec - t.0) * 1000 + (now.tv_nsec - t.1) / 1_000_000 - step
 }
 
 /// Whether whatever changes from now on gets a later time than this one of a file. The kernel gives files the time of its last
 /// tick, and `CLOCK_REALTIME_COARSE` is that clock.
 pub fn tick_is_over(t: (i64, i64)) -> bool {
-    let mut now: timespec = unsafe { std::mem::zeroed() };
-    unsafe { clock_gettime(CLOCK_REALTIME_COARSE, &mut now) };
     // As in `age_ms`: FAT has the longest steps, of two seconds.
     let end = if t.1 == 0 { t.0 + 2 } else { t.0 };
-    (now.tv_sec, now.tv_nsec) > (end, t.1)
+    file_tick() > (end, t.1)
+}
+
+/// The time that a file gets which changes now.
+pub fn file_tick() -> (i64, i64) {
+    let mut now: timespec = unsafe { std::mem::zeroed() };
+    unsafe { clock_gettime(CLOCK_REALTIME_COARSE, &mut now) };
+    (now.tv_sec, now.tv_nsec)
+}
+
+/// Whether a file with this time can have got it since that tick.
+pub fn is_since(t: (i64, i64), tick: (i64, i64)) -> bool {
+    let end = if t.1 == 0 { t.0 + 2 } else { t.0 };
+    (end, t.1) >= tick
 }
 
 /// The same for what is at a path. Where the times may come from another clock, it has to be older than any tick on top of that.
@@ -1185,7 +1343,7 @@ pub fn moves_with_a_map(path: &[u8]) -> bool {
 
 // These two have no name in `libc` for every target.
 const F2FS: i64 = 0xF2F5_2010;
-pub const XFS: i64 = 0x5846_5342;
+const XFS: i64 = 0x5846_5342;
 
 fn is_on_one_of(path: &[u8], those: &[i64]) -> bool {
     let mut of: statfs64 = unsafe { std::mem::zeroed() };
@@ -1210,13 +1368,245 @@ pub fn outlast(t: (i64, i64)) {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
 
     thread_local! {
-        /// So much older each file is in this thread than it is.
-        pub static LATER_MS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+        /// Whether this thread reads as if the kernel refused it `process_vm_readv`.
+        pub static PEEKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A process with the memory that this one has now. It does nothing.
+    struct Copied(i32);
+
+    impl Copied {
+        fn new() -> Self {
+            match unsafe { fork() } {
+                0 => loop {
+                    unsafe { pause() };
+                },
+                pid => {
+                    assert!(pid > 0);
+                    Self(pid)
+                }
+            }
+        }
+
+        /// One that stands still, and that this thread traces.
+        fn stopped() -> Self {
+            let one = Self::new();
+            one.trace();
+            one.stop();
+            one
+        }
+
+        /// The same, but it closed its memory to all others once it was traced.
+        fn closed() -> Self {
+            let (mut ends, mut byte) = ([0; 2], 0_u8);
+            assert_eq!(unsafe { socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.as_mut_ptr()) }, 0);
+            let [here, there] = ends;
+            let pid = unsafe { fork() };
+            if pid == 0 {
+                unsafe {
+                    let is_traced = libc::read(there, (&raw mut byte).cast(), 1) == 1;
+                    if is_traced && prctl(PR_SET_DUMPABLE, 0) == 0 {
+                        write(there, (&raw const byte).cast(), 1);
+                    }
+                    loop {
+                        pause();
+                    }
+                }
+            }
+            assert!(pid > 0);
+            let one = Self(pid);
+            one.trace();
+            unsafe {
+                assert_eq!(write(here, (&raw const byte).cast(), 1), 1);
+                let mut answer = pollfd { fd: here, events: POLLIN, revents: 0 };
+                assert_eq!(poll(&raw mut answer, 1, 20_000), 1, "the process did not close its memory");
+                assert_eq!((close(here), close(there)), (0, 0));
+            }
+            one.stop();
+            one
+        }
+
+        fn trace(&self) {
+            assert_eq!(unsafe { ptrace(PTRACE_SEIZE, self.0, 0, PTRACE_O_EXITKILL as c_ulong) }, 0);
+        }
+
+        fn stop(&self) {
+            let mut status = 0;
+            unsafe {
+                assert_eq!(ptrace(PTRACE_INTERRUPT, self.0, 0, 0), 0);
+                assert_eq!(waitpid(self.0, &raw mut status, __WALL), self.0);
+            }
+            assert!(WIFSTOPPED(status));
+        }
+    }
+
+    impl Drop for Copied {
+        fn drop(&mut self) {
+            end(self.0);
+        }
+    }
+
+    /// Two pages with these bytes at their end and other ones before, and nothing mapped behind them.
+    struct Pages(*mut u8);
+
+    impl Pages {
+        const SIZE: usize = 2 * PAGE;
+
+        /// No byte is zero, and some words are -1, which the C library gives for an error too.
+        fn byte(at: usize) -> u8 {
+            if at / 8 % 5 == 0 { 0xff } else { (at * 7 % 251) as u8 + 1 }
+        }
+
+        fn new(last: &[u8]) -> Self {
+            let kind = MAP_PRIVATE | MAP_ANONYMOUS;
+            let at = unsafe { mmap(std::ptr::null_mut(), Self::SIZE + PAGE, PROT_READ | PROT_WRITE, kind, -1, 0) };
+            assert_ne!(at, MAP_FAILED);
+            let all = Self(at.cast());
+            for (byte, to) in unsafe { std::slice::from_raw_parts_mut(all.0, Self::SIZE) }.iter_mut().enumerate() {
+                *to = Self::byte(byte);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(last.as_ptr(), all.0.add(Self::SIZE - last.len()), last.len());
+                // Not given back, so that nothing else comes to lie there.
+                assert_eq!(mprotect(at.byte_add(Self::SIZE), PAGE, PROT_NONE), 0);
+                assert_eq!(madvise(at, Self::SIZE, MADV_DOFORK), 0);
+                assert_eq!(madvise(at.byte_add(Self::SIZE), PAGE, MADV_DONTFORK), 0);
+            }
+            all
+        }
+
+        /// The address of the byte that lies so many before the end.
+        fn before_end(&self, bytes: usize) -> u64 {
+            self.0 as u64 + (Self::SIZE - bytes) as u64
+        }
+    }
+
+    impl Drop for Pages {
+        fn drop(&mut self) {
+            assert_eq!(unsafe { munmap(self.0.cast(), Self::SIZE + PAGE) }, 0);
+        }
+    }
+
+    #[test]
+    fn a_peek_gives_what_one_read_gives_up_to_the_last_byte_of_the_memory() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"");
+        let one = Copied::stopped();
+        let (mut whole, mut short, mut none) = (0, 0, 0);
+        let places = (0..=40).chain([PAGE - 3, PAGE, PAGE + 5, Pages::SIZE - 3]);
+        for before in places {
+            for len in (1..=48).chain([PAGE, Pages::SIZE]) {
+                let there = len.min(before);
+                let must = if there == 0 { Err(EFAULT) } else { Ok(there) };
+                *[&mut whole, &mut short, &mut none][if there == len { 0 } else { usize::from(there == 0) + 1 }] += 1;
+                let (mut peeked, mut copied) = (vec![0; len], vec![0; len]);
+                assert_eq!(peek(one.0, pages.before_end(before), &mut peeked, false), must, "{before}, {len}");
+                let bytes: Vec<u8> = (Pages::SIZE - before..).take(there).map(Pages::byte).collect();
+                assert!(peeked[..there] == bytes, "{before}, {len}");
+                if !must_peek() {
+                    assert_eq!(copy(one.0, pages.before_end(before), &mut copied), must, "{before}, {len}");
+                    assert!(copied == peeked, "{before}, {len}");
+                }
+            }
+        }
+        assert!(whole > 0 && short > 0 && none > 0, "{whole}, {short}, {none}");
+    }
+
+    /// A path that lost its end would be a question about another file, and nobody would see that.
+    #[test]
+    fn a_text_whose_zero_is_the_last_byte_of_the_memory_is_read_whole() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        for peeks in [false, true] {
+            PEEKS.set(peeks);
+            for len in (0..=33).chain([255, 256, 257, 4094, 4095]) {
+                let text: Vec<u8> = (0..len).map(|at| b"/\xff\xff\xff\xff\xff\xff\xff\xffname"[at % 13]).collect();
+                let pages = Pages::new(&[&text[..], b"\0"].concat());
+                let one = Copied::stopped();
+                assert!(text_at(one.0, pages.before_end(len + 1)).as_ref() == Ok(&text), "{len} bytes, peeks {peeks}");
+                // What stands behind the zero does not count.
+                let (pages, one) = (Pages::new(&[&text[..], b"\0more"].concat()), drop(one));
+                let ((), one) = (one, Copied::stopped());
+                assert!(text_at(one.0, pages.before_end(len + 5)).as_ref() == Ok(&text), "{len} bytes, peeks {peeks}");
+            }
+            // The kernel refuses one with no zero at its end, and one that is longer than it takes.
+            let (pages, long) = (Pages::new(b"/no/end"), [&[b'n'; 4096][..], b"\0"].concat());
+            assert_eq!(text_at(Copied::stopped().0, pages.before_end(7)), Err(EFAULT), "peeks {peeks}");
+            let pages = Pages::new(&long);
+            assert_eq!(text_at(Copied::stopped().0, pages.before_end(4097)), Err(EFAULT), "peeks {peeks}");
+        }
+        PEEKS.set(false);
+    }
+
+    #[test]
+    fn a_process_that_dies_between_two_words_gives_an_error_and_not_the_words_until_then() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"");
+        let (mut whole, mut dead) = (0, 0);
+        for round in 0..150 {
+            let one = Copied::stopped();
+            let pid = one.0;
+            let (say, said) = std::sync::mpsc::channel();
+            let killer = std::thread::spawn(move || {
+                said.recv().unwrap();
+                let began = Instant::now();
+                while began.elapsed() < Duration::from_micros(round) {}
+                assert_eq!(unsafe { kill(pid, SIGKILL) }, 0);
+            });
+            say.send(()).unwrap();
+            match peek(pid, pages.before_end(Pages::SIZE), &mut [0; Pages::SIZE], false) {
+                Ok(Pages::SIZE) => whole += 1,
+                Err(ESRCH) => dead += 1,
+                other => panic!("{other:?} in round {round}"),
+            }
+            killer.join().unwrap();
+        }
+        assert!(dead > 0, "none died in time, {whole} were whole");
+    }
+
+    /// The kernel gives the same error for both. A dead one asks nothing more, and the other one goes on and asks.
+    #[test]
+    fn a_process_that_nobody_may_peek_at_is_not_taken_for_a_dead_one() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"");
+        let one = Copied::new();
+        let peeks = || peek(one.0, pages.before_end(8), &mut [0; 8], false);
+        assert_eq!(peeks(), Err(EPERM));
+        assert_eq!(unsafe { kill(one.0, SIGKILL) }, 0);
+        while !is_dead(one.0) {
+            std::thread::yield_now();
+        }
+        assert_eq!(peeks(), Err(ESRCH));
+    }
+
+    /// A process can close its memory to all others while it is traced. A peek then gives the error of an address that is not there.
+    #[test]
+    fn a_closed_memory_is_not_taken_for_an_address_that_is_not_there() {
+        let _alone = STARTS.lock().unwrap_or_else(|held| held.into_inner());
+        let pages = Pages::new(b"/a/name\0");
+        let one = Copied::closed();
+        // Who may trace everything can read it all the same.
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let held = status.lines().find_map(|line| line.strip_prefix("CapEff:")).unwrap();
+        let may_all = u64::from_str_radix(held.trim(), 16).unwrap() >> 19 & 1 == 1;
+        let there = if may_all { Ok(b"/a/name".to_vec()) } else { Err(EPERM) };
+        for peeks in [false, true] {
+            PEEKS.set(peeks);
+            assert_eq!(text_at(one.0, pages.before_end(8)), there, "peeks {peeks}");
+            assert_eq!(words::<1>(one.0, pages.before_end(8)).map(|_| ()), there.clone().map(|_| ()), "peeks {peeks}");
+        }
+        PEEKS.set(false);
+        assert_eq!(unsafe { kill(one.0, SIGKILL) }, 0);
+        while !is_dead(one.0) {
+            std::thread::yield_now();
+        }
+        assert_eq!(peek(one.0, pages.before_end(8), &mut [0; 8], true), Err(ESRCH));
     }
 
     /// The fine clock says nothing of that: the one of the files was up to 20 ms behind it on a busy machine, with ticks of 1 ms.
@@ -1281,6 +1671,98 @@ pub(crate) mod tests {
         ] {
             assert_eq!(can_go_on((now - age, 1), size), is_long, "a write of {size} bytes that began {age} s ago");
         }
+    }
+
+    /// The thread of which the kernel says here not how long it had a processor.
+    static NOT_COUNTED: AtomicI32 = AtomicI32::new(0);
+
+    pub fn is_counted(tid: i32) -> bool {
+        NOT_COUNTED.load(SeqCst) != tid
+    }
+
+    /// Somebody can ask of a call long before it goes on. Then its thread gets no processor for a while, since another one has it. Who takes
+    /// the call for made looks at what was there before it.
+    #[test]
+    fn a_call_that_goes_on_late_is_not_through_before_its_thread_had_a_processor() {
+        let pipe = std::env::temp_dir().join(format!("observer-goes-on-late-{}", std::process::id()));
+        let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut one: cpu_set_t = unsafe { std::mem::zeroed() };
+        assert!(unsafe { sched_getaffinity(0, size_of_val(&one), &raw mut one) } == 0);
+        let last = (0..CPU_SETSIZE as usize).rfind(|at| unsafe { CPU_ISSET(*at, &one) }).unwrap();
+        let pin = || unsafe {
+            let mut one: cpu_set_t = std::mem::zeroed();
+            CPU_SET(last, &mut one);
+            assert_eq!(sched_setaffinity(0, size_of_val(&one), &raw const one), 0);
+        };
+        let args = [AT_FDCWD as u64, name.as_ptr() as u64, O_WRONLY as u64, 0, 0, 0];
+        let (is_over, is_made) = (AtomicBool::new(false), AtomicBool::new(false));
+        let (say, said) = std::sync::mpsc::channel();
+        /// Lets every thread of this test go, also where the test fails before its end. Else it would stand still for good.
+        struct Ends<'a>(&'a AtomicBool, &'a std::path::Path);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, SeqCst);
+                // With this end of the pipe open no one waits in its call.
+                std::mem::forget(File::options().read(true).write(true).open(self.1));
+            }
+        }
+        let (mut met, mut wrong) = (0, 0);
+        std::thread::scope(|threads| {
+            let _ends = Ends(&is_over, &pipe);
+            threads.spawn(|| {
+                pin();
+                while !is_over.load(SeqCst) {
+                    std::hint::spin_loop();
+                }
+            });
+            for _ in 0..200 {
+                is_made.store(false, SeqCst);
+                let late = threads.spawn(|| {
+                    pin();
+                    let last = sched_param { sched_priority: 0 };
+                    assert_eq!(unsafe { sched_setscheduler(0, SCHED_IDLE, &raw const last) }, 0);
+                    say.send(unsafe { gettid() }).unwrap();
+                    let file = unsafe { syscall(SYS_openat, args[0], args[1], args[2], args[3], args[4], args[5]) };
+                    is_made.store(true, SeqCst);
+                    unsafe { close(file as i32) };
+                });
+                const SOON: Duration = Duration::from_secs(60);
+                let tid = said.recv_timeout(SOON).expect("UNKNOWN: the thread of the call did not start");
+                let (call, began) = (Call { tid, nr: SYS_openat as i32, arch: 0, args }, Instant::now());
+                NOT_COUNTED.store(call.tid, SeqCst);
+                // A process that another test starts has all that is open here until it runs its program, so the other end of the pipe from
+                // the round before too. Then the call waits for nobody, and this round shows nothing.
+                while is_in_call(&call) != Some(true) && !is_made.load(SeqCst) {
+                    assert!(began.elapsed() < SOON, "UNKNOWN: the call was not seen in the kernel");
+                    std::thread::yield_now();
+                }
+                if is_made.load(SeqCst) {
+                    late.join().unwrap();
+                    continue;
+                }
+                let way = Way::of(&call);
+                std::thread::sleep(Duration::from_millis(5));
+                let seen = Instant::now();
+                wrong += usize::from(way.is_over());
+                let other = File::options().read(true).custom_flags(O_NONBLOCK).open(&pipe).unwrap();
+                let is_over = way.is_over();
+                // Only a thread that waits for the processor all the while says something, and only right after the call was seen.
+                let waits = is_in_call(&call).is_none() && !is_made.load(SeqCst);
+                if waits && seen.elapsed() < Duration::from_millis(2) {
+                    met += 1;
+                    wrong += usize::from(is_over);
+                }
+                late.join().unwrap();
+                drop(other);
+                if met == 5 {
+                    break;
+                }
+            }
+        });
+        std::fs::remove_file(pipe).unwrap();
+        assert_eq!(wrong, 0, "a call counted for made that was not made yet, {met} times seen");
+        assert!(met > 0, "UNKNOWN: no thread was seen while it waited for the processor");
     }
 
     #[test]
@@ -1560,12 +2042,19 @@ pub(crate) mod tests {
                 said.push(byte[0]);
             }
             let made: i32 = String::from_utf8(said).unwrap().trim().parse().unwrap();
-            let (top, shell) = (shell.id().cast_signed(), std::cell::RefCell::new(shell));
+            let (top, shell) = (shell.id().cast_signed(), std::cell::RefCell::new(Some(shell)));
             let is_others = |one: i32| {
-                if one == top {
-                    let mut shell = shell.borrow_mut();
+                // This is asked more than once, and by then another process can have the number.
+                if one == top
+                    && let Some(mut shell) = shell.take()
+                {
                     shell.kill().unwrap();
-                    shell.wait().unwrap();
+                    // A recorder that another test has in this program can bury it first, as an orphan of its own work. Then it has ended.
+                    let ended = shell.wait();
+                    assert!(
+                        ended.as_ref().map_or_else(|error| error.raw_os_error() == Some(ECHILD), |_| true),
+                        "{ended:?}"
+                    );
                 }
                 one == made && is_anothers
             };

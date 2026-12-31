@@ -7,7 +7,6 @@ use crate::drive::End;
 use crate::engine::{Later, name};
 use crate::hidden::are_of_two_keys;
 use crate::message::{Answer, Observer, Question, Why};
-use crate::plugin::OutOfDate;
 use crate::reason::News;
 
 /// Who vouches that a unit is kept rightly.
@@ -45,53 +44,21 @@ pub fn because(why: &Why) -> String {
     }
 }
 
-/// Why the next run starts a unit that ran in this one and stays as it ended, if there is a word to say. `has_run` is false for one
-/// that has an earlier result and did not start in this run. `last` is for one that gets no further start in this run: how often it
-/// started, and whether it has a result. A reader has to know then that this one is out of date.
-pub fn later(later: &Later, has_run: bool, last: Option<(usize, bool)>) -> Option<String> {
+/// Why the next run starts a unit that ran in this one and stays as it ended, if there is a word to say. `is_last` says that it had its
+/// second start.
+pub fn later(later: &Later, is_last: bool) -> Option<String> {
     let next = if later.starts { "the next run starts it" } else { "the next run puts back what an earlier run made" };
-    let (after, once) = if has_run {
-        ("it had run", "and nothing starts twice in one run for that")
-    } else {
-        ("its earlier result was taken", "and this run does not decide about it again")
-    };
+    let once = "and nothing starts twice in one run for that";
     Some(match &later.news {
         News::Nothing => return None,
-        _ if let Some((starts, has_result)) = last => {
-            let holds = match &later.why {
-                _ if !has_result => "",
-                Why::Changed { .. } | Why::Used { .. } => ", so its result is out of date",
-                _ => ", so its result is not used again",
-            };
+        _ if is_last => {
             let why = because(&later.why);
-            format!("it started {starts} times in this run and gets no further start{holds}: {next}, because {why}")
+            format!("it had two starts in this run and gets no third one: {next}, because {why}")
         }
         News::Meanwhile { question } => format!("{} changed while it ran: {next}", name(question)),
-        News::After { question } => format!("{} changed after {after}, {once}: {next}", name(question)),
+        News::After { question } => format!("{} changed after it had run, {once}: {next}", name(question)),
         News::Why => format!("{}, {once}: {next}", because(&later.why)),
     })
-}
-
-/// The one line of all units whose results may be out of date ([`crate::plugin::Plugin::out_of_date`]): the first few by name.
-pub fn out_of_date(units: &[OutOfDate]) -> String {
-    const NAMED: usize = 3;
-    let named = units.iter().take(NAMED).map(|OutOfDate { unit, path, by, more }| {
-        let more = match more {
-            0 => String::new(),
-            1 => ", and 1 more such path".to_owned(),
-            more => format!(", and {more} more such paths"),
-        };
-        format!("{unit} read {path}, which {by} changed in the same run{more}")
-    });
-    let mut named = named.collect::<Vec<_>>().join("; ");
-    if let Some(more) = units.len().checked_sub(NAMED).filter(|more| *more > 0) {
-        named.push_str(&format!("; and {more} more"));
-    }
-    let results = if units.len() == 1 { "1 result".to_owned() } else { format!("{} results", units.len()) };
-    format!(
-        "{results} may be out of date until what they read is declared: {named}. Declare such a path as an input of the one that \
-         reads it, and it runs after the one that writes it"
-    )
 }
 
 /// How the answer changed, where there is no text for a reader.

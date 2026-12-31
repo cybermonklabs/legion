@@ -15,7 +15,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -1168,112 +1168,6 @@ fn a_right_that_changed_while_the_unit_ran() {
                     wrong.push(format!("{path}, {what}, known before: {is_known}: {complete:?}"));
                 }
             }
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// A plug-in's answer that rests on whether the unit may write a file (a log that the unit appends to) holds while another
-/// process appends to that file as the unit is decided: content that somebody writes changes no right. A mode that changes
-/// then is a change, as it is for a directory, and so is a right that is taken and then hidden by content written after it
-/// through a file that was open before. Another file put in its place moves the time of the change of that file, as a mode
-/// does: the unit runs, also where that file has the same rights.
-///
-/// The plug-in looks at the right itself, as Pivot's does, and each change comes after its look and before the engine's:
-/// the engine looks at what an answer rests on once the answer came. So a right that is taken then, and hidden by a
-/// write, is the same answer at the engine's look and at the end of the attempt; its times moved, so the decision gets one
-/// more attempt, in which the plug-in sees the right as it is. Each row says how often the plug-in was asked in the
-/// decision, and how many looks the engine made.
-#[test]
-fn a_file_that_another_process_writes_while_the_unit_is_decided() {
-    if unsafe { libc::geteuid() } == 0 {
-        println!("not tried: root may use what nobody may");
-        return;
-    }
-    let table = [
-        ("nothing", true),
-        ("written", true),
-        ("its mode", false),
-        ("its right taken, then written", false),
-        ("another file with the same rights in its place", false),
-        ("another file that nobody may write in its place", false),
-    ];
-    let mut wrong = Vec::new();
-    for (what, is_kept) in table {
-        let scratch = Scratch::new();
-        scratch.write("log", "");
-        let at = scratch.path("log");
-        let question = own("may_write", "log");
-        let (deciding, made, asks) = (Cell::new(false), Cell::new(false), Cell::new(0));
-        let open = fs::OpenOptions::new().append(true).open(&at).unwrap();
-        let stamp = |at: &Path| {
-            let there = fs::metadata(at).unwrap();
-            (
-                there.ino(),
-                there.mode() & 0o777,
-                (there.ctime(), there.ctime_nsec()) == (there.mtime(), there.mtime_nsec()),
-            )
-        };
-        let before = stamp(&at);
-        let answer = |_: Option<&str>, asked: &Question| match asked {
-            Question::Own(kind, _) if kind == "may_write" => {
-                let may = fs::OpenOptions::new().append(true).open(&at).is_ok();
-                if deciding.get() {
-                    asks.set(asks.get() + 1);
-                    match what {
-                        "written" => writeln!(&mut &open, "another").unwrap(),
-                        "its mode" => fs::set_permissions(&at, fs::Permissions::from_mode(0o640)).unwrap(),
-                        "its right taken, then written" => {
-                            fs::set_permissions(&at, fs::Permissions::from_mode(0o444)).unwrap();
-                            writeln!(&mut &open, "another").unwrap();
-                        }
-                        "nothing" => {}
-                        _ => {
-                            scratch.write("new", "another\n");
-                            if what.contains("nobody") {
-                                fs::set_permissions(scratch.path("new"), fs::Permissions::from_mode(0o444)).unwrap();
-                            }
-                            // Later than the content of that file, as when it was made before: in the same tick of the
-                            // file system's clock both times can be equal.
-                            std::thread::sleep(Duration::from_millis(60));
-                            fs::rename(scratch.path("new"), &at).unwrap();
-                        }
-                    }
-                    // The scene is what the row says: the times of the log are equal again where it was written last.
-                    let now = stamp(&at);
-                    made.set(match what {
-                        "written" => now == (before.0, before.1, true),
-                        "its mode" => now == (before.0, 0o640, false),
-                        "its right taken, then written" => now == (before.0, 0o444, true),
-                        "another file with the same rights in its place" => now.0 != before.0 && now.1 == before.1,
-                        "another file that nobody may write in its place" => now.0 != before.0 && now.1 == 0o444,
-                        _ => now == before,
-                    });
-                }
-                let rests_on = vec![Question::May("log".to_owned(), "write".to_owned())];
-                let answer = Some(Answer::Found(if may { "yes" } else { "refused" }.to_owned()));
-                Given::Full(Full { answer, rests_on, complete: Complete::Yes, ..full() })
-            }
-            _ => yes(asked),
-        };
-        let run = |name: &str| done(name, vec![Asked::Got(question.clone(), Answer::Found("yes".to_owned()))]);
-        let mut plugin = Closures::new(vec![unit("u")], answer, run);
-        before_a_load();
-        scratch.drive(&mut plugin);
-        before_a_load();
-        deciding.set(true);
-        let looks = || {
-            let line = incremental::profile::line(std::time::Instant::now());
-            line["profile"]["classes"]["look"]["calls"].as_u64().unwrap_or(0)
-        };
-        let was = looks();
-        let ends = scratch.drive(&mut plugin);
-        let now = looks();
-        println!("{what}: asked {} times, {} looks: {:?}", asks.get(), now - was, ends["u"]);
-        if !made.get() {
-            wrong.push(format!("{what}: the scene was not made: {:?} before, {:?} now", before, stamp(&at)));
-        } else if (ends["u"] == KEPT) != is_kept {
-            wrong.push(format!("{what}: {:?}", ends["u"]));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

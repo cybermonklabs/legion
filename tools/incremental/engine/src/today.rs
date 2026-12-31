@@ -2,7 +2,6 @@
 
 use crate::decide::holds;
 use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set, step};
-use crate::left::Marks;
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::place::{Below, Search};
 use crate::plugin::Plugin;
@@ -10,7 +9,7 @@ use crate::store::{Maker, Store, output};
 use crate::world::{Moment, Since, Ways, World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
-use std::cell::{Cell, OnceCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -56,34 +55,6 @@ pub struct Grounds<'t> {
     facts: Option<&'t Facts>,
     /// The questions that rest on it nowhere and are not it.
     without: Set<QuestionNo>,
-}
-
-/// The highest number that `own` gives for this question or for one to which `below` leads from it. `known` keeps what each question
-/// came to, for the next call with the same two. One that leads to itself comes to the highest number that there is.
-pub fn highest(
-    first: QuestionNo,
-    known: &mut Map<QuestionNo, usize>,
-    mut own: impl FnMut(QuestionNo) -> usize,
-    below: impl Fn(QuestionNo, &mut Vec<QuestionNo>),
-) -> usize {
-    let (mut open, mut under) = (vec![(first, false)], Vec::new());
-    while let Some((question, has_all_below)) = open.pop() {
-        if !has_all_below && known.contains_key(&question) {
-            continue;
-        }
-        under.clear();
-        below(question, &mut under);
-        if has_all_below {
-            let highest = under.iter().filter_map(|one| known.get(one).copied()).chain([own(question)]).max();
-            known.insert(question, highest.unwrap_or(usize::MAX));
-        } else {
-            // Until it has its own number.
-            known.insert(question, usize::MAX);
-            open.push((question, true));
-            open.extend(under.iter().map(|one| (*one, false)));
-        }
-    }
-    known.get(&first).copied().unwrap_or(usize::MAX)
 }
 
 impl Grounds<'_> {
@@ -136,8 +107,6 @@ pub struct Settled {
     pub at: Option<Moment>,
     /// The outputs.
     pub outputs: BTreeMap<String, Kept>,
-    /// What those can be, once somebody asks where a file of another result is ([`Marks`]).
-    pub marks: OnceCell<Marks>,
 }
 
 /// What a plug-in wants back with an answer.
@@ -201,16 +170,6 @@ pub struct Today {
     unlayered: Map<Key, Set<QuestionNo>>,
     /// The answers of this run of which the plug-in does not say all on which they rest.
     partly: Set<Key>,
-    /// Whether a layer was found in this run ([`Today::has_learned`]).
-    has_learned: bool,
-    /// The rights on which an answer of the plug-in in this attempt rests, and at which the engine looked only after that
-    /// answer came. The plug-in may have seen another right than the engine then did: one that went between the two looks,
-    /// with something written after it, shows the same answer at both of the engine's looks and times that say nothing but
-    /// a write. So only the times of what such a right is about say whether it is the same ([`since_of`]), and where they
-    /// moved the decision gets its one more attempt, in which the looks that are kept come before the plug-in's. Where looks
-    /// are not kept from one attempt to the next, as for a host while units of others run, that attempt looks after the
-    /// plug-in again, so a unit whose right only had content written to it runs: a needless start, never a wrong keep.
-    late: Set<QuestionNo>,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -273,11 +232,6 @@ impl Today {
         Ok(Self { layers, askers, ..Self::default() })
     }
 
-    /// Whether the plug-in said in this run on what an answer rests, so that more is known of that than when the run began.
-    pub fn has_learned(&self) -> bool {
-        self.has_learned
-    }
-
     /// Keeps the layers in the store, but none that rests on the load of the project, by itself or through another layer:
     /// what the load read is known only at the end of a run, and nothing keeps it for the next one (contract, draft 34). In
     /// this run such a layer still serves, as the answer to the load stays the same in it.
@@ -330,7 +284,6 @@ impl Today {
         self.ended = ended;
         self.found = Map::default();
         self.given = Set::default();
-        self.late = Set::default();
         self.began = Some(now);
     }
 
@@ -390,15 +343,11 @@ impl Today {
             // that sees the list, the engine looks at once for all units (`Engine::look_at_seen`).
             Question::View(_) if from.lists.contains_key(&key.1) => Since::Same,
             Question::MayKeep(_) | Question::Made(()) | Question::View(_) => Since::CannotTell,
-            _ => {
-                let then = self.for_all(key.1).map(|found| &found.answer);
-                let is_late = self.late.contains(&key.1);
-                match since_of(from, question, then, moment, is_known && self.is_steady(key.1), is_late) {
-                    Since::Same => Since::Same,
-                    _ if made == Made::All && from.is_made(question) => Since::Same,
-                    is => is,
-                }
-            }
+            _ => match from.world.since(question, moment, is_known && self.is_steady(key.1)) {
+                Since::Same => Since::Same,
+                _ if made == Made::All && from.is_made(question) => Since::Same,
+                is => is,
+            },
         };
         seen.insert(key, is);
         is
@@ -410,8 +359,7 @@ impl Today {
     /// What the engine answers itself is read again, and only another answer counts: a new stamp with the same content,
     /// kind, mode and target is no change, as when another environment hard-links the same file (contract, draft 29). An
     /// answer of the plug-in that rests on a file that changed since the attempt began still counts as changed: the plug-in
-    /// may have read other content than the engine did, and nobody can compare that. A right is no content: what rests on
-    /// one counts as changed only where the right does ([`since_of`]).
+    /// may have read other content than the engine did, and nobody can compare that.
     ///
     /// Where looks are kept, what the engine found with them is the answer of the look, and is not asked again.
     pub fn changed(&self, from: &Sources) -> Set<Key> {
@@ -424,12 +372,7 @@ impl Today {
                 if !is_same {
                     other.insert(*key);
                 }
-                let since = if is_same {
-                    since_of(from, question, Some(&self.found[key].answer), began, true, self.late.contains(&key.1))
-                } else {
-                    Since::Changed
-                };
-                seen.insert(*key, since);
+                seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
             }
         }
         let changed = |key: &&Key| {
@@ -616,11 +559,6 @@ impl Today {
             || self.unlayered.contains_key(&(asker, question)) && !self.partly.contains(&(asker, question))
     }
 
-    /// Whether an answer that is known now for this asker, whoever else asks, is another one than this.
-    pub fn is_another(&self, asker: Option<AskerNo>, question: QuestionNo, answer: &Answer) -> bool {
-        self.layers_of(asker, question).any(|layer| !layer.found.by_asker && layer.found.answer != *answer)
-    }
-
     /// The answer for this asker. What nobody found is not known.
     pub fn answer(&self, asker: Option<AskerNo>, question: QuestionNo) -> &Answer {
         let found = match self.key(asker, question) {
@@ -673,7 +611,7 @@ impl Today {
             let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone());
             Asker { asker: self.askers.get(*asker).clone(), questions: questions.collect() }
         };
-        self.asked_at.set(Some(SystemTime::now()));
+        self.asked_at.set(Some(from.world.now()));
         self.say_looks(from.world, plugin);
         let given = plugin.answer_many(asks.iter().map(of_asker).collect())?;
         for ((asker, asks), given) in asks.into_iter().zip(given) {
@@ -872,15 +810,6 @@ impl Today {
                     let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();
                     if is_complete {
                         self.partly.remove(&key);
-                        // A right that the engine has not looked at yet, it looks at after this answer came
-                        for &rest in &rests_on {
-                            if matches!(from.store.facts.questions.get(rest), Question::May(..))
-                                && self.for_all(rest).is_none()
-                                && !self.found.contains_key(&(asker, rest))
-                            {
-                                self.late.insert(rest);
-                            }
-                        }
                         found.under = Some(rests_on.iter().copied().collect());
                         below.extend(&rests_on);
                         layers.push((key, found, rests_on, is_layer));
@@ -920,7 +849,7 @@ impl Today {
         let values = values.collect();
         let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone()).collect();
         let asker = asker.map(|asker| self.askers.get(asker).as_str());
-        self.asked_at.set(Some(SystemTime::now()));
+        self.asked_at.set(Some(from.world.now()));
         match from.plugin.as_deref_mut() {
             Some(plugin) => {
                 self.say_looks(from.world, plugin);
@@ -989,8 +918,7 @@ impl Today {
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }
-            // A steady one that rests on nothing is noted too: then that is known.
-            if !is_layer && steady || !steady && !rests_on.is_empty() {
+            if !(steady && is_layer) && !rests_on.is_empty() {
                 self.unlayered.entry(key).or_default().extend(rests_on);
             }
             if !steady {
@@ -1003,7 +931,6 @@ impl Today {
                 continue;
             }
             self.layers.insert(key, Layer { found, notes });
-            self.has_learned = true;
         }
     }
 
@@ -1036,30 +963,6 @@ impl Sources<'_> {
         let question = self.world.question(output, content);
         matches!(self.world.has(output, content), Ok(true))
             && unit.at.is_some_and(|at| self.world.since(&question, at, true) == Since::Same)
-    }
-}
-
-/// How an answer of the engine's own is since a moment, `then` being the answer of its look, where `is_known` says that this
-/// answer was looked up at that moment and is the same now ([`World::since`]). The kernel answers a right from the mode,
-/// owner and access list of what it is about, not from its times, so somebody who writes to a file leaves its rights as
-/// they were: where its times moved, the right is looked at once more, and only another answer counts
-/// ([`World::right_since`]). Rights are asked of each unit's record, and of what the plug-in answers about them, and this
-/// is so for both, but for a right that is `late` ([`Today::late`]): the engine's look at it came after the plug-in's, so
-/// its answer says nothing of what the plug-in saw, and only the times count.
-fn since_of(
-    from: &Sources,
-    question: &Question,
-    then: Option<&Answer>,
-    moment: Moment,
-    is_known: bool,
-    is_late: bool,
-) -> Since {
-    match (question, then) {
-        (Question::May(..), Some(then)) if !is_late => match from.world.since(question, moment, false) {
-            Since::Same => Since::Same,
-            _ => from.world.right_since(question, then, moment),
-        },
-        _ => from.world.since(question, moment, is_known && !is_late),
     }
 }
 
@@ -1130,7 +1033,260 @@ impl Today {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::TICK;
+    use crate::world::Stamp;
     use std::cell::RefCell;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+    use std::time::Duration;
+
+    /// When somebody changes a file, as another process or a unit that still runs.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum When {
+        /// The plug-in has the request and has not read the file yet.
+        Asked,
+        /// The answer for the first unit is taken, and the one for the second is there and not taken yet.
+        Between,
+        /// The second unit is asked about in a later request.
+        Later,
+    }
+
+    /// What the engine did with the files before the request.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Before {
+        /// Nothing: the look that a later one is measured by comes after the request.
+        Nothing,
+        /// It looked at them and read nothing of them.
+        Looked,
+        /// It has the answers to what both units rest on.
+        Answered,
+        /// It read the files with the change and without it before the looks began, and knows what it read last by its stamp.
+        Known,
+    }
+
+    /// What the answers of a test rest on, and who changes it how.
+    #[derive(Clone, Copy)]
+    struct Kind<'a> {
+        name: &'a str,
+        /// The file that the plug-in reads for both units.
+        path: &'a str,
+        /// What the answer for each of the two units rests on: the same, or two questions about the same file.
+        on: [fn(&str) -> Question; 2],
+        /// Whether the file is written once more right after the looks began, so that the change can have the same time.
+        is_young: bool,
+        change: &'a dyn Fn(&Path),
+        take_back: &'a dyn Fn(&Path),
+    }
+
+    impl Kind<'_> {
+        /// What the plug-in reads.
+        fn text(&self, root: &Path) -> String {
+            fs::read_to_string(root.join(self.path)).unwrap_or_else(|_| "nothing".to_owned())
+        }
+
+        fn stamp(&self, root: &Path) -> Option<Stamp> {
+            fs::metadata(root.join(self.path)).ok().map(|there| Stamp::of(&there))
+        }
+
+        /// Asks for two units and then looks as a later run does, with the change and once it is taken back. Gives each kept answer
+        /// that holds then, as what the plug-in read for it and what is there, and whether the change left the time as it was.
+        fn asks_two(&self, root: &Path, before: Before, when: When) -> (Vec<[String; 2]>, bool) {
+            let _ = fs::remove_dir_all(root);
+            for (dir, text) in [("one", "1"), ("two", "2")] {
+                fs::create_dir_all(root.join(dir)).unwrap();
+                fs::write(root.join(dir).join("in"), text).unwrap();
+            }
+            symlink("one", root.join("link")).unwrap();
+            let (settled, lists, mut same_time) = (HashMap::new(), Map::default(), false);
+            let mut change = || {
+                let before = self.stamp(root);
+                (self.change)(root);
+                same_time |= before == self.stamp(root);
+            };
+            let mut store = Store::open(&root.join("store")).unwrap();
+            let world = World::new(root);
+            world.share_looks();
+            let mut today = Today::default();
+            let units = ["A", "B"].map(|unit| today.asker(unit));
+            let on = self.on.map(|on| on(self.path));
+            let own = store.facts.questions.number(Question::Own("q".to_owned(), String::new()));
+            let rests = on.clone().map(|question| store.facts.questions.number(question));
+            if before == Before::Known {
+                for change in [&self.take_back, &self.change] {
+                    change(root);
+                    std::thread::sleep(6 * TICK);
+                    on.iter().for_each(|on| _ = world.answer(on));
+                }
+                let is_known = on.iter().any(|on| matches!(on, Question::File(path) if world.remembers(path)));
+                assert!(is_known || !on.iter().any(|on| matches!(on, Question::File(_))), "UNKNOWN: {}", self.name);
+                (self.take_back)(root);
+                std::thread::sleep(6 * TICK);
+            }
+            let began = world.begin_looks(Moment::now(store.tick().unwrap()));
+            if self.is_young {
+                (self.take_back)(root);
+            }
+            today.begin(began, 0, &world, &store.facts);
+            let mut from = Sources { world: &world, store: &mut store, plugin: None, settled: &settled, lists: &lists };
+            match before {
+                Before::Nothing | Before::Known => {}
+                Before::Looked => on.iter().for_each(|on| _ = world.since(on, began, false)),
+                Before::Answered => today.find(&mut from, None, &rests).unwrap(),
+            }
+            if !self.is_young {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            today.asked_at.set(Some(SystemTime::now()));
+            if when == When::Asked {
+                change();
+            }
+            // Both answers of a request are there before the first one is taken.
+            let mut both = [self.text(root), self.text(root)];
+            for (place, unit) in units.into_iter().enumerate() {
+                if place == 1 && when != When::Asked {
+                    change();
+                }
+                if place == 1 && when == When::Later {
+                    today.asked_at.set(Some(SystemTime::now()));
+                    both[1] = self.text(root);
+                }
+                let (answer, rests_on) = (Some(Answer::Found(both[place].clone())), vec![on[place].clone()]);
+                let (text, value, file, complete) = (None, None, None, Complete::Yes);
+                let given = vec![Given::Full(Full { answer, text, value, file, by_asker: false, rests_on, complete })];
+                let again = today.take(&mut from, Some(unit), vec![(own, Vec::new())], given, &mut Set::default());
+                assert!(again.unwrap().is_empty());
+            }
+            let mut holds = Vec::new();
+            for is_changed in [true, false] {
+                if !is_changed {
+                    (self.take_back)(root);
+                }
+                let world = World::new(root);
+                let from =
+                    &mut Sources { world: &world, store: from.store, plugin: None, settled: &settled, lists: &lists };
+                let mut later = Today::default();
+                later.begin(Moment::now(SystemTime::now()), 0, &world, &from.store.facts);
+                later.find(from, None, &rests).unwrap();
+                for (unit, text) in units.into_iter().zip(&both) {
+                    if today.layers.get(&(Some(unit), own)).is_some_and(|layer| later.rests(from, Some(unit), layer)) {
+                        holds.push([text.clone(), self.text(root)]);
+                    }
+                }
+            }
+            fs::remove_dir_all(root).unwrap();
+            (holds, same_time)
+        }
+    }
+
+    /// One request asks for two units, and a look from after the request serves both. What is kept of an answer for a later run says
+    /// what the answer rests on, so both have to be of one state of the files: a kept answer that holds in a state that it was not
+    /// given in is a wrong one. Where the two rest on the same file by two questions, the engine reads the file for each: then the
+    /// look for the first one is from before the read for the second.
+    #[test]
+    fn a_kept_answer_holds_only_in_the_state_that_it_was_given_in() {
+        let root = std::env::temp_dir().join(format!("incremental-state-{}", std::process::id()));
+        let write =
+            |path: &'static str, text: &'static str| move |root: &Path| fs::write(root.join(path), text).unwrap();
+        let turn = |to: &'static str| {
+            move |root: &Path| {
+                let _ = fs::remove_file(root.join("link"));
+                symlink(to, root.join("link")).unwrap();
+            }
+        };
+        let remove = |root: &Path| _ = fs::remove_file(root.join("one/new"));
+        let unlink = |root: &Path| fs::remove_file(root.join("link")).unwrap();
+        let mode =
+            |mode| move |root: &Path| fs::set_permissions(root.join("one/in"), Permissions::from_mode(mode)).unwrap();
+        let (forbid, allow) = (mode(0o000), mode(0o644));
+        let (one, two, comes, to_one, to_two) =
+            (write("one/in", "1"), write("one/in", "2"), write("one/new", "2"), turn("one"), turn("two"));
+        let file = |path: &str| Question::File(path.to_owned());
+        let by_link = |path: &str| Question::File(path.replace("one/", "link/"));
+        let tree = |_: &str| Question::Tree("one".to_owned());
+        let names = |_: &str| Question::Dir("one".to_owned());
+        let leads = |_: &str| Question::Link("link".to_owned());
+        let may = |path: &str| Question::May(path.to_owned(), "read".to_owned());
+        let old = Kind {
+            name: "another content",
+            path: "one/in",
+            on: [file, file],
+            is_young: false,
+            change: &two,
+            take_back: &one,
+        };
+        let new = Kind { name: "a file that comes", path: "one/new", change: &comes, take_back: &remove, ..old };
+        let young = Kind { name: "a young file", is_young: true, ..old };
+        let turned =
+            Kind { name: "a link that is turned", path: "link/in", change: &to_two, take_back: &to_one, ..old };
+        let kinds = [
+            old,
+            new,
+            turned,
+            Kind { name: "a link that is turned, by where it leads", on: [leads, leads], ..turned },
+            Kind { name: "a link that is turned, by where it leads and a file behind it", on: [leads, file], ..turned },
+            Kind { name: "a link that is turned, by a file behind it and where it leads", on: [file, leads], ..turned },
+            Kind { name: "a link that goes, by where it leads", on: [leads, leads], change: &unlink, ..turned },
+            Kind {
+                name: "a link that goes, by a file behind it and where it leads",
+                on: [file, leads],
+                change: &unlink,
+                ..turned
+            },
+            Kind { name: "a right that goes", on: [may, may], change: &forbid, take_back: &allow, ..old },
+            Kind {
+                name: "a right that goes, a file and the right to read it",
+                on: [file, may],
+                change: &forbid,
+                take_back: &allow,
+                ..old
+            },
+            Kind { name: "another content, a tree and a file in it", on: [tree, file], ..old },
+            Kind { name: "another content, a file and the tree around it", on: [file, tree], ..old },
+            Kind { name: "another content, a file and a link to it", on: [file, by_link], ..old },
+            Kind { name: "another content, a link to a file and the file", on: [by_link, file], ..old },
+            Kind { name: "a file that comes, a tree and the names in it", on: [tree, names], ..new },
+            Kind { name: "a file that comes, the names in a tree and the tree", on: [names, tree], ..new },
+        ];
+        let mut wrong = Vec::new();
+        let mut holds = |kind: &Kind, before: Before, when: When| {
+            let (holds, same_time) = kind.asks_two(&root, before, when);
+            let is_wrong = holds.iter().filter(|[read, there]| read != there);
+            wrong.extend(
+                is_wrong.map(|[read, there]| format!("{}, {before:?}, {when:?}: {read} for {there}", kind.name)),
+            );
+            (holds.len(), same_time)
+        };
+        for (before, when) in [Before::Nothing, Before::Looked, Before::Answered, Before::Known]
+            .into_iter()
+            .flat_map(|before| [When::Asked, When::Between, When::Later].map(|when| (before, when)))
+        {
+            for kind in &kinds {
+                let held = holds(kind, before, when).0;
+                let is_there = held > 0 || when == When::Asked;
+                assert!(is_there, "UNKNOWN: no kept answer held for {}, {before:?}, {when:?}", kind.name);
+            }
+            if before == Before::Known {
+                continue;
+            }
+            // Of a file that changed after the looks began nothing is kept. Its case is there once the change has the same time.
+            let is_there = (0..50).any(|_| holds(&young, before, when).1);
+            if !is_there {
+                let at = root.with_extension("times");
+                let time = |text: &str| {
+                    fs::write(&at, text).unwrap();
+                    Stamp::of(&fs::metadata(&at).unwrap())
+                };
+                let can_be_the_same = (0..1000).any(|_| time("1") == time("2"));
+                fs::remove_file(&at).unwrap();
+                assert!(!can_be_the_same, "UNKNOWN: no change of a young file had the time from before, {when:?}");
+                println!(
+                    "not checked on this kernel: each change of a file has a time of its own, {before:?}, {when:?}"
+                );
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 
     /// `1` rests on `2` and that on `3`; `4` rests on `2` too; `5` rests on `6`. What was found below `1` is found below `4` too,
     /// though the look for it ended there, and what was not found below `5` is not looked for there again.
@@ -1150,30 +1306,5 @@ mod tests {
         assert_eq!(have, [true, true, true, true, false, false, false]);
         let of_none = looked.borrow().iter().filter(|question| **question > 4).count();
         assert_eq!(of_none, 2, "{looked:?}");
-    }
-
-    /// `1` leads to `2` and `3`, and both to `4`; `5` leads to itself by way of `6`, and `7` to `5` and `4`. The way below each is gone
-    /// once, however many lead to it. What leads to itself has the highest number that there is, and all that lead to it.
-    #[test]
-    fn the_highest_number_below_a_question_is_found_once_for_all_that_lead_to_it() {
-        let below = |question: QuestionNo, to: &mut Vec<QuestionNo>| match question {
-            1 => to.extend([2, 3]),
-            2 | 3 => to.push(4),
-            5 => to.push(6),
-            6 => to.push(5),
-            7 => to.extend([5, 4]),
-            _ => {}
-        };
-        let asked = RefCell::new(Vec::new());
-        let own = |question: QuestionNo| {
-            asked.borrow_mut().push(question);
-            [0, 10, 20, 30, 40, 1, 1, 1, 80][question as usize]
-        };
-        let mut known = Map::default();
-        let all = [4, 1, 2, 3, 8, 7, 5, 6, 1].map(|question| highest(question, &mut known, own, below));
-        let most = usize::MAX;
-        assert_eq!(all, [40, 40, 40, 40, 80, most, most, most, 40]);
-        asked.borrow_mut().sort_unstable();
-        assert_eq!(*asked.borrow(), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }

@@ -1,6 +1,6 @@
 //! Questions and notes by their numbers, because one of them can count for a hundred thousand units.
 
-use crate::message::{Answer, Question, QuestionParts};
+use crate::message::{Answer, Question};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
@@ -80,49 +80,35 @@ pub type NoteNo = u32;
 /// Notes that count together, in the order in which they are compared. Records share them.
 pub type Notes = Rc<[NoteNo]>;
 
-/// The hash by which [`Numbers`] finds a value.
-fn hash_of<T: Hash>(value: &T) -> u64 {
-    let mut mix = Mix::default();
-    value.hash(&mut mix);
-    mix.finish()
-}
-
 /// Each value once, with its number.
 pub struct Numbers<T> {
-    /// By the hash of a value, the last one that has it.
-    by_hash: Map<u64, u32>,
-    /// For each value the one before it with the same hash, or [`NONE`]. Hardly ever is there one.
-    before: Vec<u32>,
+    by_value: Map<Rc<T>, u32>,
     all: Vec<Rc<T>>,
 }
 
-/// No number of a value.
-const NONE: u32 = u32::MAX;
-
 impl<T> Default for Numbers<T> {
     fn default() -> Self {
-        Self { by_hash: Map::default(), before: Vec::new(), all: Vec::new() }
+        Self { by_value: Map::default(), all: Vec::new() }
     }
 }
 
 impl<T: Hash + Eq> Numbers<T> {
     /// Makes room for so many more.
     pub fn reserve(&mut self, count: usize) {
-        self.by_hash.reserve(count);
-        self.before.reserve(count);
+        self.by_value.reserve(count);
         self.all.reserve(count);
     }
 
     /// The number of this value.
     pub fn number(&mut self, value: T) -> u32 {
-        let hash = hash_of(&value);
-        if let Some(number) = self.find_by(hash, |one| *one == value) {
-            return number;
+        step();
+        if let Some(number) = self.by_value.get(&value) {
+            return *number;
         }
-        let number =
-            u32::try_from(self.all.len()).ok().filter(|number| *number != NONE).expect("fewer than 2^32 values");
-        self.all.push(Rc::new(value));
-        self.before.push(self.by_hash.insert(hash, number).unwrap_or(NONE));
+        let number = u32::try_from(self.all.len()).expect("fewer than 2^32 values");
+        let value = Rc::new(value);
+        self.all.push(value.clone());
+        self.by_value.insert(value, number);
         number
     }
 
@@ -136,17 +122,8 @@ impl<T: Hash + Eq> Numbers<T> {
 
     /// The number of this value, where it has one.
     pub fn find(&self, value: &T) -> Option<u32> {
-        self.find_by(hash_of(value), |one| one == value)
-    }
-
-    /// The number of the value with this hash that `is` it, where it has one: for whoever has it in another form, with the hash
-    /// that the value has too.
-    pub fn find_by(&self, hash: u64, is: impl Fn(&T) -> bool) -> Option<u32> {
         step();
-        let first = self.by_hash.get(&hash).copied().filter(|number| *number != NONE);
-        let mut all =
-            std::iter::successors(first, |number| Some(self.before[*number as usize]).filter(|number| *number != NONE));
-        all.find(|number| is(&self.all[*number as usize]))
+        self.by_value.get(value).copied()
     }
 
     /// The value with this number.
@@ -178,7 +155,7 @@ impl<T: Hash + Eq> Numbers<T> {
 }
 
 /// A question with the answer that somebody found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Note {
     /// The question.
     pub question: QuestionNo,
@@ -186,46 +163,6 @@ pub struct Note {
     pub answer: Answer,
     /// Where the answer depends on who asks: the answer for all at that time.
     pub for_all: Option<Answer>,
-}
-
-/// By the same parts as [`NoteParts`] has them from a file.
-impl Hash for Note {
-    fn hash<H: Hasher>(&self, to: &mut H) {
-        self.parts().hash(to);
-    }
-}
-
-impl Note {
-    fn parts(&self) -> NoteParts<'_> {
-        NoteParts {
-            question: self.question,
-            answer: parts_of(&self.answer),
-            for_all: self.for_all.as_ref().map(parts_of),
-        }
-    }
-}
-
-/// An answer as a file has it: a number for its kind, and its text.
-pub type AnswerParts<'a> = (u8, &'a [u8]);
-
-/// These of an answer.
-pub fn parts_of(answer: &Answer) -> AnswerParts<'_> {
-    match answer {
-        Answer::Unknown => (0, &[]),
-        Answer::Absent => (1, &[]),
-        Answer::Found(text) => (2, text.as_bytes()),
-    }
-}
-
-/// A note of which only the bytes are there.
-#[derive(PartialEq, Eq, Hash)]
-pub struct NoteParts<'a> {
-    /// [`Note::question`].
-    pub question: QuestionNo,
-    /// [`Note::answer`].
-    pub answer: AnswerParts<'a>,
-    /// [`Note::for_all`].
-    pub for_all: Option<AnswerParts<'a>>,
 }
 
 /// All questions and notes that the engine has met.
@@ -245,16 +182,6 @@ impl Facts {
         self.notes.number(Note { question, answer, for_all: None })
     }
 
-    /// The number of the question with these parts ([`Question::parts`]), where it has one.
-    pub fn known_question(&self, parts: QuestionParts) -> Option<QuestionNo> {
-        self.questions.find_by(hash_of(&parts), |one| one.parts() == Some(parts))
-    }
-
-    /// The number of the note with these parts, where it has one.
-    pub fn known_note(&self, parts: &NoteParts) -> Option<NoteNo> {
-        self.notes.find_by(hash_of(parts), |one| one.parts() == *parts)
-    }
-
     /// The question of a note.
     pub fn question(&self, note: NoteNo) -> &Question {
         self.questions.get(self.notes.get(note).question)
@@ -268,34 +195,5 @@ impl Facts {
     /// The text that a reader sees beside this answer.
     pub fn text(&self, question: QuestionNo, answer: &Answer) -> Option<&String> {
         self.texts.get(&(question, answer.clone()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// All of these have the same hash.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct Alike(u32);
-
-    impl Hash for Alike {
-        fn hash<H: Hasher>(&self, to: &mut H) {
-            to.write_u8(1);
-        }
-    }
-
-    #[test]
-    fn values_with_the_same_hash_have_numbers_of_their_own() {
-        let mut numbers = Numbers::default();
-        for round in 0..2 {
-            for value in 0..5 {
-                assert_eq!(numbers.find(&Alike(value)), (round > 0).then_some(value));
-                assert_eq!(numbers.number(Alike(value)), value);
-                assert_eq!(numbers.number_of(&Alike(value)), value);
-            }
-        }
-        assert_eq!((numbers.find(&Alike(5)), numbers.len()), (None, 5));
-        assert!((0..5).all(|value| *numbers.get(value) == Alike(value)));
     }
 }

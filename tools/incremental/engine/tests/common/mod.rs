@@ -10,18 +10,17 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
     Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, OutOfDate, Plugin, StartsLater, WithoutRun};
+use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -41,30 +40,23 @@ pub fn engine_program() -> Command {
     program(env!("CARGO_BIN_EXE_incremental-engine"))
 }
 
-/// The first bytes of a file, mapped for reading and writing, and the file where it is open beside that.
+/// The first bytes of a file, mapped for reading and writing. The file itself is closed.
 #[cfg(target_os = "linux")]
-pub struct Map(*mut u8, Option<fs::File>);
+pub struct Map(*mut u8);
 
 #[cfg(target_os = "linux")]
 pub const PAGE: usize = 4096;
 
 #[cfg(target_os = "linux")]
 impl Map {
-    /// The file itself is closed. A layered file system does not count such a map where it says who has the file open.
     pub fn new(path: &Path) -> Self {
-        let mut map = Self::held(path);
-        map.1 = None;
-        map
-    }
-
-    pub fn held(path: &Path) -> Self {
         let file = fs::File::options().read(true).write(true).open(path).unwrap();
         let rights = libc::PROT_READ | libc::PROT_WRITE;
         let at = unsafe {
             libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&file), 0)
         };
         assert_ne!(at, libc::MAP_FAILED);
-        Self(at.cast(), Some(file))
+        Self(at.cast())
     }
 
     pub fn put(&self, letter: u8) {
@@ -162,14 +154,7 @@ type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
 pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
 
 /// What a plug-in does with the units that the next run starts.
-pub type GoneWith<'a> = Box<dyn FnMut(&BTreeSet<String>) -> BTreeSet<String> + 'a>;
 pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
-
-/// What a plug-in does with a unit of whose files the engine needs none any more.
-pub type HearsTaken<'a> = Box<dyn FnMut(&str) + 'a>;
-
-/// What a plug-in does with the results that may be out of date.
-pub type HearsOutOfDate<'a> = Box<dyn FnMut(&[OutOfDate]) -> Result<bool> + 'a>;
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -205,24 +190,14 @@ pub struct Closures<'a> {
     pub refuses: Option<&'static str>,
     /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
     pub replaces_unread: bool,
-    /// The units that it leaves to another run ([`Plugin::leaves`]).
-    pub leaves: Vec<&'static str>,
     /// What it read before the engine asked anything, and since when.
     pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
     /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
-    pub claims: Rc<RefCell<Vec<String>>>,
+    pub claims: RefCell<Vec<String>>,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
-    /// Which units it says are gone, where it says that ([`Plugin::gone`]).
-    pub gone: Option<GoneWith<'a>>,
-    /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
-    pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
-    /// What it does with a unit whose files the engine needs no more ([`Plugin::taken`]).
-    pub hears_taken: Option<HearsTaken<'a>>,
-    /// The units of each request of which the engine did not say that yet.
-    pub not_taken: BTreeMap<u64, Vec<String>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -245,8 +220,6 @@ pub struct Closures<'a> {
     pub endless: Vec<String>,
     events: VecDeque<Event>,
     last: VecDeque<Event>,
-    /// What it hears and checks, beside its version.
-    pub abilities: Vec<incremental::ability::Ability>,
 }
 
 impl<'a> Closures<'a> {
@@ -274,15 +247,10 @@ impl<'a> Closures<'a> {
             begin: None,
             refuses: None,
             replaces_unread: false,
-            leaves: Vec::new(),
             loaded: None,
             claim: None,
-            claims: Rc::default(),
+            claims: RefCell::default(),
             hears_later: None,
-            gone: None,
-            hears_out_of_date: None,
-            hears_taken: None,
-            not_taken: BTreeMap::new(),
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             before_put: None,
@@ -295,7 +263,6 @@ impl<'a> Closures<'a> {
             asked_by_slowest: None,
             events: VecDeque::new(),
             last: VecDeque::new(),
-            abilities: Vec::new(),
         }
     }
 
@@ -335,10 +302,6 @@ impl Plugin for Closures<'_> {
         self.version
     }
 
-    fn abilities(&self) -> Vec<incremental::ability::Ability> {
-        self.abilities.clone()
-    }
-
     fn takes(&self) -> usize {
         self.takes
     }
@@ -353,10 +316,6 @@ impl Plugin for Closures<'_> {
 
     fn replaces_unread(&self) -> bool {
         self.replaces_unread
-    }
-
-    fn leaves(&mut self, unit: &str) -> Result<bool> {
-        Ok(self.leaves.contains(&unit))
     }
 
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
@@ -396,7 +355,6 @@ impl Plugin for Closures<'_> {
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
-        self.not_taken.insert(id, units.iter().map(|one| one.unit.clone()).collect());
         let shared = format!("process {}", self.started.borrow().len());
         let world = self.root.clone().map(World::new);
         let got = |one: &Asked| match (one, &world) {
@@ -431,16 +389,6 @@ impl Plugin for Closures<'_> {
             events.push_back(Event::Shared(shared, shares));
         }
         events.push_back(Event::Done(id));
-        Ok(())
-    }
-
-    fn taken(&mut self, requests: &[u64]) -> Result<()> {
-        for id in requests {
-            let units = self.not_taken.remove(id).expect("a request that it got, and only once");
-            if let Some(hears) = &mut self.hears_taken {
-                units.iter().for_each(|unit| hears(unit));
-            }
-        }
         Ok(())
     }
 
@@ -487,18 +435,8 @@ impl Plugin for Closures<'_> {
         Ok(())
     }
 
-    fn says_who_is_gone(&self) -> bool {
-        self.gone.is_some()
-    }
-    fn gone(&mut self, units: &BTreeSet<String>) -> Result<BTreeSet<String>> {
-        Ok(self.gone.as_mut().map_or(BTreeSet::new(), |gone| gone(units)))
-    }
     fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
         self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
-    }
-
-    fn out_of_date(&mut self, units: &[OutOfDate]) -> Result<bool> {
-        self.hears_out_of_date.as_mut().map_or(Ok(false), |hears| hears(units))
     }
 
     fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
@@ -625,12 +563,9 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         own: None,
         sets: Vec::new(),
         shared: Vec::new(),
-        replaced: Vec::new(),
-        added: Vec::new(),
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),
         took_ms: 1,
-        read: Vec::new(),
         said_at: None,
     }
 }

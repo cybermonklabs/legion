@@ -4,6 +4,7 @@
 //! [`recorder`] starts it under the general recorder, which says for each unit what its processes used.
 
 use crate::message::{Answer, Observer, Question};
+use crate::reason::Missing;
 use crate::world::{Stamps, digest};
 use crate::{Error, On, Result};
 use std::ffi::OsString;
@@ -97,7 +98,7 @@ pub struct Seen {
     /// The names of all lists that count for this unit, those that came with an earlier unit included.
     pub names: Vec<String>,
     /// What the unit used and the recorder could not see, or `None` where it saw all.
-    pub missing: Option<String>,
+    pub missing: Option<Missing>,
     /// Whether something at a path that it used was another thing before it ended, so that nobody knows which it saw.
     pub moved: bool,
     /// The digests of the files that it had to read since the last unit.
@@ -176,21 +177,6 @@ pub fn is_open_for_writing(file: &std::fs::File) -> std::result::Result<bool, i3
         return Err(libc::EACCES);
     }
     watched::is_open_for_writing(file)
-}
-
-/// How many milliseconds after its last change the answer that nobody has it open for writing stands for the file at this path: 0
-/// where it does at once, and `None` where it never does.
-pub(crate) fn nobody_stands_after(path: &Path) -> Option<i64> {
-    #[cfg(test)]
-    if let Some(planted) = tests::NOBODY_STANDS.get() {
-        return planted;
-    }
-    watched::nobody_stands_after(path)
-}
-
-/// Names a directory in which a file can be made for a moment, to try what the file system there tells of a write.
-pub(crate) fn try_in(dir: PathBuf) {
-    watched::try_in(dir);
 }
 
 /// Whether whatever changes from now on at this path gets a later time than this one, which is the last that it had. `None` where
@@ -327,12 +313,6 @@ mod watched {
         Err(libc::ENOSYS)
     }
 
-    pub fn nobody_stands_after(_: &std::path::Path) -> Option<i64> {
-        None
-    }
-
-    pub fn try_in(_: PathBuf) {}
-
     pub fn tells(_: &std::path::Path, _: (i64, i64)) -> Option<bool> {
         None
     }
@@ -342,23 +322,19 @@ mod watched {
     }
 
     pub const NEVER_SEEN: &[&str] = &[];
-    pub const ABILITIES: &[(&str, &str)] = &[];
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod watched {
     use super::*;
-    use crate::world::{Known, ReadOnce, Stamp};
+    use crate::reason::Gap;
+    use crate::world::{Known, Stamp};
     use observer::{Ask, Got, Settings};
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
+    pub use observer::NEVER_SEEN;
     pub use observer::answer::is_open_for_writing;
-    pub use observer::nobody::try_in;
-    pub use observer::{ABILITIES, NEVER_SEEN};
-    pub fn nobody_stands_after(path: &Path) -> Option<i64> {
-        observer::nobody::stands_after(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
-    }
 
     pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
         Some(observer::answer::tells(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()), changed))
@@ -404,6 +380,22 @@ mod watched {
 
     struct Recorder(Watch);
 
+    /// Why the record of a unit may not be used. A race has a kind of its own, whatever else is missing: by that the next run knows that
+    /// nothing may run beside this unit.
+    fn missing(seen: &observer::Seen) -> Option<Missing> {
+        let why = seen.missing()?;
+        let gap = seen.raced.split_first().map_or(Gap::Said, |(first, more)| {
+            let others: BTreeSet<&String> =
+                more.iter().map(|one| &one.unit).filter(|unit| **unit != first.unit).collect();
+            Gap::Raced {
+                path: first.path.clone(),
+                unit: first.unit.clone(),
+                others: others.into_iter().cloned().collect(),
+            }
+        });
+        Some(Missing::new(gap, why))
+    }
+
     impl Start for Recorder {
         fn start(&mut self, command: &[OsString], root: &Path) -> Result<Box<dyn Started>> {
             let program = command.first().ok_or_else(|| Error::new("there is no program to start"))?.display();
@@ -433,7 +425,6 @@ mod watched {
                 accepted: handed.accepted.clone(),
                 mark: handed.mark.clone().map(PathBuf::from),
                 known: Arc::new(stamps.files.values().filter_map(known).collect()),
-                once: Arc::new(stamps.once.values().map(once).collect()),
                 errors_into_output: *errors_into_output,
                 ..Settings::default()
             };
@@ -445,19 +436,10 @@ mod watched {
 
     /// A digest as the recorder keeps it, where the content is known.
     fn known(known: &Known) -> Option<(observer::answer::Stamp, String)> {
-        Some(as_the_recorder(&known.stamp, known.content.as_ref()?))
-    }
-
-    fn as_the_recorder(stamp: &Stamp, content: &str) -> (observer::answer::Stamp, String) {
-        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = *stamp;
+        let content = known.content.as_ref()?;
+        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = known.stamp;
         let sum = content.strip_suffix(" x").unwrap_or(content).to_owned();
-        (observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum)
-    }
-
-    /// The same of one that was read once.
-    fn once(once: &ReadOnce) -> (observer::answer::Stamp, (String, i64)) {
-        let (stamp, sum) = as_the_recorder(&once.stamp, &once.content);
-        (stamp, (sum, i64::try_from(once.at).unwrap_or(i64::MAX)))
+        Some((observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum))
     }
 
     struct Watched {
@@ -505,7 +487,7 @@ mod watched {
 
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.seen(unit, made, parts);
-            let missing = seen.missing();
+            let missing = missing(&seen);
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);
@@ -513,25 +495,19 @@ mod watched {
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
-            let mut stamps = Stamps::default();
-            for one in self.process.read_now() {
+            let stamps = self.process.read_now().into_iter().map(|one| {
                 let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
                 let (file, size) = ((dev, ino), size.unsigned_abs());
                 let stamp = Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime };
-                match one.first {
-                    None => drop(stamps.files.insert(one.path, Known::content(stamp, one.content))),
-                    Some(at) => {
-                        let once = ReadOnce { stamp, content: one.content, at: at.unsigned_abs() };
-                        stamps.once.insert(one.path, once);
-                    }
-                }
-            }
+                (one.path, Known::content(stamp, one.content))
+            });
+            let stamps = Stamps { files: stamps.collect(), ..Stamps::default() };
             Some(Seen { own, lists, names: seen.names, missing, moved, stamps, knows_root: seen.knows_root })
         }
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
             let seen = self.process.whole(parts);
-            let missing = seen.missing();
+            let missing = missing(&seen);
             let kind = ["moved".to_owned()];
             let moved = seen.gaps.iter().chain(&seen.accepted).any(|gap| accepts(&kind, gap));
             let mut own = facts(seen.asked, &self.hears);
@@ -613,9 +589,6 @@ pub fn host(name: &str) -> Answer {
     watched::host(name)
 }
 
-/// What the recorder of now hears and an earlier one could miss, each with a name.
-pub(crate) const RECORDER_HEARS: &[(&str, &str)] = watched::ABILITIES;
-
 /// What no record holds, whatever the unit used, so a keep says nothing of it. Where the engine saw the run, that is what no
 /// recorder sees. The rest follows from how the engine answers for a path. An edit of an output before the `ran` line is so
 /// for each record ([`crate::clock`]).
@@ -643,8 +616,6 @@ pub(crate) mod tests {
     thread_local! {
         /// Whether the system tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-        /// What [`super::nobody_stands_after`] gives in this thread, where a test says it.
-        pub static NOBODY_STANDS: std::cell::Cell<Option<Option<i64>>> = const { std::cell::Cell::new(None) };
     }
 
     /// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter. The process has to be found all the

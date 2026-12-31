@@ -30,9 +30,6 @@
 //! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
 //! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
 //!
-//! A word `edits-taken:<file>:<text>` asks for the lines that say when the engine needs the files of a request no more, and writes that
-//! file at the first of them.
-//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 //!
 //! The program of a unit `start:` can also say, in capitals so that no output holds a path as it stands: `variable:<NAME>`, the
@@ -105,19 +102,6 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             let line = if is_whole { what } else { what.split_once(':').expect("programs or a file, and a line").1 };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
-        }
-        // Gives the file `what` to a shell. Each line `out:<path>` that it prints names that file as an output, and the other lines
-        // are its text. What it writes and does not name is no output.
-        "script" => {
-            let out = std::process::Command::new("/bin/sh").arg(what).output().expect("a shell");
-            let said = String::from_utf8_lossy(&out.stdout).into_owned();
-            let paths: Vec<&str> = said.lines().filter_map(|line| line.strip_prefix("out:")).collect();
-            let rest: Vec<&str> = said.lines().filter(|line| !line.starts_with("out:")).collect();
-            incremental::clock::settle(&paths.iter().map(|path| PathBuf::from(*path)).collect::<Vec<_>>());
-            let mut outputs: serde_json::Map<String, Value> =
-                paths.iter().map(|path| ((*path).to_owned(), json!({"path": path}))).collect();
-            outputs.insert("found".to_owned(), json!({"text": rest.join("\n")}));
-            return Value::Object(outputs);
         }
         // Reads a file and writes it in capitals beside it.
         "copy" => {
@@ -322,15 +306,11 @@ fn main() {
     if !hears.is_empty() {
         hello["hears"] = json!(hears);
     }
-    let hears_taken = of("edits-taken").next().is_some();
-    if hears_taken {
-        hello["taken"] = json!(true);
-    }
     if loads {
         hello["load"] = json!({"command": ["/bin/sh", "load.sh"]});
     }
     say(&json!({"plugin": hello}));
-    let (mut late, mut ended) = (Vec::new(), Vec::new());
+    let mut late = Vec::new();
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
         if let Some(asked) = request["answer"]["questions"].as_array() {
@@ -353,13 +333,6 @@ fn main() {
                 _ => json!("yes"),
             };
             say(&json!({"answers": asked.iter().map(answer).collect::<Vec<_>>()}));
-            continue;
-        }
-        if let Some(id) = request.get("taken") {
-            assert!(hears_taken, "it did not ask for {request}");
-            let at = ended.iter().position(|one| one == id).expect("a request that ended, and only once");
-            ended.remove(at);
-            of("edits-taken").for_each(|word| std::fs::write(&word[1], &word[2]).expect("a file"));
             continue;
         }
         for unit in request["run"]["units"].as_array().into_iter().flatten() {
@@ -480,7 +453,6 @@ fn main() {
             say(&json!({"ran": ran}));
         }
         let done = json!({"done": request["run"]["id"]});
-        ended.push(request["run"]["id"].clone());
         if late.is_empty() {
             say(&done);
         } else if late.len() == 1

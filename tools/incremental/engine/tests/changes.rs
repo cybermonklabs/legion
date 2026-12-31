@@ -13,7 +13,7 @@ use incremental::message::{
 };
 use incremental::plugin::{Event, Plugin, Program, ReadInRun};
 use incremental::store::{LOOKED_AT, Maker, Record, Store, Withdrawal};
-use incremental::world::{Known, Moment, ReadOnce, Since, Stamp, Stamps, World, digest};
+use incremental::world::{Known, Moment, Since, Stamp, Stamps, World, digest};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -2277,13 +2277,8 @@ fn many_stamps_come_back_as_they_were_kept() {
         0 => PathBuf::from(OsString::from_vec(b"/a name \xff\n of bytes".to_vec())),
         _ => PathBuf::from(format!("/a/{}/file {number}", number % 7)),
     };
-    let once =
-        |number: u64| ReadOnce { stamp: known(number).stamp, content: digest(&number.to_le_bytes()), at: number << 40 };
-    let stamps = Stamps {
-        files: (0..500).map(|number| (path(number), known(number))).collect(),
-        whose: "me".to_owned(),
-        once: (400..700).map(|number| (path(number), once(number))).collect(),
-    };
+    let stamps =
+        Stamps { files: (0..500).map(|number| (path(number), known(number))).collect(), whose: "me".to_owned() };
     scratch.store().keep_stamps(&stamps).unwrap();
     assert_eq!(scratch.store().stamps().unwrap(), stamps);
 }
@@ -2412,7 +2407,7 @@ fn the_digests_of_a_run_go_only_to_a_plug_in_that_asks() {
         let scratch = Scratch::new();
         let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
         let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
-        let read = Stamps { files: read, ..Stamps::default() };
+        let read = Stamps { files: read, whose: String::new() };
         let mut plugin = Reads { inner, asks, read, handed: Arc::default(), events: VecDeque::new() };
         let mut run = || {
             let engine =
@@ -2439,7 +2434,7 @@ fn the_list_of_digests_is_empty_again_as_the_next_run_of_the_same_engine_begins(
     let scratch = Scratch::new();
     let read = HashMap::from([(scratch.path("elsewhere"), Known { stamp, content: Some(digest(b"1")), may: 0 })]);
     let inner = Closures::new(vec![unit("u")], |_, asked| yes(asked), |name| done(name, Vec::new()));
-    let read = Stamps { files: read, ..Stamps::default() };
+    let read = Stamps { files: read, whose: String::new() };
     let handed: Arc<Mutex<Vec<ReadInRun>>> = Arc::default();
     let mut plugin = Reads { inner, asks: true, read, handed: handed.clone(), events: VecDeque::new() };
     let world = World::new(scratch.path(""));
@@ -3420,75 +3415,6 @@ fn what_the_changed_unit_waits_for_is_decided_before_it_starts() {
     assert_eq!(decided.borrow().len(), 1003, "the units that were decided were not counted");
     let before = at_first_start.get().expect("no unit ran in the second pass");
     assert_eq!(before, 3, "`low`, `middle` and `changed` are all that is decided before the first unit starts");
-}
-
-/// Where a thousand units changed, the first one starts once a few of them are decided, and not once all are.
-#[test]
-fn where_all_changed_the_first_starts_once_a_few_are_decided() {
-    let scratch = Scratch::new();
-    scratch.write("in", "1");
-    let decided = std::cell::RefCell::new(std::collections::BTreeSet::new());
-    let at_first_start = Cell::new(None);
-    let answer = |_: Option<&str>, question: &Question| {
-        if let Question::MayKeep(unit) = question {
-            decided.borrow_mut().insert(unit.clone());
-        }
-        yes(question)
-    };
-    let run = |name: &str| {
-        if at_first_start.get().is_none() {
-            at_first_start.set(Some(decided.borrow().len()));
-        }
-        done(name, vec![Asked::Alone(file("in"))])
-    };
-    let units = (0..1000).map(|no| unit(&format!("unit{no:04}"))).collect();
-    let mut plugin = Closures::new(units, answer, run);
-    runs_then_keeps(&scratch, &mut plugin);
-    scratch.write("in", "2");
-    at_first_start.set(None);
-    decided.borrow_mut().clear();
-    let ends = scratch.drive(&mut plugin);
-    // First the state that the count rests on: each unit was decided, and each ran.
-    assert_eq!(decided.borrow().len(), 1000, "the units that were decided were not counted");
-    assert_eq!(ends.values().filter(|end| **end != KEPT).count(), 1000, "all of them changed, so all run");
-    let before = at_first_start.get().expect("no unit ran in the second pass");
-    assert!((1..=2).contains(&before), "{before} of 1,000 units were decided before the first one started");
-}
-
-/// Where a thousand units changed and none of them has to run, since what each read is as it was for an older result, they
-/// are decided in a few portions: each is much larger than the one before it.
-#[test]
-fn where_all_changed_and_none_runs_they_are_decided_in_a_few_portions() {
-    let scratch = Scratch::new();
-    scratch.write("in", "1");
-    let units = (0..1000).map(|no| unit(&format!("unit{no:04}"))).collect();
-    // The engine asks for all units of a portion in one request whether each can be kept.
-    let (request, decided) = (Cell::new(0), std::cell::RefCell::new(BTreeMap::new()));
-    let answer = |_: Option<&str>, asked: &Question| {
-        if let Question::MayKeep(unit) = asked {
-            decided.borrow_mut().insert(unit.clone(), request.get());
-        }
-        yes(asked)
-    };
-    let mut plugin = Closures::new(units, answer, |name| done(name, vec![Asked::Alone(file("in"))]));
-    plugin.begin = Some(Box::new(|| request.set(request.get() + 1)));
-    runs_then_keeps(&scratch, &mut plugin);
-    scratch.write("in", "2");
-    let ends = scratch.drive(&mut plugin);
-    assert!(ends.values().all(|end| *end != KEPT), "each has a second result now");
-    scratch.write("in", "1");
-    decided.borrow_mut().clear();
-    let ends = scratch.drive(&mut plugin);
-    assert_eq!(
-        ends.values().filter(|end| **end == KEPT).count(),
-        1000,
-        "an older result of each holds: {:?}",
-        ends.values().next()
-    );
-    let mut sizes = BTreeMap::new();
-    decided.borrow().values().for_each(|request| *sizes.entry(*request).or_insert(0) += 1);
-    assert_eq!(sizes.values().sum::<usize>(), 1000, "the units that were decided were not counted");
-    assert!((2..=5).contains(&sizes.len()), "1,000 units were decided in portions of {:?}", sizes.values());
 }
 
 /// What waits for a unit that has just run comes before what nobody waits for, and so does what it waits for besides.

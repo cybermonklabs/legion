@@ -12,11 +12,17 @@
 //! moves something or makes a link. The work does none of that unseen, but what is outside the work can, as the client does
 //! between two units. So such a directory is looked at once in each tick of the clock, and at each begin and each end of a unit.
 //! If it is another one then, by its number, and no call of the work was to turn it, a stranger did that.
+//!
+//! One that is the same again by then can have been away, with another one in its place. Its two times say that: to move a directory
+//! changes the time of the last change and leaves that of the last write. So each directory on the way, and each above it, is looked
+//! at when a unit first comes there and once more when the unit ends.
 
+use crate::answer::{self, Directory};
+use crate::mem;
 use crate::own::{below, join, split, ups};
-use crate::{answer, mem};
 use libc::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 /// Where a path leads.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -42,15 +48,24 @@ struct Kept {
     at: Now,
 }
 
-/// A stranger took a directory away or put another one in its place.
+/// A stranger took a directory away or put another one in its place, or did so and put it back.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Swapped {
     pub dir: Vec<u8>,
     /// How many units had begun or ended at the last look that found it as it was.
     pub seen: usize,
+    pub how: How,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// It is another one, or none.
+    Another,
     /// Only the time at which it was made is another one. On an overlay that is also so where the work is the first to write into
     /// a directory from below.
-    pub is_only_younger: bool,
+    Younger,
+    /// It is the same one, and was away meanwhile or got other rights or another time.
+    Back,
 }
 
 impl Place {
@@ -67,6 +82,12 @@ pub struct Names {
     now: Now,
     /// Those that are at their own text.
     plain: HashMap<Vec<u8>, Kept>,
+    /// Each directory at its own text as it was at the last look, and how many units had begun or ended then.
+    seen: HashMap<Vec<u8>, (Directory, usize)>,
+    /// Those to which the work gave other rights or another time, so that their times say nothing.
+    stamped: HashSet<Vec<u8>>,
+    /// How many units had begun or ended when the unit began that asks now.
+    pub since: usize,
     pub swapped: Vec<Swapped>,
     /// Where a call was to change that, and whether a link can be there since. The recorder sees a call before the kernel makes
     /// it, so what a look finds there can be what was there before, and no such place is ever among the others again.
@@ -174,9 +195,17 @@ impl Names {
     pub fn turns(&mut self, name: &[u8], turn: Turn) {
         *self.turned.entry(name.to_vec()).or_default() |= turn != Turn::Goes;
         self.plain.remove(name);
+        self.seen.remove(name);
         if turn == Turn::Moves {
             self.plain.retain(|dir, _| !below(dir, name));
+            self.seen.retain(|dir, _| !below(dir, name));
         }
+    }
+
+    /// The call gives the directory at this name other rights or another time.
+    pub fn stamps(&mut self, dir: &[u8]) {
+        self.look_again(dir);
+        self.stamped.insert(dir.to_vec());
     }
 
     /// The one text of a directory that is there, and whether this is its path without a link on the way.
@@ -184,7 +213,17 @@ impl Names {
         if self.plain.get(dir).is_some_and(|had| had.at == self.now) {
             return Some((dir.to_vec(), true));
         }
-        self.look_at(dir)
+        let found = self.look_at(dir);
+        if found.as_ref().is_some_and(|(_, is_plain)| *is_plain) {
+            // Where one was looked at since the unit began, all above it were.
+            for up in ups(dir).skip(1) {
+                if self.seen.get(up).is_some_and(|(_, at)| *at >= self.since) {
+                    break;
+                }
+                self.look_at(up);
+            }
+        }
+        found
     }
 
     /// Whether the way to a directory goes through a link by now, though it is at its own text: where it was moved, and a link
@@ -195,27 +234,35 @@ impl Names {
 
     /// Looks at a directory that was at its own text the last time, whenever that was.
     pub fn look_again(&mut self, dir: &[u8]) {
-        if self.plain.contains_key(dir) {
+        if self.plain.contains_key(dir) || self.seen.contains_key(dir) {
             self.look_at(dir);
         }
     }
 
     fn look_at(&mut self, dir: &[u8]) -> Option<(Vec<u8>, bool)> {
         let there = answer::directory(dir);
-        let text = there.and_then(|(number, _)| self.text_of(dir, number));
+        #[cfg(test)]
+        let there = tests::NEXT_LOOK.take().or(there);
+        let text = there.and_then(|there| self.text_of(dir, there.number));
         let now = there.filter(|_| text.as_deref() == Some(dir) && !self.is_by_link(dir));
         if let Some(had) = self.plain.remove(dir)
-            && now != Some((had.number, had.born))
+            && now.map(|now| (now.number, now.born)) != Some((had.number, had.born))
         {
-            let is_only_younger = now.is_some_and(|(number, _)| number == had.number);
-            self.swapped.push(Swapped { dir: dir.to_vec(), seen: had.at.0, is_only_younger });
+            let how = if now.is_some_and(|now| now.number == had.number) { How::Younger } else { How::Another };
+            self.swapped.push(Swapped { dir: dir.to_vec(), seen: had.at.0, how });
         }
         // The kernel changes what is below `/proc` itself.
-        if let Some((number, born)) = now
-            && !answer::is_made_up(dir)
-            && !ups(dir).any(|up| self.turned.contains_key(up))
-        {
-            self.plain.insert(dir.to_vec(), Kept { number, born, at: self.now });
+        if let Some(now) = now.filter(|_| !answer::is_made_up(dir)) {
+            if let Some((was, seen)) = self.seen.insert(dir.to_vec(), (now, self.now.0))
+                && now.was_away_since(&was)
+                && !self.stamped.contains(dir)
+                && !is_a_name(dir, &now)
+            {
+                self.swapped.push(Swapped { dir: dir.to_vec(), seen, how: How::Back });
+            }
+            if !ups(dir).any(|up| self.turned.contains_key(up)) {
+                self.plain.insert(dir.to_vec(), Kept { number: now.number, born: now.born, at: self.now });
+            }
         }
         text.map(|text| (text, now.is_some()))
     }
@@ -223,7 +270,7 @@ impl Names {
     /// The one text of the directory with this number, which is at `dir`.
     fn text_of(&mut self, dir: &[u8], number: Number) -> Option<Vec<u8>> {
         if let Some(text) = self.dirs.get(&number)
-            && (text == dir || answer::directory(text).is_some_and(|(it, _)| it == number))
+            && (text == dir || answer::directory(text).is_some_and(|it| it.number == number))
         {
             return Some(text.clone());
         }
@@ -238,12 +285,30 @@ fn is_link(path: &[u8]) -> bool {
     answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFLNK)
 }
 
+/// Whether what this look found of a directory was the middle of a change, in which a name came there or went. The kernel sets the two
+/// times one after the other, and it gives them one after the other too. So the look can have the new time of the change and the old one of
+/// the write, as after a move, and the next one has both.
+fn is_a_name(dir: &[u8], found: &Directory) -> bool {
+    // Whoever is at it can lose the processor in between.
+    let looks = (0..50).map(|turn| {
+        std::thread::sleep(Duration::from_micros(if turn == 0 { 0 } else { 40 }));
+        answer::directory(dir)
+    });
+    let mut others = looks.skip_while(|now| now.as_ref() == Some(found));
+    others.next().flatten().is_some_and(|now| found.is_in_the_middle_of(&now))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    std::thread_local! {
+        /// What the next look of this thread at a directory finds, in place of what is there.
+        pub static NEXT_LOOK: std::cell::Cell<Option<answer::Directory>> = const { std::cell::Cell::new(None) };
+    }
 
     fn ready(name: &str) -> PathBuf {
         let at = std::env::temp_dir().join(format!("observer-name-{name}-{}", std::process::id()));
@@ -359,21 +424,21 @@ mod tests {
             let place = names.at(now).place(bytes(&sub.join("x")), true);
             (place.by.is_empty(), std::mem::take(&mut names.swapped))
         };
-        let swapped = |seen, is_only_younger| vec![Swapped { dir: bytes(&sub).to_vec(), seen, is_only_younger }];
+        let swapped = |seen, how| vec![Swapped { dir: bytes(&sub).to_vec(), seen, how }];
         assert_eq!(looks(1), (true, vec![]));
         assert_eq!(looks(2), (true, vec![]));
         std::fs::rename(&sub, at.join("old")).expect("it moves");
         std::fs::create_dir(&sub).expect("another one");
-        assert_eq!(looks(3), (true, swapped(2, false)));
+        assert_eq!(looks(3), (true, swapped(2, How::Another)));
         assert_eq!(looks(4), (true, vec![]));
         std::fs::remove_dir(&sub).expect("it goes");
-        assert_eq!(looks(5), (false, swapped(4, false)));
+        assert_eq!(looks(5), (false, swapped(4, How::Another)));
         assert_eq!(looks(6), (false, vec![]));
         // A new one can get the number of the one that is gone, and then only the time at which it was made tells them apart.
         // Whatever runs beside this can take that number first.
         std::fs::create_dir(&sub).expect("one more");
         assert_eq!(looks(7), (true, vec![]));
-        let number = || answer::directory(bytes(&sub)).expect("it is there").0;
+        let number = || answer::directory(bytes(&sub)).expect("it is there").number;
         let (mut now, mut is_same) = (7, false);
         while !is_same && now < 207 {
             std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
@@ -382,9 +447,123 @@ mod tests {
             std::fs::create_dir(&sub).expect("one more");
             is_same = number() == had;
             now += 1;
-            assert_eq!(looks(now), (true, swapped(now - 1, is_same)));
+            assert_eq!(looks(now), (true, swapped(now - 1, if is_same { How::Younger } else { How::Another })));
         }
         assert!(is_same, "no new directory got the number of the one that was gone, so this shows nothing");
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// A look before and one after are enough, at the directory and at each one above it. What comes into a directory or goes is no
+    /// move of it, also where that is the last that was done there.
+    #[test]
+    fn a_directory_that_a_stranger_moved_for_a_while_is_known_by_its_times() {
+        use std::fs::{Permissions, create_dir, remove_file, rename, set_permissions, write};
+        use std::os::unix::fs::PermissionsExt;
+        let at = ready("back");
+        let (real, sub, old) = (at.join("real"), at.join("real/sub"), at.join("old"));
+        let away = |dir: &std::path::Path| {
+            rename(dir, &old).and_then(|()| rename(&old, dir)).expect("it moves and comes back")
+        };
+        let mut names = Names::default();
+        let mut now = 0;
+        let mut looks = |does: &dyn Fn()| {
+            let look = |names: &mut Names| [&sub, &real, &at].into_iter().for_each(|dir| names.look_again(bytes(dir)));
+            now += 1;
+            names.since = now;
+            names.at(now).place(bytes(&sub.join("x")), true);
+            look(&mut names);
+            names.swapped.clear();
+            std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
+            does();
+            look(names.at(now));
+            std::mem::take(&mut names.swapped).into_iter().map(|one| (one.dir, one.how)).collect::<Vec<_>>()
+        };
+        let back = |dir: &std::path::Path| vec![(bytes(dir).to_vec(), How::Back)];
+        assert_eq!(looks(&|| ()), [], "with nothing done");
+        assert_eq!(looks(&|| away(&sub)), back(&sub));
+        assert_eq!(looks(&|| away(&real)), back(&real), "the one above");
+        assert_eq!(looks(&|| write(sub.join("y"), "").expect("a file")), [], "a new name in it");
+        assert_eq!(looks(&|| remove_file(sub.join("y")).expect("it goes")), [], "a name that goes");
+        assert_eq!(looks(&|| create_dir(sub.join("s")).expect("a directory")), []);
+        let both = || {
+            write(sub.join("y"), "").expect("a file");
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            away(&sub);
+        };
+        assert_eq!(looks(&both), back(&sub), "a new name, and then it was away");
+        // Nobody can tell these from a move.
+        let mode = || set_permissions(&sub, Permissions::from_mode(0o700)).expect("other rights");
+        assert_eq!(looks(&mode), back(&sub));
+        names.stamps(bytes(&sub));
+        mode();
+        names.look_again(bytes(&sub));
+        assert_eq!(names.swapped, [], "the work gave it other rights itself");
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// A look that comes between the two times of one change finds what a move would leave. The next look tells them apart.
+    #[test]
+    fn a_look_in_the_middle_of_a_change_is_made_again() {
+        let at = ready("middle");
+        let mut names = Names::default();
+        names.dir(bytes(&at));
+        let was = answer::directory(bytes(&at)).expect("a directory");
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::write(at.join("one"), "").expect("a name comes");
+        let middle = answer::directory(bytes(&at)).expect("a directory").in_the_middle_since(&was);
+        assert!(middle.was_away_since(&was), "alone it looks like a move");
+        NEXT_LOOK.set(Some(middle));
+        names.look_again(bytes(&at));
+        assert_eq!(NEXT_LOOK.take(), None, "the look found it");
+        assert_eq!(names.swapped, []);
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// Others make names in a directory and take them away all the time, as all do in the one for temporary files. Nobody moves it, and no
+    /// look says so, also none in the middle of such a change. Where one change comes right after the other, between two looks, nobody can
+    /// tell a move from that. So there is a short rest behind each.
+    #[test]
+    fn a_directory_in_which_names_come_and_go_was_not_away() {
+        let at = ready("busy");
+        let is_over = std::sync::atomic::AtomicBool::new(false);
+        let (mut names, mut looks) = (Names::default(), 0);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                let (one, rests) = (at.join("one"), || std::thread::sleep(Duration::from_micros(50)));
+                while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::fs::write(&one, "").expect("a name comes");
+                    rests();
+                    std::fs::remove_file(&one).expect("a name goes");
+                    rests();
+                }
+            });
+            names.dir(bytes(&at));
+            let began = std::time::Instant::now();
+            while began.elapsed().as_secs() < 2 {
+                names.look_again(bytes(&at));
+                looks += 1;
+            }
+            is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        names.swapped.retain(|one| one.dir == bytes(&at));
+        println!("{} of {looks} looks say that it was away", names.swapped.len());
+        assert_eq!(names.swapped, []);
+        std::fs::remove_dir_all(at).expect("it goes");
+    }
+
+    /// Where the file system does not say when a directory changed, its times say nothing, and the look in each tick stays.
+    #[test]
+    fn without_the_time_of_the_last_change_nothing_was_away() {
+        let at = ready("no-time");
+        let there = answer::directory(bytes(&at)).expect("a directory");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o700)).expect("other rights");
+        let later = answer::directory(bytes(&at)).expect("a directory");
+        assert!(later.was_away_since(&there), "with it this is one");
+        for (now, was) in [(true, false), (false, true), (false, false)] {
+            assert!(!later.told(now).was_away_since(&there.told(was)), "{now} {was}");
+        }
+        assert!(!there.was_away_since(&there));
         std::fs::remove_dir_all(at).expect("it goes");
     }
 }

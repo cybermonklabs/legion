@@ -6,7 +6,6 @@
 //! path that cannot be read is `not readable`.
 
 use crate::looks::{self, look};
-use crate::nobody::stands_after;
 use crate::own::split;
 use crate::{Ask, Got, mem};
 use libc::*;
@@ -17,6 +16,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 
 /// What a path that exists and cannot be read comes to. A path that is not there is [`Got::Absent`], and one that cannot be
 /// read for any other reason is [`Got::Unknown`], which never equals anything.
@@ -109,11 +109,54 @@ pub fn stat(path: &[u8], follow: bool) -> Result<stat64, i32> {
     Ok(there)
 }
 
-/// The device and the inode of the directory at a path, and when it was made, or nothing where the file system does not say that.
-pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
+/// A directory, as it was found at a path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Directory {
+    /// Its device and its inode.
+    pub number: (u64, u64),
+    /// When it was made, or nothing where the file system does not say it. A new one can get the number of one that is gone.
+    pub born: (i64, u32),
+    /// When a name last came there or went.
+    written: (i64, u32),
+    /// When that or anything else about it last changed. `None` where the file system does not say it.
+    changed: Option<(i64, u32)>,
+}
+
+impl Directory {
+    /// Whether somebody moved it since it was found as it `was`, also where it is back by now, or gave it other rights or another time.
+    /// A name that comes there or goes gives it both times at once.
+    pub fn was_away_since(&self, was: &Self) -> bool {
+        (self.number, self.born) == (was.number, was.born)
+            && self.changed.is_some()
+            && was.changed.is_some()
+            && self.changed != was.changed
+            && (self.written == was.written || self.changed != Some(self.written))
+    }
+
+    /// Whether this look came between the two times of one change, by one that came later.
+    pub fn is_in_the_middle_of(&self, later: &Self) -> bool {
+        self.number == later.number && self.changed == Some(later.written)
+    }
+}
+
+#[cfg(test)]
+impl Directory {
+    /// The same where the file system says when it last changed, or does not.
+    pub fn told(self, is_told: bool) -> Self {
+        Self { changed: self.changed.filter(|_| is_told), ..self }
+    }
+
+    /// The same as a look finds it that comes between the two times of the change since it `was` so.
+    pub fn in_the_middle_since(self, was: &Self) -> Self {
+        Self { written: was.written, ..self }
+    }
+}
+
+/// The directory at a path.
+pub fn directory(path: &[u8]) -> Option<Directory> {
     let name = cstr(path)?;
     let mut there: statx = unsafe { std::mem::zeroed() };
-    let asks = STATX_TYPE | STATX_INO | STATX_BTIME;
+    let asks = STATX_TYPE | STATX_INO | STATX_BTIME | STATX_MTIME | STATX_CTIME;
     look(looks::PLACE, path, || {
         match unsafe { statx(AT_FDCWD, name.as_ptr(), AT_NO_AUTOMOUNT, asks, &raw mut there) } {
             0 => Ok(()),
@@ -124,14 +167,19 @@ pub fn directory(path: &[u8]) -> Option<((u64, u64), (i64, u32))> {
     if u32::from(there.stx_mode) & S_IFMT != S_IFDIR {
         return None;
     }
-    let born =
-        if there.stx_mask & STATX_BTIME == 0 { (0, 0) } else { (there.stx_btime.tv_sec, there.stx_btime.tv_nsec) };
-    Some(((makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino), born))
+    let time = |what: u32, at: statx_timestamp| (there.stx_mask & what != 0).then_some((at.tv_sec, at.tv_nsec));
+    Some(Directory {
+        number: (makedev(there.stx_dev_major, there.stx_dev_minor), there.stx_ino),
+        born: time(STATX_BTIME, there.stx_btime).unwrap_or_default(),
+        written: time(STATX_MTIME, there.stx_mtime).unwrap_or_default(),
+        changed: time(STATX_CTIME, there.stx_ctime).filter(|_| there.stx_mask & STATX_MTIME != 0),
+    })
 }
 
-/// Opens a file to read it.
+/// Opens a file to read it. Where another process holds it (`F_WRLCK` as a lease) this fails with `EAGAIN` at once: to wait would hold up
+/// the recorder, and where the work is that process, the call with which it lets go waits for the recorder.
 pub fn open(at: &[u8]) -> Result<File, i32> {
-    look(looks::BYTES, at, || File::open(path(at)))
+    look(looks::BYTES, at, || File::options().read(true).custom_flags(O_NONBLOCK).open(path(at)))
 }
 
 /// The stamp of what a look found.
@@ -479,10 +527,6 @@ fn hex(hash: Sha256) -> String {
 pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     // Which signal says that somebody waits for the lease (`fcntl(2)`); `libc` has no name for it.
     const F_SETSIG: c_int = 10;
-    #[cfg(test)]
-    if tests::MISSES_MAPS.get() {
-        return Ok(false);
-    }
     let ask = |command, value: c_int| {
         #[cfg(test)]
         if let Some(error) = tests::NOBODY_TELLS.get() {
@@ -500,41 +544,22 @@ pub fn is_open_for_writing(file: &std::fs::File) -> Result<bool, i32> {
     }
 }
 
-/// Whether what is read of a file from now on stands for its stamp, so that it holds that for as long as the stamp stays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stands {
-    /// It does.
-    Yes,
-    /// Somebody can be in the middle of a `write` to it, or write to it through a map: then it holds other bytes later under the same
-    /// stamp.
-    No,
-    /// Nobody can tell. It does once a second read, long enough after the first, gives the same ([`crate::nobody::AGAIN_MS`]).
-    Untold,
-}
-
-/// Whether what is read of this file from now on stands for its stamp. Whoever opens it after this question moves its time.
+/// Whether somebody can be in the middle of a `write` to this file, or write to it through a map, so that it holds other bytes
+/// later and has the same time. Whoever opens it after this question moves its time.
 ///
-/// The kernel says who has a file open only to its owner and to who has `CAP_LEASE`. So of a file of somebody else only the write
-/// counts that gave it its time ([`mem::can_go_on`]). What the answer "nobody" is worth says [`stands_after`].
-pub fn stands(path: &[u8], there: &stat64) -> Stands {
+/// Where nobody can tell who has it open, the write counts that gave the file its time ([`mem::can_go_on`]). The kernel tells only
+/// the owner of a file and who has `CAP_LEASE`, so for a file of somebody else that costs no call.
+pub fn may_be_in_a_write(path: &[u8], there: &stat64) -> bool {
     let me = unsafe { geteuid() };
     let told = if me == 0 || there.st_uid == me {
-        open(path).and_then(|file| is_open_for_writing(&file))
+        match open(path) {
+            Err(EAGAIN) => Ok(true),
+            file => file.and_then(|file| is_open_for_writing(&file)),
+        }
     } else {
         Err(EACCES)
     };
-    let changed = (there.st_ctime, there.st_ctime_nsec);
-    let is = |stands| if stands { Stands::Yes } else { Stands::No };
-    match told {
-        Ok(true) => Stands::No,
-        Err(EACCES) => is(!mem::can_go_on(changed, there.st_size)),
-        Err(_) => Stands::Untold,
-        Ok(false) => match stands_after(path) {
-            // The clock of a file can be ahead of this one by a tick.
-            Some(age) => is(age == 0 || mem::age_ms(changed) >= age),
-            None => Stands::Untold,
-        },
-    }
+    told.unwrap_or_else(|_| mem::can_go_on((there.st_ctime, there.st_ctime_nsec), there.st_size))
 }
 
 /// The digest of a file's bytes as they are, also where somebody has it open for writing.
@@ -919,8 +944,6 @@ pub(crate) mod tests {
     thread_local! {
         /// The error with which the kernel tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
-        /// Whether the kernel tells this thread that nobody writes to a file that somebody has mapped, as a layered file system does.
-        pub static MISSES_MAPS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     #[test]

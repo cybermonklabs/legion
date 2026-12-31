@@ -1,16 +1,15 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# May an action trace its own processes where it runs? The answer is in trace.txt.
+# Does the recorder read what a unit does where this runs? The answer is in trace.txt.
 genrule(
     name = "trace",
-    srcs = ["plugin.py"],
-    outs = ["trace.txt"],
-    cmd = "bash $(location trace.sh) $(execpath //bazel/tools:prepush_strace) $(execpath //tools/incremental:engine) $(location plugin.py) > $@ 2>&1",
-    tools = [
-        "trace.sh",
-        "//bazel/tools:prepush_strace",
-        "//tools/incremental:engine",
+    srcs = [
+        "plugin.py",
+        "reads.py",
     ],
+    outs = ["trace.txt"],
+    cmd = "python3 -I $(location reads.py) $(execpath //tools/incremental:engine) $(location plugin.py) > $@ 2>&1",
+    tools = ["//tools/incremental:engine"],
 )
 
 all_files()

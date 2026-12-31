@@ -23,30 +23,7 @@ Your program first says which plug-in it is:
 ```
 
 Change `version` when your program does the work in another way or names its questions in another way.
-Nothing that another version made is used, so with a new version every unit runs once more.
-
-Where a repair touches only some units, leave `version` as it is and name what your program hears or checks now and did not before:
-
-```json
-{"plugin": {"speaks": 3, "name": "toy", "version": "1", "abilities": [
-  {"name": "compares-the-bytes-read", "lacks": "an earlier version could miss a change of a file after a unit read it",
-   "concerns": [{"asked": "{\"own\":[\"opens\",", "answered": "to read: yes"}]}]}}
-```
-
-Each record says with which abilities it was made, by their names, and one from before says none.
-A record that was made without an ability is not used where the ability concerns it: the unit runs once more, and its reason is what `lacks` says.
-An ability concerns a record with a question that fits one of `concerns` with its answer.
-`asked` is how the question begins as JSON, `has` is a text somewhere in that JSON, and `answered` is how the answer begins.
-What you leave out fits everything, so `{}` fits every record, and an empty list fits none.
-All other units stay kept, and the engine asks your program nothing for this.
-At the end the run says in one line how many units started once more, and why.
-A program that does not name an ability uses the records that were made with it as before.
-Everyone who works in a store has to change over to the new version: an older one that still runs there keeps what it did wrong, and puts those results back.
-
-Never give a name a second meaning, and take it out of the list only with a new `version`.
-Where you can't say exactly which records an ability concerns, name too many: a unit that runs once more costs time, and a record that is kept wrongly stays wrong.
-With `"observed_by": "engine"` an ability concerns only the units whose run the engine observed.
-The recorder's own abilities have that, and the engine adds them to yours (`ABILITIES` in `observer/src/lib.rs`).
+Nothing that another version made is used, so a repaired bug in your program also needs a new version.
 Then your program answers two requests until its input ends.
 The engine waits for each answer as long as it takes.
 
@@ -222,11 +199,9 @@ Your program lives until the engine ends, so it can keep workers warm between re
   Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
   What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.
 
-- An answer of yours counts until the end of the whole run, whether the run of a unit gave it or the unit was kept or put back by it.
-  Where other units ended after this one was decided, the engine asks your program that question again before the run ends, unless you said on which files and directories all of the answer rests.
-  It asks for all units together, and each question once.
-  Where you give another answer then, or do not know, a unit that did not run in this run is decided again, so it runs in it.
-  One that ran is started by the next run, and this one says so.
+- An answer that the run gives to one of your own questions counts until the end of the whole run.
+  Where other units ended after this one, the engine asks your program that question before the run ends, unless you said on what the answer rests.
+  Where you give another answer then, or do not know, the next run starts the unit, and this one says so.
 
 - Something can come and go again while the unit runs, and the engine then finds the same as before.
   Where it cannot rule that out, only an answer that the run gives makes a record that is used.
@@ -291,19 +266,6 @@ Use them only if the new result is the same as one from nothing.
   So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.
 
-- `read` gives files whose bytes you read whole for the unit, so that the engine need not read them again:
-  `[{"path": "lib/a.py", "before": {…}, "after": {…}, "at": 1798608000000000000, "written_to": false, "content": "…"}]`.
-  `path` is as in a question.
-  `before` and `after` are what `fstat` said of the open file right before and right after the read: `device`, `inode`, `size`, `mode`, and `changed` and `modified` as `[seconds, nanoseconds]`.
-  `at` is the system clock in nanoseconds right before the `fstat` that gave `before`.
-  `written_to` is `true` where somebody had the file open for writing, and also where you cannot tell.
-  `content` is the SHA-256 of the bytes in lowercase hex, as the engine writes it, with ` x` behind it where the owner may execute the file.
-  The engine takes such a content as its own read only where its own rules let it keep a read for that stamp: `before` and `after` are the same, nobody wrote to the file, and it changed at least 50 ms (on a file system of whole seconds, 2 s more) before `at`.
-  That nobody wrote to it is not enough on each file system ([when it is](#when-the-time-of-a-file-is-enough)).
-  It reads each other file itself, and only its own look says whether a file still has that stamp, so a content that is given never stands for a look.
-  What changed after the unit began counts as before: the record of a unit that read such a file is not used.
-  A part that is missing or not as described ends the run with an error that names the file.
-
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
 A link in a directory that is an output is kept the same way.
 Where an output is itself a link, what it leads to is one more question of its unit, `file` or `tree` of the path that the link names from its own directory, as a reader of the output gets that; the unit runs when it is another one.
@@ -347,56 +309,30 @@ If a clock was wrong, a link can look older than it is, and a file of yours at i
 A run of a unit writes through each link, and the engine can't prevent that: a link that an older result left leads on for each program, and the file to which it leads can be one of yours.
 Delete such a link once a line or a reason names it.
 
-The engine writes in other ways too, and in each a link counts as follows:
-- A file that a result left, of a unit that is gone or of an older result, goes only where no link is on the way to it from its place, also right before it goes.
-  Else it stays, and a line names it, the link and where the link leads; a unit that reads it runs each time and says why.
-  Delete such files by hand, or make the link at the place itself, as `out`, and not below it.
-- `check --beside` changes no file of the project that lies behind a link or is one, and says in a line that it did not check that file.
-- What a killed check changed is put back through a link that somebody made, but not where a link that a result left is on the way, nor over a link at the file itself.
-  The half of a killed engine stays where a link that a result left is on the way to it.
-  A line says so of each, with the link.
-
-The directory of the store belongs to the engine: it writes, moves and deletes there without a look at links in it, so make no link of yours inside it.
-The store itself can be a link, as to a larger disk.
-
 Elsewhere the engine removes only files that other results left.
 When a result of a unit comes back, a file goes that another result of the unit had where this one has nothing, if it is as that result left it and no unit has it.
+A unit that read the file and was kept earlier in that run is decided again; one that ran before the file went starts in the next run, and a line says so.
 Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.
 Then it stays, and the engine says `<path>, which a result of <unit> left, stays: <reason>`; delete it if nobody needs it.
 A run of a unit takes nothing away, so what an older result left stays too where the unit runs and does not make it any more, or is kept.
 While such a file is there and is as that result left it, no result is kept of a unit that opened it, looked for it or listed a directory above it.
 That unit runs each time, its reason names the file and the unit that left it, and that ends once somebody deletes the file.
 So it is also where the unit still writes the file and does not name it as an output any more: name it.
-A unit that uses what such a unit makes is kept all the same, since that comes out the same each time, and what comes from the file is in its result too.
-No line names that unit, so the reason of the one that runs says `what is built from it rests on that file too`; once somebody deletes the file, both are as from nothing.
 Once an older result of that unit is put back, the engine takes such a file away, since a result named it, and whoever reads it finds nothing there.
 Where such a file lies in a directory that another unit has as a whole, it stays, since that unit did not empty its directory, and it counts all the same.
 So does a link that another unit left, in such a directory or at the path of an output, where a unit writes through it: no result with that link is kept until somebody deletes it.
 A file in the directory that a unit has as a whole is that unit's own where only that unit's results had it: a tool can keep it there from run to run.
 Delete that directory once if you want it as from nothing.
 In the same way a link is a unit's own that one of its own results had, also where the unit writes through it now.
+A file that no result ever named is not known to the engine: where a unit wrote one and does not write it any more, whoever reads it is kept with it.
 A directory that was an output as a whole goes in the same way, if that holds for each file in it.
 Else all of it stays with such a line, as with `stays: not all that is in it is as it was then` once you put something into it.
 A directory in which such a file was stays, also where nothing is in it any more, and then the engine says `... stays: it is empty, and nobody can tell who made it`.
 A directory that stays counts as a file that stays: until somebody deletes it, no result is kept of a unit that looked at it, at what was left in it, or listed a directory above it.
 So a unit that lists an empty directory of yours runs each time too, once a result had a file in it; with a file of yours in the directory it does not.
-An empty directory goes too that was an output as a whole, since there a result says that the unit made it.
-A unit that writes into a directory of which it only made sure that it is there can fail in that run, if the directory goes meanwhile for another unit; the next run starts it again.
-The engine keeps nothing of a file that a unit writes below the project and names neither as an output nor in `sets`, also where the recorder (`--watch`) saw the write or the plug-in named the path in `own` or in `touched` (`Ran::touched` in `src/message.rs`).
-Where the unit no longer writes such a file, the file stays, and a unit that reads it is kept on what it holds; a build from nothing has no such file.
-So name as an output of its unit each file that one unit alone writes below the project and leaves there.
 What a unit left that ran or was kept, and was not put back, has no line of its own, only that reason of whoever looked at it.
 In a run of a part, or where a unit fails or waits for one that did, the outputs of its last whole result count as its own, though that run did not make them.
-A plug-in that read the whole project can say which units that has (`Engine::has_only`).
-What a unit left that is not among them stays too, and each run says `<path>, which a result of <unit> left, stays: the project does not have that unit any more; delete it, or declare it as an input`.
-It counts as every file that stays, so no result is kept of a unit that looked at it.
-A run of a part of the units makes none of the others gone, and without that list nothing of this is said.
-Without it the file counts as yours, unless the plug-in has it taken away.
-Only a result counts that names this project as the one that made it (`Engine::own_first`), since several projects can have one store; whether a result holds does not depend on that name.
-So what a unit left here whose result came from another project is not named.
-A project that was deleted and made anew at the same place with the same name is taken for the old one: a file of yours counts there too as what a unit left that only the old one had.
-Where something else is now at the place of such a file, the line says `stays: somebody changed it`, and that counts as somebody's own.
-What a unit reads and none makes, which the plug-in names with that list, was left by nobody, and the engine never takes it away.
+A file that was an output of a unit that the project does not have any more counts as yours, unless the plug-in has it taken away.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
 A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
@@ -428,7 +364,6 @@ Two names with one number can cost a run, and never a wrong keep.
 - `views` gives lists a name, and `{"view": "name"}` in a list stands for all that the other list has.
   So put together once what a module gives to all who import it: the lists of its own imports, and then itself.
   A name counts in the whole project, for any unit.
-  Where two units give one name in a run, they give the same list, also where one of them is listed only once its maker ended: another list is an error.
   An answer of yours to a known question can rest on a list too, such as `"rests_on": [{"view": "name"}]`.
 - An entry `[question, answer]` gives a question with its answer.
   Do that only where the answer cannot change while the engine runs, as for the files of a compiler.
@@ -465,13 +400,6 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 
 - `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
   It may ask an `answer` between them.
-  A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
-
-- Change and delete nothing that the units of a request used until the engine says `{"taken": 7}`, with the number of that request: it still looks at it for their records.
-  It says so only where your first line has `"taken": true`, once for each request that ended, and wants no reply.
-  A `run` request that comes after your `done` does not show that moment: it can have been on its way.
-  What a record names and you change after that is another answer for the next run, as if somebody else had changed it.
-  So delete only what no record names.
 
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.
@@ -529,17 +457,6 @@ Name a program that loads the project in the same way:
 - With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
 - `status` starts no load program, so it cannot know about a unit whose record rests on the load.
   It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.
-
-You can say `{"load": "project"}` without naming a load program.
-Then it is a promise of yours that nobody checks: the answer comes from what your program had read before its first answer, your program looks at nothing when it is asked for it, and it gives the same answer for as long as it runs, whatever the units do.
-The engine asks for such an answer once in a run, and not again at its end, as it does for others after a unit ran.
-It keeps none of them for the next run, which asks your program anew.
-
-So the engine can't see from such an answer that a unit wrote what your program had read.
-Where a unit can do that, name the file as a question of its own in each unit whose answers come from it, such as `{"file": "a.src"}`.
-Else those units stay kept in this run on what was there when it began, and only the next run decides them on what is there now.
-
-An answer for which your program looks at a file, an output or anything else once it is asked is no such answer: say what it looked at, or say nothing of what it rests on.
 
 ### What does not know where it is
 
@@ -669,48 +586,10 @@ No other beginning counts: `--accept "network: 127.0.0.1:5432"` takes neither `n
 An accept that takes nothing in a run while a text begins with it is named at the end of the run, on standard error.
 Each record then has the question `{"accepted": "host: cpus"}` with the text that was taken, and it holds only for a client that still accepts that.
 
-An accepted gap can rest on an answer.
-A unit that talks with a server outside the project has the gap `network: 127.0.0.1:5432: what it answers is not in the record`; a program can still say what that server is, by its version, its settings and the content of its template.
-Name such programs in a file and give it with `--answers <file>`:
-
-```json
-[{"accept": "network: 127.0.0.1:5432: *", "program": ["tools/server-identity.sh", "--port", "5432"],
-  "says": "rest on the server at 127.0.0.1:5432; what one leaves there for another isn't seen"}]
-```
-
-- `accept` is the very text of an `--accept` of the run. A line for any other text is refused at the start, in one line, and its program does not run: only `--accept` accepts.
-- The program's path counts from the root. It runs in the root, with `PATH` and the variables of `--give` and no others, once before the first unit and once after the last, never for each unit.
-- A record that rests on the accept has the answer `accepted <digest>` in place of `accepted`. The digest is of the program's bytes, its arguments and what it said, and it is made with the key of `--key`, or with the store's own key where the run has none, as for a variable. The store has neither what the program said nor a plain digest of it: whoever reads the store can not try outputs against it. So the record holds only while the same program with the same arguments says the same, and a run with another key runs it once more.
-  A record made with the plain answer `accepted`, before the file had that line, runs once more.
-- Where the program fails, says nothing or takes more than 10 seconds, one line says why, and no unit that rests on the accept is kept in that run.
-  For a program that failed, the line gives its exit status or signal, how long it ran and the `says` of its line, and never what it printed on either output: a connection string with a password can stand there.
-- The variables that the program gets are no part of the answer: only what it prints counts. A watched unit asks for each variable of `--give` itself, and its record has a digest of the value made with the key of `--key` (without the key only for a variable of `--plain`), never the value.
-- Where it says something else after the last unit than before the first, a unit of the run changed what it describes: the run withdraws each record that it wrote and that rests on the accept, and says so in one line.
-- A record that rests on an answer holds for another run only once its own run found the same answer after its last unit. The record names its run in `by`, under `answers`, and the run then notes the answers that held in the store, in `answers/<run>`. `--by answers=…` is refused.
-  A run that is killed or stopped before that second look notes nothing: the next run runs each unit that rests on such an answer, and keeps a unit that rests on none. `check` notes nothing, so a record that `check` writes and that rests on an answer holds for no other run.
-- A line that no gap of the run used is named at the end of the run, so that a typing error in it is seen.
-- The run ends with a line for each answer, such as `636 units rest on the server at 127.0.0.1:5432; what one leaves there for another isn't seen`.
-
-Without the file, and for an accept that has no line in it, all is as before: a record has no `answers` in `by`, and the store gets no `answers/`. `--answers` is for `run`, `status` and `check`.
-
 Watching costs time, so it is a choice for each run.
 A run without `--watch` still uses the records of watched runs.
 If your program does not vouch for its units, such a run makes results and no record that can be used.
 It works on Linux with an x86-64 processor.
-
-## What a kept result can miss
-
-The engine keeps nothing of a file that a unit writes below the project and that the plug-in names neither as an output of the unit nor in `sets`.
-So the unit that reads such a file can be kept on something else than what a build from nothing gives it:
-
-- The writer no longer writes the file. The file stays, and its reader is kept on what it holds; a build from nothing has no such file.
-- An older result of the writer named the file as an output, and a newer one does not, though the writer still writes the file. Its reader can then run in each run. Or, where the engine puts back a result of the writer that does not name the file, it takes the file away as one that a result left (see `run` above), and the reader finds nothing; a build from nothing has the file.
-
-A plug-in avoids both where it names such a file as an output of the unit that writes it.
-Where the first case happened, delete the file and run again; where the second did, run again with `--force`.
-
-In 400 random projects that a test program made so that units leave such files, 1,848 of 83,477 kept results differed from a build from nothing: 1,528 of them in the first case, 179 in the second, and 141 for other reasons.
-In one real Lean project of 14,363 units, built from nothing, and one real Python pipeline of 450 units, no unit left such a file.
 
 ## See what the engine sees
 
@@ -749,22 +628,38 @@ A link or a mount can lead to the output by another path.
 So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
-Of a unit with several results, the engine asks your plug-in about one first, the newest against which no such look speaks.
-Where that one does not hold, all that your plug-in answers for the next one is asked for anew, and only these looks serve on.
-A unit runs only where none of its results holds, however many it has: of the older ones, your plug-in is asked about those alone that had today's answers to what it `asks` of the unit and against which no look speaks.
-Where a unit read what another one writes and nobody declared that, the two can run in either order, and the result can be out of date as the run ends.
-Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
-A host gets all of them in `out_of_date` and can say it in its own way.
-A unit of which the engine knows that it read what is there in the end is not among them, and the exit code is the same as without.
+
+Somebody can also write a file after the engine looked at it and before the engine reads it: then the new content is in the answer, and the look does not show the write.
+So what an answer rests on is looked at once more after it was read, the first time that a record or a decision asks whether it changed.
+An engine built from f7f95126e545 or before did not do that.
+There a unit could be kept on content that it had never read, where a plug-in named one asker for several units, so that they ran in one request, and two of them read the same file in two ways.
+If somebody wrote the file after the engine had made the record of the first unit and before it read the file for the second, the second record named the new content.
+Whole runs that were made for it, with the write placed at that moment, showed that for one file by its path and through a symbolic link.
+A test of the check alone also showed it for a file and a directory that it is in, so do not count on another shape being safe.
+Where you doubt a result from such an engine, run its unit once with `--force` while your files are in the state that you doubt.
+The record of that run is the newest, and the engine looks at the newest first.
+With your files in another state, an older record can still be the one that holds.
+
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
 Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
-That goes on until a run finds that nobody has it open, where [that is enough](#when-the-time-of-a-file-is-enough).
+That goes on until a run finds that nobody has it open.
 Three things are not seen: what is written through memory while a unit runs and taken back before the unit ends; what is written so while a unit runs that never used the file before, where the engine does not watch; and, on a file system in memory such as `/dev/shm`, what somebody writes so who opened the file after a run had read it.
 `status` names each such file in a line that begins with `open`.
 A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
+
+### Edits during a run that are still not noticed
+
+These are known, and each needs an edit at the moment that is named.
+A unit can then be kept although what it rests on is another thing now.
+
+- A read-only file that is replaced and put back while one unit runs: somebody puts another file that nobody may write at its path, as a hard link, and then the first one again.
+- A read-only file with more than one hard link that is changed in place: somebody gives it the right to write, writes another text of the same length into it, sets its time back and takes the right away again.
+  The engine then takes it for a file that only got another link.
+- Under the recorder, a unit rewrites a file that it also names as its input, and somebody puts the old text back while the unit still runs.
+  The file holds what the unit read, so the unit is kept, and what it had written is not there.
 
 ## Running all again
 
@@ -794,8 +689,7 @@ A unit that is kept by such a record gets one in this version, and records that 
 `views` holds the lists of what units saw, each once.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
-`stamps` keeps the digest of each file for as long as its time, size and inode stay the same ([when that is enough](#when-the-time-of-a-file-is-enough)).
-An engine reads each file once more where an older engine wrote `stamps`.
+`stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
 It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
 Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
@@ -804,37 +698,6 @@ One case is not seen: a link on the way that now leads to the same file by anoth
 Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
-Several can share a store, also engines of different commits: each record names in `by`, under `engine`, the commit of the engine that made it, for a reader alone.
+Several can share a store.
+A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.
-
-### When the time of a file is enough
-
-A program that has a file mapped into its memory can change the file and leave its time as it was.
-So before the engine keeps a digest for the time of a file, it asks the kernel whether somebody has the file open for writing.
-If somebody has, no digest is kept, and [what that means for the units](#an-edit-while-a-run-goes-on) is another question.
-What the answer "nobody" is worth depends on the file system:
-
-- On ext4, XFS, Btrfs and tmpfs it is enough.
-- On overlayfs it leaves out a program that closed the file and still has it mapped.
-  Where the layer that takes the writes is on a disk, the kernel writes such a change to the disk by itself, and the next change gives the file a new time.
-  So a digest is kept there once the file has not changed for 60 seconds.
-  Before that each run reads the file again.
-  The 60 seconds are `dirty_expire_centisecs` and `dirty_writeback_centisecs` in `/proc/sys/vm` with the kernel's usual values, and 25 seconds more for a disk that is behind.
-  To find out whether that layer is on a disk, the engine makes a file on that mount once in each process, changes it through a map, and looks at its time.
-- On any other file system, on overlayfs with that layer in memory, and where the kernel can't be asked, nobody can tell.
-  A digest is kept there once two reads that are at least a minute apart gave the same.
-  Each run says once that nobody can tell, with the first file for which that is so.
-
-The kernel says nothing about a file that belongs to another user, unless the engine has the capability `CAP_LEASE`.
-A digest of such a file is kept once a single `write` can't still be going on: ten seconds after its time, and one more for each 4 MB.
-
-These changes are not seen:
-
-- one through a map that a program makes after the engine has kept the digest, on tmpfs and on file systems such as virtiofs, where that does not move the time;
-- one through a map on overlayfs, where the disk is further behind than those 25 seconds;
-- one through a map that comes after a unit read the file and before the engine read it.
-  This is so where the plug-in names the file only after the run and doesn't say what the unit read, as for a stage that reports only the names of its files.
-  A recorder closes it, and so does a plug-in that gives the answer itself, from the bytes that the unit read.
-  The engine doesn't take each young file for one that may have changed, since after a checkout every file is young and every unit would run twice.
-
-If you think that this happened, end the program that has the file mapped, give the file a new time with `touch`, and run again.

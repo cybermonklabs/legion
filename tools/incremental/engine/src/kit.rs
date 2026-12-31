@@ -12,14 +12,13 @@
 use crate::clock::UNWAITED;
 use crate::drive::{End, Rerun, drive, rerun, status};
 use crate::engine::Engine;
-use crate::links;
 use crate::message::{Answer, Complete, Question};
 use crate::plugin::Program;
 use crate::store::{Maker, Store, remove, write_whole};
 use crate::today::{Answers, Difference};
 use crate::world::{Moment, World};
 use crate::{Error, On, Result};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 
@@ -100,9 +99,6 @@ pub struct Report {
     pub unsaid: Vec<Unsaid>,
     /// The changes with which the plug-in did not run to its end, each with why. Nobody knows what would be kept with these.
     pub stopped: Vec<(String, Change, String)>,
-    /// The files that the plug-in read behind a symbolic link, each with the first link on the way to it or at it. The link can lead to
-    /// a file of somebody, outside the project, so the kit changes none of them.
-    pub unchecked: BTreeMap<String, String>,
 }
 
 /// Puts a file back when it goes away: its path, its content, how it was, where the store has the content for an engine that
@@ -182,17 +178,7 @@ pub fn change_what_the_plug_in_read(
         _ => None,
     });
     let files = files.filter(|path| !made.iter().any(|made| root.join(path).starts_with(made)));
-    let mut checked = BTreeSet::new();
-    for file in files {
-        match links::on_the_way(&root, &root.join(&file).join("_")) {
-            Ok((links, _)) if links.is_empty() => drop(checked.insert(file)),
-            Ok((links, _)) => {
-                drop(report.unchecked.insert(file, format!("{} is a symbolic link", links[0].at.display())))
-            }
-            Err(error) => drop(report.unchecked.insert(file, error.to_string())),
-        }
-    }
-    let files = checked;
+    let files: BTreeSet<String> = files.collect();
     let changes: Vec<(&String, Change)> =
         files.iter().take(count).flat_map(|file| Change::ALL.map(|change| (file, change))).collect();
     // First with each change what the plug-in says, before any unit runs with one and makes other outputs.

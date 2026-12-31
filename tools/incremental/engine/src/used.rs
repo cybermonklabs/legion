@@ -18,10 +18,9 @@ use crate::message::{Answer, Complete, Group, Kept, Question, Seen, Side, Two, U
 use crate::profile::{Class, Span};
 use crate::reason::{Excluded, Gap, Missing, NotUsed};
 use crate::store::{Record, Sees};
-use crate::today::highest;
 use crate::views::{self, Item, Keys, Pair, SetNo, ViewNo, Views};
 use crate::world::{Moment, Since, World};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -65,12 +64,6 @@ pub(super) enum Fault {
 pub(super) struct Lists {
     views: Views,
     named: Map<QuestionNo, Rc<[Entry]>>,
-    /// Those that got their first entries, or other ones, since the first decision of the run.
-    changed: Set<QuestionNo>,
-    /// Whether the run decided about any unit yet.
-    has_decided: bool,
-    /// Whose units were asked for since those of the project were: theirs, and those that a unit makes.
-    asked_for: HashSet<Option<String>>,
     of_unit: HashMap<String, Rc<[Entry]>>,
     /// Today's answers for each list with a name, and for each question that lets a list have none.
     found: Map<QuestionNo, Option<Found>>,
@@ -92,10 +85,8 @@ pub(super) struct Lists {
     used: Set<Pair>,
     has_read_said: bool,
     has_new_said: bool,
-    /// What the looks of this turn found of each record.
+    /// What the last look found of each record.
     faults: Map<*const Record, Option<Fault>>,
-    /// How many times a record was compared with a list.
-    pub(super) results_compared: usize,
     /// The units that ran and are not written yet, each with when it was decided and what it saw.
     ran: Vec<(String, Moment, ViewNo)>,
     /// Whether each record is compared with the list of its own run alone.
@@ -137,48 +128,6 @@ impl Lists {
         &self.answers
     }
 
-    /// Notes that a run begins.
-    pub fn begin_run(&mut self) {
-        self.changed.clear();
-        self.has_decided = false;
-    }
-
-    /// Notes that the units of the project are asked for, or those that this one makes. What a maker lists can be another thing
-    /// once the project's units are asked for again, so no list from before that counts beside them.
-    pub fn is_asked_for(&mut self, of: &Option<String>) {
-        if of.is_none() {
-            self.asked_for.clear();
-        }
-        self.asked_for.insert(of.clone());
-    }
-
-    /// The highest number that `of_output` gives for an output in the list with this name, also in a list in it ([`highest`]).
-    /// A list has the highest number there is where nobody gave it, where it got its first entries or other ones after a decision of
-    /// this run, and where an entry of it can have another answer at each decision.
-    pub fn highest(
-        &self,
-        name: QuestionNo,
-        known: &mut Map<QuestionNo, usize>,
-        of_output: impl Fn(QuestionNo) -> usize,
-        is_list: impl Fn(QuestionNo) -> bool,
-    ) -> usize {
-        let own = |one| {
-            if !is_list(one) {
-                return of_output(one);
-            }
-            let is_loose = |list: &Rc<[Entry]>| list.iter().any(|entry| matches!(entry, Entry::Loose(_)));
-            let is_as_it_was = !self.changed.contains(&one) && self.named.get(&one).is_some_and(|list| !is_loose(list));
-            if is_as_it_was { 0 } else { usize::MAX }
-        };
-        highest(name, known, own, |one, below| {
-            let entries = self.named.get(&one).into_iter().flat_map(|list| list.iter());
-            below.extend(entries.filter_map(|entry| match entry {
-                Entry::Output(one) | Entry::List(one) => Some(*one),
-                Entry::Note(_) | Entry::Loose(_) => None,
-            }));
-        })
-    }
-
     /// Whether the list with this name has an output of which this holds, also in a list in it.
     pub fn has(&self, name: QuestionNo, is: impl Fn(QuestionNo) -> bool) -> bool {
         let (mut next, mut seen) = (vec![name], Set::default());
@@ -204,11 +153,6 @@ impl Lists {
         self.epoch += 1;
     }
 
-    /// Forgets what was found of each record, before the first look of a turn.
-    pub(super) fn forget_faults(&mut self) {
-        self.faults.clear();
-    }
-
     /// What the last look found of this record, which was looked at only where all its notes hold.
     pub fn fault(&self, record: &Record, sight: &Sight) -> Option<Fault> {
         if sight.view.is_none() && record.sees.is_none() {
@@ -226,14 +170,8 @@ impl Engine<'_> {
         self.lists.from_runs = true;
     }
 
-    /// Takes the lists of these units, which the plug-in gave just now as those `of` the project or of a unit that makes them,
-    /// or which are decided now. A name has one list in a run, whoever gives it: a unit that is kept by it would else stay kept
-    /// on the one, where a run would see the other.
-    pub(super) fn take_lists<'u>(
-        &mut self,
-        units: impl Iterator<Item = &'u Unit>,
-        of: Option<&Option<String>>,
-    ) -> Result<()> {
+    /// Takes the lists of these units.
+    pub(super) fn take_lists<'u>(&mut self, units: impl Iterator<Item = &'u Unit>) -> Result<()> {
         let mut said: Map<QuestionNo, &str> = Map::default();
         for unit in units {
             match &unit.sees {
@@ -248,31 +186,15 @@ impl Engine<'_> {
             for (name, list) in &unit.views {
                 let question = self.number(Question::View(name.clone()));
                 let entries = self.entries(list)?;
-                let before = self.lists.named.get(&question);
-                let is_first = before.is_none();
-                let is_other = before.is_some_and(|before| *before != entries);
-                let other = said.insert(question, &unit.unit).filter(|_| is_other);
-                let elsewhere = || self.gives_otherwise(of.filter(|_| is_other)?, unit, name, list);
-                if let Some(other) = other.or_else(elsewhere) {
+                let before = self.lists.named.insert(question, entries.clone());
+                let is_other = before.is_some_and(|before| before != entries);
+                if let Some(other) = said.insert(question, &unit.unit).filter(|_| is_other) {
                     return Err(Error::new(format!("{other} and {} give two lists the name {name}", unit.unit)));
                 }
-                self.lists.named.insert(question, entries);
                 self.lists.epoch += u64::from(is_other);
-                if self.lists.has_decided && (is_first || is_other) {
-                    self.lists.changed.insert(question);
-                }
             }
         }
         Ok(())
-    }
-
-    /// Another unit that gives this name another list, among those that were asked for since the project's were ([`Lists::is_asked_for`])
-    /// and that are not `of` the same.
-    fn gives_otherwise(&self, of: &Option<String>, unit: &Unit, name: &str, list: &[Seen]) -> Option<&str> {
-        let lists = self.listed.iter().filter(|(one, _)| *one != of && self.lists.asked_for.contains(*one));
-        let mut others = lists.flat_map(|(_, (_, units))| units.iter()).filter(|other| other.unit != unit.unit);
-        let gives = |other: &&Unit| other.views.get(name).is_some_and(|given| given[..] != *list);
-        others.find(gives).map(|other| other.unit.as_str())
     }
 
     fn entries(&mut self, list: &[Seen]) -> Result<Rc<[Entry]>> {
@@ -299,8 +221,7 @@ impl Engine<'_> {
 
     /// What each of these units sees today. All that they need is settled.
     pub(super) fn sights(&mut self, units: &[&Unit]) -> Result<Vec<Sight>> {
-        self.take_lists(units.iter().copied(), None)?;
-        self.lists.has_decided = true;
+        self.take_lists(units.iter().copied())?;
         self.lists.answers = Map::default();
         let lists: Vec<Option<Rc<[Entry]>>> =
             units.iter().map(|unit| self.lists.of_unit.get(&unit.unit).cloned()).collect();
@@ -421,9 +342,9 @@ impl Engine<'_> {
         found
     }
 
-    /// Finds of each record whose notes hold whether it holds by what its unit sees, where this turn did not find it yet. The
-    /// plug-in is asked once for all.
+    /// Finds of each record whose notes hold whether it holds by what its unit sees. The plug-in is asked once for all.
     pub(super) fn look_at_views(&mut self, candidates: &[Candidate], looks: &Map<*const NoteNo, Look>) -> Result<()> {
+        self.lists.faults.clear();
         let mut open = Vec::new();
         for candidate in candidates {
             let look = |record: &Record| {
@@ -431,7 +352,8 @@ impl Engine<'_> {
                     record.notes.iter().map(|list| looks.get(&list.as_ptr()).filter(|look| look.fails.is_none()));
                 looks.collect::<Option<Vec<_>>>()
             };
-            let records = candidate.looked_at().filter_map(|record| Some((record, look(record)?)));
+            let records = candidate.records.iter().filter(|(_, excluded)| excluded.is_none());
+            let records = records.filter_map(|(record, _)| Some((record, look(record)?)));
             let (mut later, mut goes_on) = (Vec::new(), false);
             for (record, looks) in records {
                 goes_on |= looks.iter().any(|look| !look.depends.is_empty());
@@ -448,7 +370,6 @@ impl Engine<'_> {
             for case in &mut open {
                 let from = case.from.pop().expect("a case has a list to compare from");
                 case.changes = self.lists.views.changes(&self.store.facts, from, case.now);
-                self.lists.results_compared += 1;
                 let changes = self.lists.views.set(case.changes);
                 let sees = case.record.sees.as_ref().filter(|sees| sees.keys.is_some() && !(sees.list && changes.list));
                 if sees.is_some() {
@@ -505,12 +426,6 @@ impl Engine<'_> {
     ) -> Result<Option<Case>> {
         let nothing = self.lists.views.number(&self.store.facts, Vec::new());
         while let Some(record) = later.pop() {
-            if let Some(fault) = self.lists.faults.get(&Rc::as_ptr(&record)) {
-                if fault.is_none() && !goes_on {
-                    break;
-                }
-                continue;
-            }
             let fault = match (&record.sees, sight) {
                 (None, None) => None,
                 (_, Some(None)) => {

@@ -719,6 +719,84 @@ fn raw(call: &str, one: &str, two: &str, is_try: bool) {
     }
 }
 
+/// Reads a file, gives the directory that it is in other rights or another time by a descriptor, and reads it again.
+fn holds_directory(call: &str, dir: &str) {
+    let read = || std::fs::read(format!("{dir}/x")).expect("a file");
+    read();
+    let at = std::ffi::CString::new(dir).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(15)); // into another tick of the clock
+    let name = c"user.x".as_ptr();
+    unsafe {
+        let held = open(at.as_ptr(), O_RDONLY | O_DIRECTORY);
+        must(held as _, "open");
+        let r = match call {
+            "fchmod" => syscall(SYS_fchmod, held, 0o750),
+            "fchown" => syscall(SYS_fchown, held, getuid(), getgid()),
+            "futimens" => syscall(SYS_utimensat, held, std::ptr::null::<c_char>(), std::ptr::null::<timespec>(), 0),
+            "fsetxattr" => syscall(SYS_fsetxattr, held, name, name, 1, 0),
+            "fremovexattr" => syscall(SYS_fremovexattr, held, name),
+            other => panic!("odd: no call named {other}"),
+        };
+        must(r as _, call);
+    }
+    read();
+}
+
+/// Two threads make one call each at about the same time, in each of so many directories, and the calls meet at one name there. Says
+/// what the first one saw, or what is there once both are over.
+fn meets(shape: &str, dir: &str, rounds: u64) {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_else(|_| "none".to_owned());
+    let (came, done, saw) = (AtomicU64::new(0), AtomicU64::new(0), std::cell::RefCell::new(String::new()));
+    // One of them waits for up to 0.15 ms once both are there.
+    let meet = |round: u64, is_first: bool| {
+        came.fetch_add(1, SeqCst);
+        while came.load(SeqCst) < 2 * round + 2 {
+            std::hint::spin_loop();
+        }
+        let chance = round.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
+        if chance % 2 == u64::from(is_first) {
+            let (from, wait) = (std::time::Instant::now(), std::time::Duration::from_nanos(chance % 150_000));
+            while from.elapsed() < wait {}
+        }
+    };
+    let first = |at: &dyn Fn(&str) -> String| match shape {
+        "link" => *saw.borrow_mut() = read(&at("l/f")),
+        "links" => *saw.borrow_mut() = read(&at("ll/f")),
+        "directory" => *saw.borrow_mut() = read(&at("one/f")),
+        "removes" => drop(std::fs::remove_file(at("l/f"))),
+        "makes" => drop(std::fs::File::create_new(at("l/g"))),
+        "moves" => drop(std::fs::rename(at("a"), at("b"))),
+        other => panic!("odd: no shape named {other}"),
+    };
+    let other = |at: &dyn Fn(&str) -> String| match shape {
+        "directory" => std::fs::rename(at("one"), at("old")).and_then(|()| std::fs::rename(at("two"), at("one"))),
+        "moves" => std::fs::remove_file(at("a")).or(Ok(())),
+        _ => std::fs::rename(at("new"), at("l")),
+    };
+    let place = |round: u64| move |name: &str| format!("{dir}/{round}/{name}");
+    std::thread::scope(|threads| {
+        let (meet, done) = (&meet, &done);
+        threads.spawn(move || {
+            for round in 0..rounds {
+                meet(round, false);
+                other(&place(round)).unwrap();
+                done.fetch_add(1, SeqCst);
+            }
+        });
+        for round in 0..rounds {
+            let at = place(round);
+            meet(round, true);
+            first(&at);
+            while done.load(SeqCst) <= round {
+                std::hint::spin_loop();
+            }
+            let left = || ["one/f", "two/f", "one/g", "two/g", "b"].map(|name| read(&at(name))).join(" ");
+            println!("{}", if matches!(shape, "removes" | "makes" | "moves") { left() } else { saw.take() });
+        }
+    });
+}
+
 /// Sends a datagram with the calls that take a list.
 fn send_list(call: &str, to: &str) {
     let to: std::net::SocketAddrV4 = to.parse().unwrap();
@@ -962,10 +1040,10 @@ pub fn main() {
             show(s(1));
             std::fs::remove_file(s(1)).unwrap();
         }
-        // Starts a process for each of these files, which does this to it, and kills that at another moment each time. Then somebody else
-        // has a turn, and after that it looks at what is there itself.
+        // Starts a process for each of these files, which does this to it, and kills that so many microseconds later each time. Then
+        // somebody else has a turn, and after that it looks at what is there itself.
         "killed" => {
-            let (what, many) = (s(1), s(2).parse::<u64>().unwrap());
+            let (what, many, later) = (s(1), s(2).parse::<u64>().unwrap(), s(3).parse::<u64>().unwrap());
             for number in 0..many {
                 let (path, other) = (format!("d{number}/f"), format!("d{number}/g"));
                 let (at, to) = (c(&path), c(&other));
@@ -986,7 +1064,7 @@ pub fn main() {
                         _exit(0)
                     }
                 }
-                let until = std::time::Instant::now() + std::time::Duration::from_micros(number % 120 * 5);
+                let until = std::time::Instant::now() + std::time::Duration::from_micros(number % 120 * later);
                 while std::time::Instant::now() < until {
                     std::hint::spin_loop();
                 }
@@ -1033,6 +1111,43 @@ pub fn main() {
                 }
             });
         }
+        // The same where the thread that makes the file shares its processor with one that never rests, and gets it last of all. The
+        // other thread looks until the file is there, and makes files beside it meanwhile.
+        "starved" => unsafe {
+            let mut all: cpu_set_t = std::mem::zeroed();
+            must(sched_getaffinity(0, size_of::<cpu_set_t>(), &mut all) as _, "sched_getaffinity");
+            let mut one: cpu_set_t = std::mem::zeroed();
+            CPU_SET((0..CPU_SETSIZE as usize).find(|cpu| CPU_ISSET(*cpu, &all)).unwrap(), &mut one);
+            let pin = || must(sched_setaffinity(0, size_of::<cpu_set_t>(), &one) as _, "sched_setaffinity");
+            let (b, is_over) = (std::sync::Barrier::new(2), std::sync::atomic::AtomicBool::new(false));
+            let (file, over) = (|name: String| c(&format!("{}/{name}", s(1))), std::sync::atomic::Ordering::Relaxed);
+            std::thread::scope(|t| {
+                t.spawn(|| {
+                    pin();
+                    while !is_over.load(over) {
+                        std::hint::spin_loop();
+                    }
+                });
+                t.spawn(|| {
+                    pin();
+                    let last: sched_param = std::mem::zeroed();
+                    must(sched_setscheduler(0, SCHED_IDLE, &last) as _, "sched_setscheduler");
+                    for i in 0..20 {
+                        b.wait();
+                        close(open(file(format!("r{i}")).as_ptr(), O_CREAT | O_WRONLY, 0o644));
+                    }
+                    is_over.store(true, over);
+                });
+                for i in 0..20 {
+                    b.wait();
+                    let mut looks = 0;
+                    while access(file(format!("r{i}")).as_ptr(), F_OK) != 0 {
+                        close(open(file(format!("beside{i}-{looks}")).as_ptr(), O_CREAT | O_WRONLY, 0o644));
+                        looks += 1;
+                    }
+                }
+            });
+        },
         // Opens a pipe by its name in the directory, to read or to write. While that call waits for somebody at the other end, the other
         // thread goes to another directory, and then it is that one.
         "waits-beside" => unsafe {
@@ -1183,6 +1298,11 @@ pub fn main() {
         "child-reads" => {
             let at = format!("/proc/{}/{}", std::process::id(), s(1));
             println!("{}", Command::new("/bin/cat").arg(at).output().unwrap().stdout.len());
+        }
+        "own-reads" => {
+            let id = std::process::id();
+            let of = if s(1) == "task" { format!("{id}/task/{id}/{}", s(2)) } else { format!("{id}/{}", s(1)) };
+            println!("{}", std::fs::read(format!("/proc/{of}")).unwrap().len());
         }
         // Its own memory is closed to other processes of the same user.
         "closed" => unsafe {
@@ -1674,6 +1794,24 @@ pub fn main() {
         },
         "shm" => unsafe { println!("{}", shmget(0x6f6273, 4096, 0)) },
         "raw" => raw(s(1), s(2), s(3), false),
+        "holds-directory" => holds_directory(s(1), s(2)),
+        "meets" => meets(s(1), s(2), s(3).parse().unwrap()),
+        // Holds a file, so that another thread waits to open it. Then it gives the file another name and lets go of it.
+        "leases" => unsafe {
+            let (file, to) = (c(s(1)), c(s(2)));
+            let mut signals: sigset_t = std::mem::zeroed();
+            sigaddset(&raw mut signals, SIGIO); // comes when somebody waits for the file
+            pthread_sigmask(SIG_BLOCK, &raw const signals, std::ptr::null_mut());
+            let held = must(open(file.as_ptr(), O_RDONLY) as _, "open");
+            must(fcntl(held, F_SETLEASE, F_WRLCK) as _, "to hold the file");
+            std::thread::scope(|threads| {
+                threads.spawn(|| must(open(file.as_ptr(), O_RDONLY) as _, "open what is held"));
+                let mut came = 0;
+                sigwait(&raw const signals, &raw mut came);
+                must(rename(file.as_ptr(), to.as_ptr()) as _, "rename");
+                must(fcntl(held, F_SETLEASE, F_UNLCK) as _, "to let go of the file");
+            });
+        },
         "tries" => raw(s(1), s(2), s(3), true),
         // Opens a path with these flags.
         "opens" => {

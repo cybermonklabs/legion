@@ -23,8 +23,8 @@ mod looks;
 mod mem;
 mod name;
 mod net;
-pub mod nobody;
 mod notify;
+mod order;
 mod own;
 mod races;
 mod span;
@@ -72,11 +72,6 @@ pub const NEVER_SEEN: &[&str] = &[
      address",
     "which of the given variables were read, so every given variable counts",
 ];
-
-/// What this recorder hears and an earlier one could miss, each with a name and with what that one could do wrong, for a reader. A client
-/// that keeps what this found notes the names with it, and does what an earlier one watched once more. A name keeps its meaning, and
-/// stays here for as long as anything is kept that was made without it.
-pub const ABILITIES: &[(&str, &str)] = &[];
 
 /// The gap that a client accepts where the first process is not the work but the program that hands it out. Then what other
 /// processes do outside the units counts only for the units of their own family (`src/span.rs`), such as what they read to
@@ -171,9 +166,6 @@ pub struct Settings {
     pub cache: Option<PathBuf>,
     /// The same from a client that keeps them itself, without the ` x` of a file that may be run.
     pub known: Arc<std::collections::HashMap<answer::Stamp, String>>,
-    /// What a client has from one read of a file for which one is not enough ([`Digest::first`]): the digest, as in `known`, and when
-    /// that read was over.
-    pub once: Arc<std::collections::HashMap<answer::Stamp, (String, i64)>>,
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
@@ -195,7 +187,6 @@ impl Default for Settings {
             threads: 2,
             cache: None,
             known: Arc::default(),
-            once: Arc::default(),
             blind: Vec::new(),
             sockets: None,
             errors_into_output: false,
@@ -214,10 +205,6 @@ pub struct Digest {
     pub mode: u32,
     /// Its content, as the answer to [`Ask::File`].
     pub content: String,
-    /// Where nobody can tell who writes to it ([`nobody::stands_after`]): when the first read of it was over, in milliseconds since
-    /// 1970. The content stands for the stamp once another read, [`nobody::AGAIN_MS`] later, gives the same. `None` where it does
-    /// already.
-    pub first: Option<i64>,
 }
 
 /// What one unit, or one whole process, used.
@@ -271,10 +258,10 @@ impl Seen {
     }
 }
 
-/// Whether this kernel lets a recorder hold a call until it has read it. Where it does not, as under gVisor, the recorder
+/// Whether this machine lets a recorder hold a call until it has read it. Where it does not, as under gVisor, the recorder
 /// watches through `ptrace`.
 pub fn can_notify() -> bool {
-    notify::works()
+    notify::works() && !mem::must_peek()
 }
 
 /// A process that is watched.
@@ -299,7 +286,13 @@ pub fn start(
     piped: bool,
 ) -> Result<Watched> {
     let way = match settings.way {
-        Way::Either if notify::works() => Way::Notify,
+        // A thread that waits for an answer to its call is not stopped, so nobody can peek at it.
+        Way::Either if can_notify() => Way::Notify,
+        Way::Notify if mem::must_peek() => {
+            return Err(std::io::Error::other(
+                "process_vm_readv is refused here, so a call that waits for the recorder can not be read",
+            ));
+        }
         Way::Either => Way::Trace,
         way => way,
     };
