@@ -1,10 +1,13 @@
 package main
 
+import "time"
+
 type docsBootConfig struct {
 	// kept for one release: decisions-step
-	HoldDecisionsStep bool
-	MaxLiveRooms      int
-	MaxDocConnections int
+	HoldDecisionsStep     bool
+	DecisionsStepInterval time.Duration
+	MaxLiveRooms          int
+	MaxDocConnections     int
 }
 
 func collectBootDocsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
