@@ -99,6 +99,13 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		intermediate     bool
 		reuse            bool
 		land             string
+		// mainMovesBeforeMerge moves main once more after the gate's last read at the head and
+		// before a person merges, and the merge holds the head's work on that main. mergeLacksWork
+		// gives the merge main's tree, so it holds none of the work. landHeld says why the merge
+		// must deliver nothing; it is empty where the merge delivers the joined work.
+		mainMovesBeforeMerge bool
+		mergeLacksWork       bool
+		landHeld             string
 	}{
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", wantCarries: 5},
@@ -106,6 +113,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_after_switch_on", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after switch on", wantCarries: 5},
 		{name: "land_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after carry retracted", wantCarries: 5},
 		{name: "land_after_base_moved_and_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "after base moved and carry retracted", wantCarries: 5},
+		{name: "land_waiting_after_main_moved", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, wantCarries: 5},
+		{name: "land_waiting_after_main_moved_merging_none_of_the_work", joinRunner: true, group: mergesOfMain, headChange: "extra edit", land: "waiting", mainMovesBeforeMerge: true, mergeLacksWork: true, landHeld: "the merge holds none of the joined work", wantCarries: 5},
 		{name: "missing_runner", wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
@@ -1512,7 +1521,18 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						readiness := checkReadiness(current)
 						t.Logf("%s, before the merge: failing %v, waived %v, bot %+v, joined approvals %d of which live %d", tc.land,
 							current.Failing, current.NoBranchNoResult, readiness, joinedApprovals(next), liveApprovals(next))
-						merge := git("commit-tree", git("rev-parse", next+"^{tree}"), "-p", currentBase, "-m", "Squash the joined pull request")
+						tree := git("rev-parse", next+"^{tree}")
+						if tc.mainMovesBeforeMerge {
+							// Main moves once more while the check waits, and the gate reads the head no
+							// more: the merge bot leaves the pull request out, so only a person merges it.
+							advanceMain(h.Origin.Commit(t, work, currentBase, "Advance protected main while the check waits",
+								map[string]string{"main-while-the-check-waits.txt": "main moved while the check waited\n"}))
+							tree = git("merge-tree", "--write-tree", currentBase, next)
+						}
+						if tc.mergeLacksWork {
+							tree = git("rev-parse", currentBase+"^{tree}")
+						}
+						merge := git("commit-tree", tree, "-p", currentBase, "-m", "Squash the joined pull request")
 						push("main", merge)
 						var at time.Time
 						if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
@@ -1546,6 +1566,17 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							t.Logf("%s, %s: pull state %s merge %s protected %t, delivered %t, join's carry at the merged head: %s", tc.land, stage,
 								pull.State, pull.Merge, pull.Protected, got.Delivered, rows)
 							return got.Delivered
+						}
+						if tc.landHeld != "" {
+							if settleMerges("after the merge") {
+								t.Errorf("%s: the merge delivers the joined work, though %s", tc.land, tc.landHeld)
+								return
+							}
+							recordJoinedVerification(t, f, forwardManual, next, "pass", "The check passed after the merge.")
+							if settleMerges("after a new pass at the merged head") {
+								t.Errorf("%s: a new pass at the merged head delivers the joined work, though %s", tc.land, tc.landHeld)
+							}
+							return
 						}
 						if settleMerges("after the merge") {
 							f.SetPlan(t, append(slices.Clone(tasks), apitest.ReviewOfJoin("later-review"))...)
