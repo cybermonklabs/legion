@@ -8945,7 +8945,7 @@ function installReconcile(
     endAskedFollows();
     if (vars.shuttingDown || !later.sessionOpen(host)) return;
     appendRoleNote(
-      { asked: null, left: [...left] },
+      { asked: null, left: left.slice(left.length) },
       { sessionID: host, askedBy: registrationState.clientInstanceID }
     );
   };
@@ -9003,7 +9003,7 @@ function installReconcile(
       const given = await handle.giveBackLeft({
         role: item.role,
         sessionID: item.session_id,
-        leftBy: claimedBy,
+        leftBy: claimedBy === own || claimedBy === item.left_by ? claimedBy : undefined,
       });
       if (!given) owed.push(item);
     }
@@ -9039,7 +9039,7 @@ function installReconcile(
       if (leaves !== undefined) owed = [...left, leaves];
       await followRoleTopics(handle, host, since);
       owed = await giveBackLeft(handle, context, owed, role);
-      return { released: leaves?.role, warnings: claimed.claimed ? claimed.warnings : [] };
+      return { released: leaves?.left_by && leaves.role, warnings: claimed.claimed ? claimed.warnings : [] };
     } finally {
       closeRoleNote(host, owed);
     }
@@ -9087,7 +9087,6 @@ function installReconcile(
           `This session asked for the role ${role} just before Envoy's plugin stopped, and does not have it: ${claimed.holder} holds it.`
         );
         closeRoleNote(host, left);
-        if (leaves !== undefined) await giveBackLeft(handle, context, [leaves], undefined);
         if (leaves !== undefined && !recordsRole(context, host, leaves.role)) {
           appendRoleClaimEntry({
             role: leaves.role,
