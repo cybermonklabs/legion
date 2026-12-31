@@ -76,7 +76,9 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	for _, parameter := range operation.Query {
 		sent, given := call.Query[parameter.Name]
 		if !given {
-			sent, given = operation.QueryDefaults[parameter.Name]
+			var fallback string
+			fallback, given = operation.QueryDefaults[parameter.Name]
+			sent = QueryValues{fallback}
 		}
 		if !given {
 			continue
@@ -94,21 +96,36 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	return values
 }
 
-func queryValue(sent, kind string) json.RawMessage {
+// TakesList is whether the query key's schema takes a list, so a call may send the key more than
+// once.
+func (c Catalogue) TakesList(parameter Parameter) bool {
+	var schema map[string]any
+	if json.Unmarshal(parameter.Schema, &schema) != nil {
+		return false
+	}
+	kind, _ := c.valueType(schema)
+	return kind == "array"
+}
+
+func queryValue(sent QueryValues, kind string) json.RawMessage {
+	if kind == "array" || len(sent) != 1 {
+		raw, _ := json.Marshal(append([]string{}, sent...))
+		return raw
+	}
 	var parsed any
-	if kind != "string" && json.Unmarshal([]byte(sent), &parsed) == nil {
+	if kind != "string" && json.Unmarshal([]byte(sent[0]), &parsed) == nil {
 		switch parsed.(type) {
 		case float64:
 			if kind == "integer" || kind == "number" {
-				return json.RawMessage(sent)
+				return json.RawMessage(sent[0])
 			}
 		case bool:
 			if kind == "boolean" {
-				return json.RawMessage(sent)
+				return json.RawMessage(sent[0])
 			}
 		}
 	}
-	raw, _ := json.Marshal(sent)
+	raw, _ := json.Marshal(sent[0])
 	return raw
 }
 

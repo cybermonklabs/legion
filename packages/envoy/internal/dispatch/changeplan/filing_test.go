@@ -104,6 +104,36 @@ func TestFilingAsksForTheProjectUnlessTheAnswerIsClear(t *testing.T) {
 	}
 }
 
+func TestWordsThatAreATitleAreFiledAsTheirOwnTitle(t *testing.T) {
+	t.Parallel()
+	long := "the history tab loads slowly " + strings.Repeat("whenever a project holds a great many runs and many people look at it ", 2)
+	for name, tc := range map[string]struct {
+		words, written string
+		asks           bool
+		want           string
+	}{
+		"a title the writer cut":                  {"Alert: disk use over 90 percent on the backup host", "Disk use over 90 percent on the backup host", false, "Alert: disk use over 90 percent on the backup host"},
+		"a title the writer reordered":            {"Export: keep the column order", "Keep the column order: export", false, "Export: keep the column order"},
+		"a title the writer copied":               {"Board: card counts in the column headers", "Board: card counts in the column headers", false, "Board: card counts in the column headers"},
+		"a request to file":                       {"file a bug: the export button does nothing in safari", "Export button does nothing in Safari", true, "Export button does nothing in Safari"},
+		"a sentence the writer said in new words": {"the sextant rota is nowhere written down", "Write down the sextant rota", false, "Write down the sextant rota"},
+		"words longer than a title":               {long, "History tab loads slowly for projects with many runs", false, "History tab loads slowly for projects with many runs"},
+	} {
+		source := scripted{titles: string(encoded(map[string]string{"title": tc.written, "spec": ""})), yes: map[string]bool{fileAsks: tc.asks}}
+		outcome, err := File(t.Context(), source, Request{Words: tc.words, Project: "DEMO"})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var body struct{ Title string }
+		if err := json.Unmarshal([]byte(filedOrAsked(t, outcome)), &body); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if body.Title != tc.want {
+			t.Errorf("%s: filed the title %q, want %q", name, body.Title, tc.want)
+		}
+	}
+}
+
 func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing.T) {
 	t.Parallel()
 	const (

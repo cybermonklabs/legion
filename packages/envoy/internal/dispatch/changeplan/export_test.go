@@ -21,7 +21,7 @@ func FieldsForTest(catalogue goingapi.Catalogue, operation goingapi.Operation) [
 }
 
 func QuestionsForTest(catalogue goingapi.Catalogue, operation goingapi.Operation) []AskedForTest {
-	f := &filler{ctx: context.Background(), catalogue: catalogue, operation: operation, path: map[string]string{}, query: map[string]string{},
+	f := &filler{ctx: context.Background(), catalogue: catalogue, operation: operation, path: map[string]string{}, query: map[string]goingapi.QueryValues{},
 		body: map[string]any{}, issues: map[string]*Issue{}, found: map[string]*finding{}}
 	f.byOps()
 	fields := f.fillable(f.fields())

@@ -5,9 +5,9 @@ package going_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,13 +16,13 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -289,15 +289,61 @@ func TestAFilingPlanIsApprovedAtStartWithNoReview(t *testing.T) {
 	}
 }
 
-func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
+func TestAFilingRunWhoseWordsSplitAnIssueWaitsWithItsPlanAndFilesNothing(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	project := apitest.CommandWitnessProject
+	split := testserver.CreateTestIssue(t, w.Alice, project, "The ferry's watch")
+	before := w.Issues(t)
+	titles := []string{"Keyboard: move a card up and down", "Keyboard: move a card to another column", "Keyboard: announce card moves to screen readers"}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"several", "from", "op:create"},
+		Picks: map[string]string{"wants": "file", "project:$0": project, "project:$1": project, "project:$2": project}},
+		`{"title":"Split `+split+` into three issues","spec":"","issues":[{"title":"`+titles[0]+`"},{"title":"`+titles[1]+`"},{"title":"`+titles[2]+`"}]}`)
+
+	words := "Split " + split + " into three issues: “" + titles[0] + "”, “" + titles[1] + "”, and “" + titles[2] + "”."
+	path := w.Ask(t, fileIssueInput(words, &api.GoingContextInputForTest{Project: project}))
+	run := testwait.Until(t, "the run to wait or end", func() (api.GoingRunWithPlanForTest, bool) {
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
+		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
+		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		return run, run.State == "waiting" || run.State == "done" || run.State == "failed"
+	})
+	if run.State != "waiting" || run.Plan == nil || run.Plan.State != "waiting" || len(run.Plan.Rows) != len(titles) {
+		t.Fatalf("the run is %s with the plan %+v, want it waiting with a plan of the three new issues", run.State, run.Plan)
+	}
+	w.Unchanged(t, before)
+	id := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
+	var filed bool
+	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(bool_or((proposal->>'filed')::boolean), false) from going_plans
+		where run_id = $1::uuid`, id).Scan(&filed); err != nil {
+		t.Fatal(err)
+	}
+	if filed {
+		t.Fatalf("the waiting plan is stored as filed at once")
+	}
+	w.Approve(t, path)
+	w.Reaches(t, path, "done")
+	for _, title := range titles {
+		if made := filedCount(t, w, title); made != 1 {
+			t.Errorf("the approved plan filed %d issues titled %q, want 1", made, title)
+		}
+	}
+	if made := filedCount(t, w, "Split "+split+" into three issues"); made != 0 {
+		t.Errorf("the run filed its words as %d issues, want none", made)
+	}
+}
+
+func TestAFilingRunApprovesAtOnceOnlyItsFirstPlainNewIssueAndEveryOtherPlanWaits(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	other := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+	api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Label: "from-the-bar"})
+	before := w.Issues(t)
 	var client *agentwire.Client
 	leases := 0
-	lease := func(words string) agentwire.CallRequest {
+	lease := func(input api.GoingRunInputForTest) agentwire.CallRequest {
 		t.Helper()
-		id := strings.TrimPrefix(w.Ask(t, fileIssueInput(words, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject})), apitest.CommandBarRuns+"/")
+		id := strings.TrimPrefix(w.Ask(t, input), apitest.CommandBarRuns+"/")
 		if leases++; client == nil {
 			leased, request := testserver.E4Lease(t, w.Server, id)
 			client = &leased
@@ -309,11 +355,34 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 		}
 		return agentwire.CallRequest{Run: id, LeaseToken: claim.Run.LeaseToken, Step: 1, Call: 1, Kind: agentwire.KindPlan}
 	}
-	refused := func(what string, err error) {
+	filing := func(words string) api.GoingRunInputForTest {
+		return fileIssueInput(words, &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject})
+	}
+	waits := func(what string, request agentwire.CallRequest, proposal agentwire.PlanProposal) {
 		t.Helper()
-		var refusal *agentwire.Error
-		if !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallRefused.FrameName() {
-			t.Errorf("%s: the plan call answered %v, want %s", what, err, apicode.AgentCallRefused.FrameName())
+		request.Proposal = &proposal
+		answer, err := client.Call(t.Context(), request)
+		if err != nil || answer.Status != http.StatusOK {
+			t.Fatalf("%s: the plan call answered HTTP %d %s, %v; want the plan kept", what, answer.Status, answer.Body, err)
+		}
+		var plan agentwire.PlanAnswer
+		if err := json.Unmarshal(answer.Body, &plan); err != nil {
+			t.Fatalf("%s: read the kept plan: %v", what, err)
+		}
+		if len(plan.Run) != 0 || strings.Contains(string(answer.Body), "from-the-bar") {
+			t.Errorf("%s: the kept plan %s is approved at once or carries the deployment's label, want it waiting as proposed", what, answer.Body)
+		}
+		var state string
+		var filed bool
+		if err := w.Db.Pool.QueryRow(t.Context(), `select state, coalesce((proposal->>'filed')::boolean, false) from going_plans
+			where run_id = $1::uuid and plan = $2`, request.Run, plan.Plan).Scan(&state, &filed); err != nil {
+			t.Fatalf("%s: read the stored plan: %v", what, err)
+		}
+		if state != "waiting" || filed {
+			t.Errorf("%s: the stored plan is %s and filed %t, want it waiting and not filed", what, state, filed)
+		}
+		if err := client.End(t.Context(), agentwire.EndRequest{Run: request.Run, LeaseToken: request.LeaseToken, State: agentwire.StateWaiting}); err != nil {
+			t.Fatalf("%s: end the run: %v", what, err)
 		}
 	}
 	wanted := map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject}
@@ -327,40 +396,41 @@ func TestAFilingRunPlansOneNewIssueAndNothingElse(t *testing.T) {
 		{"a close of another issue", []agentwire.PlanChange{apitest.GoingClose(t, other)}},
 		{"another change beside the new issue", []agentwire.PlanChange{fileIssueCall(t, wanted), apitest.GoingClose(t, other)}},
 		{"two new issues", []agentwire.PlanChange{fileIssueCall(t, wanted), fileIssueCall(t, second)}},
-		{"a new issue that is closed at once", []agentwire.PlanChange{fileIssueCall(t, map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject, "status": "done"})}},
 		{"a new issue with labels of the agent's own", []agentwire.PlanChange{fileIssueCall(t, map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject, "labels": []string{"urgent"}})}},
-		{"a new issue that needs another change", []agentwire.PlanChange{needed}},
+		{"a new issue that needs another change", []agentwire.PlanChange{apitest.GoingClose(t, other), needed}},
 	} {
-		request := lease(newIssueWords + ", " + tc.name)
-		request.Proposal = &agentwire.PlanProposal{Summary: "File one issue", Changes: tc.changes}
-		_, err := client.Call(t.Context(), request)
-		refused(tc.name, err)
-		if err := client.End(t.Context(), agentwire.EndRequest{Run: request.Run, LeaseToken: request.LeaseToken, State: agentwire.StateFailed,
-			Reason: apicode.AgentCallRefused.FrameName()}); err != nil {
-			t.Fatalf("%s: end the run: %v", tc.name, err)
-		}
+		waits(tc.name, lease(filing(newIssueWords+", "+tc.name)), agentwire.PlanProposal{Summary: "File one issue", Changes: tc.changes, Filed: true})
 	}
-	request := lease(newIssueWords)
-	request.Proposal = &agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{fileIssueCall(t, wanted)}}
-	if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusOK {
+	waits("one new issue that the run did not read as File", lease(filing(newIssueWords+", read as do")),
+		agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{fileIssueCall(t, wanted)}})
+	waits("one new issue filed from a run that is not a filing", lease(api.GoingRunInputForTest{Words: newIssueWords + ", as a change", Line: "do"}),
+		agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{fileIssueCall(t, wanted)}, Filed: true})
+	w.Unchanged(t, before)
+
+	request := lease(filing(newIssueWords))
+	request.Proposal = &agentwire.PlanProposal{Summary: "File one issue", Changes: []agentwire.PlanChange{fileIssueCall(t, wanted)}, Filed: true}
+	answer, err := client.Call(t.Context(), request)
+	if err != nil || answer.Status != http.StatusOK {
 		t.Fatalf("control: the plan of one new issue answered HTTP %d %s, %v", answer.Status, answer.Body, err)
 	}
+	var plan agentwire.PlanAnswer
+	if err := json.Unmarshal(answer.Body, &plan); err != nil || len(plan.Run) != 1 {
+		t.Fatalf("control: the plan of one new issue is %s (%v), want its one row approved at once", answer.Body, err)
+	}
 	request.Kind, request.Step, request.Proposal = agentwire.KindRoute, 2, nil
-	request.Row, request.Tool, request.Arguments = &agentwire.PlanRow{Plan: 1, Row: 0}, agentwire.ToolDispatch, fileIssueCall(t, wanted).Arguments
+	request.Row, request.Tool, request.Arguments = &plan.Run[0].PlanRow, plan.Run[0].Tool, plan.Run[0].Arguments
 	if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusCreated {
 		t.Fatalf("control: the create of the new issue answered HTTP %d %s, %v", answer.Status, answer.Body, err)
 	}
 	request.Kind, request.Step, request.Row, request.Tool, request.Arguments = agentwire.KindPlan, 3, nil, "", nil
-	request.Proposal = &agentwire.PlanProposal{Summary: "File one more issue", Changes: []agentwire.PlanChange{fileIssueCall(t, second)}}
-	_, err := client.Call(t.Context(), request)
-	refused("a second plan of the run", err)
+	waits("a second plan of the run", request, agentwire.PlanProposal{Summary: "File one more issue", Changes: []agentwire.PlanChange{fileIssueCall(t, second)}, Filed: true})
 	for _, issue := range w.Issues(t) {
 		if (issue.Key == other && issue.Status == "done") || issue.Title == second["title"] {
 			t.Errorf("a filing run changed what it may not: %+v", issue)
 		}
 	}
-	if made := w.Filed(t, newIssueTitle); len(w.LabelsOf(t, made.Key)) != 0 {
-		t.Errorf("control: the one new issue carries the labels %v, want none", w.LabelsOf(t, made.Key))
+	if made := w.Filed(t, newIssueTitle); filedCount(t, w, newIssueTitle) != 1 || !slices.Equal(w.LabelsOf(t, made.Key), []string{"from-the-bar"}) {
+		t.Errorf("control: %d issues are titled %q and %s carries %v, want one with the deployment's label", filedCount(t, w, newIssueTitle), newIssueTitle, made.Key, w.LabelsOf(t, made.Key))
 	}
 }
 

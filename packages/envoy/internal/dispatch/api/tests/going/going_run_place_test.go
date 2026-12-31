@@ -83,3 +83,43 @@ func TestAPlaceItsPersonLostIsGivenToNoRunAndNamedByNoRoute(t *testing.T) {
 		t.Errorf("after alice lost VAULT, the model of the follow-up is given it:\n%s", given)
 	}
 }
+
+func TestAPlaceNamingAnIssueNotYetCreatedIsJudgedByItsProject(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	ferry := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+	private := w.VaultIssue(t)
+	w.LeaveVault(t, private)
+	c := w.Converse(t, w.Alice)
+	for _, place := range []struct {
+		name, issue string
+		kept        bool
+	}{
+		{"an issue of a project alice reads", ferry, true},
+		{"a key of that project that no issue holds yet", apitest.CommandWitnessProject + "-9000", true},
+		{"a key of a project that does not exist", "NOWHERE-1", true},
+		{"an issue of a project alice lost", private, false},
+		{"a key of that project that no issue holds", "VAULT-9000", false},
+	} {
+		const answered = "Nothing waits here."
+		c.Script.Store(&apitest.ScriptedDecisions{})
+		c.Writer.Say(answered)
+		asked := c.Writer.Count()
+		run := testserver.AskAndWait(t, w.Alice, api.GoingRunInputForTest{Words: "What is open here?", Line: "ask",
+			Context: &api.GoingContextInputForTest{Path: "/issues/" + place.issue, Issue: place.issue}})
+		given := c.Writer.Since(asked)
+		var stored *string
+		if err := w.Db.Pool.QueryRow(t.Context(), `select context::text from going_runs where id = $1::uuid`, run).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if (stored != nil) != place.kept || strings.Contains(given, place.issue) != place.kept {
+			t.Errorf("a run on the page of %s (%s) is stored with a place: %t, and gives it to the model: %t; want both %t; the model read:\n%s",
+				place.name, place.issue, stored != nil, strings.Contains(given, place.issue), place.kept, given)
+		}
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
+		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
+		if body := res.Body.String(); !strings.Contains(body, answered) {
+			t.Errorf("the answer of a run on the page of %s (%s) is not read back: %s", place.name, place.issue, body)
+		}
+	}
+}

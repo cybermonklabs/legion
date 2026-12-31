@@ -79,7 +79,7 @@ func TestARowShowsTheQueryItSendsAndLetsThePersonEditWhatItsSchemaTypes(t *testi
 		t.Fatal(err)
 	}
 	call := Call{Method: http.MethodPost, Path: "/api/v2/projects/DEMO/searches",
-		Query: map[string]string{"limit": "5", "exact": "true", "title": "Ferry"}, Body: map[string]any{"title": "Ferry"}}
+		Query: map[string]QueryValues{"limit": {"5"}, "exact": {"true"}, "title": {"Ferry"}}, Body: map[string]any{"title": "Ferry"}}
 	want := map[string]struct {
 		in, kind, value string
 		editable        bool

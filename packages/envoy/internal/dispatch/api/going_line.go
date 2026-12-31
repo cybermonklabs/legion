@@ -26,8 +26,9 @@ type goingLineInput struct {
 }
 
 type goingLine struct {
-	Line    string `json:"line" enum:"search,ask,do,file"`
-	Decided bool   `json:"decided"`
+	Line       string `json:"line" enum:"search,ask,do,file"`
+	Decided    bool   `json:"decided"`
+	FileSecond bool   `json:"file_second"`
 }
 
 func (s *server) postGoingLine(w http.ResponseWriter, r *http.Request) {
@@ -88,6 +89,7 @@ func (s *server) goingLine(ctx context.Context, login, words string, chip *going
 }
 
 func (s *server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
-	line, decided := question.FirstLine(changeplan.ReadLine(ctx, decide, request, s.SurviveChange))
-	return goingLine{Line: line, Decided: decided}
+	reading := changeplan.ReadLine(ctx, decide, request, s.SurviveChange)
+	line, decided := question.FirstLine(reading)
+	return goingLine{Line: line, Decided: decided, FileSecond: question.FileSecond(reading)}
 }

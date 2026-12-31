@@ -166,7 +166,7 @@ func (r *membersReads) Choose(_ context.Context, _ ReadSource, group agentloop.D
 }
 
 func (r *membersReads) Fill(context.Context, ReadSource, string, bool) ([]goingapi.Call, string, []string, error) {
-	return []goingapi.Call{{Path: "/api/v2/projects/FERRY/members", Query: map[string]string{"limit": "3"}}}, "", nil, nil
+	return []goingapi.Call{{Path: "/api/v2/projects/FERRY/members", Query: map[string]goingapi.QueryValues{"limit": {"3"}}}}, "", nil, nil
 }
 
 func memberRow(login string) string { return fmt.Sprintf(`{"login":%q}`, login) }
@@ -238,26 +238,34 @@ func (r *projectsFirstReads) Groups(covered string) map[string]string {
 	return map[string]string{NoRead: covered, "projects": "The projects and who may see them."}
 }
 
-func (r *projectsFirstReads) Choose(_ context.Context, _ ReadSource, _ agentloop.Decision, _ string, left []string) (string, error) {
+func (r *projectsFirstReads) Choose(ctx context.Context, source ReadSource, _ agentloop.Decision, _ string, left []string) (string, error) {
 	for _, name := range []string{"list_projects", accessRead} {
-		if !slices.Contains(left, name) {
-			r.chosen = append(r.chosen, name)
-			return name, nil
+		if slices.Contains(left, name) {
+			continue
 		}
+		if _, err := source.Decide(ctx, []byte(`{}`), map[string]agentloop.Question{"route": choice(map[string]string{name: name, "none": "none"}, "Which read?")}); err != nil {
+			return "", err
+		}
+		r.chosen = append(r.chosen, name)
+		return name, nil
 	}
 	return "", nil
 }
 
-func (r *projectsFirstReads) Fill(_ context.Context, _ ReadSource, name string, _ bool) ([]goingapi.Call, string, []string, error) {
+func (r *projectsFirstReads) Fill(ctx context.Context, source ReadSource, name string, _ bool) ([]goingapi.Call, string, []string, error) {
 	if name == accessRead {
+		if _, err := source.Decide(ctx, []byte(`{}`), map[string]agentloop.Question{"path:key": choice(map[string]string{"FERRY": "FERRY, the one on the open page", "none": "none"}, "Which project?")}); err != nil {
+			return nil, "", nil, err
+		}
 		return []goingapi.Call{{Path: "/api/v2/projects/FERRY/access"}}, "", nil, nil
 	}
-	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]string{"limit": "50"}}}, "", nil, nil
+	return []goingapi.Call{{Path: "/api/v2/projects", Query: map[string]goingapi.QueryValues{"limit": {"50"}}}}, "", nil, nil
 }
 
 func TestACatalogueReadThatTheAnswerMadeAlreadyIsNeverMadeAgain(t *testing.T) {
-	for _, level := range []string{"fast", "standard"} {
+	for level, calls := range map[string]int{"fast": 6, "standard": 24} {
 		run := ferryRun("FERRY is owned by ana@example.com.")
+		run.limit = calls
 		run.picks = map[string]string{pickReadGroup: "projects"}
 		run.reads["/api/v2/projects?limit=50"] = run.reads["/api/v2/projects?limit=200&offset=0"]
 		run.reads["/api/v2/projects/FERRY/access"] = `{"project":"FERRY","owner":"ana@example.com","visibility":"private","people":["bo@example.com"]}`

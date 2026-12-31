@@ -57,6 +57,7 @@ go_test(
         "noanswer_test.go",
         "outside_test.go",
         "pages_test.go",
+        "planted_test.go",
         "question_test.go",
         "refused_test.go",
         "roster_test.go",

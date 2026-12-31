@@ -616,6 +616,33 @@ func TestAnySplitOfAListIntoPagesReadsAsWholeAndWithAPageLeftOutIsRefused(t *tes
 	}
 }
 
+func TestPagesOfTheDispatchToolThatWereAllReadAreWholeWithOrWithoutATotal(t *testing.T) {
+	t.Parallel()
+	const count = `{"kind":"metric","title":"Open asks","steps":[{"step":1,"call":1},{"step":2,"call":1}],"chain":[{"op":"count"}],"field":"count"}`
+	page := func(step, offset int, rows string, more bool, total bool) going.Result {
+		body := fmt.Sprintf(`{"items":[%s],"limit":2,"offset":%d,"has_more":%t`, rows, offset, more)
+		if total {
+			body += `,"total":3`
+		}
+		arguments := fmt.Sprintf(`{"method":"GET","path":"/api/v2/asks","query":{"limit":"2","offset":"%d","state":"open"}}`, offset)
+		return going.Result{Step: step, Call: 1, Tool: "dispatch", Arguments: json.RawMessage(arguments), Status: 200, Body: json.RawMessage(body + "}")}
+	}
+	for _, total := range []bool{true, false} {
+		first, second := page(1, 0, `{"id":"a1"},{"id":"a2"}`, true, total), page(2, 2, `{"id":"a3"}`, false, total)
+		if got, err := draw(t, count, first, second); err != nil || got != `[{"count":3}]` {
+			t.Errorf("total %t: two pages that were both read drew %s, %v; want the count of all 3 rows", total, got, err)
+		}
+		lone := `{"kind":"metric","title":"Open asks","steps":[{"step":1,"call":1}],"chain":[{"op":"count"}],"field":"count"}`
+		if _, err := draw(t, lone, first); err == nil || !strings.Contains(err.Error(), "the data was not whole") {
+			t.Errorf("total %t: the first page alone was answered %v, want it refused as not whole", total, err)
+		}
+		goesOn := page(2, 2, `{"id":"a3"}`, true, false)
+		if _, err := draw(t, count, first, goesOn); !total && (err == nil || !strings.Contains(err.Error(), "the data was not whole")) {
+			t.Errorf("two pages whose last says more rows follow were answered %v, want them refused as not whole", err)
+		}
+	}
+}
+
 func TestNoGroupIsMergedWithOneThatIsShownByTheSameWords(t *testing.T) {
 	const counted = `{"op":"count","as":"n"}]`
 	session := func(id, title string) string {
