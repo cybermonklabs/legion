@@ -592,11 +592,16 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 			out["potentialMergeCommit"] = map[string]any{"oid": testMerge, "parents": map[string]any{
 				"nodes": []map[string]string{{"oid": base}, {"oid": p.Head}}}, "readinessMerge": nil}
 			if strings.Contains(request.Query, "statusCheckRollup") {
-				contexts := make([]any, 0, 2)
-				for i, name := range []string{"ci-ok", "pr-title"} {
-					contexts = append(contexts, map[string]any{"__typename": "CheckRun", "name": name,
-						"databaseId": p.Number*10 + i, "status": "COMPLETED", "conclusion": "SUCCESS",
-						"checkSuite": map[string]any{"app": map[string]any{"databaseId": runtimeActionsApp}}})
+				contexts := []any{}
+				for _, at := range h.pulls {
+					if at.Head != p.Head {
+						continue
+					}
+					for i, name := range []string{"ci-ok", "pr-title"} {
+						contexts = append(contexts, map[string]any{"__typename": "CheckRun", "name": name,
+							"databaseId": at.Number*10 + i, "status": "COMPLETED", "conclusion": "SUCCESS",
+							"checkSuite": map[string]any{"app": map[string]any{"databaseId": runtimeActionsApp}}})
+					}
 				}
 				out["readinessHead"] = map[string]any{"commit": map[string]string{"oid": p.Head},
 					"contexts": map[string]any{"pageInfo": page, "totalCount": len(contexts), "nodes": contexts}}
