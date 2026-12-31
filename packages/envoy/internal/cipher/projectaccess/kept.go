@@ -121,8 +121,10 @@ const (
 	keptStale      = "stale"
 )
 
-func (c *Client) keptAnswerExpired(at time.Time) bool {
-	return at.IsZero() || c.now().Sub(at) >= KeptAnswerTTL
+const keptFullMaxAge time.Duration = 0
+
+func (c *Client) keptAnswerExpired(at time.Time, maxAge time.Duration) bool {
+	return at.IsZero() || (maxAge > 0 && c.now().Sub(at) >= maxAge)
 }
 
 type keptKindWithinKey struct{}
@@ -141,7 +143,7 @@ func keptKindContext(ctx context.Context) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(context.WithoutCancel(ctx), keptReadTimeout)
 }
 
-func (c *Client) keptKind(ctx context.Context, person string, cause error) (string, error) {
+func (c *Client) keptKind(ctx context.Context, person string, cause error, maxAge time.Duration) (string, error) {
 	readCtx, cancel := keptKindContext(ctx)
 	member, found, readErr := c.kept.keeper.KeptMemberKind(readCtx, person)
 	cancel()
@@ -159,7 +161,7 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	default:
 		kept = keptLabel(member.Kind)
 	}
-	if kept == keptFull && c.keptAnswerExpired(member.AsOf) {
+	if kept == keptFull && c.keptAnswerExpired(member.AsOf, maxAge) {
 		kept = keptStale
 	}
 	if noted(c, c.kept.kindNoted, person, kept) {
@@ -176,7 +178,7 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	case kept == keptFull:
 		return MemberFull, nil
 	case kept == keptStale:
-		return "", fmt.Errorf("%w; the member kind kept for %s is older than %s, the broker's serving bound while Dispatch cannot be asked", cause, person, KeptAnswerTTL)
+		return "", fmt.Errorf("%w; the member kind kept for %s is outside the broker's serving bound of %s while Dispatch cannot be asked", cause, person, maxAge)
 	case readErr != nil && kept == keptUnreadable:
 		return "", fmt.Errorf("%w; the member kind kept for %s could not be read either: %v", cause, person, readErr)
 	}
@@ -450,7 +452,7 @@ func (c *Client) keptProject(ctx context.Context, key accessKey, cause error) (A
 	default:
 		kept = keptUnreadable
 	}
-	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt) {
+	if (kept == keptPublic || kept == keptVisible || kept == keptMissing) && c.keptAnswerExpired(standing.AskedAt, KeptAnswerTTL) {
 		kept = keptStale
 	}
 	if noted(c, c.kept.projectNoted, key, kept) {

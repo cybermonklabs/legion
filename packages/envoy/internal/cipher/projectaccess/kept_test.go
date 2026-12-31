@@ -193,6 +193,31 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 	}
 }
 
+func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
+	url := storetest.URL(t)
+	st := openStore(t, url)
+	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+	first := keepingClientOf(dispatch, st)
+	first.kindOf(t, keptAda, projectaccess.MemberFull, "before the outage")
+	first.kindOf(t, keptBob, projectaccess.MemberRestricted, "before the outage")
+	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the last full answer")
+	dispatch.SetDown(true)
+
+	second := keepingClientOf(dispatch, openStore(t, url))
+	second.clock.advance(asOf.Sub(second.clock.read()) + 2*time.Hour)
+	second.kindOf(t, keptAda, projectaccess.MemberFull, "two hours into the outage at a fresh process")
+	second.refused(t, keptBob, "two hours into the outage with a saved restricted answer")
+	second.refused(t, keptDave, "two hours into the outage with no saved answer")
+
+	dispatch.SetDown(false)
+	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
+	second.clock.advance(projectaccess.CacheTTL)
+	second.kindOf(t, keptAda, projectaccess.MemberRestricted, "after Dispatch answers again")
+	dispatch.SetDown(true)
+	second.clock.advance(projectaccess.CacheTTL)
+	second.refused(t, keptAda, "during the next outage, after a live demotion")
+}
+
 func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
@@ -201,14 +226,24 @@ func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the full answer")
 	dispatch.SetDown(true)
 
-	r.clock.advance(asOf.Sub(r.clock.read()) + projectaccess.KeptAnswerTTL - time.Nanosecond)
-	r.kindOf(t, keptAda, projectaccess.MemberFull, "a nanosecond before the kept-answer bound")
+	const maxAge = time.Hour
+	bare := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	_, outage := bare.MemberKind(t.Context(), keptAda)
+	if !projectaccess.Unanswered(outage) {
+		t.Fatalf("a read with no keeper = %v; want an unanswered Dispatch read", outage)
+	}
+	r.clock.advance(asOf.Sub(r.clock.read()) + maxAge - time.Nanosecond)
+	if kind, err := projectaccess.KeptKindWithMaxAge(r.client, t.Context(), keptAda, outage, maxAge); err != nil || kind != projectaccess.MemberFull {
+		t.Fatalf("a nanosecond before the kept-answer bound = %q, %v; want full", kind, err)
+	}
 	if got := r.unchecked(t, projectaccess.MemberFull); got != 1 {
 		t.Fatalf(`broker_member_kind_unchecked_total{kept="full"} before the bound = %d, want 1`, got)
 	}
 
 	r.clock.advance(time.Nanosecond)
-	r.refused(t, keptAda, "at the kept-answer bound")
+	if kind, err := projectaccess.KeptKindWithMaxAge(r.client, t.Context(), keptAda, outage, maxAge); !errors.Is(err, outage) || kind != "" {
+		t.Fatalf("at the kept-answer bound = %q, %v; want the outage refusal", kind, err)
+	}
 	if got := r.unchecked(t, "stale"); got != 1 {
 		t.Fatalf(`broker_member_kind_unchecked_total{kept="stale"} at the bound = %d, want 1: the expired read is counted stale`, got)
 	}

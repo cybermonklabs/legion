@@ -66,7 +66,7 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 	})
 	if err != nil {
 		if c.kept != nil && Unanswered(err) {
-			return c.keptKind(ctx, person, err)
+			return c.keptKind(ctx, person, err, keptFullMaxAge)
 		}
 		return "", err
 	}

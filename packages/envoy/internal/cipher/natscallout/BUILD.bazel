@@ -15,6 +15,7 @@ POSTGRES = [
     "TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway",
     "TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+    "TestTheHubAdmitsAKeptFullTwoHoursIntoADispatchOutage",
     "TestTheServerEndsALoginOnTheOldPathInTime",
 ]
 
