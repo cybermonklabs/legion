@@ -534,7 +534,7 @@ func TestATokenReadsNoAnswersOfAnotherPersonsSession(t *testing.T) {
 		apitest.WantStatus(t, "alice's token reads "+read, apitest.AgentRequest(t, handler, http.MethodGet, read, nil, alice.Token), http.StatusOK)
 	}
 	apitest.WantStatus(t, "bob's token reads the answers of a session no broker token proved",
-		apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+apitest.SessionPersonUnprovedID+"/answers", nil, bob.Token), http.StatusOK)
+		apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/agents/"+apitest.SessionPersonUnprovedID+"/answers", nil, bob.Token), http.StatusOK)
 }
 
 func TestSessionAnswersValidatesItsQueryWithoutAStore(t *testing.T) {

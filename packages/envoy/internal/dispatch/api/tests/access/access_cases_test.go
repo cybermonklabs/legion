@@ -778,6 +778,8 @@ func accessCaseAskRows() []accessCaseRow {
 			http.MethodGet, "/api/v1/inbox", "", "{document_ask}"),
 		accessCaseNamesRow("5", sessionAnswersRoute, bob, accessCaseBob, http.MethodGet,
 			"/api/v1/agents/"+apitest.BrokerTestSession+"/answers", "", "{list_ask}"),
+		accessCaseNamesRow("5", sessionAnswersV2Route, bob, accessCaseBob, http.MethodGet,
+			"/api/v2/agents/"+apitest.BrokerTestSession+"/answers", "", "{list_ask}"),
 		accessCaseCountRow("5", "GET /api/v2/projects/{key}/asks/waiting-count", bob, accessCaseBob,
 			"/api/v2/projects/{project}/asks/waiting-count"),
 		accessCaseAskedOfRow(),
