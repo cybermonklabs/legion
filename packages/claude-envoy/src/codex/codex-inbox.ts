@@ -570,7 +570,9 @@ export function recordFollowing(directory: string): () => void {
   openFollowings.add(file)
   return () => {
     if (!openFollowings.delete(file)) return
-    unlessCode("ENOENT", () => writeRecord(followings, name, { from, until: Date.now() }))
+    unlessCode("ENOENT", () =>
+      writeFileSync(file, JSON.stringify({ from, until: Date.now() }), { flag: "r+" }),
+    )
   }
 }
 

@@ -981,6 +981,34 @@ describe("the sender of a row this plugin delivered", () => {
     ])
   })
 
+  test("an end of following writes only into its own record, so state made anew at the same path keeps no time from before it", () => {
+    const inbox = inboxes()
+    const early = queueClientId(QUEUED_AT + 5_000)
+    const late = queueClientId(QUEUED_AT + 25_000)
+    const now = spyOn(Date, "now")
+    try {
+      now.mockReturnValue(QUEUED_AT)
+      const endFirst = recordFollowing(inbox)
+      rmSync(inbox, { recursive: true })
+      now.mockReturnValue(QUEUED_AT + 20_000)
+      const endSecond = recordFollowing(inbox)
+      now.mockReturnValue(QUEUED_AT + 30_000)
+      endFirst()
+      expect(sendersOf(inboxDeliveries(inbox), early, late)).toEqual([
+        QUEUED_WITH_NO_RECORD,
+        person,
+      ])
+      endSecond()
+      expect(sendersOf(inboxDeliveries(inbox), early, late)).toEqual([
+        QUEUED_WITH_NO_RECORD,
+        person,
+      ])
+      expect(readdirSync(join(inbox, "following"))).toHaveLength(1)
+    } finally {
+      now.mockRestore()
+    }
+  })
+
   const sendCard =
     "envoy:\n  from: dispatch\n  dispatch:\n    type: message.created\n    actor:\n      kind: user\n      id: alice\n    payload:\n      body: Ship it."
   const sendAsCard: CodexInboxItem = {
