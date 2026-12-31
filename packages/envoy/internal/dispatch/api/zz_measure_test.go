@@ -31,6 +31,8 @@ import (
 
 const measuredHub = "MEASURED HUB"
 
+var leanSummary func(s *server, issue string) http.HandlerFunc
+
 func measuredStore(t *testing.T) *store.Store {
 	t.Helper()
 	opened, err := store.Open(context.Background(), os.Getenv("MEASURE_DSN"))
@@ -116,7 +118,9 @@ func TestMeasureSeed(t *testing.T) {
 		}
 	}
 	begun := time.Now()
-	each(links, 8, func(n int) { comment(n, issues[(n%8)+8*((n/8)%(len(issues)/8))], citingBody(n, "dispatch://"+made.Key)) })
+	each(links, 8, func(n int) {
+		comment(n, issues[(n%8)+8*((n/8)%(len(issues)/8))], citingBody(n, "dispatch://"+made.Key))
+	})
 	t.Logf("%d comments that cite %s in %s", links, made.Key, time.Since(begun).Round(time.Second))
 	outgoing := slices.Concat(
 		measuredPick(t, database, `select 'dispatch://' || issue_key || '/artifact/' || slug from artifacts where issue_key is not null order by md5(id::text) limit $1`, links*6/50),
@@ -198,13 +202,23 @@ func TestMeasure(t *testing.T) {
 			}
 		})
 	}
+	issue := strings.TrimSpace(string(hub))
 	serve := func(on *store.Store) http.Handler {
 		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: on, settle: 24 * time.Hour})
 		served.referencesBound = 5 * time.Minute
-		return handler
+		if leanSummary == nil {
+			return handler
+		}
+		lean := leanSummary(served, issue)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/lean" {
+				lean(w, r)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
 	}
 	plain, watched := serve(database), serve(explained)
-	issue := strings.TrimSpace(string(hub))
 	v1, v2 := "/api/v1/issues/"+issue+"/references", "/api/v2/issues/"+issue+"/references"
 	for _, form := range []struct{ name, target string }{
 		{"whole read, latest versions (dispatch read today)", v1 + "?versions=latest"},
@@ -218,7 +232,11 @@ func TestMeasure(t *testing.T) {
 		{"v2 members, 50 at 0", v2 + "?relation=members&limit=50"},
 		{"summary", v1 + "?versions=latest&form=summary"},
 		{"newest mentions in, 200 at 0", v1 + "?versions=latest&direction=in&kind_class=mentions&order=newest&limit=200"},
+		{"summary-lean prototype", "/lean"},
 	} {
+		if form.target == "/lean" && leanSummary == nil {
+			continue
+		}
 		if strings.Contains(form.target, "form=") || strings.Contains(form.target, "kind_class=") {
 			if os.Getenv("MEASURE_SUMMARY") == "" {
 				continue
@@ -267,7 +285,11 @@ func TestMeasure(t *testing.T) {
 			t.Logf("    part %8.1f ms  %s", parts[name], name)
 		}
 		if strings.HasPrefix(form.name, "summary") || strings.HasPrefix(form.name, "counts") {
-			file, err := os.Create(os.Getenv("MEASURE_OUT") + "-" + strings.TrimSuffix(form.name, "=only") + ".pprof")
+			path := os.Getenv("MEASURE_OUT") + "-" + strings.NewReplacer("=", "-", " ", "-").Replace(form.name)
+			if err := os.WriteFile(path+".json", response.Body.Bytes(), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			file, err := os.Create(path + ".pprof")
 			if err != nil {
 				t.Fatal(err)
 			}

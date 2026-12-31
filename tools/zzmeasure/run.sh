@@ -12,9 +12,11 @@ names=/work/names
 mkdir -p "$names"
 tar -C "$PWD" --exclude=.git --exclude=node_modules -cf - . | tar -C "$names" -xf -
 if command -v patch >/dev/null; then patch -d "$names" -p1 --no-backup-if-mismatch -s < tools/zzmeasure/names-only.patch; else (cd "$names" && git apply tools/zzmeasure/names-only.patch); fi
+rm "$names/$api/zz_measure_lean_test.go" "$names/packages/envoy/internal/dispatch/refs/zz_closure_summary.go"
 cp "$api/zz_measure_test.go" "$RT_SECOND_ROOT/$api/"
 declare -A tree=([before]=$RT_SECOND_ROOT [names]=$names [summary]=$PWD)
 for side in before names summary; do
+  sed -i 's/err := s\.queryListing(ctx, statement/err := s.queryListingAtCut(ctx, statement/' "${tree[$side]}/$api/issue_list_equality_test.go"
   (cd "${tree[$side]}/packages/envoy" && go test -c -tags 'testhooks measure' -o "/work/$side.test" ./internal/dispatch/api/) || { echo "SETUP: $side does not compile"; exit 9; }
   echo "built $side $(date -u +%T)"
 done
@@ -35,5 +37,7 @@ for round in 1 2; do
     grep -E 'zz_measure|panic|^--- ' "$out/$side-$round.log" | sed -E 's/^ *zz_measure_test.go:[0-9]+: //' | cut -c1-300
   done
 done
+for file in summary summary-lean-prototype; do sed 's/"also_references":true/"also_references":false/g' "$out/summary-2-$file.json" > "/work/$file.json"; done
+cmp /work/summary.json /work/summary-lean-prototype.json && echo "the prototype answers the summary's rows, but also_references"
 for profile in "$out"/summary-2-*.pprof; do echo "--- $profile"; go tool pprof -top -cum -nodecount=45 /work/summary.test "$profile" 2>/dev/null | cut -c1-170; done
 date -u +%T
