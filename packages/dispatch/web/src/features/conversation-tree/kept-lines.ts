@@ -42,27 +42,40 @@ function isOnItsWay({ create, edit, failed, negative, stored, text }: Line): boo
   return trimmed(text) === trimmed(out.text) && trimmed(negative) === trimmed(out.negative);
 }
 
-function holdsUnsaved(line: Line): boolean {
-  const { negative, savedNegative, savedText, text } = line;
-  if ((trimmed(text) === "" && trimmed(negative) === "") || isOnItsWay(line)) return false;
+function holdsUnsaved({ negative, savedNegative, savedText, text }: Line): boolean {
+  if (trimmed(text) === "" && trimmed(negative) === "") return false;
   return trimmed(text) !== trimmed(savedText) || trimmed(negative) !== trimmed(savedNegative);
 }
 
-export function unsentLines(login: string): UnsentChange[] {
+function unsavedLines(login: string): { readonly entry: string; readonly line: Line }[] {
   try {
     const storage = window.localStorage;
-    const prefix = prefixOf(login);
-    return entryNames(storage, prefix).flatMap((entry) => {
+    return entryNames(storage, prefixOf(login)).flatMap((entry) => {
       const held = readEntry(storage, entry);
       return (Array.isArray(held) ? (held as readonly Line[]) : [])
         .filter(holdsUnsaved)
-        .map(({ key }) => ({
-          key: `${entry}:${key}`,
-          label: `Words in the conversation of ${entry.slice(prefix.length)}`,
-        }));
+        .map((line) => ({ entry, line }));
     });
   } catch {
     return [];
+  }
+}
+
+export function unsentLines(login: string): UnsentChange[] {
+  return unsavedLines(login).map(({ entry, line }) => ({
+    key: `${entry}:${line.key}`,
+    label: `Words in the conversation of ${entry.slice(prefixOf(login).length)}`,
+  }));
+}
+
+export const LINE_SAVES_MS = 2_000;
+
+export async function lineSavesAnswered(login: string): Promise<void> {
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const until = Date.now() + LINE_SAVES_MS;
+  await pause(0);
+  while (Date.now() < until && unsavedLines(login).some(({ line }) => isOnItsWay(line))) {
+    await pause(50);
   }
 }
 

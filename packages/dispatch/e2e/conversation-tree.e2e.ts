@@ -880,37 +880,56 @@ for (const what of ["post", "requirement"] as const) {
   });
 }
 
-// SLOW(>=2s): a seeded issue, a page load, a sign-out and a read of the stored words.
-test("tree-edit-sign-out-open: Sign out with the caret still in a row saves its words and does not ask to discard them", async ({
-  browser,
-}) => {
-  const seeded = await seedTree();
-  const id = await ownRow(seeded.key, "post", "Who reads the log last?");
-  const words = "These words are saved by the press on Sign out.";
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.setViewportSize(DESK);
-    await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
-    await rowOf(page, id).locator("[data-tree-words]").click();
-    await page.keyboard.press("e");
-    const editor = page.locator(`[data-tree-editor="${id}"]`);
-    await expect(editor).toBeFocused();
-    await editor.fill(words);
-    const asked: string[] = [];
-    page.on("dialog", (dialog) => {
-      asked.push(dialog.message());
-      void dialog.dismiss();
-    });
-    const signedOut = page.waitForRequest((request) => request.url().includes("/auth/logout"));
-    await page.getByRole("button", { exact: true, name: "Sign out" }).click();
-    await signedOut;
-    expect(asked).toEqual([]);
-    await expect.poll(() => storedText(seeded.key, id)).toBe(words);
-  } finally {
-    await context.close();
-  }
-});
+for (const what of ["saved", "new"] as const) {
+  // SLOW(>=2s): a seeded issue, a page load, a held save, a sign-out and a read of the stored words.
+  test(`tree-edit-sign-out-open: Sign out with the caret still in a ${what} post waits for the save of its words and does not ask to discard them`, async ({
+    browser,
+  }) => {
+    const seeded = await seedTree();
+    const id = await ownRow(seeded.key, "post", "Who reads the log last?");
+    const words = "These words are saved by the press on Sign out.";
+    const context = await asUser(browser, "alice");
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize(DESK);
+      await page.route(
+        /\/api\/v1\/comments\/|\/api\/v2\/issues\/[^/]+\/comments$/u,
+        async (route) => {
+          if (!["PATCH", "POST"].includes(route.request().method())) return route.fallback();
+          await new Promise((resolve) => setTimeout(resolve, 700));
+          await route.continue();
+        }
+      );
+      await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
+      await rowOf(page, id).locator("[data-tree-words]").click();
+      await page.keyboard.press(what === "saved" ? "e" : "Enter");
+      const field =
+        what === "saved"
+          ? page.locator(`[data-tree-editor="${id}"]`)
+          : page.locator("[data-tree-line] textarea").first();
+      await expect(field).toBeFocused();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(words);
+      const asked: string[] = [];
+      page.on("dialog", (dialog) => {
+        asked.push(dialog.message());
+        void dialog.dismiss();
+      });
+      const signedOut = page.waitForRequest((request) => request.url().includes("/auth/logout"));
+      await page.getByRole("button", { exact: true, name: "Sign out" }).click();
+      await signedOut;
+      expect(asked).toEqual([]);
+      await expect
+        .poll(async () => {
+          const { nodes } = await readTree(seeded.key, await userHeaders("bob"));
+          return nodes.filter((node) => node.text === words).length;
+        })
+        .toBe(1);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 // SLOW(>=2s): a seeded issue, two pages, a kept draft, a delete through the API and its reads.
 test("tree-edit-closed-deleted: a draft in a saved post that is deleted while the page is closed stands in an open field when the tree opens again; once the field is left the row says why it is not saved, and j and k still move", async ({

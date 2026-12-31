@@ -13,7 +13,13 @@ import "../writes/kinds";
 import { plainWrite, writesOf } from "../writes/write-store";
 import ConversationTreeTab from "./ConversationTreeTab";
 import { type ConversationNode, nodeOperationsRequest } from "./conversation-wire";
-import { keptLinesEntry, rowLineKey, unsentLines } from "./kept-lines";
+import {
+  keptLinesEntry,
+  LINE_SAVES_MS,
+  lineSavesAnswered,
+  rowLineKey,
+  unsentLines,
+} from "./kept-lines";
 import {
   askReadOf,
   conversationPage,
@@ -1116,7 +1122,7 @@ for (const { kind, row: id } of EDITS) {
 }
 
 for (const { kind, row: id } of EDITS) {
-  test(`signing out asks about words of a saved ${kind} that are not saved: while the field is open, after a save without an answer and after a refusal, and not while their save is on its way or once they are saved`, () =>
+  test(`signing out asks about words of a saved ${kind} that are not saved: while the field is open, after a save without an answer and after a refusal, and not once they are saved; it waits for a save on its way, for two seconds at most`, () =>
     withServer(async (server) => {
       const asked = [{ key: expect.any(String), label: `Words in the conversation of ${KEY}` }];
       const held = Promise.withResolvers<never>();
@@ -1130,8 +1136,15 @@ for (const { kind, row: id } of EDITS) {
       expect(unsentLines("bob"), "another person").toEqual([]);
       await tree.user.keyboard("{Escape}");
       await waitFor(() => expect(server.sent).toHaveLength(1));
-      expect(unsentLines(READER.id), "the save is on its way").toEqual([]);
+      const pressed = Date.now();
+      await act(() => lineSavesAnswered(READER.id));
+      expect(Date.now() - pressed, "no answer").toBeGreaterThanOrEqual(LINE_SAVES_MS);
+      expect(unsentLines(READER.id), "still on its way").toEqual(asked);
+      const answered = lineSavesAnswered(READER.id);
       await act(async () => held.reject(new SendStoppedError()));
+      const refusedAt = Date.now();
+      await act(() => answered);
+      expect(Date.now() - refusedAt, "an answer ends the wait").toBeLessThan(LINE_SAVES_MS / 2);
       expect(unsentLines(READER.id), "without an answer").toEqual(asked);
 
       leavePage(tree);
