@@ -174,7 +174,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		{"a definition's", func(t *testing.T, _ *atomic.Int64) stream {
 			hold, _ := apitest.HeldReply(t)
 			rig := testserver.NewRewriteRigWith(t, nil, apitest.RewriteRigOptions{Rules: []modeltest.Rule{{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[]}`, Hold: hold}}}})
-			created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions",
+			created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions",
 				map[string]any{"ask_id": rig.Ask("The store keeps the deploy record."), "words": []string{"store"}}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("Define POST = %d %s, want 201", created.Code, created.Body)
