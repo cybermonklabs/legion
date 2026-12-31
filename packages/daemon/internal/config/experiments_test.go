@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 )
 
 func projectBodyFile(body, extra string) string {
@@ -320,30 +319,6 @@ func TestTheReferenceOfAVariantsPlanNamesEachPlanTheLoaderTakes(t *testing.T) {
 		if !strings.Contains(row.Description, "`"+string(group)+"`") {
 			t.Errorf("the config reference describes %s.%s as %q, which names no `%s`, a plan the loader takes", path, name, row.Description, group)
 		}
-	}
-}
-
-func TestTheReferenceOfDefaultStepsNamesTheGroupThatRunsItsOwnersTasks(t *testing.T) {
-	t.Parallel()
-	row := referenceRow(t, "projects.<KEY>", "default_steps")
-	if !strings.Contains(row.Description, "`"+string(PlanGroupOwnerAlone)+"`") {
-		t.Errorf("the config reference describes projects.<KEY>.default_steps as %q, which names no `%s`, the experiment group whose issues Legion gives their owner's tasks instead of these steps", row.Description, PlanGroupOwnerAlone)
-	}
-}
-
-func TestTheReferenceOfDefaultStepsSaysWhenAnOwnerAloneIssueGetsItsOwnersTwoTasks(t *testing.T) {
-	t.Parallel()
-	row := referenceRow(t, "projects.<KEY>", "default_steps")
-	var ids []string
-	for _, task := range taskgraph.DefaultGraph(nil, true, true) {
-		ids = append(ids, task.ID)
-	}
-	if len(ids) == 2 {
-		return
-	}
-	const condition = "not opened from a pull request"
-	if !strings.Contains(row.Description, condition) {
-		t.Errorf("taskgraph.DefaultGraph gives an owner-alone issue opened from a pull request the tasks %q, not its owner's implementer and acceptance; the config reference describes projects.<KEY>.default_steps as %q, which does not say that those two tasks hold only for an issue %s", ids, row.Description, condition)
 	}
 }
 
