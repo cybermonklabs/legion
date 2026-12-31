@@ -107,7 +107,6 @@ func requirePublicHit(t *testing.T, reader, target string, got apitest.ProjectAc
 func requireEachPageAsNeverWritten(t *testing.T, held, absent testserver.ProjectAccessFixture, private string, queries ...string) {
 	t.Helper()
 	first, later := "&limit=3", "&limit=3&offset=3"
-	laterHits := map[string]int{}
 	for _, query := range queries {
 		for _, route := range privateProjectRoutes {
 			// Not parallel: a parallel read waits behind the binary's other tests, and the time of this test counts the wait.
@@ -115,8 +114,8 @@ func requireEachPageAsNeverWritten(t *testing.T, held, absent testserver.Project
 				for _, page := range []string{first, later} {
 					target := route + "?" + query + page
 					never := absent.Search(t, target, "bob")
-					if page == later {
-						laterHits[query] += len(never.Hits)
+					if page == later && len(never.Hits) == 0 {
+						t.Errorf("bob reads no hit at %s where VAULT was never written, so that page compares no hit", target)
 					}
 					for _, reader := range privateProjectOutsiders {
 						got := held.Search(t, target, reader)
@@ -135,11 +134,6 @@ func requireEachPageAsNeverWritten(t *testing.T, held, absent testserver.Project
 					}
 				}
 			})
-		}
-	}
-	for _, query := range queries {
-		if laterHits[query] == 0 {
-			t.Errorf("the later page (%s) of %s holds no hit where VAULT was never written, so it compares no hit", later, query)
 		}
 	}
 }
