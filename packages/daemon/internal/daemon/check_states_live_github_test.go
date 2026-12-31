@@ -53,6 +53,11 @@ var statesInstallationGrant = map[string]string{
 
 var statesCIResultsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)ci-results(-push)?\.yaml/runs$`)
 
+// statesCIResultsWorkflow is the CI-results repair's read of a CI-results workflow's state, which it
+// makes before it lists the workflow's runs: a workflow GitHub does not find, or names not active, it
+// does not list for CIResultsMissingWorkflowWait.
+var statesCIResultsWorkflow = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/workflows/\.github(%2F|/)workflows(%2F|/)(ci-results(-push)?\.yaml)$`)
+
 var statesCIEvidence = regexp.MustCompile(`^/repos/[^/]+/[^/]+/(commits/[^/]+/(check-runs|check-suites|status|statuses)|statuses/[^/]+|check-runs/[^/]+|check-suites/[^/]+(/check-runs)?)$`)
 
 var statesCommitRead = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/commits/([^/]+)/(check-runs|check-suites|status|statuses)$`)
@@ -453,6 +458,9 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 	}
 	if statesCIResultsListing.MatchString(path) {
 		return http.StatusOK, map[string]any{"total_count": 0, "workflow_runs": []any{}}
+	}
+	if match := statesCIResultsWorkflow.FindStringSubmatch(path); match != nil {
+		return http.StatusOK, map[string]any{"id": 1, "name": match[3], "path": ".github/workflows/" + match[3], "state": "active"}
 	}
 	later := query.Get("page") != "" && query.Get("page") != "1"
 	if match := statesCommitRead.FindStringSubmatch(path); match != nil {
