@@ -125,15 +125,15 @@ func myRepliesDismissedForward(below bool) string {
 }
 
 func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
-	return myAgentDismissedForward(myAgentDismissedRootsHead, before)
+	return myAgentDismissedForward(myAgentDismissedRootsHead, before, "")
 }
 
-func myAgentDismissedForward(head string, before *myRepliesCursor) string {
+func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string) string {
 	query, next := head, 5
 	if before != nil {
 		query, next = query+myAgentDismissedCursor, 7
 	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect
+	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + myAgentDismissedForwardCut + inboxsql.MyAgentRowsSelect(viewer)
 }
 
 var myDismissedReachesQuery = `
