@@ -798,6 +798,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `dispatch_app` alone may call two with their owner's rights: `priority_members_lock_shared`, which the trigger on `events` calls with the writer's rights, and `priority_members_recompute`.
   The priorities read names none of them, so it reads the projection with its caller's rights (`TestThePriorityMembersKeepingFunctionsRunAsTheirOwner`).
 
+- Each trigger function that marks a write for the search upkeep's worker (`search_upkeep_*`) runs as its owner, so the mark does not depend on what the writer may see.
+  A request writes no table of the search upkeep itself: `dispatch_app` may execute the functions that write a text's windows (`internal/dispatch/store/README.md`, "Row security").
+
 - A trigger function can run code supplied by the owner of the table to which it is bound, so a function that runs as its owner is not safe merely because it returns no data.
   PostgreSQL checks `EXECUTE` when the trigger is bound, not when it fires.
   So one migration revokes public execution on a fixed list of trigger functions from Dispatch's earlier migrations, and only after its commit a second one refuses a role's named right to execute one and existing bindings on another owner's tables, and gives a function its owner's rights.
