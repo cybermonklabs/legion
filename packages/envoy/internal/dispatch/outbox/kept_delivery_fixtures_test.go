@@ -60,9 +60,6 @@ type roleAttempt struct {
 	expiryEnvelope string
 }
 
-// keptEndedFailure is the error of an attempt whose copy the listener kept for keptFor, which
-// spells the keep time as the error names it ("one hour", "two hours", "90 minutes"), and which no
-// session took in that time.
 // recordedCause is the cause a kept_delivery_expiries row holds for a notice that names cause:
 // expired for a notice that names none (store.RecordKeptDeliveryExpiry).
 func recordedCause(cause string) string {
@@ -72,6 +69,9 @@ func recordedCause(cause string) string {
 	return cause
 }
 
+// keptEndedFailure is the error of an attempt whose copy the listener kept for keptFor, which
+// spells the keep time as the error names it ("one hour", "two hours", "90 minutes"), and which no
+// session took in that time.
 func keptEndedFailure(role, keptFor string) string {
 	return "The listener deferred the message for " + keptFor + ", and no live session was the holder of role:" + role + " in that time."
 }
@@ -218,7 +218,11 @@ func keepCopyFor(t *testing.T, rig *roleRig, role string, item contracts.Envelop
 	if keep.For > 0 {
 		subject = bus.KeptRoleForSubject(keep.For, role)
 	}
-	ack, err := rig.client.PublishStoredAckKeptFor(testwait.Context(t), subject, item, envoybustest.KeptMsgID(item.DedupeKey, role), keep)
+	msgID := envoybustest.KeptMsgID(item.DedupeKey, role)
+	if keep.WriterCopy != nil {
+		msgID = keep.WriterCopy.LogicalID()
+	}
+	ack, err := rig.client.PublishStoredAckKeptFor(testwait.Context(t), subject, item, msgID, keep)
 	if err != nil {
 		t.Fatalf("keep the copy %s (source event %s) on %s: %v", item.EventID, item.SourceEventID, subject, err)
 	}

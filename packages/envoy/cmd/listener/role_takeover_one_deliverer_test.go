@@ -719,7 +719,7 @@ func newRelayBench(b *testing.B) *relayBench {
 		roleDeadLetters:     met.NewCounter("bench_role_dead_letters", "bench"),
 		roleReceipts:        met.NewCounter("bench_role_receipts", "bench"),
 		roleKeptUndecodable: met.NewCounter("bench_role_kept_undecodable", "bench"),
-		publishDeadLetter:   client.PublishStoredAs,
+		publishDeadLetter:   client.PublishOwnNotice,
 		publishExpiryNotice: client.PublishKeptCopyExpiry,
 		publishForwarded:    client.PublishKeptCopyForwarded,
 		keepPublish:         client.PublishStoredAckKeptFor,

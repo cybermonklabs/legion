@@ -87,8 +87,6 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
 
-type PostHistoryReadForTest = postHistoryRead
-
 type PostWriterFieldsForTest struct {
 	Author     model.Actor
 	ArtifactID *string

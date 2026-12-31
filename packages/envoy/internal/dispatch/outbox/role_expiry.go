@@ -31,8 +31,6 @@ const (
 	expiryUndelivered = "undelivered"
 )
 
-var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped, expiryCarried, expiryUndelivered}
-
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	forwardFull, forwardFailed := o.readKeptForwards(ctx, hold)

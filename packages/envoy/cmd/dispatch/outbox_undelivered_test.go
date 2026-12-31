@@ -118,8 +118,11 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 		t.Fatalf("record the event's two earlier keeps: %v", err)
 	}
 	if err := state.natsClient.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
-		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role, Attempt: 3, DedupeKey: item.DedupeKey,
-		Sequence: kept.Sequence, KeptAt: kept.Time.UnixMilli(), DroppedAt: kept.Time.Add(time.Hour).UnixMilli(),
+		NoticedCopy: bus.NoticedCopy{
+			EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role, DedupeKey: item.DedupeKey,
+			Sequence: kept.Sequence, KeptAt: kept.Time.UnixMilli(),
+		},
+		Attempt: 3, DroppedAt: kept.Time.Add(time.Hour).UnixMilli(),
 	}); err != nil {
 		t.Fatalf("store the listener's notice that no session took the copy: %v", err)
 	}

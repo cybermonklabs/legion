@@ -49,15 +49,18 @@ type KeptCopyForwarded struct {
 }
 
 // PublishKeptCopyForwarded stores notice on its role's forward subject (KeptForwardedSubject) under
-// the copy's own message id (KeptForwardedMsgID), within ctx's bound as every stored publish is. A
-// notice the stream already holds under that id is no error. Its refusals are those of every raw
-// stored write (publishStoredRaw, sendStored): ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a
-// failure that wraps ErrUnacknowledged when the stream may hold the notice.
+// the copy's own message id (KeptForwardedMsgID), or, for a client that holds the message id key,
+// under the storage id derived from it, as PublishKeptCopyExpiry stores an expiry notice; within
+// ctx's bound as every stored publish is. A notice the stream already holds under that id is no
+// error. Its refusals are those of every raw stored write (publishStoredRaw, sendStored):
+// ErrPublishDenied, ErrTooLarge, ErrStreamFull, and a failure that wraps ErrUnacknowledged when the
+// stream may hold the notice.
 func (c *Client) PublishKeptCopyForwarded(ctx context.Context, notice KeptCopyForwarded) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the forward notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)
 	}
-	_, err = c.publishStoredRaw(ctx, KeptForwardedSubject(notice.Role), data, msgIDHeader(KeptForwardedMsgID(notice.Role, notice.Sequence)))
+	msgID := c.storageID("kept-forwarded", KeptForwardedMsgID(notice.Role, notice.Sequence))
+	_, err = c.publishStoredRaw(ctx, KeptForwardedSubject(notice.Role), data, msgIDHeader(msgID))
 	return err
 }

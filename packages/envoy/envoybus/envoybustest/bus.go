@@ -26,6 +26,7 @@ type (
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
 	KeptCopyForwarded       = bus.KeptCopyForwarded
+	KeptCopyIdentity        = bus.KeptCopyIdentity
 	NoticedCopy             = bus.NoticedCopy
 	KeptRoleCursor          = bus.KeptRoleCursor
 	KeptSearch              = bus.KeptSearch
