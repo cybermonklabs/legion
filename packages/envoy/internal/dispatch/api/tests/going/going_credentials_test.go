@@ -9,31 +9,58 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
+
+func routeOf(name string) string {
+	parts := strings.SplitN(name, " ", 3)
+	if len(parts) < 2 {
+		return name
+	}
+	return parts[0] + " " + parts[1]
+}
 
 func TestTheCatalogueOffersNoWriteThatMakesChangesOrRevokesACredentialOrASignIn(t *testing.T) {
 	t.Parallel()
-	catalogue, err := api.BuildGoingAPIForTest(servedV2Routes())
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
 	if err != nil {
 		t.Fatalf("%s: %v", goingCatalogueFor, err)
 	}
-	credential := func(name string) bool {
-		return !strings.HasPrefix(name, http.MethodGet+" ") && slices.ContainsFunc([]string{"/agent-tokens", "/machine-login", "/signins", "/credential-requests"},
-			func(part string) bool { return strings.Contains(name, part) })
-	}
-	walked := 0
-	for _, left := range catalogue.LeftOut() {
-		if credential(left.Name) {
-			walked++
+	families := []string{"/agent-tokens", "/machine-login", "/signins", "/credential-requests", "/credential-grants", "/push-subscriptions", "/me/github-account"}
+	walked := map[string]int{}
+	credentials := map[string]bool{}
+	for _, route := range served {
+		if route.Method == http.MethodGet {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		for _, family := range families {
+			if strings.Contains(route.Pattern, family) {
+				walked[family]++
+				credentials[name] = true
+			}
+		}
+		if route.CreatesCredential || len(route.CreatesCredentialStates) != 0 || route.AnswerHoldsSecret {
+			credentials[name] = true
 		}
 	}
+	for _, family := range families {
+		if walked[family] == 0 {
+			t.Errorf("the walk found no write of %s in the served table: a renamed family would pass unseen", family)
+		}
+	}
+	if len(credentials) == 0 {
+		t.Fatal("the walk found no write of a credential or a sign-in in the served table")
+	}
 	for _, operation := range catalogue.Operations() {
-		if credential(operation.Name) {
-			walked++
+		if credentials[routeOf(operation.Name)] {
 			t.Errorf("the catalogue offers %s, a write of a credential or a sign-in, which the bar never makes", operation.Name)
 		}
 	}
-	if walked == 0 {
-		t.Fatal("the walk found no write of a credential or a sign-in in the served table, offered or left out")
+	for name := range credentials {
+		if !slices.ContainsFunc(catalogue.LeftOut(), func(out goingapi.LeftOut) bool { return routeOf(out.Name) == name }) {
+			t.Errorf("the catalogue gives no reason for leaving out %s", name)
+		}
 	}
 }
