@@ -591,7 +591,7 @@ for (const [when, answer, says] of [
           async () => answer as never,
           (grant) => grant.grant_id,
           "The list kept changing."
-        )
+        ) as Promise<never>
       );
     if (when === "first") broken();
     const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });

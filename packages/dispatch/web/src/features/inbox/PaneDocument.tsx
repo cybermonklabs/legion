@@ -175,6 +175,7 @@ export interface DocumentAtBlock {
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
   readonly isClosed: boolean;
+  readonly onBusy: () => void;
   readonly onUnavailable: () => void;
   readonly reads: readonly PageRead[];
   readonly ready: boolean;
@@ -229,10 +230,11 @@ function useDocumentAtBlock({
   const textRead = usePageRead(liveTextQueryOptions(artifactId).queryKey, textQuery);
 
   const artifact = artifactQuery.data;
+  const [busy, setBusy] = useState<string | undefined>(undefined);
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const refused = artifactRead.replaced || textRead.replaced;
   if ((refused || textQuery.isSuccess) && unavailable !== undefined) setUnavailable(undefined);
-  const failed = refused || unavailable === artifactId;
+  const failed = refused || busy === artifactId || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
   useTextAgainOnFocus({
     artifact,
@@ -302,12 +304,13 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, openAt, showsDocument]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
       cancelBlockScroll();
+      setBusy(undefined);
     };
   }, [item, openAt]);
 
@@ -321,6 +324,7 @@ function useDocumentAtBlock({
 
   const queryClient = useQueryClient();
   const retry = () => {
+    setBusy(undefined);
     setUnavailable(undefined);
     void queryClient.refetchQueries({
       predicate: ({ state }) => state.status === "error",
@@ -340,6 +344,7 @@ function useDocumentAtBlock({
     content,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
+    onBusy: () => setBusy(artifactId),
     onUnavailable: () => setUnavailable(artifactId),
     reads: [artifactRead, textRead],
     releasePlacement,
@@ -381,6 +386,7 @@ function PaneDocument({
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
+      onBusy={document.onBusy}
       onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={

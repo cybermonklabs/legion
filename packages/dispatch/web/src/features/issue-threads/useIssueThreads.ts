@@ -151,6 +151,7 @@ export interface IssueThreadList {
   readonly moreFailed: boolean;
   readonly more: (() => void) | undefined;
   readonly moreReads: readonly ButtonRead[];
+  readonly handoffsWaiting: boolean;
   readonly pending: boolean;
   readonly refreshFailed: boolean;
   readonly retry: ReadRetry;
@@ -502,7 +503,8 @@ export function useIssueThreads(
     moreReads: [...pageReads, ownRead(loadingMore)],
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
-    pending: (merged === undefined || (handoffsWaiting && paged.rows.length === 0)) && !failed,
+    handoffsWaiting,
+    pending: merged === undefined && !failed,
     retry,
     rows: paged.rows,
     settled: !reads.some((read) => readFailed(read) || read.isFetching || firstPageLost(read)),
