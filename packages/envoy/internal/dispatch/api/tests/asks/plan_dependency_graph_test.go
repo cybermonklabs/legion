@@ -1631,6 +1631,22 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndAdmission(t *
 	}
 }
 
+// A planned merge that the issue's newest plan no longer holds is cancelled, and owes nothing: the
+// waiters start on the other merge alone once the plan drops the first task.
+func TestPlanDependencyACancelledMergeHoldsNothing(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	w := newProtectedMergeWaiters(t, tour)
+	secondHead, secondMerge := apitest.DeliveryHeadSHA(71), strings.Repeat("e", 40)
+	w.report(t, "second", 71, secondHead)
+	w.land(t, 71, secondHead, "main", secondMerge, true)
+	evidence := w.requireOutcome(t, 71, true)
+	w.requireWaiting(t)
+	second := apitest.GraphTask("second")
+	second["merges"] = true
+	apitest.WantStatus(t, "drop the first merge from the plan", tour.Serve(w.producer.Selection(t, uuid.NewString(), 3, second)), http.StatusOK)
+	w.requireReleased(t, []string{secondMerge}, []string{evidence})
+}
+
 // R40 takes an unchanged pass as delivery only while the inputs it ran on stand. Each blocker of
 // an issue is an input of every one of its tasks, so a blocker the producer gains after the
 // writer's pass takes the pass back, even a verified-closed one: task readiness holds the writer's
