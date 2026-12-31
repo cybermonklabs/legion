@@ -56,6 +56,9 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	if err := d.readIssue(ctx, d.at(SpecPath(key)), key, &documents); err != nil {
 		return Issue{}, fmt.Errorf("read the spec: %w", err)
 	}
+	if documents.Items == nil {
+		return Issue{}, errors.New("dispatch's spec answer contains no list of documents")
+	}
 	for _, document := range documents.Items {
 		if document.Slug != specSlug || document.Kind != documentKind {
 			continue

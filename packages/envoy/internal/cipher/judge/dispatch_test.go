@@ -110,10 +110,19 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 			t.Errorf("the spec answering %d = %v; want a failure of the read", status, err)
 		}
 	}
-	unread := newDispatch(t, "doing", testSpec)
-	unread.spec = documents(map[string]any{"slug": "spec", "name": "spec", "kind": "doc", "version": 1})
-	if _, err := newDispatchClient(t, unread, "projected-token").Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
-		t.Errorf("a spec document with no markdown = %v; want a failure of the read", err)
+	for _, c := range []struct {
+		name string
+		held map[string]any
+	}{
+		{"a spec document with no markdown", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "doc", "version": 1})},
+		{"an answer with no list of documents", map[string]any{"total": 0, "limit": 50, "offset": 0}},
+		{"an answer whose list of documents is null", map[string]any{"items": nil, "total": 0, "limit": 50, "offset": 0}},
+	} {
+		stand := newDispatch(t, "doing", testSpec)
+		stand.spec = c.held
+		if _, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
+			t.Errorf("%s = %v; want a failure of the read", c.name, err)
+		}
 	}
 	gone := newDispatch(t, "doing", testSpec)
 	gone.specStatus = http.StatusNotFound
