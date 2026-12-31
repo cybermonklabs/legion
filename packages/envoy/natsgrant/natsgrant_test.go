@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -65,6 +66,87 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 		}
 		require.Equal(t, controlReads, named, "Dispatch(%q)'s entries that name the control store", id)
 	}
+}
+
+// The records of moves are read at their stream's leader by the five listener sets and Dispatch's:
+// each names the bucket in the two leader reads and in nothing else. The move tool's set writes the
+// records. No other set that natsgrant builds names the bucket, Host's among them, although it is
+// built on the grant the listeners' sets are built on. No entry of any set's publish, less its
+// denies, reaches a write of a record, a direct get or another call on the stream, with a wildcard
+// either, but for two: the sets that may ask for every stream's info can list the bucket's keys,
+// and the operator that holds the writers can delete the stream.
+// The sets that read them and share the ordinary inbox subscribe to the reads' own reply prefix;
+// the edge listener and the move tool, each with an inbox of its own, and every other set do not.
+func TestTheRecordsOfMovesAreReadByTheListenersAndDispatchAndWrittenByTheMoveToolAlone(t *testing.T) {
+	const records = "$KV.envoy_transfers.>"
+	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
+	require.Equal(t, reads, natsgrant.TransferReads())
+	want := map[string][]string{
+		"Listener(m)":            reads,
+		"ListenerHost(m)":        reads,
+		"WebhookListener(m)":     reads,
+		"WebhookListenerHost(m)": reads,
+		"Edge(m, PRIV)":          reads,
+		"Dispatch(m)":            reads,
+		"SessionMove()":          append([]string{records}, reads...),
+	}
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, tableDaemonAccount)
+	require.NoError(t, err)
+	require.Contains(t, grants, "Host(m)")
+	listsEveryStream := []string{"JSRead()", "Measure()"}
+	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), listsEveryStream, deletesStreams) {
+		require.Contains(t, grants, name)
+	}
+	for name, grant := range grants {
+		var named []string
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			if strings.Contains(entry, "envoy_transfers") {
+				named = append(named, entry)
+			}
+		}
+		require.Equal(t, want[name], named, "%s's entries that name the records of moves", name)
+		sharesItsInbox := want[name] != nil && slices.Contains(grant.Subscribe, "_INBOX.>")
+		hears := slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
+			subject, _, _ := strings.Cut(entry, " ")
+			_, meets := natsgrant.SubjectsMeet(subject, "_INBOX_envoy._transfers.>")
+			return meets
+		})
+		require.Equal(t, sharesItsInbox, hears, "%s hears the answers about the records of moves", name)
+		require.Equal(t, want[name] != nil || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
+		require.Equal(t, want[name] != nil, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
+		require.Equal(t, name == "SessionMove()", allowsSomeOf(grant, records), "%s writes the records of moves", name)
+		require.Equal(t, slices.Contains(deletesStreams, name), allowsSomeOf(grant, "$JS.API.STREAM.DELETE.KV_envoy_transfers"), "%s deletes the records of moves", name)
+		for _, call := range []string{
+			"$JS.API.DIRECT.GET.KV_envoy_transfers",
+			"$JS.API.DIRECT.GET.KV_envoy_transfers.>",
+			"$JS.API.CONSUMER.CREATE.KV_envoy_transfers.>",
+			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_transfers.*",
+			"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
+			"$JS.API.STREAM.PURGE.KV_envoy_transfers",
+			"$JS.API.STREAM.MSG.DELETE.KV_envoy_transfers",
+		} {
+			require.False(t, allowsSomeOf(grant, call), "%s publishes a subject of %s", name, call)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestSessionMoveIsExactly(t *testing.T) {
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$KV.envoy_transfers.>",
+			"$JS.API.STREAM.INFO.KV_envoy_transfers",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+		},
+		Subscribe: []string{"_INBOX_envoy._session_move.>"},
+	}, natsgrant.SessionMove())
 }
 
 // If this test fails because it is brittle, delete it.
@@ -581,10 +663,12 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},
+		{"session-move", natsgrant.SessionMove(), natsgrant.SessionMoveInbox, nil},
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
+		{"connection-cut", natsgrant.ConnectionCut(), natsgrant.ConnectionCutInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
 		{"edge", edge(t, "m", "PRIV"), "", []string{"_INBOX_envoy_edge_m.>"}},
 		{"edge with a dotted machine id", edge(t, "host.example.internal", "PRIV"), "", []string{"_INBOX_envoy_edge_host%2Eexample%2Einternal.>"}},
@@ -972,9 +1056,10 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		want := map[string][]string{
-			"HoldCensus()":  {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
-			"RoleService()": {"$SYS.REQ.USER.INFO"},
-			"RoleStorage()": {"$SYS.REQ.USER.INFO"},
+			"HoldCensus()":    {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
+			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
+			"RoleService()":   {"$SYS.REQ.USER.INFO"},
+			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
 		}[name]
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -984,7 +1069,7 @@ func TestNamesSystemSubject(t *testing.T) {
 		}
 		require.Equal(t, want, system, name)
 		_, found := natsgrant.NamesSystemSubject(grant)
-		require.Equal(t, name == "HoldCensus()", found, name)
+		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
 	widened := natsgrant.RoleStorage()
@@ -997,14 +1082,11 @@ var tableProjects = []string{"PRIV"}
 
 var storeWords = natslayout.StoreAccountWords()
 
-const (
-	tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
-	tableGeneration    = "0123456789abcdefghijkl"
-)
+const tableDaemonAccount = "system:serviceaccount:example:daemon-priv"
 
 func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 	t.Helper()
-	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, storeWords, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{"example-host-a", "example-dispatch", "example-hub"}, tableProjects, storeWords, tableDaemonAccount)
 	require.NoError(t, err)
 	return grants
 }
@@ -1194,9 +1276,10 @@ func operatorHeld() []string {
 func TestOperatorIsExactly(t *testing.T) {
 	inbox := []string{"_INBOX_envoy._operator.>"}
 	for phase, want := range map[natsgrant.OperatorPhase][]string{
-		natsgrant.OperatorPhaseReleased: operatorReleased(),
-		natsgrant.OperatorPhasePrepare:  operatorPrepare(),
+		natsgrant.OperatorPhaseReleased: append(operatorReleased(), roleServiceStoreDeletes()...),
+		natsgrant.OperatorPhasePrepare:  append(operatorPrepare(), roleServiceStoreDeletes()...),
 		natsgrant.OperatorPhaseHeld:     operatorHeld(),
+		"paused":                        operatorReleased(),
 	} {
 		got := natsgrant.Operator(phase)
 		for _, entry := range got.Publish {
@@ -1207,8 +1290,7 @@ func TestOperatorIsExactly(t *testing.T) {
 		}
 		require.Equal(t, natsgrant.Permissions{Publish: want, Subscribe: inbox}, got, "Operator(%s)", phase)
 	}
-	require.Equal(t, natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.Operator("paused"),
-		"a phase outside the three is answered with the released grant")
+	require.Equal(t, natsgrant.Permissions{Publish: operatorPrepare(), Subscribe: inbox}, natsgrant.HeldClientsOperator())
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_ENVOY_HOLD_PROBE.none"},
 		Subscribe: []string{"_ENVOY_HOLD_PROBE.none"},
