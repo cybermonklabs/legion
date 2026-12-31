@@ -99,7 +99,6 @@
 ["TestARelayDropEndsTheSubscriptionAsDropped"]	300
 ["TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind"]	300
 ["TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp"]	300
-["TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill"]	300
 ["TestARelayReadOvertakenByAResetPublishesNothingOfTheNewLog"]	300
 ["TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock"]	300
 ["TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain"]	300
@@ -394,16 +393,6 @@
 ["TestErrorReplyDuringASendLeavesOneReceiptAgreeingWithTheAttempt"]	300
 ["TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed"]	300
 ["TestEventLogResetClearsTheRelaysHorizon"]	300
-["TestEventStreamRelayCatchesUpWhenItsListenerReconnects"]	300
-["TestEventStreamRelayClosesAHeldGapOnTheHoldersCommitNotification"]	300
-["TestEventStreamRelayLagIsLoggedAtMostOnceASecond"]	300
-["TestEventStreamRelayLogsHowLongASlowReadTook"]	300
-["TestEventStreamRelayLogsItsLagBehindTheHead"]	300
-["TestEventStreamRelayProvesItsOwnObservationAtOnce"]	300
-["TestEventStreamRelayReadsEachCommitOnceForEverySubscriber"]	300
-["TestEventStreamRelayReadsNothingWithoutASubscriber"]	300
-["TestEventStreamRelayRecoversWhenTheEventLogIsReset"]	300
-["TestEventStreamRelaySubscribeRacingTheLastCancelReceivesTheNextEvent"]	300
 ["TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote"]	300
 ["TestEveryCommentActionRouteRefusesAPathIDThatIsNoID"]	300
 ["TestEveryCommentWriteMovesTheCommentListsValidator"]	300

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -975,7 +975,6 @@
+@@ -978,7 +978,6 @@
  	if err == nil {
  		var subjects []string
  		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
