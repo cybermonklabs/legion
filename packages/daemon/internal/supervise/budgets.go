@@ -474,10 +474,6 @@ func (m *Machine) taskRetryRefusal(ctx context.Context, r TaskRetry, pass bool) 
 	if !r.Fresh {
 		return nil
 	}
-	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
-		return &RefusedError{State: m.claim.State, Request: "retry in a new session",
-			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
-	}
 	if _, err := forgottenBy(r.By); err != nil {
 		return err
 	}
