@@ -75,14 +75,12 @@ type Store struct {
 	Bucket    *nats.KeyValueConfig
 	Object    *nats.ObjectStoreConfig
 	Consumers []Consumer
-	Owner     string
 	Source    string
 	Limit     *ByteLimit
 }
 
 type Consumer struct {
 	Config nats.ConsumerConfig
-	Owner  string
 	Source string
 }
 
@@ -170,7 +168,6 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-557",
 			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
 		},
 		{
@@ -182,7 +179,6 @@ func Declared() []Store {
 				Storage:   nats.FileStorage,
 				Replicas:  3,
 			},
-			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
 		},
 		{
@@ -192,7 +188,6 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
 		},
 		{
@@ -202,7 +197,6 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-6179",
 			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
 		},
 		{
@@ -212,7 +206,6 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-10021",
 			Source: "internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
 		},
 		{
@@ -238,10 +231,8 @@ func Declared() []Store {
 					AckWait:       60 * time.Second,
 					FilterSubject: CIEventsSubjects,
 				},
-				Owner:  "dispatch://LINUX-2194",
 				Source: "dispatch://LINUX-2194/artifact/plan-md, task e1-durables; the settings of legion#10056's ClickHouseDurableConfig, internal/bus/clickhouse_durable.go:36-45 at 42879881",
 			}},
-			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
 		},
@@ -254,7 +245,6 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-8494",
 			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
 		},
 		{
@@ -265,18 +255,15 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-7173",
 			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
 		},
 		{
 			Stream: presenceStream(),
-			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
 		SessionRecords(),
 		{
 			Stream: waitingItemsStream(),
-			Owner:  "dispatch://INFRA-10021",
 			Source: "WaitingItemsBucket's comment; the byte limit is about three days of everything that the notification stream takes, at the 16,823 bytes a second of deploy/README.md, Waiting-items store",
 		},
 		{
@@ -303,10 +290,8 @@ func Declared() []Store {
 					MaxAckPending: 1000,
 					AckWait:       2 * time.Minute,
 				},
-				Owner:  "dispatch://INFRA-3663",
 				Source: "dispatch://INFRA-3663/artifact/plan-ci-from-events-md, Dedicated CI copy stream",
 			}},
-			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/ask/b4cc56c7-e2ce-4ac4-ab23-bcf38799cb13; capacity based on the measured peak 12-hour mix and public fixtures",
 		},
 		{
@@ -333,10 +318,8 @@ func Declared() []Store {
 					MaxAckPending: 1000,
 					AckWait:       2 * time.Minute,
 				},
-				Owner:  "dispatch://INFRA-3663",
 				Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 			}},
-			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
 	}

@@ -46,7 +46,6 @@ func SessionMarks(identity string, owners ...string) (Store, error) {
 	marks.Metadata = map[string]string{consumernames.StreamIdentityMetadataKey: identity}
 	store := Store{
 		Stream: &marks,
-		Owner:  "dispatch://INFRA-9512",
 		Source: "dispatch://INFRA-9512/spec#b-m-stores: no age limit, no backup, Nats-TTL for an end, no purge and no roll-up; dispatch://INFRA-9512/comment/2709b98f-f122-4f00-8800-0502d860c4c2 for the size; a delete is allowed for the barrier of a hold",
 	}
 	for _, owner := range owners {
@@ -91,7 +90,6 @@ func OwnerReaders(identity, owner string) ([]OwnerReader, error) {
 				FilterSubjects: filters,
 				Metadata:       metadata,
 			},
-			Owner:  "dispatch://INFRA-9512",
 			Source: "dispatch://INFRA-9512/spec, \"The rules\", rules 6 and 11",
 		}}
 	}

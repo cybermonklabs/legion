@@ -51,7 +51,7 @@
 #       loadgen curves -series loop over the run's steps, in the order they ran, into <run>/curves.
 #   vm.sh down --config FILE [--run ID]
 #       Stops every container and the stub embedder. The machines and the instance are left
-#       alone: they are dispatch://INFRA-1051's to create and to remove.
+#       alone: this script neither creates nor removes them.
 #
 # The flags, each taken by the subcommands whose lines above name it:
 #   --config FILE         the deployment file (below); every subcommand needs it.
@@ -401,7 +401,7 @@ parse() {
         ;;
     esac
   done
-  [ -n "${OPT[config]:-}" ] || die "$CMD: --config is required: name the deployment's JSON file (there is no default; the deployment is dispatch://INFRA-1051's, and nothing of it is named in this script)"
+  [ -n "${OPT[config]:-}" ] || die "$CMD: --config is required: name the deployment's JSON file (there is no default, and nothing of the deployment is named in this script)"
   CONFIG=$(abs_file --config "${OPT[config]}")
   jq -e . "$CONFIG" >/dev/null 2>&1 || die "$CMD: --config $CONFIG is not readable JSON"
   cfg_load
@@ -2132,7 +2132,7 @@ cmd_down() {
     container_stop "$role"
   done
   remote_secrets_remove
-  note "down done: every container of run $RUN is stopped and the run's credential files are gone from the $LOAD_VM VM. The machines and the Cloud SQL instance are left as they are: dispatch://INFRA-1051's merge removes them."
+  note "down done: every container of run $RUN is stopped and the run's credential files are gone from the $LOAD_VM VM. The machines and the Cloud SQL instance are left as they are: this script neither creates nor removes them."
 }
 
 main() {

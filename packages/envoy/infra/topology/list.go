@@ -18,7 +18,6 @@ type listing struct {
 type listedStore struct {
 	Name      string   `json:"name"`
 	Kind      string   `json:"kind"`
-	Owner     string   `json:"owner"`
 	MaxBytes  int64    `json:"maxBytes"`
 	MaxMsgs   int64    `json:"maxMsgs"`
 	MaxAge    string   `json:"maxAge"`
@@ -68,7 +67,7 @@ func list(args []string, stdout, stderr io.Writer) int {
 			consumers = append(consumers, consumer.Config.Durable)
 		}
 		out.Stores = append(out.Stores, listedStore{
-			Name: row.Name(), Kind: kind, Owner: row.Owner,
+			Name: row.Name(), Kind: kind,
 			MaxBytes: config.MaxBytes, MaxMsgs: config.MaxMsgs, MaxAge: config.MaxAge.String(),
 			Replicas: config.Replicas, Consumers: consumers,
 		})

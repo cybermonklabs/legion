@@ -21,7 +21,6 @@ type listing struct {
 	Stores    []struct {
 		Name      string   `json:"name"`
 		Kind      string   `json:"kind"`
-		Owner     string   `json:"owner"`
 		MaxBytes  int64    `json:"maxBytes"`
 		MaxMsgs   int64    `json:"maxMsgs"`
 		MaxAge    string   `json:"maxAge"`
@@ -31,7 +30,7 @@ type listing struct {
 }
 
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
-// with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
+// with its Raft room, and every row in order with its kind, limits, copies and durables;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
 // durable.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
@@ -60,7 +59,6 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "bucket", privateProjects.Kind)
 	require.Equal(t, "0s", privateProjects.MaxAge)
 	require.Equal(t, 3, privateProjects.Replicas)
-	require.NotEmpty(t, privateProjects.Owner)
 	require.Empty(t, privateProjects.Consumers)
 	ci := listed.Stores[5]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
@@ -68,25 +66,24 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "72h0m0s", ci.MaxAge)
 	require.Equal(t, 3, ci.Replicas)
 	require.Positive(t, ci.MaxBytes)
-	require.NotEmpty(t, ci.Owner)
 	require.Equal(t, []string{"clickhouse-ci"}, ci.Consumers)
 	type row struct {
-		Name, Kind, Owner, MaxAge string
-		MaxBytes                  int64
-		Replicas                  int
-		Consumers                 []string
+		Name, Kind, MaxAge string
+		MaxBytes           int64
+		Replicas           int
+		Consumers          []string
 	}
 	var after []row
 	for _, store := range listed.Stores {
 		if slices.Contains([]string{"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_presence", "KV_envoy_waiting_items"}, store.Name) {
-			after = append(after, row{store.Name, store.Kind, store.Owner, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
+			after = append(after, row{store.Name, store.Kind, store.MaxAge, store.MaxBytes, store.Replicas, store.Consumers})
 		}
 	}
 	require.Equal(t, []row{
-		{"KV_envoy_merge_state", "bucket", "dispatch://INFRA-8494", "0s", -1, 3, []string{}},
-		{"KV_envoy_webhook_redelivery", "bucket", "dispatch://INFRA-7173", "72h0m0s", -1, 3, []string{}},
-		{"KV_envoy_presence", "stream", "dispatch://INFRA-7053", "1h0m0s", -1, 3, []string{}},
-		{"KV_envoy_waiting_items", "stream", "dispatch://INFRA-10021", "0s", 4 << 30, 3, []string{}},
+		{"KV_envoy_merge_state", "bucket", "0s", -1, 3, []string{}},
+		{"KV_envoy_webhook_redelivery", "bucket", "72h0m0s", -1, 3, []string{}},
+		{"KV_envoy_presence", "stream", "1h0m0s", -1, 3, []string{}},
+		{"KV_envoy_waiting_items", "stream", "0s", 4 << 30, 3, []string{}},
 	}, after)
 	copies := listed.Stores[len(listed.Stores)-2]
 	require.Equal(t, "ENVOY_CI_COPIES", copies.Name)
