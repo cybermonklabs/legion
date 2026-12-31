@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -250,5 +252,58 @@ func TestARepeatedDefinitionAnswersAsAFreshReadOnceItsAskIsHidden(t *testing.T) 
 	read, _ := testserver.RefusalOf(t, fresh)
 	if fresh.Code != http.StatusNotFound || again.Code != fresh.Code || repeated != read || strings.Contains(again.Body.String(), issue) {
 		t.Errorf("the repeat answers %d %s, want what a fresh read of the definition answers: %d %s", again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
+	}
+}
+
+// TestARepeatedIssueWriteNamesNoHiddenBlockerThatAFreshReadLeavesOut creates an issue of the open project that waits
+// on an issue of another, and writes the status of one, then makes the other project a stranger's: the repeat of each
+// write names the blocker only where a fresh read of the issue does.
+func TestARepeatedIssueWriteNamesNoHiddenBlockerThatAFreshReadLeavesOut(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
+	blocker := testserver.SeedProject(t, rig, repeatsHidden, "Hidden").Issue
+	testserver.SeedProject(t, rig, repeatsOpen, "Open")
+	blocked := func(title string) map[string]any {
+		return map[string]any{"project": repeatsOpen, "title": title, "force": true, "blocked_by": []string{blocker}}
+	}
+	keyOf := func(answer *httptest.ResponseRecorder) string {
+		return apitest.DecodeBody[struct {
+			Key string `json:"key"`
+		}](t, answer).Key
+	}
+	type write struct {
+		name, path, issue string
+		body              map[string]any
+		status            int
+	}
+	var writes []write
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		writes = append(writes, write{name: "an issue on " + version, path: version + "/issues", body: blocked("Blocked work on " + version), status: http.StatusCreated})
+		issue := apitest.CreatedIssue(t, "an issue whose status is written",
+			apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", blocked("Blocked status on "+version), apitest.BrokerTestPerson)).Key
+		writes = append(writes, write{name: "a status write on " + version, path: version + "/issues/" + issue + "/status-writes", issue: issue, body: map[string]any{
+			"status": "todo", "expected_sequence": apitest.ReadMarkedIssueState(t, rig.Database, issue).LastSeq, "write_id": uuid.NewString(),
+		}, status: http.StatusOK})
+	}
+	for _, write := range writes {
+		t.Run(write.name, func(t *testing.T) {
+			key := uuid.NewString()
+			send := func() *httptest.ResponseRecorder {
+				return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, write.path, write.body, apitest.BrokerTestPerson, key)
+			}
+			first := send()
+			requireWritten(t, write.name, first, write.status)
+			if !holdsName(first.Body.Bytes(), blocker) {
+				t.Fatalf("the first answer names no blocker %s: %s", blocker, first.Body.String())
+			}
+			issue := cmp.Or(write.issue, keyOf(first))
+			again := repeatSeeingOnly(t, rig.Database, []string{repeatsOpen}, "", send, func() []byte {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+issue, nil, apitest.BrokerTestPerson).Body.Bytes()
+			})
+			if !isKeptAnswer(again, write.status) {
+				t.Errorf("the repeat answers %d %s, want the kept answer", again.Code, again.Body.String())
+			}
+		})
 	}
 }
