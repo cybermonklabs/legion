@@ -65,7 +65,7 @@ func TestTheBlockIndexPassesAgainAfterAPassThatLeftNothingOwed(t *testing.T) {
 // The interval outlasts the test, so only the wake of a write brings the loop back to a document.
 func TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt(t *testing.T) {
 	t.Parallel()
-	const interval = 10 * time.Minute
+	const interval = 24 * time.Hour
 	const markdown = "One.\n\nTwo.\n\nThree.\n"
 	for _, test := range []struct {
 		name, counted string
