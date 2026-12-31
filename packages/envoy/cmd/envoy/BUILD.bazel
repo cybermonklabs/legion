@@ -64,6 +64,8 @@ go_library(
 go_binary(
     name = "envoy",
     embed = [":envoy_lib"],
+    pure = "on",
+    race = "off",
     visibility = ["//visibility:public"],
 )
 
@@ -73,6 +75,8 @@ go_binary(
     testonly = True,
     embed = [":envoy_lib"],
     gotags = ["testhooks"],
+    pure = "on",
+    race = "off",
 )
 
 # keep
@@ -80,6 +84,8 @@ go_binary(
     name = "envoy_test_natsprobe",
     testonly = True,
     srcs = ["testdata/natsprobe/main.go"],
+    pure = "on",
+    race = "off",
     deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )
 
