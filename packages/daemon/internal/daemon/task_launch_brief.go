@@ -159,17 +159,10 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 		}
 		r := source.Report
 		fmt.Fprintf(text, " from task %s", source.TaskKey)
-		revision := r.Commit
-		if revision == "" {
-			revision = source.TestedCommit
-		}
-		if revision != "" {
-			fmt.Fprintf(text, " at revision %s", revision)
+		if r.Commit != "" {
+			fmt.Fprintf(text, " at revision %s", r.Commit)
 		}
 		fmt.Fprintf(text, ".\n[Report receipt](%s)\n\n%s", taskBriefReportPath(snapshot.Issue, source.ID, id), r.Summary)
-		if len(source.ChecksNotPassed) != 0 {
-			fmt.Fprintf(text, "\n\nChecks that did not pass: `%s`.", strings.Join(source.ChecksNotPassed, "`, `"))
-		}
 		if r.Body != "" {
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}
