@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -211,6 +212,7 @@ type liveWriteOptions struct {
 	decisionsStep  bool
 	refuse         *batchWrite
 	decidedComment string
+	asRead         **pmdoc.Node
 }
 
 func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate liveMutation) error {
@@ -277,6 +279,9 @@ func (s *Service) reforkLiveOperation(ctx context.Context, op *liveOperation) er
 
 func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, opts liveWriteOptions, mutate liveMutation) (writtenOperation, error) {
 	fork, write := op.fork, op.write
+	if opts.asRead != nil {
+		*opts.asRead = nil
+	}
 	read := write.prepared
 	var startErr error
 	if read.tree.Node() == nil {
@@ -294,6 +299,9 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 			var err error
 			if before, places, err = s.placeOnFork(ctx, op, before); err != nil {
 				return writtenOperation{}, err
+			}
+			if places != nil && opts.asRead != nil {
+				*opts.asRead = readTree
 			}
 		}
 	}
@@ -505,10 +513,12 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				}
 			}
 			if precondition != nil {
-				if _, checkErr := checkEditPrecondition(before, *precondition); checkErr != nil {
+				if _, checkErr := checkEditPrecondition(cmp.Or(write.asRead, before), *precondition); checkErr != nil {
 					return checkErr
 				}
-				if _, checkErr := requirePreconditionCoverage(newBatchTree(retry.batch.beforeTree), retry.ops, *precondition, retry.batch.before, working); checkErr != nil {
+				start := newBatchTree(retry.batch.beforeTree)
+				start.asRead = write.asRead
+				if _, checkErr := requirePreconditionCoverage(start, retry.ops, *precondition, retry.batch.before, working); checkErr != nil {
 					return checkErr
 				}
 			}
@@ -1880,13 +1890,17 @@ func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number i
 }
 
 func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, actor model.Actor, working stillWorking) (*prevalidatedBatch, error) {
-	tree, err := s.prevalidationTree(ctx, artifactID)
+	read, err := s.prevalidationTree(ctx, artifactID)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := s.withPlacesDecided(ctx, tx, artifactID, read)
 	if err != nil {
 		return nil, err
 	}
 	prevalidated, err := s.prevalidateOperations(ctx, artifactID, tree, ops, *precondition, working)
 	if err != nil {
-		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working}, actor, func() (string, error) {
+		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read}, actor, func() (string, error) {
 			return documentMarkdown(tree)
 		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
 	}
@@ -2072,7 +2086,8 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				return
 			}
 			tree := start.node
-			before, err := checkEditPrecondition(tree, *precondition)
+			start.asRead = write.asRead
+			before, err := checkEditPrecondition(cmp.Or(write.asRead, tree), *precondition)
 			if err != nil {
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
 				return
@@ -2120,11 +2135,18 @@ type batchWrite struct {
 	precondition *model.EditPrecondition
 	prevalidated *prevalidatedBatch
 	working      stillWorking
+	asRead       *pmdoc.Node
 }
 
 func (w *batchWrite) run(start *batchTree, before string) (editBatch, []model.EditBlockPrecondition, error) {
+	if start.asRead != nil {
+		var err error
+		if before, err = nodeToken(start.node); err != nil {
+			return editBatch{}, nil, err
+		}
+	}
 	if w.prevalidated.serves(start.node, before) {
-		unguarded, err := w.prevalidated.coverage.unguarded(start, before)
+		unguarded, err := w.prevalidated.coverage.unguarded(start)
 		return w.prevalidated.batch, unguarded, err
 	}
 	var snapshots []tableAnchorSnapshot
@@ -2135,7 +2157,7 @@ func (w *batchWrite) run(start *batchTree, before string) (editBatch, []model.Ed
 }
 
 func (w *batchWrite) options() liveWriteOptions {
-	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit}
+	return liveWriteOptions{rendered: &w.written, refuse: w, capRebuild: capRebuildEdit, asRead: &w.asRead}
 }
 
 func (w *batchWrite) measure(written renderedTree) pmdoc.DocumentSize {
@@ -3055,12 +3077,12 @@ func reviewedDocumentChanged(expected, current string) error {
 	}
 }
 
-func checkReviewedDocument(ctx context.Context, tree pmdoc.ValidDocument) error {
+func checkReviewedDocument(ctx context.Context, tree *pmdoc.Node) error {
 	expected := reviewedDocument(ctx)
 	if expected == "" {
 		return nil
 	}
-	current, err := validToken(tree)
+	current, err := nodeToken(tree)
 	if err != nil {
 		return err
 	}

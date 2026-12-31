@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,14 +96,15 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 	if mark.Kind == MarkComment {
 		ctx = commentMarkOperation(ctx)
 	}
-	err := s.applyLive(ctx, artifactID, mark.By, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	var asRead *pmdoc.Node
+	err := s.applyLiveOperation(ctx, artifactID, mark.By, liveWriteOptions{asRead: &asRead}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		valid, err := startTree(current, doc)
 		if err != nil {
 			return err
 		}
 		tree := valid.Node()
-		if err := checkReviewedDocument(ctx, valid); err != nil {
+		if err := checkReviewedDocument(ctx, cmp.Or(asRead, tree)); err != nil {
 			return err
 		}
 
@@ -111,7 +113,7 @@ func (s *Service) MarkQuote(ctx context.Context, artifactID string, mark MarkSpe
 			_, markErr = markQuoteInTxn(txn, fragment, tree, quote, occurrence, nil, mark)
 		})
 		return markErr
-	})
+	}))
 	if err != nil {
 		return Anchored{}, err
 	}

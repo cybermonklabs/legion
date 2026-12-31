@@ -75,6 +75,18 @@ func withoutTheMarkOf(marks []anchoredMark, decided string) []anchoredMark {
 	return slices.DeleteFunc(marks, func(mark anchoredMark) bool { return mark.markRef() == shared })
 }
 
+func (s *Service) withPlacesDecided(ctx context.Context, tx batchSender, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
+	if write := joinedLiveWrite(ctx, artifactID); write != nil && len(write.updates) > 0 {
+		return tree, nil
+	}
+	decision, err := s.placesOwed(ctx, tx, artifactID, tree, "")
+	if err != nil || !decision.outside {
+		return tree, err
+	}
+	placed, _ := pmdoc.KeepMarksWithin(tree, decision.kept)
+	return placed, nil
+}
+
 func (s *Service) placeOnFork(ctx context.Context, op *liveOperation, before pmdoc.ValidDocument) (pmdoc.ValidDocument, *settledPlaces, error) {
 	if needsDecodeCapCheck(op.fork) {
 		return before, nil, nil

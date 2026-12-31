@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
@@ -185,6 +186,181 @@ func TestAnEditIsComparedWithTheDocumentAfterItsMarksArePlaced(t *testing.T) {
 	})
 	if !errors.Is(err, websocket.ErrNoChanges) {
 		t.Fatalf("an edit that writes nothing: %v, want %v", err, websocket.ErrNoChanges)
+	}
+}
+
+func storeCopyBehind(t *testing.T, first *Service, text, after string) *onePlaceDocument {
+	t.Helper()
+	d := newOnePlaceDocument(t, first, text, "blue", onePlaceComments...)
+	d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
+		copyWords(1, "blue", blockOfText(t, tree, after), after)(t, tree)
+	})
+	waitForLandedAppends(t, first, d.artifactID)
+	settle(t, first.store, d.artifactID)
+	return d
+}
+
+func (d *onePlaceDocument) readTokens(t *testing.T) (string, []model.EditBlockPrecondition) {
+	t.Helper()
+	_, document, blocks, err := d.service.TextWithTokenAndBlocks(context.Background(), d.artifactID)
+	if err != nil {
+		t.Fatalf("read the document with its tokens: %v", err)
+	}
+	tokens := make([]model.EditBlockPrecondition, 0, len(blocks))
+	for _, block := range blocks {
+		tokens = append(tokens, model.EditBlockPrecondition{ID: block.ID, Token: block.Token})
+	}
+	return document, tokens
+}
+
+func (d *onePlaceDocument) requireMarkedBlocks(t *testing.T, when string, want ...int) {
+	t.Helper()
+	tree := persistedProofTree(t, d.service.store, d.artifactID)
+	for _, anchor := range d.anchors {
+		if drawn := drawPlaces(tree, anchor.mark, anchor.id); !slices.Equal(markedBlocks(drawn), want) {
+			t.Errorf("%s, %s stands on %q, want its mark on the blocks %v", when, anchor.name, drawn, want)
+		}
+	}
+}
+
+func TestAnEditThatNamesTheTokensJustReadIsTakenOnADocumentStoredWithTwoPlaces(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	ops := []model.EditOp{{Op: "replace", Find: "Other.", With: "Other, by an agent."}}
+	for _, row := range []struct {
+		name  string
+		names func(document string, blocks []model.EditBlockPrecondition) model.EditPrecondition
+	}{
+		{"the token of the document", func(document string, _ []model.EditBlockPrecondition) model.EditPrecondition {
+			return model.EditPrecondition{Document: document}
+		}},
+		{"the tokens of every block", func(_ string, blocks []model.EditBlockPrecondition) model.EditPrecondition {
+			return model.EditPrecondition{Blocks: blocks}
+		}},
+	} {
+		for _, open := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a page open %t", row.name, open), func(t *testing.T) {
+				stored, url := serveStored(t, storeTwoPlaces(t, first))
+				if open {
+					connectWithScope(t, url, stored.artifactID, "bob", "read-write", twoPlacesText)
+				}
+				guard := row.names(stored.readTokens(t))
+				if _, err := joinedApplyOps(stored.service, stored.artifactID, ops, preloadedAgent, &guard); err != nil {
+					t.Fatalf("an edit that names what it just read: %v", err)
+				}
+				stored.requireMarkedBlocks(t, "after the edit", 2)
+			})
+		}
+	}
+}
+
+func TestARefusedEditNamesTheTokensThatTheNextEditIsComparedWithOnADocumentStoredWithTwoPlaces(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	const text = "Intro.\n\nA blue sky.\n\n- Parent\n  - Nested\n\nTail.\n"
+	for _, row := range []struct {
+		name  string
+		op    model.EditOp
+		names func(tree *pmdoc.Node, blocks []model.EditBlockPrecondition) model.EditPrecondition
+		next  func(guard model.EditPrecondition, refused *ErrPreconditionFailed) model.EditPrecondition
+	}{
+		{
+			name: "the token of an older document",
+			op:   model.EditOp{Op: "replace", Find: "Tail.", With: "Tail, by an agent."},
+			names: func(*pmdoc.Node, []model.EditBlockPrecondition) model.EditPrecondition {
+				return model.EditPrecondition{Document: "sha256:" + strings.Repeat("0", 64)}
+			},
+			next: func(_ model.EditPrecondition, refused *ErrPreconditionFailed) model.EditPrecondition {
+				return model.EditPrecondition{Document: refused.CurrentDocument}
+			},
+		},
+		{
+			name: "no token of the list with the copy, which the edit deletes",
+			op:   model.EditOp{Op: "delete", Find: "- Parent"},
+			names: func(tree *pmdoc.Node, blocks []model.EditBlockPrecondition) model.EditPrecondition {
+				parent := onePlaceTextblocks(tree)[2].ID()
+				return model.EditPrecondition{Blocks: slices.DeleteFunc(blocks, func(block model.EditBlockPrecondition) bool { return block.ID != parent })}
+			},
+			next: func(guard model.EditPrecondition, refused *ErrPreconditionFailed) model.EditPrecondition {
+				return model.EditPrecondition{Blocks: append(guard.Blocks, refused.Unguarded...)}
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stored, _ := serveStored(t, storeCopyBehind(t, first, text, "Nested"))
+			document, blocks := stored.readTokens(t)
+			guard := row.names(persistedProofTree(t, stored.service.store, stored.artifactID), blocks)
+			_, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{row.op}, preloadedAgent, &guard)
+			var refused *ErrPreconditionFailed
+			if !errors.As(err, &refused) || refused.CurrentDocument != document {
+				t.Fatalf("the edit answers %v, want a refusal that names the token %s of the document as read", err, document)
+			}
+			stored.requireMarkedBlocks(t, "after the refusal", 1, 3)
+
+			next := row.next(guard, refused)
+			if _, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{row.op}, preloadedAgent, &next); err != nil {
+				t.Fatalf("the same edit with the tokens of its refusal: %v", err)
+			}
+			stored.requireMarkedBlocks(t, "after the edit", 1)
+		})
+	}
+}
+
+func TestATablesRowOrColumnIsDeletedUnderATokenWhereACopyIsStored(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	const text = "Intro.\n\nA blue sky.\n\n| Key | Value |\n| --- | --- |\n| one | first |\n| two | second |\n| three | third |\n\nTail.\n"
+	for _, row := range []struct {
+		name, cell, op, index string
+		loaded                bool
+	}{
+		{"the row with the copy", "two", "delete_row", "2", false},
+		{"the row with the copy, loaded before the lock", "two", "delete_row", "2", true},
+		{"another row", "two", "delete_row", "1", true},
+		{"the column with the copy", "second", "delete_column", "1", true},
+		{"another column", "second", "delete_column", "0", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			stored, _ := serveStored(t, storeCopyBehind(t, first, text, row.cell))
+			document, _ := stored.readTokens(t)
+			tree := persistedProofTree(t, stored.service.store, stored.artifactID)
+			table := tree.Children[slices.IndexFunc(tree.Children, func(block *pmdoc.Node) bool { return block.Type == "table" })]
+			ctx := context.Background()
+			if row.loaded {
+				var err error
+				if ctx, err = loadEdit(ctx, stored.service, stored.artifactID); err != nil {
+					t.Fatalf("load the document before the lock: %v", err)
+				}
+			}
+			ops := []model.EditOp{{Op: row.op, Block: table.ID(), Index: []byte(row.index)}}
+			if _, _, err := applyLoadedEdit(stored.service, ctx, stored.artifactID, ops, &model.EditPrecondition{Document: document}, func() {}); err != nil {
+				t.Fatalf("delete %s under the token just read: %v", row.name, err)
+			}
+			stored.requireMarkedBlocks(t, "after the edit", 1)
+		})
+	}
+}
+
+func TestAMarkOnAReviewedDocumentIsComparedWithTheDocumentAsStoredWithTwoPlaces(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	for _, reviewed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the document as reviewed %t", reviewed), func(t *testing.T) {
+			stored, _ := serveStored(t, storeTwoPlaces(t, first))
+			document, _ := stored.readTokens(t)
+			if !reviewed {
+				document = "sha256:" + strings.Repeat("0", 64)
+			}
+			err := joinedWrite(stored.service, func(ctx context.Context) error {
+				_, err := stored.service.MarkQuote(WithReviewedDocument(ctx, document), stored.artifactID,
+					MarkSpec{Kind: MarkComment, ID: uuid.NewString(), By: model.Actor{Kind: "user", ID: "alice"}}, "Other.", nil)
+				return err
+			})
+			var refused *ErrPreconditionFailed
+			if reviewed != (err == nil) || errors.As(err, &refused) == reviewed {
+				t.Fatalf("a comment on the reviewed document answers %v, want it taken %t", err, reviewed)
+			}
+		})
 	}
 }
 
