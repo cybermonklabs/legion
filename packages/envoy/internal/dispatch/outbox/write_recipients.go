@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -22,7 +23,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload,
 		       coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 		       coalesce(case when i.claimed_by->>'kind' = 'session' then i.claimed_by->>'id' end, ''),
-		       `+access.AnyPrivateProjectSQL+`
+		       `+access.AnyPrivateProjectSQL+`, `+access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key)")+`
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -38,7 +39,7 @@ func readEvents(ctx context.Context, deps Deps, ids []int64) ([]*batchEvent, err
 		var actor, payload []byte
 		if err := row.Scan(&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.ProjectKey,
 			&item.event.Project, &item.event.Seq, &item.event.Type, &actor, &item.event.Notify,
-			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.anyPrivate); err != nil {
+			&item.event.CreatedAt, &payload, &item.slug, &item.routing.route, &item.routing.claimant, &item.anyPrivate, &item.somebodyMisses); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
@@ -111,6 +112,17 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 				routed = append(routed, dest.role)
 			}
 		}
+	}
+	asked := map[access.SessionCopy]struct{}{}
+	for index, item := range items {
+		addJudgedCopies(asked, item, selected[index])
+	}
+	outOfSight, err := access.CopiesOutOfSight(ctx, deps.Store.Pool, slices.Collect(maps.Keys(asked)))
+	if err != nil {
+		failures = append(failures, err)
+	}
+	for index, item := range items {
+		selected[index] = withoutCopies(item, selected[index], func(judged access.SessionCopy) bool { return err != nil || outOfSight[judged] })
 	}
 	var resolved map[string]roleResolution
 	if len(routed) > 0 {

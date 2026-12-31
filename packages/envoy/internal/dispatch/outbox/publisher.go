@@ -1355,6 +1355,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 // because ctx ended - a recipient read the process's stop cancelled (loadLookups) - marks its event
 // resolveLost, which releases it as a send the stop cut off does (settleEvent). An event whose list
 // ends at a recipient read that failed is incomplete (unansweredRecipients, batchEvent.incomplete).
+// At the end a session's copy goes from the list where the session's person may not see the event's
+// project now (leaveOutUnseenCopies).
 func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) error {
 	var resolvable []*batchEvent
 	dependencySources := make(map[string]struct{})
@@ -1461,13 +1463,19 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 				}
 			}
 		}
-		event.destinationsOf, event.resolveErr = to.list, err
+		event.destinationsOf = to.list
 		event.directRefusals = to.directRefusals
-		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
-		var unanswered *unansweredRecipients
-		event.incomplete = errors.As(event.resolveErr, &unanswered)
+		event.endResolve(ctx, err)
 	}
+	leaveOutUnseenCopies(ctx, deps, resolvable)
 	return nil
+}
+
+func (event *batchEvent) endResolve(ctx context.Context, err error) {
+	event.resolveErr = errors.Join(event.resolveErr, err)
+	event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
+	var unanswered *unansweredRecipients
+	event.incomplete = errors.As(event.resolveErr, &unanswered)
 }
 
 // taskDependencySource answers the issue whose dependents event wakes (readTaskDependentIssues,

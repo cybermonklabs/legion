@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Dispatch sends an event to the sessions that follow, asked, wrote, claimed or are routed an item only while the session's person may see the item's project.
+  So a stopped session starts only for an event that its person may read.
+time: 2026-12-31T17:00:00Z
+custom:
+  Issue: INFRA-10021
