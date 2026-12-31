@@ -262,6 +262,41 @@ func TestCICopyPublishErrorRefreshesEpoch(t *testing.T) {
 	}
 }
 
+// The read after a failed copy publish is shared only while it runs. Once it ends, whether it
+// answered or failed, the next failed publish sends its own read, so two failed publishes in a row
+// read the copy stream's epoch twice.
+func TestCICopyPublishFailuresInARowEachReadTheEpoch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name       string
+		firstFails bool
+	}{
+		{name: "each read answers"},
+		{name: "the first read fails", firstFails: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &copyFailingPublisher{copyErr: errors.New("CI copy publish unavailable")}
+			reads := 0
+			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return 12345 }, func(context.Context) (int64, error) {
+					reads++
+					if row.firstFails && reads == 1 {
+						return 0, errors.New("JetStream did not answer")
+					}
+					return 12345, nil
+				}))
+			for n := 1; n <= 2; n++ {
+				post := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", "")
+				if post.Code != http.StatusServiceUnavailable || reads != n {
+					t.Fatalf("failed copy publish %d answered HTTP %d after %d reads of the epoch; want 503 and %d reads, one for each failed publish",
+						n, post.Code, reads, n)
+				}
+			}
+		})
+	}
+}
+
 // A failed copy publish can follow a replacement of ENVOY_CI_COPIES, so the webhook reads the
 // stream's epoch again before it answers 503. The answer waits for that read, so the read keeps
 // to the request's deadline. While NATS is unreachable every publish fails and each read waits
@@ -322,6 +357,9 @@ func TestCICopyPublishFailuresShareOneRefreshWithinTheRequestDeadline(t *testing
 	}
 }
 
+// A copy whose cached epoch is 0 reads the epoch before it publishes. The first request's read
+// answers 0, so it answers 503 and stores nothing: 1 read. The second request's read answers the
+// stream's epoch, and the request reads the epoch again after the acknowledgement: 3 reads in all.
 func TestCICopyRefreshesAZeroEpochBeforePublishing(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
@@ -346,8 +384,9 @@ func TestCICopyRefreshesAZeroEpochBeforePublishing(t *testing.T) {
 		t.Fatalf("unavailable epoch wrote a record or did not read it: HTTP %d, reads %d", code, reads)
 	}
 	recoverCache = true
-	if code := send(); code != http.StatusOK || reads < 2 {
-		t.Fatalf("the later request did not recover a missed creation advisory: HTTP %d, reads %d", code, reads)
+	if code := send(); code != http.StatusOK || reads != 3 {
+		t.Fatalf("the later request did not recover a missed creation advisory: HTTP %d, reads %d; want 200 and 3 reads, one by the first request and two by this one",
+			code, reads)
 	}
 	receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
 	if len(receipts) != 1 {

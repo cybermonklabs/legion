@@ -5,9 +5,11 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -179,4 +181,13 @@ func TestASecondReadTakesTheChangesTheStoreMissed(t *testing.T) {
 	if want := map[string]struct{}{rewritten.key(): {}, deleted.key(): {}}; !maps.Equal(changed, want) {
 		t.Errorf("the second read handed the summary loop %v, want %v", changed, want)
 	}
+}
+
+func ciBucketConfig() *natsgo.KeyValueConfig {
+	return &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour}
+}
+
+func ciBucketOn(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
+	t.Helper()
+	return testnats.CreateKeyValueOn(t, conn, ciBucketConfig())
 }

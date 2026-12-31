@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
@@ -34,6 +35,21 @@ func TestTheStateOfARunCarriesItsConversationAndItsLogin(t *testing.T) {
 	}
 	if open := states[1].Child; open == nil || open.Agent == nil || open.Agent.Conversation != "ses-1" || open.Agent.Turn != "turn-1" {
 		t.Errorf("the state of the open turn = %#v, want the conversation and the turn", open)
+	}
+}
+
+func TestTheStateOfARunSaysThatItsAgentWaitsForATask(t *testing.T) {
+	t.Parallel()
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+	m.child = &child{generation: 9, pid: 42}
+	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
+	for i, waits := range []bool{true, false} {
+		daemon.Changed(agentrun.State{Conversation: "ses-1", WantsTask: waits})
+		testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > i })
+		if last := decodeStates(t, out.String())[i].Child; last == nil || last.Agent == nil || last.Agent.WantsTask != waits {
+			t.Errorf("the state = %#v, want that its agent waits for a task: %t", last, waits)
+		}
 	}
 }
 
