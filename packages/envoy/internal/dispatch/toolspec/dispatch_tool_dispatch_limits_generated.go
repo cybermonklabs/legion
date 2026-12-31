@@ -5,12 +5,9 @@ package toolspec
 
 import "encoding/json"
 
-var tool_dispatch_limits = dispatchToolEntry{
-	next: &tool_dispatch_api,
-	tool: DispatchTool{
-		Name:        "dispatch_limits",
-		Description: "Read the server's limits for write bodies, ask questions and options, event bodies, requests, documents and handoffs. The server refuses writes that exceed the write limits. The event-body limit cuts only the event copy. Read the original comment or message for the full body. For the separate command-line question limit, run dispatch ask --help.",
-		Arguments:   []ToolField{},
-		Example:     json.RawMessage("{}"),
-	},
-}
+var _ = declareTool(5800, DispatchTool{
+	Name:        "dispatch_limits",
+	Description: "Read the server's limits for write bodies, ask questions and options, event bodies, requests, documents and handoffs. The server refuses writes that exceed the write limits. The event-body limit cuts only the event copy. Read the original comment or message for the full body. For the separate command-line question limit, run dispatch ask --help.",
+	Arguments:   []ToolField{},
+	Example:     json.RawMessage("{}"),
+})
