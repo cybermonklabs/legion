@@ -137,6 +137,9 @@ func (s *Service) report(final bool) {
 	if counts, first, ok := s.answer.failures.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: answers that could not be sent", countFields(counts, first)...)
 	}
+	if counts, first, ok := s.answer.unread.take(final); ok {
+		s.answer.logAt(slog.LevelWarn, "natscallout: admitted sessions that cannot send to a role, because the authority in the broker's answer cannot be read", countFields(counts, first)...)
+	}
 }
 
 func countFields(counts map[string]int64, first map[string]string) []any {
