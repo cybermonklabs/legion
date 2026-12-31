@@ -16,8 +16,9 @@ import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 import { recordedOrigin } from "../stub/origin";
 import {
   bodyUnread,
+  type CapturedReads,
   capturable,
-  captureReads,
+  capturedReads,
   type Har,
   type HarEntry,
   normalise,
@@ -821,14 +822,16 @@ function checkTreeAnswer(
   return checkTrees(relative(recordings, file), checks);
 }
 
-async function capturing(limits?: Parameters<typeof captureReads>[1]) {
+type Limits = Parameters<typeof capturedReads>[0];
+
+async function capturing(limits?: Limits, captured: CapturedReads = capturedReads(limits)) {
   let handle: ((route: Route) => Promise<unknown>) | undefined;
   const page = {
     route: async (_url: unknown, handler: (route: Route) => Promise<unknown>) => {
       handle = handler;
     },
   };
-  const captured = await captureReads(page as unknown as Pick<Page, "route">, limits);
+  await captured.capture(page as unknown as Pick<Page, "route">);
   const send = async (method: string, url: string, answer: unknown, answeredAt?: Promise<void>) => {
     let outcome = "";
     const route = {
@@ -1145,6 +1148,28 @@ describe("every committed recording answers what the generated contract declares
     expect(captured.har.log.entries).toHaveLength(1);
   });
 
+  test("a recording holds what each page of its row read, and settles once the last page is answered", async () => {
+    const { captured, send } = await capturing({ quietMs: 1 });
+    const another = await capturing({}, captured);
+    const answer = Promise.withResolvers<void>();
+    expect(await send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {})).toBe("fulfill");
+    const left = another.send(
+      "GET",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+      {},
+      answer.promise
+    );
+    const settled = captured.settled().then(() => "settled");
+    expect(await Promise.race([settled, sleep(200, "waiting")])).toBe("waiting");
+    answer.resolve();
+    expect(await settled).toBe("settled");
+    expect(await left).toBe("fulfill");
+    expect(captured.har.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v1/issues/CORE-1",
+      "http://127.0.0.1:4319/api/v1/issues/CORE-2",
+    ]);
+  });
+
   test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {
     const { captured, send } = await capturing({ quietMs: 200 });
     const kept = captured.settled().then(() => captured.har.log.entries.length);
@@ -1162,6 +1187,14 @@ describe("every committed recording answers what the generated contract declares
     );
     answer.resolve();
     expect(await left).toBe("fulfill");
+  });
+
+  test("a recording fails when the server drops a request, and names it", async () => {
+    const { captured, send } = await capturing({ quietMs: 1 });
+    const url = "http://127.0.0.1:4319/api/v1/issues/CORE-1";
+    expect(await send("GET", url, {}, Promise.reject(new Error("socket hang up")))).toBe("abort");
+    expect(await send("GET", `${url}/events`, {})).toBe("fulfill");
+    await expect(captured.settled()).rejects.toThrow(`the server never answered: GET ${url}`);
   });
 
   test("a recording run keeps each read and each write of both versions that carries no secret", async () => {

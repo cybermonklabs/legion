@@ -122,8 +122,11 @@ const QUIET_MS = 1_500;
 const LONGEST_SETTLE_MS = 15_000;
 const SETTLE_READ_MS = 50;
 
+const named = (request: Request) => `${request.method()} ${request.url()}`;
+
 export interface CapturedReads {
   readonly har: Har;
+  capture(page: Pick<Page, "route">): Promise<void>;
   settled(): Promise<void>;
 }
 
@@ -135,62 +138,67 @@ export interface CapturedReads {
  * takes to a raw file before `normalise` reads it. `settled` waits for the requests a row leaves
  * out as it ends, such as the reads of the page its last click opened: a replay makes them too.
  */
-export async function captureReads(
-  page: Pick<Page, "route">,
-  { longestMs = LONGEST_SETTLE_MS, quietMs = QUIET_MS } = {}
-): Promise<CapturedReads> {
+export function capturedReads({
+  longestMs = LONGEST_SETTLE_MS,
+  quietMs = QUIET_MS,
+} = {}): CapturedReads {
   const har: Har = { log: { entries: [], version: "1.2" } };
   const unanswered = new Set<Request>();
+  const lost: string[] = [];
   let changedAt = performance.now();
   const settled = async () => {
     const end = performance.now() + longestMs;
     for (;;) {
       const now = performance.now();
       const ended = now >= end;
-      if (unanswered.size === 0 && (ended || now >= changedAt + quietMs)) return;
+      if (unanswered.size === 0 && (ended || now >= changedAt + quietMs)) break;
       if (ended) {
-        const reads = [...unanswered].map((request) => `${request.method()} ${request.url()}`);
-        throw new Error(`no answer ${longestMs} ms after the row's end: ${reads.join(", ")}`);
+        const late = [...unanswered].map(named).join(", ");
+        throw new Error(`no answer ${longestMs} ms after the row's end: ${late}`);
       }
       await sleep(Math.min(SETTLE_READ_MS, end - now));
     }
+    if (lost.length > 0) throw new Error(`the server never answered: ${lost.join(", ")}`);
   };
-  await page.route(REPLAYED_ROUTES, async (route) => {
-    const request = route.request();
-    if (!capturable(request.method(), request.url())) {
-      return route.continue().catch(() => undefined);
-    }
-    unanswered.add(request);
-    changedAt = performance.now();
-    try {
-      const response = await route.fetch();
-      const body = await response.body();
-      const posted = request.postDataBuffer();
-      const postType = (await request.headerValue("content-type")) ?? "";
-      har.log.entries.push({
-        request: {
-          headers: await request.headersArray(),
-          method: request.method(),
-          url: request.url(),
-          ...(posted === null ? {} : { postData: harContent(posted, postType) }),
-        },
-        response: {
-          content: harContent(body, response.headers()["content-type"] ?? ""),
-          headers: response.headersArray(),
-          status: response.status(),
-          statusText: response.statusText(),
-        },
-      });
-      await route.fulfill({ body, response });
-    } catch {
-      // The row ended, or the server dropped the request: the page sees it fail.
-      await route.abort().catch(() => undefined);
-    } finally {
-      unanswered.delete(request);
+  const capture = (page: Pick<Page, "route">) =>
+    page.route(REPLAYED_ROUTES, async (route) => {
+      const request = route.request();
+      if (!capturable(request.method(), request.url())) {
+        return route.continue().catch(() => undefined);
+      }
+      unanswered.add(request);
       changedAt = performance.now();
-    }
-  });
-  return { har, settled };
+      let kept = false;
+      try {
+        const response = await route.fetch();
+        const body = await response.body();
+        const posted = request.postDataBuffer();
+        const postType = (await request.headerValue("content-type")) ?? "";
+        har.log.entries.push({
+          request: {
+            headers: await request.headersArray(),
+            method: request.method(),
+            url: request.url(),
+            ...(posted === null ? {} : { postData: harContent(posted, postType) }),
+          },
+          response: {
+            content: harContent(body, response.headers()["content-type"] ?? ""),
+            headers: response.headersArray(),
+            status: response.status(),
+            statusText: response.statusText(),
+          },
+        });
+        kept = true;
+        await route.fulfill({ body, response });
+      } catch {
+        if (!kept) lost.push(named(request));
+        await route.abort().catch(() => undefined);
+      } finally {
+        unanswered.delete(request);
+        changedAt = performance.now();
+      }
+    });
+  return { har, capture, settled };
 }
 
 function withoutFields<T extends Record<string, unknown>>(

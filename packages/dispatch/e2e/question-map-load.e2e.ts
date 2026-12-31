@@ -18,10 +18,11 @@ import {
   patchIssue,
   rotateLiveSockets,
 } from "./api";
+import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
 import { holdRequests } from "./held-press";
 import { isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
-import { SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
+import { questionMapOf, SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
 import {
   A_BLOCKS,
   askHref,
@@ -622,7 +623,10 @@ function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<s
 }
 
 async function uncachedQuestionMaps(page: Page): Promise<void> {
-  await page.route("**/api/v1/references/questions?*", (route) => route.continue());
+  await page.route(
+    (url) => questionMapOf(url) !== undefined,
+    (route) => route.continue()
+  );
 }
 
 function strippedKinds(): SourceKind[] {
@@ -751,10 +755,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
     const heldReads: string[] = [];
     const held = await holdRequests(page, "GET", /\/api\//, (request) => {
       const url = new URL(request.url());
-      if (
-        url.pathname === "/api/v1/references/questions" ||
-        url.pathname === "/api/v1/reference-reads"
-      ) {
+      if (questionMapOf(url) !== undefined || apiPath(url.pathname) === "reference-reads") {
         return false;
       }
       heldReads.push(`${url.pathname}${url.search}`);

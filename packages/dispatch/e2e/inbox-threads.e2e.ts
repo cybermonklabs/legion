@@ -476,8 +476,8 @@ test("Copy reference fits inside a 390 px Inbox drawer after a Snooze refusal", 
   await pressOnceTheShellListens(page, "i");
   const drawer = page.getByRole("dialog", { name: "Inbox" });
   const card = drawer.locator(`[data-inbox-row="${ask.id}"]`);
-  await page.route(`**/api/v1/me/asks/${ask.id}/snooze`, async (route) => {
-    if (route.request().method() !== "PUT") return route.fallback();
+  await page.route(`**/api/v2/me/marks/ask/${ask.id}`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
     await route.fulfill({ status: 422, json: { code: "INVALID_SNOOZE", error: "Snooze refused" } });
   });
   await pickFromList(listTrigger(card, /^Snooze /), "Tomorrow");

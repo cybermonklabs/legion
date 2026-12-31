@@ -5,6 +5,18 @@ import type { SourceKind } from "./question-map-fixture";
 
 export const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask", "message"];
 
+export function questionMapOf(url: URL): { readonly id: string; readonly kind: string } | undefined {
+  const path = apiPath(url.pathname);
+  const { searchParams } = url;
+  if (path === "references/questions") {
+    return { id: searchParams.get("id") ?? "", kind: searchParams.get("kind") ?? "" };
+  }
+  const source = path === "asks" ? searchParams.get("source") : null;
+  if (source === null) return undefined;
+  const [kind = "", id = ""] = source.split(":");
+  return { id, kind };
+}
+
 export async function stripQuestionDocuments(
   page: Pick<Page, "route">,
   kinds: readonly SourceKind[]
@@ -15,14 +27,12 @@ export async function stripQuestionDocuments(
     ({ pathname }) => isApiPath(pathname),
     async (route) => {
       const request = route.request();
-      const { pathname, searchParams } = new URL(request.url());
-      const path = apiPath(pathname) ?? "";
-      const questionMap =
-        path === "references/questions" || (path === "asks" && searchParams.has("source"));
+      const url = new URL(request.url());
+      const path = apiPath(url.pathname) ?? "";
       const selected =
         kinds.length === SOURCE_KINDS.length ||
         kinds.some((kind) => path.split("/").includes(`${kind}s`));
-      if (request.method() !== "GET" || questionMap || !selected) {
+      if (request.method() !== "GET" || questionMapOf(url) !== undefined || !selected) {
         await route.fallback();
         return;
       }

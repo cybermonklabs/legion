@@ -134,7 +134,7 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
         statesReads.push(url);
       } else if (path === "agents") {
         listReads.push(url.pathname);
-      } else if (path?.startsWith("agents/")) {
+      } else if (path === "known-sessions" || path?.startsWith("agents/")) {
         perAgentReads.push(url.pathname);
       }
     });

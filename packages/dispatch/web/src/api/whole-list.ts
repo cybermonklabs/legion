@@ -9,10 +9,11 @@ export interface PageRequest {
 type PageSlot = <Page>(read: () => Promise<Page>) => Promise<Page>;
 
 interface WholeListRules<Page, Row> {
-  readonly keptChanging: string;
+  readonly keptChanging?: string;
   readonly keyOf: (row: Row) => string;
   readonly limit: number;
   readonly pageSlot?: PageSlot;
+  readonly rowsJoinAtEnd?: boolean;
   readonly rowsMoveUp?: boolean;
   readonly rowsOf: (page: Page) => readonly Row[] | null | undefined;
   readonly sameRow?: (before: Row, after: Row) => boolean;
@@ -44,6 +45,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
   keyOf,
   limit,
   pageSlot,
+  rowsJoinAtEnd = false,
   rowsMoveUp = false,
   rowsOf,
   sameRow = () => true,
@@ -64,6 +66,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
         }
       });
     let lastOrder: string | undefined;
+    let lastWalk: { first: Page; rows: Row[] } | undefined;
     for (let walk = 0; walk < WALKS || (walk === WALKS && lastOrder !== undefined); walk += 1) {
       const first = await read(0);
       const offsets: number[] = [];
@@ -78,8 +81,10 @@ export function wholeList<Page extends { readonly total: number }, Row>({
       for (const page of pages) {
         for (const row of rowsOf(page) ?? []) rows.set(keyOf(row), row);
       }
-      const consistent = pages.every((page, index) => {
-        if (page.total !== rows.size) return false;
+      const complete = rowsJoinAtEnd
+        ? rows.size >= first.total
+        : pages.every(({ total }) => total === rows.size);
+      const joined = pages.every((page, index) => {
         const previous = pages[index - 1];
         if (previous === undefined) return true;
         const before = rowsOf(previous)?.at(-1);
@@ -91,12 +96,15 @@ export function wholeList<Page extends { readonly total: number }, Row>({
           sameRow(before, after)
         );
       });
+      const consistent = complete && joined;
       const order = consistent ? JSON.stringify([...rows.keys()]) : undefined;
+      lastWalk = { first, rows: [...rows.values()] };
       if (consistent && (!rowsMoveUp || pages.length === 1 || order === lastOrder)) {
-        return { first, rows: [...rows.values()] };
+        return lastWalk;
       }
       lastOrder = order;
     }
-    throw new Error(keptChanging);
+    if (keptChanging !== undefined || lastWalk === undefined) throw new Error(keptChanging);
+    return lastWalk;
   };
 }

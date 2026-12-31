@@ -393,7 +393,7 @@ func TestAnInboxAtACutListsTheAsksOpenThen(t *testing.T) {
 	answered := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, asks,
 		map[string]any{"question": "Which cut does the inbox read?"})).ID
 	world.Comment(t, map[string]any{"body": "Let me look at the cut first.", "ask_id": answered})
-	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/me/asks/"+answered+"/snooze",
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/me/marks/ask/"+answered,
 		map[string]any{"snoozed_until": apitest.DatabaseClock(t, api.ServerDepsForTest(world.Served).Store).Add(48 * time.Hour).Format(time.RFC3339)}, "alice")
 	world.Settle(t)
 	waitingOn := func(doc any) map[string]any {

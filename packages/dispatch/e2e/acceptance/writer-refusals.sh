@@ -240,7 +240,7 @@ send_as_writer() {
 
 mint_personal_token() {
   local name="$1" scopes="$2" secret
-  person_send POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
+  person_send POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "writer-refusals ${name} ${project}" \
     --argjson s "$scopes" '{name: $n, scopes: $s}')"
   [[ "$status" == "201" ]] || fixture_fail "mint alice's ${name} token" "HTTP ${status}: $(api_code) $(api_error)"
   secret="$(jq -er '.token' "$work/body")" || fixture_fail "mint alice's ${name} token" "the answer holds no token"
