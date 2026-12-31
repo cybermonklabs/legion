@@ -1338,7 +1338,7 @@ func runTaskWaitCapacity(t *testing.T, terminalStatus string, missingDeadline bo
 		t.Fatalf("a deadline message arrived before the retry window: %+v", message)
 	default:
 	}
-	clock.passTheHold(deadline)
+	clock.pass(max(0, deadline.Sub(clock.Now())))
 	message := testwait.ReceiveWithin(t, taskCutoverObservation, "the original task deadline delivery", "the daemon restarted while the wait stood", sent)
 	if message.at.Before(deadline) || message.request.TargetSession != a.launch.Session ||
 		!strings.Contains(message.request.Message, waitID) || message.request.Handoff == nil || *message.request.Handoff || message.request.IdempotencyKey == "" {

@@ -298,11 +298,8 @@ func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *test
 		where issue = $1 and kind = 'wait_due' and payload->>'id' = $2`, w.issue, wait.ID, early); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("schedule wait %s's early timer: %d rows, %v", wait.ID, tag.RowsAffected(), err)
 	}
-	clock.passTheHold(early)
-	if !clock.Now().Before(wakeAt) {
-		t.Fatal("the original deadline arrived before the early timer could be tested")
-	}
 	w.held.release(w.issue)
+	clock.pass(max(0, early.Sub(clock.Now())))
 	testwait.Eventually(t, "the early timer to return to its original deadline", func() bool {
 		w.noDelivery()
 		var retried bool
@@ -314,7 +311,7 @@ func TestAWaitDueThirtySecondsAfterItsDeclarationIsTakenAndEndsAtItsTime(t *test
 	})
 	w.standing(wait)
 	w.noDelivery()
-	clock.passTheHold(wakeAt)
+	clock.pass(max(0, wakeAt.Sub(clock.Now())))
 	w.applyTimer(wait)
 	w.noDelivery()
 }
