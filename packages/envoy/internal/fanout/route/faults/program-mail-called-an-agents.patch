@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -26,7 +26,7 @@
+ // name as Dispatch's own delivery.
+ var publishersWithLanes = [...]string{
+ 	native.CopyPublisherLegionDaemon,
+-	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
++	native.CopyPublisherDispatch, native.CopyPublisherGithub,
+ 	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+ }
+ 

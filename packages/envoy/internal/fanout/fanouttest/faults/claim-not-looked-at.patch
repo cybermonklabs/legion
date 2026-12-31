@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
 --- a/packages/envoy/internal/fanout/fanouttest/harness.go
 +++ b/packages/envoy/internal/fanout/fanouttest/harness.go
-@@ -860,7 +860,6 @@
+@@ -863,7 +863,6 @@
  			s.rowSettles.Add(1)
  			rs.revision = revision
  		}

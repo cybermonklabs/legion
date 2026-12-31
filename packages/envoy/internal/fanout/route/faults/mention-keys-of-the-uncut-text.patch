@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -144,7 +144,7 @@
+@@ -154,7 +154,7 @@
  
  func (msg *mail) encode(kind, text string, item contracts.Envelope) ([]byte, error) {
  	body := msg.common

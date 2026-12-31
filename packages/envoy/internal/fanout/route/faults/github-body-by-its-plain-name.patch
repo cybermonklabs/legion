@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -154,7 +154,7 @@
+@@ -164,7 +164,7 @@
  }
  
  func withoutGithubBody(text []byte, item contracts.Envelope) ([]byte, error) {

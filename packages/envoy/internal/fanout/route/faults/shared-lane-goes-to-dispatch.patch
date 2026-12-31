@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -25,7 +25,6 @@
+ // before Dispatch, with which it shares the reports of GitHub's rate: a session shows a message under Dispatch's
+ // name as Dispatch's own delivery.
+ var publishersWithLanes = [...]string{
+-	native.CopyPublisherLegionDaemon,
+ 	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
+ 	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+ }

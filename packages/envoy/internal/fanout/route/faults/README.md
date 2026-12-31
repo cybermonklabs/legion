@@ -73,3 +73,6 @@ The form with no project goes once to the context of the list that counts; the p
 
 `unsafe-too-large-summary.patch` keeps a summary when another project's absence cannot be established.
 `TestTooLargeWordKeepsOnlyASafeSummary` must fail.
+
+`program-mail-called-an-agents.patch` takes the program's lanes from the list of publishers, and `shared-lane-goes-to-dispatch.patch` takes the daemon's.
+`TestPublisherOfEachSourcesLanes` must fail for each: mail on a program's lane then has an agent as its publisher, and a report of GitHub's rate has Dispatch.
