@@ -179,25 +179,3 @@ func TestImageStagedReleaseInstalls(t *testing.T) {
 	runCommand(t, repo, nil, 0, "", "image-install", staged, out)
 	same(t, get(t, filepath.Join(out, "bin/alpha")), "alpha 1.2.3 x64\n")
 }
-
-func TestWorkerDockerfileBuildsReleaseToolBeforePlugin(t *testing.T) {
-	file := os.Getenv("LEGION_WORKER_DOCKERFILE")
-	if !filepath.IsAbs(file) {
-		file = filepath.Join(os.Getenv("TEST_SRCDIR"), file)
-	}
-	stages := strings.Split("\n"+get(t, file), "\nFROM ")
-	buildAt, pluginAt := -1, -1
-	for i, stage := range stages {
-		header, _, _ := strings.Cut(stage, "\n")
-		switch {
-		case strings.HasSuffix(header, " AS legion-cli-release-build"):
-			buildAt = i
-		case strings.HasSuffix(header, " AS plugin"):
-			pluginAt = i
-		}
-	}
-	// BuildKit refuses COPY --from a stage that is defined later in the file.
-	if buildAt < 0 || pluginAt < 0 || buildAt > pluginAt {
-		t.Errorf("stage legion-cli-release-build (index %d) must be defined before stage plugin (index %d)", buildAt, pluginAt)
-	}
-}

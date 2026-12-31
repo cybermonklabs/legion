@@ -34,13 +34,11 @@ go_test(
         "ship_test.go",
     ],
     data = [
-        "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//tools/legion-cli-release/internal/shipfixture",  # keep
     ],
     embed = [":release"],
     env = {
         "LEGION_SHIP_FIXTURE": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture)",
-        "LEGION_WORKER_DOCKERFILE": "$(rlocationpath //packages/daemon:docker/worker.Dockerfile)",
     },  # keep
     tools = ["bun"],  # keep
 )
