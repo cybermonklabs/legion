@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/push"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,7 +22,7 @@ func (startup *startupState) startPush() func() {
 		CanonicalOrigin: startup.serverURL, ServedOrigins: startup.boot.ServedOrigins,
 		FormerOrigins: startup.boot.FormerOrigins, EndpointOrigins: settings.endpointOrigins,
 		Events: startup.wakes.pushEvents, Released: startup.wakes.pushReleased,
-		AskWaitsOn:   api.AskWaitsOn,
+		AskWaitsOn:   platform.AskWaitsOn,
 		WaitingPairs: pushWaitingPairs,
 	}
 	if browser, ok := startup.requestIdentity.(identity.CookieIdentity); ok && browser.Membership != nil {
@@ -54,7 +54,7 @@ func pushMembership(membership *identity.Membership) func(context.Context, strin
 }
 
 func pushWaitingPairs(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]push.WaitingPair, error) {
-	pairs, err := api.WaitingPairs(ctx, q, logins, now)
+	pairs, err := platform.WaitingPairs(ctx, q, logins, now)
 	if err != nil {
 		return nil, err
 	}
