@@ -1538,10 +1538,11 @@ answer. A pre-registration states seven things.
      only the files the file still holds, so from the moment the arm leaves the file its units load
      none of its files. Its `plan` is the one part that stays, since Legion reads each issue's
      group from the draw it recorded. So an issue of an arm whose `plan` is `default` still runs
-     the project's default steps. Legion takes from its owner only a version that changes nothing
-     but the text of its running task `default`. Take an arm out of the file only when the
-     experiment is over, and record the date if you do it sooner, because every unit of that arm
-     is unexposed to its files from then on.
+     the project's default steps, one of `owner-alone` is still done by its owner alone, and the
+     owner of either can change only the text of its work task: `implementer`, or `default` in a
+     plan moved into Dispatch from an earlier daemon's record. Take an arm out of the file only
+     when the experiment is over, and record the date if you do it sooner, because every unit of
+     that arm is unexposed to its files from then on.
 
 A template to copy:
 
@@ -2136,9 +2137,9 @@ Closing the terminal leaves the project without one, and the daemon logs
   `settings.projects.<KEY>.memory` for the block's experiment and
   `settings.projects.<KEY>.experiments` for the rest. An issue carries its tree's answer for a
   tree experiment and its own for an issue experiment, `drawnAt` is absent where no draw was
-  made, `plan` is the group the arm set at the draw (`owner` or `default`), which the issue keeps
-  whatever the file says later, and is absent where the arm set none, and the key itself is absent
-  from an issue no experiment holds an answer for. The three
+  made, `plan` is the group the arm set at the draw (`owner`, `default` or `owner-alone`), which
+  the issue keeps whatever the file says later, and is absent where the arm set none, and the key
+  itself is absent from an issue no experiment holds an answer for. The three
   fields the `memory` experiment fills — `memoryGroup` (`memory` or `none`), `memoryDrawMode`
   (the mode in force at the draw) and `memoryDrawnAt` — are still on every issue and answer
   exactly as they did, absent together where nothing was drawn for that tree. Read
