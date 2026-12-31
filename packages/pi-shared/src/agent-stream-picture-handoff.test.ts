@@ -180,8 +180,14 @@ test("a picture larger than 6 MiB skips the hold without evicting a smaller pict
   expect(await pictureDigest(stream, kept.cursor)).toBe(expectedDigest(1, size));
   expect(holdBytes(stream)).toBe(size);
 
-  commit(2, oversized);
-  await setImmediate();
+  const frozen = performance.now();
+  const now = spyOn(performance, "now").mockReturnValue(frozen);
+  try {
+    commit(2, oversized);
+    await setImmediate();
+  } finally {
+    now.mockRestore();
+  }
   const cursor = replayToolResult(stream, raw.toolCallId).result.images?.[0]?.cursor;
   if (cursor === undefined) throw new Error("the committed oversized picture was not listed");
   expect(await pictureDigest(stream, cursor)).toBe(expectedDigest(2, oversized));
