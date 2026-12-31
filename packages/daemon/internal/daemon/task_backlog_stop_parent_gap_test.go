@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -77,49 +78,57 @@ func TestBacklogStopAPersonsBacklogOfARootWhoseParentChangedDuringLostNoticesEnd
 }
 
 // The history read still takes a verified close that the gap holds before the stop, as where no parent
-// changed (native_parked_close_cursor_test.go holds the same without a parent change). The root has no
-// child: Dispatch refuses to close a parent over an open child (CLOSE_CHILD_OPEN).
+// changed, whether the parent changed before the close or after it (native_parked_close_cursor_test.go
+// holds the same without a parent change). The root has no child: Dispatch refuses to close a parent over
+// an open child (CLOSE_CHILD_OPEN).
 func TestBacklogStopARootWhoseParentChangedDuringLostNoticesTakesTheVerifiedCloseTheGapHoldsBeforeItsStop(t *testing.T) {
 	t.Parallel()
 	for _, route := range backlogStopParentGapRoutes {
-		t.Run(route.name, func(t *testing.T) {
-			t.Parallel()
-			type end struct {
-				view   backlogStopView
-				actor  string
-				closed bool
-			}
-			afterTheGap := func(gap func(*testing.T, *backlogStopRig)) func(*testing.T, *backlogStopRig) {
-				return func(t *testing.T, rig *backlogStopRig) {
-					gap(t, rig)
-					rig.client.move(t, backlogStopRoot, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)},
-						backlogStopTo(record.DoneStatus))
-					backlogStopRewriteNewest(t, rig, backlogStopRoot, map[string]any{
-						"close": map[string]any{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}})
-					rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
-					reopen := backlogStopRewriteNewest(t, rig, backlogStopRoot, map[string]any{"changed": []string{"status", "closed_at"}, "closed_at": nil})
-					route.take(t, rig, reopen)
-					rig.pass(t)
+		for _, afterTheClose := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/the parent changed after the close %t", route.name, afterTheClose), func(t *testing.T) {
+				t.Parallel()
+				type end struct {
+					view   backlogStopView
+					actor  string
+					closed bool
 				}
-			}
-			run := func(name string, gap func(*testing.T, *backlogStopRig)) end {
-				t.Helper()
-				var closed bool
-				view, actor := backlogStopPath(t, name, backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
-					afterTheGap(gap)(t, rig)
-					closed = readIssue(t, rig.w.pool, backlogStopRoot).ClosedOnChecksAt != nil
-				})
-				return end{view: view, actor: actor, closed: closed}
-			}
-			want := run("the control, a title changed and changed back in the gap", backlogStopRetitledAndBack)
-			if !want.closed || want.view.Phase == phase.Implementing {
-				t.Fatalf("after the control's gap, %s is at %+v with its verified close taken %t, want the close taken and the root out of the workflow: the control cannot fail",
-					backlogStopRoot, want.view, want.closed)
-			}
-			if got := run("a parent gained and lost in the gap", backlogStopParentGainedAndLost); got != want {
-				t.Fatalf("after the gap in which %s's parent changed, it is at %+v, want it as where no parent changed, %+v", backlogStopRoot, got, want)
-			}
-		})
+				withTheGap := func(gap func(*testing.T, *backlogStopRig)) func(*testing.T, *backlogStopRig) {
+					return func(t *testing.T, rig *backlogStopRig) {
+						if !afterTheClose {
+							gap(t, rig)
+						}
+						rig.client.move(t, backlogStopRoot, "status", dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(backlogStopRoot)},
+							backlogStopTo(record.DoneStatus))
+						backlogStopRewriteNewest(t, rig, backlogStopRoot, map[string]any{
+							"close": map[string]any{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}})
+						if afterTheClose {
+							gap(t, rig)
+						}
+						rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog"))
+						reopen := backlogStopRewriteNewest(t, rig, backlogStopRoot, map[string]any{"changed": []string{"status", "closed_at"}, "closed_at": nil})
+						route.take(t, rig, reopen)
+						rig.pass(t)
+					}
+				}
+				run := func(name string, gap func(*testing.T, *backlogStopRig)) end {
+					t.Helper()
+					var closed bool
+					view, actor := backlogStopPath(t, name, backlogStopRoot, true, func(t *testing.T, rig *backlogStopRig) {
+						withTheGap(gap)(t, rig)
+						closed = readIssue(t, rig.w.pool, backlogStopRoot).ClosedOnChecksAt != nil
+					})
+					return end{view: view, actor: actor, closed: closed}
+				}
+				want := run("the control, a title changed and changed back in the gap", backlogStopRetitledAndBack)
+				if !want.closed || want.view.Phase == phase.Implementing {
+					t.Fatalf("after the control's gap, %s is at %+v with its verified close taken %t, want the close taken and the root out of the workflow: the control cannot fail",
+						backlogStopRoot, want.view, want.closed)
+				}
+				if got := run("a parent gained and lost in the gap", backlogStopParentGainedAndLost); got != want {
+					t.Fatalf("after the gap in which %s's parent changed, it is at %+v, want it as where no parent changed, %+v", backlogStopRoot, got, want)
+				}
+			})
+		}
 	}
 }
 
