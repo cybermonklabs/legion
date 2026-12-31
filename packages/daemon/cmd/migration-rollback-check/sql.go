@@ -95,7 +95,9 @@ func tableOf(node *pgquery.RangeVar) relation {
 	return relation{schema: schema, table: node.GetRelname()}
 }
 
-func classifyMigration(sql string) (migration, error) {
+// classifyMigration classifies each statement of a migration. earlier names a refused statement of
+// an earlier migration in the candidate whose effect can last past that migration, or is "".
+func classifyMigration(sql, earlier string) (migration, error) {
 	parsed, err := pgquery.Parse(sql)
 	if err != nil {
 		return migration{}, fmt.Errorf("cannot parse migration SQL: %w\n%s", err, strings.TrimSpace(sql))
@@ -103,6 +105,12 @@ func classifyMigration(sql string) (migration, error) {
 	var result migration
 	var problems []error
 	temporaryTables := make(map[string]bool)
+	// The CHECK evaluator reads types and operators as PostgreSQL's built-in ones. A refused
+	// statement that a record accepts, other than CREATE TRIGGER, can change that: a SET of the
+	// search path, a DO block, a CREATE OPERATOR or CAST. A SET lasts only to the end of its
+	// migration, since the migration's session ends with DISCARD ALL; any other such statement can
+	// last into later migrations. A CHECK on an added column after one then refuses on its own.
+	unsettled := earlier
 	for _, statement := range parsed.GetStmts() {
 		stmt := statement.GetStmt()
 		if table := stmt.GetCreateStmt().GetRelation(); table != nil {
@@ -113,7 +121,8 @@ func classifyMigration(sql string) (migration, error) {
 		}
 		part, refusal := classifyStatement(stmt)
 		result.changes = append(result.changes, part.changes...)
-		if refusal == nil && len(part.indexes) == 0 {
+		checks := addedColumnChecks(stmt)
+		if refusal == nil && len(part.indexes) == 0 && (unsettled == "" || len(checks) == 0) {
 			continue
 		}
 		start := int(statement.GetStmtLocation())
@@ -124,12 +133,24 @@ func classifyMigration(sql string) (migration, error) {
 		if end < len(sql) && sql[end] == ';' {
 			end++
 		}
-		text := strings.TrimSpace(sql[start:end])
+		// PostgreSQL's scanner skips these bytes alone; other white space can be part of a token.
+		text := strings.Trim(sql[start:end], " \t\n\r\f\v")
+		finding := statementFinding(stmt, text)
+		if refusal == nil && unsettled != "" && len(checks) > 0 {
+			table := column{relation: tableOf(stmt.GetAlterTableStmt().GetRelation())}
+			result.changes = append(result.changes, columnChange{column: table, finding: finding,
+				risk: fmt.Sprintf("adds a CHECK constraint to %s after %s, which can change how PostgreSQL reads the CHECK", strings.Join(checks, ", "), unsettled)})
+		}
 		if refusal != nil {
-			finding := statementFinding(stmt, text)
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			problems = append(problems, problem)
 			result.refusals = append(result.refusals, statementRefusal{finding: finding, err: problem})
+			if stmt.GetCreateTrigStmt() == nil && unsettled == "" {
+				unsettled = "the refused statement " + finding
+			}
+			if stmt.GetCreateTrigStmt() == nil && stmt.GetVariableSetStmt() == nil && result.lasting == "" {
+				result.lasting = "the refused statement " + finding
+			}
 		}
 		for _, index := range part.indexes {
 			index.SQL = text
@@ -138,6 +159,26 @@ func classifyMigration(sql string) (migration, error) {
 		}
 	}
 	return result, errors.Join(problems...)
+}
+
+// addedColumnChecks names the columns that an ALTER TABLE adds with a CHECK constraint.
+func addedColumnChecks(stmt *pgquery.Node) []string {
+	alter := stmt.GetAlterTableStmt()
+	var columns []string
+	for _, command := range alter.GetCmds() {
+		cmd := command.GetAlterTableCmd()
+		def := cmd.GetDef().GetColumnDef()
+		if cmd.GetSubtype() != pgquery.AlterTableType_AT_AddColumn || def == nil {
+			continue
+		}
+		for _, node := range def.GetConstraints() {
+			if node.GetConstraint().GetContype() == pgquery.ConstrType_CONSTR_CHECK {
+				columns = append(columns, column{relation: tableOf(alter.GetRelation()), name: def.GetColname()}.String())
+				break
+			}
+		}
+	}
+	return columns
 }
 
 // statementFinding names a refused statement for a record: a trigger by its name and table, and any
@@ -151,8 +192,8 @@ func statementFinding(stmt *pgquery.Node, text string) string {
 	return fmt.Sprintf("%s sha256:%s", statementKind(stmt), hex.EncodeToString(sum[:]))
 }
 
-// statementKind is the SQL command of a statement, from the parse tree's node name: SET for
-// variable_set_stmt, DO for do_stmt, ALTER TABLE for alter_table_stmt.
+// statementKind is the syntax kind of a statement, from the parse tree's node name: SET for
+// variable_set_stmt (SET and RESET), DO for do_stmt, ALTER TABLE for alter_table_stmt.
 func statementKind(stmt *pgquery.Node) string {
 	message := stmt.ProtoReflect()
 	field := message.WhichOneof(message.Descriptor().Oneofs().ByName("node"))

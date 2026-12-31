@@ -47,8 +47,10 @@ type recordMatch struct {
 	open map[string]bool
 }
 
+// take accepts finding once if the record lists it. A change with no finding has nothing a record can
+// name, so an empty finding is never accepted, even from a record that lists one.
 func (r *recordMatch) take(finding string) bool {
-	if r == nil || !r.open[finding] {
+	if r == nil || finding == "" || !r.open[finding] {
 		return false
 	}
 	delete(r.open, finding)

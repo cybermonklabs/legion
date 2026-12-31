@@ -100,6 +100,7 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 	var indexes []indexCheck
 	var problems []error
 	var accepted strings.Builder
+	var lasting string
 	for filename := range strings.SplitSeq(string(bytes.TrimSuffix(paths, []byte{0})), "\x00") {
 		if filename == "" {
 			continue
@@ -108,7 +109,11 @@ func check(out io.Writer, previousRef, candidateRef string, replay bool) error {
 		if err != nil {
 			return err
 		}
-		part, err := classifyMigration(string(sql))
+		// git lists the paths in byte order: the order of new migrations' 14-digit versions, which Migrate applies in.
+		part, err := classifyMigration(string(sql), lasting)
+		if lasting == "" && part.lasting != "" {
+			lasting = part.lasting + " in " + filename
+		}
 		part.path = filename
 		part.record = recordFor(&accepted, filename, sql, previous)
 		if err != nil {
@@ -149,6 +154,9 @@ type migration struct {
 	changes  []columnChange
 	indexes  []indexCheck
 	refusals []statementRefusal
+	// lasting names the first refused statement, other than a CREATE TRIGGER or a SET, whose effect
+	// can last into later migrations.
+	lasting string
 }
 
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange) error {

@@ -139,15 +139,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It reports the migration and affected object, earlier query, or unsupported statement.
   A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
   printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
-  Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>`.
-  The text of a migration's first statement starts at the file's first byte, so its header comment is part of it.
+  Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
+  A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
   For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.
   Any other build, such as a test image of a branch that left main before the recorded migration, ignores such a record, since a record applies only to a file at its path with its SHA-256.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
   It accepts a CHECK on a column the migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
-  It decides comparisons, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT` over that column and number or text literals, for `smallint`, `integer`, `bigint` and `text` columns, with text compared for equality alone, and refuses any other CHECK on an added column.
+  It decides comparisons, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT` over that column and number or text literals, for `smallint`, `integer`, `bigint` and `text` columns, with text compared for equality alone and `= NULL` undecided, and refuses any other CHECK on an added column.
+  It decides with PostgreSQL's built-in types and operators, so it refuses a CHECK on an added column that comes after a refused statement other than a CREATE TRIGGER, earlier in the same migration or, unless that statement is a `SET`, in an earlier new migration: once a record accepts that statement, it can change how PostgreSQL reads the CHECK.
+  That refusal's finding is the `ALTER TABLE` statement's, so a record can accept it after an audit of the CHECK.
   It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
   For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
   It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.

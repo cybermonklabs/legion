@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,10 +20,13 @@ import (
 // text, or says why it cannot.
 //
 // The text decides it only with PostgreSQL's built-in types and comparison operators, as the
-// daemon's schema has them: its migrations create no operator, domain, collation or inherited
-// table, and the classifier refuses a new migration that would. A comparison with a NULL literal,
-// which transform_null_equals rewrites, and a text literal with a backslash, which
-// standard_conforming_strings reads, are undecided, so neither setting can change a result here.
+// daemon's schema has them: its migrations create no operator, cast, domain, collation or
+// inherited table, and the classifier refuses a statement that would. A CHECK after a refused
+// statement that a record accepts, which could change that, refuses on its own (classifyMigration).
+// Two settings can change how PostgreSQL reads a CHECK's text, and the parts they change are
+// undecided here: an = with a NULL operand, which transform_null_equals rewrites as IS NULL, and a
+// text literal with a backslash, which standard_conforming_strings reads. With that setting off, a
+// U&'' literal fails the migration itself, so it cannot reach a previous daemon's writes.
 
 type sqlTruth int
 
@@ -237,10 +241,21 @@ func literalValue(literal *pgquery.A_Const) (sqlValue, error) {
 		number := val.Ival.GetIval()
 		return sqlValue{family: "number", number: big.NewRat(int64(number), 1), shown: strconv.FormatInt(int64(number), 10)}, nil
 	case *pgquery.A_Const_Fval:
-		// PostgreSQL bounds numeric literals far below what big.Rat takes, so a long number or one
-		// with an exponent is undecided.
+		// PostgreSQL bounds numeric literals far below what big.Rat takes, so a long number or a
+		// decimal one with an exponent is undecided. A hexadecimal, octal or binary integer, which
+		// PostgreSQL keeps as text when it does not fit an integer, has no exponent.
 		text := val.Fval.GetFval()
-		if len(text) > 40 || strings.ContainsAny(text, "eE") {
+		if len(text) > 40 {
+			return sqlValue{}, undecided("it has the number " + text)
+		}
+		if digits := strings.TrimPrefix(text, "-"); len(digits) > 2 && digits[0] == '0' && strings.ContainsRune("xXoObB", rune(digits[1])) {
+			integer, ok := new(big.Int).SetString(text, 0)
+			if !ok {
+				return sqlValue{}, undecided("it has the number " + text)
+			}
+			return sqlValue{family: "number", number: new(big.Rat).SetInt(integer), shown: text}, nil
+		}
+		if strings.ContainsAny(text, "eE") {
 			return sqlValue{}, undecided("it has the number " + text)
 		}
 		number, ok := new(big.Rat).SetString(text)
@@ -332,6 +347,9 @@ func (e addedColumnCheck) aExpr(expr *pgquery.A_Expr) (sqlTruth, error) {
 		if err != nil {
 			return truthUnknown, err
 		}
+		if operator == "=" && (left.family == "" || value.family == "") {
+			return truthUnknown, undecided("it compares with = NULL, which transform_null_equals can rewrite as IS NULL")
+		}
 		return compare(left, operator, value)
 	case kind == pgquery.A_Expr_Kind_AEXPR_IN && (operator == "=" || operator == "<>") && len(right) > 0:
 		var parts []sqlTruth
@@ -373,25 +391,27 @@ func (e addedColumnCheck) value(node *pgquery.Node) (sqlValue, error) {
 	return sqlValue{}, describe(node)
 }
 
-// compare applies a built-in comparison, which is strict: the column's NULL gives unknown. Text
-// compares for equality alone, since its order depends on the collation.
+// compare applies a built-in comparison, which is strict: a NULL operand gives unknown. A NULL
+// literal takes the other operand's type. Text compares for equality alone, since its order
+// depends on the collation.
 func compare(left sqlValue, operator string, right sqlValue) (sqlTruth, error) {
-	if left.family == "" || right.family == "" {
-		return truthUnknown, undecided("it compares with a NULL literal, which transform_null_equals can rewrite")
+	if !slices.Contains([]string{"=", "<>", "<", "<=", ">", ">="}, operator) {
+		return truthUnknown, undecided("it has the operator " + operator)
 	}
-	if left.family != right.family {
+	if left.family != "" && right.family != "" && left.family != right.family {
 		return truthUnknown, undecided(fmt.Sprintf("it compares a %s with a %s", left.family, right.family))
 	}
 	text := left.family == "text" || right.family == "text"
 	if text && operator != "=" && operator != "<>" {
 		return truthUnknown, undecided("it orders text, which depends on the collation")
 	}
+	if left.null || right.null {
+		return truthUnknown, nil
+	}
 	var order int
-	switch {
-	case left.null || right.null:
-	case text:
+	if text {
 		order = strings.Compare(left.text, right.text)
-	default:
+	} else {
 		order = left.number.Cmp(right.number)
 	}
 	var result bool
@@ -408,11 +428,6 @@ func compare(left sqlValue, operator string, right sqlValue) (sqlTruth, error) {
 		result = order > 0
 	case ">=":
 		result = order >= 0
-	default:
-		return truthUnknown, undecided("it has the operator " + operator)
-	}
-	if left.null || right.null {
-		return truthUnknown, nil
 	}
 	return truthOf(result), nil
 }
