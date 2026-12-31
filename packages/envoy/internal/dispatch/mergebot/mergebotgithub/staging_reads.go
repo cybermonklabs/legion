@@ -95,7 +95,7 @@ func (r Reads) ChecksAt(ctx context.Context, repo, sha string, names []string) (
 	}
 	newest := map[key]held{}
 	for _, run := range listed {
-		k := key{run.GetName(), run.GetApp().GetID()}
+		k := key{run.GetName(), 0}
 		if !slices.Contains(names, k.name) {
 			continue
 		}
