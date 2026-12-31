@@ -743,6 +743,55 @@ func TestADeregistrationWritesOverACutRestartsMarkOnlyWhileTheMarkStands(t *test
 	}
 }
 
+func TestADeregistrationReadsTheRecordAgainOnceWhereALaterMarkCameFirst(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, session string
+		marks         int
+	}{
+		{"a later mark before its first write", "ses_deregistered_under_one_later_mark", 1},
+		{"a later mark before each write", "ses_deregistered_under_later_marks", 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, cut, filters, held := heldRestartSession(t, row.session)
+			restartWhoseCreateFails(t, cut, row.session, filters)
+			ctx := testwait.Context(t)
+			name, _ := SessionConsumerName(row.session)
+			marking, next := anotherListener(t), anotherListener(t)
+			var writes int
+			var marked error
+			next.pendingMu.Lock()
+			next.recordFault = func(string) error {
+				writes++
+				switch {
+				case writes > 2:
+					return errors.New("a third write of the deregistration's record")
+				case writes <= row.marks:
+					_, marked = marking.recordRestartFloor(ctx, row.session, name, held, nil, false, "")
+					return marked
+				}
+				return nil
+			}
+			next.pendingMu.Unlock()
+			deleted, err := next.Delete(ctx, row.session, nil)
+			if marked != nil {
+				t.Fatalf("control: another restart marks the record at floor %d: %v", held, marked)
+			}
+			record := lastResumeRecord(t, owner, row.session)
+			if row.marks == 1 {
+				if err != nil || deleted.Floor != held || record.Floor != held || record.Restart != "" {
+					t.Fatalf("the deregistration after a later mark at floor %d = %+v, %v, record %+v; want that floor written over the later mark", held, deleted, err, record)
+				}
+				return
+			}
+			if !preconditionLost(err) || writes != 2 || record.Restart == "" {
+				t.Fatalf("the deregistration under a later mark at each write = %+v, %v after %d writes, record %+v; want a lost precondition after 2 writes and the last mark left", deleted, err, writes, record)
+			}
+		})
+	}
+}
+
 func clusterSessionConsumers(t *testing.T, cluster *testnats.Cluster) (*Client, *SessionConsumers) {
 	t.Helper()
 	owner := startOnCluster(t, cluster, answered(t, WithReplicas(3))...)
