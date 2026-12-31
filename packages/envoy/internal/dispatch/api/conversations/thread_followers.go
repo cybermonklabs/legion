@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ThreadRootOf(ctx context.Context, q core.Queryer, commentID string) (root, askID string, err error) {
@@ -104,7 +105,7 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
+	routing.WriteJSON(w, http.StatusOK, commentThreadFollowers{Followers: followers})
 }
 
 const commentIssueReachQuery = `

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const readWalkRuleRefusal = "the caller rule's own refusal"
@@ -90,9 +91,9 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 		name := route.Method + " " + route.Pattern
 		read := testserver.DeclaredClass(route)
 		switch {
-		case read.Writes != core.ReadWritesNothingForTest:
+		case read.Writes != routing.ReadWritesNothing:
 			return contracts.DispatchReadOnlyToken
-		case token.Cut != "" && read.AsOf != core.AsOfAnswersForTest && name != access.AsOfCallerRowForTest && name != api.AsOfCallerV2RowForTest &&
+		case token.Cut != "" && read.AsOf != routing.AsOfAnswers && name != access.AsOfCallerRowForTest && name != api.AsOfCallerV2RowForTest &&
 			name != api.AsOfMemberReadsRowForTest && name != api.AsOfMemberReadsV2RowForTest:
 			return contracts.DispatchAsOfTokenNotServed
 		case read.RefuseReadOnly:
@@ -105,25 +106,25 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 		}
 	}
 	switch route.Caller.Kind {
-	case core.CallerBrowserForTest, core.CallerBrowserSignInForTest, core.CallerPrivacyStoreForTest, core.CallerProjectRepositoryReaderForTest, core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest:
+	case routing.CallerBrowser, routing.CallerBrowserSignIn, routing.CallerPrivacyStore, routing.CallerProjectRepositoryReader, routing.CallerExclusionRosterReader, routing.CallerAccessAccount, routing.CallerAdmin, routing.CallerAdminApprove:
 		return readWalkRuleRefusal
-	case core.CallerServiceAloneForTest:
+	case routing.CallerServiceAlone:
 		if !token.ServesCoveredRepositories {
 			return readWalkRuleRefusal
 		}
-	case core.CallerUnscopedForTest:
+	case routing.CallerUnscoped:
 		if !token.Personal && token.Actor.Project != nil && *token.Actor.Project != "" {
 			return readWalkRuleRefusal
 		}
-	case core.CallerReportSessionForTest, core.CallerReportDaemonForTest:
+	case routing.CallerReportSession, routing.CallerReportDaemon:
 		if token.Personal {
 			return readWalkNoSession
 		}
-		if route.Caller.Kind == core.CallerReportDaemonForTest {
+		if route.Caller.Kind == routing.CallerReportDaemon {
 			// The walk's narrowed broker tokens lack the daemon's legion-status scope.
 			return readWalkRuleRefusal
 		}
-	case core.CallerNamedSessionForTest:
+	case routing.CallerNamedSession:
 		if !token.Personal {
 			return readWalkRuleRefusal
 		}
@@ -320,13 +321,13 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 		why string
 		routeChange
 	}{
-		{"a GET route stating no class", routeChange{unclassed, func(route *core.RouteDeclForTest) { route.Read = core.ReadEntryForTest{} }}},
-		{"a class that is no class", routeChange{unknown, func(route *core.RouteDeclForTest) { route.Read.Writes = api.ReadWritesForTest(99) }}},
+		{"a GET route stating no class", routeChange{unclassed, func(route *core.RouteDeclForTest) { route.Read = routing.Read{} }}},
+		{"a class that is no class", routeChange{unknown, func(route *core.RouteDeclForTest) { route.Read.Writes = routing.ReadWrites(99) }}},
 		{"a GET that writes with no WriteNote", routeChange{unnoted, func(route *core.RouteDeclForTest) {
-			route.Read = core.ReadEntryForTest{Writes: core.ReadWritesStateForTest, AsOf: core.AsOfNoHistoryForTest}
+			route.Read = routing.Read{Writes: routing.ReadWritesState, AsOf: routing.AsOfNoHistory}
 		}}},
 		{"a write stating a class", routeChange{write, func(route *core.RouteDeclForTest) {
-			route.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest}
+			route.Read = routing.Read{Writes: routing.ReadWritesNothing}
 		}}},
 	}
 	refused := func(t *testing.T, refusal, route string) {

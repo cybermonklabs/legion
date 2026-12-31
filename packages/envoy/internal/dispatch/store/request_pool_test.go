@@ -15,9 +15,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/poolguard"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 )
 
-const probeRule OwnerRule = "a rule of this test"
+const probeRule ownerrule.Rule = "a rule of this test"
 const probeRows = `select coalesce(array_agg(id order by id), '{}') from rls_probe`
 
 func openRequestProbe(t *testing.T) (*Store, *Pool) {

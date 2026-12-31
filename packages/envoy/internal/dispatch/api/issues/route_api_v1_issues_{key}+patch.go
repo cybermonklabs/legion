@@ -8,13 +8,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/issues/{key}",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: fmt.Sprintf("Update title (over %d characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, rank, assignee (the email of a person who has signed in, or null), repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue), advances, or components ({mode: inherit|explicit|none, ids, reason}; allowed on a closed issue). "+
 		core.LimitedAssigneeDescription+
 		issueFoldDescription+
@@ -77,13 +78,13 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).patchIssue(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
-	WriteClass: core.ScopeProjectForAPI,
+	WriteClass: routing.ScopeProject,
 	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
 		return issueAdmissionReplay((&Server{Server: apiMoveServer}).Server)
 	},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
-		Refusals: []core.RouteAnswer{
+		Refusals: []routing.StatusBody{
 			// over an open child of another project (refuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},

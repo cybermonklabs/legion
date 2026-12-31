@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/comments/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodDelete, Pattern: "/comments/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Delete a comment {actor?}: its author alone (403 NOT_AUTHOR). A session names itself in actor " +
 			"where its credential proves none; a person's own credential - a browser cookie, or a personal token " +
 			"holding the person scope - is that person and names nothing. The comment keeps its row and its place in " +
@@ -30,13 +31,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"no comment has and, before every rule above, for a comment the caller may not read: one of a project it " +
 			"does not read, or of an agent's conversation that the conversation's rule does not let it read.",
 		Handler:  (&Server{Server: s}).deleteCommentV2,
-		Resource: "comments", Kind: core.KindItemForAPI, Key: "{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Resource: "comments", Kind: routing.KindItem, Key: "{id}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: model.Comment{},
-			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.EditLostError{}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, HidesRow: missingCommentV2,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, HidesRow: missingCommentV2,
 		IDs: v2CommentIDs(),
 		Reread: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 string, arg3 int, arg4 []byte) {
 			(&Server{Server: apiMoveServer}).rereadDeletedComment(arg0, arg1, arg2, arg3, arg4)
@@ -45,6 +46,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, core.NotAuthorRefusal, core.PostDeletedRefusal, deleteRacedSendRefusal,
 			core.EditLostRefusal, core.DocumentPastSizeBoundRefusal,
 		)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

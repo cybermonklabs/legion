@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/messages/{id}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/messages/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/messages/{id}"),
 		Description: "Read the conversation a message belongs to, by the id of any message in it, issue-less or not: " +
 			"the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to " +
@@ -27,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two " +
 			"or more do). 404 MESSAGE_NOT_FOUND for an id no message has.",
 		Handler:  (&Server{Server: s}).getMessageV2,
-		Resource: "messages", Kind: core.KindItemForAPI, Key: "{id}",
+		Resource: "messages", Kind: routing.KindItem, Key: "{id}",
 		Query: messageReadV2Query{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: messageReadV2{}},
 		IDs:   v2MessageIDs(),
@@ -35,6 +36,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.MessageMissingRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal,
 			core.ActingSessionMismatchRefusal, core.EnvoyUnreachableRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

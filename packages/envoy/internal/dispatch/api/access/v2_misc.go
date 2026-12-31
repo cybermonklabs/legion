@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type agentsV2Query struct {
@@ -20,7 +21,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(rows, query.SessionListQuery, func(row core.AgentResponse) string { return row.SessionID }))
+	routing.WriteJSON(w, http.StatusOK, core.SessionPage(rows, query.SessionListQuery, func(row core.AgentResponse) string { return row.SessionID }))
 }
 
 type usersV2Query struct {
@@ -33,5 +34,5 @@ func (s *Server) listUsersV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(users, core.V2Query[usersV2Query](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(users, core.V2Query[usersV2Query](r).PageQuery))
 }

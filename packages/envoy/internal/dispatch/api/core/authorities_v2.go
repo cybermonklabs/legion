@@ -14,7 +14,7 @@ import (
 
 var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()
 
-func BodyTypes(body RequestBodyForAPI) []reflect.Type {
+func BodyTypes(body routing.RequestBody) []reflect.Type {
 	var types []reflect.Type
 	for _, typ := range append(slices.Collect(maps.Values(body.Arms)), reflect.TypeOf(body.Type)) {
 		if typ != nil {
@@ -24,8 +24,10 @@ func BodyTypes(body RequestBodyForAPI) []reflect.Type {
 	return types
 }
 
-func AddressesSessions(body RequestBodyForAPI) bool {
-	return slices.ContainsFunc(BodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
+func AddressesSessions(body routing.RequestBody) bool {
+	return slices.ContainsFunc(BodyTypes(body), func(typ reflect.Type) bool {
+		return typ.Implements(sessionAddressingType) || reflect.PointerTo(typ).Implements(sessionAddressingType)
+	})
 }
 
 func MemberValue(raw json.RawMessage) string {
@@ -36,18 +38,3 @@ func MemberValue(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-// String names what the rule holds a request to, for its refusal: `state answered`, `the member
-// asked_of`, `waiting_on=me`.
-func (rule AuthorityRule) String() string {
-	switch {
-	case rule.Where.In == PartQuery && rule.Absent:
-		return "a read with no " + rule.Where.Name
-	case rule.Where.In == PartQuery && rule.Value != "":
-		return rule.Where.Name + "=" + rule.Value
-	case rule.Where.In == PartQuery:
-		return "the query key " + rule.Where.Name
-	case rule.Value != "":
-		return rule.Where.Name + " " + rule.Value
-	}
-	return "the member " + rule.Where.Name
-}
