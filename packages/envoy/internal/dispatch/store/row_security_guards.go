@@ -88,7 +88,11 @@ func (l RowSecurityList) copiedSourcesReadyFrom(name string, read *stampSourceCa
 		ready = "(" + ready + ") and (" + goingEvidenceSourcePresent(l, name, read) + ")"
 	}
 	if slices.Contains(goingRunRecords, name) {
-		run, noted := l[name].Parents[0], fmt.Sprintf("p.shape >= %d", GoingRunShapeWithSources)
+		shape := l[name].shapeWithSources
+		if shape == 0 {
+			shape = GoingRunShapeWithSources
+		}
+		run, noted := l[name].Parents[0], fmt.Sprintf("p.shape >= %d", shape)
 		if read != nil {
 			noted = read.exists(run, noted)
 		} else {
