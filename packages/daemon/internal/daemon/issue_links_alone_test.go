@@ -1,11 +1,13 @@
 package daemon
 
 import (
+	"context"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const aloneLinkURL = "https://github.com/acme/widgets/pull/8"
@@ -152,4 +154,65 @@ func TestAnOlderEventOfAnotherIssueLeavesTheLinkWithTheIssueDispatchShowsItOn(t 
 	payOwedIssueReads(t, rig)
 	requireAloneLinks(t, rig, b, 1, "after B's link event and then A's two older events")
 	requireAloneLinks(t, rig, a, 0, "after B's link event and then A's two older events")
+}
+
+type pausedLinkRead struct {
+	*droppingTaskDispatch
+	event  intake.DispatchIssue
+	read   chan dispatch.Issue
+	resume chan struct{}
+}
+
+func (d *pausedLinkRead) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	row, err := d.droppingTaskDispatch.IssueRow(ctx, key)
+	if err != nil || key != d.event.Key || row.LastSeq != d.event.Seq {
+		return row, err
+	}
+	select {
+	case d.read <- row:
+	case <-ctx.Done():
+		return dispatch.Issue{}, ctx.Err()
+	}
+	select {
+	case <-d.resume:
+		return row, nil
+	case <-ctx.Done():
+		return dispatch.Issue{}, ctx.Err()
+	}
+}
+
+func TestAReadInFlightLeavesALinkWithItsNewOwner(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	a, b := reconcileRunning, reconcileWaiting
+	for range 4 {
+		rig.client.move(t, b, "title", func(*dispatch.IssueSummary) {})
+	}
+	old := rig.client.linkPullRequest(t, a, aloneLinkURL)
+	wrapped := &pausedLinkRead{
+		droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch),
+		event:                old, read: make(chan dispatch.Issue, 1), resume: make(chan struct{}),
+	}
+	rig.w.dispatch = wrapped
+	rig.w.taskIssues.client = wrapped
+	done := make(chan error, 1)
+	hint := intake.IssueHint{Issue: a, Revision: old.Seq, Event: 1000 + old.Seq, Kind: "issue.updated", Links: true}
+	if !rig.w.taskIssues.offer(t.Context(), hint, func(err error) { done <- err }) {
+		t.Fatal("the issue worker refused the first owner's event")
+	}
+	row := testwait.Receive(t, "the first owner's Dispatch read", wrapped.read)
+	if len(row.Links) != 1 || row.Links[0].URL != aloneLinkURL {
+		t.Fatalf("the first owner's read shows %v, want the link before it moves", row.Links)
+	}
+	hideAloneLinks(rig, a)
+	rig.client.move(t, a, "external_links", func(*dispatch.IssueSummary) {})
+	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, b, aloneLinkURL))
+	want := linkedPull{Repo: "acme/widgets", Number: 8}
+	linked(t, rig, b, "the new owner's event while the old read is paused", want)
+	close(wrapped.resume)
+	if err := testwait.Receive(t, "the first owner's event to finish", done); err != nil {
+		t.Fatalf("the first owner's event: %v", err)
+	}
+	linked(t, rig, b, "the first owner's delayed read", want)
+	linkedAll(t, rig, a, "the first owner's delayed read")
 }
