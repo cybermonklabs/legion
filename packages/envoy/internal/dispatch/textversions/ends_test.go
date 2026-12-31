@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"strconv"
 	"testing"
 	"time"
 
@@ -89,12 +90,12 @@ func wrongEndsOf(t *testing.T, database *store.Store, id string) (count int) {
 	return count
 }
 
-func versionRowsReadAndWritten(t *testing.T, tx pgx.Tx, insert func()) (read, written int) {
+func rowsReadAndWritten(t *testing.T, tx pgx.Tx, table string, insert func()) (read, written int) {
 	t.Helper()
 	counts := func() (read, written int) {
 		t.Helper()
 		if err := tx.QueryRow(t.Context(), `select coalesce(sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0)), 0), coalesce(sum(n_tup_upd), 0)
-			from pg_stat_xact_user_tables where relid = 'search_text_versions'::regclass`).Scan(&read, &written); err != nil {
+			from pg_stat_xact_user_tables where relid = $1::regclass`, table).Scan(&read, &written); err != nil {
 			t.Fatal(err)
 		}
 		return read, written
@@ -243,7 +244,7 @@ func TestAVersionInsertedBesideTheFirstWriteLeavesEachEndRight(t *testing.T) {
 		if version.again {
 			statement += insertAgainSQL
 		}
-		_, ends := versionRowsReadAndWritten(t, tx, func() {
+		_, ends := rowsReadAndWritten(t, tx, "search_text_versions", func() {
 			tag, err := tx.Exec(t.Context(), statement, []string{"issue"}, []string{item}, []int{version.seq}, []int{version.minute})
 			if err != nil || (tag.RowsAffected() == 0) != version.again {
 				t.Fatalf("%s, item %s: the insert wrote %d rows, %v", version.name, state, tag.RowsAffected(), err)
@@ -313,7 +314,7 @@ func TestAnInsertReadsAsManyVersionsOfALargeItemAsOfASmallOne(t *testing.T) {
 		var reads []int
 		for _, size := range []int{400, 1400} {
 			tx, _ := textversionstest.BeginTransaction(t, database)
-			read, written := versionRowsReadAndWritten(t, tx, func() {
+			read, written := rowsReadAndWritten(t, tx, "search_text_versions", func() {
 				if err := insertVersion(t.Context(), tx, "issue", fmt.Sprint(name, size), size+1, size); err != nil {
 					t.Fatal(err)
 				}
@@ -332,6 +333,61 @@ func TestAnInsertReadsAsManyVersionsOfALargeItemAsOfASmallOne(t *testing.T) {
 	}
 }
 
+func TestTheWriteOfAnEndPassesNoPlannerSettingOn(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const comments = 2000
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('PLAN', 'Plans', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank) values ('PLAN-1', 'PLAN', 1, 'Plans', '{"kind":"user","id":"alice"}', 'a')`,
+		`alter table comments disable trigger user`,
+		`insert into comments (issue_key, author, body) select 'PLAN-1', '{"kind":"user","id":"alice"}', 'text ' || n from generate_series(1, ` + strconv.Itoa(comments) + `) n`,
+		`alter table comments enable trigger user`,
+		`analyze comments`,
+		`create table settings_seen (name text)`,
+		`create function settings_beside() returns trigger language plpgsql as $$ begin
+			insert into settings_seen select s.name from pg_settings s where s.name like 'enable\_%' and s.setting <> s.reset_val; return null; end $$`,
+		`create trigger settings_beside after update on search_text_versions for each row execute function settings_beside()`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%.80s: %v", statement, err)
+		}
+	}
+	tx, _ := textversionstest.BeginTransaction(t, database)
+	var comment string
+	if err := tx.QueryRow(t.Context(), `select id::text from comments order by id desc limit 1`).Scan(&comment); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertVersion(t.Context(), tx, "comment", comment, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	read, _ := rowsReadAndWritten(t, tx, "comments", func() {
+		if _, written := rowsReadAndWritten(t, tx, "search_text_versions", func() {
+			if err := insertVersion(t.Context(), tx, "comment", comment, 2, 2); err != nil {
+				t.Fatal(err)
+			}
+		}); written != 1 {
+			t.Errorf("the insert of a second version wrote %d ends, want one", written)
+		}
+	})
+	const most = 10
+	if read == 0 || read > most {
+		t.Errorf("the insert of a comment's second version read %d of the %d comments, want at least one and at most %d", read, comments, most)
+	}
+	var unfilled bool
+	var settings []string
+	if err := tx.QueryRow(t.Context(), `select (select bool_or(subject_project is null) from search_text_versions where id = $1), (select array_agg(name) from settings_seen)`, comment).
+		Scan(&unfilled, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if !unfilled {
+		t.Error("each version of the comment has its project, so row security looks for none")
+	}
+	if len(settings) != 0 {
+		t.Errorf("what the write of an end starts runs under %v, want none", settings)
+	}
+}
+
 func TestAnInsertOfSeveralVersionsWritesEachRowOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -341,7 +397,7 @@ func TestAnInsertOfSeveralVersionsWritesEachRowOnce(t *testing.T) {
 			StartedAt: time.Date(2026, 11, 1, 10, int(seq), 0, 0, time.UTC), Body: fmt.Sprint("version ", seq), BodyFrom: "event"})
 	}
 	tx, _ := textversionstest.BeginTransaction(t, database)
-	_, written := versionRowsReadAndWritten(t, tx, func() {
+	_, written := rowsReadAndWritten(t, tx, "search_text_versions", func() {
 		if err := insertVersions(t.Context(), tx, versionReadsOf(versions.HeadForm), several, false); err != nil {
 			t.Fatal(err)
 		}
