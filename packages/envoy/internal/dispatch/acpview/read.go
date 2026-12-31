@@ -306,7 +306,9 @@ func (c *client) wasTakenBack(raw json.RawMessage) bool {
 		return false
 	}
 	l, _ := readLine(raw)
-	return slices.ContainsFunc(c.takenBack, func(back line) bool { return l.number >= back.update.Meta.From && l.number < back.number })
+	return slices.ContainsFunc(c.takenBack, func(back line) bool {
+		return l.session == back.session && l.number >= back.update.Meta.From && l.number < back.number
+	})
 }
 
 func goneUntil(err error) (first int64) {

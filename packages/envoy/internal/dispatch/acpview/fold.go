@@ -84,6 +84,13 @@ type logID struct {
 	takenBack int64
 }
 
+func (l logID) nameFor(session string) string {
+	if l.takenBack == 0 || session != "" && session != l.root {
+		return l.name
+	}
+	return fmt.Sprintf("%s~%d", l.name, l.takenBack)
+}
+
 type row struct {
 	id         string
 	first      int64

@@ -283,7 +283,7 @@ func (f *fold) shownRow(r *row, limit int) messageFrame {
 
 func (f *fold) pictures(pictures []picture) (shown []shownPicture, omitted int) {
 	for _, p := range pictures {
-		cursor := place{log: f.log.name, line: p.line, picture: p.index, session: f.session}.cursor()
+		cursor := place{log: f.log.nameFor(f.session), line: p.line, picture: p.index, session: f.session}.cursor()
 		if len(shown) == contracts.AgentStreamImages || cursor == "" || p.mimeType == "" || len(p.mimeType) > contracts.AgentStreamImageTypeChars {
 			omitted++
 			continue

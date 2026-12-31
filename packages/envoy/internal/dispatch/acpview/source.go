@@ -295,7 +295,7 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 		answer.Supported = new(bool)
 		return agentstream.Frame(encode(answer)), nil
 	}
-	if at.log != c.log.name {
+	if at.log != c.log.nameFor(at.session) {
 		return nil, fmt.Errorf("the program started again since this place was given: %w", agentstream.ErrNoResponder)
 	}
 	if at.picture != noPicture {
@@ -310,7 +310,7 @@ func (s *Source) history(ctx context.Context, c *client, sessionID string, at pl
 	}
 	answer.Frames = append(answer.Frames, read.frames...)
 	if !read.start {
-		answer.Earlier = read.earlier(c.log.name, at.session)
+		answer.Earlier = read.earlier(at.log, at.session)
 	} else if read.before > 1 && at.session == "" {
 		answer.Supported = new(bool)
 	}
@@ -420,9 +420,6 @@ func (c *client) attach(ctx context.Context, writer string) error {
 			c.takenBack = append(c.takenBack, l)
 			c.log.takenBack = max(c.log.takenBack, l.number)
 		}
-	}
-	if c.log.takenBack != 0 {
-		c.log.name += fmt.Sprintf("~%d", c.log.takenBack)
 	}
 	return nil
 }
@@ -785,10 +782,10 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 	shown := f.page(v.source.rows, size)
 	whole := replay{
 		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Seq: f.head("", f.last).Seq, Frames: slices.Concat(shown.frames, state),
-		Conversation: conversationFrame{f.head("conversation", f.log.takenBack), "log:" + f.log.name},
+		Conversation: conversationFrame{f.head("conversation", f.log.takenBack), "log:" + f.log.nameFor("")},
 	}
 	if !shown.start {
-		whole.Earlier = encode(shown.earlier(f.log.name, ""))
+		whole.Earlier = encode(shown.earlier(f.log.nameFor(""), ""))
 	} else if shown.before <= 1 {
 		whole.Earlier = json.RawMessage("null")
 	}

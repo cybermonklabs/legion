@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +140,67 @@ func TestAPageThatWasAwayWhileAMessageWasTakenBack(t *testing.T) {
 	got.startsAgain(watch(t, source).replay()).want(onlyTheFirstTurn)
 	if got.state["turn"]["running"] != false {
 		t.Errorf("after the page came back its turn is %v, want none that runs", got.state["turn"])
+	}
+}
+
+func kidRuns(l *launcher) {
+	l.say(programSession, `{"sessionUpdate":"subagent_update","sessionId":"kid","title":"Count","state":{"state":"running"}}`)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.state = append(l.state, l.lines[len(l.lines)-1])
+}
+
+func (s *screen) kid() map[string]any {
+	kids, _ := s.state["subagents"]["subagents"].([]any)
+	if len(kids) == 0 {
+		return nil
+	}
+	return kids[0].(map[string]any)
+}
+
+func TestATakingBackLeavesTheConversationOfASubagentAsItIs(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	firstTurn(l)
+	kidRuns(l)
+	l.say("kid", person("k-1", "Count."), said("k-2", "One."))
+	source := newSource(t, l, agentstream.NewMemory())
+	source.rows = 1
+	listed := func() string {
+		v := watch(t, source)
+		defer v.stop()
+		place, _ := newScreen(t).apply(v.replay().Frames).kid()["transcriptCursor"].(string)
+		return place
+	}
+	newest := listed()
+	_, earlier := page(t, source, newest)
+	l.say(programSession, turnStarted("t2"), person("m-2", "Second"))
+	l.say("kid", person("k-3", "Go on."), said("k-4", "Two."))
+	l.say(programSession, turnEnded("t2", "cancelled"))
+	transcript := func(place string) string {
+		got := newScreen(t)
+		for place != "" {
+			var frames []json.RawMessage
+			frames, place = page(t, source, place)
+			got.apply(frames)
+		}
+		return got.text()
+	}
+	all, first := transcript(newest), transcript(earlier)
+	if !strings.Contains(all, "Two.") || !strings.Contains(first, "Count.") {
+		t.Fatalf("before the taking back the conversation is\n%s\nand its earlier part\n%s", all, first)
+	}
+	for _, from := range []int{10, 6} {
+		l.takesBack(from)
+		if got := listed(); got != newest {
+			t.Errorf("after the taking back from line %d the list has the place %q, want %q as before", from, got, newest)
+		}
+		if got := transcript(newest); got != all {
+			t.Errorf("after the taking back from line %d the conversation is\n%s\nwant\n%s", from, got, all)
+		}
+		if got := transcript(earlier); got != first {
+			t.Errorf("after the taking back from line %d the earlier part is\n%s\nwant\n%s", from, got, first)
+		}
 	}
 }
 
