@@ -305,6 +305,9 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 	}
 	world.placeSession(t, callerSentSession, apitest.DriveProject)
 	world.equip(t, service, iap)
+	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
+	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
 	return world
 }
 
