@@ -59,6 +59,11 @@ func TestAListIsReadToItsLastPage(t *testing.T) {
 
 func TestEachReaderRefusesAListThatIsNotWhole(t *testing.T) {
 	t.Parallel()
+	const (
+		served   = 2
+		eventLog = "replay-fetch's event log"
+		longer   = "longer than its total"
+	)
 	fetcher := func(t *testing.T, a *api) *replayFetcher {
 		return &replayFetcher{api: a, raw: t.TempDir(), conc: 1, lg: log.New(io.Discard, "", 0)}
 	}
@@ -83,12 +88,14 @@ func TestEachReaderRefusesAListThatIsNotWhole(t *testing.T) {
 			_, err := fetcher(t, a).wholeList(t.Context(), "/api/v2/issues", "/api/v2/issues?project=PRJ&")
 			return err
 		},
-		"replay-fetch's event log": func(t *testing.T, a *api, _ string) error {
-			_, err := fetcher(t, a).fetchLog(t.Context(), "PRJ-1", 1, time.Now())
+		eventLog: func(t *testing.T, a *api, _ string) error {
+			lg, err := fetcher(t, a).fetchLog(t.Context(), "PRJ-1", 1, time.Now())
+			if err == nil && len(lg.Events) != served {
+				t.Errorf("the log holds %d events, want the %d served", len(lg.Events), served)
+			}
 			return err
 		},
 	}
-	const served = 2
 	for _, list := range []struct {
 		name  string
 		total any
@@ -97,7 +104,7 @@ func TestEachReaderRefusesAListThatIsNotWhole(t *testing.T) {
 	}{
 		{"whole", served, true, ""},
 		{"shorter than its total", served + 1, true, "2 of its 3 rows|kept changing"},
-		{"longer than its total", served - 1, true, "2 of its 1 rows|kept changing"},
+		{longer, served - 1, true, "2 of its 1 rows|kept changing"},
 		{"without a total", nil, true, "no items and total"},
 		{"without items", 0, false, "no items and total"},
 	} {
@@ -127,7 +134,8 @@ func TestEachReaderRefusesAListThatIsNotWhole(t *testing.T) {
 		for name, read := range readers {
 			t.Run(name+" "+list.name, func(t *testing.T) {
 				err := read(t, newAPI(srv.URL, "token", 1), srv.URL)
-				if list.want == "" {
+				grewAfterItsCount := name == eventLog && list.name == longer
+				if list.want == "" || grewAfterItsCount {
 					if err != nil {
 						t.Fatal(err)
 					}

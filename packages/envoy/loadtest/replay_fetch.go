@@ -239,7 +239,7 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 		if page, err = decodeList[json.RawMessage](body); err != nil {
 			return page, notOfV2(rel, err)
 		}
-		*page.Total += held
+		*page.Total = held + max(*page.Total, len(page.Items))
 		return page, nil
 	}) {
 		if errors.Is(err, errListMoved) {

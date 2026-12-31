@@ -822,10 +822,8 @@ func execute(cfg runConfig, sf seedFile) error {
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
 	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
-	for _, p := range st.pops {
-		if err := p.routes.readLaterPages(ctx, a, p.sf.Issues); err != nil {
-			return err
-		}
+	if err := st.readLaterPages(ctx, a); err != nil {
+		return err
 	}
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
