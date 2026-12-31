@@ -178,7 +178,7 @@ type Store interface {
 
 // Part is the list of one part of a Store, or why there is none. A stray is a message that lies there where no copy
 // of this release does, so it would never end. It has the subject under which the part keeps it. The barrier of an
-// operator's hold is none.
+// operator's hold is none, and neither is a message of a cutoff.
 type Part struct {
 	Subjects []string
 	Strays   []string
