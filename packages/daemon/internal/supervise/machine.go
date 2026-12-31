@@ -916,7 +916,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		if m.deps.BeforeStartCut != nil {
 			m.deps.BeforeStartCut(ctx, request)
 		}
-		if m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt) {
+		cut, err := m.stopStartBefore("an end of the claim's session is waiting for its start", nil, request.StartRow, request.StartAttempt,
+			func() error { return judgeStanding(ctx, claimOf(ev), false) })
+		if err != nil {
+			return err
+		}
+		if cut {
 			startCancelled(ctx)
 		}
 	}
@@ -2867,28 +2872,38 @@ func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 var ErrStartStopped = errors.New("a stop of the claim cut its start short")
 
 func (m *Machine) stopStart(why string, cause error) bool {
-	return m.stopStartBefore(why, cause, 0, "")
+	cut, _ := m.stopStartBefore(why, cause, 0, "", nil)
+	return cut
 }
 
-func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string) bool {
+// stopStartBefore cancels the start in flight unless it began from a later outbox row than row or attempt names
+// another start. stands, where given, is judged under startMu right before the cancel, which a start takes to
+// begin (startable): a start that began after the request was first judged, such as one in the tree its issue
+// moved to, is cancelled only while the request still stands, and an error from stands cancels nothing.
+func (m *Machine) stopStartBefore(why string, cause error, row int64, attempt string, stands func() error) (bool, error) {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if m.cancelStart == nil {
-		return false
+		return false, nil
 	}
 	if row > 0 && row < m.cancelRow {
 		m.log.Info("supervise: this end comes from an outbox row older than the start in flight, so that start goes on", "why", why,
 			"row", row, "startRow", m.cancelRow)
-		return false
+		return false, nil
 	}
 	if m.namesAnotherStart(attempt) {
 		m.log.Info("supervise: this end names a start other than the one in flight, so that start goes on", "why", why)
-		return false
+		return false, nil
+	}
+	if stands != nil {
+		if err := stands(); err != nil {
+			return false, err
+		}
 	}
 	m.log.Info("supervise: cancelling the start in flight", "why", why)
 	m.cancelStart(cause)
 	m.startStopped = true
-	return true
+	return true, nil
 }
 
 func (m *Machine) stoppedAStart() bool {
