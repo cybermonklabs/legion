@@ -243,6 +243,21 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 	})
 
+	t.Run("build_base_match_with_a_nul_lands", func(t *testing.T) {
+		withNUL := func() *mergebot.FailedTargetsFile {
+			file := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+			file.Targets[0].Records = []string{testerFailureRecord + "\x00 at a NUL"}
+			return file
+		}
+		r, g, _, finish := testerBuildStaging(t)
+		recordTesterBuildBase(t, r, withNUL())
+		r.step(t)
+		finish(r.first(t), withNUL())
+		r.step(t)
+		r.step(t)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	})
+
 	t.Run("build_named_leaves", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		r.step(t)
