@@ -1391,12 +1391,17 @@ func syncedCommits(t *testing.T, database *store.Store) []string {
 
 func requireArchSourceSettledAt(t *testing.T, handler http.Handler, database *store.Store, commit string) {
 	t.Helper()
+	requireArchNotesAt(t, handler, commit)
+	if owed := apitest.CountRows(t, database, `select count(*) from architecture_sources where read_owed_at is not null`); owed != 0 {
+		t.Fatalf("%d sources are still owed a read; want none", owed)
+	}
+}
+
+func requireArchNotesAt(t *testing.T, handler http.Handler, commit string) {
+	t.Helper()
 	sources := apitest.ListSources(t, handler, "CORE")
 	if len(sources) != 1 || sources[0].LastCommit == nil || *sources[0].LastCommit != commit || sources[0].LastError != nil {
 		t.Fatalf("the sources are %v; want legion/arch at %s with no error", apitest.SourceStrings(sources), commit)
-	}
-	if owed := apitest.CountRows(t, database, `select count(*) from architecture_sources where read_owed_at is not null`); owed != 0 {
-		t.Fatalf("%d sources are still owed a read; want none", owed)
 	}
 }
 
@@ -1533,7 +1538,11 @@ func TestASettingsSaveRepairsTheMapAfterRepositoryMetadataReturns(t *testing.T) 
 		t.Fatalf("Refresh during repository metadata outage: %d %s", refreshed.Code, refreshed.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, rig.served)
-	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
+	requireArchNotesAt(t, rig.handler, apitest.ShaTwo)
+	if owed := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
+		where read_owed_at is not null and read_retry_at > now()`); owed != 1 {
+		t.Fatalf("repository metadata outage left %d scheduled retries; want one", owed)
+	}
 	requireMapHead(apitest.ShaOne)
 
 	rig.moving.failMetadata(0)

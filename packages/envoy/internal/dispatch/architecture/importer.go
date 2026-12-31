@@ -59,33 +59,46 @@ type loadedSource struct {
 	granted bool
 }
 
+func answerReceiptColumns(claimedMarks string) string {
+	return fmt.Sprintf(`answered_at = now(), answered_marks = %[1]s,
+		grant_owed_at = case when grant_owed_at <= read_claim_until - make_interval(secs => %[2]d) then null else grant_owed_at end`,
+		claimedMarks, int(claimFor.Seconds()))
+}
+
 // answerColumns ends a read GitHub answered: it gives back the claim, ends the backoff, stamps
 // answered_at and answered_marks (the marks the read's claim read, which a person's sync compares
 // its own mark with), and clears the owed read unless an event marked the source again after the
 // read counted its marks, just before it asked GitHub for the branch head (readMarks). An answer
 // also drops the parts kept for a retry (readParts): the next read starts from the head again.
 func answerColumns(claimedMarks string) string {
-	return fmt.Sprintf(`read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, answered_at = now(),
-		answered_marks = %[1]s, read_parts = null,
-		read_owed_at = case when read_marks = %[1]s then null else read_owed_at end,
-		grant_owed_at = case when grant_owed_at <= read_claim_until - make_interval(secs => %[2]d) then null else grant_owed_at end`,
-		claimedMarks, int(claimFor.Seconds()))
+	return `read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, read_parts = null,
+		read_owed_at = case when read_marks = ` + claimedMarks + ` then null else read_owed_at end, ` +
+		answerReceiptColumns(claimedMarks)
 }
 
 func succeededAtColumn(claimedMarks, value string) string {
 	return `succeeded_at = case when read_marks = ` + claimedMarks + ` then ` + value + ` else succeeded_at end`
 }
 
-// unansweredColumns ends a read GitHub did not answer: it gives back the claim and keeps the source
-// owed, to be read again at read_retry_at, with the parts the read got kept for that read ($9). The
-// parts carry the read's last_sync_at, so the next read sees a read by another writer in between
-// (loadSourceWhere). The backoff holds after any mark during the read, a push's too: a mark that
-// sets no due time (a person's sync in another process, a push the release before records) would
-// otherwise leave the source due at once, and that person's sync reads again itself, one read more
-// than the release before sends. A push after the read's head lookup is read at the retry, from the
-// head lookup, since its mark stops the probe.
-const unansweredColumns = `read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
-	read_parts = $9::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = ` + retryAfter
+// completionColumns gives back the claim. A failed metadata lookup can leave the map owed even
+// when the notes answered Refresh. Record the notes answer for waiters and preserve the retry and
+// any parts already received, so the next worker can repair the map without fetching those parts.
+func (claim *readClaim) completionColumns(source loadedSource, marks string, args []any, notesAnswered bool) (string, []any, error) {
+	if notesAnswered && !claim.retryMap {
+		return answerColumns(marks), args, nil
+	}
+	kept, err := source.kept.stored()
+	if err != nil {
+		return "", nil, err
+	}
+	args = append(args, kept)
+	columns := fmt.Sprintf(`read_claim = null, read_claim_until = null, read_failures = read_failures + 1,
+		read_parts = $%d::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = `, len(args)) + retryAfter
+	if notesAnswered {
+		columns += ", " + answerReceiptColumns(marks)
+	}
+	return columns, args, nil
+}
 
 type Importer struct {
 	store  *store.Store
@@ -275,14 +288,19 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	var mapMoved, mapAdded bool
-	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
+	args := []any{source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks, claim.saves}
+	ended, args, err := claim.completionColumns(source, "$7", args, true)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
+	err = i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
-			set last_sync_at = now(), last_commit = $5, `+succeededAtColumn("$7", "now()")+`, `+answerColumns("$7")+`
+			set last_sync_at = now(), last_commit = $5, `+succeededAtColumn("$7", "now()")+`, `+ended+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
 			  and read_claim = $6 and settings_saves = $8 and read_claim_until > clock_timestamp()
-			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks, claim.saves))
+			returning `+SourceColumns, args...))
 		if err != nil {
 			return err
 		}
@@ -637,13 +655,18 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, err
 	}
 
+	args := []any{source.Project, source.ID, commit, treeSHA, claim.marks}
+	ended, args, err := claim.completionColumns(source, "$5", args, true)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
 		set last_sync_at = now(), last_commit = $3, last_error = null, last_error_class = null, last_tree_sha = $4,
 		    failed_tree_sha = null, failed_tree_kind = null, failed_tree_build = null, failed_tree_at = null,
-		    `+succeededAtColumn("$5", "now()")+`, `+answerColumns("$5")+`
+		    `+succeededAtColumn("$5", "now()")+`, `+ended+`
 		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA, claim.marks))
+		returning `+SourceColumns, args...))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
 	}
@@ -799,13 +822,13 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 		failedKind, failedBuild = new(failedAuthority), &i.build
 	}
 	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild, claim.marks, errorClass(failure)}
-	ended := answerColumns("$7")
-	if !answered(failure) {
-		kept, err := source.kept.stored()
-		if err != nil {
-			return model.ArchitectureSource{}, err
-		}
-		ended, args = unansweredColumns, append(args, kept)
+	if isAuthorityFailure(failure) || IsAccessFailure(failure) {
+		claim.retryMap = false
+	}
+	notesAnswered := answered(failure)
+	ended, args, err := claim.completionColumns(source, "$7", args, notesAnswered)
+	if err != nil {
+		return model.ArchitectureSource{}, err
 	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
@@ -834,7 +857,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
-	claim.stored, claim.answered = true, answered(failure)
+	claim.stored, claim.answered = true, notesAnswered
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)

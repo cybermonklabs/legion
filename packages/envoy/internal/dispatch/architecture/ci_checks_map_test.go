@@ -1199,6 +1199,9 @@ func TestAVersionAnotherSyncStoredFirstKeepsItsFirstCommit(t *testing.T) {
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 }
 
+// The notes stay available during a metadata outage. The map is repaired by a worker retry even
+// when no new event reaches the source.
+//
 //nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	ctx := t.Context()
@@ -1231,10 +1234,24 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
 		t.Errorf("stored commit after Refresh = %q, want %q", got, commitTwo)
 	}
-	if owed, failures, retry := sourceState(t, database); owed || failures != 0 || retry != nil {
-		t.Errorf("successful notes import left owed=%v, failures=%d, retry=%v", owed, failures, retry)
+	requireRetry := func(failed int, delay time.Duration) {
+		t.Helper()
+		owed, failures, retry := sourceState(t, database)
+		if !owed || failures != failed || retry == nil ||
+			*retry < (delay-10*time.Second).Seconds() || *retry > delay.Seconds()+1 {
+			t.Fatalf("repository metadata outage left owed=%t failures=%d retry=%s; want owed, %d and about %s",
+				owed, failures, secondsAway(retry), failed, delay)
+		}
 	}
-	pushImport(t, next)
+	requireRetry(1, 15*time.Minute)
+
+	fake.defaultBranchStatus = http.StatusBadGateway
+	ageReads(t, database, 16*time.Minute)
+	drainOwed(t, next)
+	requireRetry(2, 30*time.Minute)
+	if got := fake.repositoryReadCount() - metadataBefore; got != 2 {
+		t.Errorf("Refresh and first worker retry sent %d repository metadata requests, want exactly two", got)
+	}
 	if got := ciChecksMapRows(t, database); !reflect.DeepEqual(got, before) {
 		t.Errorf("unverified map wrote rows: before=%v after=%v", before, got)
 	}
@@ -1253,8 +1270,9 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	}
 
 	fake.defaultBranchStatus = 0
-	pushImport(t, next)
-	requireNothingOwed(t, database, "the next push with readable default-branch metadata")
+	ageReads(t, database, 31*time.Minute)
+	drainOwed(t, next)
+	requireNothingOwed(t, database, "the worker retry with readable default-branch metadata")
 	requireMapHeadOf(t, database, newMap, commitTwo)
 }
 

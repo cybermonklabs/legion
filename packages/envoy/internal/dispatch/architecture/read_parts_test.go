@@ -998,6 +998,132 @@ func TestAReadTheDatabaseFailedKeepsThePartsItGot(t *testing.T) {
 	})
 }
 
+const (
+	combinedOutageFirstHourlyRead  = time.Hour + 15*time.Minute + 10*time.Second
+	combinedOutageSecondHourlyRead = 2*time.Hour + 15*time.Minute + 10*time.Second
+)
+
+func combinedOutageCheckpoints() [3]time.Duration {
+	return [3]time.Duration{combinedOutageFirstHourlyRead, combinedOutageSecondHourlyRead - time.Second, combinedOutageSecondHourlyRead}
+}
+
+func replayCombinedOutage(t *testing.T, arm string, failProjection bool, extra func(*outage)) []timedRead {
+	t.Helper()
+	const recovery = 15*time.Minute + 5*time.Second
+	o := newOutage(t, firstNotes(47), pathEnds(":"+dispatchDir))
+	var reads []timedRead
+	o.read(t, arm, &reads, 0, recovery, func() { pushImport(t, o.importer) })
+	for at := time.Minute; at < combinedOutageSecondHourlyRead; at += time.Minute {
+		ageReads(t, o.database, time.Minute)
+		refusing := failProjection && at == 45*time.Minute
+		if refusing {
+			refuseComponents(t, o.database)
+		}
+		o.read(t, arm, &reads, at, recovery, func() {
+			if at%time.Hour == 0 {
+				o.importer.markStale(t.Context())
+			}
+			drainOwed(t, o.importer)
+			if extra != nil && at == 55*time.Minute {
+				extra(o)
+			}
+		})
+		if refusing {
+			var keptClaim bool
+			err := o.database.Pool.QueryRow(t.Context(), `
+				select read_claim is not null and last_commit is null from architecture_sources
+				where project_key = 'CORE' and repo = $1`, archRepo).Scan(&keptClaim)
+			if err != nil || !keptClaim {
+				t.Fatalf("the rejected projection left claim held and commit empty = %t, %v; want both", keptClaim, err)
+			}
+			acceptComponents(t, o.database)
+		}
+	}
+	if refused, commit := o.refused.Load(), recordedImport(t, o.database); refused != 2 || commit != commitOne {
+		t.Fatalf("recovery saw %d refused requests and stored %q; want two refusals and %q", refused, commit, commitOne)
+	}
+	return reads
+}
+
+func checkCombinedOutageBudget(at time.Duration, got receipts, projectionFailed bool) error {
+	// The release before recovered at 15m10s, then read the head hourly. Compare the same
+	// 47-note replay on that release before changing either of these receipts.
+	main := receipts{charged: 54, total: 58}
+	if at >= combinedOutageSecondHourlyRead {
+		main = receipts{charged: 55, total: 60}
+	}
+	ceiling := main
+	if projectionFailed && at < combinedOutageSecondHourlyRead {
+		ceiling.charged++
+		ceiling.total += 2
+	}
+	if got.charged > ceiling.charged || got.total > ceiling.total {
+		return fmt.Errorf("combined outage exceeds its request limit at %s: got %+v, main %+v, ceiling %+v",
+			at, got, main, ceiling)
+	}
+	if projectionFailed && at >= combinedOutageSecondHourlyRead && got != main {
+		return fmt.Errorf("combined outage did not match main at its second hourly read: got %+v, main %+v", got, main)
+	}
+	return nil
+}
+
+func TestATreeOutageThenARejectedProjectionStaysWithinTheRequestLimit(t *testing.T) {
+	t.Parallel()
+	for _, arm := range []struct {
+		name           string
+		failProjection bool
+	}{{"head_no_database_failure", false}, {"head_database_failure", true}} {
+		t.Run(arm.name, func(t *testing.T) {
+			reads := replayCombinedOutage(t, arm.name, arm.failProjection, nil)
+			for _, at := range combinedOutageCheckpoints() {
+				got := sentBy(reads, at)
+				t.Logf("COMBINED_OUTAGE_RECEIPTS %s at=%s charged=%d total=%d", arm.name, at, got.charged, got.total)
+				if err := checkCombinedOutageBudget(at, got, arm.failProjection); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func combinedOutageExtraHead(t *testing.T, o *outage) {
+	t.Helper()
+	token, err := o.importer.github.Token(t.Context(), o.fake.installationID)
+	if err != nil {
+		t.Fatalf("get the fixture's installation token: %v", err)
+	}
+	if _, err := o.importer.github.Ref(t.Context(), token, "legion", "arch", "main"); err != nil {
+		t.Fatalf("send the extra branch-head lookup: %v", err)
+	}
+}
+
+func TestACombinedOutageBudgetRejectsAnExtraGitHubRead(t *testing.T) {
+	t.Parallel()
+	for _, control := range []struct {
+		name string
+		send func(*testing.T, *outage)
+		want receipts
+	}{
+		{"extra_head", combinedOutageExtraHead, receipts{charged: 56, total: 61}},
+		{"extra_installation", func(t *testing.T, o *outage) {
+			if _, err := o.importer.github.Installation(t.Context(), "legion", "arch"); err != nil {
+				t.Fatalf("send the extra App installation lookup: %v", err)
+			}
+		}, receipts{charged: 55, total: 61}},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			reads := replayCombinedOutage(t, control.name, true, func(o *outage) { control.send(t, o) })
+			for _, at := range combinedOutageCheckpoints() {
+				got := sentBy(reads, at)
+				t.Logf("COMBINED_OUTAGE_RECEIPTS %s at=%s charged=%d total=%d", control.name, at, got.charged, got.total)
+				if err := checkCombinedOutageBudget(at, got, true); got != control.want || err == nil {
+					t.Fatalf("extra request at %s gave %+v, %v; want %+v and a rejected budget", at, got, err, control.want)
+				}
+			}
+		})
+	}
+}
+
 // The branch leaves A for B and comes back to A, and no push of either move reaches the importer.
 // A read GitHub fails on the last of A's 100 blobs at 0. The branch moves to B, of 100 other notes,
 // at 10 minutes, and back to A at 20 minutes. The head's retry at 15 minutes probes A's last blob,

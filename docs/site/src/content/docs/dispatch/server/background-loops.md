@@ -228,23 +228,29 @@ With no live hold (no NATS client, or an intake that stopped), no push reaches t
 Pushes, Refresh and saves that need a new import mark a source sooner.
 A push makes the source due at once, also during the wait after a failed read.
 A Settings save can keep a successful default-branch import when the access check confirms the imported commit, its CI checks map and dependency types are current, and the source owes no read.
-When a save marks a new source, a source owed no read, or a source with a read in progress, it makes the source due 5 minutes later. A later save keeps that time, so saves within those 5 minutes share one read.
-The end of GitHub App access invalidates stored authority. The source's next read checks current access.
-A GitHub App grant (an installation created or unsuspended, new permissions accepted, or repositories added) marks the sources for their next existing read. Adding repositories to an installation marks only the repositories named in the event.
+When a save marks a new source, a source owed no read, or a source with a read in progress, it makes the source due 5 minutes later.
+A later save keeps that time, so saves within those 5 minutes share one read.
+The end of GitHub App access invalidates stored authority.
+The source's next read checks current access.
+A GitHub App grant (an installation created or unsuspended, new permissions accepted, or repositories added) marks the sources for their next existing read.
+Adding repositories to an installation marks only the repositories named in the event.
 A source whose last read GitHub refused for the App's access is read on its grant mark alone, once that refusal is 5 minutes old, so a grant that restores access is found within minutes.
 Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves one follow-up owed 5 minutes after the save.
 A Refresh never takes the source from a read that may still ask GitHub: it waits until that read ends or may ask GitHub nothing more, 2 minutes after its claim, and reads the branch head again unless that read looked the head up after the Refresh's mark.
 A read still writing at that time loses its claim to the Refresh and writes nothing; the Refresh's own read writes the answer.
 A read that a Refresh claims, at once or after such a wait, runs until 2 minutes after its own claim, even when the Refresh's call ends first.
 A worker claims only owed reads, and a failed import keeps its mark with a retry time: 15 minutes, then 30 minutes, then each hour.
-A push during a failed import waits for that retry time, with no extra GitHub request; after a push that came once the import looked up the branch head, the retry starts from the branch head. A Refresh reads at once.
+A push during a failed import waits for that retry time with no extra GitHub request.
+After a push that came once the import looked up the branch head, the retry starts from the branch head.
+A Refresh reads at once.
 A read that GitHub did not answer keeps the listings and blobs it got and the part it failed on, and the next read, on any worker and of any build, asks GitHub for none of them again.
 It keeps one commit's `.dispatch` listing, one architecture folder's listing and only the blobs they name.
 Of a folder with more than 1,000 entries, it keeps the entries that every build's reads can use.
 A read that a database error stopped keeps the listings and blobs it got in the same way, under its claim, so the read after the claim ends asks GitHub for none of them again.
 If no push, save, grant or Refresh marked the source and no other server read it since, one retry asks first for the part that failed, and looks up the branch head only after that part answers.
 Each later retry starts from the branch head, so a part GitHub keeps refusing cannot hide a branch that moved.
-If repository metadata cannot establish the default branch, the worker can still import the architecture notes and keeps the stored CI checks map.
+When GitHub does not answer the repository metadata request, the worker can still import the architecture notes and keeps the stored CI checks map.
+The source stays owed with the same retry schedule so an enabled source can repair the map without another event.
 
 Each pass deletes the consumer `delivery-jobs`, which an older build made for the job events of a deploy run, once no process holds it.
 Dispatch reads the jobs of a deploy run at the event of the run's end and not at its job events, because one read then brings all of them.

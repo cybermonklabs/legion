@@ -34,10 +34,11 @@ func isDispatchEntry(name string, kind notes.Kind) bool {
 }
 
 type defaultBranchRead struct {
-	branch string
-	readAt time.Time
-	failed bool
-	seq    uint64
+	branch     string
+	readAt     time.Time
+	failed     bool
+	unanswered bool
+	seq        uint64
 }
 
 func (r defaultBranchRead) answers(now time.Time) bool {
@@ -50,10 +51,10 @@ type defaultBranchState struct {
 }
 
 // mapAuthority answers the repository's default branch and whether branch is it, from the read the
-// process holds while it is an hour old at most, else from a read of the repository object. A read
-// GitHub did not answer leaves the caller without authority to update or retire the map. The
-// next import can check the default branch again.
-func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo, branch string) (string, bool) {
+// process holds while it is an hour old at most, else from a read of the repository object. The
+// third result says the read still owes the map because GitHub did not answer its metadata
+// request. A definitive refusal gives no map authority and schedules no retry by itself.
+func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo, branch string) (string, bool, bool) {
 	now := cmp.Or[clock.Clock](i.Clock, clock.Real()).Now()
 	i.defaultBranchesMu.Lock()
 	if i.defaultBranches == nil {
@@ -67,7 +68,7 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 	if state.held.answers(now) {
 		named := state.held.branch
 		i.defaultBranchesMu.Unlock()
-		return named, named == branch
+		return named, named == branch, false
 	}
 	state.began++
 	seq := state.began
@@ -87,12 +88,12 @@ func (i *Importer) mapAuthority(ctx context.Context, token, owner, name, mapRepo
 		if !state.held.failed {
 			slog.Warn(ciChecksDefaultBranchUnreadMessage, append([]any{"repo", mapRepo}, apirefusal.LogFields(err)...)...)
 		}
-		state.held = defaultBranchRead{failed: true, seq: seq}
+		state.held = defaultBranchRead{failed: true, unanswered: !errors.Is(err, githubapp.ErrRepositoryUnreadable), seq: seq}
 	}
 	if !state.held.answers(now) {
-		return "", false
+		return "", false, state.held.unanswered
 	}
-	return state.held.branch, state.held.branch == branch
+	return state.held.branch, state.held.branch == branch, false
 }
 
 func (i *Importer) sourceImports(ctx context.Context, repo, branch string) (bool, error) {

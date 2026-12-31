@@ -155,6 +155,7 @@ type readClaim struct {
 	saves    int64
 	stored   bool
 	answered bool
+	retryMap bool
 }
 
 func newClaimToken() string {

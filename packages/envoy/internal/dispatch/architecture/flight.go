@@ -269,7 +269,8 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 	}
 	mapRepo := refs.RepoKey(source.Repo)
-	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
+	defaultBranch, authority, retryMap := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
+	claim.retryMap = retryMap
 	orphaned := false
 	if !authority && defaultBranch != "" {
 		imported, err := i.sourceImports(ctx, mapRepo, defaultBranch)
@@ -409,9 +410,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 // readParts holds what reads that GitHub stopped answering had read of a source: listings of its
 // directories and its blobs. A tree and a blob never change, so the next read, in any process and
 // of any build, takes them from here and asks GitHub only for the head, the part that failed and
-// the parts not yet read. A read GitHub did not answer stores them in read_parts
-// (unansweredColumns), with the part it failed on, the marks its claim counted and whether a read
-// of the streak probed already, and each answer drops them (answerColumns).
+// the parts not yet read. An unanswered read stores them in read_parts with the part it failed on,
+// the marks its claim counted and whether a read of the streak probed already. A completed read
+// drops them once it has no retry pending.
 //
 // Listings holds the .dispatch listing at Commit and the notes listing a read took last, at any
 // commit: a read takes that one wherever the .dispatch listing names its tree (dir). Blobs holds
