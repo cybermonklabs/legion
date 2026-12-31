@@ -636,6 +636,9 @@ func TestARestartAfterOneWhoseFirstUpdateIsStillUnderWayPutsTheAckWaitBack(t *te
 	requireNext(t, pull, later, "the new message, with no second copy of the unconfirmed one before it")
 }
 
+// The server says that a consumer does not exist before it deletes the consumer's store. A create of the same
+// name then takes over the stored positions, with the unconfirmed message as delivered. The answer to the delete
+// comes after that, and the restart that sent the delete no longer listens for it.
 func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	t.Parallel()
 	const session = "ses_late_delete"
@@ -671,9 +674,6 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	updates.PassThenDrop(0, 1)
 	giveUpUpdate(t, fake, func() { awaitSent(t, updates, 1, "the first update") }, restart)
 
-	// The server says that a consumer does not exist before it deletes the consumer's store. A create of the same
-	// name then takes over the stored positions, with the unconfirmed message as delivered. The answer to the delete
-	// comes after that, and the restart that sent the delete no longer listens for it.
 	deleted := make(chan *nats.Msg, 1)
 	if _, err := owner.Conn.ChanSubscribe(deletes.HeldReply(), deleted); err != nil {
 		t.Fatalf("listen for the answer to the held delete: %v", err)
