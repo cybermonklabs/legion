@@ -61,7 +61,9 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 				require.NotNil(t, got)
 				require.Equal(t, metadata, got.Props["metadata"])
 				require.Equal(t, pulumi.Bool(false), got.Props["immutable"])
-				require.Equal(t, args.Opts, got.Opts)
+				opts := args.Opts
+				opts.RetainOnDelete = true
+				require.Equal(t, opts, got.Opts)
 				require.Equal(t, data, props["data"], "the transform must not mutate its input")
 				resolved, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
 				if row.wantErr == "" {
@@ -78,6 +80,23 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 			}))
 		})
 	}
+
+	t.Run("unsafe-file-of-a-hub-with-accounts", func(t *testing.T) {
+		require.NoError(t, newMocks().Run(func(ctx *pulumi.Context) error {
+			got := gcp.ClusteredHubChartTransformWithFile("envoy-nats", "max_closed_clients: 9999\n")(context.Background(), &pulumi.ResourceTransformArgs{
+				Custom: true, Type: configMapType, Name: "envoy-nats:envoy/envoy-nats-config",
+				Props: pulumi.Map{"metadata": pulumi.Map{"name": pulumi.String("envoy-nats-config")}, "data": pulumi.Map{
+					"nats.conf": pulumi.String("server_name: $SERVER_NAME\ninclude auth.conf;\n"), "auth.conf": pulumi.String("max_closed_clients: 10000\n"),
+				}},
+			})
+			require.NotNil(t, got)
+			_, err := internals.UnsafeAwaitOutput(ctx.Context(), pulumi.ToOutput(got.Props["data"]))
+			var fault *core.RenderedHubConfigError
+			require.ErrorAs(t, err, &fault)
+			require.ErrorContains(t, err, "9999")
+			return nil
+		}))
+	})
 
 	t.Run("data-without-nats-conf", func(t *testing.T) {
 		m := newMocks()

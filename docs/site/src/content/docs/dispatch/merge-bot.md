@@ -138,7 +138,8 @@ A candidate needs an affirmative mergeability answer for its current head and ba
 merely the window's readiness from being in the queue. Its current head needs strict success for
 each check main's ruleset requires, at a stacked layer as at any other. In Legion, `ci` tests the
 pull-request head merged into its base branch: the small tests that the comparison base's selector
-picks for the changed packages, and with the build service the docs site's typecheck and build.
+picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
+every pull request.
 GitHub reports it on the head; it does not test the combined group.
 While stage, drain or land mode is active, the window uses the same
 head-check list and requires strict success, so neutral and skipped runs do not count. Off
@@ -681,8 +682,6 @@ once for that push; the records survive new runs, attempts and process restarts.
 with no result, counted from the staging's pushes whichever jobs it names, ends
 `cancelled_three_times` and records the affected work names for all members. This does not create
 an own-failure exclusion, but it starts an infrastructure cooldown.
-The run's `private-names` job is no recovery evidence, so a run whose only cancelled job is
-`private-names` is not counted, and a staging can then take a fourth push.
 If no matching run appears more than **10 database-time minutes** after a sent push, that run has
 no result and is recorded for the work `start`. A selected run that disappears from a successfully
 read listing on its ref after that grace takes the same path, retaining its selected run id.
