@@ -348,7 +348,10 @@ if [ "$hosts" = real ]; then
   note "Claude Code $claude_reported from $claude_pin; $omp_reported ($omp_real) as .omp-pin names; $codex_reported ($codex_bin); pi-envoy packed, claude-envoy built, legion built"
 fi
 
+phase_time() { printf 'nats-callout phase %s %s\n' "$EPOCHREALTIME" "$*" >&2; }
+phase_time codex-pack begin
 codex_pack
+phase_time codex-pack end
 
 wait_for() {
   local deadline=$((SECONDS + $1))
@@ -363,6 +366,7 @@ stack_log=$evidence/dev-stack.log
 echo "nats-callout-sessions: starting dev-stack.sh --callout (log $stack_log)"
 stack_tmp=$(mktemp -d /tmp/ncs-stack.XXXXXX)
 stack_logs=${outputs:+$outputs/stack-logs}
+phase_time stack begin
 LEGION_TEST_PG_DSN=$pg_dsn TMPDIR=$stack_tmp DEV_STACK_LOG_DIR=$stack_logs \
   bash "$root/packages/envoy/scripts/dev-stack.sh" --callout "${stack_args[@]}" >"$stack_log" 2>&1 &
 stack_pid=$!
@@ -375,6 +379,7 @@ stack_ready() {
   return 1
 }
 wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
+phase_time stack ready
 rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
 for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR DEV_STACK_PID \
   DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_POD_TOKEN_FILE DEV_STACK_REGISTRAR_TOKEN_FILE \
@@ -701,12 +706,15 @@ message_each() {
   local step=$1 label session marker code floor sequence acked
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
   for label in omp claude "${codex_labels[@]}"; do
+    phase_time "$step" "$label" begin
     session=$(session_of "$label")
     marker="nats-callout-sessions $step $label $run"
     floor=$(delivered_through "$session")
     code=$(send_to "$session" "$marker" "$step-$label-send")
+    phase_time "$step" "$label" sent
     acked=false
     wait_for 45 acked_past "$session" "$floor" >/dev/null && acked=true
+    phase_time "$step" "$label" ack-wait-ended
     look_at_dial "$label" "$session" "$step"
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
     if [ "$acked" = true ]; then
@@ -725,11 +733,13 @@ message_each() {
     else
       failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session (send answered $code)$(codex_manifest_gap "$label")"
     fi
+    phase_time "$step" "$label" end
   done
 }
 
 restart() {
   local what=$1 signal=$2 before reconnects
+  phase_time restart "$what" begin
   before=$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)
   reconnects=$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)
   # shellcheck disable=SC2153 # DEV_STACK_PID is the banner's, read above by name
@@ -741,6 +751,7 @@ restart() {
     reconnected() { [ "$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
     wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $stack_logs/listener.log"
   fi
+  phase_time restart "$what" ready
 }
 
 signal_clients() {
@@ -773,6 +784,7 @@ message_each_while_away() {
     away[$label]=$(hub_connections "$session") || away[$label]=unread
   done
   signal_clients CONT || refuse "the children of a client's process could not be read, so a plugin may still stand"
+  phase_time away-clients resumed
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     marker="nats-callout-sessions $step $label $run"
@@ -794,6 +806,7 @@ message_each_while_away() {
         failed "$step ($label)" "the host shows the message $times times"
       fi
     fi
+    phase_time "$step" "$label" end
   done
 }
 cids() { jq -r '[.[].cid] | sort | join(",")' <<<"$1"; }
@@ -846,6 +859,7 @@ message_each receives-after-hub-restart
 [ "$hosts" = real ] || message_each_while_away
 
 if [ "$hosts" = plugins ]; then
+  phase_time switch begin
   omp_session=ses_ncs_omp_next_$run
   claude_session=ses_ncs_claude_next_$run
   register_session "$omp_session"
@@ -860,6 +874,7 @@ if [ "$hosts" = plugins ]; then
   for label in omp claude "${codex_labels[@]}"; do
     wait_for 60 admitted_as "$(session_of "$label")" || true
   done
+  phase_time switch admitted-waits-ended
   message_each receives-after-switch
   for label in "${over_wss[@]}"; do
     if [ -z "${wss_missed[$label]:-}" ]; then
@@ -897,6 +912,7 @@ probe_refused() {
   { [ "$probe_rc" -eq 3 ] && [ "$refusal" = "Permissions Violation for Subscription to \"$other\"" ]; } ||
     printf 'the probe as %s was not refused %s by name (exit %s): %s' "$1" "$other" "$probe_rc" "$probe_out"
 }
+phase_time probes begin
 mkdir -p "$work/probe-home"
 why=$(probe_served "$omp_session")
 [ -n "$why" ] || why=$(probe_refused "$omp_session" "$claude_session")
@@ -918,6 +934,7 @@ for label in "${codex_labels[@]}"; do
     failed "probe-refused-other-session ($label)" "$why"
   fi
 done
+phase_time probes end
 
 teardown
 codex_transcripts_in_evidence
