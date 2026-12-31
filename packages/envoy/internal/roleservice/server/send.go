@@ -1,6 +1,6 @@
 // Package server is the role service: it takes the calls about roles from one NATS connection, checks
 // each against the caller that its subject names, and answers it from the stores that it has on another
-// connection, or has a listener serve a send.
+// connection, or has a listener serve a send or say who holds a role.
 package server
 
 import (
@@ -16,11 +16,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Caller is who asks for a send: the caller that the request's subject names, and the caller that
-// its authority proves. The two differ where a listener sends for the caller that it delegates.
+// Caller is who makes a call: the caller that the request's subject names, and the caller that its
+// authority proves. The two differ where a listener calls for the caller that it delegates. Ceiling is
+// that listener's own scope, which limits the call, and nil for every other caller.
 type Caller struct {
 	Subject  native.RoleServiceCaller
 	Verified native.VerifiedDelegatedCaller
+	Ceiling  *native.CanonicalScope
 }
 
 func (c Caller) kind() string { return cmp.Or(c.Verified.Kind, c.Subject.Kind) }
