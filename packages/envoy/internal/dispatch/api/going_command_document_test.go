@@ -180,7 +180,7 @@ func TestACommandBarSuggestionsUndoTakesOutItsSuggestionAlone(t *testing.T) {
 		}
 	}
 	f.requireDocument(t, "after Undo (later text and version survive)", later)
-	f.requireSuggestions(t, 2, 1)
+	f.requireSuggestions(t, 1, 1)
 	var deleted bool
 	if err := f.db.Pool.QueryRow(t.Context(), `select deleted_at is not null from comments where id = $1::uuid`, id).Scan(&deleted); err != nil || !deleted {
 		t.Fatalf("Undo left the run's suggestion in place (deleted %t, %v)", deleted, err)
