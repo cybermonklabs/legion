@@ -132,6 +132,11 @@ export function Page() {
             Leave it
           </Button>
         </div>
+        <div className="mt-6 flex w-12" data-case="wrapped-small">
+          <Button onClick={press} variant="secondary-small" wrap>
+            Show the next 20
+          </Button>
+        </div>
       </Section>
       <Section heading="Small buttons">
         <div className={CONTROL_ROW} data-row="small">
