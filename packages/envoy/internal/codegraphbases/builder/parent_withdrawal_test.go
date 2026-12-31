@@ -209,10 +209,10 @@ func (s *cancellingParentStore) ReadParentCandidates(ctx context.Context, bucket
 	return index, err
 }
 
-// Ruling 196b item 2: when the Job's context is cancelled after central's index read was partial and
-// before a parent installs, installParent returns the cancellation, with no stage failure, and
-// central's typed index-partial line, and downloads nothing. No reason and no error holds the store's
-// error text (ruling 145).
+// Ruling 196b item 2: when the Job's context is cancelled while the parent index reads run, central's
+// read is partial and west's lists a parent, installParent returns the cancellation, with no stage
+// failure, and central's typed index-partial line, and downloads nothing. No reason and no error holds
+// the store's error text (ruling 145).
 func TestInstallParentKeepsIndexReasonsWhenCancelledAfterReads(t *testing.T) {
 	const (
 		westBucket, centralBucket = "fixture-west", "fixture-central"
