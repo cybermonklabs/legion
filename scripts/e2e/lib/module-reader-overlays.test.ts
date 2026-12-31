@@ -489,7 +489,10 @@ fail() { printf '%s\\n' "$*" >&2; exit 1; }
 control_compat ${shellQuote(target.root)}
 `)
       );
-      goTest(target.root, "TestApprovedVersionOwnSeams");
+      expect(() => goTest(target.root, "TestMissingApprovedVersionSeams")).toThrow(
+        "Missing PASS for Go test TestMissingApprovedVersionSeams."
+      );
+      console.log(goTest(target.root, "TestApprovedVersionOwnSeams"));
     });
 
     test("the live-daemon driver reports its selected-tree contract-order stamp", () => {
