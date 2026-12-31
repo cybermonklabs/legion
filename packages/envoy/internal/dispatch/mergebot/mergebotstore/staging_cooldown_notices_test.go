@@ -92,17 +92,24 @@ func TestAHeadThatComesBackStartsANewRowOfWaits(t *testing.T) {
 // cooldown_count decides no wait of this build. The release before reads it while this release
 // rolls out, so this build still writes it: the number of such endings in a row of the staging's
 // exact members, at most 4. It counts the endings, whatever count each stored: a build that no
-// longer writes the column leaves 0 there.
+// longer writes the column leaves 0 there. An ending of another kind ends the row.
 func TestTheCooldownCountWrittenForTheReleaseBeforeCountsTheEndings(t *testing.T) {
 	t.Parallel()
+	type ending struct {
+		verdict string
+		count   int
+	}
+	stalled, cancelled, passed := ending{"stalled", 0}, ending{"cancelled_three_times", 0}, ending{"passed", 0}
 	for _, c := range []struct {
-		name   string
-		stored []int
-		want   int
+		name    string
+		endings []ending
+		want    int
 	}{
-		{"control_counts_as_written", []int{1, 2}, 3},
-		{"counts_left_at_0", []int{0, 0}, 3},
-		{"counts_left_at_0_capped", []int{0, 0, 0, 0}, 4},
+		{"control_counts_as_written", []ending{{"stalled", 1}, {"cancelled_three_times", 2}}, 3},
+		{"counts_left_at_0", []ending{stalled, cancelled}, 3},
+		{"counts_left_at_0_capped", []ending{stalled, cancelled, stalled, cancelled}, 4},
+		{"a_pass_ends_the_row", []ending{stalled, passed}, 1},
+		{"a_new_row_after_a_pass", []ending{stalled, passed, stalled}, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -112,9 +119,8 @@ func TestTheCooldownCountWrittenForTheReleaseBeforeCountsTheEndings(t *testing.T
 				keys[i] = fmt.Sprintf(`{"number":%d,"head":%q}`, m.Number, m.Head)
 			}
 			members := "[" + strings.Join(keys, ",") + "]"
-			for i, count := range c.stored {
-				verdict := []string{"stalled", "cancelled_three_times"}[i%2]
-				insertEnding(t, p, st.Repo, members, verdict, count, time.Duration(len(c.stored)-i)*time.Hour)
+			for i, e := range c.endings {
+				insertEnding(t, p, st.Repo, members, e.verdict, e.count, time.Duration(len(c.endings)-i)*time.Hour)
 			}
 			snapshot, _, active, err := s.InFlightStaging(t.Context(), st.Repo)
 			if err != nil || !active {
@@ -128,7 +134,7 @@ func TestTheCooldownCountWrittenForTheReleaseBeforeCountsTheEndings(t *testing.T
 				t.Fatal(err)
 			}
 			if count != c.want {
-				t.Fatalf("after %d such endings of the same members that stored %v, the ending wrote cooldown_count %d; want %d", len(c.stored), c.stored, count, c.want)
+				t.Fatalf("after the endings %v of the same members, oldest first, the stalled ending wrote cooldown_count %d; want %d", c.endings, count, c.want)
 			}
 		})
 	}
