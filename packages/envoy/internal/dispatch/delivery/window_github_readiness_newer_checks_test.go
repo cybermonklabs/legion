@@ -353,15 +353,14 @@ func TestANewerRequiredStatusInAChecksRecordDropsTheReadinessHeadChecks(t *testi
 	}
 }
 
-// TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords: deploy is a required
-// commit status that no rule pins to an App, and #7's readiness head checks show it passing as
-// GitHub created it at 09:04. The legacy record and the event view of h1 each can hold a deploy
-// status. The head checks are behind where they miss the newest deploy status of the two records.
-// Where both records hold one that GitHub created at the same time, each store ordered its own by
-// GitHub's id, which neither record keeps, so either record can be the one that lags. The head
-// checks then must show the state that both hold: where the two disagree, a passing deploy at 09:04
-// can be stale, so the head checks are behind until the records agree.
-func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *testing.T) {
+// TestReadinessChecksMatchTheStatusesOfTheRecordTheWindowJudgesBy: deploy is a required commit
+// status that no rule pins to an App, and #7's readiness head checks show it passing as GitHub
+// created it at 09:04. The head checks are behind where they miss a newer deploy status, or one of
+// 09:04 in another state, in the record the window judges by: the event view where Dispatch's CI
+// lane serves (the readiness check then reads it), else the legacy record. The event store orders
+// statuses of one second by GitHub's id; the legacy record beside it can lag, and its reducer can
+// keep an older state of the same second, so it counts for nothing while the event view is read.
+func TestReadinessChecksMatchTheStatusesOfTheRecordTheWindowJudgesBy(t *testing.T) {
 	t.Parallel()
 	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
 	rules := &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"deploy"}, Checks: mergewindow.BranchRules{Read: true}}
@@ -376,13 +375,14 @@ func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *te
 		notBehind     bool
 	}{
 		{"a legacy success and an event success both at 09:04", status{"success", shown}, status{"success", shown}, true},
-		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, false},
+		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, true},
 		{"a legacy success and an event failure both at 09:04", status{"success", shown}, status{"failure", shown}, false},
-		{"an older legacy failure and an event success at 09:04", status{"failure", shown.Add(-time.Minute)}, status{"success", shown}, true},
+		{"a newer legacy failure and an event success at 09:04", status{"failure", shown.Add(time.Minute)}, status{"success", shown}, true},
+		{"a legacy success at 09:04 and a newer event failure", status{"success", shown}, status{"failure", shown.Add(time.Minute)}, false},
 		{"a legacy success at 09:04 and an older event failure", status{"success", shown}, status{"failure", shown.Add(-time.Minute)}, true},
-		{"a newer legacy failure", status{"failure", shown.Add(time.Minute)}, status{"success", shown}, false},
-		{"a legacy failure at 09:04 and no event status", status{"failure", shown}, status{}, false},
-		{"a legacy success at 09:04 and no event status", status{"success", shown}, status{}, true},
+		{"a legacy failure at 09:04 and no event view", status{"failure", shown}, status{}, false},
+		{"a newer legacy failure and no event view", status{"failure", shown.Add(time.Minute)}, status{}, false},
+		{"a legacy success at 09:04 and no event view", status{"success", shown}, status{}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -391,13 +391,12 @@ func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			var statuses []cievents.WindowStatus
+			var view []byte
 			if row.event.state != "" {
-				statuses = []cievents.WindowStatus{{Context: "deploy", State: row.event.state, CreatedAt: row.event.at}}
-			}
-			view, err := json.Marshal(cievents.WindowChecks{Statuses: statuses})
-			if err != nil {
-				t.Fatal(err)
+				if view, err = json.Marshal(cievents.WindowChecks{Statuses: []cievents.WindowStatus{
+					{Context: "deploy", State: row.event.state, CreatedAt: row.event.at}}}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement, view: view}); got != row.notBehind {
 				t.Errorf("head checks showing deploy SUCCESS at 09:04 beside %s: not behind = %t, want %t", row.name, got, row.notBehind)
