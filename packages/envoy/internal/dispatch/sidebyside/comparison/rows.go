@@ -22,7 +22,9 @@ type Change struct {
 	New     map[string]any `json:"new,omitempty"`
 	Xact    string         `json:"xact,omitempty"`
 	steps   []Change
+	last    int
 	cleared clearing
+	marked  bool
 }
 
 // Table is what the catalog says of a table: its primary key, and each column that holds a sequence's
@@ -91,8 +93,8 @@ func (c *Context) RowDifferences(pairings []*Pairing) []Difference {
 }
 
 // ByWrite compares every single write of the tables whose last states are alike: such a write differs only
-// in what its own transaction replaced later. It leaves out batchedTables, whose rows a later transaction can
-// replace too. ended are the pairings of the last states.
+// in what its own transaction replaced later. It leaves out the writes that the search index's batches made
+// of batchedTables, which a later batch can replace too. ended are the pairings of the last states.
 func (c *Context) ByWrite(shapes map[string]Table, ended []*Pairing, left, right []Change) []Difference {
 	c.quiet = true
 	defer func() { c.quiet = false }()
@@ -101,7 +103,7 @@ func (c *Context) ByWrite(shapes map[string]Table, ended []*Pairing, left, right
 		parted[p.table] = p.parted
 	}
 	var found []Difference
-	writes := slices.DeleteFunc(c.PairRows(shapes, left, right), func(p *Pairing) bool { return parted[p.table] || batchedTables[p.table] })
+	writes := slices.DeleteFunc(c.PairRows(shapes, outsideBatches(left), outsideBatches(right)), func(p *Pairing) bool { return parted[p.table] })
 	for _, one := range c.RowDifferences(writes) {
 		one.Passing = true
 		found = append(found, one)
@@ -274,12 +276,7 @@ func (p *Pairing) differences(c *Context) []Difference {
 		if written.Op != other.Op {
 			c.leave(p.table, "table "+p.table+" (inserted or updated)", firstUseTables[p.table])
 		}
-		switch key := rowKey(p.shape, image(written)); {
-		case written.cleared == clearedBeforeItsSave || other.cleared == clearedBeforeItsSave:
-			found = append(found, Difference{Request: c.request, Where: "table " + p.table + " (when it is cleared)", Row: key, Base: written.cleared.String(), Head: other.cleared.String()})
-		case written.cleared != other.cleared:
-			c.note(aSettleMark, p.table, "table "+p.table+" "+key)
-		}
+		found = append(found, c.markDifferences(p, written, other)...)
 	}
 	for r, written := range p.right {
 		if !p.paired[r] && (c.acceptRow == nil || !c.acceptRow(p.table, written)) {
@@ -303,9 +300,6 @@ func (p *Pairing) lastStates(c *Context) []Difference {
 		}
 		theirs := rights[identityOf(p.shape.Key, image(p.right[r]))]
 		last := theirs[len(theirs)-1]
-		if last == r {
-			continue
-		}
 		other := p.right[last]
 		const ending = " at the request's end"
 		place, key := "table "+p.table, rowKey(p.shape, image(written))
@@ -313,12 +307,11 @@ func (p *Pairing) lastStates(c *Context) []Difference {
 			found = append(found, Difference{Request: c.request, Where: place + ending, Row: key, Base: opWords[written.Op], Head: opWords[other.Op]})
 			continue
 		}
-		changed := map[string]bool{}
-		for _, k := range mine {
-			p.changes(p.left[k], changed)
-		}
-		for _, k := range theirs {
-			p.changes(p.right[k], changed)
+		changed := p.changed(mine, theirs)
+		if last == r {
+			for _, column := range comparedColumns(p.shape, written, other) {
+				delete(changed, column)
+			}
 		}
 		li, ri := image(written), image(other)
 		for _, column := range slices.Sorted(maps.Keys(changed)) {
@@ -337,13 +330,27 @@ func (p *Pairing) byKey(rows []Change) map[string][]int {
 		key := identityOf(p.shape.Key, image(written))
 		of[key] = append(of[key], k)
 	}
+	for _, writes := range of {
+		slices.SortStableFunc(writes, func(a, b int) int { return cmp.Compare(rows[a].last, rows[b].last) })
+	}
 	return of
 }
 
-func (p *Pairing) changes(written Change, into map[string]bool) {
-	for _, column := range comparedColumns(p.shape, written, written) {
-		into[column] = true
+func (p *Pairing) changed(lefts, rights []int) map[string]bool {
+	columns := map[string]bool{}
+	add := func(written Change) {
+		for _, column := range comparedColumns(p.shape, written, written) {
+			columns[column] = raisedColumns[p.shape.Name+"."+column] == ""
+		}
 	}
+	for _, l := range lefts {
+		add(p.left[l])
+	}
+	for _, r := range rights {
+		add(p.right[r])
+	}
+	maps.DeleteFunc(columns, func(_ string, held bool) bool { return !held })
+	return columns
 }
 
 func (p *Pairing) ownNumber() (string, bool) {
@@ -454,9 +461,8 @@ func (c *Context) score(shape Table, l, r Change) int {
 			score++
 		}
 	}
-	li, ri := image(l), image(r)
 	for _, column := range comparedColumns(shape, l, r) {
-		if !c.sameColumn(shape, column, li[column], ri[column]) {
+		if !c.sameWrite(shape, column, l, r) {
 			score++
 		}
 	}
@@ -474,7 +480,7 @@ func comparedColumns(shape Table, l, r Change) []string {
 	columns := map[string]bool{}
 	for _, written := range []Change{l, r} {
 		for column, value := range image(written) {
-			if written.Op != "UPDATE" || Render(written.Old[column]) != Render(value) {
+			if written.Op != "UPDATE" || !sameStored(written.Old[column], value) {
 				columns[column] = true
 			}
 		}
@@ -484,7 +490,7 @@ func comparedColumns(shape Table, l, r Change) []string {
 
 func (c *Context) columns(table string, shape Table, l, r Change) []Difference {
 	var found []Difference
-	li, ri := image(l), image(r)
+	li := image(l)
 	place, key := "table "+table, rowKey(shape, li)
 	if table == EventsTable {
 		place, key = "event "+eventName(li), ""
@@ -497,10 +503,10 @@ func (c *Context) columns(table string, shape Table, l, r Change) []Difference {
 		}
 	}
 	for _, column := range comparedColumns(shape, l, r) {
-		if c.judged(table, "table "+table+" column "+column, func() bool { return c.sameColumn(shape, column, li[column], ri[column]) }) {
+		if c.judged(table, "table "+table+" column "+column, func() bool { return c.sameWrite(shape, column, l, r) }) {
 			continue
 		}
-		found = append(found, Difference{Request: c.request, Where: place + " column " + column, Row: key, Base: renderColumn(li, column), Head: renderColumn(ri, column)})
+		found = append(found, Difference{Request: c.request, Where: place + " column " + column, Row: key, Base: renderWrite(shape, column, l), Head: renderWrite(shape, column, r)})
 	}
 	return found
 }
@@ -511,6 +517,13 @@ func renderColumn(values map[string]any, column string) string {
 		return Absent
 	}
 	return Render(value)
+}
+
+func renderWrite(shape Table, column string, written Change) string {
+	if by, raised := raisedBy(written, column); raised && raisedColumns[shape.Name+"."+column] != "" {
+		return fmt.Sprintf("raised by %d", by)
+	}
+	return renderColumn(image(written), column)
 }
 
 func (c *Context) unpaired(table string, shape Table, written Change, on Side) Difference {
@@ -527,6 +540,29 @@ func (c *Context) unpaired(table string, shape Table, written Change, on Side) D
 }
 
 const noRow = "0"
+
+func (c *Context) sameWrite(shape Table, column string, l, r Change) bool {
+	li, ri := image(l)[column], image(r)[column]
+	why := raisedColumns[shape.Name+"."+column]
+	if why == "" {
+		return c.sameColumn(shape, column, li, ri)
+	}
+	left, lok := raisedBy(l, column)
+	right, rok := raisedBy(r, column)
+	return lok && rok && left == right && (Render(li) == Render(ri) || c.take(Rule{Name: "by how much a counter rises", Why: why}))
+}
+
+func raisedBy(written Change, column string) (int64, bool) {
+	var before int64
+	if written.Old != nil {
+		var err error
+		if before, err = strconv.ParseInt(Render(written.Old[column]), 10, 64); err != nil {
+			return 0, false
+		}
+	}
+	after, err := strconv.ParseInt(Render(written.New[column]), 10, 64)
+	return after - before, err == nil
+}
 
 func (c *Context) sameColumn(shape Table, column string, l, r any) bool {
 	name := shape.Name + "." + column

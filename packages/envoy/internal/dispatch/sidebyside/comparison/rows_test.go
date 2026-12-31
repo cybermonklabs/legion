@@ -46,6 +46,9 @@ func TestTheSlotsAWriteTakesAreComparedByTheirNumberAlone(t *testing.T) {
 	first := func(slot float64) Change {
 		return Change{Table: table, Op: "INSERT", New: row("slot", slot, "touched", 1.0)}
 	}
+	raised := func(slot, before, after float64) Change {
+		return Change{Table: table, Op: "UPDATE", Old: row("slot", slot, "touched", before), New: row("slot", slot, "touched", after)}
+	}
 	for _, tc := range []struct {
 		name       string
 		base, head []Change
@@ -57,6 +60,9 @@ func TestTheSlotsAWriteTakesAreComparedByTheirNumberAlone(t *testing.T) {
 		{"a slot that the head deletes", []Change{take(28316, 0)}, []Change{{Table: table, Op: "DELETE", Old: row("slot", 28316.0, "touched", 1.0)}}, 2},
 		{"a slot the head does not take", []Change{take(28316, 0), take(40, 0)}, []Change{take(11643, 0)}, 1},
 		{"a slot the head alone takes", nil, []Change{take(11643, 0)}, 1},
+		{"one slot taken twice on the base and two on the head", []Change{take(28316, 0), take(28316, 1)}, []Change{take(11643, 4), take(40, 0)}, 0},
+		{"a slot that the head counts twice", []Change{take(28316, 0)}, []Change{raised(11643, 5, 7)}, 1},
+		{"a new slot that the head counts twice", []Change{first(28316)}, []Change{{Table: table, Op: "INSERT", New: row("slot", 11643.0, "touched", 2.0)}}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -300,7 +306,8 @@ func TestASerialNumberMatchesThroughTheMapOnceAnEarlierRowShiftedIt(t *testing.T
 }
 
 // The settlement clears a save's mark in the save's own transaction or in a later one. Each write of the mark
-// is the same on both sides, and no mark is cleared before the save it stands for.
+// is the same on both sides, each save's own transaction marks its document on both sides or on neither, and
+// no mark is cleared before the save it stands for.
 func TestASettlementsMarkIsComparedButForWhichTransactionClearsIt(t *testing.T) {
 	t.Parallel()
 	shapes := map[string]Table{
@@ -321,6 +328,7 @@ func TestASettlementsMarkIsComparedButForWhichTransactionClearsIt(t *testing.T) 
 	once := []Change{marked(settlementMarks, "7", "a", "ann"), saved("7", 1), cleared(settlementMarks, "7", "a", "ann")}
 	early := []Change{marked(settlementMarks, "7", "a", "ann"), cleared(settlementMarks, "8", "a", "ann"), saved("9", 1)}
 	const used = "table doc_settlements_pending artifact_id=a"
+	const unmarked = "marked by its own transaction not marked by its own transaction"
 	for _, c := range []struct {
 		name       string
 		base, head []Change
@@ -337,13 +345,19 @@ func TestASettlementsMarkIsComparedButForWhichTransactionClearsIt(t *testing.T) 
 			base: append(slices.Clone(once), marked(settlementMarks, "8", "a", "bob"), saved("8", 2), cleared(settlementMarks, "8", "a", "bob")),
 			head: []Change{marked(settlementMarks, "9", "a", "ann"), saved("9", 1), again("10", "a", "ann", "bob"), saved("10", 2), cleared(settlementMarks, "11", "a", "bob")},
 			want: []string{"(absent) updated", "deleted (absent)", "inserted (absent)"}, noted: []string{used}},
-		{name: "never set on the head", base: once, head: []Change{saved("8", 1)}, want: []string{"deleted (absent)", "inserted (absent)"}},
+		{name: "set after its save has committed on the head", base: []Change{marked(settlementMarks, "7", "a", "ann"), saved("7", 1), cleared(settlementMarks, "8", "a", "ann")},
+			head: []Change{saved("9", 1), marked(settlementMarks, "10", "a", "ann"), cleared(settlementMarks, "11", "a", "ann")}, want: []string{unmarked}},
+		{name: "set for two saves by the first and cleared before the second commits on the head",
+			base: []Change{marked(settlementMarks, "7", "a", "ann"), saved("7", 1), again("8", "a", "ann", "bob"), saved("8", 2), cleared(settlementMarks, "9", "a", "bob")},
+			head: []Change{marked(settlementMarks, "10", "a", "ann"), again("10", "a", "ann", "bob"), saved("10", 1), cleared(settlementMarks, "11", "a", "bob"), saved("12", 2)},
+			want: []string{unmarked}},
+		{name: "never set on the head", base: once, head: []Change{saved("8", 1)}, want: []string{"deleted (absent)", "inserted (absent)", unmarked}},
 		{name: "left on the head", base: once, head: []Change{marked(settlementMarks, "8", "a", "ann"), saved("8", 1)}, want: []string{"deleted (absent)"}},
 		{name: "set by another actor on the head", base: once,
 			head: []Change{marked(settlementMarks, "8", "a", "bob"), saved("8", 1), cleared(settlementMarks, "8", "a", "bob")}, want: []string{`"ann" "bob"`, `"ann" "bob"`}},
 		{name: "set on another document on the head", base: once,
 			head: []Change{marked(settlementMarks, "8", "b", "ann"), saved("8", 1), cleared(settlementMarks, "8", "b", "ann")},
-			want: []string{"(absent) deleted", "(absent) inserted", "deleted (absent)", "inserted (absent)"}},
+			want: []string{"(absent) deleted", "(absent) inserted", "deleted (absent)", "inserted (absent)", unmarked}},
 		{name: "another table's row that others could read on the head",
 			base: []Change{marked("issues", "7", "TOUR1-1", "ann"), cleared("issues", "7", "TOUR1-1", "ann")},
 			head: []Change{marked("issues", "8", "TOUR1-1", "ann"), cleared("issues", "9", "TOUR1-1", "ann")}, want: []string{"(absent) deleted", "(absent) inserted"}},
@@ -379,25 +393,60 @@ func TestASettlementsMarkIsComparedButForWhichTransactionClearsIt(t *testing.T) 
 }
 
 // A batch of the search index takes what the queue holds when it starts, so one side can write in one batch
-// what the other writes in two. A row of the index is compared as the last batch leaves it.
+// what the other writes in two. A row of the index is compared as the last batch leaves it, and each write that
+// another transaction makes of it is compared as every row's is.
 func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
 	t.Parallel()
-	const counts = "search_word_counts"
-	shapes := map[string]Table{counts: {Name: counts, Key: []string{"project_key", "word"}}}
-	first := func(xact string, items int) Change {
-		return Change{Table: counts, Op: "INSERT", Xact: xact, New: row("project_key", "ACME", "word", "east", "items", items)}
+	const counts, items = "search_word_counts", "search_items"
+	shapes := map[string]Table{counts: {Name: counts, Key: []string{"project_key", "word"}}, items: {Name: items, Key: []string{"kind", "id"}},
+		indexQueue: {Name: indexQueue, Key: []string{"kind", "item_id"}}}
+	first := func(items int) Change {
+		return Change{Table: counts, Op: "INSERT", New: row("project_key", "ACME", "word", "east", "items", items)}
 	}
-	again := func(xact string, before, items int) Change {
-		return Change{Table: counts, Op: "UPDATE", Xact: xact, Old: row("project_key", "ACME", "word", "east", "items", before), New: row("project_key", "ACME", "word", "east", "items", items)}
+	again := func(before, items int) Change {
+		return Change{Table: counts, Op: "UPDATE", Old: row("project_key", "ACME", "word", "east", "items", before), New: row("project_key", "ACME", "word", "east", "items", items)}
 	}
+	item := func(name, project, subject string) map[string]any {
+		return row("kind", "document", "id", "a", "name", name, "project_key", project, "subject_project", subject)
+	}
+	turned := func(was, is map[string]any) Change { return Change{Table: items, Op: "UPDATE", Old: was, New: is} }
+	made := func(xact string, writes ...Change) []Change {
+		for k := range writes {
+			writes[k].Xact = xact
+		}
+		return writes
+	}
+	batch := func(xact, taken string, writes ...Change) []Change {
+		for _, id := range strings.Fields(taken) {
+			writes = append(writes, Change{Table: indexQueue, Op: "DELETE", Old: row("kind", "document", "item_id", id)})
+		}
+		return made(xact, writes...)
+	}
+	const ofCounts, ofItems = "table search_word_counts", "table search_items"
 	for name, tc := range map[string]struct {
 		base, head []Change
 		want       []string
 		stepped    []Rewrite
+		named      []string
 	}{
-		"in one batch and in two":                {base: []Change{first("7", 3)}, head: []Change{first("8", 2), again("9", 2, 3)}, stepped: []Rewrite{{Table: counts, Base: 1, Head: 2}}},
-		"in two batches that undo each other":    {head: []Change{again("8", 3, 2), again("9", 2, 3)}, stepped: []Rewrite{{Table: counts, Head: 2}}},
-		"in two batches that count another word": {base: []Change{first("7", 3)}, head: []Change{first("8", 2), again("9", 2, 4)}, want: []string{"table search_word_counts column items"}},
+		"in one batch and in two": {base: batch("7", "a b", first(3)), head: slices.Concat(batch("8", "a", first(2)), batch("9", "b", again(2, 3))),
+			stepped: []Rewrite{{Table: counts, Base: 1, Head: 2}}, named: []string{ofCounts}},
+		"in two batches that undo each other": {base: batch("7", "a b"), head: slices.Concat(batch("8", "a", again(3, 2)), batch("9", "b", again(2, 3))),
+			stepped: []Rewrite{{Table: counts, Head: 2}}, named: []string{ofCounts}},
+		"in two batches that count another word": {base: batch("7", "a b", first(3)), head: slices.Concat(batch("8", "a", first(2)), batch("9", "b", again(2, 4))),
+			want: []string{ofCounts + " column items"}, named: []string{ofCounts}},
+		"in one batch after another transaction's write and in two around it": {
+			base: slices.Concat(made("6", turned(item("x", "OLD", "OLD"), item("x", "OLD", "NEW"))), batch("7", "a b", turned(item("x", "OLD", "NEW"), item("y", "NEW", "NEW")))),
+			head: slices.Concat(batch("8", "b", turned(item("x", "OLD", "OLD"), item("y", "OLD", "OLD"))), made("9", turned(item("y", "OLD", "OLD"), item("y", "OLD", "NEW"))),
+				batch("10", "a", turned(item("y", "OLD", "NEW"), item("y", "NEW", "NEW")))),
+			stepped: []Rewrite{{Table: items, Base: 1, Head: 2}}, named: []string{ofItems}},
+		"with the row's key for row security left to the batch on the head": {
+			base: slices.Concat(made("6", turned(item("x", "OLD", "OLD"), item("x", "OLD", "NEW"))), batch("7", "a", turned(item("x", "OLD", "NEW"), item("x", "NEW", "NEW")))),
+			head: batch("8", "a", turned(item("x", "OLD", "OLD"), item("x", "NEW", "NEW"))), want: []string{ofItems}},
+		"with a wrong project that another transaction puts right on the head": {
+			base: batch("7", "a", turned(item("x", "OLD", "NEW"), item("x", "NEW", "NEW"))),
+			head: slices.Concat(batch("8", "a", turned(item("x", "OLD", "NEW"), item("x", "WRONG", "NEW"))), made("9", turned(item("x", "WRONG", "NEW"), item("x", "NEW", "NEW")))),
+			want: []string{ofItems}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -407,6 +456,15 @@ func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
 			right, rightUndone := run.Fold(shapes, tc.head)
 			pairs := run.PairRows(shapes, left, right)
 			namedOnly(t, slices.Concat(run.RowDifferences(pairs), run.ByWrite(shapes, pairs, tc.base, tc.head)), tc.want...)
+			var named []string
+			for _, one := range run.Passed() {
+				if one.Rule == aSplitBatch.Name && one.ByRequest && one.Request == 0 {
+					named = append(named, one.Place)
+				}
+			}
+			if !slices.Equal(named, tc.named) {
+				t.Errorf("the rule is named for %q, want %q", named, tc.named)
+			}
 			if len(tc.want) > 0 {
 				return
 			}
@@ -430,6 +488,9 @@ func TestARowThatARequestLeavesOtherwiseIsNamed(t *testing.T) {
 	made := func(xact, status string) Change {
 		return Change{Table: "issues", Op: "INSERT", Xact: xact, New: row("key", "ACME-1", "status", status, "title", "x")}
 	}
+	titled := func(xact, status string) Change {
+		return Change{Table: "issues", Op: "UPDATE", Xact: xact, Old: row("key", "ACME-1", "status", status, "title", "x"), New: row("key", "ACME-1", "status", status, "title", "y")}
+	}
 	for name, tc := range map[string]struct {
 		base, head []Change
 		want       []string
@@ -437,6 +498,8 @@ func TestARowThatARequestLeavesOtherwiseIsNamed(t *testing.T) {
 		"one order":          {[]Change{set("7", "open", "held"), set("8", "held", "done")}, []Change{set("7", "open", "held"), set("8", "held", "done")}, nil},
 		"the other order":    {[]Change{set("7", "open", "held"), set("8", "held", "done")}, []Change{set("7", "open", "done"), set("8", "done", "held")}, []string{"table issues column status at the request's end"}},
 		"deleted at the end": {[]Change{made("7", "open"), gone("8", "open")}, []Change{gone("7", "open"), made("8", "open")}, []string{"table issues at the request's end"}},
+		"the other order, with another column written after both": {[]Change{set("7", "open", "held"), set("8", "held", "done"), titled("9", "done")},
+			[]Change{set("7", "open", "done"), set("8", "done", "held"), titled("9", "held")}, []string{"table issues column status at the request's end"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -33,6 +33,12 @@ type sealedToken struct {
 
 func (t sealedToken) MarshalJSON() ([]byte, error) { return json.Marshal(t.held) }
 
+func sameStored(l, r any) bool {
+	left, _ := l.(sealedToken)
+	right, _ := r.(sealedToken)
+	return left.sealed == right.sealed && Render(l) == Render(r)
+}
+
 func (c *Context) openTokens(row map[string]any) map[string]any {
 	row = maps.Clone(row)
 	of := sidebyside.GitHubConnection{Issuer: Plain(row["issuer"]), Subject: Plain(row["subject"]), UserID: Plain(row["github_user_id"])}
