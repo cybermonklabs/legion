@@ -210,6 +210,33 @@ func TestReadDispatchStagingsScopesARepeatedIdentity(t *testing.T) {
 	}
 }
 
+// TestReadDispatchStagingsReadsEveryEndOfABuildJob: the mirror reads each end that Dispatch's
+// staging view gives a build Job, also deleted, and a gap at the end for any other.
+func TestReadDispatchStagingsReadsEveryEndOfABuildJob(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "strict", "dispatch-stagings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const end = `"end": "complete"`
+	if !strings.Contains(string(raw), end) {
+		t.Fatalf("the fixture holds no %s, so this test changes nothing", end)
+	}
+	for _, tc := range []struct {
+		end string
+		gap bool
+	}{{"running", false}, {"complete", false}, {"lost", false}, {"deleted", false}, {"gone", true}} {
+		t.Run(tc.end, func(t *testing.T) {
+			t.Parallel()
+			_, g := readDispatchStagings("the staging route", []byte(strings.Replace(string(raw), end, `"end": "`+tc.end+`"`, 1)))
+			atEnd := slices.ContainsFunc(g.paths(), func(path string) bool { return strings.HasSuffix(path, "].end") })
+			if atEnd != tc.gap || !tc.gap && len(g) > 0 {
+				t.Fatalf("the end %q reads with the gaps %v; want a gap at the end: %t", tc.end, g, tc.gap)
+			}
+		})
+	}
+}
+
 func TestBuildExitReadsTheFirstFieldOfGroupExit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

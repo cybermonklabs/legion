@@ -156,6 +156,87 @@ func TestMergeBotStagingShowsAHeldBuildRun(t *testing.T) {
 	}
 }
 
+// TestMergeBotStagingShowsADeletedJobAsDeleted: a Job that the tester deleted before it ended has
+// the end deleted. A Job that it deleted and that is lost, also deleted past its deadline before
+// the loss, stays lost.
+func TestMergeBotStagingShowsADeletedJobAsDeleted(t *testing.T) {
+	t.Parallel()
+	intent := mergebot.BuildEvent{Kind: mergebot.BuildJobIntent, Job: "part-1", Token: "t1", Role: mergebot.BuildRolePart, Part: 1, Arch: "amd64"}
+	created := mergebot.BuildEvent{Kind: mergebot.BuildJobCreated, Job: "part-1", Name: "part-1-x", UID: "uid-m"}
+	deleted := mergebot.BuildEvent{Kind: mergebot.BuildJobDeleted, Job: "part-1", Name: "part-1-x", UID: "uid-m"}
+	lost := mergebot.BuildEvent{Kind: mergebot.BuildJobLost, Job: "part-1", Reason: "the Job had no terminal condition 5m0s after its deadline"}
+	refused := mergebot.BuildEvent{Kind: mergebot.BuildJobRefused, Job: "part-1", Reason: `the manager placed the Job on cluster "elsewhere"`}
+	for _, row := range []struct {
+		name        string
+		events      []mergebot.BuildEvent
+		end, reason string
+	}{
+		{"deleted", []mergebot.BuildEvent{intent, created, deleted}, "deleted", ""},
+		{"deleted past its deadline, then lost", []mergebot.BuildEvent{intent, created, deleted, lost}, "lost", lost.Reason},
+		{"lost, then deleted by the run's end", []mergebot.BuildEvent{intent, created, lost, deleted}, "lost", lost.Reason},
+		{"refused, then deleted", []mergebot.BuildEvent{intent, created, refused, deleted}, "lost", refused.Reason},
+		{"not deleted", []mergebot.BuildEvent{intent, created}, "running", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if job := delivery.MergeBotBuildRunOfForTest(row.events, nil).Jobs[0]; job.End != row.end || job.LostReason != row.reason {
+				t.Fatalf("the Job projects as %+v; want the end %q and the reason %q", job, row.end, row.reason)
+			}
+		})
+	}
+}
+
+// TestMergeBotStagingLeavesHeldOutOnceTheStagingEnded: a staging that ends while its run holds
+// parts back writes no result for that run, and the tester deletes the run's Jobs that have not
+// ended. The view leaves held out of the run once the staging has ended, and shows each Job that
+// the tester deleted with the end deleted. A staging that has not ended still shows held.
+func TestMergeBotStagingLeavesHeldOutOnceTheStagingEnded(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	held := []mergebot.BuildEvent{
+		{Kind: mergebot.BuildJobIntent, Job: "plan", Token: "t0", Role: mergebot.BuildRolePlan, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-0"},
+		{Kind: mergebot.BuildEvidence, Job: "plan", Digest: strings.Repeat("a", 64)},
+		{Kind: mergebot.BuildJobIntent, Job: "part-1", Token: "t1", Role: mergebot.BuildRolePart, Part: 1, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: "part-1", Name: "part-1-x", UID: "uid-1"},
+		{Kind: mergebot.BuildJobIntent, Job: "part-2", Token: "t2", Role: mergebot.BuildRolePart, Part: 2, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: "part-2", Name: "part-2-x", UID: "uid-2"},
+		{Kind: mergebot.BuildPartsHeld, Running: 2, MaxRunningParts: 2, Waiting: 3, RecordedAt: at},
+	}
+	retired := append(slices.Clone(held),
+		mergebot.BuildEvent{Kind: mergebot.BuildJobDeleted, Job: "part-1", Name: "part-1-x", UID: "uid-1"},
+		mergebot.BuildEvent{Kind: mergebot.BuildJobDeleted, Job: "part-2", Name: "part-2-x", UID: "uid-2"})
+	reads := &buildStagingReads{
+		stagings: []mergebot.Staging{
+			{ID: uuid.New(), Tester: mergebot.TesterBuild, StartedAt: at, Pushes: []mergebot.StagingPush{{N: 1, IntendedAt: at}}},
+			{ID: uuid.New(), Tester: mergebot.TesterBuild, StartedAt: at, EndedAt: at.Add(time.Hour), Pushes: []mergebot.StagingPush{{N: 2, IntendedAt: at}}},
+		},
+		events: map[int][]mergebot.BuildEvent{1: held, 2: retired},
+	}
+	answer, err := delivery.MergeBotStagingDayForTest(context.Background(), nil, reads, model.Viewer{All: true}, "acme/widgets", at, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, ended := answer.Stagings[0].Pushes[0].Build, answer.Stagings[1].Pushes[0].Build
+	if live == nil || live.Held == nil || live.Held.Waiting != 3 || answer.Stagings[0].EndedAt != nil {
+		t.Fatalf("the run of the staging that has not ended projects as %+v; want held with 3 parts waiting", live)
+	}
+	data, err := json.Marshal(ended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ended == nil || answer.Stagings[1].EndedAt == nil || strings.Contains(string(data), `"held"`) {
+		t.Fatalf("the run of the ended staging projects as %s; want no held", data)
+	}
+	var ends []string
+	for _, job := range ended.Jobs {
+		ends = append(ends, job.Run+" "+job.End)
+	}
+	if want := []string{"plan complete", "part-1 deleted", "part-2 deleted"}; !slices.Equal(ends, want) {
+		t.Fatalf("the ended staging's Jobs end %q; want %q", ends, want)
+	}
+}
+
 func TestMergeBotStagingProjectsOnlyTheAdmittedWorkerJobAndItsPods(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
