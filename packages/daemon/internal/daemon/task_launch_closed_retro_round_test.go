@@ -291,7 +291,7 @@ func TestARetroAtWorkAndOneThatWaitsRunInThePodOfOneRound(t *testing.T) {
 			p.runTheClosesStops()
 			testwait.Eventually(t, "the round to replace the pod at its bound", func() bool {
 				s.sweepOnce(p.ctx)
-				s.clock.(*heldClock).advance(podUpdateGrace)
+				s.plan.clock.(*heldClock).advance(podUpdateGrace)
 				return p.replacements() == 1
 			})
 			testwait.Eventually(t, "the retro at work to go on in its session", func() bool {
