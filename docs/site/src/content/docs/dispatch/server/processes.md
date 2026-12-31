@@ -145,7 +145,8 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   Every process rereads the stored state of its loaded rooms and room records in one statement every 10 seconds (`roomRereadInterval`): the head, the generation, the owner, whether the document still stands and whether its issue is open.
   It also rereads when its bus or its Postgres listener connection comes back, and when a full receiving queue dropped a signal; a dropped append makes it read that document's rows alone.
   So a room reaches a change whose every message was lost within 15 seconds of the commit, while Postgres answers; a reread that fails runs again after 250 ms, and then after pauses that double up to 2 seconds.
-  A process whose subscription to the room bus was refused tries again after a second, and then after pauses that double up to 30 seconds; until one succeeds, its rooms follow the stored state by the reread alone.
+  Where NATS refuses a process's subscription to the room bus, the process hears no message of that kind until its next connection: its rooms follow stored changes through the reread, and the cursors of other processes are missing on its pages.
+  The process then logs `envoy nats async error` at error level, with the name `dispatch-rooms` and the refused subject.
   The signal and the reread apply an issue's current state through the same admission rule; neither writes the document's editor.
   Awareness is not stored, so no reread repairs it.
 
@@ -171,7 +172,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   The question names the ownership fence the asker read, so a late copy gives up no later ownership.
 
 - **The Postgres channels.**
-  Room state and questions use the room bus alone, and awareness is all that a room sends over Postgres, on `dispatch_doc_awareness` as described below.
+  State changes and document queries use only the room bus, and awareness is all that a room sends over Postgres, on `dispatch_doc_awareness` as described below.
   A close or reopen written by SQL alone sends no signal and reaches the rooms through their stored-state reread.
 
 Awareness uses the bus alone while connected, except when answering another process's marked outage.
@@ -395,7 +396,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A room compares the history generation before applying relayed rows, so an equal version number cannot apply an edit to a replaced history.
   Readers take the head from the stored history, never from the row, and keep the bounds check of the stored versions beside the generation.
   The room writers of both builds take the lock on one key, `hashtext` of the document, so their writes exclude each other.
-  Deploy the compatible bridge to every serving process before applying the cutover, and keep rollback targets at a release that holds the bridge or later.
 
 - Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.

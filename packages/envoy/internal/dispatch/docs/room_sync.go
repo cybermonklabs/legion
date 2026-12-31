@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/poolguard"
@@ -17,8 +16,6 @@ import (
 const documentAwarenessChannel = "dispatch_doc_awareness"
 
 const roomSyncLaneLimit = 1_024
-
-var roomBusRetry = retry.Backoff{Base: time.Second, Cap: 30 * time.Second}
 
 type roomSyncHandler struct {
 	overflowed func()
@@ -79,17 +76,8 @@ func (r *roomSync) register(hub *pglisten.Hub) (run func(ctx context.Context)) {
 }
 
 func (r *roomSync) runRoomBus(ctx context.Context) {
-	for try := 1; ; try++ {
-		err := r.service.roomBus.Run(ctx, r.service)
-		if err == nil {
-			return
-		}
-		wait := roomBusRetry.Ceiling(try)
-		r.service.log().Error("dispatch: receive on the room bus; until it does, this process's document rooms follow the stored state by the reread alone",
-			"error", err, "next_try_in", wait)
-		if r.service.clock.Sleep(ctx, wait) != nil {
-			return
-		}
+	if err := r.service.roomBus.Run(ctx, r.service); err != nil {
+		r.service.log().Error("dispatch: receive on the room bus; this process's document rooms follow the stored state by the reread alone", "error", err)
 	}
 }
 

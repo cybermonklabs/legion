@@ -329,7 +329,6 @@ _ROOM_BUS_GROUPS = {
         "TestRepeatedIssueWakesKeepReconnectedReadOnlyAndWritableRooms",
         "TestRoomSyncHearsPostgresWhenTheRoomBusRefusesIt",
         "TestRoomSyncReceivesOnTheRoomBusOnceAndLeavesItSendingWhenItEnds",
-        "TestRoomSyncTriesARoomBusThatRefusedItAgain",
     ],
     "docs_room_bus_replay_test": [
         "TestALostSignalIsReread",

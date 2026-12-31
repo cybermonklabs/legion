@@ -6,15 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
-	"strconv"
-	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -103,44 +98,6 @@ func TestAServerThatComesBackIsReread(t *testing.T) {
 	testwait.Eventually(t, "A to answer B again", func() bool { return b.bus.Probe(t.Context(), "process-a") == nil })
 	b.bus.PublishSignal(roombus.Signal{Room: document, Change: roombus.ChangeHead, Head: 9})
 	require.EqualValues(t, 9, testwait.Receive(t, "a signal after the return", atA.signals).Head)
-}
-
-type refusingBus struct {
-	roombus.Transport
-	refusals atomic.Int32
-}
-
-func (r *refusingBus) Subscribe(pattern string, bound envoybus.QueueBound, handler, dropped func(envoybus.RoomMessage)) (roombus.Subscription, error) {
-	if strings.HasSuffix(pattern, "."+string(roombus.KindSignal)) && r.refusals.Add(-1) >= 0 {
-		return nil, errors.New("test: the bus takes no signals")
-	}
-	return r.Transport.Subscribe(pattern, bound, handler, dropped)
-}
-
-func TestTheRunAfterARefusedSubscriptionRereads(t *testing.T) {
-	t.Parallel()
-	for _, refusals := range []int32{0, 1} {
-		t.Run(strconv.Itoa(int(refusals))+" refused", func(t *testing.T) {
-			t.Parallel()
-			in, hears := newInbox()
-			transport := &refusingBus{Transport: roombus.None()}
-			transport.refusals.Store(refusals)
-			bus := roombus.New(transport, "process-a", roombus.Options{Logger: slog.New(slog.DiscardHandler)})
-			for range refusals {
-				require.Error(t, bus.Run(t.Context(), hears))
-			}
-			require.Empty(t, in.rereads)
-			ctx, stop := context.WithCancel(t.Context())
-			ended := make(chan error, 1)
-			go func() { ended <- bus.Run(ctx, hears) }()
-			if refusals > 0 {
-				testwait.Receive(t, "the run that the bus takes to reread", in.rereads)
-			}
-			stop()
-			require.NoError(t, testwait.Receive(t, "the run to return", ended))
-			require.Empty(t, in.rereads)
-		})
-	}
 }
 
 type heldPublish struct {

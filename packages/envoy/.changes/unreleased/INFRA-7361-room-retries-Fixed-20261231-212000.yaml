@@ -1,6 +1,5 @@
 kind: Fixed
 body: |-
-  An open document keeps following the edits of other Dispatch processes after the event bus refuses a process's subscription: the process subscribes again after a second, and then after pauses of up to 30 seconds, where it used to wait for its next start.
   When the database refuses the periodic reread of open documents, the process rereads them again within two seconds instead of at the next interval.
 time: 2026-12-31T21:20:00Z
 custom:

@@ -196,7 +196,6 @@ go_test_part(
             "TestFlushSendsWhatIsQueued",
             "TestOnlyADeploymentWithoutABusHasNoOwners",
             "TestRowsPastThePayloadLimitGoAsTheirHead",
-            "TestTheRunAfterARefusedSubscriptionRereads",
         ]),
     ],
     check = "//packages/envoy/scripts:required_cases_check",

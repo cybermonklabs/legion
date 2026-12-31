@@ -62,19 +62,14 @@ type openSubscription struct {
 	counted uint64
 }
 
-// Run gives receiver what the other processes send, until ctx ends. After an error it can run again,
-// and then it asks for a Reread first, since nothing was received in between.
-func (b *Bus) Run(ctx context.Context, receiver Receiver) (err error) {
+// Run gives receiver what the other processes send, until ctx ends.
+func (b *Bus) Run(ctx context.Context, receiver Receiver) error {
 	r := &reception{Bus: b, receiver: receiver, lost: make(chan struct{}, 1), open: make(map[Kind]*openSubscription)}
 	defer r.end()
-	defer func() { b.unheard.Store(err != nil) }()
 	for _, kind := range everyKind {
 		if err := r.subscribe(ctx, kind); err != nil {
 			return err
 		}
-	}
-	if b.unheard.Load() {
-		signal(r.lost)
 	}
 	counts := clock.NewTicker(b.clock, dropCountPeriod, false)
 	defer counts.Stop()
