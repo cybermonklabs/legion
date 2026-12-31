@@ -51,6 +51,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
@@ -1079,6 +1080,9 @@ func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		code = apicode.NoRoute
 	case underAPIV1(req.URL.Path) && !awaitsAPIV1Route(req):
 		code, message, hint = apicode.APIV1Ended, fmt.Sprintf(apiV1EndedMessage, call), "GET /api/v2"
+		if webcaps.RequestNamesPageBuild(req) {
+			message, hint = apiV1EndedPageMessage, message
+		}
 	}
 	w.Header().Set("Connection", "close")
 	apirefusal.WriteBody(w, req, form, code, 0, func(name string) any {
@@ -1209,6 +1213,10 @@ const apiV1EndedMessage = "Dispatch does not serve %s. " +
 	"Elsewhere, for Oh My Pi: omp plugin install @sjawhar/pi-envoy. " +
 	"For Claude Code: claude plugin marketplace update legion-plugins, then npm_config_allow_remote=all claude plugin update claude-envoy@legion-plugins. " +
 	"For Codex: codex plugin add codex-envoy@legion-plugins."
+
+const apiV1EndedPageMessage = "Dispatch was updated and no longer takes this request, so Retry will not help. " +
+	"Copy any text you typed, then reload the page (in the Dispatch app: close it and open it again). " +
+	"If your change is not there, make it again. If this message is still there, discard it."
 
 func deprecateAPIV1(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
