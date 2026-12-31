@@ -121,7 +121,9 @@ const unseenBefore = new WeakMap<Error, Unseen>();
 
 export function isKeyOfAnotherRequest(error: unknown, request: SentRequest | null): boolean {
   if (!(error instanceof ApiError) || (request !== null && !goesUnderKey(request))) return false;
-  return error.code === IDEMPOTENCY_KEY_REUSED || (error.status === 422 && error.code === undefined);
+  return (
+    error.code === IDEMPOTENCY_KEY_REUSED || (error.status === 422 && error.code === undefined)
+  );
 }
 
 function refusedByItsHandler(ending: Error): boolean {
