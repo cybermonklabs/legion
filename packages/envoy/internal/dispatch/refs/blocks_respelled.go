@@ -71,12 +71,9 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
 	}
 	rows, err := q.Query(ctx, `
-		with c as materialized (
-			select $1::uuid as artifact_id, named.*
-			from unnest($2::text[], $3::integer[]) as named (id, version)
-		)
 		select t.block_id, t.text
-		from c join document_block_history t on t.artifact_id = c.artifact_id and t.block_id = c.id and t.version = c.version
+		from unnest($2::text[], $3::integer[]) as c (id, version)
+		join document_block_history t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
 		where t.present
 	`, artifactID, ids, recordedAt)
 	if err != nil {

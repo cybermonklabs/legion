@@ -112,10 +112,10 @@ type indexedLink struct {
 	named     bool
 }
 
-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links,
-// each with the block types it points at, so a plan can tell a link whose attribute now names other
-// types, and the version its blocks stand at, all in the read phase of the write that plans the
-// indexing (PlanBlocks).
+// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
+// the predicate the reconciling delete visits them by, each with the block types it points at, so
+// a plan can tell a link whose attribute now names other types, and the version its blocks stand
+// at, all in the read phase of the write that plans the indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
@@ -383,8 +383,7 @@ type BlockIndexing struct {
 	rehomed []indexedLink
 	// copied is each surviving null-stamped link that took its newest tuple's positive
 	// publication position, which queueCopied writes into its row.
-	copied  []indexedLink
-	dropped []blockPair
+	copied []indexedLink
 	// planned is each pair's link as planBlockRefs leaves it, in the order of pairs: the
 	// created_at and source_seq queueBlockRefs writes for each row it inserts.
 	planned []indexedLink
@@ -1767,8 +1766,8 @@ func (p blockPair) key() blockPairKey {
 	return blockPairKey{blockID: p.blockID, kind: p.kind, target: p.target}
 }
 
-// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs):
-// those of the tuple kinds kinds held by the blocks blocks, which are sorted.
+// pairScope is the rows of a document's block_refs one reconcile may delete (planBlockRefs,
+// queueBlockRefs): those of the tuple kinds kinds held by the blocks blocks, which are sorted.
 type pairScope struct {
 	kinds, blocks []string
 }
