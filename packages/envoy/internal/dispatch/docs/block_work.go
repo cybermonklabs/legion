@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -21,13 +20,7 @@ type blockWorkScope struct {
 }
 
 func (c *blockWorkScope) countWholeLocked(site, cause string) {
-	if cause == "load" && c.write.loadWhole {
-		return
-	}
 	c.write.wholeWork++
-	if cause != "" && !slices.Contains(c.write.wholeCauses, cause) {
-		c.write.wholeCauses = append(c.write.wholeCauses, cause)
-	}
 	c.service.blockWork().wholeDocument(site, cause)
 }
 
@@ -35,17 +28,6 @@ func (c *blockWorkScope) countWhole(site, cause string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.countWholeLocked(site, cause)
-}
-
-func countWholeLoad(write *liveWrite) {
-	write.scope.mu.Lock()
-	defer write.scope.mu.Unlock()
-	write.loadWhole = true
-	write.wholeWork++
-	if !slices.Contains(write.wholeCauses, "load") {
-		write.wholeCauses = append(write.wholeCauses, "load")
-	}
-	write.blockWork().wholeDocument(blockWorkColdLoad, "load")
 }
 
 func (w *liveWrite) blockWork() *blockWorkRecorder {
