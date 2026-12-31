@@ -625,6 +625,7 @@ func TestTwoRecordsAtOneDueTimeRecordOneReminder(t *testing.T) {
 			got := apitest.DecodeBody[recordedReminder](t, answer)
 			won = &got
 		case answer.Code == http.StatusConflict && apitest.RefusalCode(answer.Body.Bytes()) == "CHECK_IN_NOT_DUE":
+			requireConflictProblem(t, "the refused record", answer)
 			got := apitest.DecodeBody[notDueRefusal](t, answer)
 			lost = &got
 		default:

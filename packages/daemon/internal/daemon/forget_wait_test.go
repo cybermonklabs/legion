@@ -176,8 +176,8 @@ func TestARetryHeldForItsRoleIsAWait(t *testing.T) {
 		}
 		clock = clock.Add(time.Hour)
 		m, _ := sup.Machine(token)
-		if state := m.Claim().State; state != supervise.StateFailed {
-			t.Fatalf("after the admitted retry's failed launch the controller is %s, want failed: the row needs the claim failed again", state)
+		if state := m.Claim().State; state != supervise.StateExhausted {
+			t.Fatalf("after the admitted retry's failed launch the controller is %s, want exhausted: the row needs the claim ended again", state)
 		}
 		step()
 		retries := lineOf(logs.String(), "controller: retrying the daemon's controller")
