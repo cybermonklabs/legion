@@ -605,9 +605,9 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	}
 }
 
-func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
+func TestAStoredReadWithACutListKeepsWhatItFinds(t *testing.T) {
 	t.Parallel()
-	const number = 895
+	const number, cited = 895, "https://github.com/acme/gadgets/issues/60"
 	for _, tc := range []struct {
 		name, title, body, commit string
 		first                     bool
@@ -615,10 +615,13 @@ func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
 		{name: "the body", title: "Work", body: "The work follows " + hiddenIssue + ".", commit: "feat: work"},
 		{name: "the title", title: "Work of GDGT-501 after " + hiddenIssue, commit: "feat: work"},
 		{name: "a commit", title: "Work", commit: "feat: work after " + hiddenIssue, first: true},
+		{name: "a citation", title: "Work", body: "Closes " + cited + ".", commit: "feat: work"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newItemProtectionRig(t)
+			rig.link(t, hiddenIssue, cited)
+			rig.settle(t)
 			fake := newFakeGitHub(t)
 			credits := "\n\nDispatch: " + rig.own
 			pull, cut := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work" + credits}}, false
@@ -651,7 +654,7 @@ func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
 			pull.commits = slices.Repeat([]string{tc.commit + credits}, pullRequestCommitsLimit)
 			before := listed.Load()
 			if !hides(2 * time.Hour) {
-				t.Errorf("once %s names %s, stored with a cut list of commits, the pull request is not for readers of HIDE", tc.name, hiddenIssue)
+				t.Errorf("once %s leads to %s, stored with a cut list of commits, the pull request is not for readers of HIDE", tc.name, hiddenIssue)
 			}
 			if listed.Load() == before {
 				t.Fatal("the read asked for no commits, and the case needs a list that is cut off")
@@ -662,6 +665,11 @@ func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
 			}
 			if use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
 				t.Errorf("a reader without HIDE sees it: %+v", use)
+			}
+			pull.title, pull.body, pull.commits, cut = "Work", "", []string{"feat: work" + credits}, false
+			pull.updated = firstSourceMerged.Add(150 * time.Minute).Format(time.RFC3339)
+			if hides(3 * time.Hour) {
+				t.Errorf("a whole read that finds nothing of %s leaves the pull request for readers of HIDE", hiddenIssue)
 			}
 		})
 	}
