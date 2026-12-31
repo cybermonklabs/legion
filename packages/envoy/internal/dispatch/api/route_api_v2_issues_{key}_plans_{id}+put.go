@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"none required, and a task written without attesters answers them null, as not recorded. An optional block_id " +
 			"distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same " +
 			"version can fill missing attesters and block identities without overwriting held values. The default plan counts as " +
-			"version 0. The first write sets the generation. An unchanged body " +
+			"version 0. A default plan of plan_group default that the issue's daemon writes replaces an owner plan whose plan_group is owner or unset, while the issue has no task attempt. The first write sets the generation. An unchanged body " +
 			"answers the plan and writes nothing. The write records the plan under the given id. " +
 			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
 			"and archives for removed work. Only the proven daemon of the issue's project can select this form. " +

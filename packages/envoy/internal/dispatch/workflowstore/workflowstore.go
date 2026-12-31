@@ -353,6 +353,7 @@ type PlanWrite struct {
 	TextEditBaseVersion *int
 	Tasks               []PlanTask
 	CancelAll           bool
+	PassesOverOwner     bool
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it: its plan

@@ -92,7 +92,10 @@ func PutPlan(ctx context.Context, tx pgx.Tx, write PlanWrite, actor model.Actor,
 			if write.TextEditBaseVersion != nil && heldVersion != *write.TextEditBaseVersion {
 				return nil, ErrTaskStale
 			}
-			maySetProductionRole = version >= heldVersion
+			maySetProductionRole = version >= heldVersion || write.PassesOverOwner
+			if write.PassesOverOwner {
+				return append(slices.Clone(planFact), AttributePlanGroup, AttributeProductionCheckRole), nil
+			}
 			if version > heldVersion {
 				return append(slices.Clone(planFact), AttributeProductionCheckRole, attributePlanTextEditReceipt), nil
 			}

@@ -266,12 +266,17 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	var reasons map[string]string
+	var passesOver bool
 	if taskForm {
 		if err := s.bindPlanTaskIdentities(ctx, tx, key, document, tasks); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if previous != nil && previous.Source == workflowstore.PlanSourceOwner &&
+		if passesOver, err = daemonPassesOverOwnerPlan(ctx, tx, writer, project, key, previous, input); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if !passesOver && previous != nil && previous.Source == workflowstore.PlanSourceOwner &&
 			input.Source != nil && *input.Source == workflowstore.PlanSourceDefault &&
 			input.Generation != nil && previous.Generation >= *input.Generation {
 			if len(input.Transfers) != 0 {
@@ -316,7 +321,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			return
 		}
 		if previous.TaskForm() {
-			if previous.Group != input.PlanGroup {
+			if previous.Group != input.PlanGroup && !passesOver {
 				core.WriteError(w, r, apicode.PlanInput, "the recorded plan experiment group is fixed")
 				return
 			}
@@ -337,6 +342,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		Generation: input.Generation, Document: document, Tasks: tasks, Group: input.PlanGroup,
 		ProductionCheckRole: input.ProductionCheckRole,
 		CancelAll:           len(tasks) == 0 && len(reasons) != 0,
+		PassesOverOwner:     passesOver,
 	}, actor, time.Now())
 	var cancelledWorkers, obsoletePulls []taskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
@@ -934,6 +940,16 @@ func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
 		filter.Limit = limit
 	}
 	return filter, nil
+}
+
+func daemonPassesOverOwnerPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project, issue string, previous *workflowstore.Plan, input core.PlanRecordInput) (bool, error) {
+	if previous == nil || previous.Source != workflowstore.PlanSourceOwner || previous.FixedGroup() ||
+		input.Source == nil || *input.Source != workflowstore.PlanSourceDefault || input.PlanGroup != "default" ||
+		!writer.ProvesProjectDaemon(project) {
+		return false, nil
+	}
+	started, err := workflowstore.IssueHasTaskAttempts(ctx, tx, issue)
+	return !started, err
 }
 
 func refusePlanDefectsAndCancellations(
