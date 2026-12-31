@@ -20,13 +20,11 @@ import { longestOf, namedWait, olderOf } from "./waits";
 const receiptsOut = ({ open }: Facts): number =>
   [...open.values()].filter(({ request }) => request.verb === "receipt").length;
 
-/** @internal One more read of this connection in a row has found no list. */
-function countedAgain({
-  link,
-  refusedReads,
-}: Facts): Pick<Facts["refusedReads"], "least" | "tries"> {
+/** @internal One more read of this connection in a row has found no list. Where a sign-in is out already the service has one to answer,
+ * so the next read may wait like after any such answer, and need not. */
+function countedAgain({ link, refusedReads }: Facts): Omit<Facts["refusedReads"], "at"> {
   const { least, tries } = refusedReads.link === link ? refusedReads : NO_REFUSED_READS;
-  return { least: least + 1, tries: tries + 1 };
+  return { least: least + 1, tries: tries + 1, link };
 }
 
 /** @internal A recovery takes the place of a read, and a sign-in that has become due since it went out that of a list. That the service
@@ -186,16 +184,19 @@ export function answerFacts(
             (id > call || call <= next.invalidatedThrough))
       );
       const isBeforeSignIn = call <= next.invalidatedThrough && call < (next.storedList?.call ?? 0);
-      if ((isRepeated || isBeforeSignIn || isPaged) && !takesOlder) return next;
+      const isNew = call > Math.max(next.invalidatedThrough, next.movedAt);
+      const { least } = next.refusedReads;
+      if (isPaged && !takesOlder) return next;
+      if ((isRepeated || isBeforeSignIn) && !takesOlder)
+        return isNew && least < 2
+          ? { ...next, refusedReads: { ...countedAgain(next), least, at: seen.now } }
+          : next;
       const hasPageAtEnd = next.ending !== undefined && next.pageThrough !== undefined;
       return {
         ...next,
         startNeededAfter: hasPageAtEnd && !takesOlder ? next.startNeededAfter : next.newest,
         invalidatedThrough: next.newest,
-        refusedReads:
-          call > Math.max(next.invalidatedThrough, next.movedAt)
-            ? { ...countedAgain(next), at: seen.now, link: next.link }
-            : next.refusedReads,
+        refusedReads: isNew ? { ...countedAgain(next), at: seen.now } : next.refusedReads,
       };
     }
     if (code === "no_list") return next;

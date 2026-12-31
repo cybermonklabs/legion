@@ -195,6 +195,9 @@ export function textOf(
       .filter(([, { id }]) => matters(id))
       .sort(byName)
       .map(([name, { at, ...one }]) => [name, { ...one, at: newerThan(at) }]),
+    shownAway: [...facts.shownAway]
+      .filter(([, { seq, store }]) => store !== facts.store || seq > facts.confirmedPlace)
+      .sort(byName),
     passed: [...facts.passed].filter(matters).sort(),
     had: {
       store: facts.had.store,
@@ -255,6 +258,7 @@ export function textOf(
       tries: Math.min(facts.confirming.tries, 4),
       at: Math.max(facts.confirming.at, now - LONGEST_PAUSE_MS),
       link: facts.confirming.link === facts.link,
+      isForeign: facts.confirming.isForeign,
       newer: [...facts.removals.words].flatMap(([topic, { savedAt }]) =>
         savedAt > facts.confirming.through ? [topic] : []
       ),
