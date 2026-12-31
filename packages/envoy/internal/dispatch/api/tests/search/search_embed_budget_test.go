@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -378,7 +379,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	requireKeywordsForTheBudget(t, "a caller's search whose embedding answers after 1.5 s", answer, record)
 
 	reads.armed.Store(true)
-	searched := make(chan answerRunSearch, 1)
+	searched, searching := make(chan answerRunSearch, 1), make(chan uint64, 1)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	ctx := core.WithRequestViewerForTest(context.Background(), model.BrowserActor("alice"))
@@ -387,6 +388,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 		t.Fatalf("the answer run's viewer: %v", err)
 	}
 	began = f.start(t, delay, func() {
+		searching <- goroutinetest.ID()
 		response, err := api.ServerRunSearchForTest(f.served, ctx, searchorigin.ForAnswerRun(asking), core.SearchParameters{
 			Text: "sextant", Limit: core.SearchDefaultLimitForTest, Who: alice, Viewer: viewer, WaitForMeaning: true,
 		})
@@ -394,8 +396,12 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	})
 	testwait.Receive(t, "the answer run's capped count to answer while its embedding runs", reads.counted)
 	f.clock.Set(began.Add(core.SearchEmbedBudgetForTest))
-	testwait.Quiet(t, "the answer run's search", searched, 250*time.Millisecond,
-		"a search that waits past the budget arms nothing on the server's clock, so no reading of it shows the wait; the span gives a search that armed the budget the time to end its embedding before the clock reaches the embedding's answer")
+	apitest.AwaitParked(t, "the answer run's search", <-searching, "select", "(*queryEmbedding).collect", func() string {
+		if len(searched) > 0 {
+			return "the answer run's search ended at the budget of a caller's search, while its embedding still ran"
+		}
+		return ""
+	})
 	f.clock.Set(began.Add(delay))
 	got := testwait.Receive(t, "the answer run's search to answer", searched)
 	if got.err != nil {

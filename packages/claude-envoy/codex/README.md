@@ -63,6 +63,7 @@ One loaded thread receives the pod's messages at a time; its Codex id still sele
 A new thread in a registered pod, also by `/new`, goes on with the pod's session: its record, its role and its follows.
 It gets what still waits for the older thread.
 Outside a pod, a message that came over from the session that you left, by `/new` or `/resume`, can wait for a minute at most: the plugin first reads whether that session had shown it.
+A notice of the plugin about the session that you left waits there until you go back to it, but goes to the new session where this Codex holds a role.
 Codex asks again for each new version of the plugin. When Codex installs a newer version, it deletes
 the old version's directory, and a session started from the old version puts it back within a second
 or two, so the hooks of a turn that is running go on. A terminal session starts its next turn on the
@@ -97,7 +98,7 @@ The inbox's `taken/` rename is only a reservation. Neither the PostToolUse hook'
 A status line (an Envoy inbound outage, or its end) never goes to `codex queue`: it waits in its thread's own inbox for the hook of the next prompt or the next tool call there, whichever comes first, so it starts no turn.
 The prompt hook takes status lines alone, and no message.
 A line about the session's records goes away again if they answer before a hook has shown it.
-Of the lines that waited while the session was left, only the end of an outage is shown when a person goes back to it, and what is still true is told again.
+Of the lines that waited while the session was left, only the end of an outage that it has read about is shown when a person goes back to it, and what is still true is told again.
 A line shows only in the session that it is about, also while a person changes sessions.
 One longer than a hook context is cut in its middle.
 No take is recorded for it, and a line that still waits when the server starts again is dropped.

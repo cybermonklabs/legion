@@ -9,7 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
+const outsideTurnMessage = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func requireDocumentCap(*testing.T, *docs.Service, func(rooms, connections int) int, string, string, int) {
 }
 
 func giveUpOIDCAt(*bootConfig, clock.Deadline) {}
+
+func giveUpBrokerTokenAt(*bootConfig, clock.Deadline) {}

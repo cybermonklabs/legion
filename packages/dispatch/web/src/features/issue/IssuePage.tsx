@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
   type ComponentProps,
@@ -18,6 +18,7 @@ import {
   useNavigationType,
 } from "react-router-dom";
 
+import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
@@ -28,7 +29,6 @@ import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../l
 import { usePageAddress } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
-import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
@@ -76,10 +76,17 @@ import { useIssueDetail } from "./useIssueDetail";
 import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
+const ActivityTab = React.lazy(() =>
+  import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
+);
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
 const ThreadsTab = React.lazy(() => import("../issue-threads/ThreadsTab"));
 const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 const TreeViewTab = React.lazy(() => import("../conversation-tree/TreeViewTab"));
+
+function hasNothingToShow(read: Pick<UseQueryResult, "data" | "error" | "isError">): boolean {
+  return read.isError && (read.data === undefined || isReadRefusal(read.error));
+}
 
 export function IssuePage(): ReactNode {
   const { hash, pathname, search } = useLocation();
@@ -485,7 +492,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  if (issue.isError || state.isError) {
+  if (hasNothingToShow(issue) || hasNothingToShow(state)) {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
@@ -570,6 +577,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     >
       <IssueHeader
         documentArtifact={spec}
+        documentPageVersion={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
         isClosed={isClosed}
         issue={issue.data}
         priorityWrite={priorityWrite}
@@ -768,7 +776,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-activity-panel"
         shown={activeTab === "activity"}
       >
-        {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
+        {activatedTabs.activity ? (
+          <React.Suspense fallback={<p className={textMutedOnCanvas}>Loading activity…</p>}>
+            <ActivityTab issueKey={issueKey} state={state.data} />
+          </React.Suspense>
+        ) : null}
       </KeptPanel>
       {treeViews !== "today" ? (
         treeViewPanel("decisions")

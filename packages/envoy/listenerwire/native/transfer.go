@@ -10,7 +10,7 @@ import (
 // Transfer is a session's record of its last move between the two paths. A record in
 // TransferUnknown holds its session alone. Delete permits the listener to delete the session's old
 // consumer. From then on the move goes only forward, so Delete stands at TransferStepDelete and at no
-// other step, and beside no request to SideLegacy.
+// other step, in a move to SideNative alone, and beside no request to SideLegacy.
 type Transfer struct {
 	State      TransferState
 	SessionID  string
@@ -29,7 +29,8 @@ type Transfer struct {
 }
 
 // TransferRequest is a change of path that the sign-in service has been asked for and has not
-// answered: to To, in place of the path whose link is After, which is the record's PathLink.
+// answered: to To, in place of the path whose link is After, which is the record's PathLink. A move
+// asks for the side that it leaves only after it has changed the path itself.
 type TransferRequest struct {
 	To    Side
 	After string
@@ -218,6 +219,9 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 	if t.Delete && (t.Change == nil || t.Change.Side != SideNative || !isOwn(t.Change)) {
 		r.fail("delete without this move's own change to native")
 	}
+	if t.Delete && t.To != SideNative {
+		r.fail("delete in a move to the old side")
+	}
 	if t.Kept && t.Change != nil && t.Change.Start != nil {
 		r.fail("kept beside a start place")
 	}
@@ -238,6 +242,9 @@ func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
 		}
 		if t.Request != nil && t.Request.After != t.PathLink {
 			r.fail("the request names another path than path_link")
+		}
+		if t.Request != nil && t.Request.To != t.To && (t.Change == nil || !isOwn(t.Change)) {
+			r.fail("a request for the other side before this move's own change")
 		}
 	}
 	return t

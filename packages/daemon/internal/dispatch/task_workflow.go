@@ -35,23 +35,6 @@ type TaskPlanClient interface {
 	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
 }
 
-type PlanTaskCancellation struct {
-	Task   string `json:"task"`
-	Reason string `json:"reason"`
-}
-
-type PlanTaskTransfer struct {
-	Task    string `json:"task"`
-	Binding string `json:"binding"`
-}
-
-type PlanTaskArchive struct {
-	Task       string `json:"task"`
-	Repository string `json:"repository"`
-	Tag        string `json:"tag"`
-	Commit     string `json:"commit"`
-}
-
 type TaskPlanWrite struct {
 	Generation          uint64  `json:"generation"`
 	Source              string  `json:"source"`
@@ -61,10 +44,10 @@ type TaskPlanWrite struct {
 	PlanAttempt         string  `json:"plan_attempt,omitempty"`
 	ArchitectSession    string  `json:"architect_session,omitempty"`
 	*PlanDocument
-	Tasks         []WorkflowTask         `json:"tasks"`
-	Cancellations []PlanTaskCancellation `json:"cancellations,omitempty"`
-	Transfers     []PlanTaskTransfer     `json:"transfers,omitempty"`
-	Archives      []PlanTaskArchive      `json:"archives,omitempty"`
+	Tasks         []WorkflowTask                `json:"tasks"`
+	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
+	Transfers     []report.PlanTaskTransfer     `json:"transfers,omitempty"`
+	Archives      []report.TaskArchive          `json:"archives,omitempty"`
 }
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
@@ -223,6 +206,7 @@ type WorkflowTaskSlot struct {
 	ID                     string                    `json:"id"`
 	Key                    string                    `json:"key"`
 	Role                   string                    `json:"role"`
+	TakeRepository         string                    `json:"take_repository,omitempty"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`
@@ -257,11 +241,14 @@ type WorkflowAttempt struct {
 	FixCheck          string            `json:"fix_check,omitempty"`
 	Inputs            []WorkflowInput   `json:"inputs"`
 	Launches          []WorkflowLaunch  `json:"launches"`
+	StartedAt         *time.Time        `json:"started_at,omitempty"`
 	PreparedPlacement *report.Placement `json:"prepared_placement,omitempty"`
 	LegacyReviewID    int64             `json:"legacy_review_id,omitempty"`
 	Report            *report.Receipt   `json:"report,omitempty"`
 	Decision          string            `json:"decision,omitempty"`
 	CheckSerial       int64             `json:"check_serial,omitempty"`
+	TestedCommit      string            `json:"tested_commit,omitempty"`
+	ChecksNotPassed   []string          `json:"checks_not_passed,omitempty"`
 	Current           bool              `json:"current"`
 	PassStands        bool              `json:"pass_stands"`
 	Delivered         bool              `json:"delivered"`
@@ -283,6 +270,7 @@ type WorkflowLaunch struct {
 	EndedAt          *time.Time        `json:"ended_at,omitempty"`
 	ScopeEndedAt     *time.Time        `json:"scope_ended_at,omitempty"`
 	BindingID        string            `json:"binding_id,omitempty"`
+	RoleType         string            `json:"role_type,omitempty"`
 	EndResult        string            `json:"result,omitempty"`
 	ReportWriteRoute string            `json:"report_write_route,omitempty"`
 }
@@ -626,7 +614,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
-	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
 		return TaskLaunchWord{}, err
 	}

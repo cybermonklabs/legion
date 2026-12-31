@@ -36,6 +36,7 @@ _DISPATCH_STORE = [
     "TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey",
     "TestAParentSubscriptionRespectsTheChildsProject",
     "TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange",
+    "TestARealKeylessListenerExpiryMakesTheKeyedOutboxKeepTheEventAgain",
     "TestAReplacementControllerClaimWakesAFeedWaitingOnAnUnresponsiveHolder",
     "TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn",
     "TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder",
@@ -48,6 +49,8 @@ _DISPATCH_STORE = [
     "TestKeptRoleForwardsExposeOnlyTheReadersMentionKey",
     "TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff",
     "TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed",
+    "TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence",
+    "TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences",
     "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote",
 ]
 
@@ -91,8 +94,39 @@ _FANOUT_VISIBILITY = [
 # keep
 _KEPT_COPY_CHAINS = [
     "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
-    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestEachMessageUnderAMintedKeyArrivesOnce",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopy",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopies",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopy",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopies",
     "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
+]
+
+# keep
+_FORGOTTEN_KEPT_COPY_CHAINS = [
+    "TestEachMessageUnderAMintedKeyArrivesOnceWithItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten",
+]
+
+# keep
+_KEYED_KEPT_COPY_CHAINS = [
+    "TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKey",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey",
+]
+
+# keep
+_KEYED_FORGOTTEN_KEPT_COPY_CHAINS = [
+    "TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten",
 ]
 
 # keep
@@ -259,6 +293,7 @@ go_library(
         "role_lane_refusal.go",
         "role_pass.go",
         "role_pass_send.go",
+        "role_question.go",
         "role_takeover.go",
         "send_role.go",
         "send_target.go",
@@ -273,11 +308,13 @@ go_library(
         "session_relay.go",
         "session_rewrites.go",
         "session_successors.go",
+        "sessions_select.go",
         "shutdown_wait.go",
         "source_rule.go",
         "start_rule.go",
         "starting_gate.go",
         "stored_copy.go",
+        "stored_entries.go",
         "taken_subjects.go",
         "task_subagent_send.go",
         "unplaceable_delivery.go",
@@ -301,6 +338,7 @@ go_library(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/fold",
@@ -325,6 +363,7 @@ go_library(
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
@@ -439,6 +478,12 @@ _LISTENER_DEFS = {
         ("main.sendRequestBudgetBuild", "2h0m0s"),
     ],
     "store_wait": [("main.storeRequestWaitBuild", "2h0m0s")],
+    "held_session_waits": [
+        ("main.sessionAckWaitBuild", "2h0m0s"),
+        ("main.sessionPullStallBuild", "2h0m0s"),
+        ("main.relayReceiptWaitBuild", "2h0m0s"),
+        ("main.storeRequestWaitBuild", "2h0m0s"),
+    ],
     "held_bounds": _PROMPT_DEFS + [
         ("main.storeRequestWaitBuild", "2h0m0s"),
         ("main.sendRequestBudgetBuild", "2h0m0s"),
@@ -610,6 +655,13 @@ listener_variant(
     name = "listener_test_store_wait",
     program = ":listener_test_plain",
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
+)
+
+# keep
+listener_variant(
+    name = "listener_test_held_session_waits",
+    program = ":listener_test_plain",
+    x_defs = {key: value for key, value in _LISTENER_DEFS["held_session_waits"]},
 )
 
 # keep
@@ -870,6 +922,7 @@ _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_test_held_exits",
     ":listener_test_held_interest_scan",
     ":listener_test_held_request_wait",
+    ":listener_test_held_session_waits",
     ":listener_test_held_windows",
     ":listener_test_observation",
     ":listener_test_observation_fast_health",
@@ -1128,9 +1181,12 @@ go_test(
         "issuer_health_test.go",
         "jetstream_twins_test.go",
         "keep_copy_unread_test.go",
+        "kept_private_role_live_test.go",
         "kept_reports_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",
+        "known_absent_rule_hooks_test.go",
+        "known_absent_rule_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",
@@ -1141,6 +1197,7 @@ go_test(
         "lastseqfault_kept_cursor_test.go",
         "lastseqfault_rig_test.go",
         "lastseqfault_takeover_test.go",
+        "late_unfollow_hooks_test.go",
         "lease_answers_test.go",
         "lease_bucket_test.go",
         "lease_connection_test.go",
@@ -1186,6 +1243,9 @@ go_test(
         "merge_state_rename_test.go",
         "merge_state_start_test.go",
         "merge_state_test.go",
+        "message_id_paths_test.go",
+        "message_id_readers_test.go",
+        "message_id_size_test.go",
         "message_ttl_test.go",
         "metrics_scrape_test.go",
         "missing_bucket_writes_test.go",
@@ -1253,12 +1313,14 @@ go_test(
         "private_list_age_clocks_test.go",
         "private_list_age_test.go",
         "private_list_outage_test.go",
+        "private_projects_server_written_test.go",
         "private_projects_test.go",
         "private_record_durable_test.go",
         "private_records_hooks_test.go",
         "private_records_test.go",
         "private_scope_hooks_test.go",
         "private_scope_test.go",
+        "private_stopped_sessions_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
         "production_check_counters_rig_test.go",
@@ -1270,6 +1332,7 @@ go_test(
         "production_terms_test.go",
         "profile_server_test.go",
         "project_agent_subject_test.go",
+        "project_swap_test.go",
         "prompt_reconnect_test.go",
         "proxy_port_test.go",
         "publish_in_process_reconnect_test.go",
@@ -1352,8 +1415,11 @@ go_test(
         "relay_scope_header_test.go",
         "relay_scope_subject_test.go",
         "relay_socket_caller_test.go",
+        "relay_socket_cause_test.go",
+        "relay_socket_control_writes_test.go",
         "relay_socket_fixture_test.go",
         "relay_socket_fragments_test.go",
+        "relay_socket_join_test.go",
         "relay_socket_live_control_test.go",
         "relay_socket_live_driver_fixture_test.go",
         "relay_socket_live_driver_test.go",
@@ -1363,6 +1429,7 @@ go_test(
         "relay_socket_reconnect_test.go",
         "relay_socket_scope_test.go",
         "relay_socket_test.go",
+        "relay_socket_transport_test.go",
         "relay_stored_subject_test.go",
         "relay_too_large_fixture_test.go",
         "relay_too_large_notice_test.go",
@@ -1373,18 +1440,22 @@ go_test(
         "relock_free_lock_test.go",
         "relock_handle_moved_test.go",
         "rename_fanout_test.go",
+        "renewal_retry_test.go",
         "repeat_answer_test.go",
         "repeat_unregistered_sender_test.go",
         "replicated_conflict_test.go",
         "report_subject_test.go",
         "restart_test.go",
         "resubscribe_failed_step_test.go",
+        "retained_identity_test.go",
         "retention_binary_test.go",
         "retention_session_test.go",
         "rig_helpers_test.go",
         "role_acts_read_the_record_test.go",
+        "role_claim_access_test.go",
         "role_claim_copy_behind_test.go",
         "role_claim_handback_test.go",
+        "role_claim_name_test.go",
         "role_claim_pod_test.go",
         "role_claim_process_test.go",
         "role_claim_race_test.go",
@@ -1406,6 +1477,7 @@ go_test(
         "role_epoch_routes_rig_test.go",
         "role_epoch_routes_test.go",
         "role_frame_test.go",
+        "role_give_back_private_test.go",
         "role_grant_deadline_test.go",
         "role_grant_guard_test.go",
         "role_guard_remote_work_test.go",
@@ -1447,6 +1519,7 @@ go_test(
         "role_kept_refused_test.go",
         "role_kept_repeat_test.go",
         "role_kept_unread_test.go",
+        "role_kept_withheld_test.go",
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",
@@ -1457,6 +1530,7 @@ go_test(
         "role_live_holder_handoff_test.go",
         "role_pass_dispatch_test.go",
         "role_pass_install_test.go",
+        "role_pass_lifecycle_test.go",
         "role_pass_lifetime_test.go",
         "role_pass_mail_test.go",
         "role_pass_repeat_test.go",
@@ -1465,6 +1539,9 @@ go_test(
         "role_pass_test.go",
         "role_publish_no_session_test.go",
         "role_publish_stored_late_test.go",
+        "role_question_process_test.go",
+        "role_question_start_test.go",
+        "role_question_test.go",
         "role_renewal_set_test.go",
         "role_repeat_answer_test.go",
         "role_stale_episode_decisions_test.go",
@@ -1543,6 +1620,8 @@ go_test(
         "session_ids_query_test.go",
         "session_members_hooks_test.go",
         "session_members_test.go",
+        "session_old_end_test.go",
+        "session_pages_test.go",
         "session_presence_rig_test.go",
         "session_presence_test.go",
         "session_read_fault_test.go",
@@ -1584,6 +1663,7 @@ go_test(
         "soft_claim_copy_behind_test.go",
         "source_refusal_test.go",
         "source_rule_destinations_test.go",
+        "source_rule_hand_over_test.go",
         "source_rule_json_test.go",
         "source_rule_kept_test.go",
         "source_rule_routes_test.go",
@@ -1613,6 +1693,7 @@ go_test(
         "stopped_owner_wake_test.go",
         "stored_copy_answer_test.go",
         "stored_copy_edges_test.go",
+        "stored_entries_test.go",
         "stored_frame_door_expiry_test.go",
         "stored_frame_door_test.go",
         "stream_read_lost_test.go",
@@ -1650,7 +1731,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1699,6 +1780,8 @@ go_test(
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/credentialform",
+        "//packages/envoy/internal/credentialform/credentialformtest",
         "//packages/envoy/internal/dedupe",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/auth",
@@ -1749,6 +1832,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/topology",
+        "//packages/envoy/internal/visible",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerconn",
@@ -1873,11 +1957,13 @@ go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
     of = "listener_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
     services = [],
     tag = "serverchange",
-    tags = [],
+    tags = [
+        "cpu:1",
+        "resources:memory:512",
+    ],
 )
 
 # A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
@@ -2159,18 +2245,47 @@ go_test_part(
 )
 
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_KEPT_COPY_CHAINS),
-    ],
+    cases = _KEPT_COPY_CHAINS,
     deadline = 60,
+    parts = len(_KEPT_COPY_CHAINS),
     services = [],
-    shared = True,
+)
+
+# keep
+listener_test_parts(
+    name = "listener_forgotten_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    cases = _FORGOTTEN_KEPT_COPY_CHAINS,
+    deadline = 60,
+    parts = len(_FORGOTTEN_KEPT_COPY_CHAINS),
+    services = [],
+)
+
+# keep
+listener_test_parts(
+    name = "listener_keyed_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    cases = _KEYED_KEPT_COPY_CHAINS,
+    deadline = 60,
+    parts = len(_KEYED_KEPT_COPY_CHAINS),
+    services = [],
+)
+
+# keep
+listener_test_parts(
+    name = "listener_keyed_forgotten_kept_copy_chains_test",
+    size = "small",
+    timeout = "short",
+    cases = _KEYED_FORGOTTEN_KEPT_COPY_CHAINS,
+    deadline = 60,
+    parts = len(_KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
+    services = [],
 )
 
 # keep

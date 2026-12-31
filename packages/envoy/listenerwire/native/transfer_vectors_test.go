@@ -5,6 +5,7 @@ package native_test
 import (
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -186,6 +187,22 @@ func TestTheSizeOfListedTopicsIsTheirJSONTexts(t *testing.T) {
 		if (err == nil) != taken {
 			t.Errorf("EncodeTransfer with %d topics of %d bytes = %d bytes, %v; want taken %t", len(topics), size, len(raw), err, taken)
 		}
+	}
+}
+
+func TestAListIsBoundedByItsBytesAndNotByItsTopics(t *testing.T) {
+	t.Parallel()
+	topics := make([]string, 257)
+	for i := range topics {
+		topics[i] = "notifications.t" + strconv.Itoa(i)
+	}
+	want := closedWith(topics)
+	raw, err := native.EncodeTransfer(want)
+	if err != nil {
+		t.Fatalf("EncodeTransfer with %d topics = %v", len(topics), err)
+	}
+	if got, err := native.DecodeTransfer(raw); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("DecodeTransfer = %+v, %v; want the record of %d topics", got, err, len(topics))
 	}
 }
 

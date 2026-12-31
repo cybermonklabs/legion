@@ -126,17 +126,28 @@ func (b *answerBook) batch(parent context.Context) (ctx context.Context, end fun
 	if b.stopped {
 		return nil, nil, false
 	}
-	if b.halt == nil {
-		b.halt, b.halted = context.WithCancelCause(context.Background())
-	}
+	halt := b.haltingLocked()
 	b.batches.Add(1)
 	ctx, cancel := context.WithCancelCause(parent)
-	unhalt := context.AfterFunc(b.halt, func() { cancel(ErrWindowStopped) })
+	unhalt := context.AfterFunc(halt, func() { cancel(ErrWindowStopped) })
 	return ctx, func() {
 		unhalt()
 		cancel(nil)
 		b.batches.Done()
 	}, true
+}
+
+func (b *answerBook) halting() context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.haltingLocked()
+}
+
+func (b *answerBook) haltingLocked() context.Context {
+	if b.halt == nil {
+		b.halt, b.halted = context.WithCancelCause(context.Background())
+	}
+	return b.halt
 }
 
 func (b *answerBook) stop() {

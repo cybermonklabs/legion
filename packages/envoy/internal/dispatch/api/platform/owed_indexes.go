@@ -96,8 +96,8 @@ const IndexBuildOverdueEvery = time.Hour
 // the contract with the deployment's alert, once for each index of either read owed longer than
 // after, on the database's clock, with the index and its table as schema.name, owed_since and
 // whether a build of it is in progress; an index both read, owed by this build's set and declared,
-// gets one line. A read that failed is logged at ERROR, the other read's lines are still written,
-// and the check reads again every later.
+// gets one line. A read that failed is logged at ERROR, the lines of the other read and of what the
+// failed one still answered are written, and the check reads again every later.
 func RunIndexBuildOverdueCheck(ctx context.Context, database *store.Store, every, after time.Duration) {
 	runIndexBuildOverdueCheckOn(ctx, clock.Real(), owedIndexBuildReads(database), every, after)
 }
@@ -107,14 +107,13 @@ func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, reads []fun
 		var owed []store.OwedIndex
 		for _, read := range reads {
 			indexes, err := read(ctx)
-			switch {
-			case ctx.Err() != nil:
+			if ctx.Err() != nil {
 				return
-			case err != nil:
-				slog.Error(owedIndexReadFailedLine, "error", err)
-			default:
-				owed = append(owed, indexes...)
 			}
+			if err != nil {
+				slog.Error(owedIndexReadFailedLine, "error", err)
+			}
+			owed = append(owed, indexes...)
 		}
 		writeOverdueLines(owed, after)
 		if c.Sleep(ctx, every) != nil {

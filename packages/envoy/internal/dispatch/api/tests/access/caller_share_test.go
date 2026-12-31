@@ -242,7 +242,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		request func(t *testing.T, key, token, session string) *http.Request
 	}{
 		{"a session a personal token names in its session parameter", func(t *testing.T, _, token, session string) *http.Request {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/me/reviews?session="+session, nil)
+			req := httptest.NewRequest(http.MethodGet, "/api/v2/me/reviews?session="+session, nil)
 			req.Header.Set("Authorization", "Bearer "+token)
 			return req
 		}},
@@ -586,7 +586,7 @@ func TestAPersonalTokenRefusedAnotherPersonsSessionKeepsItsCharge(t *testing.T) 
 	}{
 		{"a bearer body", http.MethodPost, "/api/v1/issues/" + p.key + "/comments",
 			map[string]any{"body": "A refused comment.", "actor": apitest.NamedSession(apitest.BrokerTestSession)}, bearer},
-		{"a person query", http.MethodGet, "/api/v1/me/reviews?session=" + apitest.BrokerTestSession, nil, bob},
+		{"a person query", http.MethodGet, "/api/v2/me/reviews?session=" + apitest.BrokerTestSession, nil, bob},
 		{"a person body", http.MethodPut, "/api/v1/me/issues/" + p.key + "/state",
 			map[string]any{"pinned": true, "actor": apitest.NamedSession(apitest.BrokerTestSession)}, bob},
 		{"a review body", http.MethodPost, "/api/v1/artifacts/" + p.artifact + "/reviews",

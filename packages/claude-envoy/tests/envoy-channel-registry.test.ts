@@ -644,6 +644,17 @@ test("a registration that reached no listener, and the end of that outage, are t
   ])
 })
 
+test("both status lines of an outage of the listener name the session and the same outage", async () => {
+  const { told } = await registrationsThroughOutage(0)
+  const [began, ended] = told.map(({ line }) => line)
+  const about = { of: "listener", session: "ses_claude", outage: expect.any(Number) } as const
+  expect({ began, ended }).toEqual({
+    began: { ...about, isOver: false },
+    ended: { ...about, isOver: true },
+  })
+  expect(ended?.outage).toBe(began?.outage)
+})
+
 test("a session whose first registration at start reaches no listener registers within 15 s of the name resolving again", async () => {
   const { sent } = await registrationsThroughOutage(SESSION_HEARTBEAT_MS)
   expect(sent[0]).toEqual({ atMs: 0, sessionID: "ses_claude", accepted: false })

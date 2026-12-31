@@ -17,9 +17,11 @@ def later_label(mode):
     return f"later-{mode}"
 
 
-def date_exclusions(later, items, keep_item):
-    """Find post-baseline items before taking the first ten retained results."""
-    late, unknown = set(), set()
+def date_exclusions(later, items, keep_item, cut, *, gone=None):
+    """Find items created after cut and, with gone, why Dispatch no longer returns an item, before
+    taking the first ten retained results. A deleted item is removed; an item that answers 404 keeps
+    its place. A cut of None removes no item for its creation time."""
+    late, unknown, missing = set(), set(), {}
     dates = {}
     for run in later.values():
         for line in run.lines:
@@ -28,18 +30,24 @@ def date_exclusions(later, items, keep_item):
                 key = item_key(hit["kind"], hit["id"])
                 if not keep_item(key):
                     continue
-                if key not in dates:
-                    dates[key] = items.created_at(key)
-                at = dates[key]
-                if at is None:
-                    unknown.add(key)
-                elif at > BASELINE_CUT:
-                    late.add(key)
+                reason = gone(key) if gone is not None else None
+                if reason is not None:
+                    missing[key] = reason
+                if reason == "deleted":
                     continue
+                if cut is not None and reason is None:
+                    if key not in dates:
+                        dates[key] = items.created_at(key)
+                    at = dates[key]
+                    if at is None:
+                        unknown.add(key)
+                    elif at > cut:
+                        late.add(key)
+                        continue
                 kept += 1
                 if kept == TOP:
                     break
-    return late, unknown
+    return late, unknown, missing
 
 
 def _percent(share):

@@ -122,6 +122,21 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		settings["DISPATCH_PRIVACY_STORES"] = "archive/" + subject + "=first,other/" + subject + "=first"
 		refusedWith(t, settings, "more than one store")
 	},
+	"DISPATCH_PRIVATE_SWITCH": func(t *testing.T) {
+		for value, projects := range map[string][]string{"": nil, " ": nil, "ACME": {"ACME"}, " ACME , BETA,ACME ": {"ACME", "BETA"}} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": value})
+			if options := appContextOptions(boot, routes.AppContextOptions{}); !slices.Equal(options.PrivateSwitch, projects) {
+				t.Errorf("DISPATCH_PRIVATE_SWITCH=%q: PrivateSwitch = %q, want %q", value, options.PrivateSwitch, projects)
+			}
+		}
+		for _, value := range []string{"on", "ACME,,BETA", "ACME BETA"} {
+			refusedWith(t, map[string]string{"DISPATCH_PRIVATE_SWITCH": value}, "invalid DISPATCH_PRIVATE_SWITCH")
+		}
+		staticUser := map[string]string{"DISPATCH_NATS_DISABLED": "", "NATS_NKEY_SEED": "seed"}
+		resolveWith(t, staticUser)
+		staticUser["DISPATCH_PRIVATE_SWITCH"] = "ACME"
+		refusedWith(t, staticUser, "DISPATCH_PRIVATE_SWITCH names a project, and NATS_NKEY_SEED makes Dispatch a static NATS user")
+	},
 	"DISPATCH_PROJECT_OWNER_FALLBACK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_PROJECT_OWNER_FALLBACK": " operator@example.com "}); boot.ProjectOwnerFallback != "operator@example.com" {
 			t.Errorf("ProjectOwnerFallback = %q", boot.ProjectOwnerFallback)

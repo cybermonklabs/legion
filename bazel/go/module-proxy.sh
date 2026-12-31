@@ -151,6 +151,15 @@ if [ "$mode" = graph ]; then
   exit 0
 fi
 
+# Nothing here reads the module trees that go mod download unpacks. go takes a module directory that
+# is there already, beside the zip and its .ziphash, as unpacked, so each version whose zip the sums
+# pin gets an empty one first. This relies on the pinned Go's cache layout; look at it again when Go
+# is updated.
+LC_ALL=C awk 'NF == 3 && $3 ~ /^h1:/ && $1 ~ /^[A-Za-z0-9][A-Za-z0-9._~+\/-]*$/ && $1 !~ /\/\.\.?(\/|$)/ && $2 ~ /^v[A-Za-z0-9.+-]+$/ {
+  s = $1 "@" $2; e = ""
+  for (i = 1; i <= length(s); i++) { c = substr(s, i, 1); e = e (c ~ /[A-Z]/ ? "!" tolower(c) : c) }
+  print e
+}' "$work/sums" | (mkdir -p "$GOMODCACHE" && cd "$GOMODCACHE" && xargs -r -d '\n' mkdir -p --)
 cd "$tree"
 if [ "$mode" = sums ]; then
   awk -v who="$who" 'NF && (NF != 3 || $1 ~ /^-/ || $2 !~ /^v/ || $3 !~ /^h1:/) {
@@ -203,16 +212,19 @@ else
   echo "$who: dropped $(wc -l < "$work/unpinned") zips of modules this released commit's sums do not pin" >&2
 fi
 
+# Moved, not copied: the scratch lies beside the output, on the same disk, which would hold each
+# zip twice.
 mkdir -p "$out"
-(cd "$download" && find . -path ./sumdb -prune -o -type f \( -name '*.mod' -o -name '*.zip' \) -print0 |
-  xargs -0 -r cp --parents -t "$out")
-cd "$download"
-find . -path ./sumdb -prune -o -type f -name '*.info' -print | while IFS= read -r info; do
+rm -rf -- "$download/sumdb"
+find "$download" -mindepth 1 -maxdepth 1 -exec mv -t "$out" -- {} +
+cd "$out"
+find . -type f ! -name '*.mod' ! -name '*.zip' ! -name '*.info' -delete
+find . -mindepth 1 -type d -empty -delete
+find . -type f -name '*.info' -print | while IFS= read -r info; do
   version=$(sed -n 's/^{"Version":"\([^"]*\)".*/\1/p' "$info")
   [ -n "$version" ] || {
     echo "$who: $info names no Version" >&2
     exit 1
   }
-  mkdir -p "$out/${info%/*}"
-  printf '{"Version":"%s"}\n' "$version" > "$out/$info"
+  printf '{"Version":"%s"}\n' "$version" > "$info"
 done
