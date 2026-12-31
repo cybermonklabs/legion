@@ -12,7 +12,6 @@ import (
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/wirecheck"
@@ -70,17 +69,8 @@ func decodeRecords() map[string]decodeRecord {
 		"main.createdAnswer": {createdAnswer{}, "the answers of the writes that create an object",
 			answer("POST /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/messages", "POST /api/v1/issues/{key}/asks",
 				"POST /api/v1/issues/{key}/artifacts", "POST /api/v1/artifacts/{id}/approval-requests", "POST /api/v1/issues")},
-		"main.artifactCreatedPayload": {artifactCreatedPayload{}, "artifact.created's payload", func(*testing.T) shape {
-			payload := mapShape(docs.ArtifactCreatedEventPayload(model.Artifact{}, model.ReferenceChanges{}))
-			payload["artifact"] = goShape(reflect.TypeOf(model.Artifact{}), map[reflect.Type]bool{})
-			return payload
-		}},
-		"main.artifactVersionPayload": {artifactVersionPayload{}, "artifact.version's payload", func(*testing.T) shape {
-			diff := "diff"
-			payload := mapShape(docs.ArtifactVersionEventPayload("id", "name", model.Version{}, &diff, model.ReferenceChanges{}))
-			payload["version"] = goShape(reflect.TypeOf(model.Version{}), map[reflect.Type]bool{})
-			return payload
-		}},
+		"main.artifactCreatedPayload":       {artifactCreatedPayload{}, "artifact.created's payload", goType(model.ArtifactCreatedEventPayload{})},
+		"main.artifactVersionPayload":       {artifactVersionPayload{}, "artifact.version's payload", goType(model.ArtifactVersionEventPayload{})},
 		"main.servedIssueEventPayload":      {servedIssueEventPayload{}, "issue.created's, issue.updated's and issue.closed's payload", goType(model.IssueEventPayload{})},
 		"main.servedIssueClaimEventPayload": {servedIssueClaimEventPayload{}, "issue.claimed's and issue.released's payload", goType(model.IssueClaimEventPayload{})},
 		"main.servedCommentEventPayload":    {servedCommentEventPayload{}, "a comment.* event's payload", goType(model.CommentEventPayload{})},
@@ -249,14 +239,6 @@ func goShape(t reflect.Type, visiting map[reflect.Type]bool) shape {
 	out := shape{}
 	for _, f := range structJSONFields(t) {
 		out[f.name] = goShape(f.typ, visiting)
-	}
-	return out
-}
-
-func mapShape(m map[string]any) shape {
-	out := shape{}
-	for k := range m {
-		out[k] = nil
 	}
 	return out
 }

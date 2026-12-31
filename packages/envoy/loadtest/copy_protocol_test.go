@@ -39,6 +39,15 @@ func copyProtocolDaemon(t *testing.T, database *store.Store, project string) fun
 	return func(method, path string, body any) { send(method, path, body) }
 }
 
+func frameString(t *testing.T, frame model.GraphFrame, key string) string {
+	t.Helper()
+	var value string
+	if err := json.Unmarshal(frame.Data[key], &value); err != nil {
+		t.Fatalf("frame %d's %s is no string: %v", frame.Sequence, key, err)
+	}
+	return value
+}
+
 func copyProtocolWriter(t *testing.T, database *store.Store, project string, daemonOnly bool) func(method, path string, body any) []byte {
 	t.Helper()
 	ctx := context.Background()
@@ -246,7 +255,7 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 			Node model.GraphNode `json:"node"`
 		}
 		copyProtocolRead(t, handler, "/api/v2/references?to=dispatch://interaction/"+run, "alice", &before)
-		if before.Node.Text != question || len(before.Node.Frames) != 2 || before.Node.Frames[0].Data["text"] != answer {
+		if before.Node.Text != question || len(before.Node.Frames) != 2 || frameString(t, before.Node.Frames[0], "text") != answer {
 			t.Fatalf("the source's references read answers %+v", before.Node)
 		}
 	})
@@ -299,8 +308,10 @@ func TestH26GoingFrameCopyPreservesConsumerReadback(t *testing.T) {
 				t.Errorf("%s's frame %d differs from the canonical stream projection", id, frame.Sequence)
 			}
 		}
-		if id == noModel && read.Node.Frames[0].Data["code"] != "NO_MODEL_CONFIGURED" {
-			t.Errorf("the no-model frame's code = %v, want NO_MODEL_CONFIGURED", read.Node.Frames[0].Data["code"])
+		if id == noModel {
+			if code := frameString(t, read.Node.Frames[0], "code"); code != "NO_MODEL_CONFIGURED" {
+				t.Errorf("the no-model frame's code = %q, want NO_MODEL_CONFIGURED", code)
+			}
 		}
 	}
 }

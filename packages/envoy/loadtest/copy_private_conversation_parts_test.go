@@ -471,6 +471,16 @@ func seedCopyBroadcasts(t *testing.T, ctx context.Context, database *store.Store
 	exec(`update events set payload = payload || '{"body":""}' where payload->>'id' = '62000000-0000-4000-8000-000000000003'`)
 }
 
+// copyBroadcastClause is true of a broadcast that a reader may see whole: one that the reader sent, or
+// that a reader of everything asks for, with no copy to a session closed to the reader. The scrub's rule
+// is held against it, since package access has no clause for a broadcast.
+func copyBroadcastClause(alias, viewerParam string) string {
+	return fmt.Sprintf(`((%[2]s or (%[1]s.author->>'kind' = 'user' and %[1]s.author->>'id' = %[3]s))
+		and not exists (select 1 from messages copied where copied.broadcast_id = %[1]s.id and not %[4]s))`,
+		alias, access.ViewerFlag(viewerParam, "open"), access.ViewerPerson(viewerParam),
+		access.SessionClause("substr(copied.target, 9)", viewerParam))
+}
+
 // TestTheScrubSelectsABroadcastWithNoVisibleCopyThatStands holds five broadcasts: #1 went to a
 // hidden session alone, #2 to a hidden and a visible one, #3 to both with its visible copy deleted,
 // #4 to a visible one alone and #5 to none. A visible message answers the visible copy of #2, which
@@ -490,7 +500,7 @@ func TestTheScrubSelectsABroadcastWithNoVisibleCopyThatStands(t *testing.T) {
 		seen, private, shown []string
 	}{
 		{"messages", access.MessageClause("t", "$1"), []string{"62 2", "62 3", "62 4", "63 2"}, []string{"61 1", "61 2", "61 3"}, []string{"62 2", "62 3", "62 4", "63 2"}},
-		{"broadcasts", access.BroadcastClause("t.id", "$1"), []string{"60 4", "60 5"}, []string{"60 1", "60 3"}, []string{"60 2", "60 4", "60 5"}},
+		{"broadcasts", copyBroadcastClause("t", "$1"), []string{"60 4", "60 5"}, []string{"60 1", "60 3"}, []string{"60 2", "60 4", "60 5"}},
 	} {
 		of := "select left(t.id::text, 2) || ' ' || right(t.id::text, 1) from " + quoteIdent(c.table) + " t where "
 		if got := readCopyTexts(t, ctx, database, of+c.clause, access.VisibilityArgument(reader)); !slices.Equal(got, c.seen) {

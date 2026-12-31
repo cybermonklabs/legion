@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -190,7 +191,7 @@ const attributionStagingQuery = `
 
 func readAttributionPasses(ctx context.Context, q store.Queryer, ws, we time.Time) (attributionPassesRecord, error) {
 	rec := attributionPassesRecord{Window: reportWindow{From: ws, To: we}, Passes: []attributionPass{}}
-	rows, err := q.Query(ctx, attributionPassesQuery, ws, we, attributionStageTitle, delivery.AttributionEventType)
+	rows, err := q.Query(ctx, attributionPassesQuery, ws, we, attributionStageTitle, model.IssuePullRequestAttributionChanged.Type())
 	if err != nil {
 		return rec, fmt.Errorf("read the attribution passes: %w", err)
 	}

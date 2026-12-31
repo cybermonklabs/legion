@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"slices"
 	"testing"
@@ -182,7 +183,8 @@ func runCopyKeywordFill(t *testing.T, ctx context.Context, database *store.Store
 	go func() {
 		stopped <- textversions.Run(fillCtx, textversions.Config{
 			Leases: leases, Horizon: events.NewHorizon(database.Pool), Serving: serving,
-			LoadSignal: textversions.NewLoadSignal(leases), PauseBackends: textversions.DefaultPauseBackends,
+			Pause: textversions.NewPause(textversions.NewLoadSignal(leases), textversions.DefaultPauseBackends, clock.Real(), slog.Default(),
+				textversions.PauseLines{Paused: "the keyword fill paused", Continues: "the keyword fill continues", ReadError: "the keyword fill could not read the load"}),
 		})
 	}()
 	settled := awaitCopyWorkSettled(t, ctx, database, "search_text_versions_fill")

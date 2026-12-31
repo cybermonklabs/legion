@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,7 +49,7 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 	defer func() { _ = conn.Close(ctx) }()
 	recorded := make(chan error, 1)
 	go func() {
-		_, _, err := delivery.RecordDeploy(ctx, database.Pool, events.NewBroker(), displaymodel.Deploy{
+		_, _, err := delivery.RecordDeploy(ctx, database.Pool, events.NewBroker(), model.Deploy{
 			Repo: "acme/widgets", Program: "renderer", Commit: strings.Repeat("a", 40),
 			DeployedAt: time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC), Source: "route",
 			RecordedBy: model.Actor{Kind: "system", ID: "locksampler-test"},
