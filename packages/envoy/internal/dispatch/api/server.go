@@ -128,7 +128,7 @@ type DepsInput struct {
 	EnvoyToken string
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
-	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
+	// presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
 	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string
@@ -465,7 +465,7 @@ type Background struct {
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
 	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
-	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
+	// EventHorizon answers the server's one events.Horizon (core.Server.Horizon),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
@@ -530,9 +530,9 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and if so has each socket read its reader
-	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
-	// on a server registered with a Store.
+	// live socket is open, whether anything is restricted, and has each socket read its reader again
+	// if something is or was at the check before. It ends with the server's lifetime. Each process
+	// that serves live sockets calls it once, on a server registered with a Store.
 	StartSocketAccessRefresh func()
 }
 
@@ -594,11 +594,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		liveEventsView: {Resumes: true, Start: s.startEventsView},
 		liveAgentView:  {Start: s.startAgentView},
 	}
-	s.EventRelay = newEventStreamRelay(s, lifetime)
 	s.EscapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
+	s.EventRelay = newEventStreamRelay(s, lifetime)
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
 	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
@@ -624,6 +624,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
+	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)
@@ -632,7 +633,8 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.DeliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.Clock()})
 	s.startTestHooks(lifetime)
 	s.OpenAPIV2Handler = s.getOpenAPIV2
-	routes := s.routes()
+	routes, brokerRoutes := s.routesWithBrokerReplays()
+	s.BrokerRoutes = brokerRoutes
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
 	s.ApproveRefusal = approveOnlyRefusalFor(routes)
@@ -724,8 +726,8 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	// the writers that answer nothing themselves - on /api/v1 the Link writer (linkSuccessor), and
 	// the caller's (NameCaller) - so it records what every layer answered - a keyed replay, a
 	// refused login, an early answer the drain held - and the caller the first of them resolved.
-	// Compression sits just inside it, with nothing between them but the conditional-read layer and
-	// the answers read's timing below, so every one of those answers is compressed for a caller that
+	// Compression sits just inside it, with nothing between them but the conditional-read layer,
+	// so every one of those answers is compressed for a caller that
 	// takes gzip and the line counts the bytes that went on the wire. The two websockets register
 	// mounts beside the table carry no compressed answer: the upgrade is not a body, and the frames
 	// after it are the socket's (compressAnswers). The route and its version are put on the request
@@ -739,13 +741,6 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 		// line, so the line records the 304 a reader holding that tag is answered
 		// (conditional_reads.go).
 		served = tagAnswers(served)
-	}
-	if route.AnswersLatency && s.Deps.AnswersLatency != nil {
-		// Just inside the access-log line, so the time of an answers read the keyword fill
-		// pauses on is the time the line records for it, every layer of the chain included. The
-		// line is timed on the server's clock, which a test hands the Latency too, so the two read
-		// one clock.
-		served = timedAnswersReads(s.Deps.AnswersLatency, served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.Clock(), s.Deps.Logger, s.Deps.Shares)
 	// Just outside the access-log line, so the request's time on authentication is observed once,
@@ -932,14 +927,8 @@ func (s *server) liveSocketViewer(r *http.Request) (*http.Request, model.Viewer,
 	return s.liveSocketViewerOf(r)
 }
 
-// socketCheckRefusal is the answer to an upgrade whose socket's check ended with ended before
-// the upgrade was admitted: what a request with the same credential is answered where the check
-// judged it, and a fault of the server's where it had no answer in time. A check past its bound
-// or its own broker deadline is errCheckPastBound, which is 500 INTERNAL, not a token refusal.
-// A prompt broker failure keeps its 503 and retry interval; an established socket uses that
-// same cause to reconnect instead (whileCallerResolves).
-func socketCheckRefusal(ended error) error {
-	if refusal, refused := core.BrokerTokenRefusal(ended); refused {
+func (s *server) socketCheckRefusal(r *http.Request, ended error) error {
+	if refusal, refused := s.BrokerTokenRefusal(r, ended); refused {
 		return refusal
 	}
 	return ended
@@ -950,7 +939,7 @@ func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bo
 	if ended == nil {
 		return false
 	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
+	s.WriteAuthenticationError(w, r, s.socketCheckRefusal(r, ended))
 	return true
 }
 

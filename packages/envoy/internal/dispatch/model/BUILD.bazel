@@ -44,6 +44,7 @@ go_test(
         "event_payloads_test.go",
         "event_post_test.go",
         "issue_relations_test.go",
+        "legion_model_test.go",
         "node_changed_payload_test.go",
         "person_words_test.go",
         "reference_changes_test.go",
