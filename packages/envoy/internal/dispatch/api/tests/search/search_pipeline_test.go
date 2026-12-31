@@ -44,6 +44,7 @@ var searchPipelineChanges = map[string]func(*search.SearchPipelineInputsForTest)
 	},
 	"OneKeywordList":    func(inputs *search.SearchPipelineInputsForTest) { inputs.OneKeywordList = true },
 	"OneListRestricted": func(inputs *search.SearchPipelineInputsForTest) { inputs.OneListRestricted = true },
+	"SkipsCommonWords":  func(inputs *search.SearchPipelineInputsForTest) { inputs.SkipsCommonWords = true },
 }
 
 func TestEachPipelineInputChangesTheVersion(t *testing.T) {
