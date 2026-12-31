@@ -421,10 +421,29 @@ var AsOfEqualityRows = []AsOfRow{
 			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
 		}
 	}},
+	{Route: "GET /api/v2/comments/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{{Target: "/api/v2/comments/" + w.threadRoot}, {Target: "/api/v2/comments/" + w.longComment}, {Target: "/api/v2/comments/" + w.deletedComment}}
+	}},
+	{Route: "GET /api/v2/comments/{id}/corrections", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		log := "/api/v2/comments/" + w.threadRoot + "/corrections"
+		return []apitest.AsOfRead{{Target: log}, {Target: log + "?limit=1&offset=1"}}
+	}},
 	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/issues/" + w.Parent + "/artifacts"
 		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
 	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/issues/{key}/comments", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/comments"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=2&offset=1"}}
+	}},
+	{Route: "GET /api/v2/issues/{key}/messages", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/messages"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?limit=2&offset=1"}}
+	}},
+	{Route: "GET /api/v2/messages/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{{Target: "/api/v2/messages/" + w.delivered}, {Target: "/api/v2/messages/" + w.editedMessage}, {Target: "/api/v2/messages/" + w.deletedMessage}}
+	}},
+	{Route: "GET /api/v2/messages/{id}/corrections", Reads: asOfOne(func(w *AsOfWorld) string { return "/api/v2/messages/" + w.editedMessage + "/corrections" })},
 	{Route: "GET /api/v2/projects/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
 		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
 		return []apitest.AsOfRead{
