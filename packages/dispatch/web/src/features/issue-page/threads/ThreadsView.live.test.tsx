@@ -12,6 +12,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { askThreadsPage } from "../../../__tests__/ask-answers";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
@@ -237,7 +238,7 @@ function answerServer(start: Partial<Server>): Server {
       await server.messagesHeld;
       return Response.json(server.messages);
     }),
-    http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
+    http.get("/api/v2/issues/:key/ask-threads", () => askThreadsPage(server.asks)),
     http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
     http.get("/api/v1/me/replies", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)

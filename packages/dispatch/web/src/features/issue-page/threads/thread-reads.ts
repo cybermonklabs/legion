@@ -48,7 +48,6 @@ export const askThreadsQuery = (key: string, author?: string) =>
         author,
         before: pageParam ?? undefined,
         limit: THREADS_PAGE,
-        thread: "1",
       }),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,

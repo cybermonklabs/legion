@@ -1827,25 +1827,28 @@ export class DispatchApiClient {
     return rows.map((ask) => ({ ...askRow(ask), thread: threadOf(ask) }));
   }
 
-  listAskThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
-  ): Promise<AskThreadPageWithThreads>;
-  listAskThreads(
-    key: string,
-    query?: ThreadPageQuery<"/api/v1/issues/{key}/asks">
-  ): Promise<AskThreadPage>;
   async listAskThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> = {}
-  ): Promise<AskThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/asks",
+    query: Pick<
+      Query<"/api/v2/issues/{key}/ask-threads", "get">,
+      "author" | "before" | "limit"
+    > = {}
+  ): Promise<AskThreadPageWithThreads> {
+    const { items, total } = await this.read(
+      "/api/v2/issues/{key}/ask-threads",
       { key },
-      { ...query, order: "activity" }
+      { ...query, include: ["thread"] }
     );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer as AskThreadPage;
+    const threads = (items ?? []).map((ask) => ({
+      ...askRow(ask),
+      last_activity_at: ask.last_activity_at,
+      thread: threadOf(ask),
+    }));
+    const remaining = total - threads.length;
+    const last = threads.at(-1);
+    const before =
+      remaining > 0 && last !== undefined ? `${last.last_activity_at},${last.id}` : null;
+    return { before, remaining, threads };
   }
 
   answerAsk(id: string, input: AnswerAskInput, bounds: WriteBounds) {

@@ -25,3 +25,14 @@ export function askPage(
 export function askWithThread({ ask, ...thread }: AskRead): Response {
   return Response.json({ ...ask, thread });
 }
+
+export function askThreadsPage({
+  remaining,
+  threads,
+}: {
+  readonly remaining: number;
+  readonly threads: readonly unknown[] | null;
+}): Response {
+  const items = threads ?? [];
+  return Response.json({ items, limit: 20, offset: 0, total: items.length + remaining });
+}

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { AskV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
 
-import { askPage } from "../__tests__/ask-answers";
+import { askPage, askThreadsPage } from "../__tests__/ask-answers";
 import { createApiClient } from "./client";
 
 const THREAD = {
@@ -175,4 +175,55 @@ test("the asks that wait on the reader are the asks of the one Inbox read, howev
 
   expect(idsOf(await client.getInbox())).toEqual(idsOf(asks));
   expect(paths).toEqual(["/api/v2/me/inbox"]);
+});
+
+test("remaining counts the asks below the page, on the second page and the last too", async () => {
+  const asks = asksNamed(45).map((ask, index) => ({
+    ...ask,
+    last_activity_at: `2026-12-30T10:00:${String(59 - index).padStart(2, "0")}.123456Z`,
+    thread: THREAD,
+  }));
+  const positionOf = (index: number) => `${asks[index]?.last_activity_at},ask-${index}`;
+  const urls: URL[] = [];
+  const client = createApiClient(async (input) => {
+    const url = new URL(input.toString(), "https://dispatch.example.test");
+    urls.push(url);
+    const before = url.searchParams.get("before");
+    const start = before === null ? 0 : asks.findIndex((_, at) => positionOf(at) === before) + 1;
+    const left = asks.slice(start);
+    return askThreadsPage({ remaining: Math.max(0, left.length - 20), threads: left.slice(0, 20) });
+  });
+
+  const pages: Awaited<ReturnType<typeof client.listAskThreads>>[] = [];
+  let before: string | undefined;
+  do {
+    const page = await client.listAskThreads("CORE-1", { author: "alice", before, limit: 20 });
+    pages.push(page);
+    before = page.before ?? undefined;
+  } while (before !== undefined && pages.length < 5);
+
+  expect(pages.map((page) => page.remaining)).toEqual([25, 5, 0]);
+  expect(pages.map((page) => page.before)).toEqual([positionOf(19), positionOf(39), null]);
+  const rows = pages.flatMap(({ threads }) => threads ?? []);
+  expect(idsOf(rows)).toEqual(idsOf(asks));
+  expect(rows.map(({ thread }) => thread)).toEqual(asks.map(() => THREAD));
+  expect(rows.map((row) => row.last_activity_at)).toEqual(asks.map((ask) => ask.last_activity_at));
+  expect(rows.filter((row) => "document" in row || "issue" in row || "priority" in row)).toEqual(
+    []
+  );
+  expect(pathsOf(urls)).toEqual(["/api/v2/issues/CORE-1/ask-threads"]);
+  for (const { searchParams } of urls) {
+    expect(searchParams.getAll("include")).toEqual(["thread"]);
+    expect(searchParams.get("author")).toBe("alice");
+  }
+});
+
+test("an issue with no ask has no page after the first", async () => {
+  const client = createApiClient(async () => askThreadsPage({ remaining: 0, threads: null }));
+
+  expect(await client.listAskThreads("CORE-1", { limit: 20 })).toEqual({
+    before: null,
+    remaining: 0,
+    threads: [],
+  });
 });

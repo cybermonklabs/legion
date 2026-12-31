@@ -10,6 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { askThreadsPage } from "../../__tests__/ask-answers";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
 import {
@@ -2033,7 +2034,9 @@ function answerThreadsTab() {
   const page = () => Response.json({ before: null, remaining: 0, threads: [] });
   answerRequests(
     http.get("/api/v1/issues/:key/messages", page),
-    http.get("/api/v1/issues/:key/asks", page),
+    http.get("/api/v2/issues/:key/ask-threads", () =>
+      askThreadsPage({ remaining: 0, threads: [] })
+    ),
     http.get("/api/v2/asks/:id", none),
     http.get("/api/v1/issues/:key/messages/:id", none),
     http.get("/api/v1/handoffs/:id", none),

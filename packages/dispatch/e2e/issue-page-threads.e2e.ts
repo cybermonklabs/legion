@@ -1913,9 +1913,8 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
 
 const SIX_READS = {
   asks: (url: URL, key: string) =>
-    url.pathname === `/api/v1/issues/${key}/asks` &&
-    url.searchParams.get("order") === "activity" &&
-    url.searchParams.get("thread") === "1" &&
+    url.pathname === `/api/v2/issues/${key}/ask-threads` &&
+    url.searchParams.get("include") === "thread" &&
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),

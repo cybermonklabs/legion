@@ -758,7 +758,7 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     const threadReads = traffic.requests
       .map((sent) => new URL(sent.path, "http://dispatch"))
       .filter((url) =>
-        /^\/api\/v[12]\/issues\/[^/]+\/(asks|comments|messages)$/u.test(url.pathname)
+        /^\/api\/v[12]\/issues\/[^/]+\/(ask-threads|asks|comments|messages)$/u.test(url.pathname)
       );
     expect
       .soft(
@@ -768,9 +768,7 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
       .toEqual([]);
     expect
       .soft(
-        threadReads
-          .filter((url) => url.pathname.endsWith("/asks") && url.searchParams.get("thread") !== "1")
-          .map(String),
+        threadReads.filter((url) => url.pathname.endsWith("/asks")).map(String),
         "the first load reads no list of every ask"
       )
       .toEqual([]);
