@@ -74,7 +74,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
         offsets.push(offset);
       }
       const pages = [first, ...(await Promise.all(offsets.map(read)))];
-      if (rowsOf(pages.at(-1) ?? first)?.length === limit) {
+      while (rowsOf(pages.at(-1) ?? first)?.length === limit) {
         pages.push(await read(pages.length * (limit - 1)));
       }
       const rows = new Map<string, Row>();

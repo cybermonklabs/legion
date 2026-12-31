@@ -333,18 +333,20 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	caller, _, admitted := core.AdmittedCallerOf(r)
-	if admitted && core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), key, read.Tasks)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	read.ConversationSessions, err = s.stepConversationSessions(r, key, read.Tasks)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	core.WriteJSON(w, http.StatusOK, read)
 }
 
-func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks []model.StepTask) ([]string, error) {
+func (s *Server) stepConversationSessions(r *http.Request, key string, tasks []model.StepTask) ([]string, error) {
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted || core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) != nil {
+		return nil, nil
+	}
+	ctx := r.Context()
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil || viewer.Restricted {
 		return nil, err

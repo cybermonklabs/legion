@@ -281,6 +281,11 @@ type issueCollaboratorsV2 struct {
 	LegionRegistry            string `json:"legion_registry" enum:"ok,unavailable"`
 }
 
+type issueStepTasksV2 struct {
+	core.Page[model.StepTask] `dispatch:"private"`
+	ConversationSessions      []string `json:"conversation_sessions,omitempty" description:"Recorded run and handoff session IDs whose agent conversation the reader can open."`
+}
+
 type IssueDecisionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	Include        []string `query:"include,comma" enum:"open_questions,entries"`
@@ -738,7 +743,15 @@ func (s *Server) listIssueStepTasksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery))
+	sessions, err := s.stepConversationSessions(r, r.PathValue("key"), tasks)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, issueStepTasksV2{
+		Page:                 core.PageOf(tasks, core.V2Query[issueStepTasksV2Query](r).PageQuery),
+		ConversationSessions: sessions,
+	})
 }
 
 func (s *Server) putIssueStepV2(w http.ResponseWriter, r *http.Request) {

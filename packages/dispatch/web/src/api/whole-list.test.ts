@@ -54,3 +54,20 @@ test("each of two reads at once has at most four pages out", async () => {
   expect((await reads).map(({ rows }) => rows)).toEqual([upTo(75), upTo(75)]);
   expect(most).toEqual([4, 4]);
 });
+
+test("a list whose rows join at the end holds every row that joined while it was read", async () => {
+  const joining = wholeList<NumberPage, number>({
+    keyOf: String,
+    limit: 10,
+    rowsJoinAtEnd: true,
+    rowsOf: ({ items }) => items,
+  });
+  let reads = 0;
+
+  const { rows } = await joining(async (page) => {
+    reads += 1;
+    return pageOf(reads === 1 ? 10 : 45, page);
+  });
+
+  expect(rows).toEqual(upTo(45));
+});

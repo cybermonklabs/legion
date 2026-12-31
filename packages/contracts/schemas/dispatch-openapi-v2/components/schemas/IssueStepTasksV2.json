@@ -1,6 +1,13 @@
 {
   "additionalProperties": false,
   "properties": {
+    "conversation_sessions": {
+      "description": "Recorded run and handoff session IDs whose agent conversation the reader can open.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "items": {
       "items": {
         "$ref": "#/components/schemas/StepTask"

@@ -286,10 +286,10 @@ export type {
   DeliverySettingsInput,
   DispatchUser,
   IssueCoverage,
+  IssueStepTasksV2,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
-  PageOfStepTask,
   PatchPriorityInput,
   PersonNode,
   PrioritiesV2,
@@ -334,6 +334,7 @@ export type StatusChangeInput = StatusChange &
   );
 
 export interface IssueSteps {
+  readonly conversation_sessions?: readonly string[] | undefined;
   readonly tasks: readonly StepTask[];
 }
 

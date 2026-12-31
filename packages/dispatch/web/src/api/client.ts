@@ -101,10 +101,10 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSteps,
+  IssueStepTasksV2,
   IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
-  PageOfStepTask,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
   StatusChangeAnswer,
@@ -602,7 +602,7 @@ export function statusChangeRequest(
   return { body: input, method: "PATCH", path: routeUrl(ISSUE_PATCH_PATH, { key }) };
 }
 
-const wholeStepTaskList = wholeList<PageOfStepTask, StepTask>({
+const wholeStepTaskList = wholeList<IssueStepTasksV2, StepTask>({
   keptChanging: "The tasks kept changing while they were read. Try again.",
   keyOf: ({ task }) => task,
   limit: 200,
@@ -2102,10 +2102,10 @@ export class DispatchApiClient {
   }
 
   async listSteps(key: string): Promise<IssueSteps> {
-    const { rows } = await wholeStepTaskList((page) =>
+    const { first, rows } = await wholeStepTaskList((page) =>
       this.read("/api/v2/issues/{key}/step-tasks", { key }, page)
     );
-    return { tasks: rows };
+    return { conversation_sessions: first.conversation_sessions, tasks: rows };
   }
 
   getHandoff(id: string) {

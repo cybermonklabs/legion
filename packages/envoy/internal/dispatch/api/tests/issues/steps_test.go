@@ -200,7 +200,7 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 					version+"/agents/"+session+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
 				apitest.ExpectRefusal(t, "an unanswered history probe for "+session, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
 			}
-			if want := []string{liveSession, firstSession, secondSession}; version == "/api/v1" && !slices.Equal(eligible, want) {
+			if want := []string{liveSession, firstSession, secondSession}; !slices.Equal(eligible, want) {
 				t.Errorf("conversation_sessions = %v, want %v; roster-only %s and unknown %s have empty destinations", eligible, want, rosterOnly, unknown)
 			}
 		})
@@ -250,7 +250,7 @@ func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
 		if len(records) != 1 || records[0].ID != attempt || records[0].Session != session {
 			t.Fatalf("%s after granting team access returned %+v, want run %s for session %s", version, records, attempt, session)
 		}
-		if version == "/api/v1" && !slices.Equal(eligible, []string{session}) {
+		if !slices.Equal(eligible, []string{session}) {
 			t.Errorf("%s after granting team access: conversation_sessions = %v, want [%s]", version, eligible, session)
 		}
 		checkStepConversationDestination(t, source.Handler, version, login, records[0].Session, root)
@@ -293,19 +293,21 @@ func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
 
 	check := func(t *testing.T, login string, want []string) {
 		t.Helper()
-		records, named := readStepConversations(t, rig.Handler, "/api/v1", issue, login)
-		if len(records) != 2 {
-			t.Fatalf("Steps as %s returned %+v, want the two runs", login, records)
-		}
-		if !slices.Equal(named, want) {
-			t.Errorf("Steps as %s names conversation_sessions %v, want %v", login, named, want)
-		}
-		for _, session := range []string{publicWorker, bothWorker} {
-			root := ""
-			if slices.Contains(want, session) {
-				root = roots[session]
+		for _, version := range stepRouteVersions {
+			records, named := readStepConversations(t, rig.Handler, version, issue, login)
+			if len(records) != 2 {
+				t.Fatalf("%s Steps as %s returned %+v, want the two runs", version, login, records)
 			}
-			checkStepConversationDestination(t, rig.Handler, "/api/v1", login, session, root)
+			if !slices.Equal(named, want) {
+				t.Errorf("%s Steps as %s names conversation_sessions %v, want %v", version, login, named, want)
+			}
+			for _, session := range []string{publicWorker, bothWorker} {
+				root := ""
+				if slices.Contains(want, session) {
+					root = roots[session]
+				}
+				checkStepConversationDestination(t, rig.Handler, version, login, session, root)
+			}
 		}
 	}
 	t.Run("while no project is private", func(t *testing.T) {
@@ -345,13 +347,16 @@ func readStepConversations(t *testing.T, handler http.Handler, version, issue, l
 		return core.StepRecordsOf(answer.Tasks), answer.Eligible
 	}
 	steps := apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, read)
-	tasks := apitest.DecodeBody[core.PageForTest[model.StepTask]](t, get(base+"/step-tasks"))
+	tasks := apitest.DecodeBody[struct {
+		core.PageForTest[model.StepTask]
+		Eligible []string `json:"conversation_sessions"`
+	}](t, get(base+"/step-tasks"))
 	if steps.Total != len(steps.Items) || !slices.EqualFunc(steps.Items, core.StepRecordsOf(tasks.Items), func(a, b model.StepRecord) bool {
 		return a.ID == b.ID && a.Agent == b.Agent && a.Session == b.Session
 	}) {
 		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)
 	}
-	return steps.Items, nil
+	return steps.Items, tasks.Eligible
 }
 
 func checkStepConversationDestination(t *testing.T, handler http.Handler, version, login, session, root string) {

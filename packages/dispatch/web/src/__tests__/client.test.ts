@@ -1605,6 +1605,7 @@ function serveSteps(answers: (request: number) => readonly StepTask[]) {
     request += 1;
     const tasks = answers(request);
     return Response.json({
+      conversation_sessions: STEP_CONVERSATIONS,
       items: tasks.slice(offset, offset + limit),
       limit,
       offset,
@@ -1614,6 +1615,8 @@ function serveSteps(answers: (request: number) => readonly StepTask[]) {
   return { api: createApiClient(stub.fetch), requests: stub.requests };
 }
 
+const STEP_CONVERSATIONS = ["implementer-session"];
+
 const STEP_TASK_PAGES = [0, 199, 398].map(
   (offset) => `/api/v2/issues/CORE-1/step-tasks?limit=200&offset=${offset}`
 );
@@ -1622,7 +1625,10 @@ test("the steps read holds every task past the route's largest page, in the serv
   const tasks = stoodTasks(null);
   const { api, requests } = serveSteps(() => tasks);
 
-  expect(await api.listSteps("CORE-1")).toEqual({ tasks });
+  expect(await api.listSteps("CORE-1")).toEqual({
+    conversation_sessions: STEP_CONVERSATIONS,
+    tasks,
+  });
   expect(requests.map(({ path }) => path)).toEqual(STEP_TASK_PAGES);
 });
 
@@ -1640,7 +1646,7 @@ test.each([
   async (_, before, after) => {
     const { api } = serveSteps((request) => (request === 1 ? before : after));
 
-    expect(await api.listSteps("CORE-1")).toEqual({ tasks: after });
+    expect((await api.listSteps("CORE-1")).tasks).toEqual(after);
   }
 );
 

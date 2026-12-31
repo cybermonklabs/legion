@@ -433,9 +433,9 @@ test("a visible run loses its conversation link when the private grant is revoke
     const feed: string[] = [];
     const staleAnswer = Promise.withResolvers<unknown>();
     const releaseStale = Promise.withResolvers<void>();
-    const stepsPath = `/api/v1/issues/${issue.key}/steps`;
+    const stepsPath = `/api/v2/issues/${issue.key}/step-tasks`;
     await page.route(
-      `**${stepsPath}`,
+      `**${stepsPath}?**`,
       async (route) => {
         const response = await route.fetch();
         staleAnswer.resolve(await response.json());

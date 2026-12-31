@@ -26,11 +26,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			stepRecordText + "; plan_document is the plan's {artifact_id, version} in force when that run started, " +
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
 			"A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
-			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			"(default 50) and offset; {items, total, limit, offset, conversation_sessions?}. conversation_sessions, for a signed-in " +
+			"person alone and on each page the same, holds the sessions of the issue's runs and handoffs whose conversation " +
+			"that person can open; it is left out where there is none. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueStepTasksV2,
 		Resource: "step-tasks", Kind: core.KindCollectionForAPI, Key: "{task}",
 		Query:       issueStepTasksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepTask]{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueStepTasksV2{}},
 		Refusals:    core.ListRefusals(core.IssueMissingRefusal),
 		RefusalForm: core.RefusalProblem,
 	}
