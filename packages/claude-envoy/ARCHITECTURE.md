@@ -242,7 +242,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
   The role process keeps the issued secret in the bridge's private temporary directory before requesting readiness.
   The worker's Unix account defines the file access boundary.
-  The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt and claims its role under one deadline while its ordinary tools remain available.
+  The role process publishes its receipt after the daemon accepts readiness, and Codex Envoy waits for the receipt under a deadline while its ordinary tools remain available.
+  Its role claim then follows the rule of every Legion claim (`packages/pi-shared/ARCHITECTURE.md`), so an Envoy outage that outlasts that deadline does not end it.
   The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
   The fixed command and its subprocesses run under the native filesystem restrictions that protect the worker's claim and model credentials.
   Handoff snapshots the authenticated task's working copy and checks the pushed commit through the same launcher.
