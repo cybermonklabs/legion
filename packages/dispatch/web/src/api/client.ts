@@ -59,6 +59,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
+import { everyPage } from "./offset-pages";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -95,6 +96,7 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
+  IssueSteps,
   IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
@@ -1130,7 +1132,7 @@ export class DispatchApiClient {
     const stop = new AbortController();
     const asking = AbortSignal.any([request, stop.signal]);
     const everyMs = limit / 4;
-    const path = routeUrl("/api/v1/request-keys/{key}/received", { key });
+    const path = routeUrl("/api/v2/request-keys/{key}/received", { key });
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
       for (;;) {
@@ -1149,7 +1151,7 @@ export class DispatchApiClient {
             signal: AbortSignal.any([asking, AbortSignal.timeout(everyMs)]),
           });
           if (response.ok) {
-            const answer: Json200<Op<"/api/v1/request-keys/{key}/received", "get">> =
+            const answer: Json200<Op<"/api/v2/request-keys/{key}/received", "get">> =
               await response.json();
             received = answer.received;
           }
@@ -1580,7 +1582,7 @@ export class DispatchApiClient {
   }
 
   getIssueMap(key: string) {
-    return this.read("/api/v1/issues/{key}/map", { key });
+    return this.read("/api/v2/issues/{key}/map", { key });
   }
 
   getIssueSummary(key: string) {
@@ -1607,7 +1609,7 @@ export class DispatchApiClient {
   }
 
   getIssueCoverage(key: string, trees = true) {
-    return this.get("/api/v1/issues/{key}/coverage", { key }, undefined, { trees });
+    return this.get("/api/v2/issues/{key}/coverage", { key }, undefined, { trees });
   }
 
   listPriorities(query: Query<"/api/v2/priorities", "get">) {
@@ -2032,8 +2034,11 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs", { key });
   }
 
-  listSteps(key: string) {
-    return this.read("/api/v1/issues/{key}/steps", { key });
+  async listSteps(key: string): Promise<IssueSteps> {
+    const pages = await everyPage((page) =>
+      this.read("/api/v2/issues/{key}/step-tasks", { key }, page)
+    );
+    return { tasks: pages.flatMap(({ items }) => items ?? []) };
   }
 
   getHandoff(id: string) {

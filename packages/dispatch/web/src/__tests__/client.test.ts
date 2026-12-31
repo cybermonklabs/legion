@@ -433,7 +433,7 @@ test("an upload that streams for 60 s lands, and one silent for 16 s is cut off"
   });
 });
 
-const RECEIVED_PATH = "/api/v1/request-keys/upload-3/received";
+const RECEIVED_PATH = "/api/v2/request-keys/upload-3/received";
 
 async function step(ms: number): Promise<void> {
   const until = performance.now() + ms;
@@ -1398,6 +1398,33 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/events?before=40&order=desc",
     "/api/v1/issues/CORE-1/events?ids=42%2C10",
     "/api/v1/issues/CORE-1/comments?artifact=spec",
+  ]);
+});
+test("the steps read holds every task past the route's largest page, in the server's order", async () => {
+  const tasks = Array.from({ length: 401 }, (_, index) => ({
+    document: null,
+    needs: null,
+    steps: [],
+    task: `t${index}`,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const asked = new URL(path, "http://dispatch.test").searchParams;
+    const limit = Number(asked.get("limit") ?? 50);
+    const offset = Number(asked.get("offset") ?? 0);
+    return Response.json({
+      items: tasks.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: tasks.length,
+    });
+  });
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.listSteps("CORE-1")).toEqual({ tasks });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/issues/CORE-1/step-tasks?limit=200&offset=0",
+    "/api/v2/issues/CORE-1/step-tasks?limit=200&offset=200",
+    "/api/v2/issues/CORE-1/step-tasks?limit=200&offset=400",
   ]);
 });
 test("API client searches with the documented query parameters", async () => {

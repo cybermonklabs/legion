@@ -385,7 +385,6 @@ const publishedPlan: Artifact = {
 test("Plan puts reused task IDs with the document that ran them", async () => {
   const user = userEvent.setup();
   const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-    issue: "CORE-1",
     tasks: [
       {
         ...defaultFlow,
@@ -477,7 +476,6 @@ test.each([
   "Plan uses the $label registration only when it names this document",
   async ({ binding, registered }) => {
     const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-      issue: "CORE-1",
       tasks: [
         {
           ...defaultFlow,
@@ -554,7 +552,6 @@ test.each([
         role: "planner",
       });
       steps.resolve({
-        issue: "CORE-1",
         tasks: [
           {
             ...defaultFlow,
@@ -597,7 +594,6 @@ test("a warm Steps refresh opens the current card without moving the reader", as
     task: "t1",
   });
   const first: IssueSteps = {
-    issue: "CORE-1",
     tasks: [{ document: null, needs: null, task: "t1", steps: [historical] }],
   };
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(first);
@@ -618,7 +614,6 @@ test("a warm Steps refresh opens the current card without moving the reader", as
     await waitFor(() => expect(theReaderIsScrolling()).toBe(false));
     const beforeRefresh = scroll.mock.calls.length;
     const refreshed: IssueSteps = {
-      issue: "CORE-1",
       tasks: [
         { ...defaultFlow, document: currentDocument, task: "t1", steps: [historical, bound] },
       ],
@@ -641,7 +636,6 @@ test("a warm Steps refresh opens the current card without moving the reader", as
 test("Back leaves a card the reader opened in place when its task address clears", async () => {
   const user = userEvent.setup();
   const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-    issue: "CORE-1",
     tasks: [
       {
         ...defaultFlow,
@@ -678,7 +672,6 @@ test.each(["docs", null])(
   "a Plan task uses workflow dependencies without plan pointers (%s)",
   async (dependency) => {
     const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-      issue: "CORE-1",
       tasks: [
         {
           ...defaultFlow,
@@ -711,7 +704,6 @@ test.each(["/issues/CORE-1/steps?task=second", "/issues/CORE-1/steps"])(
   "a saved Steps address scrolls to its run history when the task has no Plan card (%s)",
   async (path) => {
     const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-      issue: "CORE-1",
       tasks: [
         { ...defaultFlow, task: "first", steps: [stepRecord({ id: "older", task: "first" })] },
         {
@@ -748,7 +740,6 @@ test.each([
   "run history and experiment stay visible when the Plan cannot show cards ($notice)",
   async ({ read, notice }) => {
     const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-      issue: "CORE-1",
       tasks: [
         {
           ...defaultFlow,
@@ -780,7 +771,6 @@ test("a saved Steps address without a Plan card reveals a failed history read an
     expect(notice.textContent).toContain("history unavailable");
 
     listSteps.mockResolvedValue({
-      issue: "CORE-1",
       tasks: [
         {
           ...defaultFlow,
@@ -800,7 +790,6 @@ test("a saved Steps address without a Plan card reveals a failed history read an
 test("the Other task runs empty state is scoped when Plan cards have run history", async () => {
   const user = userEvent.setup();
   const listSteps = spyOn(api, "listSteps").mockResolvedValue({
-    issue: "CORE-1",
     tasks: [
       {
         ...defaultFlow,

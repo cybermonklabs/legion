@@ -61,7 +61,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
+    request: "GET //stub/api/v2/issues/CORE-1/coverage",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
@@ -103,7 +103,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
+    request: "GET //stub/api/v2/issues/CORE-1/coverage",
     row: "a board card's row runs on the card that opened the palette",
   },
   {

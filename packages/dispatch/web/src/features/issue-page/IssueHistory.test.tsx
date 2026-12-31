@@ -96,7 +96,7 @@ afterEach(() => setSystemTime());
 let timelineReads: { mockRestore(): void }[] = [];
 beforeEach(() => {
   timelineReads = [
-    spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
   ];
 });
@@ -3017,7 +3017,6 @@ function drawnAt(iso: string): string {
 
 function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
   return {
-    issue: KEY,
     tasks: tasks.map((records) => ({
       document: null,
       needs: null,
@@ -3550,7 +3549,7 @@ describe("the history is the issue's one timeline", () => {
   });
 });
 
-type StepTask = NonNullable<IssueSteps["tasks"]>[number];
+type StepTask = IssueSteps["tasks"][number];
 
 function waitingTask(task: string, needs: string[] | null = []): StepTask {
   return {
@@ -3615,7 +3614,6 @@ function found<T>(value: T | null, what: string): T {
 
 test("each task names the tasks of the plan it needs above its runs, and says where its plan node recorded none", async () => {
   const steps = drawRuns(async () => ({
-    issue: KEY,
     tasks: [
       {
         document: null,
@@ -3701,7 +3699,6 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
 test("each task lists the steps the plan gives it, each with its place, its name and its state, above its runs", async () => {
   const { step_not_started: notStarted, step_results: results } = CONTROL_LABELS;
   const steps = drawRuns(async () => ({
-    issue: KEY,
     tasks: [
       {
         document: null,
@@ -3782,7 +3779,6 @@ test("each task lists the steps the plan gives it, each with its place, its name
 
 test("a task with no run says so in place of its runs, and a read whose tasks hold no run draws them rather than None", async () => {
   const ran = drawRuns(async () => ({
-    issue: KEY,
     tasks: [
       {
         document: null,
@@ -3816,7 +3812,6 @@ test("a task with no run says so in place of its runs, and a read whose tasks ho
   }
 
   const none = drawRuns(async () => ({
-    issue: KEY,
     tasks: [waitingTask("default"), waitingTask("review", ["default"])],
   }));
   try {
@@ -3843,7 +3838,6 @@ test("a task with no run says so in place of its runs, and a read whose tasks ho
 test("a task with no run is drawn where it stands, above every page of runs, and counts among no page of runs", async () => {
   handoffsRead().mockResolvedValue([listedHandoff("default-handoff", 60)]);
   const steps = drawRuns(async () => ({
-    issue: KEY,
     tasks: [
       { document: null, needs: [], steps: runsOf("docs", 15), task: "docs" },
       waitingTask("first"),

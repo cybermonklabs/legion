@@ -1,5 +1,5 @@
-import type { StepTask } from "@legion/contracts";
 import { MINUTES_ATTRIBUTE_MAX } from "@legion/contracts/dispatch-api-limits";
+import type { StepTask } from "@legion/contracts/dispatch-api-v2";
 
 import { roleDocument } from "../../../api/issue-cache";
 import type {

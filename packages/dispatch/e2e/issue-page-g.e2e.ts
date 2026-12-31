@@ -948,7 +948,7 @@ test("a row drawn from its fallback parse keeps its body container when referenc
   };
   await phase(browser, seed, async (page, { reference, seeded }) => {
     const rowId = blockNodeId(seeded.slugs.spec, "r-cites");
-    const coveragePath = `/api/v1/issues/${seeded.key}/coverage`;
+    const coveragePath = `/api/v2/issues/${seeded.key}/coverage`;
     await page.route(`**${coveragePath}`, async (route) => {
       const headers = { ...route.request().headers() };
       delete headers["dispatch-trees"];

@@ -1260,7 +1260,6 @@ function handoffOf(id: string, at: string, over: Partial<HandoffSummary> = {}): 
 
 function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
   return {
-    issue: KEY,
     tasks: tasks.map((records) => ({
       document: null,
       needs: null,

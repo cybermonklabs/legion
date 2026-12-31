@@ -415,7 +415,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => get.startsWith("/api/v1/issues/"));
+      gets.filter((get) => /^\/api\/v[12]\/issues\//.test(get));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);

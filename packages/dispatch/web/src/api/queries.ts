@@ -34,6 +34,7 @@ import {
 } from "./client";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
+import { everyPage, nextOffsetPage } from "./offset-pages";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import type {
@@ -730,36 +731,6 @@ export const deliverySettingsQuery = () =>
     queryKey: ["delivery-settings"],
     queryFn: () => api.getDeliverySettings(),
   });
-
-export const nextOffsetPage = (last: {
-  offset: number;
-  rows?: readonly unknown[] | null;
-  total: number;
-}): number | undefined => {
-  const read = last.offset + (last.rows ?? []).length;
-  return read < last.total ? read : undefined;
-};
-
-interface OffsetPage {
-  readonly items: readonly unknown[] | null;
-  readonly offset: number;
-  readonly total: number;
-}
-
-const LARGEST_PAGE = 200;
-
-async function everyPage<Page extends OffsetPage>(
-  readPage: (page: { limit: number; offset: number }) => Promise<Page>
-): Promise<[Page, ...Page[]]> {
-  let last = await readPage({ limit: LARGEST_PAGE, offset: 0 });
-  const pages: [Page, ...Page[]] = [last];
-  for (;;) {
-    const next = nextOffsetPage({ offset: last.offset, rows: last.items, total: last.total });
-    if (next === undefined || next === last.offset) return pages;
-    last = await readPage({ limit: LARGEST_PAGE, offset: next });
-    pages.push(last);
-  }
-}
 
 const MY_ANSWERS_PAGE = 50;
 export const myAnswersQuery = () =>

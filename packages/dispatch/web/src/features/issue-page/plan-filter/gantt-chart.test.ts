@@ -1,7 +1,7 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StepTask } from "@legion/contracts";
+import type { StepTask } from "@legion/contracts/dispatch-api-v2";
 
 import type {
   ArtifactBlock,
@@ -147,28 +147,19 @@ function record(
 
 /** The issue's steps read, holding `tasks` in their order. */
 function steps(...tasks: StepTask[]): IssueSteps {
-  return { issue: "CORE-1", tasks };
+  return { tasks };
 }
 
-/**
- * A steps read captured from production into `steps-fixtures/<key>.json` on 2026-11-30 with
- * `dispatch api --path /api/v1/issues/<key>/steps`: INFRA-3863 (a step, a retro and a passed merge
- * record, on an issue closed at 2026-11-30T10:35:09.317635Z, read with `dispatch api --path
- * /api/v1/issues/INFRA-3863`), INFRA-5519 (a task `chart` still running, and a `default` that
- * stopped), INFRA-4116 (one task, running) and INFRA-6646 (no task).
- */
 function capturedSteps(key: string): IssueSteps {
   return JSON.parse(readFileSync(join(import.meta.dir, "steps-fixtures", `${key}.json`), "utf8"));
 }
 
-/** The Legion task `id` of a captured steps read. */
 function capturedTask(read: IssueSteps, id: string): StepTask {
-  const found = read.tasks?.find((one) => one.task === id);
-  if (found === undefined) throw new Error(`the read of ${read.issue} holds no task ${id}`);
+  const found = read.tasks.find((one) => one.task === id);
+  if (found === undefined) throw new Error(`the read holds no task ${id}`);
   return found;
 }
 
-/** INFRA-3863's close, as `dispatch api --path /api/v1/issues/INFRA-3863` read it on 2026-11-30. */
 const INFRA_3863_CLOSED = "2026-11-30T10:35:09.317635Z";
 
 /** The clock of the cases over the reads captured on 2026-11-30: after each of them. */
@@ -1365,9 +1356,6 @@ test("a span shorter than one hour is drawn one hour long", () => {
   expect(ticksOf(layout)).toEqual([t("19:00"), t("20:00")]);
 });
 
-// R6: a Legion task's actual start is the start of its earliest record. The first test of
-// INFRA-5519's captured read: `dispatch api --path /api/v1/issues/INFRA-5519/steps`, read on
-// 2026-11-30.
 test("one task with two records, the second still running", () => {
   const chart = capturedTask(capturedSteps("INFRA-5519"), "chart");
   expect(chart.steps?.map((one) => one.ended_at === null)).toEqual([false, true]);
@@ -1392,9 +1380,6 @@ test("one task with two records, the second still running", () => {
   ]);
 });
 
-// R6: a task that has run each of its steps and has no merge record waits or is held, and is open.
-// The first test of INFRA-3863's captured read: `dispatch api --path
-// /api/v1/issues/INFRA-3863/steps`, read on 2026-11-30.
 test("one with each record ended and no merge record", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const ran = captured.steps?.filter((one) => one.kind !== "merge") ?? [];
@@ -1445,8 +1430,6 @@ test("an issue that has closed", () => {
   expect(row?.end).toBe(Date.parse(INFRA_3863_CLOSED));
 });
 
-// The first test of INFRA-6646's captured read: `dispatch api --path
-// /api/v1/issues/INFRA-6646/steps`, read on 2026-11-30.
 test("one with no record", () => {
   const captured = capturedSteps("INFRA-6646");
   expect(captured.tasks).toEqual([]);
@@ -1470,9 +1453,6 @@ test("one with no record", () => {
   expect(drawing(empty).T1?.actual, "a Legion task with no record").toBeUndefined();
 });
 
-/** The root's check k5 fixture (dispatch://INFRA-2395/artifact/plan-chart-fixture-json version
- *  2): INFRA-4063's 13 plan tasks and its steps read, and INFRA-1253's 65 plan tasks with their
- *  sizes in days, read at `read_at`. */
 interface ChartFixture {
   readonly "INFRA-1253": {
     readonly plan_tasks: readonly {
@@ -1510,8 +1490,6 @@ test("the task default", () => {
   ]);
 });
 
-// The first test of INFRA-4116's captured read: `dispatch api --path
-// /api/v1/issues/INFRA-4116/steps`, read on 2026-11-30.
 test("a task id that names no plan task", () => {
   const captured = capturedSteps("INFRA-4116");
   const rows = planTaskRows({
@@ -1532,8 +1510,6 @@ test("a task id that names no plan task", () => {
   ]);
 });
 
-// R6: in INFRA-5519's captured read, its architect replaced `default` with an owner's plan, whose
-// task started after `default` stopped, so `default` ends where it stopped.
 test("the task default whose newest record ended with the result stopped, and a task that started after that end", () => {
   const captured = capturedSteps("INFRA-5519");
   const rows = planTaskRows({
@@ -1677,11 +1653,7 @@ test("a newest record that passed or failed is not ended by a later task's start
 
 // A failed or stopped merge, or a step after a passed merge, means the work goes on; a retro, before
 // or after a passed merge, changes nothing; a failed merge after a passed one leaves the task ended
-// at the passed one; and a second passed merge after a step ends the task again. No failed or
-// stopped merge record was found among the issues read on 2026-11-30, so the case is built from
-// INFRA-3863's passed merge record with its result changed, the retro after the merge from its
-// retro record moved past the merge's end, and the later merges from its merge record moved past
-// it.
+// at the passed one; and a second passed merge after a step ends the task again.
 test("a task's merge records: its newest passed merge ends it, with a retro before or after it or a failed merge after it; a failed, stopped or running merge, or a step after a passed merge, does not", () => {
   const captured = capturedTask(capturedSteps("INFRA-3863"), "a");
   const [step, retro, merge] = captured.steps ?? [];
@@ -1883,7 +1855,6 @@ test("an own task of a closed issue with no Legion task carries the close and sa
   });
 });
 
-// Root check k5: INFRA-4063's tasks in written order and its steps read at read_at.
 test("plan-chart-fixture.json's INFRA-4063: thirteen tasks with no estimate and Legion's run to the read", () => {
   const fixture = chartFixture();
   const readAt = Date.parse(fixture.read_at);
@@ -1920,7 +1891,7 @@ test("plan-chart-fixture.json's INFRA-4063: thirteen tasks with no estimate and 
   expect(written.filter((one) => one.needs.length === 0).map((one) => one.id)).toEqual(["t1"]);
 });
 
-// Root check k5: each fixture day is 39 minutes, rounded to the nearest minute and given
+// Each fixture day is 39 minutes, rounded to the nearest minute and given
 // directly as the row's estimate. All tasks are handed over in written order at read_at.
 test("plan-chart-fixture.json's INFRA-1253: 65 tasks whose latest planned end is 1,453 minutes after the read", () => {
   const fixture = chartFixture();
