@@ -1118,10 +1118,9 @@ func TestTheSetOfRowsOneChangeTouches(t *testing.T) {
 	}
 }
 
-// TestCursorAgeAnswersTheOldestCursor: the board's header reads how fresh the served facts are
-// from the cursors, and a database no pass has committed on has no cursor row at all. The three
-// cursors are stamped at three moments, the observations' the oldest, so the age read is the
-// oldest of them and neither the newest nor the change cursor's.
+// TestCursorAgeAnswersTheOldestCursor: a database no pass has committed on has no cursor row at
+// all. The three cursors are stamped at three moments, the observations' the oldest, so the age
+// read is the oldest of them and neither the newest nor the change cursor's.
 func TestCursorAgeAnswersTheOldestCursor(t *testing.T) {
 	run := newConsumer(t, 1)
 
