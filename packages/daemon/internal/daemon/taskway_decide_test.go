@@ -216,6 +216,7 @@ type bootedAgent struct {
 	claim  supervise.Claim
 	conn   *fake.Conn
 	sent   chan notify.Message
+	turns  uint64
 }
 
 func bootWithAnAgent(t *testing.T) *bootedAgent {
@@ -278,8 +279,9 @@ func (b *bootedAgent) turn(name string, saved ...string) {
 	}
 	tell(name, "")
 	tell("", name)
+	b.turns++
 	if err := b.runs.TurnEnded(b.t.Context(), b.worker, "pod-1", shimwire.LauncherTurnEnded{ID: name, Generation: b.claim.Generation, Session: b.claim.Session,
-		End: shimwire.LauncherTurnEnd{Turn: name, Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Now(), Saved: saved}}); err != nil {
+		End: shimwire.LauncherTurnEnd{Turn: name, Number: b.turns, Reason: launcherwire.EndReasonCompleted, At: time.Now(), Saved: saved}}); err != nil {
 		b.t.Fatal(err)
 	}
 }

@@ -325,69 +325,68 @@ func TestTheClaimOfAnAgentThatMayWorkSaysNothing(t *testing.T) {
 	}
 }
 
-func (r *taskNoticeRig) startsAgain() {
+func (r *taskNoticeRig) isReplaced() {
 	state, _ := r.notices.agents.State(r.token)
 	r.generation++
 	row := startTaskLaunchRow(r.token, startTaskSession, r.generation)
+	row.Launch, row.BindingID = 2, "binding-2"
+	r.authority.current, r.authority.textRead = []store.SavedTaskLaunch{row}, false
+	r.board.Attempts[0].Launches = append(r.board.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Session: startTaskSession})
+	for _, wait := range r.board.People.Waits {
+		wait.TaskWait.Current = false
+	}
 	r.newDaemon(startTaskLaunches{rows: []store.SavedTaskLaunch{row}}, givesWork)
 	r.says("", state.Ended)
 }
 
-func (r *taskNoticeRig) countOf(t *testing.T, kind string) (count int) {
-	t.Helper()
-	for _, sent := range r.kinds(t) {
-		if sent == kind {
-			count++
-		}
-	}
-	return count
-}
-
-func TestAnAgentHearsOnceThatItsOwnJobIsGone(t *testing.T) {
+func TestAnAgentThatWaitedHearsOfItsTaskWhenItsProcessIsReplaced(t *testing.T) {
 	t.Parallel()
-	rig := newAskedRig(t)
-	rig.endsTurn("turn-1", rig.saysItWaits("wait-1", true))
-	rig.passes(time.Hour)
-	rig.wantHeard(t, "while its job runs", 0, 0)
-	rig.startsAgain()
-	rig.sendFails = errors.New("the target session is not live")
-	rig.passes(time.Minute)
-	rig.wantWaits(t, "while Envoy does not take the message", "wait-1")
-	rig.sendFails, rig.endFails = nil, errors.New("connection refused")
-	rig.passes(time.Minute)
-	rig.wantWaits(t, "while Dispatch does not take the end of the wait", "wait-1")
-	if len(rig.sent) == 0 {
-		t.Fatal("its job is gone, and the agent heard nothing in a minute")
-	}
-	first := rig.sent[0]
-	if first.Target != startTaskSession || !first.LiveOnly || rig.kinds(t)[0] != "own-job-gone" || !strings.Contains(first.Text, "my build") {
-		t.Fatalf("the agent got %+v, want the live message that names what it waited for", first)
-	}
-	for _, again := range rig.sent {
-		if again.Text == first.Text && again.IdempotencyKey != first.IdempotencyKey {
-			t.Errorf("a repeat has the key %q and the first the key %q, so the agent hears it twice", again.IdempotencyKey, first.IdempotencyKey)
-		}
-	}
-	rig.endFails = nil
-	rig.passes(time.Minute)
-	rig.wantWaits(t, "after the message")
-	told := rig.countOf(t, "own-job-gone")
-	rig.startsAgain()
-	rig.passes(time.Hour)
-	if again := rig.countOf(t, "own-job-gone"); again != told {
-		t.Errorf("the wait has ended, and the agent heard %d times more that its job is gone", again-told)
+	for name, ownJob := range map[string]bool{"it waited for its own job": true, "it waited for an event": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAskedRig(t)
+			rig.endsTurn("turn-1", rig.saysItWaits("wait-1", ownJob))
+			rig.passes(time.Hour)
+			rig.wantHeard(t, "while it waits", 0, 0)
+			rig.wantRests(t, "while it waits", ownJob)
+			rig.isReplaced()
+			rig.passes(time.Minute)
+			if kinds := slices.Compact(rig.kinds(t)); !slices.Equal(kinds, []string{"task-waiting"}) {
+				t.Errorf("a minute after its new start it heard %q, want only that its task waits", kinds)
+			}
+			rig.wantRests(t, "after its new start", ownJob, false)
+		})
 	}
 }
 
-func TestAnAgentThatWaitsForAnEventHearsOfNoJobWhenItStartsAgain(t *testing.T) {
+func TestAWaitOfATurnThatEndsWhileTheDaemonLooksStands(t *testing.T) {
 	t.Parallel()
-	rig := newAskedRig(t)
-	rig.endsTurn("turn-1", rig.saysItWaits("wait-1", false))
-	rig.passes(time.Hour)
-	rig.startsAgain()
-	rig.passes(time.Hour)
-	rig.wantWaits(t, "after the start", "wait-1")
-	rig.wantHeard(t, "after the start", 0, 0)
+	for name, runs := range map[string]bool{"its agent rested when the look began": false, "its turn ran when the look began": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAskedRig(t)
+			rig.endsTurn("turn-1", rig.saysItWaits("wait-1", false))
+			rig.passes(time.Minute)
+			rig.wantWaits(t, "after its turn", "wait-1")
+			rig.notices.shorten(rig.token)
+			if runs {
+				rig.beginsTurn("turn-2")
+			}
+			rig.ends.taking = func() {
+				rig.ends.taking = nil
+				rig.savesEnd("turn-2", rig.saysItWaits("wait-2", true))
+			}
+			rig.passes(20 * time.Second)
+			if rig.ends.taking != nil {
+				t.Fatal("the daemon did not look at the waits")
+			}
+			rig.says("", "turn-2")
+			rig.passes(time.Hour)
+			rig.wantWaits(t, "after the look", "wait-2")
+			rig.wantRests(t, "after the look", false, true)
+			rig.wantHeard(t, "after the look", 0, 0)
+		})
+	}
 }
 
 func TestPodUpdateWaitsForTheOwnJobOfAnAgentThatTheLauncherRuns(t *testing.T) {
