@@ -338,6 +338,37 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
   }
 });
 
+test("an approval card in the drawer whose request is approved sends its box's words back as a question", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("approved"));
+  const send = spyOn(api, "send").mockReturnValue(new Promise(() => {}));
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(within(card).queryAllByRole("radio")).toHaveLength(0));
+    await user.type(within(card).getByRole("textbox"), "Which version did you approve?");
+    await user.click(within(card).getByRole("button", { name: /^Ask back\b/ }));
+    await waitFor(() =>
+      expect(send.mock.calls.map(([request]) => JSON.stringify(request))).toEqual([
+        expect.stringContaining('"body":"Which version did you approve?"'),
+      ])
+    );
+  } finally {
+    view.unmount();
+    screenIs.restore();
+    send.mockRestore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("a drawer card whose request waits for its second document reads Awaiting approval on its line, and Approved once that document is approved", async () => {
   const screenIs = installIntersectionObserver(() => ({}));
   const user = userEvent.setup();

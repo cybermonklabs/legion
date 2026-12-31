@@ -9,6 +9,7 @@ import { pageHairBorder, pagePaperBg, textPrimaryOnSurface } from "../../theme/c
 import { dangerText } from "../../theme/shell-classes";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { PaneFrame } from "../inbox/PaneDocument";
+import { PANE_SCROLLER_SELECTOR } from "../inbox/ReadingView";
 import type { ThreadTurn, TurnActions } from "../inbox/ThreadBody";
 import { PaneCard } from "../inbox/ThreadPane";
 import { writePin } from "../issue/pin-write";
@@ -85,7 +86,7 @@ function RefusedAct({
   onRetry,
 }: {
   readonly failure: CommentActionFailure;
-  readonly onDiscard: () => void;
+  readonly onDiscard: (discard: HTMLElement) => void;
   readonly onRetry: () => void;
 }): ReactNode {
   return (
@@ -102,7 +103,7 @@ function RefusedAct({
           Retry
         </Button>
       ) : null}
-      <Button onClick={onDiscard} variant="link">
+      <Button onClick={(event) => onDiscard(event.currentTarget)} variant="link">
         {DISCARD_LABEL}
       </Button>
     </span>
@@ -140,7 +141,7 @@ export function useThreadActions(
   useLayoutEffect(() => {
     latest.current = queue;
   });
-  const pressed = useRef<HTMLElement>(null);
+  const pressed = useRef<CommentAction>(undefined);
   const root = read.data?.comment;
   const pending = root !== undefined && queue.pendingActionIds.has(root.id);
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
@@ -150,8 +151,8 @@ export function useThreadActions(
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
       const pin = <CardPin onPin={togglePin} pinned={pinned} />;
       if (root === undefined || closed || turn.id !== root.id) return pin;
-      const act = (kind: CommentAction, control: HTMLElement) => {
-        pressed.current = control;
+      const act = (kind: CommentAction) => {
+        pressed.current = kind;
         latest.current.mutateItem({ id: root.id, kind });
       };
       const suggestion = root.suggestion;
@@ -169,7 +170,8 @@ export function useThreadActions(
               {root.anchor === null ? null : (
                 <Button
                   aria-label="Accept suggestion"
-                  onClick={(event) => act("accept", event.currentTarget)}
+                  data-thread-act="accept"
+                  onClick={() => act("accept")}
                   pending={pending}
                   variant="link"
                 >
@@ -178,7 +180,8 @@ export function useThreadActions(
               )}
               <Button
                 aria-label="Reject suggestion"
-                onClick={(event) => act("reject", event.currentTarget)}
+                data-thread-act="reject"
+                onClick={() => act("reject")}
                 pending={pending}
                 variant="link"
               >
@@ -189,7 +192,8 @@ export function useThreadActions(
             decided ? null : (
               <Button
                 key="reopen"
-                onClick={(event) => act("reopen", event.currentTarget)}
+                data-thread-act="reopen"
+                onClick={() => act("reopen")}
                 pending={pending}
                 variant="link"
               >
@@ -199,7 +203,8 @@ export function useThreadActions(
           ) : (
             <Button
               key="resolve"
-              onClick={(event) => act("resolve", event.currentTarget)}
+              data-thread-act="resolve"
+              onClick={() => act("resolve")}
               pending={pending}
               variant="link"
             >
@@ -209,8 +214,13 @@ export function useThreadActions(
           {failure === undefined || failure === discarded ? null : (
             <RefusedAct
               failure={failure}
-              onDiscard={() => {
-                pressed.current?.focus();
+              onDiscard={(discard) => {
+                const acts = discard.closest("[data-inbox-turn-refusal]")?.parentElement;
+                const present =
+                  acts?.querySelector<HTMLElement>(`[data-thread-act="${pressed.current}"]`) ??
+                  acts?.querySelector<HTMLElement>("[data-thread-act]") ??
+                  discard.closest<HTMLElement>(PANE_SCROLLER_SELECTOR);
+                present?.focus();
                 setDiscarded(failure);
               }}
               onRetry={() => latest.current.retryItem()}

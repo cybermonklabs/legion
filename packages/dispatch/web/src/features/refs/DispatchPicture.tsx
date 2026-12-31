@@ -141,9 +141,9 @@ export function FramedPicture({
   linkRoute: DispatchReferenceRoute | undefined;
   src: string;
 }): ReactNode {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string>();
   const opensLink = useOpensLink(linked, linkRoute);
-  if (failed) {
+  if (src === failedSrc) {
     return (
       <span aria-label={caption} className={framedCaptionClassName} role="img">
         {caption}
@@ -155,7 +155,7 @@ export function FramedPicture({
       caption={caption}
       framed
       linked={opensLink}
-      onError={() => setFailed(true)}
+      onError={() => setFailedSrc(src)}
       src={src}
     />
   );

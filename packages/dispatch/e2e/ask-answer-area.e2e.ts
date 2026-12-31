@@ -5,13 +5,23 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { type RelativeTimeForm, relativeTimeLabel } from "../web/src/components/list/relative-time";
 import { type FakeSession, getSentMessages, plannerMention, setLiveSessions } from "./agents";
-import { answerAsk, createAsk, createComment, createIssue, createProject, resolveAsk } from "./api";
+import {
+  answerAsk,
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  getAsk,
+  requestApproval,
+  resolveAsk,
+} from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import { sendAskBack } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { documentEditor, indexedBlockAsk } from "./editor";
-import { drawer } from "./inbox-drawer";
+import { drawer, peekTrigger } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
+import { inboxAt } from "./inbox-pane-scroll";
 import { asSession } from "./inbox-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
@@ -695,6 +705,227 @@ test("an ask reply in the Inbox copies its own dispatch:// reference @phone", as
     await expect(reply).toContainText("Which environment?");
     await reply.getByRole("button", { name: /^Copy reference/ }).click();
     expect(await copied()).toEqual([`dispatch://${issue.key}/comment/${posted.id}`]);
+  } finally {
+    await alice.close();
+  }
+});
+
+const NESTED_DECISIONS =
+  'Intro.\n\n:::ask{#outer urgency="high" multiple="false" state="open"}\nWhich way?\n\n- Left\n- Right\n:::\n\n:::ask{#inner urgency="high" multiple="false" state="open"}\nWhich mirror?\n\n- North\n- South\n:::\n';
+
+async function heldCard(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => document.activeElement?.closest("[data-ask-card]")?.getAttribute("data-ask-card") ?? null
+  );
+}
+
+async function ownText(card: Locator): Promise<string> {
+  return card.evaluate((element) => {
+    const copy = element.cloneNode(true) as HTMLElement;
+    for (const documents of copy.querySelectorAll("[data-ask-documents]")) documents.remove();
+    return copy.textContent ?? "";
+  });
+}
+
+async function openWithOuterPicked(
+  open: () => Promise<Locator>,
+  ids: { inner: string; outer: string },
+  where: string
+): Promise<{ inner: Locator; outer: Locator; outerOption: Locator }> {
+  const outer = await open();
+  const inner = outer.locator(`[data-ask-documents] [data-ask-card="${ids.inner}"]`);
+  await expect(
+    inner,
+    `${where}: the other decision's card in the opened one's document`
+  ).toBeVisible({ timeout: 30_000 });
+  const outerOption = outer
+    .locator("[data-ask-option]:not([data-ask-documents] [data-ask-option])")
+    .first();
+  if (!(await outerOption.isChecked())) await outerOption.check();
+  await expect(
+    outerOption,
+    `${where}: the opened decision holds a pick it could send`
+  ).toBeChecked();
+  return { inner, outer, outerOption };
+}
+
+async function pressInDocument(page: Page, documents: Locator, where: string): Promise<void> {
+  const controls = await documents.evaluate((box) =>
+    [...box.querySelectorAll<HTMLElement>("a[href], button, select, [tabindex]")]
+      .filter(
+        (element) => element.closest("[data-ask-card]")?.closest("[data-ask-documents]") !== box
+      )
+      .filter((element) => !element.isContentEditable)
+      .map((element, index) => {
+        element.setAttribute("data-e2e-control", String(index));
+        return element.getAttribute("aria-label") ?? element.textContent?.slice(0, 40) ?? "";
+      })
+  );
+  console.log(`${where}: controls in the document outside any question: ${controls.join(" | ")}`);
+  expect(controls.length, `${where}: the document draws a control to press in`).toBeGreaterThan(0);
+  for (const [index] of controls.entries()) {
+    await documents.locator(`[data-e2e-control="${index}"]`).focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
+  }
+}
+
+async function seedNestedDecisions(): Promise<{ inner: string; outer: string }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: NESTED_DECISIONS,
+    title: "Nested decisions",
+  });
+  const outer = await indexedBlockAsk(issue.key, "outer");
+  const inner = await indexedBlockAsk(issue.key, "inner");
+  return { inner: inner.id, outer: outer.id };
+}
+
+async function stateOf(id: string): Promise<string> {
+  return (await getAsk(id)).ask.state;
+}
+
+function openedFresh(page: Page, id: string): () => Promise<Locator> {
+  return async () => {
+    await page.goto(inboxAt(id));
+    return askCard(page, id);
+  };
+}
+
+async function sendFromOwnBox(
+  page: Page,
+  outer: Locator,
+  id: string,
+  where: string
+): Promise<void> {
+  await outer
+    .locator("[data-ask-answer]:not([data-ask-documents] [data-ask-answer])")
+    .first()
+    .fill("Left, for the mirror.");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect
+    .poll(() => stateOf(id), {
+      message: `${where}: the check sees Ctrl+Enter send the opened decision`,
+    })
+    .toBe("answered");
+}
+
+// SLOW(>=2s): two decision blocks indexed out of a live document, opened in the Inbox and in the drawer.
+test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's document act on that decision alone @phone", async ({
+  browser,
+}) => {
+  const ids = await seedNestedDecisions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const { inner, outer, outerOption } = await openWithOuterPicked(
+      openedFresh(page, ids.outer),
+      ids,
+      where
+    );
+    const innerOption = inner.locator("[data-ask-option]").first();
+    const before = await ownText(outer);
+    await innerOption.focus();
+    await page.keyboard.press("Enter");
+    expect(await heldCard(page), `${where}: Enter on the other decision's option`).toBe(ids.inner);
+    await innerOption.focus();
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await innerOption.focus();
+    await page.keyboard.press("2");
+    await expect(
+      inner.locator("[data-ask-option]").nth(1),
+      `${where}: 2 picks in the focused question`
+    ).toBeChecked();
+    await expect(outerOption, `${where}: the opened decision keeps its own pick`).toBeChecked();
+    await pressInDocument(page, outer.locator("[data-ask-documents]"), where);
+    await page.waitForTimeout(1000);
+    expect(await stateOf(ids.outer), `${where}: the opened decision is not sent`).toBe("open");
+    expect(await ownText(outer), `${where}: the opened decision's own card is unchanged`).toBe(
+      before
+    );
+    const drawnPage = await alice.newPage();
+    await drawnPage.goto("/agents");
+    await peekTrigger(drawnPage).click();
+    const drawnCard = drawer(drawnPage).getByTestId(`ask-${ids.outer}`);
+    await expect(drawnCard).toBeVisible();
+    await expect(
+      drawnCard.locator("[data-ask-documents] [data-ask-card]"),
+      "the drawer's decision card draws no document, so no question in one"
+    ).toHaveCount(0);
+    await page.bringToFront();
+    await sendFromOwnBox(page, outer, ids.outer, where);
+  } finally {
+    await alice.close();
+  }
+});
+
+for (const letters of [
+  ["w", "d", "r"],
+  ["a", "b", "n"],
+] as const) {
+  // SLOW(>=2s): two decision blocks indexed out of a live document, the Inbox opened afresh for each letter.
+  test(`${letters.join(", ")} in a decision drawn in another decision's document act on that decision alone @phone`, async ({
+    browser,
+  }) => {
+    const ids = await seedNestedDecisions();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+      const open = openedFresh(page, ids.outer);
+      for (const letter of letters) {
+        const drawn = await openWithOuterPicked(open, ids, `${where}, ${letter}`);
+        const shown = await ownText(drawn.outer);
+        await drawn.inner.locator("[data-ask-option]").first().focus();
+        await page.keyboard.press(letter);
+        expect(await heldCard(page), `${where}: ${letter} on the other decision's option`).not.toBe(
+          ids.outer
+        );
+        await page.waitForTimeout(1000);
+        expect(
+          await stateOf(ids.outer),
+          `${where}: ${letter} sends no answer to the opened decision`
+        ).toBe("open");
+        expect(
+          await ownText(drawn.outer),
+          `${where}: ${letter} leaves the opened decision's card`
+        ).toBe(shown);
+      }
+      const control = await openWithOuterPicked(open, ids, `${where}, control`);
+      await sendFromOwnBox(page, control.outer, ids.outer, where);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+// SLOW(>=2s): an approval request opened on a stored document version, whose document draws its own controls.
+test("Ctrl+Enter on a control of an approval request's document leaves the request open @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The plan, with [a link](https://example.test/plan).",
+    title: "Approval keys",
+  });
+  const askId = (await requestApproval(issue.primary_artifact_id, {}, asker)).ask?.id;
+  if (askId === undefined) throw new Error("the approval request opened no ask");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const card = await openedFresh(page, askId)();
+    const documents = card.locator("[data-ask-documents]");
+    await expect(documents.getByRole("link", { name: "a link" })).toBeVisible({ timeout: 30_000 });
+    await pressInDocument(page, documents, where);
+    await page.waitForTimeout(1000);
+    expect(await stateOf(askId), `${where}: the request is not answered`).toBe("open");
+    await card.getByRole("button", { exact: true, name: "Approve" }).first().click();
+    await expect
+      .poll(() => stateOf(askId), { message: `${where}: the check sees the request answered` })
+      .toBe("answered");
   } finally {
     await alice.close();
   }

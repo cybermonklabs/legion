@@ -63,6 +63,7 @@ function drawOuterThenNested(): { nested: string[]; outer: string[]; unmount: ()
           suppressContentEditableWarning
           tabIndex={0}
         />
+        <button type="button">Comment</button>
         {block}
       </Card>
     </KeymapProvider>
@@ -124,6 +125,21 @@ test("Ctrl+Enter while writing in the question's document sends no answer", asyn
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect({ nested, outer }).toEqual({ nested: [], outer: [] });
     screen.getByRole("textbox", { name: "outer answer" }).focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect({ nested, outer }).toEqual({ nested: [], outer: ["send"] });
+  } finally {
+    unmount();
+  }
+});
+
+test("Ctrl+Enter from a button in the question's document sends no answer, and from the question's own option sends it", async () => {
+  const user = userEvent.setup();
+  const { nested, outer, unmount } = drawOuterThenNested();
+  try {
+    screen.getByRole("button", { name: "Comment" }).focus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect({ nested, outer }).toEqual({ nested: [], outer: [] });
+    screen.getByRole("button", { name: "outer option" }).focus();
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect({ nested, outer }).toEqual({ nested: [], outer: ["send"] });
   } finally {
