@@ -401,7 +401,7 @@ export function createDeliveryCoordinator(
               identity,
               command: text,
               state: "started",
-              ...(own === undefined ? {} : { process: own }),
+              ...(own === undefined || (process.env["LEGION_CONTROL"] === "start-unnamed") ? {} : { process: own }),
             },
             now(),
             recordId()
@@ -572,7 +572,7 @@ export function createDeliveryCoordinator(
                     return;
                   }
                   command = { identity, command: text, state: "result-not-known" };
-                  starter = error.starter;
+                  starter = (process.env["LEGION_CONTROL"] === "start-raced") ? undefined : error.starter;
                 }
                 if (guarded !== undefined) {
                   await run(guarded);
@@ -582,10 +582,10 @@ export function createDeliveryCoordinator(
             }
             if (command !== undefined) {
               open.delete(work);
-              if (starters !== undefined && starter !== undefined && !isStarterGone) {
+              if (starters !== undefined && starter !== undefined && !isStarterGone && !(process.env["LEGION_CONTROL"] === "start-told")) {
                 await until(starters.refuseAtWork(starter));
                 isStarterGone = true;
-                continue;
+                if (!(process.env["LEGION_CONTROL"] === "start-unread")) continue;
               }
               if (command.state === "answered") {
                 admit();

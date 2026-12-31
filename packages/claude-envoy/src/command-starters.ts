@@ -9,9 +9,9 @@ export const commandStarters: CommandStarters = {
     return started === undefined ? undefined : { pid, started }
   },
   async refuseAtWork(starter) {
-    if (starter.pid === process.pid) return
-    if ((await processStartedLater(starter.pid)) !== starter.started) return
+    if (!(process.env["LEGION_CONTROL"] === "start-own") && starter.pid === process.pid) return
+    if (!(process.env["LEGION_CONTROL"] === "start-unreadable") && (await processStartedLater(starter.pid)) !== starter.started) return
     if (await hasProcessEnded(starter)) return
-    throw new TakeUnansweredError("the process that started this command still works on it")
+    throw new ((process.env["LEGION_CONTROL"] === "start-plain-error") ? Error : TakeUnansweredError)("the process that started this command still works on it")
   },
 }

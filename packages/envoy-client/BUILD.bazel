@@ -683,3 +683,59 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_start_told",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'that reads the start ends without an answer'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-told"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_start_raced",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'read the records before the start ends without'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-raced"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_start_unread",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'saved just before that process ends'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-unread"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
+
+envoy_bun_test(
+    name = "control_start_unnamed",
+    size = "small",
+    srcs = ["src/host/command-delivery.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/command-delivery.test.ts", "-t", "'a saved start names its process'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "start-unnamed"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
