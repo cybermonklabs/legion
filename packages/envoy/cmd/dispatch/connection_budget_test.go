@@ -271,6 +271,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 			time.Sleep(50 * time.Millisecond)
 		}
 		t.Logf("a surviving process bound %s %v after the test let the takes of its hold go", durable, time.Since(released).Round(time.Millisecond))
+		break
 	}
 	phase = time.Now()
 	waitForEveryEventPublished(t, database)
