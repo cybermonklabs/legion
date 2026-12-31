@@ -292,7 +292,8 @@
   transform: none;
   margin: 0 0.15rem 0 0.4rem;
 }
-.history-mark-key.history-mark-approved {
+.history-mark-key.history-mark-approved,
+.history-mark-key.history-mark-changes {
   transform: rotate(45deg);
 }
 .history-detail {
@@ -522,6 +523,17 @@
   vertical-align: middle;
   transform: rotate(45deg);
   border: 1.5px solid var(--color-danger);
+}
+.history-promise-key.history-promise-met {
+  background: var(--color-page-step);
+  border-color: var(--color-page-step);
+}
+.history-promise-key.history-promise-dropped {
+  border-style: dashed;
+  border-color: var(--color-page-quiet);
+}
+.history-promise-key.history-promise-plain {
+  border-color: var(--color-page-ink);
 }
 .history-promise:focus-visible,
 .history-milestone:focus-visible,

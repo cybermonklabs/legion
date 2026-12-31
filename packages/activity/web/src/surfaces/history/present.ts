@@ -1,4 +1,10 @@
-import type { HistoryMark, HistoryRow, HistoryState, WaitState } from "../../../../shared/history";
+import type {
+  History,
+  HistoryMark,
+  HistoryRow,
+  HistoryState,
+  WaitState,
+} from "../../../../shared/history";
 
 /**
  * The word for each state, beside its colour everywhere it is drawn. An open question is not
@@ -17,9 +23,9 @@ export function stateWord(state: HistoryState): string {
     case "review":
       return "Waits for review";
     case "ci":
-      return "CI running";
+      return "Checks running";
     case "failed":
-      return "Failed check, not fixed";
+      return "Check failed, waiting for a fix";
     case "draft":
       return "Draft";
     case "work":
@@ -43,9 +49,9 @@ export function stateMeaning(state: HistoryState, workHours: number): string {
     case "review":
       return "A pull request was ready and had no approval yet.";
     case "ci":
-      return "A CI run was going.";
+      return "GitHub's checks (CI) were running on a pull request's latest push.";
     case "failed":
-      return "The last CI run of a ready pull request had failed and nothing newer was pushed.";
+      return "A check on a ready pull request's latest push had failed and nothing newer was pushed: it waited for a fix.";
     case "draft":
       return "A pull request was a draft: its author had not asked for review.";
     case "work":
@@ -67,12 +73,57 @@ export function waitingWords(state: Exclude<WaitState, "unknown">, who: string |
     case "review":
       return "waiting for review";
     case "ci":
-      return "CI running";
+      return "checks running";
     case "failed":
-      return "failed check, not fixed";
+      return "check failed, waiting for a fix";
     case "draft":
       return "draft, not ready for review";
   }
+}
+
+/**
+ * The kind of record that marks a milestone done, from its link: "pull request owner/repo#12",
+ * "release v1.2", "a comment on KEY-1", "a question or approval request on KEY-1".
+ */
+export function doneByWords(href: string): string {
+  const github = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(pull|releases\/tag)\/([^/?#]+)/.exec(
+    href
+  );
+  if (github)
+    return github[2] === "pull"
+      ? `pull request ${github[1]}#${github[3]}`
+      : `release ${decodeURIComponent(github[3] as string)}`;
+  const dispatch =
+    /\/issues\/([A-Z][A-Z0-9]*-\d+)(?:\/(comments|asks|artifacts)\/[^/?#]+)?\/?$/.exec(href);
+  if (!dispatch) return "the linked record";
+  const key = dispatch[1] as string;
+  switch (dispatch[2]) {
+    case "comments":
+      return `a comment on ${key}`;
+    case "asks":
+      return `a question or approval request on ${key}`;
+    case "artifacts":
+      return `a document on ${key}`;
+    default:
+      return `the issue ${key}`;
+  }
+}
+
+/**
+ * Each linked pull request GitHub did not return, with GitHub's words, from the unknowns: for
+ * the lines that count them, so the reason stands beside the count. At most `limit` are named.
+ */
+export function unreadPullWords(history: Pick<History, "unknowns">, limit = 3): string {
+  const items = history.unknowns.flatMap((item) => {
+    const pull = /^Pull request (\S+)$/.exec(item.what);
+    const why = /^GitHub did not return it \((.*)\); its time shows as not known\.$/.exec(
+      item.reason
+    );
+    return pull && why ? [`GitHub did not return ${pull[1]}: ${why[1]}`] : [];
+  });
+  if (items.length === 0) return "see Not shown";
+  const named = items.slice(0, limit).join("; ");
+  return items.length > limit ? `${named}; ${items.length - limit} more under Not shown` : named;
 }
 
 /** A long subject cut to `limit` characters at a word, with an ellipsis. */

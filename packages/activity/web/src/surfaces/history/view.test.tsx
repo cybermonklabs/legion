@@ -3,9 +3,16 @@ import { readFileSync } from "node:fs";
 import type { IssueRecord } from "../../../../server/surfaces/history/dispatch";
 import { type PullRecord, parsePull } from "../../../../server/surfaces/history/github";
 import { assembleHistory } from "../../../../server/surfaces/history/history";
-import { type History, historyStates } from "../../../../shared/history";
+import { type History, historyStates, markKinds } from "../../../../shared/history";
 import { registerDom } from "../../../test/dom";
-import { lengthWords, stateWord, timeLabel, waitingWords } from "./present";
+import {
+  doneByWords,
+  lengthWords,
+  stateWord,
+  timeLabel,
+  unreadPullWords,
+  waitingWords,
+} from "./present";
 
 const { fireEvent, render, within } = await registerDom("http://activity.test/history?issue=EX-1");
 // React DOM checks for a document when it loads, so the view loads after the registration.
@@ -387,8 +394,9 @@ describe("HistoryView", () => {
       name: "What the records show",
     });
     expect(summary.querySelector("p.history-limits")?.textContent?.replace(/\s+/g, " ")).toBe(
-      "These records cannot tell whether an open question or pull request alone held the work up. A pull request's waits count from when the issue first named it. A CI wait runs from the suite's start to its end or the next push; where that ran over 2 hours, it counts only the time the suite's check runs ran. A CI wait whose check runs could not be read is marked as a suite span, which can include time when no check ran."
+      "These records cannot tell whether an open question or pull request alone held the work up. A pull request's waits count from when the issue first named it; where its records do not show when, they are not counted, and Not shown names it. Checks running is the time GitHub's checks ran on a pull request's latest push, up to the next push. For a push whose checks were open for over an hour in all, from when each was queued to when it ended, it is the time the checks themselves ran; for a shorter push, that whole time. Where the checks of a long push could not be read, the wait says it may include idle time; for a push with more groups of checks than GitHub returned, it shows as not known. After a check failed, the time until the next push shows as waiting for a fix, unless a re-run passed."
     );
+    expect(summary.textContent).not.toMatch(/suite|\bCI\b/);
     expect(unread.container.querySelector(".history-hours")?.textContent).toStartWith(
       "Agent working hours: Not read: "
     );
@@ -417,7 +425,7 @@ describe("HistoryView", () => {
       .querySelector("p.history-quiet")
       ?.textContent?.replace(/\s+/g, " ");
     expect(note).toContain(
-      "the first that held in this order: an open question, not known, the merge queue, approved and not merged, review, CI running, a failed check, a draft; the lower one"
+      "the first that held in this order: an open question, not known, the merge queue, approved and not merged, review, checks running, a failed check waiting for a fix, a draft; the lower one"
     );
   });
 
@@ -690,27 +698,120 @@ describe("HistoryView: red team fixes", () => {
     const { container } = render(<HistoryView history={history} />);
     const legend = within(container).getByRole("list", { name: /What the colours mean/ });
     expect(legend.textContent).toContain(stateWord(missing));
-    expect(legend.textContent).toContain("a promised date that has passed");
+    expect(legend.textContent).toContain("passed, not kept");
   });
 
-  test("Scope and the waits say when linked pull requests were not read, never a bare 0", () => {
+  test("every kind of mark and of promised date the chart draws has its key and word in the legend", () => {
+    const history = fixture({ notes: notesFixture });
+    const row = history.rows[0];
+    if (!row) throw new Error("The fixture has no rows.");
+    row.marks = markKinds.map((kind) => ({ kind, at: iso(10), label: kind, ref: ref(kind) }));
+    const milestones = history.milestones;
+    if (!milestones) throw new Error("The fixture has no milestones.");
+    milestones.whole = ["met", "late", "dropped", "open", "unknown"].map((outcome, index) =>
+      promised("whole", 1, 10 + index, outcome)
+    );
+    const { container } = render(<HistoryView history={history} />);
+    const legend = within(container).getByRole("list", { name: /What the colours mean/ });
+    const keys = new Set(
+      [...legend.querySelectorAll("span")].flatMap((item) => [...item.classList])
+    );
+    const drawn = [...container.querySelectorAll(".history-mark")].map(
+      (item) => [...item.classList].find((name) => name !== "history-mark") as string
+    );
+    expect(new Set(drawn).size).toBe(markKinds.length - 1);
+    expect(drawn.filter((name) => !keys.has(name))).toEqual([]);
+    // A promised date with its own look has its own key; the rest share the plain one.
+    const looks = [...container.querySelectorAll(".history-promise")].map(
+      (item) => [...item.classList].find((name) => name !== "history-promise") as string
+    );
+    const css = readFileSync(new URL("./history.css", import.meta.url), "utf8");
+    for (const look of looks)
+      expect(
+        new RegExp(`^\\.${look} \\{`, "m").test(css)
+          ? keys.has(look)
+          : keys.has("history-promise-plain")
+      ).toBe(true);
+    expect(lines(legend.querySelectorAll("li")).join(" ")).toContain(
+      "Marks: spec or plan version approved changes asked status changed merged closed without merge comment by a person"
+    );
+    expect(lines(legend.querySelectorAll("li")).join(" ")).toContain(
+      "Promised dates: kept passed, not kept dropped not due yet or not known"
+    );
+  });
+
+  test("Scope and the waits say when linked pull requests were not read and why, never a bare 0", () => {
     const history = fixture();
     const unread = history.facts.find((fact) => fact.id === "pullsUnread")?.value ?? 0;
     expect(unread).toBeGreaterThan(0);
+    const why = unreadPullWords(history);
+    expect(why).toBe(
+      "GitHub did not return example-org/example-repo#9: GitHub gave no answer: connection reset"
+    );
     const { container } = render(<HistoryView history={history} />);
-    expect(container.textContent).toContain(`not read`);
     const caption = [...container.querySelectorAll("figcaption")].find((item) =>
       item.textContent?.startsWith("Pull requests closed without merge")
     );
-    expect(caption?.textContent).toMatch(/of the \d+ read; \d+ not read$/);
+    expect(caption?.textContent).toBe(
+      `Pull requests closed without merge: 1 of the 2 read; ${unread} not read (${why})`
+    );
+    expect(
+      container
+        .querySelector('[aria-label^="Pull requests closed without merge over time"]')
+        ?.getAttribute("aria-label")
+    ).toBe(`Pull requests closed without merge over time: 1 of the 2 read; ${unread} not read`);
     const empty = render(<HistoryView history={{ ...history, waits: [] }} />);
     expect(empty.container.textContent).toContain(
-      `No waits are recorded in what was read: ${unread} linked pull ${unread === 1 ? "request was" : "requests were"} not read, so their waits are not known.`
+      `No waits are recorded in what was read: ${unread} linked pull ${unread === 1 ? "request was" : "requests were"} not read, so their waits are not known (${why}).`
     );
   });
 
-  test("the causes link names its record, and a done milestone says that done means a merge or a release record", () => {
-    const history = fixture({ notes: notesFixture });
+  test("the reason for pull requests not read names at most three, then how many more, else points to Not shown", () => {
+    const unknown = (id: string) => ({
+      what: `Pull request ${id}`,
+      reason: `GitHub did not return it (HTTP 502 for ${id}); its time shows as not known.`,
+    });
+    const unknowns = ["a/b#1", "a/b#2", "a/b#3", "a/b#4", "a/b#5"].map(unknown);
+    expect(unreadPullWords({ unknowns: unknowns.slice(0, 1) })).toBe(
+      "GitHub did not return a/b#1: HTTP 502 for a/b#1"
+    );
+    expect(unreadPullWords({ unknowns })).toBe(
+      "GitHub did not return a/b#1: HTTP 502 for a/b#1; GitHub did not return a/b#2: HTTP 502 for a/b#2; GitHub did not return a/b#3: HTTP 502 for a/b#3; 2 more under Not shown"
+    );
+    // A pull request whose link time is not known, or a link that is not a pull request, is not one.
+    expect(
+      unreadPullWords({
+        unknowns: [
+          { what: "Pull request a/b#6 on EX-1", reason: "The issue's records do not show when." },
+          {
+            what: "Pull request a/b#7",
+            reason: "GitHub says it is not a pull request (x); it adds no time to the bars.",
+          },
+        ],
+      })
+    ).toBe("see Not shown");
+  });
+
+  test("the causes link names its record, and a done milestone names the kind of record that marks it done", () => {
+    const history = fixture({
+      notes: {
+        ...notesFixture,
+        milestones: {
+          ...notesFixture.milestones,
+          items: notesFixture.milestones.items.map((item) =>
+            item.id === "m1"
+              ? {
+                  ...item,
+                  ref: {
+                    label: "m1-done",
+                    href: "https://dispatch.example.test/issues/EX-1/comments/c-1",
+                  },
+                }
+              : item
+          ),
+        },
+      },
+    });
     const { container } = render(<HistoryView history={history} />);
     const causes = within(container).getByRole("region", { name: "Why it is late" });
     expect(
@@ -723,11 +824,36 @@ describe("HistoryView: red team fixes", () => {
     });
     fireEvent.click(chart.querySelector('[aria-label^="Parser merged"]') as HTMLElement);
     expect(container.querySelector(".history-detail")?.textContent).toContain(
-      `Parser merged: started ${timeLabel(iso(0))}, done ${timeLabel(iso(60))} (a merge or a release record).`
+      `Parser merged: started ${timeLabel(iso(0))}, done ${timeLabel(iso(60))} (marked done by a comment on EX-1).`
     );
+    expect(container.querySelector(".history-detail")?.textContent).not.toContain("a merge");
   });
 
-  test("a CI wait the server timed by its suites' span says so in the longest waits; a long CI wait from check runs and other waits do not", () => {
+  test("the kind of record that marks a milestone done comes from its link", () => {
+    expect(
+      [
+        "https://github.com/example-org/app/pull/12",
+        "https://github.com/example-org/app/releases/tag/app-v3.1.0",
+        "https://github.com/example-org/app/releases/tag/v1.2%2Bbuild",
+        "https://dispatch.example.test/issues/EX-1/comments/c-1",
+        "https://dispatch.example.test/issues/EX-1/asks/a-1",
+        "https://dispatch.example.test/issues/EX-2/artifacts/notes-json",
+        "https://dispatch.example.test/issues/EX-3",
+        "https://example.test/elsewhere",
+      ].map(doneByWords)
+    ).toEqual([
+      "pull request example-org/app#12",
+      "release app-v3.1.0",
+      "release v1.2+build",
+      "a comment on EX-1",
+      "a question or approval request on EX-1",
+      "a document on EX-2",
+      "the issue EX-3",
+      "the linked record",
+    ]);
+  });
+
+  test("a checks wait the server timed from queued to last end says it may include idle time in the longest waits; one from check runs and other waits do not", () => {
     const history = fixture();
     const [first] = history.waits;
     if (!first) throw new Error("The fixture has no longest waits.");
@@ -736,20 +862,38 @@ describe("HistoryView: red team fixes", () => {
       {
         ...first,
         state: "ci" as const,
-        what: "CI ran (suite span)",
+        what: "Checks ran (may include idle time)",
         ms: 1 * hour,
         ref: ref("ci-span"),
       },
-      { ...first, state: "ci" as const, what: "CI ran", ms: 9 * hour, ref: ref("ci-runs") },
+      { ...first, state: "ci" as const, what: "Checks ran", ms: 9 * hour, ref: ref("ci-runs") },
       { ...first, state: "review" as const, ms: 9 * hour, ref: ref("review-long") },
     ];
     const { container } = render(<HistoryView history={{ ...history, waits }} />);
     const items = lines(
       within(container).getByRole("region", { name: "The longest waits" }).querySelectorAll("li")
     );
-    expect(items.map((text) => text.includes("(suite span):"))).toEqual([true, false, false]);
+    expect(items.map((text) => text.includes("(may include idle time):"))).toEqual([
+      true,
+      false,
+      false,
+    ]);
     expect(items[0]).toStartWith(
-      `${lengthWords(1 * hour)} ${waitingWords("ci", first.who)} (suite span):`
+      `${lengthWords(1 * hour)} ${waitingWords("ci", first.who)} (may include idle time):`
     );
+  });
+
+  test("the words for checks are plain: checks running, and a failed check waiting for a fix", () => {
+    expect([
+      stateWord("ci"),
+      waitingWords("ci", null),
+      stateWord("failed"),
+      waitingWords("failed", null),
+    ]).toEqual([
+      "Checks running",
+      "checks running",
+      "Check failed, waiting for a fix",
+      "check failed, waiting for a fix",
+    ]);
   });
 });

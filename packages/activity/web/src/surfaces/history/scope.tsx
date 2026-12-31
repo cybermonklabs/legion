@@ -1,5 +1,5 @@
 import type { History } from "../../../../shared/history";
-import { dayLabel, timeLabel } from "./present";
+import { dayLabel, timeLabel, unreadPullWords } from "./present";
 
 const width = 320;
 const height = 120;
@@ -175,10 +175,10 @@ export function Scope({ history }: { history: History }) {
       <figure>
         <figcaption>
           Pull requests closed without merge: <strong>{unmerged.length}</strong>
-          {unread > 0 && ` of the ${read} read; ${unread} not read`}
+          {unread > 0 && ` of the ${read} read; ${unread} not read (${unreadPullWords(history)})`}
         </figcaption>
         <StepChart
-          label={`Pull requests closed without merge over time: ${unmerged.length}`}
+          label={`Pull requests closed without merge over time: ${unmerged.length}${unread > 0 ? ` of the ${read} read; ${unread} not read` : ""}`}
           start={start}
           end={end}
           lines={[]}

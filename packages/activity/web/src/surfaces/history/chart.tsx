@@ -10,6 +10,7 @@ import { daysOf, type Milestone, type Period, type PromisedDate, promiseWords } 
 import {
   axisTicks,
   dayLabel,
+  doneByWords,
   lengthWords,
   markWord,
   shortened,
@@ -398,6 +399,8 @@ export function Legend({ history }: { history: History }) {
       <li className="history-quiet">
         Marks: <span className="history-mark-key history-mark-version" /> spec or plan version{" "}
         <span className="history-mark-key history-mark-approved" /> approved{" "}
+        <span className="history-mark-key history-mark-changes" /> changes asked{" "}
+        <span className="history-mark-key history-mark-status" /> status changed{" "}
         <span className="history-mark-key history-mark-merged" /> merged{" "}
         <span className="history-mark-key history-mark-unmerged" /> closed without merge{" "}
         <span className="history-mark-key history-mark-comment" /> comment by a person
@@ -406,8 +409,11 @@ export function Legend({ history }: { history: History }) {
         <li className="history-quiet">
           Milestones: <span className="history-swatch history-milestone-key" /> under way{" "}
           <span className="history-swatch history-milestone-key history-milestone-late" /> after the
-          first date promised for it <span className="history-promise-key history-promise-late" /> a
-          promised date that has passed
+          first date promised for it. Promised dates:{" "}
+          <span className="history-promise-key history-promise-met" /> kept{" "}
+          <span className="history-promise-key history-promise-late" /> passed, not kept{" "}
+          <span className="history-promise-key history-promise-dropped" /> dropped{" "}
+          <span className="history-promise-key history-promise-plain" /> not due yet or not known
         </li>
       )}
     </ul>
@@ -451,7 +457,7 @@ export function Detail({ picked, history }: { picked: Picked | null; history: Hi
         <p>
           <strong>{milestone ? milestone.name : `The whole of ${history.issue.key}`}</strong>
           {milestone &&
-            `: started ${timeLabel(milestone.startedAt)}, ${milestone.doneAt ? `done ${timeLabel(milestone.doneAt)} (a merge or a release record)` : "not done"}.`}{" "}
+            `: started ${timeLabel(milestone.startedAt)}, ${milestone.doneAt ? `done ${timeLabel(milestone.doneAt)}${milestone.ref ? ` (marked done by ${doneByWords(milestone.ref.href)})` : ""}` : "not done"}.`}{" "}
           {milestone?.ref && <Links refs={[milestone.ref]} />}
         </p>
         {promises.length === 0 ? (

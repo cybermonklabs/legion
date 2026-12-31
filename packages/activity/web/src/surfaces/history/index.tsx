@@ -5,7 +5,7 @@ import { readActivityResponse, untilWarm } from "../../api";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { Causes } from "./causes";
 import { Detail, HistoryChart, Legend, type Picked } from "./chart";
-import { lengthWords, shortened, timeLabel, waitingWords } from "./present";
+import { lengthWords, shortened, timeLabel, unreadPullWords, waitingWords } from "./present";
 import { Scope } from "./scope";
 import "./history.css";
 
@@ -26,7 +26,7 @@ function Waits({ history }: { history: History }) {
       <p className="history-quiet">
         No waits are recorded
         {unread > 0
-          ? ` in what was read: ${unread} linked pull ${unread === 1 ? "request was" : "requests were"} not read, so their waits are not known.`
+          ? ` in what was read: ${unread} linked pull ${unread === 1 ? "request was" : "requests were"} not read, so their waits are not known (${unreadPullWords(history)}).`
           : "."}
       </p>
     );
@@ -37,9 +37,11 @@ function Waits({ history }: { history: History }) {
         <li key={`${item.state}-${item.ref.href}`}>
           <span className={`history-swatch history-state-${item.state}`} />{" "}
           <strong>{lengthWords(item.ms)}</strong> {waitingWords(item.state, item.who)}
-          {/* A CI wait the server could only time by its suites' span is not run time: say so. */}
-          {item.state === "ci" && item.what.includes("(suite span)") ? " (suite span)" : ""}:{" "}
-          <span title={item.subject}>{shortened(item.subject)}</span>
+          {/* Checks time taken from first start to last end, not from the checks, says so. */}
+          {item.state === "ci" && item.what.includes("(may include idle time)")
+            ? " (may include idle time)"
+            : ""}
+          : <span title={item.subject}>{shortened(item.subject)}</span>
           {item.subject.includes(item.key) ? "" : ` (${item.key})`}, {timeLabel(item.from)} to{" "}
           {item.open ? "now" : timeLabel(item.to)}.{" "}
           {item.ended && <span>Ended: {item.ended}. </span>}
@@ -108,15 +110,20 @@ export function HistoryView({ history }: { history: History }) {
             `${history.issue.key} has ${history.rows.length - 1} ${history.rows.length === 2 ? "issue" : "issues"} under it. `}
           Each bar below has two lanes at the same moments: the upper one shows what it waited on,
           the first that held in this order: an open question, not known, the merge queue, approved
-          and not merged, review, CI running, a failed check, a draft; the lower one shows when work
-          was recorded. Click a part of the upper lane to see every wait of that time.
+          and not merged, review, checks running, a failed check waiting for a fix, a draft; the
+          lower one shows when work was recorded. Click a part of the upper lane to see every wait
+          of that time.
         </p>
         <p className="history-limits">
           These records cannot tell whether an open question or pull request alone held the work up.
-          A pull request's waits count from when the issue first named it. A CI wait runs from the
-          suite's start to its end or the next push; where that ran over 2 hours, it counts only the
-          time the suite's check runs ran. A CI wait whose check runs could not be read is marked as
-          a suite span, which can include time when no check ran.
+          A pull request's waits count from when the issue first named it; where its records do not
+          show when, they are not counted, and Not shown names it. Checks running is the time
+          GitHub's checks ran on a pull request's latest push, up to the next push. For a push whose
+          checks were open for over an hour in all, from when each was queued to when it ended, it
+          is the time the checks themselves ran; for a shorter push, that whole time. Where the
+          checks of a long push could not be read, the wait says it may include idle time; for a
+          push with more groups of checks than GitHub returned, it shows as not known. After a check
+          failed, the time until the next push shows as waiting for a fix, unless a re-run passed.
         </p>
       </section>
       <section className="history-waits-section" aria-label="The longest waits">
