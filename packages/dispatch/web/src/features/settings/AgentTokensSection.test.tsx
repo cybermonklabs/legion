@@ -478,7 +478,7 @@ test("the table's need is read off a copy that holds every token's row, each nam
     expect(rows).toEqual([
       ["n".repeat(40), "EditRevoke"],
       ["short", "EditRevoke"],
-      ["revoked", "Revoked"],
+      ["revoked", `Revoked ${dayMonthYear.format(new Date("2026-09-20T00:00:00Z"))}`],
     ]);
     expect(document.querySelector("[data-token-table-need]")).toBeNull();
   } finally {
@@ -1512,7 +1512,7 @@ function revokedTokens(): AgentToken[] {
   ];
 }
 
-test("a revoked token's row keeps every cell of a live one, and names the other person who revoked it and when", async () => {
+test("a revoked token's row keeps every cell of a live one, and says when it was revoked and which other person did it", async () => {
   const user = userEvent.setup();
   setSystemTime(new Date(2026, 11, 2, 12));
   answerWhoami({ scopes: ["person", "approve"] });
@@ -1526,13 +1526,14 @@ test("a revoked token's row keeps every cell of a live one, and names the other 
     const cells = (name: string) =>
       Array.from(screen.getByText(name).closest("tr")?.children ?? [], (cell) => cell.textContent);
     const by = "admin@example.com";
+    const on = `Revoked ${dayMonthYear.format(REVOKED_AT)}`;
     await waitFor(() =>
       expect(ended.map(({ name }) => cells(name).slice(6))).toEqual([
-        [`Revoked ${dayMonthYear.format(REVOKED_AT)} by ${by}`],
-        ["Revoked"],
-        ["Revoked"],
-        ["Revoked"],
-        [`Revoked ${dayMonthYear.format(REVOKED_AT)} by ${by}`],
+        [`${on} by ${by}`],
+        [on],
+        [on],
+        [on],
+        [`${on} by ${by}`],
       ])
     );
     const kept = cells("still-live").slice(2, 6);
@@ -1557,7 +1558,7 @@ test("a revoked token's row keeps every cell of a live one, and names the other 
   }
 });
 
-test("a revoked token's card keeps its three lines and its expiry, live or past, and names the other person who revoked it; its dialog says when and by whom in full", async () => {
+test("a revoked token's card says Revoked beside its name and, in place of its expiry, when it was revoked and which other person did it; its dialog says when and by whom in full", async () => {
   const user = userEvent.setup();
   setSystemTime(new Date(2026, 11, 2, 12));
   widths.column = 358;
@@ -1569,25 +1570,18 @@ test("a revoked token's card keeps its three lines and its expiry, live or past,
       Array.from(screen.getByRole("list", { name: "Ended tokens" }).children, (card) =>
         Array.from(card.children, (line) => line.textContent)
       );
-    const on = dayMonth.format(REVOKED_AT);
-    const named = `by-adminRevoked ${on} by admin@example.com`;
-    expect(lines()[0]?.[0], "before the page knows its reader").toBe(named);
+    const facts = `Created 3mo ago · Used never · Revoked ${dayMonth.format(REVOKED_AT)}`;
+    expect(lines()[0]?.[2], "before the page knows its reader").toBe(facts);
 
     whoami.release();
     const labels = "Act as youApprove";
-    const facts = "Created 3mo ago · Used never · Revoked";
-    const expires = dayMonth.format(new Date("2027-11-20T12:00:00Z"));
     await waitFor(() =>
       expect(lines()).toEqual([
-        [named, `dsp_by-a0000${labels}`, `Created 3mo ago · Used never · Expires ${expires}`],
+        ["by-adminRevoked", `dsp_by-a0000${labels}`, `${facts} by admin@example.com`],
         ["by-ownerRevoked", `dsp_by-o0000${labels}`, facts],
         ["by-nobody-keptRevoked", `dsp_by-n0000${labels}`, facts],
         ["older-buildRevoked", `dsp_olde0000${labels}`, facts],
-        [
-          `lapsed-by-adminRevoked ${on} by admin@example.com`,
-          `dsp_laps0000${labels}`,
-          "Created 3mo ago · Used never · Expired",
-        ],
+        ["lapsed-by-adminRevoked", `dsp_laps0000${labels}`, `${facts} by admin@example.com`],
       ])
     );
 
@@ -1615,7 +1609,7 @@ test("a revoked token's card keeps its three lines and its expiry, live or past,
   }
 });
 
-test("the table's need counts a revoker's name once the page knows its reader, and no name before", async () => {
+test("the table's need counts when each token was revoked, and a revoker's name once the page knows its reader", async () => {
   const whoami = answerWhoami({ scopes: ["person", "approve"] }, { held: true });
   const restore = renderSection([token, ...revokedTokens()]);
   const revokedCells = () =>
@@ -1624,13 +1618,14 @@ test("the table's need counts a revoker's name once the page knows its reader, a
       .slice(1);
   try {
     await screen.findByRole("table", { name: "Agent tokens" });
-    expect(revokedCells()).toEqual(["Revoked", "Revoked", "Revoked", "Revoked", "Revoked"]);
+    const on = `Revoked ${dayMonthYear.format(REVOKED_AT)}`;
+    expect(revokedCells()).toEqual([on, on, on, on, on]);
 
     widths.need = 1073;
     whoami.release();
     await waitFor(() => expect(drawnList()).toBe("cards"));
-    const named = `Revoked ${dayMonthYear.format(REVOKED_AT)} by admin@example.com`;
-    expect(revokedCells()).toEqual([named, "Revoked", "Revoked", "Revoked", named]);
+    const named = `${on} by admin@example.com`;
+    expect(revokedCells()).toEqual([named, on, on, on, named]);
   } finally {
     whoami.release();
     restore();
@@ -1690,7 +1685,10 @@ test("below the table's width each token is a card of three lines, and its name 
         card.lastElementChild?.textContent,
       ])
     ).toEqual([
-      ["revokedRevoked", "Created 3mo ago · Used never · Revoked"],
+      [
+        "revokedRevoked",
+        `Created 3mo ago · Used never · Revoked ${dayMonth.format(new Date(2026, 11, 1, 12))}`,
+      ],
       ["expired", "Created 3mo ago · Used never · Expired"],
     ]);
     expect(ended.textContent).not.toContain(dayMonth.format(new Date(2027, 11, 1, 12)));

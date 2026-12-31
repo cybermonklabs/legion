@@ -62,6 +62,29 @@ function ShortTime({ at, now }: { at: string; now: number }): ReactNode {
   );
 }
 
+function RevokedOn({
+  className,
+  date,
+  person,
+  token,
+}: {
+  className: string;
+  date: (at: Date) => string;
+  person: string | undefined;
+  token: AgentToken;
+}): ReactNode {
+  if (token.revoked_at === null) return null;
+  const at = new Date(token.revoked_at);
+  const by = revokerWords(token, person);
+  const another = person !== undefined && (token.revoked_by ?? person) !== person;
+  return (
+    <span className={className} title={`Revoked ${at.toLocaleString()}${by}`}>
+      Revoked <FixedTimestamp at={token.revoked_at}>{date(at)}</FixedTimestamp>
+      {another ? by : null}
+    </span>
+  );
+}
+
 function CardFacts({
   live,
   now,
@@ -78,7 +101,7 @@ function CardFacts({
   const state = expiryState(token.expires_at, now);
   const soon = live && state === "soon";
   const dot = <span aria-hidden="true"> · </span>;
-  const named = (token.revoked_by ?? person) !== person;
+  const revoked = token.revoked_at !== null;
   const dates =
     at === undefined
       ? []
@@ -88,13 +111,18 @@ function CardFacts({
   const forms = Math.max(dates.length, 1) + 1;
   const form = useLineForm(
     line,
-    `${now} ${live} ${named} ${token.created_at} ${token.last_used_at} ${token.expires_at} ${token.revoked_at}`,
+    `${now} ${live} ${token.created_at} ${token.last_used_at} ${token.expires_at} ${token.revoked_at}`,
     forms
   );
   const tight = form === forms - 1;
-  const expiry =
-    token.revoked_at !== null && !named ? (
-      <span className={textSecondaryOnSurface}>Revoked</span>
+  const end =
+    revoked ? (
+      <RevokedOn
+        className={textSecondaryOnSurface}
+        date={shortDate}
+        person={person}
+        token={token}
+      />
     ) : state === "expired" ? (
       <span className={textSecondaryOnSurface}>Expired</span>
     ) : at === undefined ? null : (
@@ -111,7 +139,7 @@ function CardFacts({
     );
   return (
     <p
-      className={`mt-2 truncate text-xs ${tight ? "tracking-tighter" : ""} ${textMutedOnSurface}`}
+      className={`mt-2 text-xs ${revoked ? "wrap-anywhere" : "truncate"} ${tight ? "tracking-tighter" : ""} ${textMutedOnSurface}`}
       ref={line}
     >
       Created <ShortTime at={token.created_at} now={now} />
@@ -122,10 +150,10 @@ function CardFacts({
       ) : (
         <ShortTime at={token.last_used_at} now={now} />
       )}
-      {expiry === null ? null : (
+      {end === null ? null : (
         <>
           {dot}
-          {expiry}
+          {end}
         </>
       )}
     </p>
@@ -140,41 +168,11 @@ export interface TokenActions {
 
 function TokenButtons({
   actions,
-  live,
-  person,
-  place,
   token,
 }: {
   actions: TokenActions | null;
-  live: boolean;
-  person: string | undefined;
-  place: "card" | "row";
   token: AgentToken;
 }): ReactNode {
-  if (!live) {
-    if (token.revoked_at === null) return null;
-    const at = new Date(token.revoked_at);
-    const words = revokerWords(token, person);
-    const named =
-      (token.revoked_by ?? person) !== person && (place === "card" || person !== undefined);
-    return (
-      <span
-        className={`${named ? "text-xs" : "text-sm"} ${textMutedOnSurface} ${place === "card" ? "truncate" : ""}`}
-        title={`Revoked ${at.toLocaleString()}${words}`}
-      >
-        Revoked
-        {named ? (
-          <>
-            {" "}
-            <FixedTimestamp at={token.revoked_at}>
-              {place === "card" ? shortDate(at) : fullDate(at)}
-            </FixedTimestamp>
-            {words}
-          </>
-        ) : null}
-      </span>
-    );
-  }
   return (
     <>
       <Button
@@ -249,7 +247,16 @@ function TokenRow({
       <TableCell align="right" wrap="nowrap">
         {}
         <div className={`${CONTROL_ROW} justify-end`}>
-          <TokenButtons actions={actions} live={live} person={person} place="row" token={token} />
+          {live ? (
+            <TokenButtons actions={actions} token={token} />
+          ) : (
+            <RevokedOn
+              className={`text-xs ${textMutedOnSurface}`}
+              date={fullDate}
+              person={person}
+              token={token}
+            />
+          )}
         </div>
       </TableCell>
     </TableRow>
@@ -275,16 +282,18 @@ function TokenCard({
   return (
     <li className={`border-b px-3 py-3 last:border-0 touch-floor:pt-0 ${borderDefault}`}>
       <div className="flex items-center gap-4">
-        <div className="flex w-20 flex-1">
-          <TextButton
-            onClick={() => actions.edit(token)}
-            title={`${token.name} · ${tokenPrefix(token)}`}
-            tone={live ? "default" : "muted"}
-          >
-            {token.name}
-          </TextButton>
-        </div>
-        <TokenButtons actions={actions} live={live} person={person} place="card" token={token} />
+        <TextButton
+          onClick={() => actions.edit(token)}
+          title={`${token.name} · ${tokenPrefix(token)}`}
+          tone={live ? "default" : "muted"}
+        >
+          {token.name}
+        </TextButton>
+        {live ? (
+          <TokenButtons actions={actions} token={token} />
+        ) : token.revoked_at === null ? null : (
+          <span className={`text-sm ${textMutedOnSurface}`}>Revoked</span>
+        )}
       </div>
       <div
         className={`mt-2 flex min-w-0 gap-2 text-xs touch-floor:mt-0 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}

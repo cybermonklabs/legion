@@ -948,8 +948,9 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
   );
   await expect(tokenRow(page, "Short-lived token").locator("time").last()).toHaveText("Expired");
   await expect(
-    tokenRow(page, "Revoked before the read").getByText("Revoked", { exact: true })
-  ).toBeVisible();
+    tokenRow(page, "Revoked before the read").getByRole("cell").last(),
+    "the day of the owner's own revoke, with no name"
+  ).toHaveText(/^Revoked \S+ \S+ \d{4}$/);
   await expectOneLineEach(["Short-lived token", "Revoked before the read"]);
 });
 
@@ -1091,7 +1092,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   ).toEqual(
     expect.arrayContaining([
       expect.stringMatching(/^Created 12mo ago · Used 12mo ago · Expires in [67]d$/),
-      "Created 12mo ago · Used never · Revoked",
+      expect.stringMatching(/^Created 12mo ago · Used never · Revoked \S+ \S+$/),
     ])
   );
   for (const { client, scroll, text } of thirdLines) {
@@ -1108,17 +1109,20 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   const dated = /^Created 11mo ago · Used 11mo ago · Expires (May 30|30 May)$/;
   const ownRevoke = "Revoked before the read";
   const longestCards = [
-    { fields: longest, name: "A year's token", third: dated, token: year },
+    { fields: longest, lines: 3, name: "A year's token", third: dated, token: year },
     {
       fields: { ...longest, revoked_at: revokedAt },
       name: ownRevoke,
-      third: /^Created 11mo ago · Used 11mo ago · Revoked$/,
+      lines: 3,
+      third: /^Created 11mo ago · Used 11mo ago · Revoked (May 1|1 May)$/,
       token: tokens.revoked,
     },
     {
       fields: { ...longest, revoked_at: revokedAt, revoked_by: "admin@example.com" },
+      lines: 4,
       name: "Short-lived token",
-      third: dated,
+      third:
+        /^Created 11mo ago · Used 11mo ago · Revoked (May 1|1 May) by admin@example\.com$/,
       token: tokens.shortLived,
     },
   ];
@@ -1131,7 +1135,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   await page.getByRole("button", { name: /^Ended tokens \(\d+\)$/ }).click();
   await expect(tokenCard(page, ownRevoke).getByTitle(/ by you$/)).toHaveCount(1);
   await framesPassed(page);
-  for (const { name, third } of longestCards) {
+  for (const { lines, name, third } of longestCards) {
     const card = tokenCard(page, name);
     expect(await card.count(), `the cards of ${name}`).toBe(1);
     const facts = await card.evaluate((item) => {
@@ -1143,7 +1147,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
       facts.scroll,
       `the longest third line of ${name}, "${facts.text}", cut nowhere`
     ).toBeLessThanOrEqual(facts.client);
-    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(3);
+    expect(await drawnLinesOf(card), `the lines of ${name}'s card`).toBeLessThanOrEqual(lines);
   }
   await assertPageFits(page);
 
@@ -1511,37 +1515,20 @@ function wholeWords(element: Locator): Promise<boolean> {
 
 function revokedCard(card: Locator) {
   return card.evaluate((item) => {
-    const part = (selector: string) => {
-      const drawn = item.querySelector<HTMLElement>(selector);
-      if (drawn === null) throw new Error(`the card draws no ${selector}`);
-      return drawn;
+    const measured = (drawn: Element | null | undefined) => {
+      if (!(drawn instanceof HTMLElement)) throw new Error("the card draws no such line");
+      return { text: drawn.innerText, whole: drawn.scrollWidth <= drawn.clientWidth };
     };
-    const measured = (drawn: HTMLElement) => ({
-      ellipsis: getComputedStyle(drawn).textOverflow === "ellipsis",
-      right: drawn.getBoundingClientRect().right,
-      text: drawn.innerText,
-      whole: drawn.scrollWidth <= drawn.clientWidth,
-    });
-    const words = part("button span");
-    const name = measured(words);
-    const start = document.createRange();
-    start.selectNodeContents(words);
-    if (words.firstChild !== null) start.setEnd(words.firstChild, Math.min(5, name.text.length));
-    const ellipsisRoom = name.whole ? 0 : Number.parseFloat(getComputedStyle(words).fontSize);
+    const first = item.firstElementChild;
     return {
-      edge:
-        item.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(item).paddingRight),
-      facts: measured(part(":scope > p")),
-      mark: measured(part('[title^="Revoked "]')),
-      name: {
-        ...name,
-        startShown: start.getBoundingClientRect().width + ellipsisRoom <= words.clientWidth + 0.5,
-      },
+      facts: measured(item.lastElementChild),
+      mark: (first?.lastElementChild as HTMLElement | null)?.innerText,
+      name: measured(first?.querySelector("button span")),
     };
   });
 }
 
-test("a token that another person revoked is one line of a table the column holds, and a card of three lines in a narrower column, each with its facts and that person's login whole", async ({
+test("a token that another person revoked is one line of a table the column holds, and a card of three lines in a narrower column, each with the day and that person's login whole", async ({
   page,
 }, testInfo) => {
   const by = "admin@example.com";
@@ -1601,49 +1588,28 @@ test("a token that another person revoked is one line of a table the column hold
     expect(await drawnLinesOf(card), `the lines of the card at ${width} px`).toBe(3);
     const { facts, mark, name } = await revokedCard(card);
     expect(
-      { facts: facts.whole, mark: mark.whole, name: name.whole },
+      { facts: facts.whole, name: name.whole },
       `the card's words at ${width} px, each whole`
-    ).toEqual({ facts: true, mark: true, name: true });
-    expect(mark.text).toMatch(/^Revoked \S+ \S+ by admin@example\.com$/);
-    expect(facts.text).toMatch(/^Created .+ · Used never · Expires \S+ \S+$/);
-    await expectPlainDate(
-      card.locator(":scope > p time").last(),
-      listed.expires_at,
-      { day: "numeric", month: "short" },
-      `the expiry on the revoked token's card at ${width} px, six days before it`
+    ).toEqual({ facts: true, name: true });
+    expect(mark, "beside the name").toBe("Revoked");
+    expect(facts.text).toMatch(
+      /^Created .+ · Used never · Revoked \S+ \S+ by admin@example\.com$/
     );
     await assertPageFits(page);
     await section.screenshot({ path: testInfo.outputPath(`revoked-by-another-${width}.png`) });
   }
-
-  await page.clock.setFixedTime(Date.parse(listed.expires_at) + 1_000);
-  await page.goto("/settings");
-  await expect(tokenList(page)).toBeVisible();
-  await setSettingsColumn(page, 896);
-  await page.getByRole("button", { name: "Ended tokens (1)" }).click();
-  await expect(card.locator(":scope > p"), "the card's facts after the expiry").toHaveText(
-    / · Expired$/,
-    { useInnerText: true }
-  );
-  expect((await revokedCard(card)).mark.text, "the revoke on the card after the expiry").toMatch(
-    /^Revoked \S+ \S+ by admin@example\.com$/
-  );
-  await page.setViewportSize({ height: 900, width: 1728 });
-  await setSettingsColumn(page, 1300);
-  await expect(row.locator("time").nth(1), "the row's expiry after it passed").toHaveText(
-    "Expired"
-  );
-  await expect(cells.last()).toHaveText(/^Revoked .+ by admin@example\.com$/);
 });
 
-test("at 390 px the card of a token that another person revoked keeps three lines, its three facts and a readable name, and a tap on its name shows the whole login and the time of the revoke @phone @phone-only", async ({
+test("at 390 px the card of a revoked token keeps its name whole beside Revoked and says below when it was revoked, with the whole login of another person who did it, and a tap on its name shows the time of the revoke @phone @phone-only", async ({
   page,
 }, testInfo) => {
-  const team = "the.whole.platform.operations.and.release.team@subsidiary.example.com";
   const cards = [
-    { by: "admin@example.com", name: "laptop", wholeLogin: true, wholeName: true },
-    { by: team, name: "reader", wholeLogin: false, wholeName: true },
-    { by: team, name: NAME_40, wholeLogin: false, wholeName: false },
+    { by: "admin@example.com", name: "nightly release jobs" },
+    {
+      by: "the.whole.platform.operations.and.release.team@subsidiary.example.com",
+      name: "reader",
+    },
+    { by: undefined, name: "old laptop" },
   ];
   const expires = Date.now() + 366 * DAY_MS - 60_000;
   const revokers = new Map<string, Partial<AgentToken>>();
@@ -1651,7 +1617,7 @@ test("at 390 px the card of a token that another person revoked keeps three line
     const { id, token } = await mintAsAlice({ expires_at: new Date(expires).toISOString(), name });
     expect((await whoamiWithToken(token)).status, `a read with ${name}`).toBe(200);
     await revokeAsAlice(id);
-    revokers.set(id, { revoked_by: by });
+    if (by !== undefined) revokers.set(id, { revoked_by: by });
   }
   await listTokensWith(page, revokers);
   const listed = await aliceTokens();
@@ -1662,30 +1628,16 @@ test("at 390 px the card of a token that another person revoked keeps three line
     page.getByRole("list", { exact: true, name: "Ended tokens" }).locator(":scope > li")
   ).toHaveCount(cards.length);
   await framesPassed(page);
-  for (const { by, name: label, wholeLogin, wholeName } of cards) {
+  for (const { by, name: label } of cards) {
     const card = tokenCard(page, label);
     expect(await card.count(), `the cards of ${label}`).toBe(1);
-    expect(await drawnLinesOf(card), `the lines of ${label}'s card`).toBe(3);
-    const { edge, facts, mark, name } = await revokedCard(card);
-    expect(mark.right, `the revoke on ${label}'s card ends inside it`).toBeLessThanOrEqual(
-      edge + 0.5
+    const { facts, mark, name } = await revokedCard(card);
+    expect(name.whole, `the name ${label} stands whole`).toBe(true);
+    expect(mark, `beside the name ${label}`).toBe("Revoked");
+    expect(facts.text.replace(/Revoked \S+ \S+/, "Revoked on a day"), `the last line of ${label}`).toBe(
+      `Created 12mo ago · Used 12mo ago · Revoked on a day${by === undefined ? "" : ` by ${by}`}`
     );
-    expect(name.startShown, `the start of the name ${label} can be read`).toBe(true);
-    expect(name.whole, `the name ${label} stands whole`).toBe(wholeName);
-    if (!wholeName) expect(name.ellipsis, `the cut name ${label} ends in an ellipsis`).toBe(true);
-    expect(mark.text.replace(/^Revoked \S+ \S+ by /, ""), `the login on ${label}'s card`).toBe(by);
-    expect(mark.whole, `the login on ${label}'s card stands whole`).toBe(wholeLogin);
-    if (!wholeLogin) expect(mark.ellipsis, `the login cut on ${label}'s card`).toBe(true);
-    expect(facts.text).toMatch(/^Created 12mo ago · Used 12mo ago · Expires \S+ \S+$/);
-    const token = listed.find((each) => each.name === label);
-    if (token === undefined) throw new Error(`${label} is not listed`);
-    await expectPlainDate(
-      card.locator(":scope > p time").last(),
-      token.expires_at,
-      { day: "numeric", month: "short" },
-      `the expiry on ${label}'s card, six days before it`
-    );
-    expect(facts.whole, `the facts "${facts.text}" cut nowhere`).toBe(true);
+    expect(facts.whole, `"${facts.text}" cut nowhere`).toBe(true);
   }
   await assertPageFits(page);
   await page
@@ -1702,8 +1654,8 @@ test("at 390 px the card of a token that another person revoked keeps three line
     expect(
       await dialog.evaluate((form) => form.querySelector("p")?.textContent),
       `the first line of ${name}'s dialog`
-    ).toBe(`dsp_${token.prefix} · revoked ${at} by ${by}`);
-    expect(await wholeWords(dialog), `${by} stands whole in the width of ${name}'s dialog`).toBe(
+    ).toBe(`dsp_${token.prefix} · revoked ${at} by ${by ?? "you"}`);
+    expect(await wholeWords(dialog), `${by ?? "you"} stands whole in the width of ${name}'s dialog`).toBe(
       true
     );
     await assertPageFits(page);
