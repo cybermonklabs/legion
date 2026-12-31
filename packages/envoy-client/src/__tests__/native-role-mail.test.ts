@@ -261,7 +261,7 @@ describe("a host", () => {
     rig.holds(1, 2);
     rig.onGive = () => {};
     expect(rig.logged).toEqual([
-      "error: role reviewer of ACME: give failed: Error: the queue is closed",
+      "error: role reviewer of ACME: give failed: Error (message withheld)",
     ]);
     await rig.wait(5 * SECOND);
     expect(rig.since()).toEqual(["give m1", "give m2"]);
@@ -306,7 +306,7 @@ describe("a host", () => {
     rig.onGive = () => {};
     await rig.wait(5 * SECOND);
     expect(rig.logged).toEqual([
-      "error: role reviewer of ACME: give failed: Error: the disk is full",
+      "error: role reviewer of ACME: give failed: Error (message withheld)",
     ]);
     expect(rig.since()).toEqual(["give m1"]);
   });
@@ -746,9 +746,9 @@ describe("the end of the program", () => {
   }
 
   test("E1: a claim that is about to go when the host ends the program inside a call goes no more", async () => {
-    const rig = new Rig();
+    const rig = new Rig().holds();
     rig.mail.want(REVIEWER);
-    rig.mail.up();
+    expect(rig.since()).toEqual(["claim reviewer"]);
     rig.mail.take(REVIEWER, 8n);
     rig.onTell = () => void rig.mail.close();
     rig.since();
