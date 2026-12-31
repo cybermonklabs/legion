@@ -46,6 +46,7 @@ import {
   ENVOY_ROLE_CHAIN_VERB,
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
   ENVOY_ROLE_HOLDERS_PREFIX,
+  ENVOY_ROLE_HOLDERS_VERB,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_ROLE_MAX_BYTES,
   ENVOY_ROLE_SERVICE_PREFIX,
@@ -177,6 +178,10 @@ ${goWordList("RoleCallVerb", "roleCallVerbs", "verb", "ENVOY_ROLE_CALL_VERBS", E
 // RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
 const RoleChainVerb = ${JSON.stringify(ENVOY_ROLE_CHAIN_VERB)}
+
+// RoleHoldersVerb is the role service's verb of the read of the holders, which a Dispatch asks for on
+// RoleHoldersSubject and a listener on RoleServiceSubject. Generated from ENVOY_ROLE_HOLDERS_VERB.
+const RoleHoldersVerb = ${JSON.stringify(ENVOY_ROLE_HOLDERS_VERB)}
 
 // The callers of the chain endpoint, each a token of its request subject and reply prefix.
 // Generated from ENVOY_ROLE_CHAIN_CALLERS.
