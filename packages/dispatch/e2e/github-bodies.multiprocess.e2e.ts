@@ -42,9 +42,11 @@ const projectedEvents = [
   "sub_issues",
 ];
 
-/** What ctx-memory v0.4.32-15 reads of an issue, a comment and a sub-issue change, as CTX listed it
- *  (Envoy e414ad63, 30 Dec 2026), and nothing else. A name followed by [] stands for each item of an
- *  array; a path ending in {} for a field read only for being there. */
+/** What ctx-memory v0.4.32-15 reads of an issue, a comment and a sub-issue change: the fields CTX
+ *  listed (Envoy e414ad63, 30 Dec 2026), and the repository's full_name, which ctx reads too. The
+ *  test checks each of these fields for the value GitHub sent, and ctxUnread's literal fields for
+ *  their absence. A name followed by [] stands for each item of an array; a path ending in {} for a
+ *  field read only for being there. */
 const identityFields = ["action", "repository.id", "repository.full_name", "installation.id"];
 
 function issueFields(at: string): string[] {
@@ -94,6 +96,47 @@ function ctxReads(event: string, raw: Record<string, unknown>): string[] | undef
       ];
   }
   return undefined;
+}
+
+/** ctxUnread names literal fields of the delivery that ctx-memory does not read, so that no
+ *  envelope of it carries them: the sender, the repository's name and owner, an issue's labels and
+ *  reactions, a comment's reactions and node id, and of a sub-issue change the other side's issue
+ *  and sub_issue_repo. */
+function ctxUnread(event: string, raw: Record<string, unknown>): string[] {
+  const unread = ["sender", "repository.name", "repository.owner"];
+  switch (event) {
+    case "issues":
+      return [...unread, "issue.labels", "issue.reactions"];
+    case "issue_comment":
+      return [...unread, "issue.labels", "issue.reactions", "comment.reactions", "comment.node_id"];
+    case "pull_request_review_comment":
+      return [...unread, "comment.reactions", "comment.node_id"];
+    case "sub_issues": {
+      const [side, other] = String(raw.action).startsWith("parent_issue_")
+        ? ["sub_issue", "parent_issue"]
+        : ["parent_issue", "sub_issue"];
+      return [
+        ...unread,
+        `${side}.labels`,
+        `${side}.reactions`,
+        other,
+        `${other}_id`,
+        "sub_issue_repo",
+      ];
+    }
+  }
+  return [];
+}
+
+/** holds tells whether value holds the field at path, a dotted path of object keys. */
+function holds(value: unknown, path: string): boolean {
+  let at = value;
+  for (const name of path.split(".")) {
+    if (typeof at !== "object" || at === null || Array.isArray(at)) return false;
+    if (!Object.hasOwn(at, name)) return false;
+    at = (at as Record<string, unknown>)[name];
+  }
+  return true;
 }
 
 /** CTX's two rules for a body copy. ctx takes a body without pull_request.html_url, review.html_url
@@ -190,9 +233,17 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
     expect(projected.repository).not.toHaveProperty("url");
     const reads = ctxReads(delivery.event, raw);
     if (reads !== undefined) {
-      expect(projected, `${subject}'s github_body, what ctx-memory reads`).toEqual(
-        kept(raw, reads)
-      );
+      expect(
+        kept(projected, reads),
+        `${subject}'s github_body, the fields ctx-memory reads`
+      ).toEqual(kept(raw, reads));
+      expect(holds(raw, "sender"), `the ${delivery.event} delivery's sender`).toBe(true);
+      for (const path of ctxUnread(delivery.event, raw).filter((path) => holds(raw, path))) {
+        expect(
+          holds(projected, path),
+          `${subject}'s github_body holds the delivery's ${path}, which ctx-memory does not read`
+        ).toBe(false);
+      }
     } else if (subject === bodySubjectOf(raw)) {
       const copied = ctxCopyFields[delivery.event] ?? [];
       expect(kept(projected, copied), `${subject}'s github_body, what ctx-memory reads`).toEqual(

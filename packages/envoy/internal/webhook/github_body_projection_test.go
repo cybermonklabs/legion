@@ -326,9 +326,9 @@ func ctxVariant(t *testing.T, raw []byte, change func(map[string]any)) []byte {
 	return encoded
 }
 
-// ctxExpected is what a projection of raw that keeps fields holds: each field as raw sends it, an
-// array's items each with the fields kept of it, and {} for a field read for being there where raw
-// sends an object.
+// ctxExpected keeps fields of raw, a delivery or a projection of one: each field as raw holds it,
+// an array's items each with the fields kept of it, and {} for a field read for being there where
+// raw holds an object.
 func ctxExpected(raw any, fields []string) any {
 	object, ok := raw.(map[string]any)
 	if !ok {
@@ -526,13 +526,14 @@ func ctxServeWithin(t *testing.T, event string, body []byte, own []string, maxPa
 }
 
 // Each envelope of an issue, issue comment, review comment or sub-issue delivery, its own and its
-// mention copies, carries the fields CTX listed of the body (ctxShape), as GitHub sent them, and
-// nothing else. The list is the spec, not a reading of ctx's code: it was checked against
-// ctx-memory v0.4.32-15 by hand and by the review of this change. Beside the list, literal fields
-// the delivery holds and no reader needs stay out (the sender, the repository's name and owner, an
+// mention copies, carries each field CTX listed of the body, and the repository's full_name, which
+// ctx reads too (Event::parse, src/source/github/bus.rs:606-617), with the value GitHub sent
+// (ctxShape). The test checks those fields one by one, not the whole body, so that its expected
+// value does not copy shapes.go's list. That the body holds nothing more, it checks with literal
+// fields the delivery holds and no reader needs (the sender, the repository's name and owner, an
 // issue's labels and reactions, a comment's reactions and node id), and of a sub_issues delivery
-// the issue of the delivery's repository alone, the one ctx reads, and not the other, which can be
-// another repository's.
+// that the body keeps the issue of the delivery's repository alone, the one ctx reads, and not the
+// other, which can be another repository's.
 func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 	t.Parallel()
 	rows := ctxKindRows(t)
@@ -581,9 +582,10 @@ func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 					t.Fatalf("%s carries event %q, marker %+v and %d bytes of body, want the projection", item.Topic, item.GithubEvent, item.GithubBodyOmitted, len(item.GithubBody))
 				}
 				got := decodeNumbers(t, []byte(item.GithubBody))
-				if !reflect.DeepEqual(got, want) {
+				if kept := ctxExpected(got, row.shape.fields); !reflect.DeepEqual(kept, want) {
+					keptJSON, _ := json.Marshal(kept)
 					expected, _ := json.Marshal(want)
-					t.Errorf("%s carries the body\n%s\nwant what ctx reads of the delivery, as sent:\n%s", item.Topic, item.GithubBody, expected)
+					t.Errorf("%s carries, of the listed fields,\n%s\nwant each as GitHub sent it:\n%s", item.Topic, keptJSON, expected)
 				}
 				if strings.Contains(item.GithubBody, "another repository") {
 					t.Errorf("%s carries the other repository's issue: %s", item.Topic, item.GithubBody)
@@ -599,7 +601,7 @@ func TestTheRouteProjectsTheFieldsCTXListedOfIssuesAndComments(t *testing.T) {
 						continue
 					}
 					mutated := decodeNumbers(t, []byte(item.GithubBody))
-					if ctxDelete(mutated, path) && reflect.DeepEqual(mutated, want) {
+					if ctxDelete(mutated, path) && reflect.DeepEqual(ctxExpected(mutated, row.shape.fields), want) {
 						t.Errorf("negative control: the comparison missed %s taken out of %s", path, item.Topic)
 					}
 				}
