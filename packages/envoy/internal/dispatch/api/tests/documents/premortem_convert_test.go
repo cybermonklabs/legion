@@ -320,6 +320,24 @@ func TestConvertPremortemWritesTheLensItsRisksAndTheirChecksOnce(t *testing.T) {
 		t.Errorf("the closure of %s, whose comment cites %s, holds %+v; want the lens %s, the retired document beside it",
 			rig.OtherIssue, rig.Address, members, *report.Lens.Address)
 	}
+	for _, relation := range []string{"members", "links"} {
+		listed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.OtherIssue+"/references?relation="+relation, nil, "alice")
+		if listed.Code != http.StatusOK {
+			t.Fatalf("GET the %s of %s: status=%d body=%s", relation, rig.OtherIssue, listed.Code, listed.Body.String())
+		}
+		rows := apitest.DecodeBody[core.PageForTest[api.ReferenceRowV2ForTest]](t, listed)
+		if relation == "links" {
+			if len(rows.Items) != 1 || rows.Items[0].Node.Kind != graphstore.KindIssue || rows.Items[0].Node.ID != rig.Issue {
+				t.Errorf("the links of %s hold %+v; want the issue %s of the retired document", rig.OtherIssue, rows.Items, rig.Issue)
+			}
+			continue
+		}
+		if rows.Total != 1 || len(rows.Items) != 1 || rows.Items[0].Node.Kind != graphstore.KindLens || rows.Items[0].Node.Ref != *report.Lens.Address ||
+			rows.Items[0].Name == "" || rows.Items[0].Artifact == nil || rows.Items[0].Artifact.ID != report.Document.ID {
+			t.Errorf("the members of %s, whose comment cites %s, hold %+v; want one row, the lens %s with the retired document %s",
+				rig.OtherIssue, rig.Address, rows.Items, *report.Lens.Address, report.Document.ID)
+		}
+	}
 	apitest.RequireTheCensusAgreesOver(t, rig.Database, "after the conversion")
 
 	converted := rig.StoreCounts()
