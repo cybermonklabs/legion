@@ -266,7 +266,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reason that Dispatch refuses for good is the exception: the architect's `message-refused` notice tells it.
   A close reason waits until Dispatch confirms the close, then takes the close row's id and creation time, so two runs that finish one close find the same post.
   Such a reason replaces a row that another run still holds, because that run can end without queuing the reason.
-  Before each request, and before a run ends without asking, the daemon reads the newest close request Dispatch holds for the issue: where it is this row's own and it closed the issue, the reason is posted and nothing is asked, even after a person moved the issue again.
+  Before each request, and before a run that still holds its row ends without asking, the daemon reads the newest close request Dispatch holds for the issue: where it is this row's own and it closed the issue, the reason is posted and nothing is asked, even after a person moved the issue again.
+  A run that lost its lease while it waited for the issue's lock ends at once: it reads and asks nothing, and it leaves every close request of the issue queued.
   A run of a close request that a step, a second `close_root` or a move of the issue dropped before it started asks for no close, so a person who takes the issue back is not overruled; a run that is already past its check of the lease can still close the issue.
   Its row stays only to look: under the same id, it posts its reason where that request had closed the issue before its answer was lost, and otherwise it ends.
   That row is due at once, because the issue's later status rows wait behind it.
@@ -609,7 +610,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - No pod is released for idle time.
   How a pod and its disk end: [The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md).
   Ordinary workflow teardown deletes the pod of a child that left the workflow after its roles stop and no retro or production check keeps it, without reading its workspace.
-  While its tree runs on, a separate cleanup pass for such a pod found still standing closes it only after a workspace read finds no unpushed work, or when no path can read its disk and a recorded confirmation permits its workspace to go.
+  While its tree runs on, a separate cleanup pass closes such a pod that still stands, without reading its workspace either.
   Both paths delete the pod and its volume, so durable work belongs in pushed commits or Dispatch.
   Worker launches, prompts, ends, accepted role notices and send-back prompts go through the outbox's worker lane to `notifications.legion.<token>.worker`, separate from the state lane.
   A prompt's result that the store did not take can stay with the claim's machine, and a rebuild of the machine keeps it.

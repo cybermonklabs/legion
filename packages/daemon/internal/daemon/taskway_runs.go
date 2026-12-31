@@ -430,7 +430,7 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
 	case !found:
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
 			Reason: "The daemon does not hold this run now. Ask again."}, true
-	case c.StoppedStartRow != 0 || supervise.ClaimOver(&c):
+	case c.StopHolds() || supervise.ClaimOver(&c):
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskNone}, true
 	case c.ProjectReleased():
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
