@@ -118,16 +118,17 @@ const queryCanceled = "57014"
 // first tick, calls pg_cancel_backend on each such session that pg_blocking_pids names for the
 // runner's backend's wait for a relation lock and that holds or waits for a lock on that relation,
 // whether that session builds an index or drops one, and logs each such session once at WARN with
-// the migration, the index, the table, its pid and the mode waited for. A wait of any other
-// locktype cancels nobody. The watch signs in as the runner does, so the runner's login must be
-// that session's role or a member of pg_signal_backend; where it may not cancel, Postgres refuses
-// the reading and the wait keeps its own bound. A migration attempt's deadlock, transactional or
-// not and its first lock's included, while a session of GiveWayTo stands in the current database,
-// holding GiveWayKey or not, or with one that has ended, comes back as a *GiveWayDeadlockError,
-// which names those sessions; RetryLockTimeouts tries every attempt that lost a deadlock again, by
-// one rule (lostDeadlock), whether or not its error names one. Only the session that runs a
-// runner's background builds and drops may hold GiveWayKey under that application_name: the watch
-// cancels whatever such a session runs.
+// the migration, the index, the table, its pid and the mode waited for. The watch logs that cancel
+// from the reading's answer. So when the statement returns, the watch lets a reading in flight
+// finish within its bound. A wait of any other locktype cancels nobody. The watch signs in as the
+// runner does, so the runner's login must be that session's role or a member of pg_signal_backend;
+// where it may not cancel, Postgres refuses the reading and the wait keeps its own bound. A
+// migration attempt's deadlock, transactional or not and its first lock's included, while a session
+// of GiveWayTo stands in the current database, holding GiveWayKey or not, or with one that has
+// ended, comes back as a *GiveWayDeadlockError, which names those sessions; RetryLockTimeouts tries
+// every attempt that lost a deadlock again, by one rule (lostDeadlock), whether or not its error
+// names one. Only the session that runs a runner's background builds and drops may hold GiveWayKey
+// under that application_name: the watch cancels whatever such a session runs.
 type Locking struct {
 	Timeout           time.Duration
 	IndexBuildTimeout time.Duration
@@ -296,6 +297,9 @@ func currentSettings(ctx context.Context, conn *pgx.Conn, names []string) ([]set
 	return available, nil
 }
 
+// The pause after an attempt whose NOWAIT was refused and that the lock watch saw wait, after a
+// wait that timed out or after a lost deadlock starts at 2 s (LockTimeoutRetryPause) and doubles up
+// to 10 s (LockTimeoutRetryPauseMax).
 const (
 	LockTimeoutRetryPause    = 2 * time.Second
 	LockTimeoutRetryPauseMax = 10 * time.Second
@@ -1153,6 +1157,10 @@ const lockWaitQuery = lockWaitColumns + lockWaitRows
 
 const cancelWaitQuery = lockWaitColumns + cancelWaitColumn + lockWaitRows
 
+// cancelWaitColumn is the cancel of a reading past the retry budget's cut. It cancels the runner's
+// own wait only where that wait began before the watch's last reading that answered with a row
+// ($2), or before the watch's own connection, because a reading that the watch gave up on can still
+// run in PostgreSQL and would otherwise cancel a later statement's wait.
 const cancelWaitColumn = `,
 		case when ((w.locktype = 'relation' and w.mode = 'AccessExclusiveLock')
 			or exists (

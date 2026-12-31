@@ -10,6 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// RunMeaningVectorIndexBuild runs a pass and then waits a minute, until ctx ends. Each minute's
+// pass that has a graph to build takes its build session under the meaning-vector build's key: a
+// pass that finds that key held builds nothing and logs "dispatch: another session holds the
+// meaning vector index build's advisory lock …" at INFO, since another process's meaning-vector
+// build holds it, as a search index build does while it builds.
 func RunMeaningVectorIndexBuild(ctx context.Context, database *store.Store) {
 	c := clock.Real()
 	for ctx.Err() == nil {
