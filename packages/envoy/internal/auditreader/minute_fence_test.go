@@ -9,6 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -158,6 +161,27 @@ func newClockFenceLink(t testing.TB, capacity int) (*link, *fencePeer) {
 	t.Cleanup(func() { _ = client.Close() })
 	peer := serveFencePeer(t, func() (net.Conn, error) { return server, nil }, server.Close)
 	return connectFenceLink(t, capacity, "nats://127.0.0.1:4222", peer, nats.SetCustomDialer(fencePipeDialer{client}))
+}
+
+func runFenceClockInOwnProcess(t *testing.T, exercise func(testing.TB)) {
+	t.Helper()
+	const childCase = "AUDITREADER_FENCE_CLOCK_CASE"
+	if os.Getenv(childCase) == t.Name() {
+		testwait.Bubble(t, exercise)
+		return
+	}
+
+	binary, err := os.Executable()
+	require.NoError(t, err)
+	parts := strings.Split(t.Name(), "/")
+	for i, part := range parts {
+		parts[i] = "^" + regexp.QuoteMeta(part) + "$"
+	}
+	cmd := exec.CommandContext(testwait.Context(t), binary, "-test.run="+strings.Join(parts, "/"), "-test.v")
+	cmd.Env = append(os.Environ(), childCase+"="+t.Name())
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+	require.Contains(t, string(output), "--- PASS: "+t.Name()+" (")
 }
 
 func connectFenceLink(t testing.TB, capacity int, url string, peer *fencePeer, options ...nats.Option) (*link, *fencePeer) {
@@ -1596,7 +1620,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		for _, promoted := range []string{"58s", "61s"} {
 			t.Run(promoted, func(t *testing.T) {
 				t.Parallel()
-				testwait.Bubble(t, func(t testing.TB) {
+				runFenceClockInOwnProcess(t, func(t testing.TB) {
 					d, peer, log := driveFences(t, newClockFenceLink)
 					d.receives(t, peer, "10s", "INITIAL")
 					replacement, nextPeer := newClockFenceLink(t, 8)
@@ -1831,7 +1855,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				testwait.Bubble(t, func(t testing.TB) {
+				runFenceClockInOwnProcess(t, func(t testing.TB) {
 					d, peer, log := driveFences(t, newClockFenceLink)
 					d.receives(t, peer, "1s", "INITIAL")
 					replacement, nextPeer := newClockFenceLink(t, 8)
@@ -1899,7 +1923,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 		} {
 			t.Run(row.stall.String(), func(t *testing.T) {
 				t.Parallel()
-				testwait.Bubble(t, func(t testing.TB) {
+				runFenceClockInOwnProcess(t, func(t testing.TB) {
 					d, peer, log := driveFences(t, newClockFenceLink)
 					d.receives(t, peer, "1s", "INITIAL")
 					replacement, nextPeer := newClockFenceLink(t, 8)
