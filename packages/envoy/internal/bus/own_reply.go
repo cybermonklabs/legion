@@ -3,6 +3,7 @@ package bus
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 
 	"github.com/nats-io/nats.go"
 
@@ -57,6 +58,24 @@ func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.
 			return message, nil
 		}
 	}
+}
+
+func publishAnsweredAtRoot(ctx context.Context, conn *nats.Conn, msg *nats.Msg) (*nats.PubAck, error) {
+	reply, err := askOnce(ctx, conn, nats.InboxPrefix, msg)
+	if errors.Is(err, nats.ErrNoResponders) {
+		return nil, nats.ErrNoStreamResponse
+	}
+	if err != nil {
+		return nil, err
+	}
+	ack, _ := readPublishAcknowledgement(reply.Data)
+	switch {
+	case ack.Error != nil:
+		return nil, ack.Error
+	case ack.Stream == "":
+		return nil, nats.ErrInvalidJSAck
+	}
+	return &nats.PubAck{Stream: ack.Stream, Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 }
 
 func (c *Client) withinBucketRead(ctx context.Context) (context.Context, context.CancelFunc) {
