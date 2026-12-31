@@ -183,7 +183,7 @@ func PrepareModelRouteOfRole(
 	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
 ) (ModelRouteSettings, []string, error) {
 	check := func(ctx context.Context, path string, env []string) error {
-		return checkModelKeyCommandOfRole(ctx, path, env, run)
+		return CheckModelKeyCommandOfRole(ctx, path, env, run)
 	}
 	return prepareModelRoute(ctx, env, dir, check, systemCAFiles, systemCADirectories)
 }
@@ -299,7 +299,9 @@ const modelKeyCheckTimeout = 30 * time.Second
 const roleModelKeyCheck = `key=$(/bin/sh "$1" 2>/dev/null) || { echo "model_key_command failed (exit status $?)"; exit 1; }
 case $key in *[![:space:]]*) ;; *) echo "model_key_command produced empty output"; exit 1 ;; esac`
 
-func checkModelKeyCommandOfRole(
+// CheckModelKeyCommandOfRole runs the command in the file at path through run, as a command of the role, and
+// refuses one that fails or prints nothing. What the command prints stays in the role.
+func CheckModelKeyCommandOfRole(
 	ctx context.Context, path string, env []string, run func(ctx context.Context, argv, env []string) error,
 ) error {
 	ctx, cancel := context.WithTimeout(ctx, modelKeyCheckTimeout)

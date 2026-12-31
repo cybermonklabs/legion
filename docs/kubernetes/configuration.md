@@ -423,7 +423,7 @@ A phase worker that `worker_backends` puts on `claude` runs Claude Code in its p
 A role defined by the issue's plan uses Oh My Pi.
 Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`.
 To use a rotating gateway credential, set `model_key_command` to a command such as `cat /path/to/projected/token`.
-Only Claude Code roles run that helper.
+Only Claude Code roles run that helper, and a Codex implementer that `acp_roles` names ([Implementer on Codex](../deployment.md#implementer-on-codex)).
 Use a daemon and worker image from the same release for `model_key_command`.
 Existing issue pods keep their original worker binary and bundled Claude plugin until the pod is replaced.
 [Contract discipline](contract-discipline.md#contract-discipline)

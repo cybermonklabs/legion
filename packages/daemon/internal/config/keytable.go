@@ -186,8 +186,8 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readProviderKeys, func(f *fileConfig, v []ProviderKey) { f.ProviderKeys = v }),
 		},
 		{
-			Name: "model_key_command", Default: "Claude Code uses its existing credentials", RequiredBy: "no",
-			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code. Use a command such as `cat /path/to/key`, with the file readable from the role. Claude Code runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
+			Name: "model_key_command", Default: "Claude Code uses its existing credentials, and Codex its projected token", RequiredBy: "no",
+			Description: "A shell command that prints a model gateway credential for roles selected to run on Claude Code, and for a Codex implementer that `acp_roles` names. Use a command such as `cat /path/to/key`, with the file readable from the role. The program runs the command again as its cached credential expires. A role with `ANTHROPIC_API_KEY` from `provider_keys` uses that key instead.",
 			Read:        reads(readKeyCommand, func(f *fileConfig, v *string) { f.ModelKeyCommand = v }),
 		},
 		{

@@ -70,13 +70,18 @@ func (c Config) CheckCodex() error {
 		block := c.Runtime.Kubernetes
 		env, envKey = block.Pod.Env, "runtime.kubernetes.pod.env"
 		sandbox := block.Sandbox
-		if !scoped && !c.ACPRole(claim.RoleImplementer) && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
+		acp := !scoped && c.ACPRole(claim.RoleImplementer)
+		if !scoped && !acp && (!sandbox.AnyMicroVM() || sandbox.MicroVM == nil || !sandbox.MicroVM.KeepVolume) {
 			return fmt.Errorf("%s: Kubernetes Codex needs a microVM with runtime.kubernetes.sandbox.microvm.keep_volume: true", field)
 		}
 		if err := c.CheckKubernetesCodexIdentity(); err != nil {
 			return fmt.Errorf("%s: %w", field, err)
 		}
-		if !codexGatewayProjection(block.Pod) {
+		switch {
+		case codexGatewayProjection(block.Pod), acp && c.ModelKeyCommand != "":
+		case acp:
+			return fmt.Errorf("%s: Codex has no key for its model gateway: set model_key_command to a command that prints one, or project a rotating service account token at %s with runtime.kubernetes.pod.volumes and runtime.kubernetes.pod.volume_mounts", field, runtime.CodexPodTokenFile)
+		default:
 			return fmt.Errorf("%s: Kubernetes Codex needs a rotating service account token projected at %s: name it in runtime.kubernetes.pod.volumes and mount it with runtime.kubernetes.pod.volume_mounts", field, runtime.CodexPodTokenFile)
 		}
 	case c.Runtime.Tmux != nil:

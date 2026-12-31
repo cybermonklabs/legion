@@ -54,8 +54,9 @@ type Settings struct {
 	ConversationFile string
 }
 
-// Gateway is a server of the Responses API at URL. Codex reads TokenFile again while it runs.
-type Gateway struct{ URL, TokenFile string }
+// Gateway is a server of the Responses API at URL. Codex reads its key from TokenFile, or gets it from the
+// shell command in CommandFile, and does so again while it runs.
+type Gateway struct{ URL, TokenFile, CommandFile string }
 
 // Codex is Codex behind its adapter, for one run.
 type Codex struct {
@@ -107,6 +108,16 @@ type tokenCommand struct {
 	Command string   `json:"command"`
 	Args    []string `json:"args"`
 	Refresh int      `json:"refresh_interval_ms"`
+	Timeout int      `json:"timeout_ms,omitempty"`
+}
+
+const keyCommandTimeout = 30_000
+
+func (g Gateway) token() tokenCommand {
+	if g.CommandFile != "" {
+		return tokenCommand{Command: "/bin/sh", Args: []string{g.CommandFile}, Refresh: 300_000, Timeout: keyCommandTimeout}
+	}
+	return tokenCommand{Command: "/bin/cat", Args: []string{g.TokenFile}, Refresh: 300_000}
 }
 
 type features struct {
@@ -136,7 +147,7 @@ func (c *Codex) Command() agentrun.Command {
 	if gateway := c.settings.Gateway; gateway != (Gateway{}) {
 		chosen.Provider = "legion"
 		chosen.Providers = map[string]provider{chosen.Provider: {Name: "Legion Responses gateway", URL: gateway.URL, Protocol: "responses",
-			Token: tokenCommand{Command: "/bin/cat", Args: []string{gateway.TokenFile}, Refresh: 300_000}}}
+			Token: gateway.token()}}
 	}
 	settings, err := json.Marshal(chosen)
 	if err != nil {

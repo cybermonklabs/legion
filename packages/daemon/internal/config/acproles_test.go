@@ -77,7 +77,7 @@ func TestACPRolesNamesTheSettingThatACodexImplementerLacks(t *testing.T) {
 		},
 		"no token for the gateway": {
 			without("      volume_mounts: [{volume: gateway, mount_path: /var/run/operator}]\n"),
-			[]string{"runtime.kubernetes.pod.volumes", "runtime.kubernetes.pod.volume_mounts", "/var/run/operator/token"},
+			[]string{"runtime.kubernetes.pod.volumes", "runtime.kubernetes.pod.volume_mounts", "/var/run/operator/token", "model_key_command"},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -96,13 +96,21 @@ func TestACPRolesNamesTheSettingThatACodexImplementerLacks(t *testing.T) {
 
 func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 	const command = "cat /etc/model-key"
-	file := kubernetesFile + claudeImplementer + "acp_roles: [implementer]\nmodel_key_command: " + command + "\n"
-	cfg, err := LoadForValidation(writeConfigFile(t, file), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if !cfg.ACPRole(claim.RoleImplementer) || cfg.ModelKeyCommand != command {
-		t.Errorf("ACPRole(implementer) = %t with the command %q, want true with %q", cfg.ACPRole(claim.RoleImplementer), cfg.ModelKeyCommand, command)
+	pod, _, _ := strings.Cut(codexPod, "      volumes:")
+	for name, file := range map[string]string{
+		"Claude Code":                     kubernetesFile + claudeImplementer + "acp_roles: [implementer]\n",
+		"Codex without a projected token": brokeredCodexKubernetes + pod + codexACPImplementer,
+		"Codex beside a projected token":  brokeredCodexKubernetes + codexPod + codexACPImplementer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := LoadForValidation(writeConfigFile(t, file+"model_key_command: "+command+"\n"), noEnv)
+			if err != nil {
+				t.Fatalf("LoadForValidation: %v", err)
+			}
+			if !cfg.ACPRole(claim.RoleImplementer) || cfg.ModelKeyCommand != command {
+				t.Errorf("ACPRole(implementer) = %t with the command %q, want true with %q", cfg.ACPRole(claim.RoleImplementer), cfg.ModelKeyCommand, command)
+			}
+		})
 	}
 }
 

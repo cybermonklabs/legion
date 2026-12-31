@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -235,13 +236,16 @@ func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	return nil
 }
 
+func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env []string) error {
+	return func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: directory})
+	}
+}
+
 // modelRoute gives Claude Code the model route of the role. The file of its settings lies in dir, the
 // private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, claude *claudecode.Settings, dir string) error {
-	run := func(ctx context.Context, argv, env []string) error {
-		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: claude.Directory})
-	}
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, run)
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, claude.Environment, dir, h.runIn(claude.Directory))
 	if err != nil {
 		return err
 	}
@@ -632,6 +636,12 @@ func (m *manager) agentSettings(
 		var gateway codex.Gateway
 		if order.ModelGateway != nil {
 			gateway = codex.Gateway(*order.ModelGateway)
+		}
+		env = shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable)
+		if gateway.CommandFile != "" {
+			if err := claudelaunch.CheckModelKeyCommandOfRole(ctx, gateway.CommandFile, env, host.runIn(order.Directory)); err != nil {
+				return agentrun.Settings{}, nil, err
+			}
 		}
 		program, err = codex.Prepare(codex.Settings{
 			Adapter:     command.Argv,

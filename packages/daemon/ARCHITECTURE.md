@@ -88,6 +88,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Each file of a run is read in the pod's image before the run begins, and the error names the file, the sandbox and the pod, because the launcher knows no name of its image.
   The order of a start names the program and gives it everything of its own: its file, its model and effort, the model gateway, its tool servers and its conversation (`agentPrograms` in `internal/runtime/sandbox/launcher.go`).
   The keeper knows for each program where in the home the conversation's file is (`keptPrograms` in `internal/launcher/claude.go`): Claude Code's name follows from the conversation, Codex names its own at the first turn, and Oh My Pi writes to the session database itself, so for it the keeper holds only the claim.
+  For `model_key_command`, the order names the private file of the start that holds the command, never its text, and Codex runs that file with a shell.
+  The launcher checks the command first as it does for Claude Code, and gives Codex the same 30 seconds for it: after its own five, Codex calls the model without a credential.
   Codex takes its provider and settings from `CODEX_CONFIG`, so its home holds no settings file, and it gives a tool server only the variables that the request names, so the runner names each variable of the role there.
   The Envoy tool server of Codex sees the launcher's socket and registers the conversation for the claim, as Claude Code's plugin does, and it ends the adapter when it cannot, because Codex goes on without a tool server that failed.
   It reads the two processes once, when it starts, and signals only that adapter, or that Codex when the adapter is gone, because the process that adopts an orphan can be the launcher's own.

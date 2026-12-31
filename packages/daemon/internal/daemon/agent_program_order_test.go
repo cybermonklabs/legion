@@ -234,6 +234,29 @@ func TestTheConfigurationOrdersTheProgramOfTheImplementersBackend(t *testing.T) 
 	}
 }
 
+func TestTheConfigurationsModelKeyCommandReachesACodexImplementerAsAPrivateFile(t *testing.T) {
+	t.Parallel()
+	const command = "print-the-model-key --audience models.example"
+	yaml, volumes, found := strings.Cut(implementerPods, "      volumes:")
+	if _, rest, whole := strings.Cut(volumes, "acp_roles:"); found && whole {
+		yaml += "acp_roles:" + rest
+	} else {
+		t.Fatal("the fixture projects no token")
+	}
+	start := orderOfTheImplementer(t, yaml+"worker_backends: {implementer: codex}\nmodel_key_command: "+command+"\n", "")
+	if start.Agent == nil || start.Agent.ModelGateway == nil {
+		t.Fatalf("the order is %+v, want one with a gateway", start.Agent)
+	}
+	gateway := *start.Agent.ModelGateway
+	if gateway.URL != "https://models.example/v1" || gateway.TokenFile != "" || gateway.CommandFile == "" ||
+		gateway.CommandFile != shimwire.EnvValue(start.Env, runtime.ClaudeModelKeyCommandFileVariable) {
+		t.Errorf("the order's gateway is %+v, want the file of the command alone", gateway)
+	}
+	if start.Files[filepath.Base(gateway.CommandFile)] != command {
+		t.Errorf("the start's private files hold no %s with the command", filepath.Base(gateway.CommandFile))
+	}
+}
+
 func orderOfTheImplementer(t *testing.T, file, conversation string) shimwire.LauncherStart {
 	t.Helper()
 	ctx := t.Context()
@@ -257,7 +280,7 @@ func orderOfTheImplementer(t *testing.T, file, conversation string) shimwire.Lau
 	}
 	rig.sup.store, rig.sup.deps.Store = st, st
 	rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: rig.project, prompts: composer, commandPrompts: composer,
-		appOwners: noAppOwners, agentRole: p.agentProgramRole, backendFor: cfg.BackendFor,
+		appOwners: noAppOwners, agentRole: p.agentProgramRole, backendFor: cfg.BackendFor, modelKeyCommand: cfg.ModelKeyCommand,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
