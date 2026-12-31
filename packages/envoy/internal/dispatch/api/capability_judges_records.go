@@ -133,9 +133,6 @@ func (s *server) judgeResultRecord(ctx context.Context, q core.Queryer, caller c
 		if err := s.requireStoredCIAbsence(ctx, q, check, tested); err != nil {
 			return nil, err
 		}
-		if err := refuseSupersededCIResult(ctx, q, check, tested.Repo, input.Commit); err != nil {
-			return nil, err
-		}
 	}
 	if !ci {
 		lookup, err := s.lookUpResultCommit(ctx, q, check.IssueKey, s.resultCheckRepository(ctx, q, check.IssueKey), input.Commit)

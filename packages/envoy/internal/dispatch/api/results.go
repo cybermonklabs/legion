@@ -509,7 +509,7 @@ func (s *server) recordResultUnderOwnerLocks(
 	if input.CarriedFrom != nil {
 		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, current, &input)
 	} else {
-		err = refuseCheckProvedByCI(ctx, tx, current, input.Commit)
+		err = refuseCheckProvedByCI(ctx, tx, current)
 	}
 	if err != nil {
 		return recordedCheckResult{}, err
@@ -750,9 +750,9 @@ func isCIResultCheck(ctx context.Context, q core.Queryer, check resolvedCheck) (
 	return rule == "" && err == nil, err
 }
 
-func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check resolvedCheck, sha string) error {
+func refuseCheckProvedByCI(ctx context.Context, q core.Queryer, check resolvedCheck) error {
 	if check.ciAbsent {
-		return refuseSupersededCIResult(ctx, q, check, *check.commitRepo, sha)
+		return nil
 	}
 	if ci, err := isCIResultCheck(ctx, q, check); err != nil || !ci {
 		return err

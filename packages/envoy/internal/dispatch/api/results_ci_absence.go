@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -30,9 +29,6 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 		return resolution, err
 	}
 	if err := s.requireCIAbsence(ctx, check, tested); err != nil {
-		return resolution, err
-	}
-	if err := refuseSupersededCIResult(ctx, s.Deps.Store.Pool, check, tested.Repo, sha); err != nil {
 		return resolution, err
 	}
 	resolution.commitRepo = &tested.Repo
@@ -105,7 +101,9 @@ func (s *server) requireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 	selected := answers[name]
 	ignored := cichecks.IsWholeSuiteJob(name)
 	if !ignored && core.EventBridgeMarker(selected).Id != 0 {
-		return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.Repo))
+		// A counted run of the job: Dispatch keeps the agent's result beside it, and the run keeps
+		// its authority over the check here until the cut (INFRA-4843 R11a).
+		return nil
 	}
 	if !core.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
 		return refused(core.EventAbsenceDetail(selected))
@@ -138,25 +136,6 @@ func (s *server) requireListenerCIAbsence(ctx context.Context, q core.Queryer, c
 	}
 	if !selected.AbsenceEligible {
 		return refused(core.EventAbsenceDetail(selected))
-	}
-	return nil
-}
-
-func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {
-	return displaymodel.CheckBlock{ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256}
-}
-
-func refuseSupersededCIResult(ctx context.Context, q core.Queryer, check resolvedCheck, repo, sha string) error {
-	if cichecks.IsWholeSuiteJob(check.Attributes.CICheck) {
-		return nil
-	}
-	words := resultCheckWords(check)
-	state, err := core.ReadCISupersession(ctx, q, &words, repo, sha)
-	if err != nil {
-		return err
-	}
-	if state != core.CiNeverSuperseded {
-		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, "Dispatch already observed a counted CI run here")
 	}
 	return nil
 }
