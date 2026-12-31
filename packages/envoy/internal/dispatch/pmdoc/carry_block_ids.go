@@ -69,11 +69,11 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 	if next == nil || live == nil {
 		return nil, nil
 	}
-	comparedLive, liveOf, err := comparedTree(live, "live")
+	comparedLive, liveOf, err := treeToCompare(live, "live")
 	if err != nil {
 		return nil, err
 	}
-	comparedNext, nextOf, err := comparedTree(next, "uploaded")
+	comparedNext, nextOf, err := treeToCompare(next, "uploaded")
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,7 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 	return stands, nil
 }
 
-func comparedTree(tree *Node, document string) (*Node, func(*Node) *Node, error) {
+func treeToCompare(tree *Node, document string) (*Node, func(*Node) *Node, error) {
 	compared := asReadBack(tree)
 	if compared == tree {
 		return tree, func(block *Node) *Node { return block }, nil
