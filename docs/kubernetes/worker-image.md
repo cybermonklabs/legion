@@ -31,7 +31,7 @@ It carries:
 - no Oh My Pi rule as a file.
   Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).
   The pod names that `omp-rules` directory as a third `--extension`, after the Envoy and Legion plugins, and Oh My Pi loads each rule in its `rules/`.
-  The launcher refuses a start whose files hold the rule while its command names no such extension, or whose command names the extension while its files hold no rule, and the error names the rule and the extension; it writes no file of that generation and starts no process (`CheckLaunchRules`, `packages/daemon/internal/launcher/launchrules.go`).
+  The launcher refuses a start whose files hold the rule while its command names no such extension of its generation, or whose command names an `omp-rules` extension, of any generation, while its files hold no rule, and the error names the rule and the extension; it writes no file of that generation and starts no process (`CheckLaunchRules`, `packages/daemon/internal/launcher/launchrules.go`).
   A start with neither, as every Claude Code and Codex start is, passes unchanged.
   A launcher whose hello does not say `nestedFiles` gets neither the file nor the extension, so a pod of an older image starts as before.
   Claude Code and Codex roles read no Oh My Pi rule;
