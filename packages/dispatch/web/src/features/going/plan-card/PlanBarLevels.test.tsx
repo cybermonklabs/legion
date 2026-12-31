@@ -46,8 +46,11 @@ function started(bar: Bar): readonly object[] {
 }
 
 async function chooseLevel(bar: Bar, level: "Deep" | "Fast" | "Standard"): Promise<void> {
+  await bar.user.click(screen.getByRole("button", { name: /^Level: /u }));
   await bar.user.click(
-    within(screen.getByRole("group", { name: "Level" })).getByRole("button", { name: level })
+    within(screen.getByRole("radiogroup", { name: "Level" })).getByRole("radio", {
+      name: new RegExp(`^${level}`, "u"),
+    })
   );
   await flush();
 }
