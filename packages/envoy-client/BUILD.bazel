@@ -759,3 +759,28 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "bun_test_control_claim_forgets_the_unsaved_list",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    api = True,
+    before = "cp -f packages/envoy-client/c/claim-forgets-the-unsaved-list/0.laid packages/envoy-client/src/host/removals.ts",
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'(leaves a topic that the agent asked for by a name that no save holds yet)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA + glob(["c/claim-forgets-the-unsaved-list/*"]),
+    reads = _RUNTIME_READS,
+    script = None,
+)
+
+envoy_bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["src/host/removals.test.ts"],
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/host/removals.test.ts", "-t", "'(leaves a topic that the agent asked for by a name that no save holds yet)'"],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    reads = _RUNTIME_READS,
+    script = None,
+)

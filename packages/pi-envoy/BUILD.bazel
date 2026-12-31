@@ -518,3 +518,110 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_subagent_removal_decided_at_the_call",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/subagent-removal-decided-at-the-call/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(through a task subagent, together with the request for its wide form)'"],
+    data = _TEST_DATA + glob(["c/subagent-removal-decided-at-the-call/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_subagent_name_noted_late",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/subagent-name-noted-late/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(through a task subagent, .* the request for its wide form)'"],
+    data = _TEST_DATA + glob(["c/subagent-name-noted-late/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_subagent_name_outlives_a_failure",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/subagent-name-outlives-a-failure/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(goes with its wide form where the listener did not take the request)'"],
+    data = _TEST_DATA + glob(["c/subagent-name-outlives-a-failure/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_refusal_during_the_save_lost",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/refusal-during-the-save-lost/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(a topic of a task subagent that the listener refuses during its save is in the answer)'"],
+    data = _TEST_DATA + glob(["c/refusal-during-the-save-lost/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_failed_follow_not_saved",
+    size = "small",
+    srcs = ["extensions/registration-retry.test.ts"],
+    before = "cp -f packages/pi-envoy/c/failed-follow-not-saved/0.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(registration met a 503 is in the session file.s record)'"],
+    data = _TEST_DATA + glob(["c/failed-follow-not-saved/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_claim_before_the_waiting_list",
+    size = "small",
+    srcs = ["src/host-records-unsubscribe.test.ts"],
+    before = "cp -f packages/pi-envoy/c/claim-before-the-waiting-list/1.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(whose own name waits behind another save)'"],
+    data = _TEST_DATA + glob(["c/claim-before-the-waiting-list/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_ended_topic_stays_listed",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/ended-topic-stays-listed/2.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(and ended goes at the listener with its wide form)'"],
+    data = _TEST_DATA + glob(["c/ended-topic-stays-listed/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_request_names_a_followed_topic",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    before = "cp -f packages/pi-envoy/c/request-names-a-followed-topic/1.laid packages/pi-envoy/extensions/envoy.ts",
+    bun_args = _TIMEOUT + ["-t", "'(its wide form stays when that is removed, also through restarts)'"],
+    data = _TEST_DATA + glob(["c/request-names-a-followed-topic/*"]),
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts", "extensions/registration-retry.test.ts", "src/host-records-unsubscribe.test.ts"],
+    bun_args = _TIMEOUT + ["-t", "'(a topic of a task subagent that the listener refuses during its save is in the answer|and ended goes at the listener with its wide form|goes with its wide form where the listener did not take the request|its wide form stays when that is removed, also through restarts|registration met a 503 is in the session file.s record|through a task subagent, .* the request for its wide form|through a task subagent, together with the request for its wide form|whose own name waits behind another save)'"],
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:2"],
+)

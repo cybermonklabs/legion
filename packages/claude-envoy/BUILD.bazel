@@ -882,3 +882,122 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "bun_test_control_claim_by_own_memory",
+    size = "small",
+    srcs = ["tests/claude-record-positions.test.ts"],
+    before = "cp -f packages/claude-envoy/c/claim-by-own-memory/0.laid packages/envoy-client/src/host/removals.ts",
+    bun_args = ["-t", "'(a topic whose own name another terminal)'"],
+    data = _TEST_MAIN_DATA + glob(["c/claim-by-own-memory/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_claim_before_the_waiting_list",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    before = "cp -f packages/claude-envoy/c/claim-before-the-waiting-list/0.laid packages/claude-envoy/src/envoy-channel-server.ts",
+    bun_args = ["-t", "'(whose own name waits behind another save)'"],
+    data = _TEST_MAIN_DATA + glob(["c/claim-before-the-waiting-list/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_ended_topic_stays_listed",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts", "tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/ended-topic-stays-listed/0.laid packages/claude-envoy/src/envoy-channel-server.ts && cp -f packages/claude-envoy/c/ended-topic-stays-listed/1.laid packages/claude-envoy/src/fallback-server.ts",
+    bun_args = ["-t", "'(a wide form takes a topic along at the listener that the agent had ended before|a wide form takes a topic along at the listener that was ended before)'"],
+    data = _TEST_MAIN_DATA + glob(["c/ended-topic-stays-listed/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_request_names_a_followed_topic",
+    size = "small",
+    srcs = ["tests/envoy-channel-follows.test.ts"],
+    before = "cp -f packages/claude-envoy/c/request-names-a-followed-topic/0.laid packages/claude-envoy/src/envoy-channel-server.ts",
+    bun_args = ["-t", "'(its wide form stays when that is removed, also through restarts)'"],
+    data = _TEST_MAIN_DATA + glob(["c/request-names-a-followed-topic/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_role_of_an_earlier_thread",
+    size = "small",
+    srcs = ["tests/envoy-channel-stop-gates.test.ts"],
+    before = "cp -f packages/claude-envoy/c/role-of-an-earlier-thread/0.laid packages/claude-envoy/src/envoy-off.ts",
+    bun_args = ["-t", "'(an unsubscribe names the role as kept only in the session that took it)'"],
+    data = _TEST_MAIN_DATA + glob(["c/role-of-an-earlier-thread/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_fallback_changes_overlap",
+    size = "small",
+    srcs = ["tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/fallback-changes-overlap/0.laid packages/claude-envoy/src/fallback-server.ts",
+    bun_args = ["-t", "'(a subscribe and an unsubscribe that are sent together act one after the other)'"],
+    data = _TEST_MAIN_DATA + glob(["c/fallback-changes-overlap/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_fallback_ends_the_other_spelling",
+    size = "small",
+    srcs = ["tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/fallback-ends-the-other-spelling/0.laid packages/claude-envoy/src/fallback-server.ts",
+    bun_args = ["-t", "'(an unsubscribe of one spelling of a topic leaves the other at the listener)'"],
+    data = _TEST_MAIN_DATA + glob(["c/fallback-ends-the-other-spelling/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_fallback_gives_up_the_role",
+    size = "small",
+    srcs = ["tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/fallback-gives-up-the-role/0.laid packages/claude-envoy/src/fallback-server.ts",
+    bun_args = ["-t", "'(an unsubscribe hands back no role)'"],
+    data = _TEST_MAIN_DATA + glob(["c/fallback-gives-up-the-role/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_fallback_asks_with_no_topic",
+    size = "small",
+    srcs = ["tests/fallback-server.test.ts"],
+    before = "cp -f packages/claude-envoy/c/fallback-asks-with-no-topic/0.laid packages/claude-envoy/src/fallback-server.ts",
+    bun_args = ["-t", "'(an unsubscribe hands back no role)'"],
+    data = _TEST_MAIN_DATA + glob(["c/fallback-asks-with-no-topic/*"]),
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
+
+bun_test(
+    name = "bun_test_control_unchanged",
+    size = "small",
+    srcs = ["tests/claude-record-positions.test.ts", "tests/envoy-channel-follows.test.ts", "tests/fallback-server.test.ts", "tests/envoy-channel-stop-gates.test.ts"],
+    bun_args = ["-t", "'(a subscribe and an unsubscribe that are sent together act one after the other|a topic whose own name another terminal|a wide form takes a topic along at the listener that the agent had ended before|a wide form takes a topic along at the listener that was ended before|an unsubscribe hands back no role|an unsubscribe names the role as kept only in the session that took it|an unsubscribe of one spelling of a topic leaves the other at the listener|its wide form stays when that is removed, also through restarts|whose own name waits behind another save)'"],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tools = ["codex"],
+)
