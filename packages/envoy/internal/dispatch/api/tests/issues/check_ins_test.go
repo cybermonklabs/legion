@@ -843,6 +843,37 @@ func TestRecordRefusals(t *testing.T) {
 	}
 }
 
+func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	document, _ := tree.(map[string]any)
+	content := apitest.OpenAPIAt(document, "paths", "/api/v2/check-ins/{id}/reminders", "post", "responses", "409", "content")
+	var schemas []map[string]any
+	var collect func(node map[string]any)
+	collect = func(node map[string]any) {
+		if reference, named := node["$ref"].(string); named {
+			node = apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix))
+		}
+		arms, _ := node["anyOf"].([]any)
+		for _, arm := range arms {
+			armNode, _ := arm.(map[string]any)
+			collect(armNode)
+		}
+		schemas = append(schemas, node)
+	}
+	for _, media := range content {
+		collect(apitest.OpenAPIAt(media.(map[string]any), "schema"))
+	}
+	declares := slices.ContainsFunc(schemas, func(schema map[string]any) bool {
+		properties, _ := schema["properties"].(map[string]any)
+		required, _ := schema["required"].([]any)
+		return properties["due_at"] != nil && properties["now"] != nil && slices.Contains(required, any("due_at")) && slices.Contains(required, any("now"))
+	})
+	if !declares {
+		t.Fatalf("POST /api/v2/check-ins/{id}/reminders answers 409 with %v, want a schema that requires due_at and now", content)
+	}
+}
+
 // personTokenListing is a personal token of owner that acts for its person and lists projects:
 // an agent credential sees a private project only where its list names it.
 func personTokenListing(t *testing.T, f checkInFixture, owner string, projects ...string) string {

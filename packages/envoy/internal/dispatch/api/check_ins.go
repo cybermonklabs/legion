@@ -128,10 +128,10 @@ type recordedCheckInReminder struct {
 // checkInNotDueBody is the refusal of an early reminder. due_at and now are members of the body
 // itself, so the plugin waits due_at - now without reading the message.
 type checkInNotDueBody struct {
-	Code  string    `json:"code"`
+	Code  string    `json:"code" enum:"CHECK_IN_NOT_DUE"`
 	Error string    `json:"error"`
-	DueAt time.Time `json:"due_at"`
-	Now   time.Time `json:"now"`
+	DueAt time.Time `json:"due_at" description:"The due time the record is early for, by Dispatch's check-in clock."`
+	Now   time.Time `json:"now" description:"Dispatch's check-in clock at the refusal: ask again after due_at - now, not by a time of your own clock."`
 }
 
 func checkInThreadURL(issueKey, thread string) string {
