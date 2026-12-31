@@ -1,14 +1,13 @@
 kind: Fixed
 body: >-
-  If the NATS connection closes during a handoff, Claude Code and Codex change the registered
-  session only after the replacement connection has registered the old session. An interrupted
-  Codex move no longer leaves a departure record that wrongly suppresses a later card. If the
-  listener rejects the first registration under the new session ID after a `/clear`, the
-  channel writes its `session id changed` line when a later registration succeeds. If Codex
-  cannot write its departure record, the session stays registered under its old ID. If a role
-  cannot move to the new session after a `/clear`, the old session keeps the role until the
-  move succeeds. Codex no longer offers the same mail twice when the old session queued it
-  during a move. Two resumes of one Codex thread keep both departure records.
+  If, during a `/clear`, the NATS connection closes, drops for a moment, or loses the relay subscription while the old session's relay is open, Claude Code and Codex stop the handoff. They register the old session again on the working connection, and hand off only after the listener accepts that registration.
+  An interrupted Codex handoff no longer leaves a departure record that wrongly suppresses a later card.
+  If the listener rejects the first registration under the new session ID after a `/clear`, the channel writes its `session id changed` line when a later registration succeeds on the current connection.
+  If Codex cannot write its departure record after the old registration was removed, and the old session's relay is open, the session registers its old ID again in the same heartbeat when the connection and relay subscription are confirmed, and does not hand off until the listener accepts it.
+  After a `/clear`, at each heartbeat whose registration was accepted and which reports no error, the channel asks the listener to move a held role, with its mail, to the new session. It makes no other claim for that role until the move succeeds or another session holds the role.
+  Codex no longer offers the same mail twice when the old session queued it during a handoff, or when two handoffs name the same earlier session.
+  When two resumes of one Codex thread each complete a handoff, its departure record keeps both earlier sessions, each with its later departure time.
+  A registration answer that arrives after the connection changed no longer drops followed topics or reports inbound delivery as restored.
 time: 2026-12-31T11:46:02Z
 custom:
   Issue: INFRA-3530

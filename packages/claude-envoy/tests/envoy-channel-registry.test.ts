@@ -735,8 +735,11 @@ test("a /clear whose DELETE of the old id reaches no listener ends that visit an
       "the registrations startup and the tick it asks for make",
     )
     resolving = false
-    nats.emitStatus("reconnect")
-    await waitFor(async () => scheduled.length === 1, "the retry the reconnect's registration owes")
+    session.capabilitiesChanged()
+    await waitFor(
+      async () => scheduled.length === 1,
+      "the retry the capabilities change's registration owes",
+    )
 
     await writeSessionHandoff(sessionHandoffFile(stateDirectory, claudePid), "ses_cleared")
     await waitFor(
@@ -812,8 +815,8 @@ test("a short retry queued inside the registry chain while a /clear flush waits 
     await waitFor(async () => registrations >= 2, "the startup tick")
     await settled()
     resolving = false
-    nats.emitStatus("reconnect")
-    await waitFor(async () => scheduled.length === 1, "the reconnect's short retry")
+    session.capabilitiesChanged()
+    await waitFor(async () => scheduled.length === 1, "the capabilities change's short retry")
     holding = true
     await writeSessionHandoff(sessionHandoffFile(stateDirectory, pid), "ses_cleared")
     await entered.promise

@@ -628,7 +628,12 @@ test("every registration and both deregistrations carry the one client instance 
     await session.shutdown()
 
     expect(deregistrations).toEqual([
-      { sessionID: "ses_old", clientInstanceID: instance },
+      {
+        sessionID: "ses_old",
+        clientInstanceID: instance,
+        fenced: expect.any(Function),
+        mayHaveLanded: expect.any(Function),
+      },
       { sessionID: "ses_new", clientInstanceID: instance, timeoutMs: LISTENER_CALL_TIMEOUT_MS },
     ])
     expect(subscribes.filter((input) => input.clientInstanceID === instance)).toHaveLength(
