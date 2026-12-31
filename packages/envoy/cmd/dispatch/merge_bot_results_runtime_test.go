@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -243,14 +244,15 @@ func runtimeResultsReads(t *testing.T) {
 	undecided := groupCancelLines(output, runtimeListenerUndecidedLine)
 	unlogged := map[int]string{}
 	for _, number := range []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow} {
-		fact, missing := "settlement not verified", fmt.Sprintf("[%d]", suiteOf(number))
+		fact, missing := "settlement not verified", []string{fmt.Sprintf("[%d]", suiteOf(number))}
 		if number == gateOverflow || number == gateBranchOverflow {
-			fact, missing = "record overflowed", "[]"
+			// The server's slice is nil here: slog's text writes it as [], and JSON as null.
+			fact, missing = "record overflowed", []string{"[]", "null"}
 		}
 		if !slices.ContainsFunc(undecided, func(line map[string]string) bool {
-			return line["level"] == "INFO" && line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && line["missing_suites"] == missing
+			return line["level"] == "INFO" && line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && slices.Contains(missing, line["missing_suites"])
 		}) {
-			unlogged[number] = fmt.Sprintf("no INFO line at %s with fact %q and missing_suites %s", head(number), fact, missing)
+			unlogged[number] = fmt.Sprintf("no INFO line at %s with fact %q and missing_suites %s", head(number), fact, strings.Join(missing, " or "))
 		}
 	}
 	attemptsLogged := slices.ContainsFunc(undecided, func(line map[string]string) bool {
@@ -966,13 +968,13 @@ func holdRuntimeLease(h *mergeBotRuntime, name string) {
 	}
 	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
 		var held bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, name).Scan(&held); err != nil {
+		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
 			t.Fatalf("take the %s lease: %v", name, err)
 		}
 		return readWith(held, h.process.Output), held
 	})
 	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, name); err != nil {
+		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
 			t.Errorf("give the %s lease back: %v", name, err)
 		}
 	})
