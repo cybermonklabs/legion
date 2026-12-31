@@ -426,6 +426,11 @@ func TestARepeatedStartGivesNoRunThatItsCallerNoLongerSees(t *testing.T) {
 	if after := w.count(t, `select count(*) from going_runs`); after != stored {
 		t.Errorf("%d runs began by a repeat", after-stored)
 	}
+	apitest.SeedExec(t, w.rig.Database, "no run can be read", `alter table going_runs rename to going_runs_elsewhere`)
+	last := starts[len(starts)-1]
+	if again := w.keyed(t, last.asker, http.MethodPost, apitest.CommandBarRuns, last.key, runInput(last.about, "")); again.Code < http.StatusInternalServerError || apitest.Replayed(again) {
+		t.Errorf("a repeat whose run can't be read: %d (replayed %t) %s, want a failure that isn't said to be the kept answer", again.Code, apitest.Replayed(again), again.Body)
+	}
 }
 
 func TestATokenReadsNoConversationAboutAProjectThatItsPersonLeft(t *testing.T) {

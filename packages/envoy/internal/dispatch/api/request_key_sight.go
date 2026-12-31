@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
@@ -150,7 +151,7 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	case err == nil:
 		return true
 	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
-		if names == keptRun {
+		if refused := (*apicode.Refused)(nil); errors.As(err, &refused) && refused.Code == apicode.GoingRunNotFound {
 			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		}
 		s.WriteHandlerError(w, r, err)
