@@ -1,0 +1,20 @@
+# nats-copies-first-subject-is-not-asked: the project of a copy goes by its subject in the log alone.
+# package: ./internal/catchup/copies/
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/to_a_role_of_a_private_project
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/from_a_person_to_another_session
+# package: ./internal/catchup/calls/
+# must fail: TestAnInstructionToAReplacedSessionIsNotGivenUnderAnotherName
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -62,9 +62,9 @@
+ 
+ 	projects, known := projectsOf(v, e)
+ 	subject := e.Body.OriginSubject
+-	first, firstKnown := e.FirstSubject(subject)
++	_, firstKnown := e.FirstSubject(subject)
+ 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
+-		Subject: subject, Origin: first, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
++		Subject: subject, Origin: subject, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
+ 		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
+ 	})
+ 	switch verdict.Answer {

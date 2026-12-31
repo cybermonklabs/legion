@@ -4,13 +4,13 @@
 # must fail: TestJudge/projects-not-stated
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
-@@ -162,9 +162,6 @@
+@@ -169,9 +169,6 @@
+ 	worst := reader.seesProjectsOf(copied, private)
  	if reader.Member != FullMember && (copied.isOf(contracts.GithubEvents) || ofNone && copied.ProjectsKnown && !reader.isAddressedBy(copied.Subject)) {
  		worst = max(worst, reader.seesBeyondRights())
- 	}
+-	}
 -	if !copied.ProjectsKnown {
 -		worst = max(worst, min(unread, reader.seesEvery(private)))
--	}
- 	var event *eventFacts
- 	if text.Event != nil {
- 		event = &eventFacts{owner: text.Owner, undelivered: text.UndeliveredProjects(), cut: func(by frameprojects.Reader) ([]byte, bool, error) {
+ 	}
+ 	if copied.OriginUnknown {
+ 		worst = max(worst, reader.seesEvery(private))

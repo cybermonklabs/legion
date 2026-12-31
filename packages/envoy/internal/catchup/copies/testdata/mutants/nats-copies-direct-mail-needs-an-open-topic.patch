@@ -3,10 +3,10 @@
 # must fail: TestACopyOfAClosedTopicIsWithheld
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -98,7 +98,7 @@
- 	if !ofSubagent {
- 		to = contracts.SubjectSession(subject)
- 	}
+@@ -96,7 +96,7 @@
+ 
+ func (v Viewer) closes(subject string) bool {
+ 	to := visible.Addressee(subject)
 -	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
 +	if to == "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
  		return false

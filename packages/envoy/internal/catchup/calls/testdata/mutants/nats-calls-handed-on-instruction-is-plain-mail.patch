@@ -1,0 +1,14 @@
+# nats-calls-handed-on-instruction-is-plain-mail: an instruction of the daemon that was handed on counts as mail that another session can have followed.
+# package: ./internal/catchup/calls/
+# must fail: TestHandledElsewhereOfEachCopy/an_instruction_handed_on_under_the_name_of_its_session
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -253,7 +253,7 @@
+ 		return false
+ 	}
+ 	subject := entry.Body.OriginSubject
+-	first, _ := entry.FirstSubject(subject)
++	first := subject
+ 	return slices.ContainsFunc([]string{subject, first}, func(subject string) bool {
+ 		return native.ParseAgentInputSubject(subject).Class == native.AgentInputInFamily
+ 	})

@@ -1,0 +1,16 @@
+# nats-visible-handed-on-direct-message-only-under-the-readers-name: a person's message that was handed on to a replaced session is lost where its successor does not know the first one.
+# package: ./internal/visible/
+# must fail: TestJudge/direct-message-handed-on-to-a-replaced-session
+# must fail: TestJudge/limited-direct-message-handed-on-to-a-replaced-session
+# must fail: TestDirectToRequiresTheReadersOwnLane/handed-on-to-a-replaced-session
+--- a/packages/envoy/internal/visible/direct.go
++++ b/packages/envoy/internal/visible/direct.go
+@@ -31,7 +31,7 @@
+ 	session := contracts.SubjectSession(c.Subject)
+ 	form, _ := contracts.PerSessionFormOf(c.Subject)
+ 	ownLane := reader.is(session) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
+-	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.Origin)), nil
++	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.Origin)), nil
+ }
+ 
+ var (

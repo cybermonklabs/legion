@@ -3,8 +3,8 @@
 # must fail: TestEachAnswerOfVisibleBecomesOneStep/not_now_with_a_text
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -59,6 +59,9 @@
- 		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
+@@ -67,6 +67,9 @@
+ 		Subject: subject, Origin: first, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
  		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
  	})
 +	if verdict.Answer == visible.NotNow && verdict.Data != nil {

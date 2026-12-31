@@ -3,16 +3,12 @@
 # must fail: TestDirectMailGoesOutWhileTheListCannotBeRead
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -104,11 +104,11 @@
- 	if e.Header.Kind == native.SessionMailCopyKindTooLarge && e.Body.OriginProject != "" {
- 		projects = append(projects, e.Body.OriginProject)
- 	}
- 	event, slack := strings.CutPrefix(e.Body.OriginSubject, "notifications.slack.")
+@@ -112,7 +112,7 @@
+ 	first, _ := e.FirstSubject(e.Body.OriginSubject)
+ 	event, slack := strings.CutPrefix(first, "notifications.slack.")
  	if !slack {
 -		return projects, true
 +		return projects, v.Private.State == visible.ListWhole
  	}
  	if v.Private.State != visible.ListWhole {
  		return projects, false
- 	}
- 	_, event, _ = strings.Cut(event, ".")

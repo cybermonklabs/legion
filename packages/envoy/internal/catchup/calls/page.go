@@ -249,7 +249,14 @@ func (b *mailbox) handledElsewhere(entry copies.Entry) string {
 }
 
 func isInput(entry copies.Entry) bool {
-	return entry.Body != nil && native.ParseAgentInputSubject(entry.Body.OriginSubject).Class == native.AgentInputInFamily
+	if entry.Body == nil {
+		return false
+	}
+	subject := entry.Body.OriginSubject
+	first, _ := entry.FirstSubject(subject)
+	return slices.ContainsFunc([]string{subject, first}, func(subject string) bool {
+		return native.ParseAgentInputSubject(subject).Class == native.AgentInputInFamily
+	})
 }
 
 func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.MailboxNumbers, changed, full bool) {

@@ -13,9 +13,10 @@ import (
 )
 
 // DirectTo reports whether the message is one that a person wrote to reader's session alone, and so of
-// no project. It is one only on an agent subject or a Dispatch form of that session. It is false for a
-// message whose Dispatch event names a project. An error means that two readers can read the message
-// differently.
+// no project. It is one only on an agent subject or a Dispatch form of that session. There it may also
+// be to a session that reader does not know, where Origin says that the listener handed it on from that
+// one. It is false for a message whose Dispatch event names a project. An error means that two readers
+// can read the message differently.
 func (c Copy) DirectTo(reader Reader) (bool, error) {
 	if c.Text.Delivery == nil || !errors.Is(c.Text.EventErr, frameprojects.ErrDispatchProjectUnread) {
 		return false, nil
@@ -27,9 +28,10 @@ func (c Copy) DirectTo(reader Reader) (bool, error) {
 	if err != nil || named == "" {
 		return false, err
 	}
+	session := contracts.SubjectSession(c.Subject)
 	form, _ := contracts.PerSessionFormOf(c.Subject)
-	ownLane := reader.is(contracts.SubjectSession(c.Subject)) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
-	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.Origin)), nil
+	ownLane := reader.is(session) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
+	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.Origin)), nil
 }
 
 var (

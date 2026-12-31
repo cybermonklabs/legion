@@ -240,10 +240,69 @@ func TestAPrivateChannelHoldsItsEventBack(t *testing.T) {
 	}
 }
 
-func personalMessage(t *testing.T) Entry {
+func TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject(t *testing.T) {
+	t.Parallel()
+	const stranger = "ses_x"
+	named := map[string][]string{"PRIV": {"C3"}}
+	seeing := func(projects ...string) Viewer {
+		v := viewer(projects...)
+		v.Channels = named
+		return v
+	}
+	limited, full := seeing("INFRA"), ofFullMember(seeing("INFRA"))
+	limitedToAll, fullToAll := seeing("INFRA", "PRIV"), ofFullMember(seeing("INFRA", "PRIV"))
+	channelsUnknown := ofFullMember(seeing("INFRA"))
+	channelsUnknown.Channels = map[string][]string{"PRIV": nil}
+	first := func(subject string, e Entry) Entry {
+		e.Header.FirstSubject = subject
+		return e
+	}
+	sent := message(t, ownName, "agent")
+	toAnother := first(contracts.LegacyAgentSubject(stranger), sent)
+	toRole := first(contracts.RoleTopicPrefix+"PRIV.reviewer", sent)
+	unknown := first(native.FirstSubjectUnknown, sent)
+	fromPerson := personalMessage(t, stranger)
+	inChannel := first(slackLane+"C3.message", sent)
+	for _, row := range []struct {
+		name  string
+		v     Viewer
+		entry Entry
+		want  string
+	}{
+		{"to another session", full, toAnother, "copy"},
+		{"to another session as a limited member", limited, toAnother, "copy"},
+		{"to a role of a private project", full, toRole, "hidden"},
+		{"to a role of a private project as a limited member", limited, toRole, "hidden"},
+		{"to a role of a private project with the right", limitedToAll, toRole, "copy"},
+		{"not known", full, unknown, "hidden"},
+		{"not known with every right", fullToAll, unknown, "copy"},
+		{"not known as a limited member", limitedToAll, unknown, "hidden"},
+		{"not known while the list is unread", withList(fullToAll, visible.PrivateList{}), unknown, ""},
+		{"without a first subject", full, sent, "copy"},
+		{"without a first subject as a limited member", limited, sent, "copy"},
+		{"from a person to another session", full, first(contracts.LegacyAgentSubject(stranger), fromPerson), "copy"},
+		{"from a person to another session as a limited member", limited, first(contracts.LegacyAgentSubject(stranger), fromPerson), "copy"},
+		{"from a person to another session without a first subject", full, fromPerson, "hidden"},
+		{"in the channel of a private project", full, inChannel, "hidden"},
+		{"in the channel of a private project as a limited member", limited, inChannel, "hidden"},
+		{"in the channel of a private project with the right", limitedToAll, inChannel, "copy"},
+		{"in a channel while they are not known", channelsUnknown, inChannel, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			want := Judged{Disposition: row.want}
+			if row.want == "copy" {
+				want.Copy = inFull(row.entry)
+			}
+			require.Equal(t, want, Judge(row.v, row.entry))
+		})
+	}
+}
+
+func personalMessage(t *testing.T, to string) Entry {
 	t.Helper()
-	target, person := "session:"+own, model.Actor{Kind: "user", ID: "alice"}
-	return entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, envelope(t, ownName, "dispatch", encoded(t, map[string]any{
+	target, person := "session:"+to, model.Actor{Kind: "user", ID: "alice"}
+	return entryOf(native.SessionMailCopyKindMessage, bodyOf(ownName, envelope(t, contracts.LegacyAgentSubject(to), "dispatch", encoded(t, map[string]any{
 		"event": model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{Message: model.Message{
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", Author: person, Body: "Look at the build.", Target: &target,
 			CreatedAt: time.UnixMilli(firstAt).UTC(), Deliveries: []model.MessageDelivery{},
@@ -255,7 +314,7 @@ func personalMessage(t *testing.T) Entry {
 func directMail(t *testing.T) map[string]Entry {
 	t.Helper()
 	const ofOwn, ofReplaced = "subagent~c2VzX2M~child", "subagent~c2VzX2E~child"
-	mail := map[string]Entry{"a person's message": personalMessage(t)}
+	mail := map[string]Entry{"a person's message": personalMessage(t, own)}
 	for name, subject := range map[string]string{
 		"own name":                         ownName,
 		"own name under a project":         contracts.AgentSubject("ACME", own),

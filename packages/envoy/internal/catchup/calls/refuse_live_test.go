@@ -219,17 +219,27 @@ func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 	const session = "ses_a"
 	s.signIn(session, ownTopic)
 	laterKind := func(copied *nats.Msg) { copied.Header[native.HeaderKind] = []string{"later_kind"} }
+	noBody := func(copied *nats.Msg) { copied.Data = []byte("no body") }
 	for _, row := range []struct {
-		name   string
-		change func(*nats.Msg)
-		told   bool
+		name    string
+		change  func(*nats.Msg)
+		told    bool
+		project string
 	}{
-		{"a later kind", laterKind, true},
-		{"a damaged body", func(copied *nats.Msg) { copied.Data = []byte("no body") }, true},
+		{"a later kind", laterKind, true, contracts.NoProject},
+		{"a damaged body", noBody, true, contracts.NoProject},
+		{"a damaged body of a message to a project's role", func(copied *nats.Msg) {
+			noBody(copied)
+			copied.Header.Set(native.HeaderFirstSubject, contracts.RoleTopicPrefix+"ALPHA.reviewer")
+		}, true, "ALPHA"},
+		{"a damaged body of a message whose first subject is not known", func(copied *nats.Msg) {
+			noBody(copied)
+			copied.Header.Set(native.HeaderFirstSubject, native.FirstSubjectUnknown)
+		}, true, contracts.NoProject},
 		{"a number in a log that is gone", func(copied *nats.Msg) {
 			laterKind(copied)
 			copied.Header[native.HeaderLogID] = []string{"log-before." + lossValue}
-		}, false},
+		}, false, ""},
 	} {
 		before := len(s.letters())
 		copied := s.holds(session, row.change)
@@ -246,7 +256,7 @@ func TestTheSenderOfAnUnreadableCopyHearsOfIt(t *testing.T) {
 			require.Zero(t, stored.SenderRouting, "%s: the number there is of another message now", row.name)
 			continue
 		}
-		require.Equal(t, native.NoticePrefix+contracts.NoProject+"."+sentFrom, found[1].subject, row.name)
+		require.Equal(t, native.NoticePrefix+row.project+"."+sentFrom, found[1].subject, row.name)
 		require.Equal(t, native.DeadLetterSenderRouting{SessionID: sentFrom, Subject: found[1].subject}, stored.SenderRouting, row.name)
 		require.Contains(t, string(found[1].body), contracts.LegacyAgentSubject(session), "%s: the topic is the log's", row.name)
 	}

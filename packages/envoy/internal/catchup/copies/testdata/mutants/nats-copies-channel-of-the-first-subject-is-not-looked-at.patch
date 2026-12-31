@@ -1,0 +1,16 @@
+# nats-copies-channel-of-the-first-subject-is-not-looked-at: the Slack channel of a copy is looked for in its subject in the log.
+# package: ./internal/catchup/copies/
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/in_the_channel_of_a_private_project
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/in_a_channel_while_they_are_not_known
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -109,8 +109,7 @@
+ 	if e.Header.Kind == native.SessionMailCopyKindTooLarge && e.Body.OriginProject != "" {
+ 		projects = append(projects, e.Body.OriginProject)
+ 	}
+-	first, _ := e.FirstSubject(e.Body.OriginSubject)
+-	event, slack := strings.CutPrefix(first, "notifications.slack.")
++	event, slack := strings.CutPrefix(e.Body.OriginSubject, "notifications.slack.")
+ 	if !slack {
+ 		return projects, true
+ 	}

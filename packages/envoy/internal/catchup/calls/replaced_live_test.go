@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -512,4 +513,57 @@ func TestTheWordOfAGoneProjectIsOnlyForItsOwnSession(t *testing.T) {
 	require.Equal(t, map[string][]uint64{replaced: {word, behind}}, seqsOf(page))
 	require.Equal(t, native.SessionMailCopyKindProjectRemoved, page.Copies[0].Kind)
 	require.Equal(t, "ALPHA", page.Copies[0].OriginProject)
+}
+
+func (r *rig) knows(session string, replaced ...string) {
+	r.t.Helper()
+	ctx := testnats.Context(r.t)
+	at, value, err := r.store.ReadReplaced(ctx, session)
+	require.NoError(r.t, err)
+	for _, name := range replaced {
+		value.Sessions = append(value.Sessions, stores.ReplacedName{Session: name, Since: 1})
+	}
+	written, err := r.store.WriteReplaced(ctx, time.Second, at, value, false)
+	require.NoError(r.t, err)
+	require.Equal(r.t, stores.Stored, written.Operation)
+}
+
+func TestMailToASessionThatWasReplacedLongAgoIsGivenAndCanBeRefused(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, replaced, stranger = "ses_a", "ses_b", "ses_x"
+	s.signIn(session, ownTopic)
+	s.knows(session, replaced)
+	require.NotContains(t, s.record(session).Unfinished, replaced)
+	given, withheld := s.sentTo(session, replaced).Seq, s.sentTo(session, stranger).Seq
+
+	page := s.mail(session, nil)
+	require.Equal(t, map[string][]uint64{session: {given}}, seqsOf(page))
+	require.Equal(t, map[string]uint64{session: withheld}, reached(page))
+	require.Equal(t, []mailrules.NumberRange{{From: withheld, To: withheld}}, s.numbersIn(session).Withheld)
+	for seq, status := range map[uint64]string{withheld: native.SessionRefuseStatusNotHere, given: native.SessionRefuseStatusRefused} {
+		got, err := s.refusalOf(s.replica, session, fullScope, session, seq)
+		require.NoError(t, err)
+		require.Equal(t, status, got, seq)
+	}
+}
+
+func TestAnInstructionToAReplacedSessionIsNotGivenUnderAnotherName(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, between, first = "ses_a", "ses_b", "ses_c"
+	s.signIn(session, ownTopic)
+	s.replaces(session, between)
+	s.knows(session, first)
+	instruction, err := native.AgentInputSubject("alpha", first, native.AgentInputInstruction)
+	require.NoError(t, err)
+	handedOn := s.holds(between, func(copied *nats.Msg) { copied.Header.Set(native.HeaderFirstSubject, instruction) }).Seq
+
+	page := s.mail(session, nil)
+	require.Empty(t, page.Copies)
+	require.Equal(t, handedOn, page.Through[between].Seq)
+	require.Empty(t, s.numbersIn(between).Withheld, "it goes by without a trace")
+	status, err := s.refusalOf(s.replica, session, fullScope, between, handedOn)
+	require.NoError(t, err)
+	require.Equal(t, native.SessionRefuseStatusNotHere, status)
 }

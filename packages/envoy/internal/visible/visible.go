@@ -127,7 +127,10 @@ type Copy struct {
 	// Origin is the first subject of the message, as bus.KeepOf reads it from the headers. On a subject
 	// where a sender could name another one, it is Subject.
 	Origin string
-	Text   frameprojects.Text
+	// OriginUnknown is true for a message that was handed over and whose first subject nobody can tell.
+	// Origin is then Subject. Only a session that may see every project gets such a copy.
+	OriginUnknown bool
+	Text          frameprojects.Text
 	// Projects are those that the message belongs to and that neither its subjects nor its text show:
 	// the projects that name a Slack channel, a team or a meeting, public ones too, and the project of an
 	// event whose text was too large to keep, so that a word stands in its place.
@@ -169,6 +172,9 @@ func Judge(reader Reader, private PrivateList, copied Copy) Verdict {
 	}
 	if !copied.ProjectsKnown {
 		worst = max(worst, min(unread, reader.seesEvery(private)))
+	}
+	if copied.OriginUnknown {
+		worst = max(worst, reader.seesEvery(private))
 	}
 	var event *eventFacts
 	if text.Event != nil {
@@ -421,12 +427,18 @@ func (c Copy) isInputTo(sessions []string) bool {
 	})
 }
 
-func (r Reader) isAddressedBy(subject string) bool {
-	session := contracts.SubjectSession(subject)
+// Addressee returns the session that a message on subject is for: the one that an agent subject or a
+// per-session form names, and for the topic of a subagent the session that the subagent belongs to. It is
+// empty for every other subject, also for that of an instruction of the daemon.
+func Addressee(subject string) string {
 	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
-		session = owner
+		return owner
 	}
-	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return contracts.SubjectSession(subject)
+}
+
+func (r Reader) isAddressedBy(subject string) bool {
+	return r.is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
 }
 
 func (r Reader) is(session string) bool {

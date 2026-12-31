@@ -65,6 +65,18 @@ func Read(value bus.StreamValue) (Entry, error) {
 	return e, nil
 }
 
+// FirstSubject returns the subject under which the entry's message was first stored. subject is the one that it has in
+// the log. Where the message was handed over and nobody can tell its first subject, known is false and first is subject.
+func (e Entry) FirstSubject(subject string) (first string, known bool) {
+	switch e.Header.FirstSubject {
+	case "":
+		return subject, true
+	case native.FirstSubjectUnknown:
+		return subject, false
+	}
+	return e.Header.FirstSubject, true
+}
+
 func orFault[T any](body T, err error) (*T, error) {
 	if err != nil {
 		return nil, err

@@ -1,0 +1,15 @@
+# nats-copies-persons-message-handed-over-is-withheld: a person's message counts as the session's own only where it names a session that the reader knows.
+# package: ./internal/catchup/copies/
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/from_a_person_to_another_session
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/from_a_person_to_another_session_as_a_limited_member
+--- a/packages/envoy/internal/visible/direct.go
++++ b/packages/envoy/internal/visible/direct.go
+@@ -31,7 +31,7 @@
+ 	session := contracts.SubjectSession(c.Subject)
+ 	form, _ := contracts.PerSessionFormOf(c.Subject)
+ 	ownLane := reader.is(session) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
+-	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.Origin)), nil
++	return ownLane && reader.is(named), nil
+ }
+ 
+ var (

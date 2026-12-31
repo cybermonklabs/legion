@@ -3,12 +3,12 @@
 # must fail: TestJudge/direct-message-to-another-session
 --- a/packages/envoy/internal/visible/direct.go
 +++ b/packages/envoy/internal/visible/direct.go
-@@ -29,7 +29,7 @@
- 	}
+@@ -31,7 +31,7 @@
+ 	session := contracts.SubjectSession(c.Subject)
  	form, _ := contracts.PerSessionFormOf(c.Subject)
- 	ownLane := reader.is(contracts.SubjectSession(c.Subject)) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
--	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.Origin)), nil
-+	return ownLane && (named != "" || c.Subject == contracts.LegacyAgentSubject(reader.Session) && named == contracts.SubjectSession(c.Origin)), nil
+ 	ownLane := reader.is(session) && (strings.HasPrefix(c.Subject, contracts.AgentTopicPrefix) || form.Kind == contracts.PerSessionFormDispatch)
+-	return ownLane && (reader.is(named) || c.Subject == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.Origin)), nil
++	return ownLane && (named != "" || c.Subject == contracts.LegacyAgentSubject(session) && named == contracts.SubjectSession(c.Origin)), nil
  }
  
  var (

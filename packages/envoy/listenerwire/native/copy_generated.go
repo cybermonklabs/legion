@@ -17,7 +17,7 @@ const (
 	CopyMentionKeysMaxBytes = 16384
 	CopyBodyMaxBytes        = 1024674
 	RemovalBodyMaxBytes     = 59
-	CopyHeaderBlockMaxBytes = 531
+	CopyHeaderBlockMaxBytes = 4586
 	FanoutGapHeaderMaxBytes = 415
 	FanoutGapMaxBytes       = 141
 )
@@ -25,15 +25,22 @@ const (
 // The headers of a stored copy beside those of a live copy (HeaderMailboxID and the names after it).
 // Generated from COPY_HEADER_FIELDS.
 const (
-	HeaderLogTime = "Envoy-Log-Time"
-	HeaderChange  = "Envoy-Change"
+	HeaderLogTime      = "Envoy-Log-Time"
+	HeaderChange       = "Envoy-Change"
+	HeaderFirstSubject = "Envoy-First-Subject"
+)
+
+// FirstSubjectUnknown stands in Envoy-First-Subject where a message was handed over and its first
+// subject is not known.
+const (
+	FirstSubjectUnknown = "unknown"
 )
 
 // copyKindWords is every kind that fan-out writes, in COPY_KINDS's order.
 var copyKindWords = []string{"message", "too_large", "project_removed", "gap"}
 
 // CopyHeader names a stored mailbox copy or a gap entry. A gap entry names no source message: its
-// LogSeq, ListSeq and LogTime are zero.
+// LogSeq, ListSeq, LogTime and FirstSubject are zero.
 type CopyHeader struct {
 	// The identity of the mailbox store under which the entry's number and the one before it count.
 	MailboxID string
@@ -56,10 +63,14 @@ type CopyHeader struct {
 	LogTime int64
 	// The change by which the session came to this path when fan-out wrote the entry.
 	Change uint64
+	// The subject under which the copy's message was first stored, where its subject in the log is
+	// another one. It is the word unknown where fan-out finds that the message was handed over but not
+	// from which subject.
+	FirstSubject string
 }
 
 func readCopyHeader(r *recordReader) *CopyHeader {
-	r.keys([]string{"mailbox_id", "before", "log_id", "message_id", "kind", "change"}, "log_seq", "list_seq", "log_time")
+	r.keys([]string{"mailbox_id", "before", "log_id", "message_id", "kind", "change"}, "log_seq", "list_seq", "log_time", "first_subject")
 	v := new(CopyHeader)
 	v.MailboxID = r.storeID("mailbox_id")
 	v.MailboxBefore = r.uintText("before", 0)
@@ -94,10 +105,16 @@ func readCopyHeader(r *recordReader) *CopyHeader {
 		v.LogTime = r.timeText("log_time", 1)
 	}
 	v.Change = r.uintText("change", 0)
+	if r.has("first_subject") {
+		if r.holds("kind", "gap") {
+			r.fail("%s is not held here", "first_subject")
+		}
+		v.FirstSubject = r.matching("first_subject", validOriginSubject, "a subject")
+	}
 	return v
 }
 
-var copyHeaderFields = [][2]string{{HeaderMailboxID, "mailbox_id"}, {HeaderMailboxBefore, "before"}, {HeaderLogSeq, "log_seq"}, {HeaderLogID, "log_id"}, {HeaderListSeq, "list_seq"}, {HeaderMessageID, "message_id"}, {HeaderKind, "kind"}, {HeaderLogTime, "log_time"}, {HeaderChange, "change"}}
+var copyHeaderFields = [][2]string{{HeaderMailboxID, "mailbox_id"}, {HeaderMailboxBefore, "before"}, {HeaderLogSeq, "log_seq"}, {HeaderLogID, "log_id"}, {HeaderListSeq, "list_seq"}, {HeaderMessageID, "message_id"}, {HeaderKind, "kind"}, {HeaderLogTime, "log_time"}, {HeaderChange, "change"}, {HeaderFirstSubject, "first_subject"}}
 
 // ParseCopyHeader reads the headers of a stored copy or a gap entry, and refuses a missing, doubled
 // or malformed one, one that the entry does not hold, and a transport header. It takes a kind that
@@ -114,7 +131,7 @@ func (v CopyHeader) Encode() (map[string][]string, error) {
 	if !slices.Contains(copyKindWords, v.Kind) {
 		return nil, fmt.Errorf("native: CopyHeader: %s %q is no word of its list", "kind", v.Kind)
 	}
-	lines := make(map[string][]string, 9)
+	lines := make(map[string][]string, 10)
 	lines[HeaderMailboxID] = []string{v.MailboxID}
 	lines[HeaderMailboxBefore] = []string{strconv.FormatUint(v.MailboxBefore, 10)}
 	if v.Kind != "gap" || v.LogSeq != 0 {
@@ -130,6 +147,9 @@ func (v CopyHeader) Encode() (map[string][]string, error) {
 		lines[HeaderLogTime] = []string{strconv.FormatInt(v.LogTime, 10)}
 	}
 	lines[HeaderChange] = []string{strconv.FormatUint(v.Change, 10)}
+	if v.FirstSubject != "" {
+		lines[HeaderFirstSubject] = []string{v.FirstSubject}
+	}
 	if _, err := ParseCopyHeader(lines); err != nil {
 		return nil, err
 	}

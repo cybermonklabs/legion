@@ -1,0 +1,14 @@
+# nats-copies-first-subject-says-whose-mail: whether a copy is mail for the session goes by the subject under which its message was first stored.
+# package: ./internal/catchup/copies/
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/to_another_session_as_a_limited_member
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -64,7 +64,7 @@
+ 	subject := e.Body.OriginSubject
+ 	first, firstKnown := e.FirstSubject(subject)
+ 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
+-		Subject: subject, Origin: first, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
++		Subject: first, Origin: first, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
+ 		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
+ 	})
+ 	switch verdict.Answer {

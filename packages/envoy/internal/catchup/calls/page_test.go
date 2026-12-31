@@ -548,6 +548,20 @@ func TestHandledElsewhereOfEachCopy(t *testing.T) {
 		require.Equal(t, native.SessionHandledElsewhereYes, page.Copies[1].HandledElsewhere)
 	})
 
+	t.Run("an_instruction_handed_on_under_the_name_of_its_session", func(t *testing.T) {
+		t.Parallel()
+		p := newPage(t)
+		record := recordAt(0)
+		record.OthersPlace = json.RawMessage(`{"seq":8,"log_seq":80}`)
+		instruction := directTo(replacer, 8, 0)
+		instruction.Header.FirstSubject = input
+		p.lists(replacer, record, rowOn(0, 8), ofReplica(instruction))
+		p.request.After = map[string]uint64{replacer: 0}
+		page := p.reads()
+		require.Equal(t, []string{"ses_a 8"}, numbersOf(page))
+		require.Equal(t, native.SessionHandledElsewhereNo, page.Copies[0].HandledElsewhere, "nobody else can have followed it")
+	})
+
 	t.Run("an_instruction_to_a_replaced_session", func(t *testing.T) {
 		t.Parallel()
 		other, err := native.AgentInputSubject("alpha", sleeper, native.AgentInputInstruction)

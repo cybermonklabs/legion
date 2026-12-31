@@ -1,0 +1,23 @@
+# nats-calls-refusal-forgets-who-was-replaced-long-ago: a session cannot refuse the mail of one that it replaced and whose mailbox is finished.
+# package: ./internal/catchup/calls/
+# must fail: TestMailToASessionThatWasReplacedLongAgoIsGivenAndCanBeRefused
+--- a/packages/envoy/internal/catchup/calls/refuse.go
++++ b/packages/envoy/internal/catchup/calls/refuse.go
+@@ -165,7 +165,7 @@
+ 	if err != nil {
+ 		return "", &lists.TryAgain{Why: "the rights of the last list are unread", Err: err}
+ 	}
+-	known, err := c.settings.Keeper.Names(ctx, c.store, own.Session)
++	_, err = c.settings.Keeper.Names(ctx, c.store, own.Session)
+ 	if err != nil {
+ 		return "", err
+ 	}
+@@ -175,7 +175,7 @@
+ 	}
+ 	private, channels := c.settings.Private.Look(ctx, c.conn, c.store)
+ 	return accessOf(copies.Judge(copies.Viewer{
+-		Reader: readerOf(own, scope, known, here), Private: private, Channels: channels, Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
++		Reader: readerOf(own, scope, lists.Names{}, here), Private: private, Channels: channels, Move: valueOf(at.NewestList.CameBy), MayFollow: c.settings.MayFollow,
+ 	}, entry)), nil
+ }
+ 

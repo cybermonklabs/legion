@@ -62,8 +62,9 @@ func Judge(v Viewer, e Entry) Judged {
 
 	projects, known := projectsOf(v, e)
 	subject := e.Body.OriginSubject
+	first, firstKnown := e.FirstSubject(subject)
 	verdict := visible.Judge(v.Reader, v.Private, visible.Copy{
-		Subject: subject, Origin: subject, Text: frameprojects.Read([]byte(e.Body.Body)),
+		Subject: subject, Origin: first, OriginUnknown: !firstKnown, Text: frameprojects.Read([]byte(e.Body.Body)),
 		Projects: projects, ProjectsKnown: known, TopicClosed: v.closes(subject),
 	})
 	switch verdict.Answer {
@@ -94,10 +95,7 @@ func (v Viewer) mentions(keys map[string]string) map[string]string {
 }
 
 func (v Viewer) closes(subject string) bool {
-	to, ofSubagent := contracts.TaskSubagentTopicOwner(subject)
-	if !ofSubagent {
-		to = contracts.SubjectSession(subject)
-	}
+	to := visible.Addressee(subject)
 	if to != "" && (to == v.Reader.Session || slices.Contains(v.Reader.Addressed, to)) {
 		return false
 	}
@@ -111,7 +109,8 @@ func projectsOf(v Viewer, e Entry) (projects []string, known bool) {
 	if e.Header.Kind == native.SessionMailCopyKindTooLarge && e.Body.OriginProject != "" {
 		projects = append(projects, e.Body.OriginProject)
 	}
-	event, slack := strings.CutPrefix(e.Body.OriginSubject, "notifications.slack.")
+	first, _ := e.FirstSubject(e.Body.OriginSubject)
+	event, slack := strings.CutPrefix(first, "notifications.slack.")
 	if !slack {
 		return projects, true
 	}

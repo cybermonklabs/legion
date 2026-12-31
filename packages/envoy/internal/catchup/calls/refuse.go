@@ -195,7 +195,8 @@ func (c *refuseCall) sent(ctx context.Context, own lists.State, entry copies.Ent
 	case err != nil:
 		return publication{}, &lists.TryAgain{Why: "the refused message was not read in the log", Err: err}
 	}
-	project, _, _ := contracts.SubjectProject(got.Value.Subject)
+	first, _ := entry.FirstSubject(got.Value.Subject)
+	project, _, _ := contracts.SubjectProject(first)
 	if entry.Body != nil {
 		project = entry.Body.OriginProject
 	}
