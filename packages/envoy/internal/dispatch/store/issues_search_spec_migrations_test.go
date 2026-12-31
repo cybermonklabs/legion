@@ -308,6 +308,7 @@ func TestTheSpecTriggersFilesKeepTheRightsOfItsFunction(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff-1)
+	phase := time.Now()
 	seedQueueRows(t, store)
 	rights := func() string {
 		t.Helper()
@@ -318,16 +319,20 @@ func TestTheSpecTriggersFilesKeepTheRightsOfItsFunction(t *testing.T) {
 	if !strings.Contains(want, "SECURITY DEFINER") {
 		t.Fatalf("the function runs with its caller's rights before the migration, so nothing is compared:\n%s", want)
 	}
+	phase = storeTemplatePhase(t, "seed-and-read-initial-rights", phase)
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
 	if got := rights(); got != want {
 		t.Errorf("the migration leaves the function as\n%s\nwant its owner, rights, settings and grants unchanged:\n%s", got, want)
 	}
+	phase = storeTemplatePhase(t, "up-file-and-rights", phase)
 	if err := runDownFile(ctx, connectForTest(t, ctx, store), downCommitsInItsDo, readMigrationText(t, downCommitsInItsDo)); err != nil {
 		t.Fatalf("run %s: %v", downCommitsInItsDo, err)
 	}
 	if got := rights(); got != want {
 		t.Errorf("the down file leaves the function as\n%s\nwant its owner, rights, settings and grants unchanged:\n%s", got, want)
 	}
+	phase = storeTemplatePhase(t, "down-file-and-rights", phase)
+	defer func() { storeTemplatePhase(t, "trigger-behavior-comparisons", phase) }()
 
 	builds := func(statements ...string) (built bool) {
 		t.Helper()
@@ -425,6 +430,7 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	t.Parallel()
 	ctx := t.Context()
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff)
+	setup := time.Now()
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Pilot book", "The Tyrrhenian portolan.")
 	holder := holdLock(t, store, "artifact_versions", "row exclusive")
@@ -439,15 +445,31 @@ func TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds(t *test
 	}
 	ran := make(chan error, 1)
 	text := readMigrationText(t, downCommitsInItsDo)
-	go func() { ran <- runDownFile(ctx, conn, downCommitsInItsDo, text) }()
+	var downStart, downEnd time.Time
+	go func() {
+		downStart = time.Now()
+		err := runDownFile(ctx, conn, downCommitsInItsDo, text)
+		downEnd = time.Now()
+		ran <- err
+	}()
+	awaitStart := time.Now()
 	if err, early := awaitBlockedBy(t, store, holder, conn.PgConn().PID(), ran); early {
 		t.Fatalf("rollback answered before waiting for the version writer: %v", err)
 	}
+	insertStart := time.Now()
 	_, writeErr := writer.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select id, 2, 'Soundings off the Dalmatian coast.', '[]' from artifacts where issue_key = $1 and is_primary`, key)
+	insertEnd := time.Now()
 	if err := <-ran; !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("switch answered %v, want lock timeout", err)
 	}
+	received := time.Now()
+	t.Logf("STORE7377_PHASE case=%q phase=seed-and-prepare-writer seconds=%.9f", t.Name(), awaitStart.Sub(setup).Seconds())
+	t.Logf("STORE7377_PHASE case=%q phase=observe-down-file-blocker seconds=%.9f", t.Name(), insertStart.Sub(awaitStart).Seconds())
+	t.Logf("STORE7377_PHASE case=%q phase=insert-version seconds=%.9f", t.Name(), insertEnd.Sub(insertStart).Seconds())
+	t.Logf("STORE7377_PHASE case=%q phase=receive-down-file-result seconds=%.9f", t.Name(), received.Sub(insertEnd).Seconds())
+	t.Logf("STORE7377_PHASE case=%q phase=down-file-until-observed-blocker seconds=%.9f", t.Name(), insertStart.Sub(downStart).Seconds())
+	t.Logf("STORE7377_PHASE case=%q phase=down-file-total seconds=%.9f", t.Name(), downEnd.Sub(downStart).Seconds())
 	if writeErr != nil {
 		t.Fatalf("the switch exhausted another version writer's four-second lock budget: %v", writeErr)
 	}
@@ -788,6 +810,8 @@ func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 			insert := func(t *testing.T, version int) (vector string, reVectors int) {
 				t.Helper()
 				store := openMigratedTestStore(t, version)
+				phase := time.Now()
+				defer func() { storeTemplatePhase(t, fmt.Sprintf("seed-insert-and-compare-%d", version), phase) }()
 				seedCoreWithADefaultAssignee(t, store)
 				key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables for the equinox", "Nothing of note.\n")
 				if test.setup != "" {

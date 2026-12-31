@@ -1454,11 +1454,21 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 // applying the history again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
+	start := time.Now()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
+	start = storeTemplatePhase(t, fmt.Sprintf("get-template-%d", version), start)
 	store := openTemplateCopy(t, admin, template)
 	requireNoOwableIndexStands(t, store, template)
+	storeTemplatePhase(t, "copy-open-and-check-template", start)
 	return store
+}
+
+func storeTemplatePhase(t *testing.T, phase string, start time.Time) time.Time {
+	t.Helper()
+	end := time.Now()
+	t.Logf("STORE7377_PHASE case=%q phase=%s seconds=%.9f", t.Name(), phase, end.Sub(start).Seconds())
+	return end
 }
 
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
@@ -1504,10 +1514,12 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
 		l.mu.Unlock()
+		wait := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d", version), rung.built)
 		if rung.failed {
 			t.Fatalf("the build of the template migrated through version %d failed in the test that started it", version)
 		}
+		storeTemplatePhase(t, fmt.Sprintf("reuse-template-%d", version), wait)
 		return rung.name
 	}
 	rung := &templateRung{version: version, name: name, built: make(chan struct{})}
@@ -1532,12 +1544,14 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	published := false
 	defer func() { l.publish(rung, published) }()
 	from := 0
+	phase := time.Now()
 	statement := "create database " + rung.name + " strategy file_copy"
 	if base != nil {
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d, which the build through version %d starts from", base.version, rung.version), base.built)
 		if base.failed {
 			t.Fatalf("build the template migrated through version %d: the build through version %d, which it starts from, failed", rung.version, base.version)
 		}
+		phase = storeTemplatePhase(t, fmt.Sprintf("wait-for-base-%d", base.version), phase)
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
@@ -1555,11 +1569,13 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
+	phase = storeTemplatePhase(t, "create-and-open-template-database", phase)
 	if base == nil && useBaseline {
 		migrations := l.migrations(t)
 		if _, err := database.applyPending(ctx, migrations, pgmigrate.Through(rung.version)); err != nil {
 			t.Fatalf("migrate the template through version %d from the baseline: %v", rung.version, err)
 		}
+		phase = storeTemplatePhase(t, fmt.Sprintf("baseline-replay-through-%d", rung.version), phase)
 		versions := make([]int64, 0, len(migrations))
 		applied := make([]string, 0, len(migrations))
 		for _, migration := range migrations {
@@ -1574,8 +1590,10 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			where m.version = f.version and m.applied_checksum is distinct from f.applied`, versions, applied); err != nil {
 			t.Fatalf("record applied checksums for the template through version %d: %v", rung.version, err)
 		}
+		phase = storeTemplatePhase(t, "record-template-applied-checksums", phase)
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+		phase = storeTemplatePhase(t, fmt.Sprintf("replay-%d-through-%d", from, rung.version), phase)
 	}
 	if l.atEach != nil {
 		l.atEach(t, database)
@@ -1584,6 +1602,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
 	adminExec(t, admin, "alter database "+rung.name+" with allow_connections false")
+	storeTemplatePhase(t, "seal-template", phase)
 	published = true
 }
 

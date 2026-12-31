@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -68,15 +69,25 @@ func waitForPIDQueuedBehind(t *testing.T, holder pgx.Tx, pid int32) {
 
 func awaitBlockedBy[T any](t *testing.T, s *Store, holder, pid uint32, answered <-chan T) (T, bool) {
 	t.Helper()
+	began := time.Now()
 	elsewhere := s.Pool.Config().ConnConfig.Copy()
 	elsewhere.Database = "postgres"
 	watcher, err := pgx.ConnectConfig(context.Background(), elsewhere)
 	if err != nil {
 		t.Fatalf("connect to the test server's postgres database to watch backend %d: %v", pid, err)
 	}
+	connected := time.Now()
 	defer func() { _ = watcher.Close(context.Background()) }()
 	var answer T
 	var early bool
+	var queries int
+	var queryTime time.Duration
+	if t.Name() == "TestTheSpecTriggersDownFileDoesNotQueueVersionWritersForFiveSeconds" {
+		t.Cleanup(func() {
+			t.Logf("STORE7377_PHASE case=%q phase=connect-lock-observer seconds=%.9f", t.Name(), connected.Sub(began).Seconds())
+			t.Logf("STORE7377_PHASE case=%q phase=lock-observer-queries-%d seconds=%.9f", t.Name(), queries, queryTime.Seconds())
+		})
+	}
 	testwait.Until(t, fmt.Sprintf("backend %d to queue behind a lock backend %d holds, or its call to answer (the backends it last waited on)", pid, holder), func() ([]int32, bool) {
 		select {
 		case answer = <-answered:
@@ -86,10 +97,13 @@ func awaitBlockedBy[T any](t *testing.T, s *Store, holder, pid uint32, answered 
 		}
 		var queued bool
 		var blockers []int32
+		beforeQuery := time.Now()
 		if err := watcher.QueryRow(context.Background(), waitingBehind("$1::integer")+`
 			select exists (select 1 from waiting where pid = $2), pg_blocking_pids($2)`, int32(holder), int32(pid)).Scan(&queued, &blockers); err != nil {
 			t.Fatalf("read whether backend %d is queued behind backend %d: %v", pid, holder, err)
 		}
+		queries++
+		queryTime += time.Since(beforeQuery)
 		return blockers, queued
 	})
 	return answer, early

@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const unpauseKeyFill = `update key_fill_control set paused = false`
@@ -71,6 +72,7 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	t.Parallel()
 	const others = 20261229080211
 	database := openMigratedTestStore(t, others)
+	phase := time.Now()
 	stamped := readNames(t, database.Pool, `select tgrelid::regclass::text from pg_catalog.pg_trigger where tgname = 'zz_row_security_stamp'`)
 	var followers []string
 	for name, table := range RowSecurityClasses {
@@ -112,11 +114,15 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
 		}
 	}
+	phase = storeTemplatePhase(t, "seed-and-check-unstamped-rows", phase)
 	migrateAbove(t, database, others, latestVersion)
+	phase = storeTemplatePhase(t, "migrate-above-fixture-version", phase)
 	changeRow(t, database, unpauseKeyFill)
 	fillRowSecurityKeys(t, database)
+	phase = storeTemplatePhase(t, "fill-row-security-keys", phase)
 	requireRowSecurityExpectedKeys(t, database, tables)
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
 	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.subject_project) from events e join project_access_changes c on c.event_id = e.id
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
+	storeTemplatePhase(t, "check-final-keys", phase)
 }

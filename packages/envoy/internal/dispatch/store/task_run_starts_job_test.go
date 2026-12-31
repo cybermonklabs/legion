@@ -393,15 +393,25 @@ func TestAVersionThatWaitsForTheValueBeforeItIsFilledByTheNextPassOnceThatValueI
 	}
 }
 
+func runStartsTemplatePhase(t *testing.T, phase string, start time.Time) time.Time {
+	t.Helper()
+	end := time.Now()
+	t.Logf("STORE7377_PHASE case=%q phase=%s seconds=%.9f", t.Name(), phase, end.Sub(start).Seconds())
+	return end
+}
+
 func TestALongRunOfVersionsThatWaitForAValueTakesFewSelectionsAndTheDocumentAfterItIsFilled(t *testing.T) {
 	t.Parallel()
 	db := store.OpenLatestMigratedTestStore(t)
+	phase := time.Now()
 	waiting, after := runStartsDoc(1), runStartsDoc(2)
 	filler := seedRunStartsWaitingRun(t, db, waiting)
 	seedRunStartsHistory(t, db, after, []runStartsVersion{runStartsTask("review")})
 	clock := newRunStartsClock(30*time.Second, func(runStartsPosition) time.Duration { return 21 * time.Second })
 	traced, trace := tracedRunStarts(t, db)
+	phase = runStartsTemplatePhase(t, "seed-versions-and-first-pass", phase)
 	fill, statements, err := clock.pass(t, filler, traced, trace, nil)
+	phase = runStartsTemplatePhase(t, "advance-fake-clock-through-pass", phase)
 	first := slices.IndexFunc(statements, runStartsTextRead.sent)
 	if first < 0 {
 		first = len(statements)
@@ -415,6 +425,7 @@ func TestALongRunOfVersionsThatWaitForAValueTakesFewSelectionsAndTheDocumentAfte
 		t.Fatalf("the second pass returned %+v, %v and read %v; want the 21 s version after the run read alone and filled, and no end", fill, err, read)
 	}
 	requireRunStarts(t, db, after, []runStartsVersion{runStartsTask("review")}, nil, "the document after a run of 1,025 versions that wait for a value")
+	runStartsTemplatePhase(t, "check-selections-and-result", phase)
 }
 
 func TestARunOfVersionsThatWaitForAValueWhoseWalkTakesMuchOfAPassOrMoreLetsTheDocumentsAfterItFill(t *testing.T) {
@@ -431,6 +442,7 @@ func TestARunOfVersionsThatWaitForAValueWhoseWalkTakesMuchOfAPassOrMoreLetsTheDo
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			db := store.OpenLatestMigratedTestStore(t)
+			phase := time.Now()
 			filler := seedRunStartsWaitingRun(t, db, runStartsDoc(1))
 			costs := map[string]time.Duration{}
 			for i, read := range row.reads {
@@ -441,15 +453,18 @@ func TestARunOfVersionsThatWaitForAValueWhoseWalkTakesMuchOfAPassOrMoreLetsTheDo
 			clock := newRunStartsClock(30*time.Second, func(position runStartsPosition) time.Duration { return costs[position.artifactID] })
 			clock.selection = row.selection
 			traced, trace := tracedRunStarts(t, db)
+			phase = runStartsTemplatePhase(t, "seed-versions-and-first-pass", phase)
 			var filled []int64
 			for range row.passes {
 				fill, _, _ := clock.pass(t, filler, traced, trace, nil)
 				filled = append(filled, fill.Filled)
 			}
+			phase = runStartsTemplatePhase(t, "advance-fake-clock-through-passes", phase)
 			for _, document := range slices.Sorted(maps.Keys(costs)) {
 				requireRunStarts(t, db, document, []runStartsVersion{runStartsTask("review")}, nil,
 					fmt.Sprintf("after %d passes of 30 s whose selections take %v each, which filled %v versions", row.passes, row.selection, filled))
 			}
+			runStartsTemplatePhase(t, "check-filled-documents", phase)
 		})
 	}
 }
