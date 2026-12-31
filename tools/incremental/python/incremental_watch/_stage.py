@@ -165,7 +165,8 @@ _UNREAD = "nobody looked which variables the command or script of {} names, so n
 # looks for that in its code.
 _BEFORE_IT = "what ran before it in the same process: {}"
 _LEFT_UNSEEN = (
-    "a stage before it in the same process used {}; if C code or a library kept that, nobody saw it"
+    "a stage before it in the same process used {}; if it set something in a library by that,"
+    " a change of that does not start this stage"
 )
 # bun goes up from the project and lists each directory on its way, to see whether one of these is
 # there. If all names counted, what others put beside the project would run the stage again.
