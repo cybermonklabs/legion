@@ -138,7 +138,7 @@ func NodeResolutionOf(ask string) string {
 }
 
 func NodeAnswerJSONOf(ask string) string {
-	return `case when ` + ask + `.node_kind is null then ` + ask + `.answer when ` +
+	return `case when ` + ask + `.node_kind is null then null::jsonb when ` +
 		nodeValueOf(ask, graphstore.TupleAnswerState) + ` = '` + StateAnswered + `' then jsonb_build_object(
 			'user', ` + nodeRelationOf(ask, graphstore.TupleAnsweredBy) + `,
 			'selected', coalesce((` + nodeValueOf(ask, graphstore.TupleSelected) + `)::jsonb, '[]'::jsonb),

@@ -59,7 +59,7 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 		return backfillBlocks(ctx, database, rule)
 	}
 	for _, write := range []func(context.Context, *store.Store) (KindBackfill, error){
-		blocks, backfillBlockRefs, backfillComments, backfillRuns, backfillRunFrames, backfillGoneRuns,
+		blocks, backfillBlockRefs, backfillRuns, backfillRunFrames, backfillGoneRuns,
 		backfillEndedPreventions, backfillRoles, backfillSessions,
 	} {
 		done, err := write(ctx, database)
