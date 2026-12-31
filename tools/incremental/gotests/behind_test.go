@@ -21,6 +21,16 @@ import (
 // These tests are about what stands behind an answer and is no file of the test binary's own packages, and
 // about an edit while the plug-in works.
 
+// lacks ends a test that needs something of the machine that is not there. A check that skips such a test is green and has shown
+// nothing, so where CI is set it is a failure.
+func lacks(t *testing.T, what ...any) {
+	t.Helper()
+	if os.Getenv("CI") != "" {
+		t.Fatal(append([]any{"this check shows nothing here:"}, what...)...)
+	}
+	t.Skip(what...)
+}
+
 // program gives the engine's program. A check that skips each test that needs it is green and has shown nothing, so where CI is
 // set a missing one is a failure. Else somebody runs the tests without having built the engine.
 func program(t *testing.T) string {
@@ -281,7 +291,7 @@ func TestAnAnalysisThatSearchedTheRepositoryRestsOnItsNames(t *testing.T) {
 // the answer changes one of those files.
 func TestTheNamesOfARepositoryRestOnWhatGitReads(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("there is no git here")
+		lacks(t, "there is no git here")
 	}
 	root := project(t)
 	git := func(args ...string) {
@@ -358,7 +368,7 @@ func aged(t *testing.T, root string) {
 // writes into a program. That is no edit, or no analysis would ever hold.
 func TestAskingGitForTheStateOfTheTreeIsNoEdit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("there is no git here")
+		lacks(t, "there is no git here")
 	}
 	root := project(t)
 	git := func(args ...string) {

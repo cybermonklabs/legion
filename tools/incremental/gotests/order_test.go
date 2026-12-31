@@ -377,7 +377,7 @@ func TestC(t *testing.T) { t.Parallel() }
 // go test runs as many packages beside each other as -p says. Here each test waits until those of all five are there.
 func TestAsManyPackagesRunBesideEachOtherAsTheUserSays(t *testing.T) {
 	if runtime.GOMAXPROCS(0) < 5 {
-		t.Skip("the engine opens no more requests at once than there are processors")
+		lacks(t, "the engine opens no more requests at once than there are processors")
 	}
 	files, there := map[string]string{}, t.TempDir()
 	for _, name := range []string{"a", "b", "c", "d", "e"} {

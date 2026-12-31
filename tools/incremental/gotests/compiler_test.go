@@ -60,7 +60,7 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	t.Setenv("GCC_EXEC_PREFIX", filepath.Join(filepath.Dir(string(within)), "..", "..")+"/")
 	libraries, err := exec.Command("ldd", strings.TrimSpace(string(out))).Output()
 	if err != nil {
-		t.Skip("ldd does not list the libraries of cc1:", err)
+		lacks(t, "ldd does not list the libraries of cc1:", err)
 	}
 	library := ""
 	for _, word := range strings.Fields(string(libraries)) {

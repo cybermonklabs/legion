@@ -288,7 +288,7 @@ func TestFS(t *testing.T) {
 	})
 	w.write("go.mod", module+"\nrequire example.com/limits v1.0.0\n")
 	if _, err := os.Stat("/sys/fs/cgroup/memory.max"); err != nil {
-		t.Skip("this container has no such file")
+		lacks(t, "this container has no such file")
 	}
 	w.settled()
 	for _, test := range []string{"TestCount", "TestDirect", "TestRoot", "TestVariable", "TestModule", "TestFS"} {

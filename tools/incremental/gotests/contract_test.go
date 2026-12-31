@@ -85,7 +85,7 @@ func (h *host) program(file, text string) {
 func needsCompiler(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat(realCompiler); err != nil {
-		t.Skip("it needs a C compiler:", err)
+		lacks(t, "it needs a C compiler:", err)
 	}
 }
 
@@ -254,7 +254,7 @@ func needsRights(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.ReadFile(at); err == nil {
-		t.Skip("UNKNOWN: this user can read a file that nobody may read, so nothing about rights shows here")
+		lacks(t, "UNKNOWN: this user can read a file that nobody may read, so nothing about rights shows here")
 	}
 }
 

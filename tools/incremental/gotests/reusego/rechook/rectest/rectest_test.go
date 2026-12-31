@@ -322,7 +322,9 @@ func TestAQuestionAfterASubtestIsInTheLineOfTheTestThatAskedIt(t *testing.T) {
 }
 
 func TestRecordedAskingAfter(t *testing.T) {
-	childOnly(t)
+	if !inChild(t, true) {
+		return
+	}
 	rectest.Start(marks, t)
 	rechook.Saw("place", "before.go:1")
 	rectest.Run(t, "inner", func(t *testing.T) { rechook.Saw("place", "inner.go:1") })
@@ -362,7 +364,9 @@ func TestTheMarksStandWhereTheProcessStartedToLookForTheirDirectory(t *testing.T
 }
 
 func TestRecordedMoving(t *testing.T) {
-	childOnly(t)
+	if !inChild(t, true) {
+		return
+	}
 	if err := os.Chdir("/"); err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +374,9 @@ func TestRecordedMoving(t *testing.T) {
 }
 
 func TestRecordedAsking(t *testing.T) {
-	childOnly(t)
+	if !inChild(t, true) {
+		return
+	}
 	rectest.Start(marks, t)
 	rechook.Saw("place", "asks.go:1")
 	rechook.Saw("text", "")
@@ -378,7 +384,9 @@ func TestRecordedAsking(t *testing.T) {
 }
 
 func TestRecordedAskingBeside(t *testing.T) {
-	childOnly(t)
+	if !inChild(t, true) {
+		return
+	}
 	rectest.Start(marks, t)
 	rechook.Saw("place", "beside.go:1")
 }
@@ -472,15 +480,21 @@ func TestRecordedNames(t *testing.T) {
 	rectest.Run(t, "holds/part", func(t *testing.T) { marks.F(3) })
 }
 
-func childOnly(t *testing.T) {
+// inChild tells whether this is the recording child. Elsewhere the test starts a child that runs it alone and holds it to how that
+// child ends, so a test that fails on purpose, or that moves its process, is no skipped one in a run of the package.
+func inChild(t *testing.T, pass bool) bool {
 	t.Helper()
 	if !isChild() {
-		t.Skip("this test fails on purpose, and only the child that records reads it")
+		child(t, "^"+t.Name()+"$", pass)
+		return false
 	}
+	return true
 }
 
 func TestRecordedCleanup(t *testing.T) {
-	childOnly(t)
+	if !inChild(t, false) {
+		return
+	}
 	rectest.Start(marks, t)
 	t.Cleanup(func() {
 		marks.F(6)
@@ -490,7 +504,9 @@ func TestRecordedCleanup(t *testing.T) {
 }
 
 func TestRecordedFailing(t *testing.T) {
-	childOnly(t)
+	if !inChild(t, false) {
+		return
+	}
 	rectest.Start(marks, t)
 	if rectest.Run(t, "failed", func(t *testing.T) {
 		marks.F(7)
@@ -501,7 +517,9 @@ func TestRecordedFailing(t *testing.T) {
 }
 
 func TestRecordedSkipping(t *testing.T) {
-	childOnly(t)
+	if !inChild(t, false) {
+		return
+	}
 	rectest.Start(marks, t)
 	skips := func(t *testing.T) { t.Skip("a subtest that skips itself") }
 	rectest.Run(t, "skips", skips)
