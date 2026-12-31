@@ -46,6 +46,9 @@ func TestTheSlotsAWriteTakesAreComparedByTheirNumberAlone(t *testing.T) {
 	first := func(slot float64) Change {
 		return Change{Table: table, Op: "INSERT", New: row("slot", slot, "touched", 1.0)}
 	}
+	gone := func(slot float64) Change {
+		return Change{Table: table, Op: "DELETE", Old: row("slot", slot, "touched", 1.0)}
+	}
 	raised := func(slot, before, after float64) Change {
 		return Change{Table: table, Op: "UPDATE", Old: row("slot", slot, "touched", before), New: row("slot", slot, "touched", after)}
 	}
@@ -57,7 +60,8 @@ func TestTheSlotsAWriteTakesAreComparedByTheirNumberAlone(t *testing.T) {
 		{"one slot each, another number", []Change{take(28316, 0)}, []Change{take(11643, 0)}, 0},
 		{"the same slot, taken once more before on the head", []Change{take(3357, 0)}, []Change{take(3357, 1)}, 0},
 		{"a slot that the head is the first to take", []Change{take(28316, 0)}, []Change{first(11643)}, 0},
-		{"a slot that the head deletes", []Change{take(28316, 0)}, []Change{{Table: table, Op: "DELETE", Old: row("slot", 28316.0, "touched", 1.0)}}, 2},
+		{"a slot that the head deletes", []Change{take(28316, 0)}, []Change{gone(28316)}, 2},
+		{"a slot that both delete", []Change{gone(28316)}, []Change{gone(28316)}, 0},
 		{"a slot the head does not take", []Change{take(28316, 0), take(40, 0)}, []Change{take(11643, 0)}, 1},
 		{"a slot the head alone takes", nil, []Change{take(11643, 0)}, 1},
 		{"one slot taken twice on the base and two on the head", []Change{take(28316, 0), take(28316, 1)}, []Change{take(11643, 4), take(40, 0)}, 0},
@@ -443,6 +447,14 @@ func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
 		"with the row's key for row security left to the batch on the head": {
 			base: slices.Concat(made("6", turned(item("x", "OLD", "OLD"), item("x", "OLD", "NEW"))), batch("7", "a", turned(item("x", "OLD", "NEW"), item("x", "NEW", "NEW")))),
 			head: batch("8", "a", turned(item("x", "OLD", "OLD"), item("x", "NEW", "NEW"))), want: []string{ofItems}},
+		"with one write that the base's own transaction makes and the head leaves to the batch": {
+			base: slices.Concat(made("6", turned(item("x", "OLD", "OLD"), item("x", "NEW", "NEW"))), batch("7", "a b", first(3))),
+			head: batch("8", "a b", turned(item("x", "OLD", "OLD"), item("x", "NEW", "NEW")), first(3)), want: []string{ofItems, ofItems}},
+		"in two batches that also undo the write another transaction made between them": {
+			base: slices.Concat(made("6", turned(item("x", "OLD", "OLD"), item("x", "OLD", "NEW"))), batch("7", "a b")),
+			head: slices.Concat(batch("8", "a", turned(item("x", "OLD", "OLD"), item("y", "OLD", "OLD"))), made("9", turned(item("y", "OLD", "OLD"), item("y", "OLD", "NEW"))),
+				batch("10", "b", turned(item("y", "OLD", "NEW"), item("x", "OLD", "OLD")))),
+			want: []string{ofItems, ofItems + " column subject_project at the request's end"}, named: []string{ofItems}},
 		"with a wrong project that another transaction puts right on the head": {
 			base: batch("7", "a", turned(item("x", "OLD", "NEW"), item("x", "NEW", "NEW"))),
 			head: slices.Concat(batch("8", "a", turned(item("x", "OLD", "NEW"), item("x", "WRONG", "NEW"))), made("9", turned(item("x", "WRONG", "NEW"), item("x", "NEW", "NEW")))),
@@ -455,7 +467,11 @@ func TestTheSearchIndexsRowsAreComparedAsItsLastBatchLeavesThem(t *testing.T) {
 			left, leftUndone := run.Fold(shapes, tc.base)
 			right, rightUndone := run.Fold(shapes, tc.head)
 			pairs := run.PairRows(shapes, left, right)
-			namedOnly(t, slices.Concat(run.RowDifferences(pairs), run.ByWrite(shapes, pairs, tc.base, tc.head)), tc.want...)
+			found := run.RowDifferences(pairs)
+			if len(found) > 0 {
+				found = append(found, run.ByWrite(shapes, pairs, tc.base, tc.head)...)
+			}
+			namedOnly(t, found, tc.want...)
 			var named []string
 			for _, one := range run.Passed() {
 				if one.Rule == aSplitBatch.Name && one.ByRequest && one.Request == 0 {
