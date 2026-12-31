@@ -1,6 +1,4 @@
-//go:build testhooks
-
-package rest_test
+package indexretirement
 
 import (
 	"context"
@@ -12,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -61,7 +58,7 @@ func TestTheRetirementLogsItsOwnBoundButNotAnEarlierCancellation(t *testing.T) {
 			t.Cleanup(retiring.Pool.Close)
 			go func() {
 				defer close(done)
-				platform.RunIndexRetirementOnForTest(running, fake, retiring.RetireIndexes, time.Minute, serving)
+				runIndexRetirementOn(running, fake, retiring.RetireIndexes, time.Minute, serving)
 			}()
 			t.Cleanup(func() {
 				cancel()
@@ -79,8 +76,13 @@ func TestTheRetirementLogsItsOwnBoundButNotAnEarlierCancellation(t *testing.T) {
 				}
 			}
 			fake.AwaitArmed(t, "the next retirement try after the real PostgreSQL cancellation", 1)
-			failures := recordedMessages(records, slog.LevelError)
-			if early && len(failures) != 0 || !early && (len(failures) != 1 || failures[0] != platform.IndexRetirementFailedLineForTest) {
+			var failures []string
+			for _, record := range records.Records() {
+				if record.Level == slog.LevelError {
+					failures = append(failures, record.Message)
+				}
+			}
+			if early && len(failures) != 0 || !early && (len(failures) != 1 || failures[0] != indexRetirementFailedLine) {
 				t.Fatalf("early %t: failure lines = %v, want an own-bound failure only", early, failures)
 			}
 			if _, err := holder.Exec(ctx, "rollback"); err != nil {
