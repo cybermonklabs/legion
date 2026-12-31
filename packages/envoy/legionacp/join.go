@@ -149,7 +149,7 @@ const ReasonWatchOnly = "watch_only"
 // off. The code is in the range that JSON-RPC leaves to servers, and other ACP agents use it for errors of
 // their own, so a client knows this error by its reason, not by the code alone.
 const (
-	CodeAdmissionClosed   = -32003
+	CodeAdmissionClosed   = -32002
 	ReasonAdmissionClosed = "admission_closed"
 )
 
