@@ -45,13 +45,15 @@ cleanup() {
   local status=$?
   trap '' INT TERM
   if ! run_passed "$status" && [ -n "$kind_cluster" ]; then
-    kind_k -n legion get pods -o json | jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' \
-      >"$evidence/pods-at-failure.json" 2>"$evidence/pods-at-failure.error.txt" || status=1
-    kind_k -n legion get sandboxes -o json | jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid}, status}]' \
-      >"$evidence/sandboxes-at-failure.json" 2>"$evidence/sandboxes-at-failure.error.txt" || status=1
-    kind_k -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" || status=1
+    kind_k_capture 120 -n legion get pods -o json &&
+      jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' <<<"$kind_sandbox_captured" \
+        >"$evidence/pods-at-failure.json" 2>"$evidence/pods-at-failure.error.txt" || status=1
+    kind_k_capture 120 -n legion get sandboxes -o json &&
+      jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid}, status}]' <<<"$kind_sandbox_captured" \
+        >"$evidence/sandboxes-at-failure.json" 2>"$evidence/sandboxes-at-failure.error.txt" || status=1
+    kind_k_within 120 -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" || status=1
   fi
-  docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
+  kind_sandbox_deadline 60 docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
   if ! kind_sandbox_teardown 0 "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"

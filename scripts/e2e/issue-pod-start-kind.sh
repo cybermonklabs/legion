@@ -45,8 +45,10 @@ void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 
 remove_arm_volumes() {
   [ -n "$arm_volumes" ] || return 0
-  docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
+  if ! kind_sandbox_deadline 600 docker run --rm --name "issue-pod-start-volumes-$$" --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes"; then
+    kind_sandbox_deadline 60 docker rm -f -v "issue-pod-start-volumes-$$" >/dev/null 2>&1 || true
     echo "could not remove $arm_volumes, which the arm's volumes are in; remove it by hand" >&2
+  fi
   arm_volumes=
 }
 
@@ -54,7 +56,7 @@ cleanup() {
   local status=$? ended failed
   trap '' INT TERM
   ended=$(run_status "$status")
-  [ -z "$cluster" ] || docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
+  [ -z "$cluster" ] || kind_sandbox_deadline 60 docker rm -f "$cluster-driver" >/dev/null 2>&1 || true
   if ! kind_sandbox_teardown "$ended" "$arm_evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
     status=1

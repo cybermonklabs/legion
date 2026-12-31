@@ -191,3 +191,7 @@ Each Docker, kind, kubectl and curl command of the functions above runs under `k
 
 `kind_sandbox_on_kind`'s `docker run` has no deadline of this library's: it runs a caller's launch driver for as long as that caller's proof runs.
 `kind_k` has none either.
+
+Each caller's exit cleanup ignores INT and TERM, so a command of it that hung would keep it from the teardown, or from its end, for good.
+So every Docker, kubectl and `sudo` command that an exit cleanup runs, before or after the teardown, runs under `kind_sandbox_deadline`, directly or through `kind_k_within` or `kind_k_capture`:
+60 seconds for each `docker rm`, `docker inspect`, `docker ps`, `docker logs` and `sudo`, 300 for a `kubectl` read of every pod's whole log, 180 for `share-volumes-kind.sh`'s `kubectl delete`, whose own `--timeout` is 120, 120 for `docker rmi` and each other `kubectl` call, and 600 for a container that gives the work directory or the arm's volumes back.

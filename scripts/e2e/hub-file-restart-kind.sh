@@ -39,9 +39,9 @@ cleanup() {
   trap '' INT TERM
   if [ -n "$kind_cluster" ] && [ "$(run_status "$status")" -ne 0 ]; then
     {
-      kind_k -n envoy get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
-      kind_k -n envoy describe pods
-      kind_k -n envoy logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
+      kind_k_within 120 -n envoy get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
+      kind_k_within 120 -n envoy describe pods
+      kind_k_within 120 -n envoy logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
     } >"$evidence/hub-at-failure.txt" 2>&1 || true
   fi
   if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then

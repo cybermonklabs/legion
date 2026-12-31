@@ -28,16 +28,17 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 release_shares() {
-  [ -n "$kind_node" ] && docker inspect "$kind_node" >/dev/null 2>&1 || return 0
+  [ -n "$kind_node" ] && kind_sandbox_deadline 60 docker inspect "$kind_node" >/dev/null 2>&1 || return 0
   if [ "$1" -eq 0 ]; then
-    kind_k delete sandboxes --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 || true
-    kind_k delete pods --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 || true
+    kind_k_within 180 delete sandboxes --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 || true
+    kind_k_within 180 delete pods --all -n legion --wait=true --timeout=120s >/dev/null 2>&1 || true
   fi
   local netns
-  netns=$(docker inspect -f '{{.NetworkSettings.SandboxKey}}' "$kind_node" 2>/dev/null) || return 0
+  kind_sandbox_capture 60 docker inspect -f '{{.NetworkSettings.SandboxKey}}' "$kind_node" 2>/dev/null || return 0
+  netns=$kind_sandbox_captured
   # shellcheck disable=SC2016 # expanded by the namespace's shell
   local shutdown='d=$(mktemp -d) && mount -t sysfs sysfs "$d" && for s in "$d"/fs/nfs/*/shutdown; do [ -e "$s" ] && echo 1 >"$s"; done; umount "$d"; rmdir "$d"'
-  if ! sudo -n nsenter --net="$netns" sh -c "$shutdown" 2>/dev/null; then
+  if ! kind_sandbox_deadline 60 sudo -n nsenter --net="$netns" sh -c "$shutdown" 2>/dev/null; then
     echo "could not shut the node's NFS clients down (no passwordless sudo?); if $kind_node will not stop, run: sudo nsenter --net=$netns sh -c '$shutdown'" >&2
   fi
 }
@@ -46,7 +47,7 @@ cleanup() {
   local status=$? ended
   trap '' INT TERM
   ended=$(run_status "$status")
-  docker rm -f "$cluster-driver" "$cluster-probe" >/dev/null 2>&1 || true
+  kind_sandbox_deadline 60 docker rm -f "$cluster-driver" "$cluster-probe" >/dev/null 2>&1 || true
   release_shares "$ended"
   if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"

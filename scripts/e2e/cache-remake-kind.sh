@@ -44,7 +44,7 @@ cleanup() {
   local status=$? failed
   trap '' INT TERM
   if [ -n "$kind_cluster" ]; then
-    docker rm -f "$kind_cluster-driver" >/dev/null 2>&1 || true
+    kind_sandbox_deadline 60 docker rm -f "$kind_cluster-driver" >/dev/null 2>&1 || true
     if ! kind_sandbox_teardown "$(run_status "$status")" "$arm_evidence" && run_passed "$status"; then
       check="the teardown of kind cluster $kind_cluster"
       status=1

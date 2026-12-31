@@ -44,9 +44,9 @@ cleanup() {
   ended=$(run_status "$status")
   [ -z "$build_pid" ] || kill "$build_pid" 2>/dev/null || true
   for name in "${drivers[@]}"; do
-    docker rm -f -v "$cluster-$name" "$cluster-nats-$name" >/dev/null 2>&1 || true
+    kind_sandbox_deadline 60 docker rm -f -v "$cluster-$name" "$cluster-nats-$name" >/dev/null 2>&1 || true
   done
-  docker rm -f -v "$pg" >/dev/null 2>&1 || true
+  kind_sandbox_deadline 60 docker rm -f -v "$pg" >/dev/null 2>&1 || true
   kind_broker_logs "$evidence/fake-broker.log"
   if ! kind_sandbox_teardown "$ended" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"

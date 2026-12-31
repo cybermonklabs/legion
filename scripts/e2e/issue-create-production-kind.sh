@@ -47,20 +47,24 @@ cleanup() {
   trap '' INT TERM
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     for ns in $kind_broker_pod_namespaces; do
-      kind_k -n "$ns" logs --all-containers --prefix --tail=-1 -l legion.dev/project \
+      kind_k_within 300 -n "$ns" logs --all-containers --prefix --tail=-1 -l legion.dev/project \
         >"$evidence/pod-logs-$ns.txt" 2>&1 || echo "could not read all pod logs of $ns" >&2
     done
   fi
   kind_broker_logs "$evidence/broker.log"
   kind_sandbox_teardown "$status" "$evidence" || status=1
-  if docker inspect "$pg" >/dev/null 2>&1; then
-    docker rm -f -v "$pg" >/dev/null || status=1
+  if kind_sandbox_deadline 60 docker inspect "$pg" >/dev/null 2>&1; then
+    kind_sandbox_deadline 60 docker rm -f -v "$pg" >/dev/null || status=1
+  elif [ "$?" -ne 1 ]; then
+    echo "could not tell whether container $pg remains; remove it with: docker rm -f -v $pg" >&2
+    status=1
   fi
-  if docker run --rm --network none --cpus 1 --memory 256m --user 0:0 -v "$work:$work" "$kind_busybox" \
+  if kind_sandbox_deadline 600 docker run --rm --name "$pg-cleanup" --network none --cpus 1 --memory 256m --user 0:0 -v "$work:$work" "$kind_busybox" \
       chown -R "$(id -u):$(id -g)" "$work" &&
       chmod -R u+rwX "$work" && rm -rf "$work"; then
     :
   else
+    kind_sandbox_deadline 60 docker rm -f -v "$pg-cleanup" >/dev/null 2>&1 || true
     echo "could not remove the run's work directory $work" >&2
     status=1
   fi
