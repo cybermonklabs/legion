@@ -1,5 +1,5 @@
 kind: Added
-body: "The command bar now plans any write its catalogue offers, not only issue changes. Typed judgments choose the route, then fill its path and body from the route's schema: an issue, project or session from the page or the words, another record from those the person may read, a listed value by a choice, a yes or no, a number. The writing model writes only the free text, such as a comment's body. A value the bar cannot settle is asked of the person. Issue changes are planned as before, and a request for an issue change and a comment plans both rows."
+body: "The command bar now plans any write its catalogue offers, not only issue changes. Typed judgments choose the route, then fill its path and body from the route's schema and declaration: an issue, project or session from the page or the words, another record from the list read the route names for it, a person for an email member or one the route names, a listed value by a choice, a yes or no, a number. The writing model writes only the free text, a string with no format, pattern or listed values. A value the bar cannot settle is asked of the person. Issue changes are planned as before, and a request for an issue change and a comment plans both rows."
 time: 2026-12-30T22:51:58Z
 custom:
   Issue: INFRA-1588
