@@ -189,7 +189,7 @@ The label, the decision journal and what the merge bot takes keep their own rule
 The `waits_for` field of a `dispatch: merge window: computed the check-run plan` line names the facts a head waits for.
 A `Not judged` title starts with the pull request that the check covers, the first one Not judged with an unread fact where several pull requests share the head, then names one fact it waits for, a fact of its own before a fact of another pull request, as in `Not judged: #3 waits for its required checks` or `Not judged: #3 waits for whether #1 holds it; the checks of #1 at abcdef0`.
 The line of each pull request in the summary names every fact, unless the summary is longer than its bound of 60,000 bytes (`mergewindow.MaxSummaryBytes`): it is then cut there, so its last lines can be cut short or left out.
-The title shows a changed file's path in double quotes, escaped as Go quotes a string, as in `Not judged: #3 waits for the owners of "docs/" in it`, so a `#` or ` in ` in the path does not read as a pull request; a title longer than GitHub's 255 bytes is cut on whole runes and shows `…`, after the closing quote where a path is cut (`"docs/ticket"… in #30`), and a cut path stops before its first `#`.
+The title escapes a rune that is not printable as Go quotes it, and a title longer than GitHub's 255 bytes is cut on whole runes and shows `…`.
 
 GitHub blocks a pull request that conflicts with the default branch until the conflict is resolved.
 When the window confirms that conflict but still lacks facts about a peer, it can describe the base conflict in the check title.

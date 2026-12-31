@@ -48,10 +48,10 @@ func TestANotJudgedTitleNamesThePullRequestItCovers(t *testing.T) {
 }
 
 // A Not judged title says a fact of its own pull request with "its" where "the" or "'s" goes with
-// the pull request and with "it" elsewhere, quotes the path of an owners fact, keeps the facts of
-// other pull requests and of the repository as their lines say them, and escapes a rune that is not
-// printable; one row for each rule. A gives-way title names its first fact. A title over GitHub's
-// 255 bytes is cut and shows "…".
+// the pull request and with "it" elsewhere, keeps the facts of other pull requests and of the
+// repository as their lines say them, and escapes a rune that is not printable; one row for each
+// rule. A gives-way title names its first fact. A title over GitHub's 255 bytes is cut and shows
+// "…".
 func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -69,13 +69,6 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 		{[]string{"the conflict of #30 with #3"}, "#3 waits for the conflict of #30 with it"},
 		{[]string{"GitHub not read yet"}, "#3 waits for a complete read of GitHub"},
 		{[]string{"the merge queue of acme/widgets"}, "#3 waits for the merge queue of acme/widgets"},
-		{[]string{"the owners of docs/ in #3"}, `#3 waits for the owners of "docs/" in it`},
-		{[]string{"the owners of docs/notes in #30/guide.md in #3"}, `#3 waits for the owners of "docs/notes in #30/guide.md" in it`},
-		{[]string{"the owners of docs/of #3 notes/x in #30"}, `#3 waits for the owners of "docs/of #3 notes/x" in #30`},
-		{[]string{"the owners of docs/line#3/\n修正\t\r\u0085.go in #30"}, `#3 waits for the owners of "docs/line#3/\n修正\t\r\u0085.go" in #30`},
-		{[]string{`the owners of docs/a\nb.go in #30`}, `#3 waits for the owners of "docs/a\\nb.go" in #30`},
-		{[]string{"the owners of docs/\xff.go in #30"}, `#3 waits for the owners of "docs/\xff.go" in #30`},
-		{[]string{`the owners of docs/say "hi" in #3.md in #30`}, `#3 waits for the owners of "docs/say \"hi\" in #3.md" in #30`},
 		{[]string{"the delivery rank of the Dispatch issue of #3 (board\u2028read)"}, `#3 waits for the delivery rank of its Dispatch issue (board\u2028read)`},
 		{[]string{"the notes of x#3x"}, "#3 waits for the notes of x#3x"},
 		{[]string{"the note of #3'something"}, "#3 waits for the note of #3'something"},
@@ -95,31 +88,18 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 			t.Fatalf("the title = %q, want %q", got, want)
 		}
 	})
-	t.Run("a long fact is cut to the title's bound", func(t *testing.T) {
-		t.Parallel()
-		verdicts := []PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{"the owners of " + strings.Repeat("a/", 200) + " in #3"}}}
-		got := headTitle(verdicts, "main", nil)
-		if len(got) > maxTitleBytes || !strings.HasPrefix(got, notJudgedPrefix+`#3 waits for the owners of "a/a/`) || !strings.HasSuffix(got, `"… in it`) {
-			t.Fatalf("the title = %q (%d bytes), want the start of the path and %q within %d bytes", got, len(got), `"… in it`, maxTitleBytes)
-		}
-	})
 	t.Run("a title takes every byte up to GitHub's 255", func(t *testing.T) {
 		t.Parallel()
 		title := func(fact string) string {
 			return headTitle([]PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{fact}}}, "main", nil)
 		}
-		fits := strings.Repeat("a", 207)
-		if got, want := title("the owners of "+fits+" in #30"), notJudgedPrefix+`#3 waits for the owners of "`+fits+`" in #30`; got != want || len(got) != 255 {
+		lead := notJudgedPrefix + "#3 waits for the merge queue of "
+		fits := strings.Repeat("a", maxTitleBytes-len(lead))
+		if got, want := title("the merge queue of "+fits), lead+fits; got != want || len(got) != maxTitleBytes {
 			t.Errorf("a title of 255 bytes = %q (%d bytes), want it whole", got, len(got))
 		}
-		if got := title("the owners of " + strings.Repeat("a", 300) + " in #30"); len(got) != 255 || !strings.HasSuffix(got, `a"… in #30`) {
-			t.Errorf("a long title = %q (%d bytes), want 255 bytes ending %q", got, len(got), `a"… in #30`)
-		}
-		if got := title("the owners of " + strings.Repeat("a", 300) + " in #1234567890123"); len(got) != 255 || !strings.HasSuffix(got, `a"… in #1234567890123`) {
-			t.Errorf("a long title = %q (%d bytes), want 255 bytes ending %q", got, len(got), `a"… in #1234567890123`)
-		}
-		if got, want := title("the owners of docs/"+strings.Repeat("a", 202)+"\t in #3"), notJudgedPrefix+`#3 waits for the owners of "docs/`+strings.Repeat("a", 200)+`"… in it`; got != want {
-			t.Errorf("a title over 255 bytes only once escaped = %q (%d bytes), want %q", got, len(got), want)
+		if got := title("the merge queue of " + fits + "b"); len(got) != maxTitleBytes || !strings.HasSuffix(got, "a…") {
+			t.Errorf("a title of 256 bytes = %q (%d bytes), want 255 bytes ending %q", got, len(got), "a…")
 		}
 		if got, want := title("the delivery rank of the Dispatch issue of #3 ("+strings.Repeat("a", 185)+"\u2028more)"), notJudgedPrefix+"#3 waits for the delivery rank of its Dispatch issue ("+strings.Repeat("a", 185)+"…"; got != want {
 			t.Errorf("a cut before an escape that does not fit = %q, want %q", got, want)
@@ -151,55 +131,12 @@ func TestATitleSaysTheFactsOfItsPullRequestAsIts(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a cut keeps the pull request a fact names whole", func(t *testing.T) {
-		t.Parallel()
-		prefix := notJudgedPrefix + `#3 waits for the owners of "`
-		end := `"… in #30`
-		check := func(fact string) {
-			got := headTitle([]PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{fact}}}, "main", nil)
-			path := strings.TrimSuffix(strings.TrimPrefix(got, prefix), end)
-			if len(got) > maxTitleBytes || !utf8.ValidString(got) || !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, end) || strings.Contains(path, "#") {
-				t.Errorf("the title = %q (%d bytes), want it within %d bytes, valid UTF-8, ending %q, with no # in the part of the path it keeps", got, len(got), maxTitleBytes, end)
-			}
-		}
-		for _, after := range []string{"/", " notes/", ", "} {
-			mid, cutAt := " in #32"+after, maxTitleBytes-len(end)-len(prefix)
-			for n := cutAt - len(mid) - 2; n <= cutAt+1; n++ {
-				check("the owners of " + strings.Repeat("a", n) + mid + "guide.md in #30")
-			}
-		}
-		for _, pad := range []string{"", "a"} {
-			check("the owners of " + pad + strings.Repeat("é", 200) + " in #30")
-		}
-	})
-	t.Run("a cut path keeps its start up to its first # and whole escapes", func(t *testing.T) {
-		t.Parallel()
-		long := strings.Repeat("a", 220)
-		for _, row := range []struct {
-			number int
-			fact   string
-			want   string
-		}{
-			{3, "the owners of docs/ticket#32-" + long + ".md in #30", `#3 waits for the owners of "docs/ticket"… in #30`},
-			{3, "the owners of docs/ticket… in #30", `#3 waits for the owners of "docs/ticket…" in #30`},
-			{30, "the owners of docs/ticket#32-" + long + ".md in #30", `#30 waits for the owners of "docs/ticket"… in it`},
-			{3, "the owners of " + strings.Repeat("\n", 12) + long + " in #30", `#3 waits for the owners of "` + strings.Repeat(`\n`, 12) + strings.Repeat("a", 180) + `"… in #30`},
-			{3, "the owners of " + strings.Repeat("a", 203) + "\n" + long + " in #30", `#3 waits for the owners of "` + strings.Repeat("a", 203) + `"… in #30`},
-			{3, "the owners of " + strings.Repeat("a", 203) + `"` + long + " in #30", `#3 waits for the owners of "` + strings.Repeat("a", 203) + `"… in #30`},
-		} {
-			got := headTitle([]PullRequestVerdict{{Number: row.number, Kind: NotJudged, Unread: []string{row.fact}}}, "main", nil)
-			if want := notJudgedPrefix + row.want; got != want || len(got) > maxTitleBytes {
-				t.Errorf("the title = %q (%d bytes), want %q", got, len(got), want)
-			}
-		}
-	})
 }
 
 // A Not judged title names the pull request whose hold its fact decides where a judgement recorded
 // one (PullRequestVerdict.Asked), after "waits for ": "it" where the titled pull request's own
 // judgement recorded it, and the pull request whose judgement did where another pull request at
-// the head brought the fact. A path keeps its quotes after those words, and a fact no judgement
-// recorded names no holder.
+// the head brought the fact. A fact no judgement recorded names no holder.
 func TestATitleNamesThePullRequestWhoseHoldItsFactDecides(t *testing.T) {
 	t.Parallel()
 	const checks = "the checks of #1 at abcdef0"
@@ -218,8 +155,6 @@ func TestATitleNamesThePullRequestWhoseHoldItsFactDecides(t *testing.T) {
 			{Number: 3, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{checks: 2}},
 			{Number: 4, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{checks: 1}},
 		}, "#3 waits for whether #2 holds it; the checks of #1 at abcdef0"},
-		{"a path", []PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{"the owners of src/#9.txt in #2"}, Asked: map[string]int{"the owners of src/#9.txt in #2": 2}}},
-			`#3 waits for whether #2 holds it; the owners of "src/#9.txt" in #2`},
 		{"a fact no judgement recorded", []PullRequestVerdict{{Number: 3, Kind: NotJudged, Unread: []string{checks}, Asked: map[string]int{"the reviews of #1": 1}}},
 			"#3 waits for the checks of #1 at abcdef0"},
 	} {

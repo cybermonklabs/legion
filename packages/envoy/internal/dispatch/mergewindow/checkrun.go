@@ -128,12 +128,6 @@ func holderWords(verdicts []PullRequestVerdict, v PullRequestVerdict, fact strin
 
 func pullAt(fact string, n int) int {
 	ref := "#" + strconv.Itoa(n)
-	if _, owner, owners := ownersPath(fact); owners {
-		if owner == ref {
-			return len(fact) - len(ref)
-		}
-		return -1
-	}
 	for from := 0; ; {
 		k := strings.Index(fact[from:], " "+ref)
 		if k < 0 {
@@ -169,41 +163,19 @@ func factAbout(fact string, n int) string {
 }
 
 func fitTitle(lead, fact string) string {
-	if path, ref, owners := ownersPath(fact); owners {
-		head, tail := lead+ownersOf+`"`, ownersIn+ref
-		if whole, fits := keepShown(path, maxTitleBytes-len(head)-len(`"`)-len(tail), quotedSegment, false); fits {
-			return head + whole + `"` + tail
-		}
-		cut, _ := keepShown(path, maxTitleBytes-len(head)-len(`"…`)-len(tail), quotedSegment, true)
-		return head + cut + `"…` + tail
-	}
-	if whole, fits := keepShown(fact, maxTitleBytes-len(lead), titleSegment, false); fits {
+	if whole, fits := keepShown(fact, maxTitleBytes-len(lead)); fits {
 		return lead + whole
 	}
-	cut, _ := keepShown(fact, maxTitleBytes-len(lead)-len("…"), titleSegment, false)
+	cut, _ := keepShown(fact, maxTitleBytes-len(lead)-len("…"))
 	return strings.TrimRight(lead+cut, " ") + "…"
 }
 
-const (
-	ownersOf = "the owners of "
-	ownersIn = " in "
-)
-
-func ownersPath(fact string) (path, ref string, owners bool) {
-	rest, owners := strings.CutPrefix(fact, ownersOf)
-	at := strings.LastIndex(rest, ownersIn)
-	if !owners || at < 0 {
-		return "", "", false
-	}
-	return rest[:at], rest[at+len(ownersIn):], true
-}
-
-func keepShown(s string, budget int, show func(string) string, stopAtHash bool) (string, bool) {
+func keepShown(s string, budget int) (string, bool) {
 	var kept strings.Builder
 	for s != "" {
 		_, size := utf8.DecodeRuneInString(s)
-		shown := show(s[:size])
-		if stopAtHash && s[0] == '#' || kept.Len()+len(shown) > budget {
+		shown := titleSegment(s[:size])
+		if kept.Len()+len(shown) > budget {
 			return kept.String(), false
 		}
 		kept.WriteString(shown)
@@ -218,11 +190,6 @@ func titleSegment(segment string) string {
 		return string(r)
 	}
 	quoted := strconv.QuoteRune(r)
-	return quoted[1 : len(quoted)-1]
-}
-
-func quotedSegment(segment string) string {
-	quoted := strconv.Quote(segment)
 	return quoted[1 : len(quoted)-1]
 }
 
