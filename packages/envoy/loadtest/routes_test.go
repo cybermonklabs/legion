@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -115,6 +117,36 @@ func TestALaterPageRowDrawsEachPageAfterTheFirst(t *testing.T) {
 	}
 	if err := checkRouteMixSeed(mix, &loopSeed{}); err == nil || !strings.Contains(err.Error(), "{later_page}") {
 		t.Errorf("a loop seed with a row of later pages: %v, want a refusal that names the placeholder", err)
+	}
+}
+
+func TestAStepCountsTheLaterPagesOfTheMixesItSendsAlone(t *testing.T) {
+	t.Parallel()
+	mix, err := loadRouteMix("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		requests float64
+		refused  bool
+	}{
+		{"a replay, or a step of writes", 0, false},
+		{"a step that sends the mix", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				reads.Add(1)
+				_, _ = io.WriteString(w, `{"items":[],"total":200}`)
+			}))
+			defer srv.Close()
+			st := &step{pops: []*population{{requests: tc.requests, routes: mix, sf: seedFile{Issues: []seedIssue{{Key: "LGA-1", Project: "LGA"}}}}}}
+			err := st.readLaterPages(t.Context(), newAPI(srv.URL, "token", 1))
+			if refused := err != nil; refused != tc.refused || (reads.Load() > 0) != tc.refused {
+				t.Errorf("a seed whose lists all fit one page: %d reads and %v, want a refusal: %t", reads.Load(), err, tc.refused)
+			}
+		})
 	}
 }
 

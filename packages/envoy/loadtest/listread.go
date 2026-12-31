@@ -155,6 +155,18 @@ func (m routeMix) readLaterPages(ctx context.Context, a *api, issues []seedIssue
 	return nil
 }
 
+func (st *step) readLaterPages(ctx context.Context, a *api) error {
+	for _, p := range st.pops {
+		if p.requests <= 0 {
+			continue
+		}
+		if err := p.routes.readLaterPages(ctx, a, p.sf.Issues); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type documentText struct {
 	Markdown string `json:"markdown"`
 	Token    string `json:"token"`
