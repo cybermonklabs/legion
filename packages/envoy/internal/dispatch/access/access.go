@@ -290,17 +290,15 @@ func PersonClause(loginExpr, viewerParam string) string {
 // is public, the open viewer sees each one, no pair is of a private project, and a viewer that is
 // not open reads a session by its pairs alone, as before (R9).
 //
-// session_projects places every session in the projects it acted in only once the backfill a later
-// slice adds has written session_projects_filled's row: migration
-// 20261116081157_session_projects_proven empties both tables, and the backfill's reset does again
-// in a deployment that may already hold a private project, then refills the pairs one by one.
-// Until the row is written a session of a private project may have no row placing it there, or
-// have its pair in a project the viewer sees back before its pair in one the viewer does not, so
-// while any project is private no arm passes a session but the viewer's own: the open arm and the
-// arm of a viewer that is not open alike (migration 20261121165416_session_clause_filled). The
-// marker's read names no column of the row it tests, so a statement makes it once (an InitPlan),
-// and only for a viewer of a deployment that holds a private project that the statement's own SQL
-// does not answer.
+// Triggers write a session_projects pair for each project in which an act names the session,
+// whether or not a credential proved the session. An unproved act in a private project can hide
+// the session from a viewer that does not see the project; one in a public project can show the
+// session only where it has no pair in a private project that the viewer does not see. The row of
+// session_projects_filled says that the pairs of the acts on issues before those triggers are
+// written too. Without that row a session of a private project may have no pair there, so while any
+// project is private no arm passes a session but the viewer's own. The marker's read names no
+// column of the row it tests, so a statement makes it once (an InitPlan), and only for a viewer of
+// a deployment that holds a private project that the statement's own SQL does not answer.
 //
 // The server's viewer, the viewer's own session and an open viewer of a deployment that holds no
 // private project are answered in the statement's own SQL, so those rows call nothing and read
@@ -407,8 +405,7 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 //     whatever else it did; another person's credential acting in it ties it to them, which the
 //     live view's re-ask before the replay and before each batch of frames reads.
 //   - An open viewer, while a project is private, is relayed a session that wrote in no project
-//     the viewer does not see, once the later slice's backfill has filled the pairs
-//     (session_projects_filled). Where the listener record lists the session's credential's
+//     the viewer does not see, once session_projects_filled holds its row. Where the listener record lists the session's credential's
 //     projects, each must be one the viewer sees ([] included), and the session must have written
 //     in a project or list one. That list is the whole rule for such a session: a full member's
 //     credential reads a private project only where its list names it (CredentialCovers), and

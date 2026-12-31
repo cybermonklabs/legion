@@ -79,10 +79,10 @@ func pairsCostMigrate(t *testing.T, rig *testserver.PrivateProjectRig, issue str
 		began := time.Now()
 		if _, err := tx.Exec(ctx, "set local statement_timeout = 0;"+text[:cut]); err != nil {
 			tx.Rollback(ctx)
-			t.Logf("PAIRS try %d: the triggers after %v: %v", try, time.Since(began), err)
-			if try == 20 {
-				t.Fatal("no lock")
+			if try == 200 {
+				t.Fatalf("no lock: %v", err)
 			}
+			time.Sleep(200 * time.Millisecond)
 			continue
 		}
 		triggers := time.Since(began)

@@ -77,6 +77,7 @@ go_test(
         "session_moves_routes_test.go",
         "session_moves_test.go",
         "session_person_test.go",
+        "session_projects_test.go",
         "session_use_packet_helpers_test.go",
         "session_use_request_test.go",
         "session_use_test.go",

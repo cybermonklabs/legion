@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -53,14 +54,13 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 					drop function issue_sessions_session_projects_inserted() cascade;
 					drop function events_session_projects_inserted() cascade;
 					delete from session_projects;
-					delete from session_projects_filled`)
+					delete from session_projects_filled;
+					delete from schema_migrations where version = `+strconv.Itoa(sessionProjectsVersion))
 			},
 			after: func(t *testing.T, database *store.Store) {
-				text, err := store.MigrationText(sessionProjectsVersion)
-				if err != nil {
-					t.Fatal(err)
+				if applied, err := database.MigrateVersions(t.Context(), nil, []int{sessionProjectsVersion}); err != nil || len(applied) != 1 {
+					t.Fatalf("the migration applied %v: %v", applied, err)
 				}
-				apitest.SeedExec(t, database, "the migration", text)
 			},
 		},
 	} {
@@ -86,8 +86,8 @@ func TestAMemberOffAPrivateProjectSeesTheAgentsOfOtherProjectsAlone(t *testing.T
 			issues := map[string]string{public: rig.Issue(t, public, "Public work", nil), private: rig.Issue(t, private, "Private work", nil)}
 			for _, agent := range records.agents {
 				token := "token-of-" + agent.session
-				proved := apitest.LiveNamedToken(rig.Caller.Jkt)
-				proved.Session, proved.Person, proved.Projects = agent.session, agentsPerson, []string{public, private}
+				proved := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+				proved.Session, proved.Person = agent.session, agentsPerson
 				rig.Broker.Says(token, proved)
 				for _, project := range agent.issues {
 					apitest.RequireTaken(t, agent.session+"'s comment in "+project,

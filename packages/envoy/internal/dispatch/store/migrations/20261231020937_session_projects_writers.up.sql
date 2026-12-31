@@ -3,11 +3,13 @@
 -- packages/envoy/ARCHITECTURE.md gives the rules of session_projects. This migration writes it, and
 -- then the row of session_projects_filled that lets the readers use it.
 --
--- Locks. create trigger takes SHARE ROW EXCLUSIVE on events and then on issue_sessions, the order in
--- which an append takes them, and holds both to the commit, so appends wait for the fill.
+-- Locks. create trigger takes SHARE ROW EXCLUSIVE on events and on issue_sessions. An append locks
+-- both too, so the first statement takes them at once, and the runner tries again after a refusal.
+-- Appends wait from there to the commit.
 --
 -- The way back is an image rollback alone: the release before writes neither table.
 set local lock_timeout = '500ms';
+lock table public.events, public.issue_sessions in share row exclusive mode nowait;
 
 create function public.events_session_projects_inserted() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
