@@ -486,7 +486,11 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 	if len(dismissals.read) > 0 {
 		owners = store.LockOwners
 	}
-	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, owners)
+	scope := namedRowsScope
+	if scope.credential, err = core.CredentialArgumentIn(ctx); err != nil {
+		return 0, nil, err
+	}
+	held, roots, err := lockMarkThreads(ctx, tx, actor, login, threads, dismissals.dismiss.roots, scope.credential, owners)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -508,7 +512,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 			continue
 		}
 		changed, newlyDismissed, announced, err := s.dismissInboxThreadsIn(ctx, tx, actor,
-			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, namedRowsScope)
+			inboxDismissPlanOf(inboxDismissRequest{Restore: pass.restore}), pass.rows, scope)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -550,7 +554,7 @@ func (s *Server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 }
 
 func lockMarkThreads(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, login string, threads, roots []string, credential []byte,
 	owners func(context.Context, pgx.Tx, ...store.Owner) error,
 ) (markHeld, []string, error) {
 	read := newInboxReadThreads()
@@ -560,7 +564,7 @@ func lockMarkThreads(
 		}
 	}
 	if len(roots) > 0 {
-		if err := readInboxAgentRows(ctx, tx, &read, inboxDismissAgentByID, append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots)); err != nil {
+		if err := readInboxAgentRows(ctx, tx, &read, inboxDismissAgentByID, append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, credential)); err != nil {
 			return nil, nil, err
 		}
 	}

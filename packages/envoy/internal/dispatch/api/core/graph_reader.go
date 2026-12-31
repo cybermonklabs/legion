@@ -72,7 +72,12 @@ func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 }
 
 func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, ok := AdmittedCallerOf(r)
+	return CredentialArgumentIn(r.Context())
+}
+
+// CredentialArgumentIn is access.CredentialArgument of the caller that the request of ctx admitted.
+func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return nil, ErrNoAdmittedCaller
 	}

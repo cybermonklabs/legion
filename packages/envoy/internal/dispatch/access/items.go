@@ -61,7 +61,8 @@ func ItemClause(alias, viewerParam string) string {
 			and `+DocumentClause("owner_document", viewerParam)+` offset 0) end)`)
 }
 
-func messagePartiesSQL(idExpr string) string {
+// MessagePartiesSQL is the parties by which DirectMessageClause passes the direct message idExpr.
+func MessagePartiesSQL(idExpr string) string {
 	return `(select case when coalesce(cardinality(message_node.parties), 0) = 0
 				or not (select exists (select 1 from public.projects where visibility = 'private'))
 			then message_node.parties
@@ -117,7 +118,7 @@ func writingSession(actor string) string {
 // addressed to, which goes on working with what it was sent, and the one that wrote the message. An agent that began a
 // conversation with a hidden one is neither for its answers, and does not read them.
 func DirectMessageClause(idExpr, viewerParam string) string {
-	return partiesClause(messagePartiesSQL(idExpr), viewerParam)
+	return partiesClause(MessagePartiesSQL(idExpr), viewerParam)
 }
 
 func partiesClause(parties, viewerParam string) string {
@@ -125,7 +126,7 @@ func partiesClause(parties, viewerParam string) string {
 }
 
 func directPostPartiesSQL(idExpr string) string {
-	return `coalesce(` + messagePartiesSQL(idExpr) + `, (select comment_node.parties from graph_nodes comment_node
+	return `coalesce(` + MessagePartiesSQL(idExpr) + `, (select comment_node.parties from graph_nodes comment_node
 		where comment_node.kind = 'comment' and comment_node.id = ` + idExpr + `)::text[])`
 }
 

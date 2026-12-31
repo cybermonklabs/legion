@@ -336,7 +336,8 @@ func (s *Server) PrepareStoredMessage(
 				messageID, *input.SendRequestKey)
 		}
 		if marksAgentRead {
-			b.Queue("mark the writer's Agent thread read", ownAgentReplyMarksRead, login, actor.ID, nil, root)
+			statement, args := HeldStatement(ctx, ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, login, actor.ID, nil, root)
+			b.Queue("mark the writer's Agent thread read", statement, args...)
 		}
 		if err := indexWrite(b); err != nil {
 			return err
@@ -481,7 +482,7 @@ var ErrReplyParentOutsideConversation = Errorf(apicode.MessageInput, "in_reply_t
 // RefuseUnreadDirectMessage answers hidden where the admitted caller may not read the direct message id. While no project is
 // private, everybody may who reaches the question.
 func RefuseUnreadDirectMessage(ctx context.Context, q Queryer, id string, hidden error) error {
-	credential, err := callerCredential(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return err
 	}
@@ -726,7 +727,7 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if len(seedIDs) == 0 {
 		return chains, nil, nil
 	}
-	credential, err := callerCredential(ctx)
+	credential, err := CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
