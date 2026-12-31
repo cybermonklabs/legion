@@ -117,6 +117,13 @@ type typedReason struct {
 func (e *typedReason) Error() string { return e.reason }
 func (e *typedReason) Unwrap() error { return e.err }
 
+func withheldIntegrity(prefix string, err error) error {
+	if !errors.Is(err, codegraphbases.ErrObjectIntegrity) {
+		return err
+	}
+	return &typedReason{reason: prefix + "the index or an object it lists failed verification", err: err}
+}
+
 func installParent(ctx context.Context, store parentStore, req Request, scratch, engineStore string) (*codegraphbases.RunParent, []string, int64, error) {
 	indexName, err := codegraphbases.IndexObjectName(req.Repo, req.RepositoryID, req.Engine.Hash)
 	if err != nil {
