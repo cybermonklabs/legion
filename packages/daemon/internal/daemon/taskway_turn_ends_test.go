@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ type savedEnd struct {
 type endRecorder struct {
 	mu    sync.Mutex
 	saved []savedEnd
+	asked map[string]string
 	err   error
 	again bool
 }
@@ -39,6 +41,27 @@ func (r *endRecorder) SaveTurnEnd(_ context.Context, token claim.Token, ended sh
 	}
 	r.saved = append(r.saved, savedEnd{token, ended, at})
 	return !r.again, nil
+}
+
+func (r *endRecorder) TurnEndOf(_ context.Context, session, turn string) (shimwire.LauncherTurnEnd, bool, error) {
+	for _, saved := range slices.Backward(r.ends()) {
+		if saved.ended.Session == session && (turn == "" || saved.ended.End.Turn == turn) {
+			return saved.ended.End, true, nil
+		}
+	}
+	return shimwire.LauncherTurnEnd{}, false, nil
+}
+
+func (r *endRecorder) AskedForReport(_ context.Context, launch claim.TaskLaunch, turn string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.asked == nil {
+		r.asked = map[string]string{}
+	}
+	if _, asked := r.asked[launch.Attempt]; !asked {
+		r.asked[launch.Attempt] = turn
+	}
+	return r.asked[launch.Attempt] == turn, nil
 }
 
 func (r *endRecorder) ends() []savedEnd {

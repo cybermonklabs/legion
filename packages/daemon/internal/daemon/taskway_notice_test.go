@@ -22,11 +22,19 @@ type taskNoticeRig struct {
 	notices   *taskwayNotices
 	token     claim.Token
 	sent      []notify.Message
+	sendFails error
 	authority *startTaskAuthority
 	at        time.Time
 	told      []string
 	early     int
 	workflow  *workflowRuntime
+
+	ends      *endRecorder
+	away      bool
+	board     dispatch.WorkflowSnapshot
+	unread    error
+	snapshots int
+	architect map[string]string
 }
 
 func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWorkHold, error),
@@ -37,19 +45,46 @@ func newTaskNoticeRig(t *testing.T, hold func(context.Context, string) (taskWork
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry := taskway.NewRegistry()
-	registry.Ordered(token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
 	rig := &taskNoticeRig{token: token, authority: &startTaskAuthority{eligible: true},
-		at: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)}
+		at: time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC), ends: &endRecorder{}, architect: map[string]string{}}
 	if rows == nil {
 		rows = []store.SavedTaskLaunch{startTaskLaunchRow(token, startTaskSession, startTaskGeneration)}
 	}
-	rig.notices = newTaskwayNotices(registry, taskway.NewAgents(), startTaskLaunches{rows: rows}, rig.authority, hold,
-		func(_ context.Context, msg notify.Message) error {
-			rig.sent = append(rig.sent, msg)
-			return nil
-		}, "S1", func() time.Time { return rig.at }, quietLogger())
+	rig.board = dispatch.WorkflowSnapshot{Issue: startTaskIssue, Open: true, People: &dispatch.WorkflowPeople{}}
+	for _, row := range rows {
+		rig.board.Attempts = append(rig.board.Attempts, dispatch.WorkflowAttempt{ID: row.Attempt, TaskKey: row.Task, TeamRun: row.TeamRun,
+			Current: true, Launches: []dispatch.WorkflowLaunch{{Number: row.Launch, Session: row.Session}}})
+	}
+	rig.newDaemon(startTaskLaunches{rows: rows}, hold)
 	return rig
+}
+
+func (r *taskNoticeRig) newDaemon(launches taskwayLaunchReader, hold func(context.Context, string) (taskWorkHold, error)) {
+	registry, agents := taskway.NewRegistry(), taskway.NewAgents()
+	registry.Ordered(r.token, taskway.Run{Generation: startTaskGeneration, PodUID: "pod-8"})
+	r.notices = newTaskwayNotices(registry, agents, launches, r.authority, hold,
+		func(_ context.Context, msg notify.Message) error {
+			if r.sendFails == nil {
+				r.sent = append(r.sent, msg)
+			}
+			return r.sendFails
+		}, idleAgents{
+			connection: func(token claim.Token) (uint64, bool) {
+				state, _ := agents.State(token)
+				return state.Connection, !r.away
+			},
+			ends: r.ends,
+			snapshot: func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+				r.snapshots++
+				return r.board, r.unread
+			},
+			tellArchitect: func(_ context.Context, _, key, reason string) error {
+				if _, told := r.architect[key]; !told {
+					r.architect[key] = reason
+				}
+				return nil
+			},
+		}, "S1", func() time.Time { return r.at }, quietLogger())
 }
 
 func newNoticeRigOf(t *testing.T) *taskNoticeRig {
@@ -58,10 +93,6 @@ func newNoticeRigOf(t *testing.T) *taskNoticeRig {
 }
 
 func (r *taskNoticeRig) pass() { r.notices.pass(context.Background()) }
-
-func (r *taskNoticeRig) wantsTask(wants bool) {
-	r.notices.agents.Took(r.token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: wants})
-}
 
 func (r *taskNoticeRig) passes(d time.Duration) {
 	for until := r.at.Add(d); r.at.Before(until); r.at = r.at.Add(taskNoticePace) {
@@ -216,15 +247,22 @@ func (a answeringAuthority) TaskLaunchText(ctx context.Context, launch claim.Tas
 	return a.startTaskAuthority.TaskLaunchText(ctx, launch, session, proof)
 }
 
-func TestAnAgentThatStartsItsTaskWhileTheDaemonAsksGetsNoMessage(t *testing.T) {
+func TestAnAgentThatBeginsATurnWhileTheDaemonAsksDispatchIsNotIdle(t *testing.T) {
 	t.Parallel()
 	rig := newNoticeRigOf(t)
 	rig.authority.textRead = true
-	rig.wantsTask(true)
-	rig.notices.authority = answeringAuthority{rig.authority, func() { rig.wantsTask(false) }}
+	rig.endsTurn("turn-1", nil)
+	rig.passes(idleBeforeQuestion)
+	rig.notices.authority = answeringAuthority{rig.authority, func() { rig.beginsTurn("turn-2") }}
 	rig.passes(10 * time.Minute)
-	if len(rig.sent) != 0 {
-		t.Fatalf("the agent has its task, and it was told that a task waits: %+v", rig.sent)
+	if len(rig.sent) != 0 || len(rig.ends.asked) != 0 {
+		t.Fatalf("the agent is in a turn, and it was asked for its report: %+v", rig.sent)
+	}
+	rig.notices.authority = rig.authority
+	rig.endsTurn("turn-2", nil)
+	rig.passes(time.Minute)
+	if len(rig.sent) != 1 {
+		t.Fatalf("the turn ended, and the agent got %d messages, want one", len(rig.sent))
 	}
 }
 
@@ -249,7 +287,7 @@ func TestDispatchIsAskedNoMoreAboutALaunchThatIsOver(t *testing.T) {
 			}
 			rig.authority.textRead = true
 			rig.passes(time.Minute)
-			rig.wantsTask(true)
+			rig.endsTurn("turn-1", nil)
 			rig.authority.err = &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
 			asked := rig.authority.asked
 			rig.passes(10 * time.Minute)
@@ -317,34 +355,24 @@ func TestNoNoticeGoesOutWhileTheIssuesWorkIsHeld(t *testing.T) {
 
 func TestTheEndOfATurnBringsTheNextNoticeForward(t *testing.T) {
 	t.Parallel()
-	for name, reads := range map[string]bool{"the agent did not read its task": false, "the agent read it and waits for its start": true} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newNoticeRigOf(t)
-			if reads {
-				rig.authority.textRead = true
-				rig.pass()
-				rig.wantsTask(true)
-			}
-			rig.pass()
-			rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
-			rig.pass()
-			rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
-			rig.pass()
-			if len(rig.sent) != 3 {
-				t.Fatalf("the daemon sent %d notices, want three before the turn ended", len(rig.sent))
-			}
-			rig.at = rig.at.Add(taskNoticeFirstRepeat)
-			rig.pass()
-			if len(rig.sent) != 3 {
-				t.Fatalf("the daemon sent %d notices after half a minute, want three: the gap is two minutes by now", len(rig.sent))
-			}
-			rig.notices.shorten(rig.token)
-			rig.at = rig.at.Add(taskNoticeFirstRepeat)
-			rig.pass()
-			if len(rig.sent) != 4 {
-				t.Fatalf("the daemon sent %d notices, want four: a turn that ended brings the next one forward", len(rig.sent))
-			}
-		})
+	rig := newNoticeRigOf(t)
+	rig.pass()
+	rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
+	rig.pass()
+	rig.at = rig.at.Add(2 * taskNoticeFirstRepeat)
+	rig.pass()
+	if len(rig.sent) != 3 {
+		t.Fatalf("the daemon sent %d notices, want three before the turn ended", len(rig.sent))
+	}
+	rig.at = rig.at.Add(taskNoticeFirstRepeat)
+	rig.pass()
+	if len(rig.sent) != 3 {
+		t.Fatalf("the daemon sent %d notices after half a minute, want three: the gap is two minutes by now", len(rig.sent))
+	}
+	rig.notices.shorten(rig.token)
+	rig.at = rig.at.Add(taskNoticeFirstRepeat)
+	rig.pass()
+	if len(rig.sent) != 4 {
+		t.Fatalf("the daemon sent %d notices, want four: a turn that ended brings the next one forward", len(rig.sent))
 	}
 }

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    An agent that has a task by command and is idle without a report or a declared wait is asked for it
+    once, half a minute after its turn. When it is idle again after a later turn, the architect of the
+    issue hears it, once for each start of the agent. The question comes also when the agent might start
+    and did not read its task, and when its launcher ended before the agent had the answer.
+time: 2026-12-31T01:50:46Z
+custom:
+    Issue: INFRA-8609

@@ -107,57 +107,28 @@ func (r *rig) wantSaved(when string, end End, want ...string) {
 	}
 }
 
-func TestAnOpenQuestionForATaskLastsUntilTheNextLaunch(t *testing.T) {
+func TestSaveFinishesTheSyncOfAChange(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	wants := func(when string, want bool) {
-		t.Helper()
-		r.reopen()
-		if got := r.WantsTask(); got != want {
-			t.Errorf("%s: WantsTask = %t, want %t", when, got, want)
+	r.must(r.Save())
+	sync, away := r.disk.sync, true
+	r.disk.sync = func(file *os.File) error {
+		if info, err := file.Stat(); away && err == nil && info.IsDir() {
+			return errors.New("the disk is away")
 		}
+		return sync(file)
 	}
-	wants("in a new journal", false)
-	r.must(r.SetLaunch(launch(1)))
-	r.must(r.SetWantsTask())
-	wants("after a question without a may-start", true)
-	r.must(r.ClearLaunch())
-	r.must(r.NewRun("run-2"))
-	wants("in the next run", true)
-	r.must(r.SetLaunch(launch(1)))
-	wants("after a may-start", false)
-}
-
-func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		next func(r *rig, turn string) error
-		want bool
-	}{
-		"the end of the turn": {func(r *rig, turn string) error {
-			_, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonCompleted}, nil)
-			return err
-		}, true},
-		"a new try":   {func(r *rig, _ string) error { return r.Save() }, true},
-		"a may-start": {func(r *rig, _ string) error { return r.SetLaunch(launch(2)) }, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newRig(t)
-			r.must(r.SetLaunch(launch(1)))
-			turn := r.begin("")
-			create := r.disk.create
-			r.disk.create = func(string) (*os.File, error) { return nil, errors.New("the disk is full") }
-			if err := r.SetWantsTask(); err == nil {
-				t.Fatal("the disk took the question, so this test shows nothing")
-			}
-			r.disk.create = create
-			r.must(tc.next(r, turn))
-			r.reopen()
-			if got := r.WantsTask(); got != tc.want {
-				t.Errorf("WantsTask = %t, want %t", got, tc.want)
-			}
-		})
+	if err := r.SetLaunch(launch(1)); !errors.Is(err, ErrNotSynced) {
+		t.Fatalf("SetLaunch = %v, want ErrNotSynced", err)
+	}
+	if err := r.Save(); !errors.Is(err, ErrNotSynced) {
+		t.Errorf("Save = %v while the disk is away, want ErrNotSynced", err)
+	}
+	away = false
+	r.must(r.Save())
+	r.reopen()
+	if got, _ := r.Launch(); got != launch(1) {
+		t.Errorf("after a reopen the launch is %+v, want %+v", got, launch(1))
 	}
 }
 

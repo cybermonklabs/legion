@@ -260,8 +260,8 @@ func (t *taskwayRuns) keep(token claim.Token, podUID string, state taskway.Agent
 func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild) {
 	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
 	if child.Agent != nil {
-		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
-		state.WantsTask = child.Agent.WantsTask
+		state.Session, state.Conversation = child.Agent.Session, child.Agent.Conversation
+		state.Turn, state.Ended = child.Agent.Turn, child.Agent.Ended
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -372,7 +372,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	switch {
 	case !found && forbidden != nil:
 		return wait("Dispatch refused this start of your task. End your turn and do not ask again in it. " +
-			"Your architect hears of it, and you get a message when a task waits for you. The refusal: " + storetext.FarSideError(forbidden.Error()))
+			"Your architect hears of it, and when the task may start, you or your architect get a message. The refusal: " + storetext.FarSideError(forbidden.Error()))
 	case unread != nil:
 		return wait("Dispatch did not answer about this task. Ask again.")
 	}
@@ -577,6 +577,12 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
+	workflows, ok := w.dispatch.(interface {
+		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+	})
+	if !ok {
+		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task has a report")
+	}
 	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
 	w.custodyRefusals.mu.Lock()
 	w.custodyRefusals.tell = noticeKeeper(st)
@@ -590,8 +596,16 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 	}
-	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send,
-		w.dispatchProject, time.Now, w.log)
+	idle := idleAgents{ends: st, snapshot: workflows.WorkflowSnapshot, tellArchitect: noticeKeeper(st),
+		connection: func(token claim.Token) (uint64, bool) {
+			conn, connected := sup.deps.Conns.Conn(token)
+			if !connected {
+				return 0, false
+			}
+			return conn.Sequence(), true
+		}}
+	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send, idle,
+		w.dispatchProject, w.clockNow, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellAgain(notices.shorten)
 	go notices.run(ctx)
