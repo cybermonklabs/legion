@@ -95,7 +95,7 @@ Each concern goes through one module (paths under `web/src/`):
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
-  `main.tsx` imports it before every other module, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
+  `main.tsx` imports it before every other module but `first-route.ts`, which adds no listener, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
 
 - The line that the first held key shows: `features/doc/HeldKeysLine.tsx`, where the cursor was, or in view where that is not.
   It says whether the text comes back, waits for a click, stays closed or needs a reload, and how the keyboard gets out.
@@ -180,6 +180,11 @@ The Envoy image (`packages/envoy/docker/Dockerfile`) builds and ships it; it has
 In Bazel, the route budget reads the production bundle and its Vite manifest; the image packages the same files without the manifest.
 The browser tests use a separate bundle that includes their test hooks.
 In a rolling release a tab can meet the other build's server, which the suite's two-process mode checks (`e2e/README.md`).
+
+The first script runs `web/src/first-route.ts` before any other module.
+It starts the opened page's own scripts, and on a Markdown page the Markdown engine's scripts, with the same `import()` calls that the router and the engine make later, so each script downloads once.
+It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
+Fetch hints in the page were tried in its place and downloaded each page script twice.
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.

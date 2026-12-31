@@ -615,6 +615,14 @@ func (c *roleKeepLaneCursor) release(ctx context.Context, kept, forwardUnconfirm
 	return failure
 }
 
+func (c *roleKeepLaneCursor) releaseUnsentLetter(ctx context.Context, kept, sequence uint64, drop rolenotice.Drop, failure error) error {
+	var forwardUnconfirmed uint64
+	if drop.Forwarded {
+		forwardUnconfirmed = sequence
+	}
+	return c.release(ctx, kept, forwardUnconfirmed, failure)
+}
+
 func (c *roleKeepLaneCursor) releaseFailed(err error) {
 	c.cfg.logger.LogEvent(slog.LevelDebug, "listener kept role drain could not release its claim",
 		slog.String("role", c.role),
@@ -1435,7 +1443,7 @@ func keptCopyClaimOf(cursor bus.KeptRoleCursor, seq uint64) keptCopyClaim {
 	switch rolenotice.Reason(reason) {
 	case rolenotice.DeliveryMode:
 		return keptCopyClaim{kind: keptCopyModeClaimed, unconfirmed: unconfirmed}
-	case rolenotice.Expired:
+	case rolenotice.Expired, rolenotice.ForgedSource:
 		return keptCopyClaim{kind: keptCopyExpiryClaimed, unconfirmed: unconfirmed}
 	case rolenotice.KeyConflict:
 		return keptCopyClaim{kind: keptCopyKeyConflictClaimed, unconfirmed: unconfirmed}
@@ -1492,6 +1500,18 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 				slog.String("dedupe_key", item.DedupeKey),
 				slog.Uint64("sequence", stored.Sequence))
 		}}
+	}
+	if judged := judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data); judged.reason != "" {
+		kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
+		untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
+		return keptCopyVerdict{
+			step: keptDropStep(kind), item: item, at: at,
+			drop: rolenotice.Drop{Reason: rolenotice.ForgedSource, Forwarded: claim.forwardUnconfirmed()},
+			report: func() {
+				untold.count(cfg)
+				cfg.reportSourceRefusal(originCopyDrain, holder, role, stored.Subject, stored.MsgID, "", stored.Sequence, judged)
+			},
+		}
 	}
 	if claim.kind == keptCopyKeyConflictClaimed {
 		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
@@ -1792,7 +1812,11 @@ func endKeptCopyWithDeadLetter(ctx context.Context, lane *roleKeepLaneCursor, ne
 	if !daemon {
 		path, err := chooseSessionNoticePath(ctx, cfg, item.SourceSession)
 		if err != nil {
-			return false, false, fmt.Errorf("%s: %w", what, err)
+			failure := fmt.Errorf("%s: %w", what, err)
+			if claimed := lane.stored; claimed.Claiming != stored.Sequence || claimed.DeadLetter != "" {
+				return false, false, failure
+			}
+			return false, false, lane.releaseUnsentLetter(ctx, lane.stored.Kept, stored.Sequence, judged.drop, failure)
 		}
 		publish = func(ctx context.Context) error { return path.publish(ctx, cfg, letter, msgID) }
 	}
@@ -1828,11 +1852,7 @@ func endKeptCopyWithPublish(ctx context.Context, lane *roleKeepLaneCursor, next 
 		if !bus.RequestUnsent(published) || end.repeating {
 			return false, false, failure
 		}
-		var forwardUnconfirmed uint64
-		if end.judged.drop.Forwarded {
-			forwardUnconfirmed = stored.Sequence
-		}
-		return false, false, lane.release(ctx, kept, forwardUnconfirmed, failure)
+		return false, false, lane.releaseUnsentLetter(ctx, kept, stored.Sequence, end.judged.drop, failure)
 	}
 	landed, err := lane.advance(ctx, keptMove{stream: next.stream, to: stored.Sequence, cover: next.cover, ended: stored.Sequence}, true)
 	if !landed {

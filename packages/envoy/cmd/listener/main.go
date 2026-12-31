@@ -553,6 +553,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),
+		bus.WithSourceCheck(cfg.SourceCheck),
 	}
 }
 
@@ -898,6 +899,7 @@ func main() {
 	roleKeptSweepFloorGaveUp := met.NewCounter("envoy_role_kept_sweep_floor_gave_up_total", "Stretches of a role's kept lane a drain gave up unread, each named in one notice on envoy.kept.notices.given-up.<role> of the kept-notices stream, stored before the drain moved the lane's cursor past it: a stretch below the stream's first sequence or the sweep's coverage, or a copy the sweep named that the stream no longer holds (the notice's reason). A stretch may hold copies or none; one the sweep's coverage or a read shows holds no copy of the lane gets no notice and is not counted")
 	roleKeptGivenUpCapped := newRoleKeptGivenUpCapped(met)
 	laneRefused := newLaneRefusedCounter(met)
+	sourceRefused := newSourceRefusedCounter(met)
 	originCopiesTooLarge, originsDropped := newOriginCopiesTooLargeCounter(met), newOriginsDroppedCounter(met)
 	roleKeptSweepHoldAge := met.NewGauge("envoy_role_kept_sweep_hold_age_seconds", "Age in seconds, by the listener's clock, of the oldest kept role copy the kept-role sweep holds because a role's lane holds it unfinished (copies past its cursor, or a head read that did not answer); 0 when the sweep holds no copy. Set by each completed pass")
 	deliveryDuration := met.NewHistogram("envoy_delivery_duration_seconds", "Duration of message delivery attempts", metrics.DefaultBuckets)
@@ -1285,6 +1287,7 @@ func main() {
 		publishExpiryNotice:         client.PublishKeptCopyExpiry,
 		keepPublish:                 client.PublishStoredAckKeptFor,
 		laneRefused:                 laneRefused,
+		sourceRefused:               sourceRefused,
 		originCopiesTooLarge:        originCopiesTooLarge,
 		originsDropped:              originsDropped,
 

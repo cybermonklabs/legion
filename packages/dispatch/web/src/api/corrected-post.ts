@@ -3,8 +3,8 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   MessageThreadPage,
-  ReferencedByRowsV2,
 } from "@legion/contracts";
+import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
   type Mutation,
