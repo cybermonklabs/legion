@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    The daemon's store can now record each Agent Substrate actor that the daemon owns; nothing uses it yet.
+time: 2026-12-31T05:45:04Z
+custom:
+    Issue: INFRA-9380
