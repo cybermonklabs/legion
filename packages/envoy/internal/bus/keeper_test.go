@@ -63,7 +63,25 @@ func readStream(t *testing.T, js nats.JetStreamContext, stream string) *nats.Str
 
 func closeClient(t testing.TB, client *Client) {
 	t.Helper()
-	testwait.Returns(t, "the NATS client to close and its stream keeper to end", client.Close)
+	const what = "the NATS client to close and its stream keeper to end"
+	if !t.Failed() {
+		testwait.Returns(t, what, client.Close)
+		return
+	}
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		client.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(testwait.CleanupShare()):
+		select {
+		case <-closed:
+		default:
+			t.Errorf("gave up waiting for %s within %s, once the test had failed", what, testwait.CleanupShare())
+		}
+	}
 }
 
 func keptAtSettings(id string) func(*nats.StreamInfo) bool {
