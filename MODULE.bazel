@@ -546,10 +546,8 @@ change_base(
 change_base(
     name = "login_level_records_base",
     archive = True,
-    paths = [
-        "MODULE.bazel",
-        "packages/envoy/natslevel/records/",
-    ],
+    names = ["1.json"],
+    paths = ["packages/envoy/natslevel/records/"],
 )
 
 change_base(
