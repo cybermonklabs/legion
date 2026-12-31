@@ -75,6 +75,92 @@ test("a person who loses a source of the answer sees none of its words any more"
   }
 });
 
+const VAULT = "VLT-1 holds the vault key; Rotate the vault key is its title.";
+const VAULT_TABLE = {
+  kind: "table",
+  rows: [{ issues: 1, project: "Vault keys" }],
+  spec: { columns: ["project", "issues"], params: {}, source: "run", table: "the vault issues" },
+  title: "Vault issues",
+};
+
+function runStreams(bar: ReturnType<typeof openBar>, run = "run-1") {
+  return bar.streams.filter((one) => one.path === `/api/v2/going-runs/${run}/events`);
+}
+
+async function vaultAnswered(bar: ReturnType<typeof openBar>): Promise<void> {
+  await startRun(bar);
+  await give(bar, "run-1", "call", { call: 1, label: "Read VLT-1", state: "done", step: 1 });
+  await give(bar, "run-1", "text", { text: VAULT });
+  await give(bar, "run-1", "block", VAULT_TABLE);
+  await give(bar, "run-1", "reply", { items: [], text: VAULT });
+  bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: VAULT, state: "done" });
+  await give(bar, "run-1", "end", { offers: [], state: "done" });
+}
+
+test("a person who loses a source of a finished answer sees none of it once the page reads again", async () => {
+  const bar = openBar();
+  try {
+    await vaultAnswered(bar);
+    expect(answers()).toEqual([VAULT]);
+    expect(runView().textContent).toContain("Vault issues");
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: HIDDEN });
+    await bar.readAll();
+    expect(answers()).toEqual([HIDDEN]);
+    expect(runView().textContent).not.toContain("VLT-1");
+    expect(runView().textContent).not.toContain("Vault issues");
+    const streams = runStreams(bar);
+    expect(streams).toHaveLength(2);
+    expect(streams.at(-1)?.after).toBeUndefined();
+    await give(bar, "run-1", "replace", { blocks: true });
+    await give(bar, "run-1", "reply", { text: HIDDEN });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(answers()).toEqual([HIDDEN]);
+    expect(runView().textContent).not.toContain("VLT-1");
+    await bar.readAll();
+    expect(runStreams(bar)).toHaveLength(2);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a person who sees the sources again sees the whole answer again once the page reads again", async () => {
+  const bar = openBar();
+  try {
+    await vaultAnswered(bar);
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: HIDDEN });
+    await bar.readAll();
+    await give(bar, "run-1", "replace", { blocks: true });
+    await give(bar, "run-1", "reply", { text: HIDDEN });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), reply: VAULT });
+    await bar.readAll();
+    expect(runStreams(bar)).toHaveLength(3);
+    await give(bar, "run-1", "call", { call: 1, label: "Read VLT-1", state: "done", step: 1 });
+    await give(bar, "run-1", "text", { text: VAULT });
+    await give(bar, "run-1", "block", VAULT_TABLE);
+    await give(bar, "run-1", "reply", { items: [], text: VAULT });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(answers()).toEqual([VAULT]);
+    expect(runView().textContent).toContain("Vault issues");
+    expect(runView().textContent).not.toContain(HIDDEN);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a read that agrees with the finished answer opens no second stream", async () => {
+  const bar = openBar();
+  try {
+    await vaultAnswered(bar);
+    await bar.readAll();
+    expect(runStreams(bar)).toHaveLength(1);
+    expect(answers()).toEqual([VAULT]);
+    expect(runView().textContent).toContain("Vault issues");
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a stopped answer keeps the words that were written", async () => {
   const bar = openBar();
   try {
@@ -199,5 +285,68 @@ test("on a phone the bar's run head gives its title the whole first line, and it
     expect(head?.querySelector("h2")?.className.split(/\s+/u)).toContain("max-md:basis-full");
   } finally {
     bar.restore();
+  }
+});
+
+test("a code block wider than the answer marks each side it can still scroll to", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "reply", {
+      text: 'A counter:\n\n```ts\nconst counts = new Map<string, number>([["a", 1]]);\n```',
+    });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await flush();
+    const pre = runView().querySelector<HTMLElement>("[data-plan-words] pre");
+    if (pre === null) throw new Error("the answer draws no code block");
+    const scrolledTo = (left: number) => {
+      Object.defineProperties(pre, {
+        clientWidth: { configurable: true, value: 345 },
+        scrollLeft: { configurable: true, value: left },
+        scrollWidth: { configurable: true, value: 560 },
+      });
+      pre.dispatchEvent(new Event("scroll"));
+      return pre.dataset.more;
+    };
+    expect(scrolledTo(0)).toBe("right");
+    expect(scrolledTo(100)).toBe("left right");
+    expect(scrolledTo(215)).toBe("left");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("an answer that streams in many pieces watches the size of its words with one observer", async () => {
+  const before = globalThis.ResizeObserver;
+  let made = 0;
+  const watching = new Set<object>();
+  globalThis.ResizeObserver = class {
+    disconnect() {
+      watching.delete(this);
+    }
+    observe(target: Element) {
+      if (!target.hasAttribute("data-plan-words")) return;
+      made += 1;
+      watching.add(this);
+    }
+    unobserve() {}
+  } as unknown as typeof ResizeObserver;
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    await give(bar, "run-1", "text", { text: "Two " });
+    await flush();
+    const first = made;
+    for (const piece of ["are ", "open ", "now."]) {
+      await give(bar, "run-1", "text", { text: piece });
+    }
+    await flush();
+    expect(runView().querySelector("[data-plan-words]")?.textContent).toBe("Two are open now.");
+    expect(made).toBe(first);
+    expect(watching.size).toBe(1);
+  } finally {
+    bar.restore();
+    globalThis.ResizeObserver = before;
   }
 });

@@ -162,6 +162,9 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	body, err := s.shapeMeInbox(ctx, page, request)
+	if err == nil {
+		err = s.hideLostInboxPlaces(r.Context(), reader, body)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -348,6 +351,16 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		body.Items = append(body.Items, item)
 	}
 	return body, nil
+}
+
+func (s *server) hideLostInboxPlaces(ctx context.Context, reader model.Actor, body meInbox) error {
+	var places []**goingrun.Context
+	for _, item := range body.Items {
+		if item.Plan != nil {
+			places = append(places, &item.Plan.Context)
+		}
+	}
+	return s.HideLostPlaces(ctx, reader, places...)
 }
 
 func (s *server) readableInboxPlans(ctx context.Context, who model.Actor, page inbox.Page) ([]inbox.Entry, error) {

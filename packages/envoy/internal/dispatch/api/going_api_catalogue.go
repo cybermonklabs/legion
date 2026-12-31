@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -195,7 +196,7 @@ func goingAPIArms(
 			left = append(left, goingapi.LeftOut{Name: name, Reason: arm.LeftOut})
 			continue
 		}
-		schema, err := emitter.schema(route.Body.Arms[value])
+		schema, err := emitter.schema(reflect.Zero(route.Body.Arms[value]).Interface())
 		if err != nil {
 			return nil, nil, fmt.Errorf("the schema of its %s arm: %w", value, err)
 		}

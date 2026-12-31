@@ -10,7 +10,6 @@ import {
   type BarScopeName,
   type BarTargets,
   barTargets,
-  blockReferenceOf,
   issueOfPage,
   projectOfPage,
   readSelectedIssues,
@@ -18,6 +17,7 @@ import {
   scopeOfPage,
   scopeOfProject,
   scopeWords,
+  selectionContext,
 } from "./bar-scope";
 
 export interface BarScopeChip {
@@ -40,8 +40,10 @@ export function useBarScope(): BarScope {
   const [opened] = useState(() => address);
   const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
   const pageProject = projectOfPage(opened.pathname, unknownToShell);
-  const [cursor] = useState(scopeAtCursor);
-  const blockScope = cursor?.name;
+  const page = `${address.pathname}${address.search}`;
+  const [cursor] = useState(() => ({ at: page, scope: scopeAtCursor() }));
+  const selected = cursor.at === page ? cursor.scope : undefined;
+  const blockScope = selected?.name;
   const projectScope = scopeOfProject(opened.pathname, unknownToShell);
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [documentRoute] = useState(() => documentRouteOf(opened.pathname, opened.search));
@@ -63,7 +65,7 @@ export function useBarScope(): BarScope {
     project: pageProject,
   });
   const context: RunContext = {
-    block: blockReferenceOf(address.pathname, address.search, cursor?.id ?? ""),
+    ...selectionContext(selected, address.pathname, address.search),
     issue: targets.issue ?? "",
     issues: pageIssues,
     path: address.pathname,

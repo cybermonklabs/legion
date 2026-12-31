@@ -232,19 +232,20 @@ func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
 	for _, row := range []struct {
 		words string
 		yes   []string
+		wants string
 		line  string
 	}{
-		{"csv export", nil, question.LineSearch},
-		{"how many open bugs are there", []string{"asks"}, question.LineAsk},
-		{"close FERRY-1", []string{"op:status"}, question.LineDo},
-		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo},
-		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk},
-		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk},
-		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile},
-		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo},
-		{"FERRY-1", []string{"asks"}, question.LineSearch},
+		{"csv export", nil, question.LineSearch, question.LineSearch},
+		{"how many open bugs are there", []string{"asks"}, question.LineAsk, question.LineAsk},
+		{"close FERRY-1", []string{"op:status"}, question.LineDo, question.LineDo},
+		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo, question.LineDo},
+		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk, question.LineAsk},
+		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk, question.LineAsk},
+		{"the ramp sticks in frost, make it a bug", []string{"op:create", "phrased"}, question.LineFile, question.LineFile},
+		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo, question.LineDo},
+		{"FERRY-1", []string{"asks"}, question.LineAsk, question.LineSearch},
 	} {
-		script.Store(&apitest.ScriptedDecisions{Yes: row.yes})
+		script.Store(&apitest.ScriptedDecisions{Yes: row.yes, Picks: map[string]string{"wants": row.wants}})
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: row.words,
 			Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
 		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
@@ -344,6 +345,53 @@ func TestARunsReadsAndItsPlanRowsAreCallsOfOneTool(t *testing.T) {
 		if write.Tool != agentwire.ToolDispatch || write.Method == http.MethodGet || !strings.HasPrefix(write.Path, "/api/v2/issues/"+issue) {
 			t.Errorf("the run planned the row %+v, want a write of %s through %s", write, issue, agentwire.ToolDispatch)
 		}
+	}
+}
+
+func TestARunWithNoLineOrTheLineAskSettlesItsOwnAndGoesOverToDoForAChange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		line    string
+		words   string
+		yes     []string
+		settled string
+		state   string
+		answers bool
+		rows    int
+	}{
+		{"a follow-up that asks", "", "why is %s still open", []string{"asks"}, "ask", "done", true, 0},
+		{"a follow-up that changes", "", "close %s", []string{"op:status"}, "do", "waiting", false, 1},
+		{"an Ask run whose words also change", "ask", "why is %s still open, and close it", []string{"asks", "op:status"}, "do", "waiting", true, 1},
+		{"an Ask run whose words only change", "ask", "close %s", []string{"op:status"}, "do", "waiting", false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+			writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: tc.yes, Picks: map[string]string{"status:" + issue: "done", "wants": tc.settled}},
+				"", testserver.AgentWrites(writer))
+			path := w.Ask(t, api.GoingRunInputForTest{Words: strings.ReplaceAll(tc.words, "%s", issue), Line: tc.line})
+			run := w.Reaches(t, path, tc.state)
+			if run.Line == nil || *run.Line != tc.settled {
+				t.Errorf("the run settled on the line %v, want %q", run.Line, tc.settled)
+			}
+			rows := 0
+			if run.Plan != nil {
+				rows = len(run.Plan.Rows)
+			}
+			if rows != tc.rows {
+				t.Errorf("the run planned %d rows, want %d", rows, tc.rows)
+			}
+			want := ""
+			if tc.answers {
+				want = "[" + issue + "](dispatch://" + issue + ") waits for a spare part."
+			}
+			if got := w.Replies(t, path); got != want {
+				t.Errorf("the run replied %q, want %q", got, want)
+			}
+		})
 	}
 }
 

@@ -40,8 +40,10 @@ const (
 	KindPlan      = "plan"
 	KindReview    = "review"
 	KindBlock     = "block"
-	KindLine      = "line"
-	KindDecision  = "decision"
+	// KindLine records CallRequest.Line, ask or do, as the line that a run with no line, or with the
+	// line ask, settled on.
+	KindLine     = "line"
+	KindDecision = "decision"
 	// KindGrant asks the server whether the person's grant still holds. A grant call with Prose set
 	// also starts one prose call: the server charges it to the run's model calls and answers the
 	// bound of the run's level in Bound.
@@ -276,13 +278,18 @@ type ClaimedRun struct {
 
 // RunPage is the page the person had open when they asked: its path, the issue and project it
 // resolves to, the block selected on it and the agent session it shows, which the planner reads as
-// what words such as "this block" and "this agent" name.
+// what words such as "this block" and "this agent" name. Issues are the issues ticked in a list on
+// the page. Selection is the text the person selected in a document, and Blocks the references of
+// the blocks it touches, in document order, with Block the first of them.
 type RunPage struct {
-	Path    string `json:"path,omitempty"`
-	Issue   string `json:"issue,omitempty"`
-	Project string `json:"project,omitempty"`
-	Block   string `json:"block,omitempty"`
-	Session string `json:"session,omitempty"`
+	Path      string   `json:"path,omitempty"`
+	Issue     string   `json:"issue,omitempty"`
+	Project   string   `json:"project,omitempty"`
+	Block     string   `json:"block,omitempty"`
+	Blocks    []string `json:"blocks,omitempty"`
+	Selection string   `json:"selection,omitempty"`
+	Issues    []string `json:"issues,omitempty"`
+	Session   string   `json:"session,omitempty"`
 }
 
 // EarlierTurn is one run this run continues: the words asked, what the bar replied, whether the
@@ -424,9 +431,13 @@ type CallRequest struct {
 	URL        string           `json:"url,omitempty"`
 	Block      json.RawMessage  `json:"block,omitempty"`
 	Decision   *DecisionRequest `json:"decision,omitempty"`
+	Line       string           `json:"line,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
 	Prose      bool             `json:"prose,omitempty"`
+	// Untried marks the Last call of an approved change that a run's last try reached after its
+	// time ran out. The server keeps the change as failed for that reason and does not try it.
+	Untried bool `json:"untried,omitempty"`
 	// WithinMS bounds a call of an approved change: the server ends it within so many
 	// milliseconds. The write of a Last call ends early enough in that time for the server to
 	// store its outcome, and the server keeps the change as failed when the call itself failed.
