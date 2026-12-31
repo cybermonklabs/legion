@@ -372,6 +372,33 @@ func TestARegistrationWhoseBucketWasMadeAgainIsRefusedAsAStoreConflict(t *testin
 	}
 }
 
+func TestARegistrationWhoseRecordLosesEveryWriteIsRefusedAsAStoreConflict(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.record-outrun"
+	s := newCauseSession(t, "record_outrun")
+	r := newReconcileRig(t, nil, nil)
+	r.registerOK(t, s, topic)
+	requested, _ := storedReconcileKnown(t, r.c.url, s.id)
+	outrun := &bucketWriteProbe{beforeSend: func(_, key string) error {
+		if key != s.id {
+			return nil
+		}
+		return natsgo.ErrKeyRevisionMismatch
+	}}
+	known := openKnownSessionsOn(t, r.c.a.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(outrun.wrap))
+	ctx := testwait.Context(t)
+	if _, err := r.c.a.harness.registry.Remove(ctx, s.id, nil, store.RoleReleaseAuthority{Force: true}, nil); err != nil {
+		t.Fatalf("take the topics off the interest row: %v", err)
+	}
+	err := completeRegisteredTopics(ctx, &listenerDeps{known: known, registry: r.c.a.deps.registry}, requested, session.Admission{}, false, false, nil)
+	if code := registrationCompletionCode(ctx, err); err == nil || code != listenerwire.CodeStoreConflict {
+		t.Errorf("a record that other writers changed under every write answers the registration with %v under the code %q, want a refusal under %q", err, code, listenerwire.CodeStoreConflict)
+	}
+	if conflicts := outrun.conflicts.Load(); conflicts < 2 {
+		t.Errorf("control: %d writes of the record lost, want every try of them", conflicts)
+	}
+}
+
 func TestATerminalCommittedRecordAnswerStillCompletesReconciliation(t *testing.T) {
 	t.Parallel()
 	const topic, budget = "notifications.team.terminal-record", time.Second

@@ -339,7 +339,7 @@ func (s *KnownSessions) writeOverLeader(ctx context.Context, watcher *kvwatch.Wa
 		case !attempted || written.Stored:
 			return nil
 		case attempt == knownKeepAttempts:
-			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes over the revision the bucket's leader held", sessionID, knownKeepAttempts)
+			return fmt.Errorf("session: the known-session record of %s was written by another write before each of %d writes over the revision the bucket's leader held: %w", sessionID, knownKeepAttempts, nats.ErrKeyRevisionMismatch)
 		}
 	}
 }
