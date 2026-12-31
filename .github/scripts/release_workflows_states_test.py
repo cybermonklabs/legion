@@ -1,5 +1,8 @@
+import hashlib
+import io
 import json
 import re
+import tarfile
 
 import yaml
 
@@ -17,6 +20,7 @@ from release_workflows_test import (
     ReleaseWorkflowTestCase,
     WorkflowRun,
     oci_bytes,
+    packed,
 )
 
 
@@ -171,6 +175,21 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         self.assertEqual(run.results["claude_envoy_build"]["result"], "success", run.ledger("failure"))
         run.assert_published(*CLAUDE_GROUPS)
 
+    def test_cli_build_failure_withholds_claude_and_codex_envoy_together(self):
+        world = self.world("codex-carry")
+        world.cli = ("codex-envoy",)
+        run = WorkflowRun("codex-carry", world, failures=("legion_cli_build/build",))
+        plan = json.loads(run.results["plan_and_reserve"]["outputs"]["plan"])
+        self.assertEqual(plan["legion_cli"]["state"], "reserved")
+        self.assertEqual(run.results["legion_cli_build"]["result"], "failure")
+        run.assert_published("pi_envoy", "pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
+        self.assertEqual(run.results["pi_envoy_build"]["result"], "success", run.ledger("failure"))
+        # Claude and Codex Envoy are one release family: one build job and one GitHub release. The
+        # Claude plugin carries nothing and packs, but the Codex carry fails the shared job.
+        self.assertEqual(run.results["claude_envoy_build"]["result"], "failure")
+        self.assertIn("claude-envoy-tarball", run.artifacts)
+        self.assertNotIn("codex-envoy-tarball", run.artifacts)
+
     def test_cli_missing_npm_or_failed_ship_check_withholds_only_dependents(self):
         def wrong_platform(files):
             return files | {"darwin-arm64/legion-cli-release": files["linux-amd64/legion-cli-release"]}
@@ -195,6 +214,47 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
                         ("cli-ship", runner, target, "88.9.10")
                         for target, runner in CLI_TARGETS.items() if target != "darwin/arm64"
                     ])
+
+    def test_cli_publisher_refuses_assets_that_differ_from_the_build_sums(self):
+        swapped = {}
+
+        def swap_one_package(files):
+            # A consistent swap: one package replaced and its SHA256SUMS line rewritten to match, so
+            # that only the build job's own sums tell the artifact apart from what the build made.
+            if not swapped:
+                name = min(path for path in files if path.endswith(".tgz"))
+                with tarfile.open(fileobj=io.BytesIO(files[name])) as archive:
+                    manifest = json.load(archive.extractfile("package/package.json"))
+                package = packed("package/package.json", manifest)
+                old, new = (f"{hashlib.sha256(data).hexdigest()}  {name}\n" for data in (files[name], package))
+                sums = files["SHA256SUMS"].decode()
+                self.assertNotEqual(old, new)
+                self.assertEqual(sums.count(old), 1)
+                swapped.update({name: package, "SHA256SUMS": sums.replace(old, new).encode()})
+            return files | swapped
+
+        def swap_for_the_publisher(run):
+            run.plant["legion-cli-assets"] = swap_one_package
+
+        independent = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
+        for name, hooks, groups in (
+            ("unchanged", {}, (*independent, "legion_cli", "pi_envoy", *CLAUDE_GROUPS, "worker", *LEGION_GROUPS)),
+            ("swapped", {"publish/publish": swap_for_the_publisher}, independent),
+        ):
+            with self.subTest(name=name):
+                world = self.world(f"sums-{name}")
+                world.cli = ENVOY_PLUGINS
+                run = WorkflowRun(name, world, on_before_job=hooks)
+                run.assert_published(*groups)
+                built = run.artifacts["legion-cli-assets"]["SHA256SUMS"].decode()
+                builds = json.loads(run.saved_calls["publish"][1]["builds"])
+                self.assertEqual(json.loads(builds["legion_cli_build"]["outputs"]["sums"]), built)
+                self.assertEqual(bool(swapped) and swapped["SHA256SUMS"].decode() != built, name == "swapped")
+                failed = [row[1:3] for row in run.ledger("failure")]
+                self.assertEqual(("publish/publish", "legion_cli_inputs") in failed, name == "swapped", failed)
+                publisher = str(run.root / "publish__publish") + "/"
+                attested = [row for row in run.ledger("attest") if row[1].startswith(publisher)]
+                self.assertEqual(len(attested), 1 if name == "unchanged" else 0, attested)
 
     def test_cli_pull_request_checks_native_packages_without_publishing(self):
         for name, draft, plugins in (("draft", True, []), ("empty", False, None), ("listed", False, [])):
