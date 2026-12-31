@@ -209,7 +209,7 @@ func TestADefinitionStreamStopsWhenItsDocumentIsDeleted(t *testing.T) {
 	}
 	for _, tt := range subjects {
 		t.Run(tt.name, func(t *testing.T) {
-			const definitions = "/api/v1/definitions"
+			const definitions = "/api/v2/definitions"
 			id := rig.Define("alice", tt.input).ID
 			path := definitions + "/" + id + "/stream"
 			writeDraft := func(meaning string) {
@@ -488,9 +488,6 @@ var deletedRoutes = map[string]deletedRoute{
 		return "/api/v2/asks/" + s.ask + "/instructed-rewrites"
 	},
 		fixed(map[string]any{"instructions": "Make it shorter."})),
-	"POST /api/v1/definitions": sentAt(bothDocuments, fixedTarget("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"document": s.artifact.ID, "words": []string{"design"}}
-	}),
 	"POST /api/v2/definitions": sentAt(bothDocuments, fixedTarget("/api/v2/definitions"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"ask_id": s.ask, "words": []string{"store"}}
 	}),
