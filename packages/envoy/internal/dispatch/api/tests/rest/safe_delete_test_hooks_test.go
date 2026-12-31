@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -188,10 +190,26 @@ func TestTheSafeDeleteSwitchesTakeADocumentsIDAlone(t *testing.T) {
 	switches := deps.TestHooks.SafeDelete
 	pausedAt := func(await func(*safedeletehooks.Switches, context.Context, string)) func() bool {
 		return func() bool {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			await(switches, ctx, document)
-			return ctx.Err() != nil
+			awaiting, returned := make(chan uint64, 1), make(chan struct{})
+			go func() {
+				defer close(returned)
+				awaiting <- goroutinetest.ID()
+				await(switches, ctx, document)
+			}()
+			waiter := <-awaiting
+			return testwait.Until(t, "the pause of the document to hold its waiter or to let it go", func() (bool, bool) {
+				select {
+				case <-returned:
+					return false, true
+				default:
+				}
+				trace, _ := goroutinetest.Trace(waiter)
+				header, calls, _ := strings.Cut(trace, "\n")
+				held := strings.Contains(header, " [select") && strings.Contains(calls, "(*Switches).awaitUnnamed(")
+				return held, held
+			})
 		}
 	}
 	paused := pausedAt((*safedeletehooks.Switches).AwaitSettlementCommit)
@@ -343,7 +361,13 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	before := safeDeleteHookEventCount(t, database, issue.Key)
 	v1 := "/api/v1/issues/" + issue.Key + "/_test/events"
-	v2 := strings.Replace(core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events"), "{key}", issue.Key, 1)
+	v2Pattern := core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events")
+	v2 := strings.Replace(v2Pattern, "{key}", issue.Key, 1)
+	contract, err := testserver.TourContractOf("https://dispatch.test/test-hooks.json", testserver.CommittedOpenAPIAt(t, api.OpenAPITestHooksDocumentPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Route := core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodPost, Pattern: v2Pattern}, Version: core.ApiV2ForTest}
 	for _, call := range []struct {
 		path, eventType string
 	}{
@@ -355,19 +379,28 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 		if appended.Code != http.StatusCreated {
 			t.Fatalf("append %s at %s answered %d %s, want 201", call.eventType, call.path, appended.Code, appended.Body.String())
 		}
+		if call.path == v2 {
+			contract.Hold(t, v2Route, appended)
+		}
 		event := apitest.DecodeBody[model.Event](t, appended)
 		if event.Type != call.eventType || event.IssueKey == nil || *event.IssueKey != issue.Key || event.Actor.ID != "alice" || event.ID == 0 {
 			t.Fatalf("append answered %+v, want a %s event of %s by alice with its id", event, call.eventType, issue.Key)
 		}
 	}
 	seen := make(map[string]int)
-	for _, read := range apitest.IssueEvents(t, handler, issue.Key) {
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
+	apitest.RequireTaken(t, "read the issue's events", listed, http.StatusOK)
+	for _, read := range apitest.DecodeBody[[]core.ScopedEvent](t, listed) {
 		if read.Type != "artifact.removed" && read.Type != "artifact.restored" {
 			continue
 		}
+		served, err := json.Marshal(read.Payload)
+		if err != nil {
+			t.Fatalf("encode the served %s payload: %v", read.Type, err)
+		}
 		var payload model.ArtifactRemovalEventPayload
-		if err := json.Unmarshal(read.Payload, &payload); err != nil || payload.Artifact.Name != "gone.md" {
-			t.Fatalf("the issue's event %s holds %s, want the artifact gone.md", read.Type, read.Payload)
+		if err := json.Unmarshal(served, &payload); err != nil || payload.Artifact.Name != "gone.md" {
+			t.Fatalf("the issue's event %s holds %s, want the artifact gone.md", read.Type, served)
 		}
 		seen[read.Type]++
 	}
@@ -392,8 +425,10 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 			body["payload"] = refused.payload
 		}
 		answer := apitest.DispatchRequest(t, handler, http.MethodPost, refused.path, body, "alice")
-		code, _ := testserver.RefusalOf(t, answer)
-		if answer.Code != refused.status || code != refused.code {
+		if refused.path == v2 {
+			contract.HoldStatusOrDefault(t, v2Route, answer)
+		}
+		if code := apitest.DecodeBody[core.ErrorBodyForTest](t, answer).Code; answer.Code != refused.status || code != refused.code {
 			t.Fatalf("%s answered %d %s, want %d %s", refused.what, answer.Code, answer.Body.String(), refused.status, refused.code)
 		}
 	}

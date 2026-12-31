@@ -22,19 +22,17 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 	state.mu.Lock()
 	generation := state.roomGeneration
 	state.mu.Unlock()
-	settle := &settlement{service: service, room: artifactID, state: state, generation: generation}
-	settle.stoppedShort = func(err error) settleOutcome {
-		return settleOutcome{next: settleRetry, err: err, generation: settle.generation}
-	}
-	return settle
+	return &settlement{settledRoom: settledRoom{
+		service: service, room: artifactID, state: state, generation: generation, parent: context.Background(),
+	}}
 }
 
-func openStageTransaction(t *testing.T, settle *settlement, parent context.Context) context.Context {
+func openStageTransaction(t *testing.T, settle *settlement) context.Context {
 	t.Helper()
 	service, artifactID := settle.service, settle.room
 	ledger := &Ledger{service: service, ownTx: true, schema: pmdoc.ServedSchema(), pinned: true}
 	settle.cursor = service.cursorOf(settle.doc)
-	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(parent, ledger)), settle.cursor)
+	ctx := withRoomCursor(poolguard.WithTransactionTracking(withLedger(settle.parent, ledger)), settle.cursor)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the settlement's transaction: %v", err)
@@ -186,12 +184,11 @@ func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, mar
 func commitTheStampAlone(t *testing.T, service *Service, artifactID string, moved func()) {
 	t.Helper()
 	settle := stageSettlement(t, service, artifactID)
-	parent := context.Background()
-	step, outcome := settle.take(parent, false)
+	step, outcome := settle.take(false)
 	requireStageGoesOn(t, "take", step, outcome)
-	ctx := openStageTransaction(t, settle, parent)
+	ctx := openStageTransaction(t, settle)
 	settle.ledger.openQueue(settle.tx)
-	step, outcome = settle.readLocked(ctx, parent)
+	step, outcome = settle.readLocked(ctx)
 	requireStageGoesOn(t, "readLocked", step, outcome)
 	if repairs := pmdoc.BlockIDRepairCount(settle.read); repairs != 1 {
 		t.Fatalf("the document the settlement read needs %d block ids repaired, want the one repeat the test left it", repairs)
