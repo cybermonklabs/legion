@@ -146,9 +146,7 @@ func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
 		t.Fatal("HIDDEN's creates recorded no near-copy check")
 	}
 	f.WalkMarkers = append(f.WalkMarkers, check)
-	for _, version := range []string{"v1", "v2"} {
-		f.WalkValues["GET /api/"+version+"/near-copy-checks/{id} {id}"] = check
-	}
+	f.WalkValues["GET /api/v2/near-copy-checks/{id} {id}"] = check
 }
 
 func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
