@@ -24,6 +24,7 @@ for argument in "$@"; do
   esac
 done
 database_url_option=''
+without_dispatch=false
 for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++)); do
   case ${stack_args[argument_index]} in
     --database-url)
@@ -34,6 +35,7 @@ for ((argument_index = 0; argument_index < ${#stack_args[@]}; argument_index++))
       ;;
     --database-url=*) database_url_option=${stack_args[argument_index]#--database-url=} ;;
     --binaries | --broker-bin | --dispatch-bin) argument_index=$((argument_index + 1)) ;;
+    --without-dispatch) without_dispatch=true ;;
   esac
 done
 pg_dsn=${database_url_option:-$pg_dsn}
@@ -118,6 +120,9 @@ source "$root/scripts/e2e/lib/process-tree.sh"
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "$root/packages/envoy/scripts/lib/rig-banner.sh"
+if [ "$without_dispatch" = true ]; then
+  DEV_STACK_BANNER[1]="  Press Ctrl-C to stop every process and drop the broker database."
+fi
 # shellcheck source=scripts/e2e/lib/host-tools.sh
 source "$root/scripts/e2e/lib/host-tools.sh"
 [ -n "$pg_dsn" ] || refuse "name a Postgres server it may create databases on: --database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
