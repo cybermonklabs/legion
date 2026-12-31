@@ -3437,7 +3437,7 @@ function installRelay(
 
   const resubscribeRelay = async (): Promise<void> => {
     const owner = vars.relay
-    if (owner === undefined || owner.subscription !== undefined) return
+    if (owner === undefined || unsubscribedReason(owner) === undefined) return
     if (owner.sessionID !== identity.id) return
     if (vars.connectionLost !== undefined || vars.connection.isClosed()) return
     const previous = owner.stopped
