@@ -85,8 +85,10 @@ pub(super) struct Lists {
     used: Set<Pair>,
     has_read_said: bool,
     has_new_said: bool,
-    /// What the last look found of each record.
+    /// What the looks of this turn found of each record.
     faults: Map<*const Record, Option<Fault>>,
+    /// How many times a record was compared with a list.
+    pub(super) results_compared: usize,
     /// The units that ran and are not written yet, each with when it was decided and what it saw.
     ran: Vec<(String, Moment, ViewNo)>,
     /// Whether each record is compared with the list of its own run alone.
@@ -151,6 +153,11 @@ impl Lists {
     /// Says that a unit made something else than it had made before in this engine.
     pub fn made_another(&mut self) {
         self.epoch += 1;
+    }
+
+    /// Forgets what was found of each record, before the first look of a turn.
+    pub(super) fn forget_faults(&mut self) {
+        self.faults.clear();
     }
 
     /// What the last look found of this record, which was looked at only where all its notes hold.
@@ -342,9 +349,9 @@ impl Engine<'_> {
         found
     }
 
-    /// Finds of each record whose notes hold whether it holds by what its unit sees. The plug-in is asked once for all.
+    /// Finds of each record whose notes hold whether it holds by what its unit sees, where this turn did not find it yet. The
+    /// plug-in is asked once for all.
     pub(super) fn look_at_views(&mut self, candidates: &[Candidate], looks: &Map<*const NoteNo, Look>) -> Result<()> {
-        self.lists.faults.clear();
         let mut open = Vec::new();
         for candidate in candidates {
             let look = |record: &Record| {
@@ -369,6 +376,7 @@ impl Engine<'_> {
             for case in &mut open {
                 let from = case.from.pop().expect("a case has a list to compare from");
                 case.changes = self.lists.views.changes(&self.store.facts, from, case.now);
+                self.lists.results_compared += 1;
                 let changes = self.lists.views.set(case.changes);
                 let sees = case.record.sees.as_ref().filter(|sees| sees.keys.is_some() && !(sees.list && changes.list));
                 if sees.is_some() {
@@ -425,6 +433,12 @@ impl Engine<'_> {
     ) -> Result<Option<Case>> {
         let nothing = self.lists.views.number(&self.store.facts, Vec::new());
         while let Some(record) = later.pop() {
+            if let Some(fault) = self.lists.faults.get(&Rc::as_ptr(&record)) {
+                if fault.is_none() && !goes_on {
+                    break;
+                }
+                continue;
+            }
             let fault = match (&record.sees, sight) {
                 (None, None) => None,
                 (_, Some(None)) => {

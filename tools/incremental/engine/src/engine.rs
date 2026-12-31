@@ -709,6 +709,11 @@ impl<'a> Engine<'a> {
         &self.store
     }
 
+    /// How many times a record was compared with what its unit sees now in part.
+    pub fn results_compared(&self) -> usize {
+        self.lists.results_compared
+    }
+
     /// What the layers did.
     pub fn counts(&self) -> Counts {
         self.today.counts
@@ -2303,7 +2308,7 @@ impl<'a> Engine<'a> {
             if !again.is_empty() {
                 again.iter().for_each(|no| candidates[*no].only = None);
                 self.add_older(units, &mut candidates, &withdrawn, &[], None)?;
-                looks = self.look(&candidates)?;
+                self.look_on(&candidates, &mut looks)?;
                 for no in again {
                     decided[no] = self.decide(&candidates[no], &looks);
                 }
@@ -2957,16 +2962,26 @@ impl<'a> Engine<'a> {
     /// does not, and nothing after that note decides: so the engine looks at what it answers itself only up to the first
     /// answer of the plug-in that is another one, and at a record's later lists only while the lists before them hold.
     fn look(&mut self, candidates: &[Candidate]) -> Result<Map<*const NoteNo, Look>> {
+        let mut looks = Map::default();
+        self.lists.forget_faults();
+        self.look_on(candidates, &mut looks)?;
+        Ok(looks)
+    }
+
+    /// The same once more in one turn, where more records of these units are to be looked at than before. What was found then
+    /// (`looks`) stays, of each list and of each record, as the looks are the same. Both are found by the address of what they
+    /// are about, so no record of these units may have gone since.
+    fn look_on(&mut self, candidates: &[Candidate], looks: &mut Map<*const NoteNo, Look>) -> Result<()> {
         let records = candidates.iter().flat_map(Candidate::looked_at).filter(|record| !record.notes.is_empty());
         let records: Vec<&Record> = records.map(|record| &**record).collect();
         let mut states = self.states_now();
         let mut asked = Vec::new();
-        let all = records.iter().flat_map(|record| record.notes.iter()).flat_map(|list| list.iter());
+        let lists = records.iter().flat_map(|record| record.notes.iter());
+        let all = lists.filter(|list| !looks.contains_key(&list.as_ptr())).flat_map(|list| list.iter());
         let is_open = |note: &NoteNo| states[*note as usize] == State::NotAsked;
         let of_plugin = all.copied().filter(|note| is_open(note) && !self.engine_answers(*note));
         let of_plugin: Vec<NoteNo> = of_plugin.collect();
         self.find_notes(&mut states, &mut asked, of_plugin)?;
-        let mut looks: Map<*const NoteNo, Look> = Map::default();
         let mut open: Vec<(&Record, usize)> = records.iter().map(|record| (*record, 0)).collect();
         while !open.is_empty() {
             let lists = open.iter().map(|(record, place)| &record.notes[*place]);
@@ -2987,9 +3002,8 @@ impl<'a> Engine<'a> {
             });
         }
         self.keep_states(states, asked);
-        self.ask_askers(candidates, &looks)?;
-        self.look_at_views(candidates, &looks)?;
-        Ok(looks)
+        self.ask_askers(candidates, looks)?;
+        self.look_at_views(candidates, looks)
     }
 
     /// What each note comes to by the looks of now. What was found with these looks in an earlier turn stays found.
