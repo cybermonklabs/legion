@@ -247,6 +247,40 @@ func TestTheGraphBuildSettingsOfAPreparationReachNoMeasuredRun(t *testing.T) {
 	}
 }
 
+func TestAPreparedCopysMultiplyMustEndInTimeForItsRuns(t *testing.T) {
+	t.Parallel()
+	for _, want := range []struct {
+		name      string
+		args      []string
+		before    time.Duration
+		allowance string
+	}{
+		{"the defaults", nil, 36 * time.Hour, "900m"},
+		{"both given", []string{"-after-multiply", "12h", "-index-allowance", "9h"}, 38 * time.Hour, "540m"},
+		{"a kept copy, which stands longer", []string{"-keep-copy", "d1-c1"}, 49 * time.Hour, "900m"},
+		{"a life that has no room for the runs", []string{"-copy-life", "30h"}, 0, ""},
+	} {
+		t.Run(want.name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, nil)
+			tc.cluster.crashWhen = func(st *campaignState) bool {
+				return slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRolePrepare })
+			}
+			if err := tc.run(append(slices.Clone(tc.start), want.args...)...); !errors.Is(err, errFakeCampaignCrash) {
+				t.Fatalf("the campaign ended with %v, want the crash at its first copy's create; it printed:\n%s", err, &tc.out)
+			}
+			job := tc.cluster.jobs[tc.stateNow().Dumps[0].Copies[0].Job]
+			by := ""
+			if want.before != 0 {
+				by = stampUTC(testDeleteTime(t, job).Add(-want.before))
+			}
+			if got, allowance := argAfter(job.args, "--multiply-end-by"), argAfter(job.args, "--index-allowance"); got != by || allowance != want.allowance {
+				t.Errorf("prepare takes --multiply-end-by %q and --index-allowance %q, want %q, %s before its delete time, and %q", got, allowance, by, want.before, want.allowance)
+			}
+		})
+	}
+}
+
 func TestCampaignKeepsOneCopyAlone(t *testing.T) {
 	t.Parallel()
 	tc := newTestCampaign(t, nil)

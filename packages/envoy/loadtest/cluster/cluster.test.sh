@@ -11612,6 +11612,9 @@ for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_add
   "--prod-address $cloudsql_prod_addr --graph-wait-estimate 2h|prepare takes no --graph-wait-estimate" \
   "--prod-address $cloudsql_prod_addr --graph-wait-measured 45m|prepare takes no --graph-wait-measured" \
   "--prod-address $cloudsql_prod_addr --graph-build-timeout 2x|--graph-build-timeout '2x' is not" \
+  "--prod-address $cloudsql_prod_addr --multiply-end-by 2027-02-30T00:00:00Z|--multiply-end-by '2027-02-30T00:00:00Z' is not a UTC time" \
+  "--prod-address $cloudsql_prod_addr --multiply-end-by $da|--multiply-end-by $da is not before --delete-after" \
+  "--prod-address $cloudsql_prod_addr --index-allowance 2x|--index-allowance '2x' is not" \
   "--prod-address $cloudsql_prod_addr --graph-start-bound 2h|prepare takes no --graph-start-bound"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" "${flags[@]}"
@@ -11648,11 +11651,12 @@ pass "prepare refuses no --prod-address, each flag it does not take, a malformed
 
 part_prepare() {
 
-local verbs clone_at m1_delete_at run_dir m1 m10 steps prep_json settle at i ct
+local verbs clone_at end_by m1_delete_at run_dir m1 m10 steps prep_json settle at i ct
 prepare_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA,ZULU FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" "${accept_args[@]}"
+end_by=$(date -u -d "@$(($(date -u -d "$da" +%s) - 3600))" +%Y-%m-%dT%H:%M:%SZ)
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_COPY_PROJECTS=ACME,BETA,ZULU FAKE_MIGRATE=carries FAKE_SEARCH_BUILD=runs run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --multiply-end-by "$end_by" --index-allowance 900m "${accept_args[@]}"
 ((RC == 0)) || fail "prepare exited $RC: $(cat "$tmp/out")"
 grep -qF -- "-accept-private-reason ${accept_args[3]}" "$fake/loadgen.log" || fail "the restore in prepare did not read the reason whole: $(grep '^restore' "$fake/loadgen.log")"
 grep -qF -- "$accept_flags" "$fake/runner-starts" || fail "prepare's multiply does not carry the list and the reason whole: $(grep -- '/work/loadgen copy' "$fake/runner-starts")"
@@ -11721,6 +11725,9 @@ grep -qE '/work/loadgen copy -check-visibility public .* -image-migrated ' "$fak
 grep -qF '/work/loadgen seed-finish -pg-file "$f" -only meaning_vectors -image-migrated -timeout 18h' "$fake/runner-starts" &&
   grep -A1 -- '^prepare-m1-seed-finish ' "$fake/runner-starts" | grep -qxF 'DSN_HOST=10.9.8.11' ||
   fail "the 1x clone's graph build is not loadgen seed-finish -only meaning_vectors -timeout --graph-build-timeout on the clone's address: $(grep -A3 -- '-seed-finish ' "$fake/runner-starts")"
+[ "$(grep -cF -- " -end-by $end_by -index-allowance 900m" "$fake/runner-starts")" = 1 ] &&
+  grep -A8 -- '^copy-multiply ' "$fake/runner-starts" | grep -qF -- " -end-by $end_by -index-allowance 900m" ||
+  fail "the copy's multiply alone does not take --multiply-end-by and --index-allowance: $(grep -F -- '-end-by' "$fake/runner-starts")"
 # shellcheck disable=SC2016
 grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -image-migrated -timeout 18h( sh)?$' ||
   fail "the copy's seed-finish does not take --graph-build-timeout as its -timeout: $(grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts")"
@@ -11869,6 +11876,8 @@ FAKE_HNSW=refuse run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_
 grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qE '^/work/loadgen seed-finish -pg-file "\$f" -image-migrated -timeout 20h( sh)?$' &&
   grep -qF -- '-only meaning_vectors -image-migrated -timeout 20h' "$fake/runner-starts" ||
   fail "prepare's seed-finishes do not take --graph-build-timeout's default, 20h: $(grep -A8 -- '-seed-finish ' "$fake/runner-starts")"
+grep -q '^copy-multiply ' "$fake/runner-starts" && ! grep -qF -- '-end-by' "$fake/runner-starts" ||
+  fail "a prepare without --multiply-end-by bounds its multiply: $(grep -F -- '-end-by' "$fake/runner-starts")"
 ((RC == 1)) || fail "prepare whose 10x count was refused exited $RC, not 1: $(cat "$tmp/out")"
 grep -qF 'index meaning_vectors_p0_hnsw holds 81234567 bytes' "$tmp/out" || fail "prepare's stop does not name the refused index and its basis: $(cat "$tmp/out")"
 ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" || fail "prepare froze a copy the count refused: $(cat "$fake/pod-calls")"
