@@ -356,18 +356,18 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
     replyIds.push(replyRowId(thread));
   }
   const wide = asks[2] ?? "";
+  await using own = await chromium.launch({ channel: "chromium" });
   for (const size of SWIPE_WINDOWS) {
     const named = `${size.width}x${size.height}`;
-    const own = await chromium.launch({ channel: "chromium" });
     const context = await own.newContext({
       baseURL,
       hasTouch: true,
       viewport: { height: size.height, width: size.width },
     });
-    await signIn(context, "alice");
-    const page = await context.newPage();
     try {
-      await page.goto("/");
+      await signIn(context, "alice");
+      const page = await context.newPage();
+      await page.goto("/", { waitUntil: "commit" });
       await expect(
         page.locator("[data-inbox-row]"),
         `${named}: the seven seeded items`
@@ -431,7 +431,7 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
         order.indexOf(firstReply) + 1
       );
       const openReply = async (id: string) => {
-        await page.goto(`/?${new URLSearchParams({ item: id })}`);
+        await page.goto(`/?${new URLSearchParams({ item: id })}`, { waitUntil: "commit" });
         await opened("the seeded reply is open", id);
       };
       await openReply(firstReply);
@@ -518,7 +518,6 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       }
     } finally {
       await context.close();
-      await own.close();
     }
   }
 });
