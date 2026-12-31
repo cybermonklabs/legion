@@ -1690,7 +1690,14 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
       while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
       if (history === null || box === null) throw new Error("no history box");
       const port = box;
-      const t0 = performance.now();
+      let t0 = performance.now();
+      const stack = () =>
+        (new Error().stack ?? "").split("\n").slice(3, 12).map((l) => l.trim().replace(/^at /, "").replace(/ ?\(?https?:.*\/([^/]+)$/, " $1")).join(" < ");
+      new PerformanceObserver((list) => {
+        for (const one of list.getEntries() as PerformanceResourceTiming[]) {
+          if (one.name.includes("/api/")) w.__log.push(`${(performance.now() - t0).toFixed(1)} answer ${one.name.split("/api/")[1]?.slice(0, 90)} from=${(one.startTime - t0).toFixed(1)} to=${(one.responseEnd - t0).toFixed(1)}`);
+        }
+      }).observe({ type: "resource" });
       const name = (e: Element | null) =>
         e === null ? "none" : `${e.tagName}:${(e.getAttribute("aria-label") ?? e.textContent ?? "").slice(0, 28)}|${e.closest("[data-event-seq]")?.getAttribute("data-event-seq") ?? ""}`;
       const say = (tag: string) => {
@@ -1707,16 +1714,16 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
       Object.defineProperty(port, "scrollTop", {
         configurable: true,
         get() { return read.call(port); },
-        set(value: number) { const from = read.call(port); write.call(port, value); say(`SET ${Math.round(from)}->${Math.round(value)}`); },
+        set(value: number) { const from = read.call(port); write.call(port, value); say(`SET ${Math.round(from)}->${Math.round(value)} by ${stack()}`); },
       });
       const by = port.scrollBy.bind(port);
       port.scrollBy = ((...a: [ScrollToOptions]) => { by(...a); say(`BY ${JSON.stringify(a)}`); }) as typeof port.scrollBy;
       const to = port.scrollTo.bind(port);
       port.scrollTo = ((...a: [ScrollToOptions]) => { to(...a); say(`TO ${JSON.stringify(a)}`); }) as typeof port.scrollTo;
       port.addEventListener("scroll", () => say("scroll"));
-      document.addEventListener("focusin", () => say("focusin"), true);
+      document.addEventListener("focusin", () => say(`focusin by ${stack()}`), true);
       document.addEventListener("focusout", (e) => say(`focusout ${name(e.relatedTarget as Element | null)}`), true);
-      document.addEventListener("keydown", () => say("keydown"), true);
+      document.addEventListener("keydown", () => { t0 = performance.now(); say("keydown"); }, true);
       new MutationObserver((all) => say(`dom ${all.length}`)).observe(history, { attributes: true, childList: true, subtree: true });
       new ResizeObserver(() => say("size")).observe(history);
       let last = "";
