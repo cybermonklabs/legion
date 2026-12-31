@@ -72,14 +72,14 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
-DISPATCH_TESTS = 'packages/dispatch'
+DISPATCH_WEB = 'packages/dispatch'
 DISPATCH_TEST_INPUTS = {
     'packages/contracts': {'stub_recordings_test'},
     DISPATCH + '/githubapi': {'stub_recordings_test'},
     DISPATCH + '/pmdoc/heavybodies': {'heavy_bodies_digests_test'},
     DISPATCH + '/refs': {'preview_links_seed_test', 'referenced_by_reading_test'},
-    'packages/envoy/scripts': {'pg_url_test'},
-    'scripts/e2e/lib': {'harness_restart_test'},
+    'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
+    'scripts/e2e/lib': {'harness_restart_test', 'hookless_reset_test'},
 }
 NOTE_CHECK = f'//{DISPATCH}/architecture/notes:notes_front_matter_test'
 FENCE = DISPATCH + '/legion/fencemodel'
@@ -105,7 +105,7 @@ RELATED_TESTS = {
     **{plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
-    DISPATCH_TESTS: set().union(*DISPATCH_TEST_INPUTS.values()),
+    DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
 
@@ -344,7 +344,7 @@ def related_targets(changed, definitions, script_tests):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
     if dispatch_tests := {name for tree, names in DISPATCH_TEST_INPUTS.items()
                           if any(within(package, tree) for package in changed) for name in names}:
-        targets[DISPATCH_TESTS] = dispatch_tests
+        targets[DISPATCH_WEB] = dispatch_tests
     if unnamed := sorted({f'//{package}:{name}' for package, names in targets.items() for name in names} - NAMED_LABELS):
         sys.exit(f'RELATED_TESTS does not name the related tests {unnamed}: name them, so that the selector '
                  'guards them.')
