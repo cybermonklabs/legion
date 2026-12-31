@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1241,7 +1242,7 @@ func TestAClosedPullApplicationRejectsANewerSameSHAWithAnotherBase(t *testing.T)
 func (f foldRig) recordProvenResults(t *testing.T) {
 	t.Helper()
 	const worker = "ses-implementer"
-	f.rig.PublishRoles(t, f.child, api.IssueRoleHolderForTest{Role: "implementer", Session: worker})
+	f.rig.PublishRoles(t, f.child, issues.IssueRoleHolderForTest{Role: "implementer", Session: worker})
 	implementer := f.rig.ProvenSession(t, worker)
 	for _, result := range []struct{ verdict, commit string }{{"pass", apitest.HeadCommit}, {"fail", closeEvidenceHead}} {
 		apitest.RequireTaken(t, "record a "+result.verdict+" of remaining-check at "+result.commit,

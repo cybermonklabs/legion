@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -402,7 +403,7 @@ func TestTheVerifiedCloseStateReadsAgainABranchRowThatChangesDuringTheRead(t *te
 				}
 				return
 			}
-			state := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state", response, http.StatusOK))
+			state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close state", response, http.StatusOK))
 			if state.State != "open" || len(state.Blockers) != 0 {
 				t.Errorf("the close state read again is %s with blockers %+v, want open with none", state.State, state.Blockers)
 			}
