@@ -473,8 +473,10 @@ var backgroundOutLoops = []backgroundOut{
 		"The copy leaves its interval unset because stub-embed's answer times do not depend on host idle time"},
 	{"push sender", "runs wherever DISPATCH_PUSH_VAPID_KEY or its _FILE gives it a key (cmd/dispatch/startup_push.go's startPush, cmd/dispatch/settings_push.go's collectPushSettings), as production's settings and the copy's do, " +
 		"and owes a push only to a browser push_subscriptions holds (internal/dispatch/push/deliveries.go's Sender.reconcile); the copy omits push_subscriptions (copyRules) and the replay writes none (mixBodyGens), so the copy owes it no delivery"},
-	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/core/artifacts.go's Server.storeArtifact), so the load owes it nothing; its owed rows are the files stored before its trigger, a backfill read from the file store, " +
-		"whose failed reads back off up to a day (internal/dispatch/store/file_text.go's Store.ExtractFileTexts), and the copy carries none of them (copyRules' file_text)"},
+	{"file text extractor", "an upload writes its file text in its own transaction (internal/dispatch/api/core/artifacts.go's Server.storeArtifact), so the load owes it nothing. " +
+		"It has two lanes (internal/dispatch/api/file_text.go's RunFileTextExtractor), split at its start: the fresh lane reads the files owed since then, which only a process of an older release leaves, " +
+		"and the backlog lane those owed before, one at a time with a pause that all processes share (file_text_backlog_turn), and the search items of the files that have a text and no item (file_text_search_owed). " +
+		"The copy carries no file text (copyRules' file_text), so neither lane finds a file"},
 	{"GitHub reads copy", "this process's copy of the GitHub read attempts, loaded again at each record (cmd/dispatch/startup_github_loops.go's startGitHubLoops); per-process state"},
 	{"GitHub snippet evictions", "drops this process's hot copies of a repository's snippets when its invalidation generation moves (internal/dispatch/api/github/github_snippet_eviction.go's Server.RunGitHubSnippetEvictions); per-process memory"},
 	{"sign-in discovery", "a boot pass with retries that reads the sign-in issuer's discovery (cmd/dispatch/startup_service_tokens.go's startIssuers)"},
@@ -487,10 +489,16 @@ var backgroundOutLoops = []backgroundOut{
 	{"meaning vector prewarm", "reads into shared buffers each meaning graph the database does not record warm, with the relations and rows its scope names, a pass each minute once the meaning_vectors fill is done, in each process with an embedder " +
 		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/core/meaning_vectors_residency.go's RunMeaningVectorPrewarm); it reads a recorded graph again only once the graph's file node changes, as at a build or a rebuild, and a write that adds to a graph keeps its file node, so the load owes it no read"},
 	{"meaning vectors fill", "a boot fill that stops once its progress row says done (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
-	{"BM25 counts fill", "a boot fill of the long items with no counts or with counts of another fingerprint, which starts once the process serves and stops once its own record says done " +
-		"(cmd/dispatch/startup_store_loops.go's startStoreLoops, internal/dispatch/api/search_items.go's RunBM25CountsFill); the triggers on search_items write the counts of each item a write stores"},
-	{"search word counts walk", "counts the rows of each project on the counts' list, each project once from the migration that made the counts, and looks for a listed project every minute " +
-		"(internal/dispatch/api/search_items.go's RunSearchWordCountsFill); the triggers on search_items write each project's word counts"},
+	{"search counts", "one loop that fills the BM25 counts of the long items with none or with counts of another fingerprint, until that fill's own record says done, and then looks every minute for a project on the word counts' list, " +
+		"where the migration that made the counts puts each project once (internal/dispatch/api/search_items.go's RunSearchCounts); the triggers on search_items write both counts of each item a write stores"},
+	{"key fill", "gives each row stored before row security its project's keys, in batches at a set share of the database's time, and stops once every step of key_fills has its end " +
+		"(internal/dispatch/api/key_fill.go's RunKeyFill, internal/dispatch/store/key_fill_background.go's Store.FillKeysInBackground); a write of this build stores its row's keys, so the load owes it none"},
+	{"session tuples", "writes the keys of the graph's tuples of a session that more than 200 of them name, a step at a time, once a change of that session's own keys marks it " +
+		"(internal/dispatch/store/session_tuples_background.go's Store.RunSessionTuplesInBackground); a copy has no mark, since the copy omits the marks (copyRules' session_tuple_marks), and no phase raises one: a mark that a write of the window leaves is not counted"},
+	{"change planner", "claims each command-bar run that asks for a change as its request writes it, and works up to four at once (internal/dispatch/api/core/going_change_planner.go's Server.RunChangePlanner); " +
+		"such a run is its request's own work, which the replay sends at its rate multiple, and none is stored for a later pass"},
+	{"socket access refresh", "asks every five seconds, while this process holds a document socket or a live socket, whether any person or project is restricted, " +
+		"and if so has each socket read its reader's access again (internal/dispatch/api/socket_access_refresh.go's server.keepSocketAccessFresh); one read for each process, which no write owes work"},
 	{"database sampler", "reads the database's state for the process's own series at an interval (internal/dispatch/store/db_sampler.go's DBSampler.Run); no write owes it an item"},
 	{"table sizes", "reads each table's and index's size for the process's own series at an interval (internal/dispatch/store/db_sizes.go's DBSizes.RunOn); no write owes it an item"},
 	{"search coverage report", "writes the search coverage counts to the log each interval, from one worker (internal/dispatch/embedqueue/report.go's RunReport); no write owes it an item"},
