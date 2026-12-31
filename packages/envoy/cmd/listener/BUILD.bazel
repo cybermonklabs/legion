@@ -1378,6 +1378,7 @@ go_test(
         "role_pass_rig_test.go",
         "role_pass_start_test.go",
         "role_pass_test.go",
+        "zz_diag_test.go",
         "role_publish_no_session_test.go",
         "role_publish_stored_late_test.go",
         "role_renewal_set_test.go",
