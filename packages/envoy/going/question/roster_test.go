@@ -207,6 +207,65 @@ func TestTheSessionThatHoldsTheClaimOfASubIssueIsSaidWithIt(t *testing.T) {
 	}
 }
 
+func TestASessionsItemSaysItsStateWhatItHoldsWhatRoutesToItAndItsNewestWords(t *testing.T) {
+	run := ferryRun("The [On-call agent of FERRY](1) watches FERRY-2.")
+	run.yes = map[string]bool{aspectWork: true}
+	run.reads["/api/v2/issues?limit=200&offset=0"] = `{"items":[` +
+		`{"key":"FERRY-2","title":"Alert: queue latency","status":"in_progress","assignee":"eli@example.com","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
+		`{"key":"FERRY-6","title":"Alert: disk usage","status":"todo","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
+		`{"key":"FERRY-9","title":"Rotate the certificates","status":"in_progress","created_at":"2026-11-01T09:00:00Z",` +
+		`"claim":{"actor":{"kind":"session","id":"s-oncall"},"at":"2026-11-17T09:00:00Z"}}],"total":3}`
+	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[{"session_id":"s-oncall","title":"On-call agent of FERRY","state":"live","last_seen":1795003140000,"last_activity":"2026-11-18T11:50:00Z"}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-2/messages?limit=50"] = `{"items":[{"id":"m1","issue_key":"FERRY-2","author":{"kind":"session","id":"s-oncall"},"body":"Rollback done at 10:05Z.","created_at":"2026-11-18T10:06:00Z"}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-2/comments?limit=100"] = `{"items":[{"id":"c9","issue_key":"FERRY-2","author":{"kind":"session","id":"s-oncall"},` +
+		`"body":"Watching the queue latency alert on FERRY-2. FERRY-6 is next.","created_at":"2026-11-18T11:50:00Z"}],"total":1}`
+	ask(t, run, "what is on-call doing right now")
+	lines := strings.Split(run.inputs[0], "\n")
+	at := slices.IndexFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "[") && strings.Contains(line, `agent session "On-call agent of FERRY" (s-oncall)`)
+	})
+	if at < 0 {
+		t.Fatalf("no item gives the session:\n%.3000s", run.inputs[0])
+	}
+	for _, want := range []string{" · live, last seen 18 November, 11:59 UTC", ", last active 18 November, 11:50 UTC", " · holds the claim of FERRY-9", " · updates of FERRY-2 and FERRY-6 go to it",
+		` · its newest words, a comment on FERRY-2 at 18 November, 11:50 UTC: "Watching the queue latency alert on FERRY-2. FERRY-6 is next."`} {
+		if !strings.Contains(lines[at], want) {
+			t.Errorf("the item of the session does not say %q:\n%s", want, lines[at])
+		}
+	}
+}
+
+func TestAQuestionAboutTheAgentsWorkSaysWhichSessionHoldsWhichClaimAndWhereEachRouteGoes(t *testing.T) {
+	run := ferryRun("The [On-call agent of FERRY](1) watches FERRY-2.")
+	run.yes = map[string]bool{aspectWork: true}
+	run.reads["/api/v2/issues?limit=200&offset=0"] = `{"items":[` +
+		`{"key":"FERRY-2","title":"Alert: queue latency","status":"in_progress","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
+		`{"key":"FERRY-6","title":"Alert: disk usage","status":"todo","route":"session:s-oncall","created_at":"2026-11-01T09:00:00Z"},` +
+		`{"key":"FERRY-9","title":"Rotate the certificates","status":"in_progress","created_at":"2026-11-01T09:00:00Z",` +
+		`"claim":{"actor":{"kind":"session","id":"s-impl"},"at":"2026-11-17T09:00:00Z"}}],"total":3}`
+	run.reads["/api/v2/agents?limit=200&offset=0"] = `{"items":[` +
+		`{"session_id":"s-impl","title":"Implementer of FERRY-9","state":"live","last_seen":1795003140000},` +
+		`{"session_id":"s-oncall","title":"On-call agent of FERRY","state":"live","last_seen":1795003140000}],"total":2}`
+	ask(t, run, "which agents are working now and on what")
+	if want := `The claims and routes of the agent sessions: "Implementer of FERRY-9" (s-impl) holds the claim of FERRY-9; "On-call agent of FERRY" (s-oncall) holds no claim, ` +
+		`and the updates of FERRY-2 and FERRY-6 go to it: say for each session the claims it holds and the issues whose updates go to it.`; !strings.Contains(factsOf(run), want) {
+		t.Errorf("the facts do not say which session holds which claim and where each route goes, as %q:\n%.3000s", want, factsOf(run))
+	}
+}
+
+func TestASessionTheRosterDoesNotListIsNamedByItsIDOnItsItem(t *testing.T) {
+	run := rosterRun([]string{"s-001"})
+	run.reads["/api/v2/issues/FERRY-7"] = strings.Replace(heldIssue, `"id":"s-x"}`, `"id":"s-x","origin":{"session_title":"Implementer of FERRY-7"}}`, 1)
+	run.reads[claimantStates] = `{"items":[],"total":0,"limit":100,"offset":0}`
+	run.reads[claimantReach] = reachedIssue("s-x", "gone")
+	ask(t, run, "what happened to the agent on FERRY-7")
+	if !slices.ContainsFunc(strings.Split(run.inputs[0], "\n"), func(line string) bool {
+		return strings.HasPrefix(line, "[") && strings.Contains(line, `] agent session s-x, titled "Implementer of FERRY-7" · gone, so it no longer runs · holds the claim of FERRY-7`)
+	}) {
+		t.Errorf("the session that no longer runs is not named by its id on its item:\n%.3000s", run.inputs[0])
+	}
+}
+
 func TestAQuestionAboutTheWorkOfAnIssueReadsTheThreadsOfItsOpenSubIssues(t *testing.T) {
 	const children = `{"items":[` +
 		`{"key":"FERRY-8","title":"Winter: a landscape timetable","status":"testing","created_at":"2026-11-01T09:00:00Z"},` +

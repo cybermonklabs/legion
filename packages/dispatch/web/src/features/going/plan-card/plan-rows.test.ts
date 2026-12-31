@@ -647,6 +647,48 @@ test("a document change call row says what it changes first and keeps the lines 
   expect(direct.values).toEqual([]);
 });
 
+test("a message call row takes its head from the server and names its reader and delivery there alone", () => {
+  const message = callRow(
+    0,
+    "POST",
+    "/api/v2/issues/DEMO-18/messages",
+    [
+      { editable: false, head: true, in: "path", label: "issue", name: "key", type: "string", value: "DEMO-18" },
+      { editable: true, in: "body", label: "message", name: "body", type: "string", value: "Please rerun." },
+      {
+        allowed: ["aside", "btw", "steer"],
+        editable: true,
+        head: true,
+        in: "body",
+        label: "delivery",
+        name: "delivery",
+        shown: "a steer",
+        type: "string",
+        value: "steer",
+      },
+      {
+        editable: true,
+        head: true,
+        in: "body",
+        label: "recipient",
+        name: "target",
+        shown: "“Tester of DEMO-18”",
+        type: "string",
+        value: "session:session-tester-01",
+      },
+    ],
+    { issue: "DEMO-18", says: "Message to “Tester of DEMO-18” on DEMO-18 · as a steer: message Please rerun." }
+  );
+  const view = rowView(message, changePlan([message]), {});
+  expect(partsText(view.sentence)).toBe("Message to “Tester of DEMO-18” on DEMO-18 · as a steer");
+  expect(view.values.filter((value) => value.head).map((value) => value.name)).toEqual([
+    "key",
+    "delivery",
+    "target",
+  ]);
+  expect(view.values.filter((value) => !value.head).map((value) => value.name)).toEqual(["body"]);
+});
+
 test("a broadcast-like call row lists its recipients as items and its words as a body, and cannot be undone", () => {
   const view = rowView(broadcastCall, changePlan([broadcastCall]), {});
   expect(partsText(view.sentence)).toBe("Send a message to agent sessions");

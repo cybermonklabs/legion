@@ -436,7 +436,8 @@ func decodeValue(raw json.RawMessage) (any, error) {
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(wrapped["value"]))
 	decoder.UseNumber()
-	return value, decoder.Decode(&value)
+	err = decoder.Decode(&value)
+	return value, err
 }
 
 func queried(row Row, member string) bool {

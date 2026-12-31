@@ -757,7 +757,7 @@ function CallValues({
   readonly values: readonly ValueView[];
 }): ReactNode {
   const open = (value: ValueView) => editable && value.input !== undefined;
-  const lines = values.filter((value) => !value.prose && !open(value));
+  const lines = values.filter((value) => !value.prose && !open(value) && !value.head);
   const blocks = values.filter((value) => value.prose || open(value));
   return (
     <>

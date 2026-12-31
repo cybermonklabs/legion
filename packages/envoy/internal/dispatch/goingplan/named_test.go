@@ -3,8 +3,8 @@ package goingplan
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -43,13 +43,14 @@ func TestACallRowNamesTheRecordItsPathNamesAsAPersonSeesIt(t *testing.T) {
 	}
 }
 
-func TestAMessageRowNamesItsReaderByTitleAndSaysHowItIsDelivered(t *testing.T) {
+func TestAMessageRowNamesItsReaderAndItsDeliveryInItsHead(t *testing.T) {
 	t.Parallel()
 	message := goingapi.Operation{
 		Name: "POST /api/v2/issues/{key}/messages", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/messages", Group: "issues",
-		Row: "Post a message on", Words: map[string]string{"body": "message", "target": "recipient", "delivery": "delivery"},
+		Row: "Post a message on", Heading: "Message to {target} on {key} · as {delivery}", Count: "Send message",
+		Words:   map[string]string{"body": "message", "target": "recipient", "delivery": "delivery"},
 		Records: map[string]string{"target": "GET /api/v2/agents"}, Prefix: map[string]string{"target": "session:"},
-		Choices: map[string]goingapi.Choice{"delivery": {Values: map[string]string{"steer": "now", "btw": "BTW", "aside": "aside"}, Default: "steer"}},
+		Choices: map[string]goingapi.Choice{"delivery": {Values: map[string]string{"steer": "a steer", "btw": "a BTW", "aside": "an aside"}, Default: "steer"}},
 		Body:    json.RawMessage(`{"type":"object","properties":{"body":{"type":"string"},"delivery":{"type":["null","string"]},"target":{"type":["null","string"]}}}`),
 	}
 	reads := []goingapi.Operation{
@@ -66,21 +67,21 @@ func TestAMessageRowNamesItsReaderByTitleAndSaysHowItIsDelivered(t *testing.T) {
 		"/api/v2/issues/DEMO-18":           `{"key":"DEMO-18","project":"DEMO","title":"Page breaks"}`,
 		"/api/v2/agents/session-tester-01": `{"session_id":"session-tester-01","title":"Tester of DEMO-18","roles":["tester"]}`,
 	}}
-	for delivery, words := range map[string]string{"steer": "now", "btw": "BTW"} {
+	for delivery, words := range map[string]string{"steer": "a steer", "btw": "a BTW"} {
 		row := callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-18/messages","body":{"body":"Please rerun.","delivery":"`+delivery+`","target":"session:session-tester-01"}}`)
 		shown, err := Observe(context.Background(), world.lookups(), row)
 		if err != nil {
 			t.Fatalf("observe the row: %v", err)
 		}
-		said := map[string]string{}
+		if want := "Message to “Tester of DEMO-18” on DEMO-18 · as " + words + ": message Please rerun."; shown.Says != want {
+			t.Errorf("a %s message says %q, want %q", delivery, shown.Says, want)
+		}
+		headed := map[string]bool{}
 		for _, value := range shown.Values {
-			said[value.Name] = value.Shown
+			headed[value.Name] = value.Head
 		}
-		if said["target"] != "“Tester of DEMO-18”" || said["delivery"] != words {
-			t.Errorf("a %s message shows %+v; want its reader as “Tester of DEMO-18” and its delivery as %s", delivery, shown.Values, words)
-		}
-		if want := "recipient “Tester of DEMO-18”"; !strings.Contains(shown.Says, want) || !strings.Contains(shown.Says, "delivery "+words) {
-			t.Errorf("a %s message says %q; want it to name %q and %q", delivery, shown.Says, want, "delivery "+words)
+		if want := map[string]bool{"key": true, "body": false, "delivery": true, "target": true}; !maps.Equal(headed, want) {
+			t.Errorf("a %s message heads its values %v, want %v", delivery, headed, want)
 		}
 	}
 }
