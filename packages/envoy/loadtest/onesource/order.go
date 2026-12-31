@@ -724,7 +724,7 @@ func (r *run) alone(ctx context.Context, build Build, what Word) ([]Item, error)
 		return nil, Fail("each list and each write alone, "+what, err)
 	}
 	for _, item := range items {
-		r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), ID("item", item.Item), Yes("largest", item.Largest), Count("runs", item.Runs),
+		r.log.Say("alone", Name("build", Word(build)), Name("subject", Word(item.Subject)), Placed("item", item.Item), Yes("largest", item.Largest), Count("runs", item.Runs),
 			Count("rows", item.Rows), Count("pages", item.Pages), Count("median_ms", item.Median), Count("request_ms", item.Request))
 	}
 	return items, nil
@@ -759,7 +759,7 @@ func (r *run) sayNumber(what Word, n Number) {
 }
 
 func (r *run) sayLoss(what Word, loss Loss) {
-	r.log.Say(what, Name("subject", Word(loss.Subject)), ID("item", loss.Item), Name("why", loss.Why), Count("pages_before", loss.Before), Count("pages_after", loss.After),
+	r.log.Say(what, Name("subject", Word(loss.Subject)), Placed("item", loss.Item), Name("why", loss.Why), Count("pages_before", loss.Before), Count("pages_after", loss.After),
 		Count("median_before_ms", loss.MedianBefore), Count("median_after_ms", loss.MedianAfter))
 }
 

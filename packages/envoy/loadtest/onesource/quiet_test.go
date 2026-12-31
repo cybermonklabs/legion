@@ -178,6 +178,24 @@ func TestTheLogHoldsBackEveryTextThatIsNoName(t *testing.T) {
 	}
 }
 
+func TestAnItemIsNamedByItsPlaceAndItsID(t *testing.T) {
+	t.Parallel()
+	const id = "0197c5a4-1111-7abc-8def-0123456789ab"
+	for name, want := range map[string]string{
+		"all": "all", "#3": "#3", "#3 " + id: "#3 " + id, "#12 INFRA-12": "#12 INFRA-12", "open issue #1 INFRA-12": "open issue #1 INFRA-12",
+		"7 of 100 seen nowhere else": "7 of 100 seen nowhere else",
+		"#3 " + planted:              "#3 (held back)", "#3 " + planted + "@example.com": "#3 (held back)",
+		"#3 INFRA-12 " + planted: "(held back)", planted: "(held back)", "open issue " + planted: "(held back)", planted + " #3 INFRA-12": "(held back)", "": "(held back)",
+	} {
+		var out bytes.Buffer
+		onesource.NewLog(&out, time.Now).Say("alone", onesource.Placed("item", name))
+		var line struct{ Item string }
+		if err := json.Unmarshal(out.Bytes(), &line); err != nil || line.Item != want {
+			t.Errorf("%q is printed as %q, %v; want %q", name, line.Item, err, want)
+		}
+	}
+}
+
 func TestAStepLineHoldsItsFixedFieldsAlone(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer

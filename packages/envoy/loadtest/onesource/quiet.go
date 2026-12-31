@@ -238,6 +238,21 @@ func ID(key Word, id string) Field {
 	return Field{key, id}
 }
 
+var printedPlace = regexp.MustCompile(`\A(all|[0-9]{1,6} of [0-9]{1,6} seen nowhere else|(?:open issue )?#[0-9]{1,6})(?: (\S+))?\z`)
+
+// Placed is the name of an item: its place in the order by size, with the id behind it. An id of
+// another form is held back.
+func Placed(key Word, name string) Field {
+	parts := printedPlace.FindStringSubmatch(name)
+	switch {
+	case parts == nil:
+		return ID(key, name)
+	case parts[2] != "" && !printedID.MatchString(parts[2]):
+		name = parts[1] + " " + heldBack
+	}
+	return Field{key, name}
+}
+
 // Count is a number of rows, pages or requests.
 func Count[N ~int | ~int64 | ~float64](key Word, n N) Field { return Field{key, n} }
 
