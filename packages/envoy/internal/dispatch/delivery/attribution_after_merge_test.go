@@ -75,7 +75,7 @@ func TestAMergeReadWithANewTitleKeepsTheWordsOfItsRow(t *testing.T) {
 			}},
 			{"the reconcile's completion of a row that an event completed first", func(t *testing.T, fake *fakeGitHub, number int, _ firstSourcePull) {
 				reconcile := NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-				if err := reconcile.completePartialPullRequest(rig.ctx, DeliveryPullRequest{Repo: gadgetsRepo, Number: number}); err != nil {
+				if err := reconcile.completePartialPullRequest(rig.ctx, DeliveryPullRequest{Repo: gadgetsRepo, Number: number}, time.Now()); err != nil {
 					t.Fatalf("complete #%d: %v", number, err)
 				}
 			}},
@@ -130,7 +130,7 @@ func TestAMergeReadCountsAKeyOnlyByTheRepositoryIDOfTheHeadThatItsRowFollows(t *
 			fake := newFakeGitHub(t)
 			serveFirstSourcePull(t, fake, number, &pull)
 			reconcile := NewReconcile(rig.pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-			if err := reconcile.completePartialPullRequest(rig.ctx, DeliveryPullRequest{Repo: gadgetsRepo, Number: number}); err != nil {
+			if err := reconcile.completePartialPullRequest(rig.ctx, DeliveryPullRequest{Repo: gadgetsRepo, Number: number}, time.Now()); err != nil {
 				t.Fatalf("complete #%d: %v", number, err)
 			}
 			rig.requireRowRead(t, "once a merge's read completed it", number, tc.read)

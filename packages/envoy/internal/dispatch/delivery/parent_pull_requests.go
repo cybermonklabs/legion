@@ -452,32 +452,24 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 	if err := store.LockOwners(ctx, tx, issueOwners(credited...)...); err != nil {
 		return nil, err
 	}
-	rows, err = tx.Query(ctx, `
-		select repo, issue_key, attribution_source, url from pull_request_heads
-		where number = $1 and repo in ($2, $3)
-		order by repo collate "C"
-		for no key update`, number, dropped, survivingRepo)
-	if err != nil {
-		return nil, err
-	}
-	type row struct {
+	type headRow struct {
 		issue       *string
 		source, url string
 	}
-	found := map[string]row{}
+	found := map[string]headRow{}
 	var again []*string
-	for rows.Next() {
+	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		var repo string
-		var r row
-		if err := rows.Scan(&repo, &r.issue, &r.source, &r.url); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		found[repo] = r
-		again = append(again, r.issue)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		var head headRow
+		err := row.Scan(&repo, &head.issue, &head.source, &head.url)
+		found[repo] = head
+		again = append(again, head.issue)
+		return err
+	}, `
+		select repo, issue_key, attribution_source, url from pull_request_heads
+		where number = $1 and repo in ($2, $3)
+		order by repo collate "C"
+		for no key update`, number, dropped, survivingRepo); err != nil {
 		return nil, err
 	}
 	if !slices.EqualFunc(credited, again, sameText) {

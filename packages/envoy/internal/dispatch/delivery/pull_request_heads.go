@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // PullRequestHead is one pull request's current head, as pull_request_heads stores it, and the
@@ -146,18 +145,12 @@ type keptAttribution struct {
 var standsForNoInputs = ""
 
 func readKeptHead(ctx context.Context, tx pgx.Tx, repo string, number int, head, base string, kept keptRead) (*keptAttribution, error) {
-	batch := &store.LockBatch{}
 	var stored keptAttribution
 	var found bool
-	store.QueueLockWait(batch, "", keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		found = err == nil
-		return err
-	})
-	if err := store.SendBatch(ctx, tx, batch); err != nil {
+	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
+		found = true
+		return row.Scan(&stored.issueKey, &stored.source, &stored.complete, &stored.checkedAt)
+	}, keptHeadRead, repo, number, head, base, AttributionRuleVersion, kept.digest, kept.named); err != nil {
 		return nil, fmt.Errorf("read whether the row of %s#%d keeps its read at %s: %w", repo, number, head, err)
 	}
 	if !found {
@@ -458,38 +451,41 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 }
 
 func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+	var claimed bool
 	var written headWritten
 	err := retryFinalizationOwners(ctx, func(ahead []store.Owner) error {
-		var err error
-		written, err = upsertPullRequestHeadAttempt(ctx, pool, broker, head, ahead)
-		return err
+		var prepared headPreparation
+		return pool.InBackground(ctx, store.BackgroundStep{
+			Name: "pull-request-heads", Subject: store.PullRequestHeadLockArg(head.Repo, head.Number),
+			Options: pgx.TxOptions{IsoLevel: pgx.ReadCommitted},
+			Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+				if err := duty.CheckFence(ctx, tx); err != nil {
+					return err
+				}
+				if claimed, err = claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+					return err
+				}
+				return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+					prepared, err = lockPreparedHead(ctx, tx, broker, head, ahead)
+					return err
+				})
+			},
+			Work: func(ctx context.Context, tx pgx.Tx) error {
+				if !claimed {
+					return tx.Rollback(ctx)
+				}
+				return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) (err error) {
+					written, err = writePreparedHead(ctx, tx, broker, prepared)
+					return err
+				})
+			},
+		})
 	})
-	return written, err
-}
-
-func upsertPullRequestHeadAttempt(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead, ahead []store.Owner) (headWritten, error) {
-	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return headWritten{}, fmt.Errorf("open the write of the head of %s#%d: %w", head.Repo, head.Number, err)
+		return headWritten{}, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
-		if err != nil {
-			return headWritten{}, fmt.Errorf("record the delivery of the head of %s#%d: %w", head.Repo, head.Number, err)
-		}
+	if !claimed {
 		return headWritten{}, nil
-	}
-	var written headWritten
-	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		var err error
-		written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head, ahead...)
-		return err
-	})
-	if err != nil {
-		return headWritten{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return headWritten{}, fmt.Errorf("store the head of %s#%d: %w", written.repo, head.Number, err)
 	}
 	if written.applied {
 		projectionCommitted(ctx, projectionHead, time.Now())
@@ -545,22 +541,30 @@ func prepareHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, head Pul
 	return prepared, nil
 }
 
-func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, ahead ...store.Owner) (headWritten, error) {
-	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
-		return headWritten{}, err
-	}
-	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
-		return headWritten{}, err
-	}
-	prepared, err := prepareHead(ctx, tx, broker, head)
+func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead) (headWritten, error) {
+	prepared, err := lockPreparedHead(ctx, tx, broker, head, nil)
 	if err != nil {
 		return headWritten{}, err
 	}
+	return writePreparedHead(ctx, tx, broker, prepared)
+}
+
+func lockPreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, ahead []store.Owner) (headPreparation, error) {
+	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
+		return headPreparation{}, err
+	}
+	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
+		return headPreparation{}, err
+	}
+	prepared, err := prepareHead(ctx, tx, broker, head)
+	if err != nil {
+		return headPreparation{}, err
+	}
 	prepared.owners = slices.Concat(ahead, prepared.owners)
 	if err := store.LockOwners(ctx, tx, prepared.owners...); err != nil {
-		return headWritten{}, fmt.Errorf("record the attribution of %s#%d: %w", prepared.head.Repo, head.Number, err)
+		return headPreparation{}, fmt.Errorf("record the attribution of %s#%d: %w", prepared.head.Repo, head.Number, err)
 	}
-	return writePreparedHead(ctx, tx, broker, prepared)
+	return prepared, nil
 }
 
 func upsertPreparedHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, held []store.Owner) (headWritten, error) {
@@ -988,18 +992,14 @@ var followHeadIssue = `
 	from moved, (select count(*) from runs) held
 	where pr.repo = moved.repo and pr.number = moved.number and pr.issue_key is distinct from $3::text`
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (*string, bool, error) {
-	var issue *string
-	err := tx.QueryRow(ctx, `
-		select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update
-	`, repoFull, number).Scan(&issue)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
-	if err != nil {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
+	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
+		stored = true
+		return row.Scan(&issue)
+	}, `select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
 		return nil, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
 	}
-	return issue, true, nil
+	return issue, stored, nil
 }
 
 type creditBefore struct {
@@ -1167,10 +1167,10 @@ var insertHeadForAttribution = `
 	on conflict (lower(repo), number) do nothing`
 
 // LockPullRequestHead takes, in tx, the lock every write of repo#number's head row takes
-// (advisorystore.PullRequestLinkRead), held to tx's end: a writer outside this package that must
-// not write while the pull request's head moves takes it before it reads the row, and a head write
-// waits for it, so either that writer's read and write come before the move or the move comes
-// before its read.
+// (store.PullRequestHeadLockOf), held to tx's end: a writer outside this package that must not write
+// while the pull request's head moves takes it before it reads the row, and a head write waits for
+// it, so either that writer's read and write come before the move or the move comes before its
+// read.
 func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
 		return fmt.Errorf("lock the head of %s#%d: %w", repo, number, err)
@@ -1179,20 +1179,22 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	batch := &pgx.Batch{}
-	var locks advisorystore.Batch
-	locks.Queue(batch, advisorystore.LockPullRequestLinkRead(repo, number))
-	batch.Queue(store.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
-	return locks.Send(ctx, tx, batch).Close()
+	if err := store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number)); err != nil {
+		return err
+	}
+	return markPullRequestWriter(ctx, tx, []string{repo}, []int{number})
 }
 
 func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	batch := &pgx.Batch{}
-	var locks advisorystore.Batch
-	locks.Queue(batch, advisorystore.LockRepositoryHeadWrites([]string{repo}))
-	locks.Queue(batch, advisorystore.LockPullRequestLinkRead(repo, number))
-	batch.Queue(store.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
-	return locks.Send(ctx, tx, batch).Close()
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{repo}); err != nil {
+		return err
+	}
+	return lockHeadLinkReadOf(ctx, tx, repo, number)
+}
+
+func markPullRequestWriter(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	_, err := tx.Exec(ctx, store.PullRequestWritersMark, repos, numbers)
+	return err
 }
 
 const linkReadHeadState = `h.state in ('open', 'merged')`
@@ -2329,11 +2331,10 @@ var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 // and no part of that write. It does take the Legion fence's step (store.WithFenceStep), so a
 // raise of the fence between a daemon's write and this one can lose the mark too.
 //
-// It takes the lock of each head write first (advisorystore.PullRequestLinkRead), each pull
-// request in a transaction of its own so that it never holds two. A head write judges the links and
-// stamps the row in one transaction, which hides a row it inserts and shows an unread one as
-// unread: a mark that did not wait for it would pass over either, and the row would stand read
-// without the link.
+// It takes the lock of each head write first (store.PullRequestHeadLockOf), each pull request in a
+// transaction of its own so that it never holds two. A head write judges the links and stamps the
+// row in one transaction, which hides a row it inserts and shows an unread one as unread: a mark
+// that did not wait for it would pass over either, and the row would stand read without the link.
 func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Pool, urls []string) error {
 	repos, numbers := linkedPulls(urls)
 	var failed error

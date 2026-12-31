@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -131,6 +132,27 @@ func TestOneGroupOfMovesHoldsThePullRequestsOfManyRepositories(t *testing.T) {
 	for index, row := range together {
 		if other := together[index^1]; !strings.EqualFold(row.repo, other.repo) {
 			t.Errorf("%s is taken beside %s, want the rows of one pull request together", row.repo, other.repo)
+		}
+	}
+}
+
+func TestAPassThatMayLockFewIssuesKeepsTheRowsOfAPullRequestTogether(t *testing.T) {
+	t.Parallel()
+	off := func(repo string, number int, issue string) storedJudgement {
+		return storedJudgement{repo: repo, number: number, issue: &issue, write: writeMoveUnheaded}
+	}
+	judged := []storedJudgement{off("acme/a", 1, "A-1"), off("acme/a", 2, "A-2"), off("Acme/A", 1, "A-3"), off("acme/a", 3, "A-1")}
+	for most, want := range map[int][]string{
+		1: {"acme/a#1", "Acme/A#1"},
+		2: {"acme/a#1", "acme/a#2", "Acme/A#1"},
+		3: {"acme/a#1", "acme/a#2", "Acme/A#1", "acme/a#3"},
+	} {
+		var kept []string
+		for _, j := range pullRequestsUpToMoves(judged, most) {
+			kept = append(kept, fmt.Sprintf("%s#%d", j.repo, j.number))
+		}
+		if !slices.Equal(kept, want) {
+			t.Errorf("a pass that may lock %d issues keeps %v, want %v", most, kept, want)
 		}
 	}
 }

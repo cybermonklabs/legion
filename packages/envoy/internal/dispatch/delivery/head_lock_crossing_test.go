@@ -503,12 +503,12 @@ func TestAHeadWriteThatMovesNoIssueWaitsForNoOwnerLock(t *testing.T) {
 	if err := UpsertPullRequestHead(ctx, pool, nil, crossingHead(deliveryRepo, number, issue, formerH0, formerHeadsAt(0))); err != nil {
 		t.Fatalf("seed the head: %v", err)
 	}
-	holdIssueOwnerLock(t, ctx, pool, issue)
+	holder := holdIssueOwnerLock(t, ctx, pool, issue)
 
 	pushedHead := crossingHead(deliveryRepo, number, issue, formerH1, formerHeadsAt(20))
 	pushedHead.Before, pushedHead.FromEvent = formerH0, true
-	finishesWithoutWaiting(t, ctx, pool, "the push", func() error {
-		return UpsertPullRequestHead(ctx, pool, events.NewBroker(), pushedHead)
+	finishesWithoutWaiting(t, holder, pool, "the push", func(writer *store.Pool) error {
+		return UpsertPullRequestHead(ctx, writer, events.NewBroker(), pushedHead)
 	})
 	if got := lifetimeOf(t, ctx, pool, deliveryRepo, number); got.head != formerH1 || got.state != "open" || got.headBefore == nil || *got.headBefore != formerH0 {
 		t.Errorf("the head is %+v, want open at %.4s after %.4s", got, formerH1, formerH0)
