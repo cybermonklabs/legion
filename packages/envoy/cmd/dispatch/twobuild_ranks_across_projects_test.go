@@ -172,10 +172,10 @@ func rankAcrossWaitsForOwner(t *testing.T, ctx context.Context, database *store.
 	return exists
 }
 
-func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
+func failOnDeadlockLogged(t *testing.T, builds *twoBuilds, beside ...*dispatchProcess) {
 	t.Helper()
 	t.Cleanup(func() {
-		for _, p := range []*dispatchProcess{builds.previous(), builds.current()} {
+		for _, p := range append([]*dispatchProcess{builds.previous(), builds.current()}, beside...) {
 			if p == nil {
 				continue
 			}
@@ -188,8 +188,10 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 
 func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.T) {
 	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	builds := newTwoBuilds(t)
-	failOnDeadlockLogged(t, builds)
+	beside := builds.startNamed(t, false, currentApplication)
+	failOnDeadlockLogged(t, builds, beside)
 	current := builds.startNamed(t, false, currentApplication)
 	database, ctx := builds.database, testwait.Context(t)
 	requireNoEarlierRankLockOrder(t, ctx, database, "beside this build alone")
@@ -219,7 +221,7 @@ func TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish(t *testing.
 		t.Fatalf("hold the owner locks of %s and %s: %v", m1, m2, err)
 	}
 	first := crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + m1, fmt.Sprintf(`{"rank":{"after":%q,"before":%q}}`, p1, q1)}.send()
-	second := crossBuildWrite{current, http.MethodPatch, "/api/v1/issues/" + m2, fmt.Sprintf(`{"rank":{"after":%q,"before":%q}}`, q2, p2)}.send()
+	second := crossBuildWrite{beside, http.MethodPatch, "/api/v1/issues/" + m2, fmt.Sprintf(`{"rank":{"after":%q,"before":%q}}`, q2, p2)}.send()
 	moves := []struct {
 		issue  string
 		answer <-chan httpAnswer

@@ -4,6 +4,7 @@ package dependencies_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -64,8 +66,10 @@ type writing struct {
 
 func appendsEvent(sql string, _ []any) bool { return strings.Contains(sql, "insert into events") }
 
+var takesATreeInATurn = regexp.MustCompile(fmt.Sprintf(`advisory_xact_lock(_shared)?\(%d, `, advisorystore.DependencyTreeLockNamespace))
+
 func takesATree(sql string) bool {
-	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock")
+	return strings.Contains(sql, "select pg_catalog.pg_advisory_xact_lock") || takesATreeInATurn.MatchString(sql)
 }
 
 func holdsItsTrees() func(string, []any) bool {
@@ -101,6 +105,17 @@ func (w *writing) arrives(t *testing.T) uint32 {
 		t.Fatal("the write never reached its statement")
 	}
 	return 0
+}
+
+func (w *writing) reaches(t *testing.T, step <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-step:
+	case early := <-w.answer:
+		t.Fatalf("the write answered %d %s before it reached %s", early.Code, early.Body, what)
+	case <-testwait.Context(t).Done():
+		t.Fatalf("the write never reached %s", what)
+	}
 }
 
 func (w *writing) waitsBehind(t *testing.T, database *store.Store, by holder) {

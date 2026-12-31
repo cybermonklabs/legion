@@ -306,6 +306,8 @@ var ServerJudgeSightForTest = (*server).judgeSight
 
 var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
 
+var ServerKeepUnchangedGoingUndoForTest = (*server).keepUnchangedGoingUndo
+
 var ServerKeyLeaseForTest = (*server).keyLease
 
 var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
