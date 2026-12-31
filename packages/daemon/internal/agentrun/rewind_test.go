@@ -168,6 +168,50 @@ func TestAMessageIsTakenBackWithAllThatCameAfterIt(t *testing.T) {
 	})
 }
 
+func TestWhoTakesAMessageBackHearsWhatWentBeforeTheAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2", "m-3")
+		asked := writer.takesBack("m-2")
+		writer.gets(asked, rewound)
+		writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana, "m-2 is saved", "m-3: Do m-3., by "+ana, "m-3 is saved",
+			"m-2, m-3 went", "answer "+asked)
+	})
+}
+
+func TestAnUnreadMessageThatWasTakenBackGetsNoTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		s.unseen.Store(true)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) { return "", nil }
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do m-2." {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers())
+			time.Sleep(10 * time.Second)
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2")
+		writer.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+		pass(10500 * time.Millisecond)
+		if turn := r.running(); turn != "" {
+			t.Fatalf("the turn %s still runs, so this shows nothing", turn)
+		}
+		writer.gets(writer.takesBack("m-2"), rewound)
+		pass(time.Hour)
+		r.crash()
+		r.launch()
+		pass(time.Hour)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.")
+	})
+}
+
 func TestTakingAMessageBackStopsTheTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := rewindable(t)
@@ -204,7 +248,7 @@ func TestTakingAMessageBackStopsTheTurn(t *testing.T) {
 		r.crash()
 		r.launch()
 		pass(time.Hour)
-		watcher.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana, "m-2 is saved", "m-3: Do m-3., by "+ana)
+		watcher.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana, "m-2 is saved", "m-3: Do m-3., by "+ana, "m-2, m-3 went")
 		wantPrompts(t, r, "Do m-1.", "Do m-2.")
 	})
 }
@@ -308,7 +352,7 @@ func TestAMessageThatTheProgramNeverWroteDownIsTakenBack(t *testing.T) {
 				pass(time.Hour)
 				writer.gets(asked, tc.want)
 				if tc.want == rewound {
-					writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana)
+					writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana, "m-2 went")
 					writer.isTakenBack("m-2")
 					if strings.Contains(log.String(), "the conversation does not show it") {
 						t.Errorf("the launcher still looks for a message that was taken back:\n%s", log.String())
@@ -349,6 +393,7 @@ func TestAMessageThatTheProgramWritesDownAfterItsStop(t *testing.T) {
 				writer.gets(asked, tc.want)
 				saw, shown := []string{"m-1: Do m-1., by " + ana, "m-1 is saved", "m-2: Do m-2., by " + ana}, []string{"Do m-1."}
 				if tc.want == rewound {
+					saw = append(saw, "m-2 went")
 					writer.isTakenBack("m-2")
 				} else {
 					writer.steer("m-2", "Do m-2.", legionacp.OutcomeInjected)
@@ -582,7 +627,7 @@ func TestTheEndOfAJobThatWasTakenBackDoesNotComeAgain(t *testing.T) {
 		asked := writer.takesBack("m-2")
 		pass(time.Hour)
 		writer.gets(asked, rewound)
-		writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana, "m-2 is saved", "job-1: The job is done., by "+legionacp.ActorLegion)
+		writer.saw("m-1: Do m-1., by "+ana, "m-1 is saved", "m-2: Do m-2., by "+ana, "m-2 is saved", "job-1: The job is done., by "+legionacp.ActorLegion, "m-2, job-1 went")
 		wantPrompts(t, r, "Do m-1.", "Do m-2.")
 	})
 }
