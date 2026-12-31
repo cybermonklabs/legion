@@ -623,7 +623,10 @@ func TestAStoredReadWithACutListKeepsWhatItFinds(t *testing.T) {
 			t.Parallel()
 			rig := newItemProtectionRig(t)
 			fake := newFakeGitHub(t)
-			credits := "\n\nDispatch: " + rig.own
+			credited, credits := rig.own, "\n\nDispatch: "+rig.own
+			if tc.linked {
+				credited, credits = "", ""
+			}
 			plain := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work" + credits}}
 			pull, cut := plain, false
 			var listed atomic.Int32
@@ -673,9 +676,9 @@ func TestAStoredReadWithACutListKeepsWhatItFinds(t *testing.T) {
 				rig.settle(t)
 			}
 			requireHidden("once "+tc.name+" leads to "+hiddenIssue+", read with a cut list of commits", true)
-			var credited string
-			if err := rig.pool.QueryRow(rig.ctx, `select coalesce(issue_key, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&credited); err != nil || credited != rig.own {
-				t.Errorf("the pull request is credited to %q, %v; want %s, whose key its commits name", credited, err, rig.own)
+			var stored string
+			if err := rig.pool.QueryRow(rig.ctx, `select coalesce(issue_key, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&stored); err != nil || stored != credited {
+				t.Errorf("the pull request is credited to %q, %v; want %q, as its commits say", stored, err, credited)
 			}
 
 			pull, cut = plain, false
