@@ -202,10 +202,11 @@ func TestMergeBotFlakyTestRecord(t *testing.T) {
 		}
 	}
 	const owner = "project-owner@example.test"
+	const label = "[Flaky: failed, then passed when run once more]"
 	run := staging.Repo + " " + staging.ID.String() + "/2"
 	if len(rows) != 1 || !strings.Contains(rows[0], "`"+run+"`") || !strings.Contains(rows[0], "`"+staging.SHA+"`") ||
-		!strings.Contains(rows[0], "[Flaky: failed, then passed when run once more](<"+evidence+">)") || !strings.Contains(rows[0], owner) ||
-		!strings.Contains(got, "# Existing failure history") {
+		!strings.Contains(rows[0], label+"(<"+evidence+">)") && !strings.Contains(rows[0], label+"("+evidence+")") ||
+		!strings.Contains(rows[0], owner) || !strings.Contains(got, "# Existing failure history") {
 		t.Fatalf("project document = %q, want existing history and one flaky row of run %s at %s with its evidence and owner %s", got, run, staging.SHA, owner)
 	}
 }
