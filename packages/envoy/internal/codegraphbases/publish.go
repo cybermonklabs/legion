@@ -121,7 +121,9 @@ func (s Store) updateIndex(ctx context.Context, bucket, repo string, repositoryI
 }
 
 // InitializeIndex creates a canonical empty index only if the chain has no index or seed history in this bucket.
-// Success requires a strict read of the existing or newly created index.
+// Success requires a strict read of the existing or newly created index. When another writer creates the index
+// between the first read and the create-only write, InitializeIndex returns an error that wraps the precondition
+// failure and writes nothing more; a rerun then reads that index as an existing one.
 func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine) error {
 	_, err := s.ReadIndexForEngine(ctx, bucket, repo, repositoryID, engine)
 	if errors.Is(err, storage.ErrObjectNotExist) {
@@ -133,7 +135,10 @@ func (s Store) InitializeIndex(ctx context.Context, bucket, repo string, reposit
 			return fmt.Errorf("UNKNOWN: index missing in %s with existing seed receipt %s", bucket, slices.Sorted(maps.Keys(receipts))[0])
 		}
 		writeErr := s.WriteIndex(ctx, bucket, repo, repositoryID, Index{Engine: engine}, 0)
-		if writeErr != nil && !storePreconditionFailed(writeErr) {
+		if storePreconditionFailed(writeErr) {
+			return fmt.Errorf("index in %s was created by another writer during initialization: %w", bucket, writeErr)
+		}
+		if writeErr != nil {
 			return writeErr
 		}
 		_, err = s.ReadIndexForEngine(ctx, bucket, repo, repositoryID, engine)
