@@ -16,7 +16,7 @@ import cloudpickle
 import pytest
 
 import set_values
-from set_values import Color, Knot, Pairs, Point
+from set_values import Color, Knot, Pairs, Plain, Point, class_of, function_of
 
 HERE = pathlib.Path(__file__).resolve().parent
 SEEDS = ["0", "1", "2", "3", "42", "1234"]
@@ -62,7 +62,9 @@ def _in_two_orders(firsts: list[Any], seconds: list[Any]) -> tuple[Any, Any]:
     """A value of each list, which a set of both holds in the order in which they came in."""
     for first in firsts:
         for second in seconds:
-            if first != second and list(set([first, second])) != list(set([second, first])):
+            if first != second and list(set([first, second])) != list(
+                set([second, first])
+            ):
                 return first, second
     raise AssertionError("no two values that a set holds in either order")
 
@@ -93,14 +95,16 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
         [f"t{number}" for number in numbers], [f"t{number}" for number in numbers]
     )
     c, d = _in_two_orders(
-        [(f"u{number}", number) for number in numbers], [(f"u{number}", 0) for number in numbers]
+        [(f"u{number}", number) for number in numbers],
+        [(f"u{number}", 0) for number in numbers],
     )
     e, f = _in_two_orders(
         [frozenset({f"v{number}", number}) for number in numbers],
         [frozenset({f"v{number}"}) for number in numbers],
     )
     g, h = _in_two_orders(
-        [(shared, f"w{number}") for number in numbers], [(shared, number) for number in numbers]
+        [(shared, f"w{number}") for number in numbers],
+        [(shared, number) for number in numbers],
     )
     # One first value and 60 second ones leave about one hash seed in 60 with no pair, and the
     # test then ended before its first assertion (PYTHONHASHSEED=92 at 79069b2b865).
@@ -131,7 +135,9 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
         for name, (one, other) in pairs.items()
         if set_values.both(module, one) != set_values.both(module, other)
     ]
-    assert not differ, f"equal sets that came in another order have other digests: {differ}"
+    assert not differ, (
+        f"equal sets that came in another order have other digests: {differ}"
+    )
 
 
 def _ring(order: str) -> set[Knot]:
@@ -145,6 +151,75 @@ def _ring(order: str) -> set[Knot]:
 def _paired(*pairs: str) -> set[Knot]:
     """A member for each letter, and the two of each pair hold each other."""
     return set().union(*(_ring(pair) for pair in pairs))
+
+
+def _plain(count: int) -> list[Plain]:
+    return [Plain() for _ in range(count)]
+
+
+def _linked(count: int, *links: tuple[int, int]) -> set[Plain]:
+    """Objects, and for each of `links` the first one holds the second one."""
+    made = _plain(count)
+    for one, other in links:
+        made[one].held = made[other]
+    return set(made)
+
+
+def _pairs_of_alike() -> dict[str, tuple[Any, Any]]:
+    """Two values each that differ only in what their pickles give the members of a set after they made them, or in which of
+    their objects are one."""
+    a, b, c = _plain(3)
+    shared, other = [1], [1]
+    first, second = class_of(1), class_of(2)
+    return {
+        "two functions of one code, one with another value": (
+            {function_of(1), function_of(2)},
+            {function_of(1), function_of(3)},
+        ),
+        "the values of two functions, each in the other one's place": (
+            ({(function_of(1), "a"), (function_of(2), "b")}),
+            ({(function_of(2), "a"), (function_of(1), "b")}),
+        ),
+        "two classes of one name, one with another value": (
+            {class_of(1), class_of(2)},
+            {class_of(1), class_of(3)},
+        ),
+        "two objects of one class and one of the other, and the reverse": (
+            {first(), first(), second()},
+            {first(), second(), second()},
+        ),
+        "one list in two objects, and a list for each": (
+            {Plain(shared), Plain(shared)},
+            {Plain(shared), Plain(other)},
+        ),
+        "which of the objects are in both sets": (
+            ({a, b}, {b, c}),
+            ({a, b}, {a, b, c}),
+        ),
+        "an object of the set outside of it, and one beside": (
+            ({a, b}, a),
+            ({a, b}, c),
+        ),
+        "a ring of six and two of three": (
+            _linked(6, (0, 1), (1, 2), (2, 3), (3, 4), (4, 5), (5, 0)),
+            _linked(6, (0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)),
+        ),
+        "a function whose set has a member more": (
+            {function_of({1, 2}), function_of({1})},
+            {function_of({1, 2}), function_of({1, 2, 3})},
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", _pairs_of_alike())
+def test_members_that_are_alike_count_with_all_that_they_hold(
+    module: Any, name: str
+) -> None:
+    first, second = _pairs_of_alike()[name]
+    for one, other in zip(
+        set_values.both(module, first), set_values.both(module, second), strict=True
+    ):
+        assert one[0] != other[0]
 
 
 def test_values_that_differ_have_other_digests(module: Any) -> None:
@@ -168,8 +243,14 @@ def test_values_that_differ_have_other_digests(module: Any) -> None:
         ),
         "enum members": ({Color.RED, Color.GREEN}, {Color.RED, Color.BLUE}),
         "dataclasses": ({Point(1, "a"), Point(2, "b")}, {Point(1, "b"), Point(2, "a")}),
-        "pydantic models": (Pairs(pairs={("a", 1), ("b", 2)}), Pairs(pairs={("a", 2), ("b", 1)})),
-        "one object in two places of a list, and two equal ones": ([one, one], [one, copy]),
+        "pydantic models": (
+            Pairs(pairs={("a", 1), ("b", 2)}),
+            Pairs(pairs={("a", 2), ("b", 1)}),
+        ),
+        "one object in two places of a list, and two equal ones": (
+            [one, one],
+            [one, copy],
+        ),
         "one object in two members, and two equal ones": (
             {(one, 1), (one, 2)},
             {(one, 1), (copy, 2)},
@@ -204,7 +285,9 @@ def test_values_that_differ_have_other_digests(module: Any) -> None:
         if any(
             x[0] == y[0]
             for x, y in zip(
-                set_values.both(module, first), set_values.both(module, second), strict=True
+                set_values.both(module, first),
+                set_values.both(module, second),
+                strict=True,
             )
         )
     ]
@@ -228,6 +311,11 @@ HELD = {
         b"\x80\x05\x8f\x94((\x8c\x01r\x94\x91\x94(\x8c\x01q\x94\x8c\x01p\x94\x91\x94\x90.",
         "3700e8db71ba4785babb5a4d521b8aa27361489651bc96c22e638e6ea79b1f00",
     ),
+    "a set with two objects that are alike": (
+        b"\x80\x05\x8f\x94(\x8c\x08builtins\x94\x8c\x06object\x94\x93\x94)\x81\x94h\x03)\x81\x94\x8c\x01x\x94\x90.",
+        b"\x80\x05\x8f\x94(\x8c\x01x\x94\x8c\x08builtins\x94\x8c\x06object\x94\x93\x94)\x81\x94h\x04)\x81\x94\x90.",
+        "470f6870d09fb2c353e1bcd30f7bf40d6425efce7d1e2d985554ea7cd0f8b789",
+    ),
     "paths of the project": (
         b"\x80\x05]\x94(\x8c\x18/work/project/data/a.txt\x94\x8c\x14/work/projects/b.txt\x94e.",
         b"\x80\x05]\x94(\x8c\x18/temp/project/data/a.txt\x94\x8c\x14/work/projects/b.txt\x94e.",
@@ -237,12 +325,16 @@ HELD = {
 
 
 @pytest.mark.parametrize("name", HELD)
-def test_a_digest_is_the_one_that_results_were_kept_under(module: Any, name: str) -> None:
+def test_a_digest_is_the_one_that_results_were_kept_under(
+    module: Any, name: str
+) -> None:
     """Another digest for the same pickle lets each unit of each project run once more."""
     *pickles, digest = HELD[name]
     places = [b"/work/project", b"/temp/project"]
     found = [
-        module.pickle_digests(pickle, random=set(), is_named=lambda *_: False, places=[place])[0]
+        module.pickle_digests(
+            pickle, random=set(), is_named=lambda *_: False, places=[place]
+        )[0]
         for pickle, place in zip(pickles, places, strict=True)
     ]
     assert found == [digest, digest]
