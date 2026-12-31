@@ -288,11 +288,11 @@ func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResu
 	}
 	conn, err := checkedConn(ctx, target.pgxFor(ctx))
 	if err != nil {
-		return pgx.FailedBatchResults(&pgx.Batch{}, err)
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if err := refuseBatchMode(conn.Conn(), batch); err != nil {
 		conn.Release()
-		return pgx.FailedBatchResults(&pgx.Batch{}, err)
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return heldResults{BatchResults: refusingResults(conn.SendBatch(ctx, batch)), release: conn.Release}
 }
