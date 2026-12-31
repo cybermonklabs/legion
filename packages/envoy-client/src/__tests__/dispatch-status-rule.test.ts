@@ -209,7 +209,7 @@ const server = Bun.serve({
         }
         return answer(body?.dry_run === true ? statusDryRun : statusChange);
       }
-      const messages = pathname.match(/^\/api\/v1\/issues\/(ACME-\d+)\/messages$/);
+      const messages = pathname.match(/^\/api\/v2\/issues\/(ACME-\d+)\/messages$/);
       if (messages !== null && request.method === "POST") {
         return Response.json(
           {
@@ -390,7 +390,7 @@ describe("dispatch issue-update closes with a reason", () => {
       expect(made()).toEqual([
         `GET ${issuePath}`,
         `POST ${dryRunPath}`,
-        `POST ${issuePath}/messages`,
+        "POST /api/v2/issues/ACME-4/messages",
         `PATCH ${issuePath}`,
       ]);
       expect(sent("POST", dryRunPath).body).toMatchObject({ dry_run: true, status: "done" });
@@ -408,7 +408,7 @@ describe("dispatch issue-update closes with a reason", () => {
     expect(made().slice(0, 3)).toEqual([
       `GET ${issuePath}`,
       `POST ${dryRunPath}`,
-      `POST ${issuePath}/messages`,
+      "POST /api/v2/issues/ACME-4/messages",
     ]);
     const patches = requests.slice(3);
     expect(patches.length).toBeGreaterThan(1);
@@ -449,7 +449,7 @@ describe("dispatch issue-update closes with a reason", () => {
       expect(made().slice(0, 3)).toEqual([
         `GET ${issuePath}`,
         `POST ${dryRunPath}`,
-        `POST ${issuePath}/messages`,
+        "POST /api/v2/issues/ACME-4/messages",
       ]);
       const patches = made().slice(3);
       if (status === 409) expect(patches).toHaveLength(1);
@@ -481,7 +481,7 @@ describe("dispatch issue-update closes with a reason", () => {
       `GET ${issuePath}`,
       "GET /api/v1/issues",
       `POST ${dryRunPath}`,
-      `POST ${issuePath}/messages`,
+      "POST /api/v2/issues/ACME-4/messages",
       `POST ${dryRunPath}`,
     ]);
     expect(requests[2]?.body).toMatchObject({
@@ -519,7 +519,7 @@ describe("dispatch issue-update closes with a reason", () => {
       `GET ${issuePath}`,
       "GET /api/v1/issues",
       `POST ${dryRunPath}`,
-      `POST ${issuePath}/messages`,
+      "POST /api/v2/issues/ACME-4/messages",
     ]);
     const closes = requests.slice(4);
     expect(closes.length).toBeGreaterThan(1);
@@ -606,7 +606,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v1/issues/ACME-4",
       "GET /api/v1/issues",
       "POST /api/v1/issues/ACME-4/status-change",
-      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v2/issues/ACME-4/messages",
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
     const [check, body] = statusChanges("ACME-4");
@@ -676,7 +676,7 @@ describe("dispatch issue-update with an option of the status change", () => {
       "GET /api/v1/issues/ACME-4",
       "GET /api/v1/issues",
       "POST /api/v1/issues/ACME-4/status-change",
-      "POST /api/v1/issues/ACME-4/messages",
+      "POST /api/v2/issues/ACME-4/messages",
       "POST /api/v1/issues/ACME-4/status-change",
     ]);
     expect(stdout).toContain(`ACME-4: reason posted as message ${MESSAGE_ID}`);
