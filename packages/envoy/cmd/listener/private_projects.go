@@ -101,8 +101,9 @@ import (
 // caller other than Dispatch for a topic of a private project its own broker token does not name and
 // could not hold the session's stored interests to that rule. Its narrowing, its read of the interest
 // row from the bucket's leader, its judgement of a row missing there, its removal of the refused
-// topics, its strict repair of the consumer's filter (sessionDelivery.refollowStrict) or its write of
-// the known-session record failed, answered 503 with Retry-After: 1.
+// topics, its storing again of the topics of a newer registration (keepNewerTopics), its strict
+// repair of the consumer's filter (sessionDelivery.refollowStrict) or its write of the known-session
+// record failed, answered 503 with Retry-After: 1.
 func dropRefusedStored(ctx context.Context, d *listenerDeps, hold *edgeTopicHold, held recordedAccess, sessionID string, logger *logging.Logger) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 	unavailable := func(what string, err error) func(http.ResponseWriter, *http.Request, *registrationRefusals) {
 		logger.Warn("listener could not hold the stored interests of a session whose registration it refused for a private project's topic; the registration is answered 503 registration_repair_failed",
