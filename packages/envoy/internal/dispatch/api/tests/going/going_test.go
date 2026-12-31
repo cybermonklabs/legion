@@ -18,12 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+var signedInAsker = model.Actor{Kind: "user", ID: apitest.GoingAsker.ID, Credential: core.PersonCredentialForTest, Proven: true}
 
 func newGoingRig(t *testing.T) testserver.GoingRig {
 	t.Helper()
@@ -39,7 +43,7 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 		t.Fatalf("the run's window is %v (created_at %v, ends_at %v), want %v",
 			window, recorded.CreatedAt, recorded.EndsAt, contracts.GoingRunWindow)
 	}
-	read, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), recorded.ID)
+	read, err := api.ServerReadGoingRequestForTest(rig.Server, context.Background(), recorded.ID, signedInAsker)
 	if err != nil {
 		t.Fatalf("read the run back: %v", err)
 	}
@@ -49,7 +53,7 @@ func TestAGoingRequestRecordsItsWindowAndReadsBack(t *testing.T) {
 	if !read.CreatedAt.Equal(recorded.CreatedAt) || !read.EndsAt.Equal(recorded.EndsAt) || read.ID != recorded.ID {
 		t.Fatalf("read back %+v, want the row the POST stored %+v", read, recorded)
 	}
-	_, err = api.ServerReadGoingRequestForTest(rig.Server, context.Background(), "00000000-0000-4000-8000-00000000000a")
+	_, err = api.ServerReadGoingRequestForTest(rig.Server, context.Background(), "00000000-0000-4000-8000-00000000000a", signedInAsker)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("reading a run nobody asked for: %v, want pgx.ErrNoRows", err)
 	}
@@ -363,7 +367,7 @@ func TestAGoingTerminalWriteForAMissingRunFailsNoSweep(t *testing.T) {
 		t.Fatalf("the node of run %s, two hours old, reads held %t at state %q (%v) after the sweep, want it standing and gone",
 			stale.ID, held, staleNode.State, err)
 	}
-	if _, err := api.ServerReadGoingRequestForTest(rig.Server, ctx, stale.ID); !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := api.ServerReadGoingRequestForTest(rig.Server, ctx, stale.ID, signedInAsker); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("run %s, two hours old, reads its row (%v) after the sweep, want it removed", stale.ID, err)
 	}
 	if values := apitest.RunFrameValues(t, rig.Database, stale.ID); len(values) != 1 || values[0].Sequence != 1 ||

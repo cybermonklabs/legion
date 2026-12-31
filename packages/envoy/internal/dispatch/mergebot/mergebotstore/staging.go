@@ -10,16 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
 // staging that ended before tested_at was recorded. It is null for a staging that never passed.
 const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
-
-// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
-// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
-const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
 // runVerdicts are the ends that a run's result gives a staging.
 var runVerdicts = []mergebot.StagingVerdict{mergebot.StagingPassed, mergebot.StagingLands, mergebot.StagingLeaves, mergebot.StagingSplits, mergebot.StagingUnknown}
@@ -102,6 +98,16 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
+// StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
+func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
+	rows, err := s.pool.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
+	if err != nil {
+		return nil, err
+	}
+	members, err := pgx.CollectRows(rows, pgx.RowTo[[]memberRow])
+	return membersOf(slices.Concat(members...)), err
+}
+
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
 // drops, each a member the half's selection or a read of its head left out, as departures of the
 // split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops.
@@ -118,7 +124,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize starts even when the preceding in-flight row ends between reads.
-	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
+	if _, err = advisorystore.LockMergeBotStagingStart(staging.Repo).Exec(ctx, tx); err != nil {
 		return false, err
 	}
 	if staging.RequireCurrentGroup {
@@ -248,12 +254,10 @@ func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUI
 
 // IntendPush records the intent of push n of staging id, numbered from 1 and the one after the
 // newest push, after, under the staging's tester's prefix. A stale intent answers false with no
-// error in transition, before its number is checked. push.N-1 compares without the overflow of
-// after+1, and push.N < 1 refuses an intent after a negative after, for which transition skips
-// its newest-push comparison.
+// error in transition, before its number is checked.
 func (s *Store) IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push mergebot.StagingPush) (bool, error) {
 	return s.transition(ctx, repo, id, after, expectRun, func(tx pgx.Tx) (bool, error) {
-		if push.N < 1 || push.N-1 != after {
+		if push.N != after+1 {
 			return false, errors.New("staging push has another number or ref")
 		}
 		var sha *string
@@ -303,7 +307,9 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // The reason and names are the push's own, stored once with that first lost work. Lost work that
 // an earlier build stored has neither: its reason reads as an outside cancel's, and its names as
 // not known.
-// A push with a stored timeout has a result, so a call for it stores nothing and answers false.
+// A push with a stored timeout has a result, so a call for it stores nothing and answers false,
+// unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
+// goes on with that lost work, which a stop before the next push would otherwise leave standing.
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var counts map[string]int
@@ -315,7 +321,7 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
  from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named).Scan(&stored, &same, &timedOut); err != nil {
 			return false, err
 		}
-		if timedOut {
+		if timedOut && len(stored) == 0 {
 			return false, nil
 		}
 		slices.Sort(stored)
@@ -408,8 +414,4 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
 	return tag.RowsAffected() == 1, err
-}
-
-func lockStagingStarts(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, repo)
 }

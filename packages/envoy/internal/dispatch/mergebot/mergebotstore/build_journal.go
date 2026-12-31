@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func stagingTester(tester string) string {
@@ -169,7 +170,7 @@ func (s *Store) RecordBuildCause(ctx context.Context, e mergebot.BuildEvent) (me
 		return mergebot.Cause{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockStagingStarts(ctx, tx, e.Repo); err != nil {
+	if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 		return mergebot.Cause{}, err
 	}
 	var result string
