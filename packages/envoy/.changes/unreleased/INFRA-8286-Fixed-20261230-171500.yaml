@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The listener's line for an event whose cutting failed (`listener: the code that cuts a Dispatch
+  event for its reader failed, so the session does not get the event`) no longer holds text of the
+  event. It gives `event_id` only where that is a whole number, else `not-a-number`, and
+  `event_type` only where Dispatch has that type, else `not-a-known-type`. The `error` of the line
+  names the same two.
+time: 2026-12-30T17:15:00Z
+custom:
+    Issue: INFRA-8286

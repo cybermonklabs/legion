@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags memory
+# gazelle:build_tags memory,testhooks
 # gazelle:exclude heap_bound_test.go
 
 go_library(
@@ -15,6 +15,7 @@ go_library(
         "legacy_apps.go",
         "loop.go",
         "marks.go",
+        "nohooks.go",
         "pending_jobs.go",
         "read_requests.go",
         "read_watch.go",
@@ -22,6 +23,7 @@ go_library(
         "render.go",
         "revisions.go",
         "suites_whole.go",
+        "testhooks.go",
         "trim.go",
         "verify.go",
         "verify_held.go",
@@ -51,12 +53,14 @@ go_test(
     name = "cistore_test",
     size = "small",
     srcs = [
+        "burst_helpers_test.go",
         "burst_test.go",
         "callers_loss_recovery_test.go",
         "ci_ok_end_test.go",
         "ci_window_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
+        "e2e_helpers_test.go",
         "e2e_test.go",
         "empty_suite_test.go",
         "expiry_test.go",
@@ -67,6 +71,7 @@ go_test(
         "held_behind_test.go",
         "held_head_test.go",
         "held_notes_test.go",
+        "held_record_hooks_test.go",
         "held_record_test.go",
         "held_refusals_test.go",
         "held_route_test.go",
@@ -101,6 +106,7 @@ go_test(
         "stale_copy_test.go",
         "status_event_test.go",
         "status_held_test.go",
+        "statuses_hooks_test.go",
         "statuses_test.go",
         "suite_facts_test.go",
         "suite_request_test.go",
@@ -109,13 +115,17 @@ go_test(
         "summary_helpers_test.go",
         "summary_loop_test.go",
         "summary_request_context_test.go",
+        "unreadable_record_hooks_test.go",
         "unreadable_record_test.go",
         "verdict_app_suite_test.go",
         "verify_held_test.go",
+        "verify_hooks_test.go",
+        "verify_retire_hooks_test.go",
         "verify_retire_test.go",
         "verify_stop_label_test.go",
         "verify_suite_test.go",
         "verify_test.go",
+        "verify_watch_hooks_test.go",
         "verify_watch_listing_test.go",
         "verify_watch_stall_test.go",
         "verify_watch_test.go",
@@ -123,6 +133,7 @@ go_test(
         "whole_reads_test.go",
         "write_close_test.go",
         "write_loss_recovery_test.go",
+        "writer_hooks_test.go",
         "writer_test.go",
         "wrong_last_sequence_zero_test.go",
     ],
