@@ -3,7 +3,6 @@
 package legion_test
 
 import (
-	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -68,20 +67,13 @@ func TestAnImportedWaitIsAnnouncedOnceItsImportIsStored(t *testing.T) {
 		if err := f.Tour.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_people_waits where issue_key = $1`, f.Issue.Key).Scan(&now.waits); err != nil {
 			t.Fatal(err)
 		}
-		for {
-			select {
-			case event, open := <-stream:
-				if !open {
-					t.Fatal("the broker ended the test's subscription")
-				}
-				if strings.HasPrefix(event.Type, "workflow.") {
-					now.announced = append(now.announced, event.Type)
-				}
-			default:
-				seen = now
-				return now
+		for _, eventType := range apitest.AnnouncedTypes(t, stream) {
+			if strings.HasPrefix(eventType, "workflow.") {
+				now.announced = append(now.announced, eventType)
 			}
 		}
+		seen = now
+		return now
 	}
 	require := func(when string, want []string, waits int) effects {
 		t.Helper()
@@ -93,18 +85,6 @@ func TestAnImportedWaitIsAnnouncedOnceItsImportIsStored(t *testing.T) {
 			t.Fatalf("%s: stored %v, announced %v, counted %v and %d waits; want %v each and %d waits", when, got.stored, got.announced, got.counted, got.waits, want, waits)
 		}
 		return got
-	}
-	named := func(answer *httptest.ResponseRecorder) []int64 {
-		t.Helper()
-		var receipt struct {
-			Recipients struct {
-				EventIDs []int64 `json:"event_ids"`
-			} `json:"write_recipients"`
-		}
-		if err := json.Unmarshal(answer.Body.Bytes(), &receipt); err != nil {
-			t.Fatal(err)
-		}
-		return receipt.Recipients.EventIDs
 	}
 
 	refused := uuid.NewString()
@@ -118,7 +98,7 @@ func TestAnImportedWaitIsAnnouncedOnceItsImportIsStored(t *testing.T) {
 	first := apitest.WantStatus(t, "import the wait", send(key, wait, importID), http.StatusOK)
 	want := []string{"workflow.wait.declared", report.TaskChangedEvent}
 	stored := require("after the import", want, 1)
-	if ids := named(first); !slices.Equal(ids, stored.ids) {
+	if ids := apitest.NamedEventIDs(t, first); !slices.Equal(ids, stored.ids) {
 		t.Errorf("the import's answer names the events %v, want %v", ids, stored.ids)
 	}
 	var declaration int64
@@ -134,7 +114,7 @@ func TestAnImportedWaitIsAnnouncedOnceItsImportIsStored(t *testing.T) {
 	}
 	require("after the repeat", want, 1)
 	same := apitest.WantStatus(t, "send the same import under another key", send(uuid.NewString(), wait, importID), http.StatusOK)
-	if ids := named(same); len(ids) != 0 {
+	if ids := apitest.NamedEventIDs(t, same); len(ids) != 0 {
 		t.Errorf("the import that is there already names the events %v, want none", ids)
 	}
 	require("after the same import under another key", want, 1)

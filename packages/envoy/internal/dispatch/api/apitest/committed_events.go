@@ -5,11 +5,13 @@ package apitest
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -66,6 +68,30 @@ func GainedSince(before, after map[string]int64) map[string]int64 {
 		}
 	}
 	return gained
+}
+
+// AnnouncedTypes takes the events that a broker's stream already holds, and waits for none.
+func AnnouncedTypes(t *testing.T, stream <-chan model.Event) []string {
+	t.Helper()
+	var types []string
+	for {
+		select {
+		case event, open := <-stream:
+			if !open {
+				t.Fatal("the broker ended the test's subscription")
+			}
+			types = append(types, event.Type)
+		default:
+			return types
+		}
+	}
+}
+
+func NamedEventIDs(t *testing.T, answer *httptest.ResponseRecorder) []int64 {
+	t.Helper()
+	return DecodeBody[struct {
+		Recipients model.WriteRecipients `json:"write_recipients"`
+	}](t, answer).Recipients.EventIDs
 }
 
 func RefuseEventsAtCommit(t *testing.T, database *store.Store, holding string) {

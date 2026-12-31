@@ -196,11 +196,6 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 	if accepted.ID == "" || accepted.Status != report.Accepted || accepted.HandoffID == "" {
 		t.Fatalf("the earlier route did not accept the original result: %+v", accepted)
 	}
-	architect := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, apitest.TourSession)
-	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, apitest.WantStatus(t, "ask a person during the upgrade", rig.Call(t, http.MethodPost, "/asks", architect, map[string]any{
-		"question": "Which version ships?", "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
-	}), http.StatusCreated))
-	revision := testserver.ReadPeopleSnapshot(t, rig.RouteTour, rig.Issue, architect).People.Asks[0].Revision
 	importID, planID := uuid.NewString(), uuid.NewString()
 	body := map[string]any{
 		"import_id": importID,
@@ -209,9 +204,8 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 		"attempts": []map[string]any{{"id": attempt, "task": "change", "team_run": uuid.NewString(), "current": true,
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
-		"person_wait": map[string]any{"id": uuid.NewString(), "ask_id": ask.ID, "ask_revision": revision},
 	}
-	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 2)
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
 	current := rig.Snapshot(t).Attempts
 	if len(current) != 1 || current[0].ID != attempt || current[0].Report == nil ||

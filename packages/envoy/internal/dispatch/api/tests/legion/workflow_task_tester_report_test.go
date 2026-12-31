@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	pullDelivery "github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -408,8 +409,14 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 	}
 	failure := report.Receipt{ID: uuid.NewString(), Issue: f.Issue.Key, Run: test, Launch: 1, Session: tester.Token, Status: report.Accepted,
 		Facts: report.Facts{Summary: "The merged work fails its tests", Verdict: "fail", Commit: apitest.TaskWorkflowHead, FailedTasks: []string{"work"}}}
+	asker := testserver.PeopleSession(t, rig.RouteTour, rig.Issue, apitest.TourSession)
+	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, apitest.WantStatus(t, "ask a person before the import", rig.Call(t, http.MethodPost, "/asks", asker, map[string]any{
+		"question": "Which version ships?", "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
+	}), http.StatusCreated))
 	body := map[string]any{
 		"import_id": importID,
+		"person_wait": map[string]any{"id": uuid.NewString(), "ask_id": ask.ID,
+			"ask_revision": testserver.ReadPeopleSnapshot(t, rig.RouteTour, rig.Issue, asker).People.Asks[0].Revision},
 		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
 			{"id": "work", "role": "implementer", "merges": false}, {"id": "test", "role": "tester", "attests": []string{"work"}}}},
 		"attempts": []map[string]any{
@@ -423,7 +430,7 @@ func TestTaskTesterFailureDecidedByImportTellsTheArchitect(t *testing.T) {
 				"launches": []map[string]any{{"number": 1, "session": tester.Token, "binding_id": uuid.NewString(), "placement": placement("test")}}},
 		},
 	}
-	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 2)
+	apitest.CheckImportReceipt(t, f.Call(t, http.MethodPut, "/workflow/import", f.Daemon, body), importID, planID, 3)
 	after := f.Workflow(t)
 	if !apitest.TaskAttemptIn(t, after, work).Delivered || !slices.Equal(after.Defects, []report.TaskDefect{{Attempt: work, Receipt: failure.ID}}) {
 		t.Fatalf("the imported failure of merged work recorded defects %+v, want one naming attempt %s and report %s: %+v",
