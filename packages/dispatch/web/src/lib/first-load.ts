@@ -1,9 +1,14 @@
 import type { ElementPaint } from "./browser-timing-draws";
-import { lastReadEnd, observedBetween, READS_QUIET_MS, readsInFlight } from "./read-observation";
+import {
+  FIRST_LOAD_CAP_MS,
+  lastReadEnd,
+  observedBetween,
+  READS_QUIET_MS,
+  readsInFlight,
+} from "./read-observation";
 import { rumMark } from "./rum";
 import { type FirstLoadRecord, TIMING_MARK } from "./timing-contract";
 
-const FIRST_LOAD_CAP_MS = 15_000;
 const CHECK_MS = 100;
 const SAME_LOAD_MS = 100;
 

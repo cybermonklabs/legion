@@ -207,6 +207,21 @@ test("a selected picture that somebody deleted does not come back as the next on
   await comesBackNowhere(cut.copy, cut.place);
 });
 
+test("a selected picture after a word comes back, and not as the next one once it is deleted", async () => {
+  const pictures = "Word![One](https://example.com/1.png)![Two](https://example.com/2.png)\n";
+  const select = (view: EditorView) =>
+    view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, 5)));
+  const kept = await placeIn(pictures, select);
+  await withMarksEditor(kept.copy, ({ handle, view }) => {
+    expect(handle.returnCursor(kept.place, { reveal: true })).toBe(true);
+    expect(view.state.selection.toJSON()).toEqual({ anchor: 5, type: "node" });
+  });
+
+  const cut = await placeIn(pictures, select);
+  elementAt(cut.copy, 0).delete(1, 1);
+  await comesBackNowhere(cut.copy, cut.place);
+});
+
 const TABLE = "| One | Two |\n| - | - |\n| a | b |\n| c | d |\n";
 
 function selectCells(view: EditorView, from: string, to: string): void {

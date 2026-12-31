@@ -79,6 +79,9 @@ export function lastReadEnd(): number {
 /** How long a page reads nothing before it counts as drawn. */
 export const READS_QUIET_MS = 1_500;
 
+/** After how long a page counts as drawn whatever it still reads. */
+export const FIRST_LOAD_CAP_MS = 15_000;
+
 export function readsAreQuiet(): boolean {
   const quietMs = performance.now() - lastEnd;
   return inFlight.size === 0 && Number.isFinite(quietMs) && quietMs >= READS_QUIET_MS;

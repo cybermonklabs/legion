@@ -112,6 +112,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - A host that builds an editor again takes the cursor's place from the old construction (`cursorPlace`) before that goes, and gives it to the new handle (`returnCursor`).
   The place is a pair of Yjs relative positions with the id of the block at each (`src/cursor-place.ts`): a number would point elsewhere once others have written, and an upload writes other blocks into the elements that are there, so that a position alone can stand in another block.
+  For a selected node the place names the node itself, because the position before a picture that follows a word names the end of that word, which stays where the picture is deleted.
   A selection comes back only as what it was, a block as that block, cells as cells and the whole document while nothing stands before or after what was selected.
   Else, and where its block is deleted or never reached the new copy, the place is gone, and the editor takes no focus.
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
-import { beginRead, endRead, READS_QUIET_MS } from "../../lib/read-observation";
+import { beginRead, endRead, FIRST_LOAD_CAP_MS, READS_QUIET_MS } from "../../lib/read-observation";
 import { appKeymap } from "./keymap";
 import {
   DOCUMENT_PLACE,
@@ -1034,9 +1034,51 @@ test("a press on the ground of a page that has drawn itself without the document
   pointAt(document.body);
   expect(press("a").prevented, "while a read is out").toBe(true);
   endRead(read, 1);
-  jest.advanceTimersByTime(READS_QUIET_MS);
+  jest.advanceTimersByTime(READS_QUIET_MS + 500);
   pointAt(document.body);
   expect(press("a")).toEqual(free);
+});
+
+test("a page that has once drawn itself after a reload counts as drawn, also while it reads again", () => {
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain();
+  endRead(beginRead("/api/v1/issues/CORE-1"), 1);
+  jest.advanceTimersByTime(READS_QUIET_MS + 500);
+  beginRead("/version.json");
+  pointAt(document.body);
+  expect(press("a")).toEqual(free);
+});
+
+test("a page whose route is still a placeholder may still draw the text after a reload", () => {
+  editor().focus();
+  keepHoldOverReload();
+  loadAgain();
+  const placeholder = document.body.appendChild(document.createElement("div"));
+  placeholder.setAttribute("aria-busy", "true");
+  endRead(beginRead("/api/v1/whoami"), 1);
+  jest.advanceTimersByTime(READS_QUIET_MS + 500);
+  pointAt(document.body);
+  expect(press("a").prevented).toBe(true);
+  placeholder.remove();
+  jest.advanceTimersByTime(500);
+  pointAt(document.body);
+  expect(press("a")).toEqual(free);
+});
+
+test("a page that reads nothing after a reload, or never stops, counts as drawn in the end", () => {
+  for (const reads of [() => {}, () => void beginRead("/api/v1/issues/CORE-1")]) {
+    editor().focus();
+    keepHoldOverReload();
+    loadAgain();
+    reads();
+    jest.advanceTimersByTime(FIRST_LOAD_CAP_MS - 500);
+    pointAt(document.body);
+    expect(press("a").prevented, "before the longest time").toBe(true);
+    jest.advanceTimersByTime(1_000);
+    pointAt(document.body);
+    expect(press("a"), "after it").toEqual(free);
+  }
 });
 
 test("the page goes for its reload in the task in which Escape led out of the text, and keeps nothing", () => {

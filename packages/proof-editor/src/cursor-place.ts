@@ -45,6 +45,14 @@ function blockAt($pos: ResolvedPos, type: string): string | null {
   return null;
 }
 
+function namingTheNode(before: Y.RelativePosition, doc: Y.Doc): Y.RelativePosition {
+  let at: unknown = Y.createAbsolutePositionFromRelativePosition(before, doc)?.type;
+  while (at instanceof Y.XmlText) at = at.nextSibling;
+  if (before.item !== null || !(at instanceof Y.XmlElement)) return before;
+  const around = at.parent as Y.XmlFragment;
+  return Y.createRelativePositionFromTypeIndex(around, around.toArray().indexOf(at));
+}
+
 function endsOf(
   doc: ProseMirrorNode,
   selection: Selection
@@ -69,10 +77,10 @@ export function cursorPlace(view: EditorView): CursorPlace | undefined {
   const ends = endsOf(doc, selection);
   if (ends === undefined) return undefined;
   const { anchor, head, type } = ends;
-  const relative = (pos: number): unknown =>
-    Y.relativePositionToJSON(
-      absolutePositionToRelativePosition(pos, binding.type, binding.mapping)
-    );
+  const relative = (pos: number): unknown => {
+    const at = absolutePositionToRelativePosition(pos, binding.type, binding.mapping);
+    return Y.relativePositionToJSON(type === "node" ? namingTheNode(at, binding.doc) : at);
+  };
   return {
     anchor: relative(anchor),
     anchorBlock: blockAt(doc.resolve(anchor), type),

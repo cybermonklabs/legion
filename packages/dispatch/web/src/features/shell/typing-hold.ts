@@ -2,7 +2,7 @@ import type { CursorPlace } from "@legion/proof-editor";
 import { armsListTabExit } from "@legion/proof-editor/list-tab-exit";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { readsAreQuiet } from "../../lib/read-observation";
+import { FIRST_LOAD_CAP_MS, readsAreQuiet } from "../../lib/read-observation";
 import { pageStorage, readEntry, removeEntry, type Shape, shape } from "../writes/tab-storage";
 import { appKeymap, MODIFIER_KEYS, takesText } from "./keymap";
 
@@ -18,6 +18,8 @@ const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
 const NATIVE_MODAL = "dialog[open]";
 const OWN_MODAL = '[aria-modal="true"]';
+const PLACEHOLDER = '[aria-busy="true"]';
+const LOOK_AGAIN_MS = 250;
 
 const MOVES_OR_DELETES = /^(?:Arrow\w+|Backspace|Delete|Enter| )$/;
 const THE_EDITORS_KEYS = /^(?:[abeikxyz/[\]]|Shift\+[bz])$/;
@@ -56,7 +58,6 @@ interface Typing {
   readonly question: string | undefined;
   readonly text: Element;
   readonly place: HTMLElement | undefined;
-  readonly reloaded?: true;
   cursor: LeftCursor | undefined;
   phase: Phase;
 }
@@ -111,6 +112,7 @@ let heldKeys: HeldKeys | undefined;
 const listeners = new Set<() => void>();
 const leavers = new Set<() => void>();
 let ownReload: ReturnType<typeof setTimeout> | undefined;
+let drawing: ReturnType<typeof setInterval> | undefined;
 let lastPlace: HTMLElement | undefined;
 let pressing = false;
 const pages = new WeakMap<Element, Page>();
@@ -120,9 +122,15 @@ function tell(next: HeldKeys | undefined): void {
   for (const listener of [...listeners]) listener();
 }
 
+function countAsDrawn(): void {
+  clearInterval(drawing);
+  drawing = undefined;
+}
+
 function setTyping(next: Typing | undefined): void {
   const holdEnds = typing !== undefined && isLost(typing);
   typing = next;
+  countAsDrawn();
   if (holdEnds) tell(undefined);
 }
 
@@ -295,9 +303,11 @@ export function shownPlaceOf(artifactId: string): HTMLElement | undefined {
   return [...places].find((place) => place.checkVisibility?.() !== false);
 }
 
-/** Whether a page that has just loaded again may still draw the document that had the cursor. */
+/** Whether a page that has just loaded again may still draw the document that had the cursor. Once
+ *  it counts as drawn it does so for this load, whatever it reads later, so that a click does what
+ *  the line said. */
 export function pageStillDraws(): boolean {
-  return typing?.reloaded === true && !readsAreQuiet();
+  return drawing !== undefined;
 }
 
 function pressesTheLostText(
@@ -415,6 +425,16 @@ function onPageHide(): void {
   } catch {}
 }
 
+function waitForThePageToDraw(): void {
+  const began = performance.now();
+  drawing = setInterval(() => {
+    const draws = !readsAreQuiet() || document.querySelector(PLACEHOLDER) !== null;
+    if (draws && performance.now() - began < FIRST_LOAD_CAP_MS) return;
+    countAsDrawn();
+    tell(heldKeys);
+  }, LOOK_AGAIN_MS);
+}
+
 function takeHoldOverReload(): void {
   const storage = pageStorage();
   if (storage === undefined) return;
@@ -431,9 +451,9 @@ function takeHoldOverReload(): void {
     phase: "lost",
     place: gone,
     question: kept.question,
-    reloaded: true,
     text: gone,
   });
+  waitForThePageToDraw();
 }
 
 export function holdKeysOfALostText(): () => void {

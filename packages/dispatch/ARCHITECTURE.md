@@ -114,7 +114,8 @@ Each concern goes through one module (paths under `web/src/`):
   They are written as the page goes and not as the reload is asked for, because the person types on in the old page until the server answers; `features/shell/save-before-reload.ts` says that a reload is the page's own.
   The value goes from an older build to a newer one each time, so the load checks its shape and takes one that does not fit for none.
   The page that loaded may draw no document, as with a row of an issue's page that nobody edits yet, so `features/shell/hear-keys-first.ts` brings the line at the head of the page along where a hold came over a reload, and imports it after the listeners stand, because a module that it named would run before them.
-  Until the page has read nothing for a while (`lib/read-observation.ts`) the document may still come, and the line says so; after that a press anywhere ends the hold.
+  Until the page has read nothing for a while and shows no placeholder, or until the longest time for a first load is over (`lib/read-observation.ts`), the document may still come, and the line says so.
+  From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

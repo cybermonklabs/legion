@@ -14,6 +14,8 @@ test("a page that loads again without the document says why the keys do nothing,
     "dispatch.typing-hold",
     JSON.stringify({ address: window.location.pathname, document: "artifact-1" })
   );
+  await import("../doc/lost-document-line");
+  jest.useFakeTimers();
   await import("./hear-keys-first");
   const region = await waitFor(() => {
     const found = document.body.querySelector(":scope > [aria-live]");
@@ -21,12 +23,14 @@ test("a page that loads again without the document says why the keys do nothing,
     return found;
   });
   expect(region.textContent, "before the first held key").toBe("");
-  jest.useFakeTimers();
   expect(press("2").defaultPrevented).toBe(true);
   expect(screen.getByRole("status").textContent).toStartWith("The text is coming back.");
 
   endRead(beginRead("/api/v1/issues/CORE-1"), 1);
   jest.advanceTimersByTime(READS_QUIET_MS + 500);
+  expect(screen.getByRole("status").textContent).toStartWith("This document takes no text now.");
+  beginRead("/version.json");
+  press("2");
   expect(screen.getByRole("status").textContent).toStartWith("This document takes no text now.");
   document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   expect(screen.queryByRole("status")).toBeNull();
