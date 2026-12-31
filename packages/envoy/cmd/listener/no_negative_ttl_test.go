@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -224,10 +223,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			return json.Unmarshal(raw.Data, &value) == nil && value.ClaimedAt > 0
 		})
 		direct := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "ttl-handover-direct")
-		frame, err := roleframe.Read(marshalListenerEnvelope(t, direct))
-		if err != nil {
-			t.Fatalf("read the direct handover's input frame: %v", err)
-		}
+		frame := checkedStoredFrame(t, direct.Topic, marshalListenerEnvelope(t, direct))
 		if err := handOverDirectFrame(rig.ctx, cfg, previous, successor, frame, bus.StoredMessage{Sequence: 41, Keep: bus.Keep{Origin: contracts.LegacyAgentSubject(previous)}}); err != nil {
 			t.Fatalf("the direct handover copy was not acknowledged: %v", err)
 		}
