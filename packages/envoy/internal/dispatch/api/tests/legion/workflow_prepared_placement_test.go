@@ -612,11 +612,25 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				t.Helper()
 				return f.Serve(f.ReportRequest(t, f.attempt, worker, report.Submission{Launch: 1, BindingID: binding.BindingID, Facts: facts}, key))
 			}
-			checkReceipts := func(step string, want int64) {
+			checkReportEffects := func(step string, want int64) {
 				t.Helper()
-				if got := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`,
-					f.Issue.Key, f.attempt); got != want {
-					t.Fatalf("%s left %d receipts, want %d", step, got, want)
+				var receipts, acceptances int64
+				err := f.Database.Pool.QueryRow(t.Context(), `select count(distinct r.id), count(a.receipt_id)
+					from workflow_run_reports r left join workflow_run_report_acceptances a on a.receipt_id = r.id
+					where r.issue_key = $1 and r.run_id = $2`, f.Issue.Key, f.attempt).Scan(&receipts, &acceptances)
+				if err != nil {
+					t.Fatalf("%s: read prepared report effects: %v", step, err)
+				}
+				if receipts != want || acceptances != want {
+					t.Fatalf("%s left %d receipts and %d durable acceptances, want %d each", step, receipts, acceptances, want)
+				}
+				t.Logf("%s: receipts=%d durable_acceptances=%d", step, receipts, acceptances)
+			}
+			checkOldNameAbsent := func(step string) {
+				t.Helper()
+				if tc.renamed && apitest.CountRows(t, f.Database, `select count(*) from pull_request_heads
+					where lower(repo) = lower($1) and number = $2`, apitest.PreparedFixtureRepo, preparedPlacementNumber) != 0 {
+					t.Fatalf("%s: renamed pull acquired an observation under the old repository name", step)
 				}
 			}
 			key := uuid.NewString()
@@ -627,7 +641,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				if apitest.Replayed(answer) {
 					t.Fatalf("%s replayed an earlier refusal", step)
 				}
-				checkReceipts(step, 0)
+				checkReportEffects(step, 0)
 			}
 			expectPending("report while the observation has no IDs")
 			if tc.imported == pullAlone {
@@ -645,7 +659,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				confirm("repeat it once the number names another pull", false)
 			}
 			apitest.RequireRefused(t, submit(uuid.NewString()), http.StatusConflict, conflict)
-			checkReceipts("report for the wrong pull", 0)
+			checkReportEffects("report for the wrong pull", 0)
 			store(identity{repositoryID + 1, pullID})
 			if tc.renamed {
 				expectPending("report while the renamed observation has a different repository ID")
@@ -662,11 +676,8 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 			observe(whole, true)
 			checkObservation("after the matching pull event", whole)
 			confirm("repeat the same binding when the event supplies both IDs", true)
-			checkReceipts("matching event before retry", 0)
-			if tc.renamed && apitest.CountRows(t, f.Database, `select count(*) from pull_request_heads where repo = $1 and number = $2`,
-				apitest.PreparedFixtureRepo, preparedPlacementNumber) != 0 {
-				t.Fatal("the renamed report fixture wrote another observation under the old name")
-			}
+			checkReportEffects("matching event before retry", 0)
+			checkOldNameAbsent("matching event before retry")
 
 			response := apitest.WantStatus(t, "accept the same pending report after the matching event", submit(key), http.StatusOK)
 			receipt := apitest.DecodeBody[report.Receipt](t, response)
@@ -678,11 +689,14 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				where id = $1 and pull_repository_id = $2 and pull_request_id = $3`, receipt.ID, repositoryID, pullID); got != 1 {
 				t.Fatalf("receipt %s did not store the exact original pair", receipt.ID)
 			}
+			checkReportEffects("acceptance of the pending prepared report", 1)
+			checkOldNameAbsent("acceptance of the pending prepared report")
 			replay := apitest.WantStatus(t, "replay the accepted prepared report", submit(key), http.StatusOK)
 			if got := apitest.DecodeBody[report.Receipt](t, replay); !apitest.Replayed(replay) || got.ID != receipt.ID {
 				t.Fatalf("retry returned receipt %s (replayed %t), want %s replayed", got.ID, apitest.Replayed(replay), receipt.ID)
 			}
-			checkReceipts("replay of the accepted prepared report", 1)
+			checkReportEffects("replay of the accepted prepared report", 1)
+			checkOldNameAbsent("replay of the accepted prepared report")
 		})
 	}
 }
