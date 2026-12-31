@@ -6,6 +6,7 @@ import { api } from "../../api/client";
 import type { Artifact, Ask, AskRead, Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answeredAsk, installAskCardApiMocks, renderCard, thread } from "./ask-card-fixture";
 
 beforeAll(async () => {
@@ -67,7 +68,13 @@ for (const [state, ask] of [
       replies: [reply("reply-1", "2026-10-08T01:00:00Z"), reply("reply-2", "2026-10-08T02:00:00Z")],
     };
     const { view } = renderCard(
-      <AskCard ask={ask} head={HEAD} initialThread={read} unread={new Set(["reply-2"])} />
+      <AskCard
+        ask={ask}
+        headFrame={AskCardHeadFrame}
+        head={HEAD}
+        initialThread={read}
+        unread={new Set(["reply-2"])}
+      />
     );
     try {
       const replyOf = async (id: string) => {
@@ -93,6 +100,7 @@ for (const [state, ask] of [
       <AskCard
         ask={ask}
         documentPanel={<p>The document</p>}
+        headFrame={AskCardHeadFrame}
         head={HEAD}
         initialThread={thread(ask)}
         variant="full"
@@ -116,7 +124,12 @@ for (const [state, ask] of [
 ] as const) {
   test(`a framed card's ${state} ask draws Reaches on its reply box's control line`, async () => {
     const { view } = renderCard(
-      <AskCard ask={ask} head={HEAD} initialThread={followedThread(ask)} />
+      <AskCard
+        ask={ask}
+        headFrame={AskCardHeadFrame}
+        head={HEAD}
+        initialThread={followedThread(ask)}
+      />
     );
     try {
       const reply = await screen.findByRole("textbox", { name: "Reply" });
@@ -135,7 +148,13 @@ for (const [state, ask] of [
 test("a framed card's Change answer draws Reaches on the line of Save answer and Cancel", async () => {
   const ask = answeredAsk();
   const { view } = renderCard(
-    <AskCard ask={ask} head={HEAD} initialThread={followedThread(ask)} mode="change" />
+    <AskCard
+      ask={ask}
+      headFrame={AskCardHeadFrame}
+      head={HEAD}
+      initialThread={followedThread(ask)}
+      mode="change"
+    />
   );
   try {
     const save = await screen.findByRole("button", { name: "Save answer" });
@@ -161,7 +180,12 @@ test("an unframed card's answered ask keeps main's reply box, with no Reaches be
 
 test("a framed card's withdrawn ask says when it was withdrawn", async () => {
   const { view } = renderCard(
-    <AskCard ask={withdrawn} head={HEAD} initialThread={thread(withdrawn)} />
+    <AskCard
+      ask={withdrawn}
+      headFrame={AskCardHeadFrame}
+      head={HEAD}
+      initialThread={thread(withdrawn)}
+    />
   );
   try {
     const record = await screen.findByTestId("ask-ask-1");
@@ -203,7 +227,9 @@ for (const [state, answer] of [
       question: "Approve both?",
       state,
     });
-    const { view } = renderCard(<AskCard ask={ask} head={HEAD} initialThread={thread(ask)} />);
+    const { view } = renderCard(
+      <AskCard ask={ask} headFrame={AskCardHeadFrame} head={HEAD} initialThread={thread(ask)} />
+    );
     try {
       const links = await waitFor(() => {
         const drawn = [...view.container.querySelectorAll("a")].filter((link) =>

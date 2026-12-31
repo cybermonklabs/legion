@@ -14,6 +14,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { AskCard, type AskCardProps } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import type { AskCardHead } from "./AskFrameHead";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import {
@@ -42,6 +43,7 @@ function headCard(
       <AskAssignWritesProvider>
         <AskCard
           ask={ask}
+          headFrame={AskCardHeadFrame}
           head={{
             actions,
             issue: { status, title: "Flag rollout" },
