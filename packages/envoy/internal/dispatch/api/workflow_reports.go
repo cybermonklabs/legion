@@ -157,9 +157,6 @@ func (s *server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	if daemonOnly && teamProject != "" && !writer.ProvesProjectDaemon(teamProject) {
 		return nil, nil, errReportDaemon
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return nil, nil, err
-	}
 	err = store.LockOwnersAndRead(ctx, tx, taskTakeOwners(target.Issue, teamIssue),
 		`select project_key, closed_at is null from issues where key = $1`, []any{target.Issue}, &write.project, &write.open)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -646,8 +643,23 @@ func (s *server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 	}
-	if query.Result != "" && (launch.Session != "" || !commitid.Valid(launch.Placement.Revision)) {
-		return nil, core.ErrReportStale
+	if query.Result != "" {
+		if launch.Session != "" {
+			return nil, core.ErrReportStale
+		}
+		placement := launch.Placement
+		if !commitid.Valid(placement.Revision) {
+			if placement.Revision != "" || placement.PullRequest < 0 || launch.ReadinessRevision <= 0 {
+				return nil, core.ErrReportStale
+			}
+			imported, err := importedTaskWorktreePlacement(ctx, write.tx, write.Issue, write.Run, placement)
+			if err != nil {
+				return nil, err
+			}
+			if !imported {
+				return nil, core.ErrReportStale
+			}
+		}
 	}
 	if !launch.Retired {
 		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
@@ -1439,4 +1451,5 @@ var (
 	runReportForbiddenRefusal = apicode.Refusal{Condition: apicode.RunReportCallerWrong, Code: apicode.RunReportForbidden}
 	runReportMissingRefusal   = apicode.Refusal{Condition: apicode.RunReportAbsent, Code: apicode.RunReportMissing}
 	runReportConflictRefusal  = apicode.Refusal{Condition: apicode.RunReportDoesNotStand, Code: apicode.RunReportConflict}
+	runReportNoSessionRefusal = apicode.Refusal{Condition: apicode.RunReportCallerProvesNoSession, Code: apicode.ActorKind}
 )
