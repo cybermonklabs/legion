@@ -228,7 +228,7 @@ func TestTheLocalOperationsWithoutASocketUnderEachOutcomeOfR41(t *testing.T) {
 		{"Follow", func(ctx context.Context, ops *envoyops.Ops) (any, error) { return ops.Follow(ctx, []string{followed}) }, "listener POST /v1/interests/subscribe",
 			func(t *testing.T, r *envoyopstest.Rig, result any) {
 				got := result.(envoyops.FollowResult)
-				if got.Listener == nil || got.Listener.Value.SessionID != sessionA || !slices.Equal(got.Listener.Value.Topics, []string{followed}) || got.Session != nil || got.UpdatedAt != nil {
+				if got.Listener == nil || got.Listener.Value.SessionID != sessionA || !slices.Equal(got.Listener.Value.Topics, []string{followed}) || got.Session != nil {
 					t.Errorf("result %+v; want the listener's interest record of A and nothing from a socket", got)
 				}
 				if sent := requestBody(t, r, "/v1/interests/subscribe"); sent["session_id"] != sessionA || !slices.Equal(stringsOf(sent["topics"]), []string{followed}) {
@@ -253,14 +253,14 @@ func TestTheLocalOperationsWithoutASocketUnderEachOutcomeOfR41(t *testing.T) {
 		{"Topics", func(ctx context.Context, ops *envoyops.Ops) (any, error) { return ops.Topics(ctx) }, "listener GET /v1/interests/" + sessionA,
 			func(t *testing.T, r *envoyopstest.Rig, result any) {
 				got := result.(envoyops.TopicsResult)
-				if !slices.Equal(got.Topics, []agentsocket.Topic{{Topic: followed, Source: "registry"}}) || got.Listener == nil || got.Listener.Value.UpdatedAt != interestUpdate || got.UpdatedAt != nil {
+				if !slices.Equal(got.Topics, []agentsocket.Topic{{Topic: followed, Source: "registry"}}) || got.Listener == nil || got.Listener.Value.UpdatedAt != interestUpdate {
 					t.Errorf("result %+v; want the listener's topic with source registry and its record", got)
 				}
 			}},
 		{"ClaimRole", func(ctx context.Context, ops *envoyops.Ops) (any, error) { return ops.ClaimRole(ctx, claimed) }, "listener POST /v1/roles/set",
 			func(t *testing.T, r *envoyopstest.Rig, result any) {
 				got := result.(envoyops.ClaimResult)
-				if got.Listener == nil || got.Listener.Value.HolderEpoch != 3 || got.Session != nil || got.UpdatedAt != nil {
+				if got.Listener == nil || got.Listener.Value.HolderEpoch != 3 || got.Session != nil {
 					t.Errorf("result %+v; want the listener's claim answer and nothing from a socket", got)
 				}
 				if sent := requestBody(t, r, "/v1/roles/set"); sent["session_id"] != sessionA || sent["role"] != claimed {
@@ -357,38 +357,28 @@ func stringsOf(value any) []string {
 	return out
 }
 
-// Spec v58 R42 on both outcomes, for a role that another session (B) holds, a free role and, when
-// declined, a role the caller (A) holds, with a socket and without one (R41 declined). Its yes
-// takes the role through POST /role and reads no holder; declined, the holder is read first, a
-// role another session holds is refused with today's text and no write, and the result keeps
-// updated_at from the listener's interest record.
-func TestClaimRoleUnderEachOutcomeOfR42(t *testing.T) {
+// Spec v58 R42: ClaimRole takes a role whether another session (B) holds it or no session does,
+// with a socket (through POST /role) and without one under R41 declined (through the listener's
+// plain POST /v1/roles/set, which writes over the holder). It reads no holder first, so it neither
+// reads GET /v1/roles/ROLE nor refuses.
+func TestClaimRoleTakesAHeldRole(t *testing.T) {
 	t.Parallel()
 	const (
-		session  = "socket GET /session"
-		holder   = "listener GET /v1/roles/" + claimed
-		post     = "socket POST /role"
-		interest = "listener GET /v1/interests/" + sessionA
-		set      = "listener POST /v1/roles/set"
+		session = "socket GET /session"
+		post    = "socket POST /role"
+		set     = "listener POST /v1/roles/set"
 	)
 	for _, tc := range []struct {
 		name               string
 		socket, socketless bool
-		declined           bool
 		holder             string
 		want               map[string]int
-		code               string
 	}{
-		{"socket/yes/a role B holds", true, false, false, sessionB, map[string]int{session: 1, post: 1}, ""},
-		{"socket/yes/a free role", true, false, false, "", map[string]int{session: 1, post: 1}, ""},
-		{"socket/declined/a role B holds", true, false, true, sessionB, map[string]int{session: 1, holder: 1}, envoyops.CodeRoleHeld},
-		{"socket/declined/a free role", true, false, true, "", map[string]int{session: 2, holder: 1, post: 1, interest: 1}, ""},
-		{"socket/declined/a role the caller holds", true, false, true, sessionA, map[string]int{session: 2, holder: 1, post: 1, interest: 1}, ""},
-		{"no socket/yes/a role B holds", false, true, false, sessionB, map[string]int{set: 1}, ""},
-		{"no socket/yes/a free role", false, true, false, "", map[string]int{set: 1}, ""},
-		{"no socket/declined/a role B holds", false, true, true, sessionB, map[string]int{holder: 1}, envoyops.CodeRoleHeld},
-		{"no socket/declined/a free role", false, true, true, "", map[string]int{holder: 1, set: 1}, ""},
-		{"no socket and R41's yes/declined", false, false, true, sessionB, map[string]int{}, envoyops.CodeNoSocket},
+		{"socket/a role B holds", true, false, sessionB, map[string]int{session: 1, post: 1}},
+		{"socket/a free role", true, false, "", map[string]int{session: 1, post: 1}},
+		{"no socket/a role B holds", false, true, sessionB, map[string]int{set: 1}},
+		{"no socket/a free role", false, true, "", map[string]int{set: 1}},
+		{"no socket and R41's yes", false, false, sessionB, map[string]int{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -401,100 +391,33 @@ func TestClaimRoleUnderEachOutcomeOfR42(t *testing.T) {
 			}
 			scriptListenerRoutes(r, tc.holder)
 			config := r.Config()
-			config.SocketlessListener, config.RefuseHeldRole = tc.socketless, tc.declined
+			config.SocketlessListener = tc.socketless
 			result, err := openConfig(t, config).ClaimRole(t.Context(), claimed)
 			defer wantRoutes(t, r, tc.want)
-			if tc.code != "" {
-				refusal := wantOwn(t, err, tc.code)
-				if want := "role " + claimed + " is held by " + sessionB; tc.code == envoyops.CodeRoleHeld && refusal.Detail != want {
-					t.Errorf("detail %q; want today's text %q", refusal.Detail, want)
-				}
-				if r.Socket != nil && len(r.Socket.Effects()) != 0 {
-					t.Errorf("%d stored effects at the socket; want none", len(r.Socket.Effects()))
-				}
+			if !tc.socket && !tc.socketless {
+				wantOwn(t, err, envoyops.CodeNoSocket)
 				return
 			}
 			if err != nil {
 				t.Fatalf("ClaimRole: %v", err)
 			}
-			switch {
-			case tc.socket && tc.declined:
-				if result.Session == nil || result.Session.Session != sessionA || result.Answer.Role != claimed || result.UpdatedAt == nil || *result.UpdatedAt != interestUpdate {
-					t.Errorf("result %+v; want the socket's answer for A and updated_at %d from the interest record", result, interestUpdate)
+			if tc.socket {
+				if result.Session == nil || result.Session.Session != sessionA || result.Answer.Role != claimed || result.Listener != nil {
+					t.Errorf("result %+v; want the socket's answer for A", result)
 				}
-			case tc.socket:
-				if result.Session == nil || result.Session.Session != sessionA || result.Answer.Role != claimed || result.UpdatedAt != nil {
-					t.Errorf("result %+v; want the socket's answer for A and no updated_at", result)
-				}
-			default:
-				if result.Listener == nil || result.Listener.Value.HolderEpoch != 3 || result.Session != nil || result.UpdatedAt != nil {
-					t.Errorf("result %+v; want the listener's claim answer", result)
-				}
+				return
+			}
+			if result.Listener == nil || result.Listener.Value.HolderEpoch != 3 || result.Session != nil {
+				t.Errorf("result %+v; want the listener's claim answer", result)
+			}
+			requests := r.Requests("/v1/roles/set")
+			if len(requests) != 1 {
+				t.Fatalf("%d requests to /v1/roles/set; want one", len(requests))
+			}
+			if sent := body(t, requests[0].Body); sent["session_id"] != sessionA || sent["role"] != claimed || sent["soft"] != nil || sent["if_claim_revision"] != nil {
+				t.Errorf("role set body %v; want session A and the role with no soft flag or condition", sent)
 			}
 		})
-	}
-}
-
-// Under R42 declined, each result that comes from GET /session keeps updated_at from the listener's
-// interest record (Follow and Topics, besides ClaimRole); its yes reads no interest record.
-// Unfollow and Inbox give no result from GET /session and read none on either outcome.
-func TestAResultFromTheSessionReadKeepsUpdatedAtOnlyWhenR42IsDeclined(t *testing.T) {
-	t.Parallel()
-	const interest = "listener GET /v1/interests/" + sessionA
-	for _, tc := range []struct {
-		name    string
-		request string
-		takes   bool
-		run     func(context.Context, *envoyops.Ops) (*int64, error)
-	}{
-		{"Follow", "socket POST /subscribe", true, func(ctx context.Context, ops *envoyops.Ops) (*int64, error) {
-			result, err := ops.Follow(ctx, []string{followed})
-			return result.UpdatedAt, err
-		}},
-		{"Topics", "", true, func(ctx context.Context, ops *envoyops.Ops) (*int64, error) {
-			result, err := ops.Topics(ctx)
-			return result.UpdatedAt, err
-		}},
-		{"Unfollow", "socket POST /unsubscribe", false, func(ctx context.Context, ops *envoyops.Ops) (*int64, error) {
-			_, err := ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: []string{followed}})
-			return nil, err
-		}},
-		{"Inbox", "socket GET /inbox", false, func(ctx context.Context, ops *envoyops.Ops) (*int64, error) {
-			_, err := ops.Inbox(ctx, 10)
-			return nil, err
-		}},
-	} {
-		for _, declined := range []bool{false, true} {
-			name := tc.name + "/yes"
-			if declined {
-				name = tc.name + "/declined"
-			}
-			t.Run(name, func(t *testing.T) {
-				t.Parallel()
-				r := envoyopstest.New(t).WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
-				scriptSocketRoutes(r)
-				scriptListenerRoutes(r, "")
-				config := r.Config()
-				config.RefuseHeldRole = declined
-				updated, err := tc.run(t.Context(), openConfig(t, config))
-				if err != nil {
-					t.Fatalf("%s: %v", tc.name, err)
-				}
-				want := map[string]int{"socket GET /session": 1}
-				if tc.request != "" {
-					want[tc.request] = 1
-				}
-				if declined && tc.takes {
-					want[interest] = 1
-					if updated == nil || *updated != interestUpdate {
-						t.Errorf("updated_at %v; want %d from the interest record", updated, interestUpdate)
-					}
-				} else if updated != nil {
-					t.Errorf("updated_at %d; want none", *updated)
-				}
-				wantRoutes(t, r, want)
-			})
-		}
 	}
 }
 
