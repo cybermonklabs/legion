@@ -34,9 +34,7 @@ interface RetriedRead {
 
 function retryOf(reads: readonly RetriedRead[]): ReadRetry {
   return {
-    onRetry: () => {
-      for (const read of reads) void read.refetch();
-    },
+    onRetry: () => Promise.all(reads.map((read) => read.refetch())),
     retrying: reads.some((read) => read.fetchStatus !== "idle"),
   };
 }
@@ -69,7 +67,7 @@ function marksByAnswer(
 }
 
 export interface ReadRetry {
-  readonly onRetry: () => void;
+  readonly onRetry: () => Promise<unknown>;
   readonly retrying: boolean;
 }
 
@@ -97,7 +95,7 @@ export interface InboxThreadRows {
   readonly rows: readonly InboxListRow[];
   readonly rowsRead: RowsRead;
   readonly nextCursor: string | undefined;
-  readonly showMore: (() => void) | undefined;
+  readonly showMore: (() => Promise<unknown>) | undefined;
   readonly showingMore: boolean;
   readonly answersError: Error | undefined;
   readonly answersRetry: ReadRetry;
@@ -234,7 +232,7 @@ export function useInboxThreadRows({
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
-    showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
+    showMore: done && behind !== undefined ? () => more.fetchNextPage() : undefined,
     showingMore: done && more.isFetchingNextPage,
   };
 }

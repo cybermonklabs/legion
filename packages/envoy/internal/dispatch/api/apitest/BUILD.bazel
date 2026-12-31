@@ -601,6 +601,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = [
+        "//packages/envoy/checks/dead-code:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/upkeep:__pkg__",
@@ -663,7 +664,6 @@ go_library(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
-        "//packages/envoy/internal/dispatch/events/relaytest",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/githubapp",

@@ -483,7 +483,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. Some
  * answers, such as most 5xx, are not stored (`storedAnswer`), so the next attempt runs the request
  * again - unless the first attempt's write committed, for which most routes answer
- * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v1/definitions` that committed its
+ * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v2/definitions` that committed its
  * definition is answered that definition instead, without another model call.
  * On the comment, message, ask and result writes that hide unreadable rows, a repeat first passes
  * the caller's read check as it stands now: where the caller cannot read the row, Dispatch answers
@@ -1058,8 +1058,8 @@ export function serviceSubjectLabel(subject: string): string {
   return subject;
 }
 
-/** How the message of a Dispatch process's `404 NOT_FOUND` starts when the process has no route for
- *  the request ("no route for GET /api/v1/…"). While a release rolls out, two builds of Dispatch
+/** How the message of a Dispatch process's `404` starts when the process has no route for the
+ *  request ("no route for GET /api/v2/…"). While a release rolls out, two builds of Dispatch
  *  answer, and the older one answers this way for a route only the newer one serves. No handler
  *  ran, so a client may send the request again whatever its method. */
 export const NO_ROUTE_MESSAGE_PREFIX = "no route for ";

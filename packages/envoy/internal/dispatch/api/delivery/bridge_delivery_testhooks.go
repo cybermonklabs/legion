@@ -1,0 +1,109 @@
+//go:build testhooks
+
+package delivery
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+// What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+var CiPassesWithinForTest = ciPassesWithin
+
+type CoveredRepositoryForTest = coveredRepository
+
+type DeployResponseForTest = deployResponse
+
+type ForwardMergesResponseForTest = forwardMergesResponse
+
+type MergeBotGroupV2ForTest = mergeBotGroupV2
+
+var MergeBotGroupV2OfForTest = mergeBotGroupV2Of
+
+type MergeBotGroupsV2ForTest = mergeBotGroupsV2
+
+type MergeBotLeftOutV2ForTest = mergeBotLeftOutV2
+
+type MergeBotMemberV2ForTest = mergeBotMemberV2
+
+type MergeBotOutcomeV2ForTest = mergeBotOutcomeV2
+
+type MergeBotRankBaseV2ForTest = mergeBotRankBaseV2
+
+type MergeBotRankV2ForTest = mergeBotRankV2
+
+type MergeBotRankedV2ForTest = mergeBotRankedV2
+
+type MergeBotRetryPairV2ForTest = mergeBotRetryPairV2
+
+type MergeBotRunV2ForTest = mergeBotRunV2
+
+type MergeBotShadowCauseV2ForTest = mergeBotShadowCauseV2
+
+type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
+
+type MergeBotShadowFailureV2ForTest = mergeBotShadowFailureV2
+
+type MergeBotShadowMemberV2ForTest = mergeBotShadowMemberV2
+
+type MergeBotShadowRunV2FieldsForTest struct {
+	BotVerdict    string
+	Cause         *mergeBotShadowCauseV2
+	Members       []mergeBotShadowMemberV2
+	MergeBotRunV2 mergeBotRunV2
+}
+
+type MergeBotShadowRunV2ForTest = mergeBotShadowRunV2
+
+type MergeBotShadowV2ForTest = mergeBotShadowV2
+
+const MergeBotShadowWorkflowForTest = mergeBotShadowWorkflow
+
+const MergeBotStagingBranchesForTest = mergeBotStagingBranches
+
+type MergeBotStagingCancelV2ForTest = mergeBotStagingCancelV2
+
+type MergeBotStagingLeftV2ForTest = mergeBotStagingLeftV2
+
+type MergeBotStagingV2ForTest = mergeBotStagingV2
+
+type MergeBotStagingsV2ForTest = mergeBotStagingsV2
+
+var MergeBotTellBodyForTest = mergeBotTellBody
+
+var MergeGroupMembersForTest = mergeGroupMembers
+
+func MergeGroupReadAtForTest(v *mergeGroupRead) time.Time { return v.at }
+
+func MergeGroupReadEntriesForTest(v *mergeGroupRead) []mergebot.QueueEntry { return v.entries }
+
+func MergeGroupReadEntriesOfForTest(v mergeGroupRead) []mergebot.QueueEntry { return v.entries }
+
+func MergeGroupReadsFirstForTest(v *mergeGroupReads) map[string]mergeGroupRead { return v.first }
+
+func NewMergeBotShadowRunV2ForTest(f MergeBotShadowRunV2FieldsForTest) *mergeBotShadowRunV2 {
+	return &mergeBotShadowRunV2{BotVerdict: f.BotVerdict, Cause: f.Cause, Members: f.Members, mergeBotRunV2: f.MergeBotRunV2}
+}
+
+var RecentCIPassesForTest = recentCIPasses
+
+const ShadowBotRanCIForTest = shadowBotRanCI
+
+const ShadowDayNotOverForTest = shadowDayNotOver
+
+var ShadowDayStatusForTest = shadowDayStatus
+
+var ShadowDifferencesForTest = shadowDifferences
+
+const ShadowGroupsNotTestedForTest = shadowGroupsNotTested
+
+const ShadowMembershipsUnknownForTest = shadowMembershipsUnknown
+
+const ShadowNoGroupForTest = shadowNoGroup
+
+const ShadowNoKnownCauseForTest = shadowNoKnownCause
+
+const ShadowNoRunForTest = shadowNoRun
