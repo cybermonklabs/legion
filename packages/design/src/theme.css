@@ -9,6 +9,7 @@
    layers are plain custom properties. */
 :root {
   --layer-rail-overlap: 1;
+  --layer-page-bar: 15;
   --layer-notice-under-list: 290;
   --layer-popup: 400;
   --layer-modal: 500;
@@ -43,6 +44,15 @@
   --spacing-indent: 28px;
   --spacing-inline-link-padding: 6px;
   --spacing-prose-link-padding: calc((1lh - 1.25em) / 2);
+}
+
+@theme {
+  --container-card-head-replied-word: 72rem;
+  --container-card-head-assign: 64rem;
+  --container-card-head-kind-word: 51rem;
+  --container-card-head-snooze-word: 40rem;
+  --container-card-head-snooze-date: 36rem;
+  --container-card-head-tight: 37rem;
 }
 
 @theme {

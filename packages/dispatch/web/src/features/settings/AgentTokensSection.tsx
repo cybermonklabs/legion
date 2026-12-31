@@ -339,7 +339,7 @@ export function AgentTokensSection(): ReactNode {
   const callerRefusal = me.isError
     ? {
         message: CALLER_UNREAD,
-        onRetry: () => void me.refetch(),
+        onRetry: () => me.refetch(),
         retrying: me.isFetching,
       }
     : undefined;
@@ -386,7 +386,7 @@ export function AgentTokensSection(): ReactNode {
 
       {shownToken === undefined ? null : (
         <div
-          className={`mt-6 rounded-xl border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
+          className={`mt-6 rounded-lg border p-4 focus-within:ring-2 ${focusWithinRing} ${card}`}
           role="status"
         >
           <h3
@@ -454,7 +454,7 @@ export function AgentTokensSection(): ReactNode {
         <div className="mt-6">
           <QueryError
             message="Couldn't load agent tokens."
-            onRetry={() => void tokens.refetch()}
+            onRetry={() => tokens.refetch()}
             retrying={tokens.isFetching}
           />
         </div>
@@ -469,8 +469,8 @@ export function AgentTokensSection(): ReactNode {
       ) : null}
 
       {signInServed ? (
-        <div className={`mt-6 rounded-xl border p-4 ${borderDefault}`}>
-          <h3 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+        <div className={`mt-6 rounded-lg border p-4 ${borderDefault}`}>
+          <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
             Sign in a session or tool
           </h3>
           <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
@@ -518,7 +518,7 @@ export function AgentTokensSection(): ReactNode {
             projects.isError ? (
               <QueryError
                 message="Could not check the token's projects."
-                onRetry={() => void projects.refetch()}
+                onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
               />
             ) : (
