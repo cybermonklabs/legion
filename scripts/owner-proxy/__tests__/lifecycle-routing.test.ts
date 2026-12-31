@@ -13,6 +13,8 @@ const baseConfig: ProxyConfig = {
   owner: { email: "owner@example.com", github: "example-owner" },
   ledger: "dispatch://RECORDS",
   report_to: "file:/example/reports.jsonl",
+  learning: "off",
+  specs: {},
   model: "example-model",
   kinds: {
     approvals: "shadow",

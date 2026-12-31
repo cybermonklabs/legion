@@ -1,4 +1,11 @@
-import { ConfigError, mapping, modeOf, nonemptyString, optionalMapping } from "./config-values.ts";
+import {
+  ConfigError,
+  mapping,
+  modeOf,
+  nonemptyString,
+  optionalMapping,
+  stringList,
+} from "./config-values.ts";
 import type { Mode } from "./graph-config.ts";
 
 export const KINDS = ["approvals", "questions", "code_owner_reviews", "deployments"] as const;
@@ -18,6 +25,27 @@ export type ProjectConfig = {
 export { instructionsOf, principlesOf, projectsOf };
 
 export const PROJECT_KEY = /^[A-Z][A-Z0-9]*$/;
+
+const SPEC_DOCUMENT =
+  /^dispatch:\/\/(?:[A-Z][A-Z0-9]*(?:-\d+)?\/artifact\/[a-zA-Z0-9._-]+|[A-Z][A-Z0-9]*-\d+\/spec)$/;
+
+export function specsOf(value: unknown): Record<string, string[]> {
+  return Object.fromEntries(
+    Object.entries(optionalMapping(value, "specs")).map(([key, references]) => {
+      const field = `specs.${key}`;
+      if (!PROJECT_KEY.test(key)) throw new ConfigError(`${field} must use a Dispatch project key`);
+      return [
+        key,
+        stringList(references, field).map((value, index) => {
+          const ref = value.trim();
+          if (!SPEC_DOCUMENT.test(ref))
+            throw new ConfigError(`${field}[${index}] must be a Dispatch document link`);
+          return ref;
+        }),
+      ];
+    })
+  );
+}
 
 function principlesOf(value: unknown, field: string): Principles | undefined {
   if (value === undefined) return undefined;

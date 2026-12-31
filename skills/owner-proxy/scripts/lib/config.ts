@@ -9,15 +9,19 @@ import {
   type ProjectConfig,
   principlesOf,
   projectsOf,
+  specsOf,
 } from "./config-projects.ts";
 import {
   ConfigError,
   deploymentRepositories,
   durationMs,
+  MAX_REPORT_ITEMS,
+  MAX_REPORT_UNITS,
   mapping,
   modeOf,
   nonemptyString,
   optionalMapping,
+  optionalReportLimit,
   optionalString,
   readConfigFile,
   stringList,
@@ -42,6 +46,11 @@ export interface ProxyConfig {
   ledger: string;
   report_to: string;
   report_ceiling?: number;
+  report_notice_items?: number;
+  report_notice_units?: number;
+  report_part_items?: number;
+  learning: "off" | "propose";
+  learning_to?: string;
   model: string;
   kinds: Record<Kind, Mode>;
   github: { orgs: string[]; teams: string[]; deploy_repositories: DeploymentRepository[] };
@@ -53,6 +62,7 @@ export interface ProxyConfig {
   due: { approval: number; answer: number; code_owner_review: number; deployment: number };
   instructions?: string;
   principles?: Principles;
+  specs: Record<string, string[]>;
   projects: Record<string, ProjectConfig>;
   graph: GraphConfig;
 }
@@ -78,6 +88,23 @@ export function loadConfig(path?: string): ProxyConfig {
       report_ceiling < 1
     ) {
       throw new ConfigError("report_ceiling must be a positive integer");
+    }
+    const learning = raw.learning === undefined ? "off" : raw.learning;
+    if (learning !== "off" && learning !== "propose")
+      throw new ConfigError("learning must be off or propose");
+    const learningIssue =
+      typeof raw.learning_to === "string"
+        ? raw.learning_to.trim().replace(/^dispatch:\/\//, "")
+        : "";
+    if (
+      (learning === "propose" || raw.learning_to !== undefined) &&
+      !REPORT_ISSUE.test(`dispatch://${learningIssue}`)
+    ) {
+      throw new ConfigError(
+        learning === "propose"
+          ? "learning: propose requires learning_to to name a Dispatch issue"
+          : "learning_to must name a Dispatch issue"
+      );
     }
     const records =
       raw.records ??
@@ -125,6 +152,19 @@ export function loadConfig(path?: string): ProxyConfig {
       model: nonemptyString(raw.model, "model"),
       report_to,
       report_ceiling,
+      report_notice_items: optionalReportLimit(
+        raw.report_notice_items,
+        "report_notice_items",
+        MAX_REPORT_ITEMS
+      ),
+      report_notice_units: optionalReportLimit(
+        raw.report_notice_units,
+        "report_notice_units",
+        MAX_REPORT_UNITS
+      ),
+      report_part_items: optionalReportLimit(raw.report_part_items, "report_part_items"),
+      learning,
+      learning_to: learningIssue || undefined,
       kinds,
       github: {
         orgs: stringList(github.orgs, "github.orgs"),
@@ -144,6 +184,7 @@ export function loadConfig(path?: string): ProxyConfig {
       },
       instructions: instructionsOf(raw.instructions, "instructions"),
       principles: principlesOf(raw.principles, "principles"),
+      specs: specsOf(raw.specs),
       projects: projectsOf(raw.projects),
       graph,
     };

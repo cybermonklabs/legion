@@ -40,6 +40,45 @@ function config(text = base) {
   return loadConfig(writeConfig(text));
 }
 
+test("the v151 owner proxy config keeps project guidance and learning separate from reports", () => {
+  const path = "dispatch://GUIDE/artifact/spec-service-md";
+  expect(config(base)).toMatchObject({ specs: {}, learning: "off", report_ceiling: 3 });
+  expect(
+    config(`${base}
+specs:
+  SERVICE: [${path}, dispatch://LAB-44/spec]
+  EMPTY: []
+learning: propose
+learning_to: dispatch://LESSONS-1
+report_notice_items: 5
+report_notice_units: 16384
+report_part_items: 8
+`)
+  ).toMatchObject({
+    specs: { SERVICE: [path, "dispatch://LAB-44/spec"], EMPTY: [] },
+    learning: "propose",
+    learning_to: "LESSONS-1",
+    report_to: `file:${join(folder, "reports.jsonl")}`,
+    report_notice_items: 5,
+    report_notice_units: 16384,
+    report_part_items: 8,
+  });
+});
+
+test.each([
+  { input: "learning: daily", field: "learning" },
+  { input: "learning: propose", field: "learning: propose requires learning_to" },
+  { input: "learning: propose\\nlearning_to: dispatch://LAB", field: "learning_to" },
+  { input: "specs: { service: [] }", field: "specs.service" },
+  { input: "specs: { SERVICE: dispatch://LAB-44/spec }", field: "specs.SERVICE" },
+  { input: "specs: { SERVICE: [dispatch://LAB-44/ask/fake] }", field: "specs.SERVICE" },
+  { input: "report_notice_items: 51", field: "report_notice_items" },
+  { input: "report_notice_units: 32001", field: "report_notice_units" },
+  { input: "report_part_items: 0", field: "report_part_items" },
+])("the v151 owner proxy config refuses an invalid $field", ({ input, field }) => {
+  expect(() => config(base + input.replaceAll("\\n", "\n"))).toThrow(field);
+});
+
 function round(fields: Partial<ProxyEntry> = {}) {
   return newEntry({
     type: "round",
