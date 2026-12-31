@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -210,8 +211,8 @@ func TestMergeBotShadowUsesConfiguredWorkflowForEveryEvent(t *testing.T) {
 		Members: []mergebot.Member{{Number: 7, Head: "h7"}},
 	}
 	groupRun := shadowRun{id: 101, sha: "g1", created: shadowAt(2, 0), conclusion: "success"}
-	push := shadowRun{id: 201, sha: "g2", branch: apiMoveDelivery.MergeBotStagingBranchesForTest + "g2", created: shadowAt(3, 0), conclusion: "success"}
-	dispatched := shadowRun{id: 202, sha: "g3", branch: apiMoveDelivery.MergeBotStagingBranchesForTest + "g3", created: shadowAt(4, 0), conclusion: "success", event: "workflow_dispatch"}
+	push := shadowRun{id: 201, sha: "g2", branch: conflicts.GitHubStagingRefs + "g2", created: shadowAt(3, 0), conclusion: "success"}
+	dispatched := shadowRun{id: 202, sha: "g3", branch: conflicts.GitHubStagingRefs + "g3", created: shadowAt(4, 0), conclusion: "success", event: "workflow_dispatch"}
 	handler, _ := shadowServer(t, &shadowRecords{groups: []mergebot.Group{group}}, []shadowRun{groupRun}, []shadowRun{push, dispatched})
 
 	report := shadowOf(t, handler, "alice")
@@ -449,7 +450,7 @@ func TestTheShadowOfADayFailsForEachReasonItCannotStand(t *testing.T) {
 	untested.BotVerdict = "not_tested"
 	unexplained := good
 	unexplained.BotVerdict, unexplained.Cause = "unknown", &apiMoveDelivery.MergeBotShadowCauseV2ForTest{}
-	botRun := []apiMoveDelivery.MergeBotRunV2ForTest{{ID: 301, HeadBranch: apiMoveDelivery.MergeBotStagingBranchesForTest + "0193", CreatedAt: shadowAt(4, 0)}}
+	botRun := []apiMoveDelivery.MergeBotRunV2ForTest{{ID: 301, HeadBranch: conflicts.GitHubStagingRefs + "0193", CreatedAt: shadowAt(4, 0)}}
 	for _, row := range []struct {
 		name        string
 		groups      []apiMoveDelivery.MergeBotGroupV2ForTest

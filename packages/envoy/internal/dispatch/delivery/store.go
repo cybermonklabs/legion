@@ -248,12 +248,6 @@ func scanPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {
 	return pr, nil
 }
 
-func UpsertPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
-	return appliedOnce(ctx, pool, effectPullRequest, func(q dbWriter) error {
-		return upsertPullRequestRow(ctx, q, pr, false, nil)
-	})
-}
-
 func upsertPullRequestRow(ctx context.Context, q dbWriter, pr DeliveryPullRequest, stale bool, mergeEventAt *time.Time) error {
 	sessions := pr.Sessions
 	if sessions == nil {
@@ -585,10 +579,12 @@ type JobsListing struct {
 }
 
 func ListedAfterEnd(attempt *int) JobsListing {
-	return listedAfterEnd(attempt, true)
+	return JobsListing{afterEnd: true, attempt: attempt}
 }
 func listedAfterEnd(attempt *int, whole bool) JobsListing {
-	return JobsListing{afterEnd: true, short: !whole, attempt: attempt}
+	listing := ListedAfterEnd(attempt)
+	listing.short = !whole
+	return listing
 }
 
 const runJobsDigest = `(select sha256(convert_to(jsonb_agg(jsonb_build_array(
@@ -885,20 +881,6 @@ func collectJobsByRun(ctx context.Context, q store.Queryer, runs int, query stri
 
 const maxRunsPerWindow = 50_000
 
-func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch string, since time.Time) ([]DeliveryRun, error) {
-	rows, err := q.Query(ctx, `
-		select `+RunColumns+`
-		from delivery_runs r
-		where r.repo = $1 and r.kind = $2 and `+runCreatedAt+` >= $3 and ($4 = '' or r.head_branch = $4)
-		order by `+runCreatedAt+`, r.run_id
-		limit $5
-	`, repo, string(kind), since, branch, maxRunsPerWindow)
-	if err != nil {
-		return nil, err
-	}
-	return collectRuns(rows)
-}
-
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
 func applyRunsCreated(start, end string) string {
@@ -984,24 +966,6 @@ func listRunsStartedIn(ctx context.Context, q store.Queryer, repo string, kind D
 	return collectRuns(rows)
 }
 
-const deployRunsOnMain = `from delivery_runs where repo = $1 and kind = 'deploy' and head_branch = 'main'`
-
-func listDeployRunsOnMain(ctx context.Context, pool *store.Pool, repo string) ([]DeliveryRun, error) {
-	rows, err := pool.Query(ctx, `select `+RunColumns+` `+deployRunsOnMain+` order by started_at, run_id`, repo)
-	if err != nil {
-		return nil, err
-	}
-	return collectRuns(rows)
-}
-
-func listDeployRunJobsOnMain(ctx context.Context, pool *store.Pool, repo string, names []string) (map[int64][]DeliveryRunJob, error) {
-	if len(names) == 0 {
-		return make(map[int64][]DeliveryRunJob), nil
-	}
-	return collectJobsByRun(ctx, pool, 0, `select `+JobColumns+` from delivery_run_jobs
-		where repo = $1 and name = any($2) and run_id in (select run_id `+deployRunsOnMain+`)`, repo, names)
-}
-
 func collectRuns(rows pgx.Rows) ([]DeliveryRun, error) {
 	defer rows.Close()
 	runs := []DeliveryRun{}
@@ -1066,19 +1030,6 @@ func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to tim
 }
 
 func scanPullRequests(rows pgx.Rows, err error) ([]DeliveryPullRequest, error) {
-	if err != nil {
-		return nil, err
-	}
-	return collectPullRequests(rows)
-}
-
-func listPullRequestsMergedBefore(ctx context.Context, pool *store.Pool, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := pool.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
-		where merged_at < $1
-		order by merged_at, (repo || '#' || number) collate "C"
-	`, to)
 	if err != nil {
 		return nil, err
 	}
