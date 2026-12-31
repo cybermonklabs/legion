@@ -1,0 +1,10 @@
+# nats-login-length-draws-operator: the operator gets a draw instead of its own whole login limit.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginLengthDrawsFromTimeLeft/operator
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -325,3 +325,4 @@
+ 	decision.Expires = expiry
++	decision.Drawn = true
+ 	return decision, nil
+ }

@@ -13,7 +13,7 @@ import { control, controlRow, listOf, listTrigger, pickFromList } from "./filter
 import { nextFrames } from "./frames";
 import { handTo } from "./hand-on";
 import { attachShot, drawer, seedAsk, session } from "./inbox-drawer";
-import { holdReadMarks, seedCommentThread } from "./inbox-threads";
+import { holdReadMarks, seedCommentThread, unreadThreadRows } from "./inbox-threads";
 import { answerTo } from "./keyed-writes";
 import {
   detailRead,
@@ -94,6 +94,7 @@ test("with a filter on and a reply unread, every control of the Inbox drawer's b
     const bar = controlRow(drawer(page));
     await pickInboxField(page, "project", /^CORE,/, drawer(page));
     await readMark;
+    expect(await unreadThreadRows()).toBe(1);
     await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
     await expect(bar.getByRole("button", { name: /^Blocked on you: 12 items/ })).toBeVisible();
     await expect(control(bar, CONTROL.moreMenu)).toBeVisible();
@@ -204,11 +205,13 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
       shownOnPage.values.slice(fromPick),
       "every assignee the page showed from the pick on"
     ).toEqual(["alice"]);
+    await expect.poll(() => listedInDrawer.values.some((value) => value !== "(none)")).toBe(true);
     const fromListed = listedInDrawer.values.findIndex((value) => value !== "(none)");
     expect(
       listedInDrawer.values.slice(fromListed),
       `the drawer's row of the issue, from its first paint: ${JSON.stringify(listedInDrawer.values)}`
     ).toEqual(["P3"]);
+    await expect.poll(() => cardInDrawer.values.some((value) => value !== "(none)")).toBe(true);
     const fromDrawn = cardInDrawer.values.findIndex((value) => value !== "(none)");
     expect(fromDrawn, "the drawer drew the card of the issue's question").toBeGreaterThanOrEqual(0);
     expect(

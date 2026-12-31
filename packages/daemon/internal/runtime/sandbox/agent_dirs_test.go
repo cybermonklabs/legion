@@ -122,7 +122,7 @@ func TestAMovedAddressIsObservedOnAReroledClaimsGeneration(t *testing.T) {
 	r2 := restarted()
 	g.connectRunning(implementerToken, loc.Sandbox.Generation)
 	g.eventually("the re-roled claim's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.state(implementerToken, loc.Sandbox.PodUID)
+		state, connected := r2.launchers.State(implementerToken, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	obs := readopt(t, g.ctx, r2, loc)[0]
