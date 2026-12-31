@@ -29,9 +29,8 @@ func TestARerankedSearchKeepsTheCountsAndPagesOfTheOneKeywordList(t *testing.T) 
 	t.Parallel()
 	const matches, limit = 120, 40
 	w := newSettingWorld(t)
-	issue := apitest.CreateInteractionIssue(t, w.handler, "HOME", "Night watch", "").Key
 	for n := range matches {
-		apitest.SearchComment(t, w.handler, issue, "alice", fmt.Sprintf("The heron stands on the quay at watch %d.", n))
+		apitest.SearchComment(t, w.handler, "HOME-1", "alice", fmt.Sprintf("The heron stands on the quay at watch %d.", n))
 	}
 	apitest.DrainSearchItems(t, t.Context(), w.database)
 	calls := 0
