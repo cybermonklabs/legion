@@ -24,6 +24,27 @@ def selection(groups):
 
 
 class RoutingTest(unittest.TestCase):
+    def test_programs_shares_api_when_load_and_store_run_together(self):
+        load = '//packages/envoy/loadtest:cluster_test'
+        store = '//packages/envoy/internal/dispatch/store:store_test'
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        issue = '//packages/envoy/internal/dispatch/api/tests/issues:issues_test'
+        sibling = '//packages/envoy/internal/dispatch/apiclient:client_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(tools=['//:guard'], programs=[DISPATCH, issue, API],
+                          vets=[listener, vet], other=[sibling, store, load])
+        parts = ['tools', 'programs', 'vets', 'other']
+        labels = [DISPATCH, load, store, API, issue]
+        for missing in (DISPATCH, load, store):
+            with self.subTest(missing=missing):
+                groups = ROUTER['divide']([label for label in labels if label != missing], parts)
+                self.assertEqual([API, issue], groups['other'][-2:])
+        for missing in ('tools', 'vets'):
+            with self.subTest(missing=missing):
+                groups = ROUTER['divide'](labels, [part for part in parts if part != missing])
+                self.assertEqual([API, issue], groups['other'][-2:])
+        self.assertEqual([API, issue], ROUTER['divide'](labels, [*parts, 'api'])['api'])
+
     def test_full_web_server_plan_shares_root_checks_with_vets(self):
         parts = ['tools', 'api', 'other', 'programs', 'scripts', 'events', 'infra', 'vets', 'web', 'layout']
         labels = ['//:guard', '//packages/daemon:unit', '//packages/envoy:go_vet_linux',
@@ -228,6 +249,18 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(sibling=package + '-old'):
                 self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
 
+    def test_both_commands_and_load_tests_get_separate_workers(self):
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        load = '//packages/envoy/loadtest:cluster_test'
+        vet = '//packages/envoy:go_vet_linux'
+        self.assert_parts(programs=[DISPATCH], vets=[listener, vet], other=[load])
+        packages = {label[2:].partition(':')[0] for label in (DISPATCH, listener, load)}
+        for package in packages:
+            with self.subTest(sibling=package + '-old'):
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+        self.assertEqual(ROUTER['plan'](packages | {'packages/envoy/internal/dispatch/delivery'}),
+                         ['programs', 'api', 'other'])
+
     def test_listener_shares_tools_when_client_bus_and_api_change(self):
         client = '//packages/envoy-client:client_test'
         bus = '//packages/envoy/internal/bus:bus_test'
@@ -345,8 +378,7 @@ class RoutingTest(unittest.TestCase):
 
     def test_dispatch_api_and_cross_platform_vets(self):
         self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH],
-                          vets=['//packages/envoy:code_rules_vet', '//packages/envoy:code_rules_vet_tag_sets',
-                                '//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
+                          vets=['//packages/envoy:go_vet_cipher_no_google', '//packages/envoy:go_vet_darwin',
                                 '//packages/envoy:go_vet_linux'],
                           other=[API, '//packages/envoy:receiver_image_test'])
 

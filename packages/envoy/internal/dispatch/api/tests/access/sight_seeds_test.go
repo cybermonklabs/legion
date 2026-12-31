@@ -132,6 +132,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)
+	seedHiddenNearCopyCheck(t, f)
 	seedHiddenRunReport(t, tour, f)
 	seedHiddenSnippet(t, tour, f)
 	seedHiddenWorkflowChange(t, tour, f)
@@ -162,6 +163,18 @@ func seedHiddenDocumentMark(t *testing.T, tour *testserver.RouteTour, f *testser
 	f.WalkValues[route+" {kind}"], f.WalkValues[route+" {id}"] = "document", f.Hidden.Document
 	apitest.RequireTaken(t, "mark HIDDEN's document read as "+apitest.SightControl, apitest.DispatchRequest(t, tour.Handler, http.MethodPatch,
 		"/api/v2/me/marks/document/"+f.Hidden.Document, map[string]any{"read_version": 1}, apitest.SightControl), http.StatusOK)
+}
+
+func seedHiddenNearCopyCheck(t *testing.T, f *testserver.SightFixture) {
+	t.Helper()
+	check := f.Lookup(`select id::text from near_copy_checks where project_key = $1 order by created_at, id limit 1`, apitest.SightHidden)
+	if check == "x" {
+		t.Fatal("HIDDEN's creates recorded no near-copy check")
+	}
+	f.WalkMarkers = append(f.WalkMarkers, check)
+	for _, version := range []string{"v1", "v2"} {
+		f.WalkValues["GET /api/"+version+"/near-copy-checks/{id} {id}"] = check
+	}
 }
 
 func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
