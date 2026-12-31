@@ -33,8 +33,6 @@ func (m CIMessage) Nak() error { return m.msg.Nak() }
 
 func (m CIMessage) NakWithDelay(delay time.Duration) error { return m.msg.NakWithDelay(delay) }
 
-func (m CIMessage) InProgress() error { return m.msg.InProgress() }
-
 type CIConsumerState struct {
 	Exists             bool
 	StreamAbsent       bool
