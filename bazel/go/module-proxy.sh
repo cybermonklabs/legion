@@ -26,8 +26,8 @@ if [ "$mode" != graph ]; then
       LC_ALL=C sort -z | xargs -0 -r sha256sum)
   }
   module_files_of > "$work/files-before"
-  (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print0 |
-    xargs -0 -r cat) > "$work/sums"
+  (cd "$tree" && find . -name node_modules -prune -o \( -name go.sum -o -name go.work.sum \) -print |
+    while IFS= read -r sums; do [ -f "${sums%/*}/go.mod" ] || cat "$sums"; done) > "$work/sums"
 fi
 
 export GOROOT="${go%/bin/go}" GOMODCACHE="$work/cache" GOFLAGS=-modcacherw GOTOOLCHAIN=local \
@@ -38,8 +38,9 @@ mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
 echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 
 fetch_tries=3
+[ "$mode" != released ] || fetch_tries=1
 fetch_wait=${GO_MODULE_PROXY_RETRY_WAIT:-5}
-fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|network is unreachable|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|server misbehaving|: (429|500|502|503|504) '
+fetch_breaks='stream error|INTERNAL_ERROR|GOAWAY|connection reset|connection refused|broken pipe|i/o timeout|TLS handshake timeout|unexpected EOF$|": EOF$|Client\.Timeout|client connection lost|server misbehaving|: (429|500|502|503|504) '
 fetch() {
   local try=1 status what=$*
   [ "$1" != "$go" ] || what="go ${*:2}"
