@@ -18,9 +18,10 @@ import (
 )
 
 // A person's answer wakes the child's architect from its wait, and the wake is queued before the
-// root's stop and held until its time comes after it. Neither the wake nor the first-work receipt of
-// the stopped claim takes work: after the stop, after a daemon restart that follows it, and after the
-// root's resume and the child's own todo, with or without that restart.
+// root's stop and held until its time comes after it. It takes no work when it is released after the
+// stop, after a daemon restart that follows it, or after the root's resume and the child's own todo,
+// with or without that restart. After a restart, the first-work receipt of the restored claim is
+// refused too.
 func TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume(t *testing.T) {
 	t.Parallel()
 	type wakeCase struct {
