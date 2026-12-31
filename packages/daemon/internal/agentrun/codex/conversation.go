@@ -142,11 +142,12 @@ func begins(held, want []part, more bool) bool {
 	return len(want) > 0 && (len(held) == len(want) || more && len(held) > len(want)) && slices.Equal(held[:len(want)], want)
 }
 
-// unheard gives the IDs of the jobs, each a command that ended, which the model still takes for running. Before
-// a request, Codex tells the model which commands run on after their first answer and which of them ended, where
-// that changed, and writes the same into the conversation. So a command that the model waited for is never there,
-// and one that is there as running ended after the last request began.
-func (c *Codex) unheard(agent string) (map[string]bool, error) {
+// heard says of each job, a command that ended, whether the model heard of its end. Before a request, Codex tells
+// the model which commands run on after their first answer and which of them ended, where that changed, and writes
+// the same into the conversation. So a command that the model waited for is never there, and one that is there as
+// running ended after the last request began. Codex writes the end of a command before it says that it ended. So
+// one is missing here only when it had no such end, or when nobody can read the conversation.
+func (c *Codex) heard(agent string) map[string]bool {
 	type state struct {
 		Payload struct {
 			Full bool `json:"full"`
@@ -170,7 +171,7 @@ func (c *Codex) unheard(agent string) (map[string]bool, error) {
 			if line.Payload.Full {
 				clear(runs)
 			}
-			if item := line.Payload.Item; item.Process != "" {
+			if item := line.Payload.Item; item.ID != "" {
 				processes[jobID(item.ID)] = item.Process
 			}
 			for process, now := range line.Payload.State.Commands.Sessions {
@@ -181,11 +182,14 @@ func (c *Codex) unheard(agent string) (map[string]bool, error) {
 			return true
 		})
 	}
-	unheard := make(map[string]bool)
-	for job, process := range processes {
-		unheard[job] = runs[process]
+	if err != nil {
+		return nil
 	}
-	return unheard, err
+	heard := make(map[string]bool)
+	for job, process := range processes {
+		heard[job] = !runs[process]
+	}
+	return heard
 }
 
 // knows says whether the model has this many results of a subagent from after since, as the agent's own

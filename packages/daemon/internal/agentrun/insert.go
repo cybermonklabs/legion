@@ -324,6 +324,9 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	r.seek(it, func() bool {
 		over := !t.runs()
+		r.mu.Lock()
+		past := r.past
+		r.mu.Unlock()
 		shown, read := r.find(&sent{id: it.id, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), note: it.quiet, sought: []Sought{sought}})
 		if shown || over && it.quiet && t.answered() {
 			r.mu.Lock()
@@ -339,24 +342,30 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 		}
 		unread := &sent{id: it.id, conversation: t.conversation, sought: []Sought{sought}}
 		unread.sought[0].Seen = false
-		return r.locate(unread) && (len(unread.places) == 0 || r.pointTo(it))
+		return r.locate(unread) && (len(unread.places) == 0 || r.pointTo(it, past))
 	})
 }
 
-// pointTo lets an item start a turn that points to it, because the conversation shows it and the model did not
-// see it. While another turn runs or is due, it says no: the first request of that turn has the item too.
-func (r *runner) pointTo(it *item) bool {
+// pointTo starts a turn that points to an item, because the conversation shows it and the model did not see it.
+// While another turn runs or is due, it says no: the first request of that turn has the item too. So it does when
+// more turns are past than before the look at the conversation.
+func (r *runner) pointTo(it *item, past int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.starts() {
+	if !r.starts() || r.past != past {
 		return false
 	}
-	it.blocks = unreadPrompt()
+	blocks := unreadPrompt()
+	if err := r.begin(journal.KindWork, it.id, blocks); err != nil {
+		r.log.Error("the turn for the end of a job did not start", "job", it.id, "error", err)
+		return false
+	}
+	it.blocks = blocks
 	return true
 }
 
 func unreadPrompt() []acp.ContentBlock {
-	return []acp.ContentBlock{acp.TextBlock("The message before this one came in at the very end of your turn, so you have not read it yet. Read it now, and go on.")}
+	return []acp.ContentBlock{acp.TextBlock("What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on.")}
 }
 
 // answered says whether the model answered the prompt of this turn, which is over. The model had the

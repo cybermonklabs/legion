@@ -322,6 +322,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	r.ended = append(r.ended, end)
 	r.turn = nil
+	r.past++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
 	}

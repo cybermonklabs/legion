@@ -591,7 +591,7 @@ func TestAMessageOfATurnThatNeverWentOutIsDroppedAfterItsEnd(t *testing.T) {
 
 func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 	t.Parallel()
-	const reads = "The message before this one came in at the very end of your turn"
+	const reads = "What came in before this message, at the very end of your turn"
 	for name, tc := range map[string]struct {
 		ends    agentruntest.Outcome
 		next    string

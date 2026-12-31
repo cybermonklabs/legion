@@ -29,7 +29,7 @@ const keptOutput = 8000
 // About a command that ended, Codex tells the model with its next request only that it can collect the output.
 // So a command gives its result when it ended after its turn: the thread is no longer active, or is active
 // in a later turn. One that ended in its own turn gives it when that turn is over and no such request came
-// (Codex.unheard).
+// (Codex.heard).
 //
 // The result of a subagent comes to the model from Codex itself, with its second version of subagents,
 // which Command sets: before a request of the turn that runs, or else of a later one. So the end of a
@@ -41,8 +41,8 @@ const keptOutput = 8000
 // model, and the command that the model waits for, maybe only after the turn. That one starts no turn.
 //
 // When Codex dies, codex-acp lives on and starts it again with the next request. It then says unknown of each
-// subagent, and ends the turn that runs with an error of its own. It says nothing of the commands. So when
-// the agent is idle and no subagent runs, nobody hears of it.
+// subagent and failed of each command that the turn started which runs, and ends that turn with an error of its
+// own. It says nothing of the other commands. So when the agent is idle and no subagent runs, nobody hears of it.
 type jobs struct {
 	active   bool
 	turns    int
@@ -50,9 +50,9 @@ type jobs struct {
 	children map[acp.SessionId]*child
 	knows    func(agent, thread string, since time.Time, ends int) bool
 	// inside are the ends of commands in the turn that runs, which started them. The agent is the session of it.
-	inside  []agentrun.Job
-	agent   acp.SessionId
-	unheard func(agent string) (map[string]bool, error)
+	inside []agentrun.Job
+	agent  acp.SessionId
+	heard  func(agent string) map[string]bool
 	// ended are the ends that the next Update says. Died is set when Codex died, until Update has said so, and
 	// lost are the jobs that ran then.
 	ended []agentrun.Job
@@ -120,24 +120,28 @@ func (j *jobs) run(counts func(*command) bool) []agentrun.Job {
 	return all
 }
 
-// over moves the ends of which the model did not hear to ended, now that their turn is over. While nobody can
-// read the conversation, it keeps them.
-func (j *jobs) over() {
+// over moves the ends of which the model did not hear to ended, now that their turn is over. When Codex died, an
+// end that is not in the conversation is only what codex-acp said of a command that still ran.
+func (j *jobs) over(died bool) {
 	if len(j.inside) == 0 {
 		return
 	}
-	unheard, err := j.unheard(string(j.agent))
-	if err != nil {
-		return
+	heard := j.heard(string(j.agent))
+	for _, job := range j.inside {
+		switch known, kept := heard[job.ID]; {
+		case died && !kept:
+			j.lost = append(j.lost, job)
+		case !known:
+			j.ended = append(j.ended, job)
+		}
 	}
-	j.ended = append(j.ended, slices.DeleteFunc(j.inside, func(job agentrun.Job) bool { return !unheard[job.ID] })...)
 	j.inside = nil
 }
 
 // die forgets what the dead Codex had: its jobs, and the results that it had still to bring. A command of the
 // turn that ran is one of these jobs, because nothing says whether the model waited for it.
 func (j *jobs) die() {
-	j.over()
+	j.over(true)
 	j.lost = append(j.lost, j.run(func(*command) bool { return true })...)
 	j.died, j.commands = true, nil
 	for session, c := range j.children {
@@ -222,7 +226,7 @@ func (j *jobs) read(update acpclient.Update) []agentrun.Job {
 				j.turns++
 			}
 			if j.active = kind == "active"; !j.active {
-				j.over()
+				j.over(false)
 			}
 		}
 	case "tool_call":
