@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An answer that shows formatted text is prepared under one block schema. When a new block
+  schema is installed while the server prepares an answer, the server prepares it again, so
+  no answer mixes the spellings of two schemas. The stored formatted text and the stored
+  document versions now say which block schema wrote them, so no server shows text that
+  another schema formatted.
+time: 2026-12-31T19:55:00Z

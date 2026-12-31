@@ -1,6 +1,7 @@
 package conversations
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -52,22 +54,28 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	page.Person = query.Person
+	s.AnswerCommentListV2(w, r, commentThreadsV2Route, key, func(r *http.Request, schema pmdoc.Schema) (core.CommentListV2, error) {
+		return s.commentThreadListV2(r, who, key, artifact, page, query.PageQuery, schema)
+	})
+}
+
+func (s *Server) commentThreadListV2(r *http.Request, who model.Actor, key, artifact string, page threadpage.Page, query core.PageQuery, schema pmdoc.Schema) (core.CommentListV2, error) {
 	basis, err := s.ReadCommentListBasis(r.Context(), core.IssueOwner(key))
-	if err == nil && !basis.OwnerHeld {
-		err = core.IssueNotFoundV2(key)
-	}
-	if err == nil {
-		err = page.RequireReached(threadpage.Selected{}, func(first threadpage.Page) (threadpage.Selected, error) {
-			return s.SelectCommentThreads(r.Context(), s.Deps.Store.Pool, key, "", first)
-		})
-	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.CommentListV2{}, err
+	}
+	if !basis.OwnerHeld {
+		return core.CommentListV2{}, core.IssueNotFoundV2(key)
+	}
+	err = page.RequireReached(threadpage.Selected{}, func(first threadpage.Page) (threadpage.Selected, error) {
+		return s.SelectCommentThreads(r.Context(), s.Deps.Store.Pool, key, "", first)
+	})
+	if err != nil {
+		return core.CommentListV2{}, err
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.issueCommentsV2ETag(who, key, artifact, basis, commentThreadsPageText(page), trees)
-	s.AnswerCommentListV2(w, r, commentThreadsV2Route, key, etag, basis, func() (any, error) {
+	etag := s.issueCommentsV2ETag(who, key, artifact, basis, commentThreadsPageText(page), trees, schema)
+	return core.CommentListV2{Etag: etag, Basis: basis, Read: func() (any, error) {
 		var selected threadpage.Selected
 		var comments []model.Comment
 		err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
@@ -89,8 +97,8 @@ func (s *Server) listIssueCommentThreadsV2(w http.ResponseWriter, r *http.Reques
 		for index, thread := range s.ShapeCommentThreads(r.Context(), selected, comments, trees) {
 			items[index] = commentThreadLogItemV2{commentThreadV2: commentThreadOf(thread), LastActivityAt: selected.Positions[index].Activity()}
 		}
-		return core.NewPage(items, selected.Total, query.PageQuery), nil
-	})
+		return core.NewPage(items, selected.Total, query), nil
+	}}, nil
 }
 
 func commentThreadsPageText(page threadpage.Page) string {
@@ -113,9 +121,20 @@ func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	page.Person = query.Person
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (core.Page[messageThreadLogItemV2], error) {
+		return s.messageThreadListV2(r.WithContext(ctx), key, page, query.PageQuery)
+	})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) messageThreadListV2(r *http.Request, key string, page threadpage.Page, query core.PageQuery) (core.Page[messageThreadLogItemV2], error) {
 	var selected threadpage.Selected
 	var rows messageThreadRows
-	err = s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err := s.InReadSnapshot(r.Context(), func(tx pgx.Tx) error {
 		ctx, err := core.SeenIssueV2(r.Context(), tx, r)
 		if err != nil {
 			return err
@@ -134,13 +153,12 @@ func (s *Server) listIssueMessageThreadsV2(w http.ResponseWriter, r *http.Reques
 		return err
 	})
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.Page[messageThreadLogItemV2]{}, err
 	}
 	reads := s.shapeMessageThreads(r.Context(), rows, texttrees.Wanted(r))
 	items := make([]messageThreadLogItemV2, len(reads))
 	for index, read := range reads {
 		items[index] = messageThreadLogItemV2{messageThreadV2: messageThreadOf(read), LastActivityAt: selected.Positions[index].Activity()}
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, selected.Total, query.PageQuery))
+	return core.NewPage(items, selected.Total, query), nil
 }

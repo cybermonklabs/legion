@@ -303,6 +303,10 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					atHead[key] = bridgeUnreadCase(*p.check, p.name, head, "Dispatch has no verified listener record for this head in the requested read.", words, unreadCase).Ci
 					continue
 				}
+				if at.bucket == nil {
+					bucket := reader.bridgeCIRecords(ctx, subject)
+					at.bucket = &bucket
+				}
 				answer, err := s.readBridgeCIAt(ctx, bridgeReads, subject, at, *p.check, p.name, head, listed, &supersessions, words, unreadCase)
 				if err != nil {
 					return nil, err
@@ -377,6 +381,112 @@ type ciAtHead struct {
 	undecided       string
 }
 
+type ciRecordKey struct {
+	owner, repo, sha string
+	number           int
+}
+
+type ciRecordObservation struct {
+	reads []ciRecordRead
+	err   error
+}
+
+type ciEvidenceObservation struct {
+	head cievents.Head
+	err  error
+}
+
+func (c *ComparisonReader) readCIEvidence(ctx context.Context, asked []cievents.HeadRef) {
+	missing := slices.DeleteFunc(slices.Clone(asked), func(head cievents.HeadRef) bool {
+		_, held := c.ciEvidence[ciHeadKeyOf(head.Repo, head.SHA)]
+		return held
+	})
+	if len(missing) == 0 {
+		return
+	}
+	heads, err := c.server.Deps.CiEvidence().ReadHeads(ctx, missing)
+	for index, head := range missing {
+		read := ciEvidenceObservation{err: err}
+		if err == nil {
+			read.head = heads[index]
+		}
+		c.ciEvidence[ciHeadKeyOf(head.Repo, head.SHA)] = read
+	}
+}
+
+func (c *ComparisonReader) readCIRecords(ctx context.Context, owner, repo string, numbers []int, sha string) ([]ciRecordRead, error) {
+	var reads []ciRecordRead
+	var failed error
+	for _, number := range numbers {
+		key := ciRecordKey{owner: owner, repo: repo, sha: sha, number: number}
+		read, ok := c.ciRecords[key]
+		if !ok {
+			read.reads, read.err = ReadCIRecords(ctx, c.server.Deps.CIRecords, owner, repo, []int{number}, sha)
+			c.ciRecords[key] = read
+		}
+		reads = append(reads, read.reads...)
+		if failed == nil {
+			failed = read.err
+		}
+	}
+	return reads, failed
+}
+
+func (c *ComparisonReader) bridgeCIRecords(ctx context.Context, head CheckStateHead) HeadCIRecords {
+	if c.server.Deps.CIRecords == nil {
+		return HeadCIRecords{Problem: "Dispatch runs with no CI bucket, so it holds no verified listener record."}
+	}
+	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
+	if err != nil {
+		return HeadCIRecords{Problem: err.Error()}
+	}
+	if len(head.PullRequests) == 0 {
+		return HeadCIRecords{Problem: "Dispatch knows no pull request at this head."}
+	}
+	reads, err := c.readCIRecords(ctx, owner, repo, ciRecordNumbers(nil, head), head.Sha)
+	return HeadCIRecordsOf(reads, err)
+}
+
+func (c *ComparisonReader) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinary map[ciHeadKey]bool) []ciHeadRead {
+	ctx, cancel := c.server.CiReadBound(ctx)
+	defer cancel()
+	reads := make([]ciHeadRead, len(heads))
+	group, groupCtx := errgroup.WithContext(ctx)
+	group.SetLimit(ciHeadReadConcurrency)
+	for index, head := range heads {
+		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		if !ordinary[key] {
+			continue
+		}
+		if read, ok := c.ciRuns[key]; ok {
+			reads[index] = read
+			continue
+		}
+		group.Go(func() error {
+			reads[index] = c.server.ReadCIRuns(groupCtx, head, nil)
+			return nil
+		})
+	}
+	_ = group.Wait()
+	for index, head := range heads {
+		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		if ordinary[key] {
+			c.ciRuns[key] = reads[index]
+			names := ciMaps[refs.RepoKey(head.Repo)].RunNames(asked)
+			read := reads[index]
+			selected := ciHeadRead{err: read.err, byID: make(map[int64]*CiRun)}
+			for _, run := range read.runs {
+				if _, wanted := names[run.Name]; wanted {
+					selected.runs = append(selected.runs, run)
+					selected.byID[run.ID] = read.byID[run.ID]
+				}
+			}
+			reads[index] = selected
+		}
+	}
+	return reads
+}
+
 func (*CiGate) skips(at string, head delivery.NewestHead) bool {
 	return head.HeadSHA != at
 }
@@ -420,7 +530,13 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 	var counts accesslog.CIHeads
 	defer func() { accesslog.NoteCIHeads(ctx, counts) }()
 	if err != nil {
-		counts.Failed = read
+		for index, head := range heads {
+			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+			if !atHeads[index].skipped && !reader.ciCounted[key] {
+				counts.Failed++
+				reader.ciCounted[key] = true
+			}
+		}
 		return atHeads, nil
 	}
 	attributed, err := reader.attributedHeads(ctx, issueKey)
@@ -433,26 +549,36 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
 		}
 	}
-	records, err := s.Deps.CiEvidence().ReadHeads(ctx, asks)
+	reader.readCIEvidence(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
+		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		recorded, err := reader.ciEvidence[key].head, reader.ciEvidence[key].err
+		first := !reader.ciCounted[key]
+		reader.ciCounted[key] = true
 		if err != nil {
 			at.recordErr = err
-			counts.Failed++
+			if first {
+				counts.Failed++
+			}
 			continue
 		}
-		recorded := records[0]
-		records = records[1:]
 		switch {
 		case !recorded.Known:
-			counts.Unknown++
+			if first {
+				counts.Unknown++
+			}
 		case recorded.Whole():
-			counts.Whole++
+			if first {
+				counts.Whole++
+			}
 		default:
-			counts.NotWhole++
+			if first {
+				counts.NotWhole++
+			}
 		}
 		at.absenceVerified = EventAbsenceVerified(recorded)
 		at.answers, at.read.byID = CiSelect(recorded, s.Deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
@@ -517,11 +643,11 @@ func (s *Server) readCIRecordsAt(ctx context.Context, reader *ComparisonReader, 
 				bucket = HeadCIRecords{Problem: "Dispatch runs with no CI bucket, so it holds no verified listener record."}
 			} else {
 				var reads []ciRecordRead
-				reads, recordErr = ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
+				reads, recordErr = reader.readCIRecords(ctx, owner, repo, pulls.numbers, head.HeadSHA)
 				if recordErr == nil {
 					recorded = CiRecordedHeadOf(reads)
 				}
-				extra, extraErr := ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, numbers[len(pulls.numbers):], head.HeadSHA)
+				extra, extraErr := reader.readCIRecords(ctx, owner, repo, numbers[len(pulls.numbers):], head.HeadSHA)
 				bucket = HeadCIRecordsOf(append(reads, extra...), errors.Join(recordErr, extraErr))
 			}
 		}
@@ -604,12 +730,12 @@ func (s *Server) readCIAtHeads(ctx context.Context, reader *ComparisonReader, is
 		pulls := ciPullsAt(head, attributed)
 		numbers := ciRecordNumbers(pulls.numbers, bridgeSubjects[ciHeadKeyOf(head.Repo, head.HeadSHA)])
 		owner, repo, _ := refs.SplitGitHubRepo(head.Repo)
-		recordReads, recordErr := ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)
+		recordReads, recordErr := reader.readCIRecords(ctx, owner, repo, pulls.numbers, head.HeadSHA)
 		var recorded ciRecordedHead
 		if recordErr == nil {
 			recorded = CiRecordedHeadOf(recordReads)
 		}
-		extra, extraErr := ReadCIRecords(ctx, s.Deps.CIRecords, owner, repo, numbers[len(pulls.numbers):], head.HeadSHA)
+		extra, extraErr := reader.readCIRecords(ctx, owner, repo, numbers[len(pulls.numbers):], head.HeadSHA)
 		bucket := HeadCIRecordsOf(append(recordReads, extra...), errors.Join(recordErr, extraErr))
 		atHeads[index].bucket = &bucket
 		answers := cichecks.Select(cichecks.Head{
@@ -854,46 +980,6 @@ type ciHeadRead struct {
 	err  error
 }
 
-func (c *ComparisonReader) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
-	keys := make([]string, len(heads))
-	unread := maps.Clone(ordinaryHeads)
-	for index, head := range heads {
-		names := slices.Sorted(maps.Keys(ciMaps[refs.RepoKey(head.Repo)].RunNames(asked)))
-		keys[index] = strings.Join(append([]string{refs.RepoKey(head.Repo), head.HeadSHA}, names...), "\n")
-		if _, held := c.ciRuns[keys[index]]; held {
-			delete(unread, ciHeadKeyOf(head.Repo, head.HeadSHA))
-		}
-	}
-	reads := c.server.readCIHeads(ctx, heads, asked, ciMaps, unread)
-	for index, head := range heads {
-		if unread[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
-			c.ciRuns[keys[index]] = reads[index]
-		} else if held, ok := c.ciRuns[keys[index]]; ok {
-			reads[index] = held
-		}
-	}
-	return reads
-}
-
-func (s *Server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, asked []string, ciMaps map[string]cichecks.Map, ordinaryHeads map[ciHeadKey]bool) []ciHeadRead {
-	ctx, cancel := s.CiReadBound(ctx)
-	defer cancel()
-	reads := make([]ciHeadRead, len(heads))
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(ciHeadReadConcurrency)
-	for index, head := range heads {
-		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
-			continue
-		}
-		group.Go(func() error {
-			reads[index] = s.ReadCIRuns(groupCtx, head, ciMaps[refs.RepoKey(head.Repo)].RunNames(asked))
-			return nil
-		})
-	}
-	_ = group.Wait()
-	return reads
-}
-
 func ciMapUnreadDetail(head delivery.NewestHead, err error) string {
 	return text.HeadRunes(fmt.Sprintf("Dispatch could not read the CI checks maps of the repositories it reads, so it decided no check at %s: %v.",
 		ciHeadPlace(head), err), CiUnreadDetailRunes)
@@ -953,7 +1039,7 @@ func (s *Server) readCIRunPages(ctx context.Context, owner, repo, sha string, na
 	err = s.Deps.GitHub.ScanCommitCheckRuns(ctx, token, owner, repo, sha, ciCheckRunPages, func(runs []github.CheckRun) {
 		for i := range runs {
 			run := &runs[i]
-			if _, asked := names[run.GetName()]; !asked {
+			if _, asked := names[run.GetName()]; names != nil && !asked {
 				continue
 			}
 			if _, held := read.byID[run.GetID()]; held {

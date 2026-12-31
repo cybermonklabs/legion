@@ -38,13 +38,12 @@ func RegisterBlockTree(trees *texttrees.Reader, mode pmdoc.DisplayMode, field *d
 		trees.TextIn(mode, field, markdown)
 		return
 	}
-	trees.Into(mode, func(tree json.RawMessage) {
+	trees.Project(mode, field, pmdoc.WithStandInDefinitions(markdown, source.Labels), func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
 		if shown, ok := WithoutStandInDefinitions(tree, len(source.Labels)); ok {
-			*field = displaymodel.DisplayTree(shown)
-			return
+			return shown
 		}
-		*field = displaymodel.DisplayTree(texttrees.Build(pmdoc.TextSum(markdown), markdown, mode))
-	}, pmdoc.WithStandInDefinitions(markdown, source.Labels))
+		return texttrees.BuildUnder(schema, pmdoc.TextSum(markdown), markdown, mode)
+	})
 }
 
 func WithoutStandInDefinitions(tree json.RawMessage, count int) (json.RawMessage, bool) {
@@ -231,13 +230,16 @@ type footnoteParse struct {
 }
 
 func footnoteParseOf(ctx context.Context, markdown, artifactID string, ranged bool) (footnoteParse, error) {
-	parse, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) (footnoteParse, error) {
-		return footnoteParseUnder(markdown, artifactID, ranged, schema), nil
+	parse, _, err := texttrees.UnderDisplaySchema(ctx, func(ctx context.Context, schema pmdoc.Schema) (footnoteParse, error) {
+		return footnoteParseUnder(ctx, markdown, artifactID, ranged, schema)
 	})
 	return parse, err
 }
 
-func footnoteParseUnder(markdown, artifactID string, ranged bool, schema pmdoc.Schema) footnoteParse {
+func footnoteParseUnder(ctx context.Context, markdown, artifactID string, ranged bool, schema pmdoc.Schema) (footnoteParse, error) {
+	if pmdoc.ServedSchema() != schema {
+		return footnoteParse{}, texttrees.ErrSchemaMoved
+	}
 	sum := pmdoc.TextSum(markdown)
 	held, ok := footnoteParses.Get(footnoteParseKey{sum: sum, schema: schema, ranged: true})
 	if !ok && !ranged {
@@ -246,7 +248,7 @@ func footnoteParseUnder(markdown, artifactID string, ranged bool, schema pmdoc.S
 	if ok {
 		var parse footnoteParse
 		_ = json.Unmarshal(held, &parse)
-		return parse
+		return parse, nil
 	}
 	var parse footnoteParse
 	tree, err := pmdoc.ParseRendering(markdown)
@@ -268,25 +270,54 @@ func footnoteParseUnder(markdown, artifactID string, ranged bool, schema pmdoc.S
 			parse.Nested = nestedBlocks(markdown, tree)
 		}
 	}
-	if pmdoc.ServedSchema() == schema {
-		encoded, _ := json.Marshal(parse)
-		footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
-	}
-	return parse
+	encoded, _ := json.Marshal(parse)
+	texttrees.KeepDisplayAnswer(ctx, func() {
+		if pmdoc.ServedSchema() == schema {
+			footnoteParses.PutSize(footnoteParseKey{sum: sum, schema: schema, ranged: ranged || !parse.Read}, encoded, int64(len(encoded))+footnoteParseEntryBytes)
+		}
+	})
+	return parse, nil
 }
 
 func nestedBlocks(markdown string, tree *pmdoc.Node) [][2]int {
 	rendering, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil || rendering != markdown {
+	if err != nil {
+		return nil
+	}
+	stored, rendered := lineStarts(markdown), lineStarts(rendering)
+	if len(stored) != len(rendered) {
 		return nil
 	}
 	var nested [][2]int
 	for _, offset := range offsets {
-		if offset.From > 0 && markdown[offset.From-1] != '\n' && strings.Contains(markdown[offset.From:offset.To], "\n") {
-			nested = append(nested, [2]int{offset.From, offset.To})
+		if offset.From == 0 || rendering[offset.From-1] == '\n' || !strings.Contains(rendering[offset.From:offset.To], "\n") {
+			continue
+		}
+		first, last := lineAt(rendered, offset.From), lineAt(rendered, offset.To)
+		from, to := stored[first]+offset.From-rendered[first], stored[last+1]-(rendered[last+1]-offset.To)
+		if from < to {
+			nested = append(nested, [2]int{from, to})
 		}
 	}
 	return nested
+}
+
+func lineStarts(text string) []int {
+	starts := []int{0}
+	for at := range len(text) {
+		if text[at] == '\n' {
+			starts = append(starts, at+1)
+		}
+	}
+	return append(starts, len(text)+1)
+}
+
+func lineAt(starts []int, offset int) int {
+	line, found := slices.BinarySearch(starts, offset)
+	if !found {
+		line--
+	}
+	return line
 }
 
 const footnoteParseEntryBytes = 256

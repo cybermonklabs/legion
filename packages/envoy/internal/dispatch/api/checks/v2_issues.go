@@ -76,13 +76,11 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, view)
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, texttrees.Wanted(r), view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees.Resolve()
 	checks := make([]checkV2, len(read.Checks))
 	for index, check := range read.Checks {
 		checks[index] = checkV2{CheckBlock: check, ComparedNothing: comparedNothingV2(r.Context(), reader, check)}

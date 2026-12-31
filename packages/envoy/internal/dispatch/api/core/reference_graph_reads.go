@@ -29,7 +29,7 @@ func (n *GraphNodeRead) Shape(reader *texttrees.Reader, footnotes graphFootnotes
 	}
 	RegisterGraphText(reader, n.GraphNode, "", &n.TextTree, WithoutPrefix(n.GraphNode.Text, prefixes.node), footnotes.node)
 	if reader != nil {
-		n.GraphNode.Frames = framesWithAnswerTree(n.GraphNode.Frames)
+		n.GraphNode.Frames = framesWithAnswerTree(reader.Context(), n.GraphNode.Frames)
 	}
 }
 

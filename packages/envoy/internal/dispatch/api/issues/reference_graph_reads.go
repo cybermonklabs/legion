@@ -1,6 +1,8 @@
 package issues
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -8,9 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func newIssueReferencesRead(references model.IssueReferences, trees bool) core.IssueReferencesRead {
+func newIssueReferencesRead(ctx context.Context, references model.IssueReferences, trees bool) core.IssueReferencesRead {
 	read := core.IssueReferencesRead{Members: references.Members, Truncated: references.Truncated}
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		read.Links = referenceLinkReads(references.Links, reader)
 		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, reader)
 	})

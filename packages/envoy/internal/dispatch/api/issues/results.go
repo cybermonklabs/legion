@@ -631,8 +631,7 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
+	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, texttrees.Wanted(r), view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -640,7 +639,6 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
-	trees.Resolve()
 	core.WriteJSON(w, http.StatusOK, body)
 }
 

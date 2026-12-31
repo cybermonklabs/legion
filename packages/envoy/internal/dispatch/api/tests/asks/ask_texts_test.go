@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -101,7 +103,7 @@ func TestTheWalkOverAnAsksTextsAnswersEveryOneOfThem(t *testing.T) {
 func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
-	trees := core.EventDisplayTreesForTest(model.Event{
+	trees := testserver.EventDisplayTrees(model.Event{
 		Type:    "ask.edited",
 		Payload: model.NewAskEditEventPayload(ask, previous, model.Actor{}, model.ReferenceChanges{}, ""),
 	})
@@ -111,14 +113,14 @@ func TestAnAskEventCarriesEveryAskTextUnderItsPath(t *testing.T) {
 func TestTheAskReadShapesRegisterEveryAskText(t *testing.T) {
 	t.Parallel()
 	ask, previous := askWithEveryText()
-	reader := texttrees.Built(true)
+	reader := texttrees.Built(t.Context(), true)
 	asks := []displaymodel.ShapedAsk{{Ask: ask}}
 	reader.ShapeAsk(&asks[0])
 	edits := texttrees.AskEdits([]model.AskEdit{{Previous: previous}}, reader)
 	reader.Resolve()
 	trees := map[string]json.RawMessage{}
-	collectTreeFields(t, marshalRead(t, asks[0]), core.EventPayloadPrefixForTest, trees)
-	collectTreeFields(t, marshalRead(t, edits[0]), core.EventPayloadPrefixForTest, trees)
+	collectTreeFields(t, apitest.MarshalRead(t, asks[0]), core.EventPayloadPrefixForTest, trees)
+	collectTreeFields(t, apitest.MarshalRead(t, edits[0]), core.EventPayloadPrefixForTest, trees)
 	requireTreesOfAskTexts(t, "the ask read shapes", trees)
 }
 
@@ -130,7 +132,7 @@ func requireTreesOfAskTexts(t *testing.T, what string, trees map[string]json.Raw
 			t.Errorf("%s holds no tree at %q, the path of %q", what, path, text)
 			continue
 		}
-		if want := texttrees.Build(pmdoc.TextSum(text), text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
+		if want := texttrees.BuildUnder(pmdoc.ServedSchema(), pmdoc.TextSum(text), text, pmdoc.DisplayLatest); !bytes.Equal(tree, want) {
 			t.Errorf("%s holds %s at %q, want the tree of %q, %s", what, tree, path, text, want)
 		}
 	}
@@ -139,15 +141,6 @@ func requireTreesOfAskTexts(t *testing.T, what string, trees map[string]json.Raw
 			t.Errorf("%s holds a tree at %q, which is no path of an ask's texts", what, path)
 		}
 	}
-}
-
-func marshalRead(t *testing.T, read any) json.RawMessage {
-	t.Helper()
-	encoded, err := json.Marshal(read)
-	if err != nil {
-		t.Fatalf("encode a shaped read: %v", err)
-	}
-	return encoded
 }
 
 func collectTreeFields(t *testing.T, raw json.RawMessage, prefix string, trees map[string]json.RawMessage) {

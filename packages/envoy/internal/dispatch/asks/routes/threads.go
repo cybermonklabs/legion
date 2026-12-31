@@ -1,12 +1,15 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -37,21 +40,26 @@ func (h *Routes) ListThreadsV2(w http.ResponseWriter, r *http.Request, key strin
 		return
 	}
 	include := including{threads: slices.Contains(query.Include, "thread")}
-	listed, err := h.Asks.ListByActivity(r.Context(), include.reader(caller.Actor), asking.ActivityList{
-		Issue: key, Seen: seen, State: query.State, Page: page, Threads: include.threads,
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (dispatchwire.Page[AskThreadV2], error) {
+		listed, err := h.Asks.ListByActivity(ctx, include.reader(caller.Actor), asking.ActivityList{
+			Issue: key, Seen: seen, State: query.State, Page: page, Threads: include.threads,
+		})
+		if err != nil {
+			return dispatchwire.Page[AskThreadV2]{}, err
+		}
+		rows, err := finishedV2(ctx, listed.Shown, include, h.Kit.Trees(ctx, texttrees.Wanted(r)))
+		if err != nil {
+			return dispatchwire.Page[AskThreadV2]{}, err
+		}
+		items := make([]AskThreadV2, len(rows))
+		for index, row := range rows {
+			items[index] = AskThreadV2{AskV2: row, LastActivityAt: listed.Selected.Positions[index].Activity()}
+		}
+		return routing.NewPage(items, listed.Selected.Total, query.PageQuery), nil
 	})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := finishedV2(r.Context(), listed.Shown, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	items := make([]AskThreadV2, len(rows))
-	for index, row := range rows {
-		items[index] = AskThreadV2{AskV2: row, LastActivityAt: listed.Selected.Positions[index].Activity()}
-	}
-	h.Kit.Answer(w, http.StatusOK, routing.NewPage(items, listed.Selected.Total, query.PageQuery))
+	h.Kit.Answer(w, http.StatusOK, answer)
 }

@@ -38,8 +38,6 @@ const AsOfCallerForTest = AsOfCallerForAPI
 
 const AsOfMemberReadsForTest = AsOfMemberReadsForAPI
 
-var AttachEventTreesForTest = AttachEventTrees
-
 func BindRequestKeyRecoveryForTest[T RecoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
 	return BindRequestKeyRecovery[T](ctx, tx, point)
 }

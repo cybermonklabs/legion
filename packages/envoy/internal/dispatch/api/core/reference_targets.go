@@ -25,6 +25,19 @@ import (
 
 const ReferenceTargetsMax = contracts.ReferenceTargetsMax
 
+func (s *Server) PrepareReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees bool) ([]displaymodel.ReferenceTarget, error) {
+	targets, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) ([]displaymodel.ReferenceTarget, error) {
+		reader := s.ReadDisplayTrees(ctx, trees)
+		targets, err := s.ReferenceTargets(ctx, caller, who, raw, reader)
+		if err != nil {
+			return nil, err
+		}
+		reader.Resolve()
+		return targets, nil
+	})
+	return targets, err
+}
+
 func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *texttrees.Reader) ([]displaymodel.ReferenceTarget, error) {
 	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
@@ -100,7 +113,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
-	referenceTargetNameTrees(answers, trees != nil)
+	referenceTargetNameTrees(ctx, answers, trees != nil)
 	return answers, nil
 }
 
@@ -135,8 +148,8 @@ var nameTreeKinds = []string{
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
 }
 
-func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
-	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+func referenceTargetNameTrees(ctx context.Context, answers []displaymodel.ReferenceTarget, trees bool) {
+	texttrees.ShapeBuilt(ctx, trees, func(reader *texttrees.Reader) {
 		for index := range answers {
 			if answer := &answers[index]; !answer.Gone && slices.Contains(nameTreeKinds, answer.Kind) {
 				reader.TextIn(texttrees.ModeOfKind(answer.Kind), &answer.NameTree, answer.Name)

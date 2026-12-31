@@ -72,7 +72,7 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	answer.TaskWorkflow.ExposeOutsideLaunchBindings(reader.ProvesProjectDaemon)
 	answer.TaskWorkflow.Tasks = answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if texttrees.Wanted(r) {
-		trees := texttrees.Built(true)
+		trees := texttrees.Built(r.Context(), true)
 		read := IssueWorkflowRead{
 			IssueWorkflowSnapshot: answer,
 			People:                newWorkflowPeopleRead(answer.People, trees),

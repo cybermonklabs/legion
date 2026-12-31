@@ -34,6 +34,7 @@ type projectArtifactStream struct {
 	w            http.ResponseWriter
 	controller   *http.ResponseController
 	line         accesslog.Stream
+	display      *texttrees.DisplaySchemaState
 	body         *bufio.Writer
 	origins      *core.StreamOrigins
 	artifactJSON bytes.Buffer
@@ -49,8 +50,9 @@ func (s *Server) streamProjectArtifacts(w http.ResponseWriter, r *http.Request, 
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(r.Context()), (&issues.Server{Server: s.Server}).IssueStreamBound())
 	defer cancel()
 	deadline, _ := ctx.Deadline()
+	ctx, display := texttrees.PinDisplaySchema(ctx)
 	stream := projectArtifactStream{
-		ctx: ctx, w: w, controller: http.NewResponseController(w),
+		ctx: ctx, display: display, w: w, controller: http.NewResponseController(w),
 		line: accesslog.StartStream(r.Context()), nextObject: '[',
 		origins: s.StreamOriginsFor(ctx, w),
 	}
@@ -162,6 +164,9 @@ func (s *Server) writeProjectArtifactBlock(stream *projectArtifactStream, tx pgx
 	reader := s.ReadDisplayTrees(ctx, trees)
 	reads := core.ArtifactReads(ctx, artifacts, reader)
 	reader.ResolveInSnapshot(tx)
+	if err := stream.display.Accept(); err != nil {
+		return err
+	}
 
 	var shown [][]byte
 	if stream.origins != nil {

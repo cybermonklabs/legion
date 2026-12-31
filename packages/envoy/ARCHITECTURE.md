@@ -319,6 +319,12 @@ The four share one module, which pins their dependency versions, and one image; 
   The refs package receives the owner's transaction opener, and the outbox receives the API's boundary for its holder transaction that queues an undelivered comment, so neither depends on a document-service package or can move the check ahead of its commit.
   Decision migration work snapshots and zero-work counts name the effective schema; an install invalidates them even if no document edit was needed.
 
+- A display response takes one effective schema before selecting its schema-dependent inputs.
+  Its complete preparation includes contextual block spelling, tree fields, page bounds and conditional validators.
+  Each install that overtakes the preparation repeats it, so the answer that is sent was prepared under one schema.
+  Nested document, footnote-parse and tree reads share the preparation's captured schema.
+  Only the accepted attempt publishes response fields, cache entries and detached display-tree stores; a committed write is never repeated to prepare its response.
+
 - A release moves the block schema without closing a document connection of the release that still runs: its migration leaves alone each number that a running release serves and runs without announcing the change (`store/quiet_types.go`), and each build holds back by its own manifest what it may not create yet (`pmdoc.Install`).
   The rule and its reason stand in [`processes.md`](../../docs/site/src/content/docs/dispatch/server/processes.md), under "Stored documents: the block schema".
 
@@ -406,6 +412,10 @@ The four share one module, which pins their dependency versions, and one image; 
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
   A process also keeps its boot's keyword ranking in memory, so a process that started before its database held `pg_textsearch` ranks differently from one that started after.
   Each process reads the database's state again at boot, so a restart loses no state another request needs.
+  Stored display trees and version-text shortcuts carry the effective schema's content identity, never a process-local serial.
+  An immutable database snapshot of the deployment's schema assigns legacy trees and unstamped versions to that schema; each build projects the snapshot by the same rules as its current schema.
+  Only that baseline uses legacy display keys, so a later schema cannot read a tree an older process writes under those keys during a roll.
+  Later schemas qualify the text sum with their effective digest, leaving display-tree partitions and retention unchanged and requiring no eager rebuild.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.

@@ -23,8 +23,7 @@ import (
 const coldFeedComments = 200
 
 func coldFeedDisplayCache(filler json.RawMessage, round int) {
-	pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)),
-		pmdoc.DisplayLatest, filler)
+	pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum("a cold feed benchmark's display cache filler "+strconv.Itoa(round)), pmdoc.DisplayLatest, filler)
 }
 
 func coldFeedAnswers(s *api.ServerForTest) {
@@ -120,7 +119,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	b.Run("the texts of the page", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			reader := texttrees.Built(true)
+			reader := texttrees.Built(b.Context(), true)
 			core.AttachEventTreesForTest(events, reader)
 			if len(reader.Texts) != len(keys) {
 				b.Fatalf("the page registered %d texts, want %d", len(reader.Texts), len(keys))
@@ -143,11 +142,10 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		for b.Loop() {
 			b.StopTimer()
 			round++
-			pmdoc.PutStoredDisplayTree(pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)),
-				pmdoc.DisplayLatest, filler)
+			pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), pmdoc.TextSum("a cold stage benchmark's filler "+strconv.Itoa(round)), pmdoc.DisplayLatest, filler)
 			b.StartTimer()
 			for _, held := range keys {
-				pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
+				pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), held.Sum, held.Mode, stored[held])
 			}
 		}
 	})
@@ -156,11 +154,11 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 		b.ReportAllocs()
 		shaped := make([]model.Event, len(events))
 		for _, held := range keys {
-			pmdoc.PutStoredDisplayTree(held.Sum, held.Mode, stored[held])
+			pmdoc.PutStoredDisplayTreeUnder(pmdoc.ServedSchema(), held.Sum, held.Mode, stored[held])
 		}
 		for b.Loop() {
 			copy(shaped, events)
-			reader := texttrees.Built(true)
+			reader := texttrees.Built(b.Context(), true)
 			core.AttachEventTreesForTest(shaped, reader)
 			reader.Resolve()
 		}
@@ -168,7 +166,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 
 	withTrees := make([]model.Event, len(events))
 	copy(withTrees, events)
-	shaping := texttrees.Built(true)
+	shaping := texttrees.Built(b.Context(), true)
 	core.AttachEventTreesForTest(withTrees, shaping)
 	shaping.Resolve()
 	plain, err := core.EncodeListAnswerForTest(events)
@@ -221,7 +219,7 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 			coldFeedDisplayCache(filler, round)
 			b.StartTimer()
 			for _, entry := range entries {
-				if tree := pmdoc.DisplayTreeToStore(entry.Text, pmdoc.DisplayBody); tree == nil {
+				if tree := pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(entry.Text), entry.Text, pmdoc.DisplayBody); tree == nil {
 					b.Fatalf("no tree of %q", entry.Text)
 				}
 			}

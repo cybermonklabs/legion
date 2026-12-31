@@ -883,7 +883,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			texttrees.ShapeBuilt(texttrees.Wanted(r), read.Shape)
+			texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), read.Shape)
 		}
 		response = read
 		if posted != nil {
@@ -944,7 +944,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		response, events, status = core.ReplyRead{ShapedMessage: core.NewShapedMessage(reply, texttrees.Wanted(r))}, append(events, answered), http.StatusCreated
+		response, events, status = core.ReplyRead{ShapedMessage: core.NewShapedMessage(r.Context(), reply, texttrees.Wanted(r))}, append(events, answered), http.StatusCreated
 	}
 	if input.CommandOutcome != nil && len(events) != 0 {
 		if _, err := tx.Exec(r.Context(), `
@@ -1096,11 +1096,11 @@ func (s *Server) replyAfterAnswer(
 	plan messageReplyPlan, trees bool,
 ) (core.ReplyRead, *model.Event, error) {
 	if !post {
-		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(answer, trees), Duplicate: true}, nil, nil
+		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(ctx, answer, trees), Duplicate: true}, nil, nil
 	}
 	posted, err := PostedUnderAnswer(ctx, tx, answer, actor, plan.body)
 	if err == nil {
-		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(posted, trees), Duplicate: true}, nil, nil
+		return core.ReplyRead{ShapedMessage: core.NewShapedMessage(ctx, posted, trees), Duplicate: true}, nil, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return core.ReplyRead{}, nil, err
@@ -1112,7 +1112,7 @@ func (s *Server) replyAfterAnswer(
 	if err != nil {
 		return core.ReplyRead{}, nil, err
 	}
-	return core.ReplyRead{ShapedMessage: core.NewShapedMessage(followUpReply, trees)}, &event, nil
+	return core.ReplyRead{ShapedMessage: core.NewShapedMessage(ctx, followUpReply, trees)}, &event, nil
 }
 
 func followUpRequested(r *http.Request) (bool, error) {

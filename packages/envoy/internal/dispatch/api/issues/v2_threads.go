@@ -101,7 +101,7 @@ func (s *Server) listIssueHandoffsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if withBody && texttrees.Wanted(r) {
-		texttrees.ShapeBuilt(true, func(reader *texttrees.Reader) {
+		texttrees.ShapeBuilt(r.Context(), true, func(reader *texttrees.Reader) {
 			for index := range handoffs {
 				core.ShapeHandoffBody(reader, *handoffs[index].Body, &handoffs[index].FieldTrees)
 			}

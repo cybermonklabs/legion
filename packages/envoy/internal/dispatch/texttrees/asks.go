@@ -1,6 +1,8 @@
 package texttrees
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -100,9 +102,9 @@ func AskOptions(options []model.AskOption) []displaymodel.AskOptionRead {
 	return reads
 }
 
-func NewShapedAsk(ask model.Ask, trees bool) displaymodel.ShapedAsk {
+func NewShapedAsk(ctx context.Context, ask model.Ask, trees bool) displaymodel.ShapedAsk {
 	read := displaymodel.ShapedAsk{Ask: ask}
-	ShapeBuilt(trees, func(reader *Reader) { reader.ShapeAsk(&read) })
+	ShapeBuilt(ctx, trees, func(reader *Reader) { reader.ShapeAsk(&read) })
 	return read
 }
 

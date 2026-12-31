@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -139,25 +140,34 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[apiissues.IssueDecisionsV2Query](r)
-	spec, specFound, err := (&apiissues.Server{Server: s.Server}).IssueSpecDocument(r.Context(), key)
+	answer, _, err := texttrees.PrepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (apiissues.IssueDecisionsV2, error) {
+		return s.issueDecisionsV2(r.WithContext(ctx), key, query)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	readDecisions := (&apiissues.Server{Server: s.Server}).DecisionEntries
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) issueDecisionsV2(r *http.Request, key string, query apiissues.IssueDecisionsV2Query) (apiissues.IssueDecisionsV2, error) {
+	ctx, issues := r.Context(), &apiissues.Server{Server: s.Server}
+	spec, specFound, err := issues.IssueSpecDocument(ctx, key)
+	if err != nil {
+		return apiissues.IssueDecisionsV2{}, err
+	}
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
+	readDecisions := issues.DecisionEntries
 	if query.View != "" {
-		readDecisions = (&apiissues.Server{Server: s.Server}).SpecMarkDecisions
+		readDecisions = issues.SpecMarkDecisions
 	}
-	entries, decisions, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
+	entries, decisions, err := readDecisions(ctx, s.RequestReader(r), key, reader)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return apiissues.IssueDecisionsV2{}, err
 	}
-	document, err := (&apiissues.Server{Server: s.Server}).StandingDecisionsDocument(r.Context(), key)
+	document, err := issues.StandingDecisionsDocument(ctx, key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return apiissues.IssueDecisionsV2{}, err
 	}
 	reader.Resolve()
 	answer := apiissues.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document}
@@ -167,14 +177,13 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if slices.Contains(query.Include, "open_questions") {
 		questions := []displaymodel.AskV2{}
 		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
+			if questions, err = s.openIssueAsksV2(ctx, r, key, spec.ID); err != nil {
+				return apiissues.IssueDecisionsV2{}, err
 			}
 		}
 		answer.OpenQuestions = &questions
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	return answer, nil
 }
 
 const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`

@@ -1,6 +1,8 @@
 package texttrees
 
 import (
+	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -26,9 +28,9 @@ func ShapeComment(c *displaymodel.ShapedComment, reader *Reader) {
 	reader.Body(&c.BodyTree, c.Comment.Body)
 }
 
-func NewShapedComment(comment model.Comment, trees bool) displaymodel.ShapedComment {
+func NewShapedComment(ctx context.Context, comment model.Comment, trees bool) displaymodel.ShapedComment {
 	read := displaymodel.ShapedComment{Comment: comment}
-	ShapeBuilt(trees, func(reader *Reader) { ShapeComment(&read, reader) })
+	ShapeBuilt(ctx, trees, func(reader *Reader) { ShapeComment(&read, reader) })
 	return read
 }
 

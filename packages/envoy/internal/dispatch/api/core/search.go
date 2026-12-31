@@ -1874,7 +1874,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	}
 	defer rows.Close()
 
-	response, err := scanSearchRows(rows, parameters.Text, parameters.Limit, parameters.Offset, parameters.Trees)
+	response, err := scanSearchRows(ctx, rows, parameters)
 	rows.Close()
 	trace.recordPart(searchStepPage, clock.Now().Sub(pageStarted), outcome(err))
 	if err != nil {
@@ -2057,7 +2057,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		SearchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 		return displaymodel.SearchResponse{}, SearchEndedAt(err, bound)
 	}
-	response, err = scanSearchRows(rows, parameters.Text, parameters.Limit, parameters.Offset, parameters.Trees)
+	response, err = scanSearchRows(ctx, rows, parameters)
 	rows.Close()
 	SearchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))
 	if err != nil {
@@ -2065,7 +2065,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	response.Query.Broadened = read.broadened
 	if s.SearchScanned != nil {
-		s.SearchScanned(response)
+		if parameters.Display != nil && len(response.Results) > 0 {
+			parameters.Display.noteScanned(response)
+		} else {
+			s.SearchScanned(response)
+		}
 	}
 	if meaning && queue != nil {
 		for _, cause := range queue.degraded() {
@@ -2109,17 +2113,33 @@ func meaningStatementAtACut(parameters SearchParameters) (statement, shape strin
 	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.Kinds), searchShapeMeaningAsOf
 }
 
-func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+func scanSearchRows(ctx context.Context, rows pgx.Rows, parameters SearchParameters) (displaymodel.SearchResponse, error) {
+	response, snippets, err := readSearchRows(rows, parameters.Text, parameters.Limit, parameters.Offset)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	read := searchDisplayRead{snippets: snippets}
+	if parameters.Display != nil {
+		parameters.Display.add(response.Results, read)
+		return response, nil
+	}
+	drawn, _, err := texttrees.UnderDisplaySchema(ctx, func(context.Context, pmdoc.Schema) ([]displaymodel.SearchResult, error) {
+		return read.draw(response.Results, parameters.Trees), nil
+	})
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	response.Results = drawn
+	return response, nil
+}
+
+func readSearchRows(rows pgx.Rows, q string, limit, offset int) (displaymodel.SearchResponse, []searchSnippetRead, error) {
 	response := displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}
+	var snippets []searchSnippetRead
 	for rows.Next() {
 		var result displaymodel.SearchResult
-		var kind, ownerKind, id, headline, source *string
-		var start, stop string
-		var pairFree bool
-		var windowStart int
-		var originText *string
-		var originPieces []string
-		var headlineParts, textParts *string
+		var kind, ownerKind, id *string
+		var snippet searchSnippetRead
 		var ownerKey, ownerTitle, ownerStatus, ownerProject, ownerSlug, ownerArtifactID, ownerName, slug, name *string
 		var primary bool
 		var blockID *string
@@ -2144,19 +2164,19 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 			&blockID,
 			&matchBlockID,
 			&rank,
-			&headline,
-			&source,
-			&start,
-			&stop,
-			&pairFree,
-			&windowStart,
-			&originText,
-			&originPieces,
-			&headlineParts,
-			&textParts,
+			&snippet.headline,
+			&snippet.source,
+			&snippet.start,
+			&snippet.stop,
+			&snippet.pairFree,
+			&snippet.windowStart,
+			&snippet.originText,
+			&snippet.originPieces,
+			&snippet.headlineParts,
+			&snippet.textParts,
 			&response.TotalCapped,
 		); err != nil {
-			return displaymodel.SearchResponse{}, err
+			return displaymodel.SearchResponse{}, nil, err
 		}
 		if kind == nil {
 			continue
@@ -2177,43 +2197,14 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		if slug != nil {
 			result.Artifact = &model.SearchArtifact{Slug: *slug, Name: *name}
 		}
-		headlineText := Deref(headline)
-		mode := texttrees.ModeOfKind(result.Kind)
-		setBackInto := Deref(source)
-		if !pairFree {
-			setBackInto = ""
-		}
-		if headlineParts != nil && textParts != nil && pairFree && strings.Contains(*headlineParts, start) {
-			if parts, ok := pmdoc.PartsHeadline(*headlineParts, *textParts, setBackInto, start, stop); ok {
-				headlineText = parts
-			}
-		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
-		result.Snippet = markSnippet(snippet.Markdown, start, stop)
-		if trees {
-			var tree json.RawMessage
-			var eligible []int
-			var err error
-			if result.Kind == "ask" && originText != nil && originPieces == nil {
-				err = errors.New("search snippet origin: ask source has no authored pieces")
-			} else {
-				tree, eligible, err = pmdoc.DisplaySearchSnippetJSON(snippet, Deref(source), start, stop, mode,
-					pmdoc.SearchSource{Text: Deref(originText), WindowStart: windowStart, Pieces: originPieces})
-			}
-			if err != nil {
-				slog.Warn(searchSnippetOriginMissEvent, "kind", result.Kind, "id", result.ID, "error", err)
-				tree, eligible = pmdoc.DisplaySnippetJSON(snippet.Markdown, start, stop, mode), nil
-			}
-			result.SnippetTree = displaymodel.DisplayTree(tree)
-			result.SnippetTreeTaskComments = eligible
-		}
 		result.Href = searchHref(result.Kind, result.Owner, result.Artifact, primary, result.ID, blockID, matchBlockID, q)
 		response.Results = append(response.Results, result)
+		snippets = append(snippets, snippet)
 	}
 	if err := rows.Err(); err != nil {
-		return displaymodel.SearchResponse{}, err
+		return displaymodel.SearchResponse{}, nil, err
 	}
-	return response, nil
+	return response, snippets, nil
 }
 
 const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavailable, answering keyword-only"

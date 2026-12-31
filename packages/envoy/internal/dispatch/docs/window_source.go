@@ -32,6 +32,7 @@ type windowSource struct {
 	stored           string
 	number, declared int
 	renderer         *int
+	digest           string
 
 	known   bool
 	indexed *int
@@ -59,14 +60,18 @@ const (
 	liveIsUnnamed
 )
 
-func judgeLive(live, stored string, renderer *int, declared int, settling bool) liveText {
+func judgeLive(latest, settling bool) liveText {
 	switch {
-	case live == stored, holdsRendering(stored, renderer, declared, live):
+	case latest:
 		return liveIsLatest
 	case settling:
 		return liveIsAhead
 	}
 	return liveIsStray
+}
+
+func (source windowSource) liveIsStored() bool {
+	return holdsRenderingUnder(source.schema, source.stored, source.renderer, source.declared, source.digest, source.live)
 }
 
 // kept for one release: window-membership-repair
@@ -153,7 +158,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	source.read, source.live, source.liveBlocks, source.unnamed = read, rendered.markdown, rendered.offsets, rendered.unnamed
 	source.readable, source.readErr = readErr == nil && hasState, readErr
 	err = source.tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stored, &source.declared, &source.number,
-		&source.renderer, &source.known, &source.indexed, &source.settling)
+		&source.renderer, &source.digest, &source.known, &source.indexed, &source.settling)
 	if errors.Is(err, pgx.ErrNoRows) {
 		source.windowless = true
 		return source, nil
@@ -163,7 +168,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID string, optio
 	}
 	source.settling = source.settling && !source.owner.Removed
 	if source.readable {
-		source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
+		source.judged = judgeLive(source.liveIsStored(), source.settling)
 	} else if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
 		return source, err
 	}
@@ -195,7 +200,7 @@ func (s *Service) lockWindowOwner(ctx context.Context, artifactID string, option
 }
 
 var latestDocumentText = `
-		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version,
+		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version, ` + versions.SchemaDigestOf("v") + `,
 			b.artifact_id is not null, b.version,
 			exists (select from doc_settlements_pending p where p.artifact_id = v.artifact_id)
 		from artifact_versions v left join document_block_versions b on b.artifact_id = v.artifact_id

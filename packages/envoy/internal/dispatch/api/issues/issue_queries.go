@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -136,6 +137,7 @@ func listingQueryAtCut(filters, projectFilter, order string, paged bool) string 
 	` + issueSummaryJoins(reads.values, core.IssueProgressLateralAtCut, core.IssueMovedJoin) + `
 	order by ` + order + `
 `
+
 }
 
 var listingValuesWalked = core.ListingValues{
@@ -925,6 +927,13 @@ type IssueRead struct {
 }
 
 func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, trees bool, requested IssueReadParts) (core.IssueDetail, error) {
+	answer, _, err := texttrees.PrepareDisplayResponse(ctx, func(ctx context.Context, _ pmdoc.Schema) (core.IssueDetail, error) {
+		return s.readIssueUnder(ctx, who, key, trees, requested)
+	})
+	return answer, err
+}
+
+func (s *Server) readIssueUnder(ctx context.Context, who model.Actor, key string, trees bool, requested IssueReadParts) (core.IssueDetail, error) {
 	parts, err := s.ReadIssueParts(ctx, who, key, requested)
 	if err != nil {
 		return core.IssueDetail{}, err
@@ -1213,6 +1222,7 @@ func scanIssuePullRequest(row pgx.Row) (*core.IssuePullRequest, error) {
 }
 
 var issueChildrenStatement = issueChildrenSelect(`issues where parent_key = $1`, `subtree s
+
 			join lateral (
 				select key, status, updated_at
 				from issues where parent_key = s.key

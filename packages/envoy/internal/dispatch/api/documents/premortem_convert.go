@@ -739,7 +739,7 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	s.Publish(ctx, events...)
 	s.Deps.Docs.PublishRoomSignals(report.signals)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
+	texttrees.ShapeBuilt(ctx, texttrees.Wanted(r), report.shape)
 	if !report.DryRun {
 		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
 	}

@@ -33,7 +33,7 @@ func (s *Server) approvalCoverage(ctx context.Context, q core.Queryer, who model
 	if !core.IsSpecDocument(artifact) {
 		return []string{}, false
 	}
-	coverage, err := s.IssueCoverage(ctx, q, who, *artifact.IssueKey, nil)
+	coverage, err := s.IssueCoverageUnder(ctx, q, who, *artifact.IssueKey, nil)
 	if err != nil {
 		slog.Warn("dispatch: read the coverage an approval request reports", "artifact", artifact.ID, "error", docs.LoggedError(err))
 		return []string{}, true

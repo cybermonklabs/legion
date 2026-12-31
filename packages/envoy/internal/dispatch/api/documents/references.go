@@ -47,6 +47,6 @@ func (s *Server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 			answer.Outgoing[i].Artifact = &projected
 		}
 	}
-	registerBacklinkExcerpts(answer.ReferencedBy, texttrees.Wanted(r))
+	registerBacklinkExcerpts(r.Context(), answer.ReferencedBy, texttrees.Wanted(r))
 	core.WriteJSON(w, http.StatusOK, answer)
 }

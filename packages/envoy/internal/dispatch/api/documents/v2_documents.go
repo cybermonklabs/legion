@@ -31,6 +31,7 @@ var (
 var deletedKindRefusal = apicode.Refusal{Condition: apicode.DeletedNotDocument, Code: apicode.ArtifactKindMismatch}
 
 const artifactSlugText = "slug=<slug or file name> keeps the artifacts at that slug and the documents of that exact " +
+
 	"file name, as dispatch://<owner>/artifact/<slug> names one: one row, or more where one document's file name is " +
 	"another's slug or documents share a file name."
 
@@ -55,6 +56,7 @@ func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
 const fileUploadPreconditionText = core.FileReplacementText + " " + core.UploadPreconditionRefusalText
 
 const artifactUploadRoleText = "An issue's plan and Verification document are always documents: " +
+
 	"a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, " +
 	"verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an " +
 	"earlier upload stored a file or an image makes it that document as its next version, its earlier versions still " +
@@ -62,6 +64,7 @@ const artifactUploadRoleText = "An issue's plan and Verification document are al
 	"is 409 DECISIONS_ARE_NODES: a decision is a `decision` block in the spec."
 
 const artifactChangesText = "both versions read " +
+
 	"from their stored markdown with every ask block cut out, so the block index's deferred pass is never waited for. " +
 	"Exactly one of three holds: decision_only, true when the two stored texts differ and cut to the same text; " +
 	"unchanged, true when the two differ in nothing any section or block holds (the stored texts are the same, or the " +
@@ -316,12 +319,12 @@ type artifactCommentsV2Query struct {
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-func (s *Server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
+func (s *Server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis core.CommentListBasis, query core.PageQuery, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
 	core.WriteReader(hash, who)
-	return s.ListETag(hash, trees)
+	return s.ListETagUnder(hash, trees, schema)
 }
 
 func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) {
@@ -335,14 +338,18 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
+	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, func(r *http.Request, schema pmdoc.Schema) (core.CommentListV2, error) {
+		return s.artifactCommentListV2(r, who, artifact.ID, owner, query, schema)
+	})
+}
+
+func (s *Server) artifactCommentListV2(r *http.Request, who model.Actor, artifactID string, owner core.Owner, query core.PageQuery, schema pmdoc.Schema) (core.CommentListV2, error) {
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.CommentListV2{}, err
 	}
 	trees := texttrees.Wanted(r)
-	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+	return core.CommentListV2{Etag: s.artifactCommentsV2ETag(who, artifactID, basis, query, trees, schema), Basis: basis, Read: func() (any, error) {
 		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err
@@ -351,7 +358,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		reads := texttrees.ShapedComments(listed.Items, reader)
 		reader.Resolve()
 		return core.NewPage(reads, listed.Total, query), nil
-	})
+	}}, nil
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
@@ -449,7 +456,7 @@ func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		}
 	}
 	listed := core.PageOf(items, query.PageQuery)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+	texttrees.ShapeBuilt(r.Context(), texttrees.Wanted(r), func(reader *texttrees.Reader) {
 		for index := range listed.Items {
 			row := &listed.Items[index]
 			reader.TextIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)
