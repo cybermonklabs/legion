@@ -127,7 +127,6 @@ type modelGroup struct {
 	TenantID        string
 	ClientID        string
 	FederatedToken  string
-	Effort          string
 	modelGroupTestSettings
 }
 
@@ -168,10 +167,7 @@ func (g modelGroup) agentloopModel() (agentloop.Model, error) {
 	default:
 		return agentloop.Model{}, fmt.Errorf("a model group of kind %q calls no model", g.Kind)
 	}
-	if g.Effort != "" {
-		effort = g.Effort
-	}
-	return agentloop.Model{Endpoint: endpoint, ID: g.Deployment, Effort: effort}, nil
+	return agentloop.Model{Endpoint: endpoint, ID: g.Deployment, Effort: g.effort(effort)}, nil
 }
 
 func (g modelGroup) share() (modelpace.Share, error) {
@@ -287,7 +283,7 @@ func refuseQuotaNoCallFits(cfg writingSettings, problems *settingProblems) {
 	}{{rewriteDefineModelSpec, cfg.RewriteDefineModel}, {commandBarModelSpec, cfg.CommandBarModel}, {askCompareModelSpec, cfg.AskCompareModel}} {
 		refuse(set.spec, set.group, set.spec.prefix+"TOKENS_PER_MINUTE", set.spec.prefix+"DEPLOYMENT")
 	}
-	refuseTestModelQuotas(cfg, refuse)
+	cfg.refuseTestModelQuotas(refuse)
 }
 
 func pacedDeployment(kind, endpoint, name string) (modelpace.Deployment, error) {

@@ -138,7 +138,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.ProjectNotFound {
 			return nil, nil, fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
-				cfg.Project, whoamiValue(caller.Owner), err)
+				cfg.Project, whoamiValue(caller.Person), err)
 		}
 		return nil, nil, fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
 	}
@@ -292,13 +292,13 @@ func checkDaemonCaller(caller dispatch.Caller, project string) error {
 	const entry = "the deployment must fix the secrets broker's exchange entry for the daemon's own account (BROKER_EXCHANGE_ACCOUNTS)"
 	switch {
 	case caller.Session == nil || *caller.Session != session:
-		return fmt.Errorf("GET /api/v1/whoami answers the session %s for the daemon's broker token, not %s, and Dispatch refuses every write the daemon makes as %s with it (403 ACTOR_SESSION_MISMATCH): %s so that it fixes the session %s",
+		return fmt.Errorf("GET /api/v2/me answers the session %s for the daemon's broker token, not %s, and Dispatch refuses every write the daemon makes as %s with it (403 ACTOR_SESSION_MISMATCH): %s so that it fixes the session %s",
 			whoamiValue(caller.Session), session, session, entry, session)
 	case caller.Project == nil || *caller.Project != project:
-		return fmt.Errorf("GET /api/v1/whoami answers the project %s for the daemon's broker token, not %s: the token's project is not the daemon's, which is a fault of the exchange entry that gave it, and %s so that it names the project %s",
+		return fmt.Errorf("GET /api/v2/me answers the project %s for the daemon's broker token, not %s: the token's project is not the daemon's, which is a fault of the exchange entry that gave it, and %s so that it names the project %s",
 			whoamiValue(caller.Project), project, entry, project)
-	case caller.Owner == nil:
-		return fmt.Errorf("GET /api/v1/whoami answers the owner null for the daemon's broker token, which names the daemon's project, and an exchange entry that names a project names the person it acts for: %s so that it names the person the daemon acts for",
+	case caller.Person == nil:
+		return fmt.Errorf("GET /api/v2/me answers the person null for the daemon's broker token, which names the daemon's project, and an exchange entry that names a project names the person it acts for: %s so that it names the person the daemon acts for",
 			entry)
 	}
 	return nil
