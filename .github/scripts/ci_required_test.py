@@ -1598,6 +1598,34 @@ sh_test rule //pkg/new:moved
         rejected = self.select(head, survivors, fails=True)
         self.assertIn(f'Removed or renamed a required test that the selector names: {checks[0]}\n', rejected.stderr)
 
+    def test_known_failures_cannot_hide_a_deleted_migration_check(self):
+        squawk = '//packages/envoy:squawk_migrations'
+        self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))
+        self.assert_a_listed_check_cannot_go('packages/envoy', squawk, '//packages/envoy:edited_migrations')
+
+    def test_known_failures_cannot_hide_a_deleted_docs_site_build(self):
+        self.env.update(LEGION_BUILD_SERVICE='true', ACTIONS_ID_TOKEN_REQUEST_URL='https://token.invalid')
+        self.write('.github/scripts/ci-required.py', selector_text('//docs/site:build'))
+        self.assert_a_listed_check_cannot_go('docs/site', '//docs/site:build', '//docs/site:typecheck')
+
+    def assert_a_listed_check_cannot_go(self, package, check, other):
+        self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(package + '/BUILD.bazel', 'changed')
+        head = self.commit()
+        build = f'source file //{package}:BUILD.bazel\n'
+        rows = build + f'sh_test rule {other}\nsh_test rule {check}\n'
+        self.comparison(rows)
+        self.results(rows, path='present')
+        kept = self.select(head, rows)
+        self.assertIn(f'{other}\n', kept.stdout)
+        self.assertNotIn(check, kept.stdout)
+        self.assertIn(f'Omitted from required check (fails on main): {check}\n', kept.stderr)
+        survivors = build + f'sh_test rule {other}\n'
+        self.results(survivors, path='present')
+        rejected = self.select(head, survivors, fails=True)
+        self.assertIn(f'Removed or renamed a check that every pull request runs: {check}\n', rejected.stderr)
+
     def test_a_macro_change_compares_each_test_that_the_selector_names(self):
         gcp = 'packages/envoy/infra/gcp'
         shard = f'//{gcp}:gcp_test_shard_3'
@@ -2038,6 +2066,10 @@ sh_test rule //pkg/new:moved
         store = 'packages/envoy/internal/cipher/store'
         migration = f'{store}/migrations/0037_pod_carry_launcher.up.sql'
         self.write('packages/envoy/BUILD.bazel')
+        checks = self.MIGRATION_CHECKS + (self.DOCS_SITE_CHECKS if secret and token else ())
+        listed = sorted({label[2:].partition(':')[0] for label in base_failures if label in checks})
+        if 'docs/site' in listed:
+            self.write('docs/site/BUILD.bazel')
         self.write(f'{store}/BUILD.bazel')
         self.write(migration, 'SELECT 1;\n')
         self.base = self.commit()
@@ -2056,11 +2088,16 @@ sh_test rule //pkg/new:moved
             rows += ('source file //packages/envoy:BUILD.bazel\n'
                      'sh_test rule //packages/envoy:edited_migrations\n'
                      'sh_test rule //packages/envoy:squawk_migrations\n')
+        if 'docs/site' in listed and (edit_migration or change_envoy):
+            rows += 'source file //docs/site:BUILD.bazel\n'
         rows += test_rows
         head = self.commit()
         self.write('.github/scripts/ci-required.py', base_selector)
         self.comparison(rows)
         self.results(rows)
+        self.results(''.join(f'source file //{package}:BUILD.bazel\n' + ''.join(
+            f'sh_test rule {label}\n' for label in checks if label.startswith(f'//{package}:')) for package in listed),
+            path='present')
         steps = yaml.safe_load((WORKFLOWS / 'ci.yaml').read_text())['jobs']['ci']['steps']
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
