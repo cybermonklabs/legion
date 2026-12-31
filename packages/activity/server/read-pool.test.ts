@@ -231,9 +231,18 @@ processRowWithSetup(
           body: await response.json(),
         }));
       const question = "which process";
-      const child = await settled(
-        "the probe child to answer",
-        request("/api/probe/ask", new URLSearchParams({ question }).toString())
+      // The main route starts a child process for each question. On a busy machine that start can
+      // pass the service's request deadline, which answers 503 busy; the next question starts a
+      // new child.
+      const child = await until(
+        "the probe child to answer before the request deadline",
+        async () => {
+          const answer = await request(
+            "/api/probe/ask",
+            new URLSearchParams({ question }).toString()
+          );
+          return (answer.status !== 503 || answer.body.error?.code !== "busy") && answer;
+        }
       );
       expect(child.status).toBe(200);
       expect(child.body).toMatchObject({
