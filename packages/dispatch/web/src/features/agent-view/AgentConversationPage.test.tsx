@@ -4043,12 +4043,31 @@ test.each([
     await screen.findByText(waits);
 
     const older = userFrame(1, stored - before, "An older message");
-    reloadWith(view, [older], { conversation: "reset:log-1" });
+    reloadWith(view, [older], { conversation: "log:log-1" });
     await screen.findByText("An older message");
     await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
     await waitFor(() => expect(screen.queryAllByText(waits)).toHaveLength(says ? 1 : 0));
   }
 );
+
+test("a message that the launcher's agent reported as saved has no line, also when a restart lost its row's ID and the agent then leaves the list", async () => {
+  const body = "Start an agent on the cache costs";
+  const { row, stored, view } = await steerBeforeLater("taken", body, ACCEPTED_FIELDS);
+  await within(row).findByText(ACCEPTED_SEND);
+  await nextRegistryRead(view, [{ ...agent, capabilities: ["steer", "acp"] }]);
+  await waitFor(() => expect(screen.queryByText(ACCEPTED_SEND)).not.toBeInTheDocument());
+
+  const reloaded = reloadWith(view, [userFrame(1, stored - 61_000, "An older message")], {
+    conversation: "log:log-1",
+  });
+  await screen.findByText("An older message");
+  await waitFor(() => expect(screen.getByText(body)).toBeInTheDocument());
+  await nextRegistryRead(reloaded, []);
+  await screen.findByTestId("agent-not-listed");
+  expect(screen.queryByText(UNKNOWN_READ_ONLY)).not.toBeInTheDocument();
+  expect(screen.queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+});
 
 test("a page whose loaded rows start after an accepted Send was stored claims nothing about its accept, and once its session is not listed says only that Dispatch does not know whether the agent read it", async () => {
   const id = "rows-after-send";
