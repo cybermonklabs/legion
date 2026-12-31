@@ -178,6 +178,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
