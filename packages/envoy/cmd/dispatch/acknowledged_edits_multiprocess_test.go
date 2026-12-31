@@ -66,8 +66,8 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	roomAppendsWaitingOnTheLock(t, run.pair)
 	run.pair.a.Terminate(t)
 	run.browser.awaitEnd(t)
-	testwait.Quiet(t, "A's exit while its appends still wait for doc_updates", run.pair.a.Exited, 500*time.Millisecond,
-		"no signal says that A has given its held appends up, and one that gave them up as it closed the browser would have stored none")
+	run.awaitExitHeldByTheAppends(t)
+	roomAppendsWaitingOnTheLock(t, run.pair)
 	if err := gate.Rollback(testwait.Context(t)); err != nil {
 		t.Fatalf("release the appends after document shutdown closed the browser: %v", err)
 	}
@@ -79,6 +79,29 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 		}
 	}
 	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+}
+
+func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	var probes []time.Time
+	testwait.Until(t, "A, which has shut its documents down, to probe Postgres two more times as it waits for the connections in use", func() ([]time.Time, bool) {
+		select {
+		case <-run.pair.a.Exited:
+			t.Fatalf("A exited (%s) while its appends still waited for doc_updates:\n%s", run.pair.a.Cmd.ProcessState, run.pair.a.Output.String())
+		default:
+		}
+		var probed time.Time
+		if err := run.pair.database.Pool.QueryRow(reading, `
+			select coalesce(max(query_start), 'epoch') from pg_stat_activity
+			where datname = current_database() and application_name = 'dispatch-health'`).Scan(&probed); err != nil {
+			t.Fatalf("read when a process last probed Postgres: %v", err)
+		}
+		if len(probes) == 0 || probed.After(probes[len(probes)-1]) {
+			probes = append(probes, probed)
+		}
+		return probes, len(probes) >= 3
+	})
 }
 
 type acknowledgedEditsRun struct {

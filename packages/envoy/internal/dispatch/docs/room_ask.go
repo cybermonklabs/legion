@@ -9,6 +9,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -54,6 +55,7 @@ func (s *Service) askRoomOwner(ctx context.Context, standing roomowner.Standing,
 	if standing.Owner == "" || standing.Owner == s.processID {
 		return nil, nil
 	}
+	defer accesslog.EditOf(ctx).AskServers()()
 	asking, cancel := s.clock.WithTimeout(ctx, s.roomAnswerWait())
 	defer cancel()
 	var answers []roombus.Answer
@@ -65,6 +67,11 @@ func (s *Service) askRoomOwner(ctx context.Context, standing roomowner.Standing,
 		}
 	})
 	return answers, err
+}
+
+func (s *Service) probeRoomOwner(ctx context.Context, process string) error {
+	defer accesslog.EditOf(ctx).AskServers()()
+	return s.roomBus.Probe(ctx, process)
 }
 
 // Queried gives up only the ownership fence the asker read, and only the first time it judges a
