@@ -44,7 +44,7 @@ func stamped(at string, lines ...string) []string {
 func TestOneRefusedAnswerIsOneRecordWhateverItsPrints(t *testing.T) {
 	const id = "1D2C:3B4A:5E6F:7A8B:9C0D"
 	const forbidden = "gh: Forbidden (HTTP 403)"
-	primaryWords := "gh: API rate limit exceeded for installation ID 7. If you reach out to GitHub Support for help, please include the request ID " +
+	primaryWords := "gh: API rate limit exceeded for installation ID 170684165. If you reach out to GitHub Support for help, please include the request ID " +
 		id + " and timestamp 2026-12-28 03:00:01 UTC. (HTTP 403)"
 	read := runStep("bash .github/scripts/read-runs.sh")
 	for _, c := range []struct {
@@ -53,33 +53,33 @@ func TestOneRefusedAnswerIsOneRecordWhateverItsPrints(t *testing.T) {
 		want        []string
 	}{{
 		name:  "a copy of a secondary mark, GitHub's primary words of the same request, and its file mark",
-		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:7 request="+id, primaryWords),
-		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 request="+id),
-		want:  []string{"secondary installation:7 " + id + " request"},
+		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:170684165 request="+id, primaryWords),
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:170684165 request="+id),
+		want:  []string{"secondary installation:170684165 " + id + " request"},
 	}, {
 		name:  "a legacy graphql mark naming the request, and GitHub's words",
-		step:  stamped("03:00:01", "github-rate-refusal class=graphql credential=installation:7 request="+id, primaryWords),
-		marks: stamped("03:00:09", "github-rate-refusal class=graphql credential=installation:7 request="+id),
-		want:  []string{"primary installation:7 " + id + " request"},
+		step:  stamped("03:00:01", "github-rate-refusal class=graphql credential=installation:170684165 request="+id, primaryWords),
+		marks: stamped("03:00:09", "github-rate-refusal class=graphql credential=installation:170684165 request="+id),
+		want:  []string{"primary installation:170684165 " + id + " request"},
 	}, {
 		name:  "a copy that names no request, joined by its words and its answer",
-		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden, forbidden),
-		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden),
-		want:  []string{"secondary installation:7  mark"},
+		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:170684165 answer=1 words="+forbidden, forbidden),
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:170684165 answer=1 words="+forbidden),
+		want:  []string{"secondary installation:170684165  mark"},
 	}, {
 		name: "two answers with the same words",
 		step: stamped("03:00:01",
-			"github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden, forbidden,
-			"github-rate-refusal class=secondary credential=installation:7 answer=2 words="+forbidden, forbidden),
+			"github-rate-refusal class=secondary credential=installation:170684165 answer=1 words="+forbidden, forbidden,
+			"github-rate-refusal class=secondary credential=installation:170684165 answer=2 words="+forbidden, forbidden),
 		marks: stamped("03:00:09",
-			"github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden,
-			"github-rate-refusal class=secondary credential=installation:7 answer=2 words="+forbidden),
-		want: []string{"secondary installation:7  mark", "secondary installation:7  mark"},
+			"github-rate-refusal class=secondary credential=installation:170684165 answer=1 words="+forbidden,
+			"github-rate-refusal class=secondary credential=installation:170684165 answer=2 words="+forbidden),
+		want: []string{"secondary installation:170684165  mark", "secondary installation:170684165  mark"},
 	}, {
 		name: "an action's error and the annotation that repeats it",
-		step: stamped("03:00:01", "HttpError: API rate limit exceeded for installation ID 7.", "    at /home/runner/work/_actions/x/dist/index.js:1:1",
-			"##[error]API rate limit exceeded for installation ID 7."),
-		want: []string{"primary installation:7  echo"},
+		step: stamped("03:00:01", "HttpError: API rate limit exceeded for installation ID 170684165.", "    at /home/runner/work/_actions/x/dist/index.js:1:1",
+			"##[error]API rate limit exceeded for installation ID 170684165."),
+		want: []string{"primary installation:170684165  echo"},
 	}} {
 		t.Run(c.name, func(t *testing.T) {
 			lines := slices.Concat(read, c.step)
@@ -115,20 +115,20 @@ func TestAMarkIsDecidedByRuleAOfTheMessageItQuotes(t *testing.T) {
 		want        []string
 	}{{
 		name:  "a copy and its file mark quoting a 403 whose own message is a documented message",
-		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+permission, permission),
-		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+permission),
+		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:170684165 answer=1 words="+permission, permission),
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:170684165 answer=1 words="+permission),
 	}, {
 		name:  "a file mark alone quoting such a 403",
-		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+permission),
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:170684165 answer=1 words="+permission),
 	}, {
 		name:  "a file mark quoting a documented message on a 429",
-		marks: stamped("03:00:09", "github-rate-refusal class=unclassified credential=installation:7 answer=1 words=gh: Resource not accessible by integration (HTTP 429)"),
-		want:  []string{"unclassified installation:7  mark"},
+		marks: stamped("03:00:09", "github-rate-refusal class=unclassified credential=installation:170684165 answer=1 words=gh: Resource not accessible by integration (HTTP 429)"),
+		want:  []string{"unclassified installation:170684165  mark"},
 	}, {
 		name: "a file mark quoting gh's print of a GraphQL answer's errors",
-		marks: stamped("03:00:09", "github-rate-refusal class=primary credential=installation:7 answer=1 "+
+		marks: stamped("03:00:09", "github-rate-refusal class=primary credential=installation:170684165 answer=1 "+
 			"words=GraphQL: API rate limit already exceeded for user ID 12345., Resource not accessible by integration (repository)"),
-		want: []string{"primary installation:7  mark"},
+		want: []string{"primary installation:170684165  mark"},
 	}} {
 		t.Run(c.name, func(t *testing.T) {
 			lines := slices.Concat(read, c.step, markStep, c.marks)
@@ -150,7 +150,7 @@ func TestAMarkIsDecidedByRuleAOfTheMessageItQuotes(t *testing.T) {
 // (a copy's raw words dropped where the mark step ran and its mark is missing, the restore rule
 // before this change): the first and second cases lose the primary record; fails.
 func TestARecognizedRefusalSurvivesLostMarks(t *testing.T) {
-	const words = "gh: API rate limit exceeded for installation ID 7. (HTTP 403)"
+	const words = "gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"
 	read := runStep("bash .github/scripts/read-runs.sh")
 	for _, c := range []struct {
 		name        string
@@ -159,27 +159,27 @@ func TestARecognizedRefusalSurvivesLostMarks(t *testing.T) {
 		want        []string
 	}{{
 		name:     "the mark step prints another mark, not this copy's",
-		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7 answer=1 words="+words, words),
+		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:170684165 answer=1 words="+words, words),
 		markStep: true,
 		marks:    stamped("03:00:09", "github-rate-refusal class=secondary credential=app-key:deploy-app answer=2"),
-		want:     []string{"primary installation:7  mark", "secondary app-key:deploy-app  mark"},
+		want:     []string{"primary installation:170684165  mark", "secondary app-key:deploy-app  mark"},
 	}, {
 		name:     "a legacy copy whose mark the mark step does not print",
-		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7", words),
+		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:170684165", words),
 		markStep: true,
 		marks:    stamped("03:00:09", "github-rate-refusal class=secondary credential=app-key:deploy-app"),
-		want:     []string{"primary installation:7  none", "primary installation:7  line", "secondary app-key:deploy-app  none"},
+		want:     []string{"primary installation:170684165  none", "primary installation:170684165  line", "secondary app-key:deploy-app  none"},
 	}, {
 		name:     "the mark step found no marks file",
-		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7 answer=1 words="+words, words),
+		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:170684165 answer=1 words="+words, words),
 		markStep: true,
 		marks: stamped("03:00:09", "cat: /home/runner/work/_temp/github-rate-refusals: No such file or directory",
 			"##[error]Process completed with exit code 1."),
-		want: []string{"primary installation:7  mark"},
+		want: []string{"primary installation:170684165  mark"},
 	}, {
 		name: "no mark step ran",
-		step: stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7 answer=1 words="+words, words),
-		want: []string{"primary installation:7  mark"},
+		step: stamped("03:00:01", "github-rate-refusal class=primary credential=installation:170684165 answer=1 words="+words, words),
+		want: []string{"primary installation:170684165  mark"},
 	}, {
 		name: "a script's loss token",
 		step: stamped("03:00:01", "gh: Forbidden (HTTP 403)", "github-rate-refusal lost=env answer=1"),
@@ -240,10 +240,13 @@ func refusalCases(t *testing.T) []refusalCase {
 
 // Each row of the case file scans, as the only refusal-like line of a failed job's step, to the
 // record its log_class names, or to none. The order of the one rule: one of GitHub's six documented
-// messages that are no rate limit's, as the answer's own message, decides no refusal of a 403
-// whatever else the line holds (a 429 stays a refusal); a status other than 403 or 429 decides none;
-// remaining 0 decides primary and Retry-After secondary where the log shows them; then the words; a
-// 403, a 429, "Too Many Requests" or RATE_LIMITED that names no limit is unclassified, never clean.
+// messages that are no rate limit's, as the answer's own message, decides no refusal of a 403 (or of
+// an answer whose status the log does not show) unless the answer names a limit: a limit's words or
+// RATE_LIMITED anywhere in it, or, on a 403, "Too Many Requests" in the message of an entry of its
+// errors; "Too Many Requests" in GraphQL data, or with no status shown, names none (a 429 stays a
+// refusal); a status other than 403 or 429 decides none; remaining 0 decides primary and
+// Retry-After secondary where the log shows them; then the words; a 403, a 429, "Too Many Requests"
+// or RATE_LIMITED that names no limit is unclassified, never clean.
 // The answer's own message is a REST body's top-level "message", gh's words for a 403 or a 429, or
 // the line; never an entry of a GraphQL answer's errors (a JSON errors array, gh api's lines of
 // them, gh's "GraphQL: " line), nor GraphQL data, nor a member below a JSON body's top level, of
@@ -268,7 +271,11 @@ func refusalCases(t *testing.T) []refusalCase {
 // too: the 429 rows scan to no record; fails); m-REPRINT (a refusal a script prints twice in its
 // step read as two: one_refusal_printed_twice_in_its_step scans to two records; fails); m-RETRYDATE
 // (a Retry-After read only as seconds: retry_after_date_in_the_log, an HTTP date, scans
-// unclassified; fails).
+// unclassified; fails); m-TOOMANY (a 403's errors that say "Too Many Requests" read as no limit:
+// permission_message_with_too_many_requests_in_its_errors scans to no record; fails); m-TOOMANYANY
+// ("Too Many Requests" anywhere in the answer, whatever its status, read as a limit:
+// permission_message_with_too_many_requests_in_its_data and
+// permission_message_with_too_many_requests_in_its_errors_and_no_status scan unclassified; fails).
 func TestEachCaseFileRowScansToItsClass(t *testing.T) {
 	for _, c := range refusalCases(t) {
 		t.Run(c.name, func(t *testing.T) {
@@ -369,10 +376,10 @@ func TestTheLinesAfterGhsLineAreOneRecordWithIt(t *testing.T) {
 			"gh: Forbidden (HTTP 403)",
 			"gh: You have exceeded a secondary rate limit (HTTP 403)"), []string{Unclassified, Secondary}},
 		{"gh's 403 line and a support URL after it", stamped("03:00:01",
-			"gh: API rate limit exceeded for installation ID 4242. (HTTP 403)",
+			"gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)",
 			"See https://docs.example.org/ci/recovery"), []string{Primary}},
 		{"another host's refusal, its URL on its line, and a GitHub link after it", stamped("03:00:01",
-			"HTTP 403: API rate limit exceeded for installation ID 8. (https://ghe.example.com/api/v3/repos/acme/widgets)",
+			"HTTP 403: API rate limit exceeded for installation ID 177587497. (https://ghe.example.com/api/v3/repos/acme/widgets)",
 			"See https://docs.github.com/rest"), nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -440,14 +447,14 @@ func TestOnlyTheLinesOfAnAnswerNameItsHost(t *testing.T) {
 // line, the i-th copy with the i-th mark), and no mark is lost. Mutant: identity not set (the
 // census cannot tell the over-count; fails).
 func TestAMarkWithNoIdentityIsARecordTheCensusCountsApart(t *testing.T) {
-	const words = "gh: API rate limit exceeded for installation ID 7. (HTTP 403)"
+	const words = "gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"
 	got, err := recordsOf(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"),
-		stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7", words),
-		markStep, stamped("03:00:09", "github-rate-refusal class=primary credential=installation:7"))...)
+		stamped("03:00:01", "github-rate-refusal class=primary credential=installation:170684165", words),
+		markStep, stamped("03:00:09", "github-rate-refusal class=primary credential=installation:170684165"))...)
 	if err != nil {
 		t.Fatalf("Scan answered %v, want no loss", err)
 	}
-	if want := []string{"primary installation:7  none", "primary installation:7  line"}; !slices.Equal(got, want) {
+	if want := []string{"primary installation:170684165  none", "primary installation:170684165  line"}; !slices.Equal(got, want) {
 		t.Errorf("records %q, want %q", got, want)
 	}
 }
@@ -568,7 +575,7 @@ func TestALineOfAnotherClientFoldsIntoTheGhLineBeforeIt(t *testing.T) {
 // where the reader folds it into GitHub's print and reads the refusal (the control). This test pins
 // the bound, and is no rule to keep.
 func TestAStepsOwnUrlOnGitHubsLineTakesTheAnswerAway(t *testing.T) {
-	const words = "gh: API rate limit exceeded for installation ID 4242. (HTTP 403)"
+	const words = "gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"
 	const help = "see https://docs.example.org/ci/recovery"
 	for _, c := range []struct {
 		name  string
@@ -577,7 +584,7 @@ func TestAStepsOwnUrlOnGitHubsLineTakesTheAnswerAway(t *testing.T) {
 	}{
 		{"the step's help URL on GitHub's own line", stamped("03:00:01", words+" "+help), nil},
 		{"the step's help on its own line", stamped("03:00:01", words, help),
-			[]string{Primary + " installation:4242  " + IdentityLine}},
+			[]string{Primary + " installation:170684165  " + IdentityLine}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := recordsOf(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), c.lines,
