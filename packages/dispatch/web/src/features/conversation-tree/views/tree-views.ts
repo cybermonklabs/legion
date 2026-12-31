@@ -46,16 +46,23 @@ export function furtherSources(tree: AssembledTree, row: TreeRow): readonly stri
 }
 
 export interface SpecGroup {
+  readonly key: string;
   readonly source: string | null;
   readonly requirements: readonly string[];
 }
 
 export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
-  const groups: { source: string | null; requirements: string[] }[] = [];
+  const groups: { key: string; source: string | null; requirements: string[] }[] = [];
+  const groupsOf = new Map<string | null, number>();
   for (const row of rowsOf(tree, "requirement")) {
     const last = groups.at(-1);
-    if (last !== undefined && last.source === row.parent) last.requirements.push(row.id);
-    else groups.push({ requirements: [row.id], source: row.parent });
+    if (last !== undefined && last.source === row.parent) {
+      last.requirements.push(row.id);
+      continue;
+    }
+    const nth = (groupsOf.get(row.parent) ?? 0) + 1;
+    groupsOf.set(row.parent, nth);
+    groups.push({ key: `${row.parent ?? ""} ${nth}`, requirements: [row.id], source: row.parent });
   }
   return groups;
 }
