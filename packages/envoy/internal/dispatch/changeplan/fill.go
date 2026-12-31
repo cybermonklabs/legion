@@ -687,6 +687,9 @@ func numbersSaid(said string, schema map[string]any) []string {
 
 func (f *filler) slotQuestion(s slot) agentloop.Question {
 	options := with(maps.Clone(s.options), none, "None of these: `request` means another "+s.noun+", or names none.")
+	if s.member && s.required {
+		options[none] = "None of these: `request` names none of them, neither by its id, nor by its title, nor by a word of its title such as a role."
+	}
 	if f.fansOut(s) {
 		options[eachOne] = fmt.Sprintf("Each of these: `request` asks about every %s here, as \"each\", \"every\" or \"all\" of them, so the read is made once for each.", s.noun)
 	}
@@ -1117,6 +1120,9 @@ func (f *filler) changes() ([]agentwire.PlanChange, string, error) {
 	}
 	if f.row != "" {
 		return changes, f.row, nil
+	}
+	if verb, noun, counts := strings.Cut(f.operation.Count, " "); counts {
+		return changes, verb + " " + counted(len(changes), noun), nil
 	}
 	return changes, f.summary(), nil
 }

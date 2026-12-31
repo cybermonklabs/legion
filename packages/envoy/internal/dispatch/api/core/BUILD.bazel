@@ -179,6 +179,7 @@ go_library(
         "going_decider.go",
         "going_frozen_search_testhooks.go",
         "going_grant.go",
+        "going_line_answers.go",
         "going_link_words.go",
         "going_mutation.go",
         "going_new_issue.go",

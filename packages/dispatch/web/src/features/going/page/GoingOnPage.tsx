@@ -4,6 +4,7 @@ import {
   type RefObject,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -13,7 +14,7 @@ import { useLocation } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import { askOpenRun } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
-import { panelRun, subscribePanel } from "../panel/panel-store";
+import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
@@ -22,11 +23,11 @@ import {
   forgetRun,
   keptChoices,
   keptRuns,
-  seeEnd,
   subscribeKeptRuns,
 } from "../plan-card/run-store";
 import { useRun, useRunRead } from "../plan-card/useRun";
-import { chipKind, chipWord } from "./going-words";
+import { FilingNotice } from "./FilingNotice";
+import { type ChipKind, chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
 import { setPagePlan, useDrawnOnPage } from "./page-plan";
 import { RunChip } from "./RunChip";
@@ -58,6 +59,58 @@ export function GoingOnPage({
 }): ReactNode {
   const [host, setHost] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => setHost(corner?.current ?? null), [corner]);
+  const notice = <FilingNotice barOpen={barOpen} />;
+  return (
+    <>
+      {host === null ? notice : createPortal(notice, host)}
+      <RunOnPage barOpen={barOpen} host={host} onOpen={onOpen} />
+    </>
+  );
+}
+
+export const END_NOTICE_MS = 6_000;
+
+const NOTICE_WORDS: Readonly<Partial<Record<ChipKind, string>>> = {
+  approval: "Review",
+  done: "Open",
+  failed: "Open",
+};
+
+function useEndNotice(
+  id: string | undefined,
+  kind: ChipKind | undefined,
+  quiet: boolean
+): { readonly hold: (held: boolean) => void; readonly shown: boolean } {
+  const before = useRef<{ readonly id: string | undefined; readonly kind: ChipKind | undefined }>({
+    id: undefined,
+    kind: undefined,
+  });
+  const [notice, setNotice] = useState<string | undefined>(undefined);
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    const was = before.current;
+    before.current = { id, kind };
+    if (quiet || id === undefined || kind === undefined || NOTICE_WORDS[kind] === undefined) return;
+    if (was.id === id && was.kind === "working") setNotice(`${id}:${kind}`);
+  }, [id, kind, quiet]);
+  const shown = !quiet && notice !== undefined && notice === `${id}:${kind}`;
+  useEffect(() => {
+    if (!shown || held) return;
+    const timer = window.setTimeout(() => setNotice(undefined), END_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [held, shown]);
+  return { hold: setHeld, shown };
+}
+
+function RunOnPage({
+  barOpen,
+  host,
+  onOpen,
+}: {
+  readonly barOpen: boolean;
+  readonly host: HTMLElement | null;
+  readonly onOpen: () => void;
+}): ReactNode {
   const login = useQuery(whoAmIQuery()).data?.login;
   const kept = useSyncExternalStore(subscribeKeptRuns, keptRuns);
   const mine = login === undefined ? undefined : kept.find((run) => run.login === login);
@@ -73,10 +126,9 @@ export function GoingOnPage({
   const plan = run?.plan ?? undefined;
   useSyncExternalStore(subscribeKeptRuns, () => keptChoices(id));
   const seen = useSyncExternalStore(subscribeKeptRuns, () => endSeen(id));
-  const ended = run !== undefined && runEnded(run.state);
-  useEffect(() => {
-    if (hidden && ended && id !== undefined) seeEnd(id);
-  }, [ended, hidden, id]);
+  const panelOpen = useSyncExternalStore(subscribePanel, () => panelState().open);
+  const kindNow = run === undefined || seen ? undefined : chipKind(run);
+  const notice = useEndNotice(id, kindNow, hidden || barOpen || panelOpen);
   const ticks = ticksOf(id, plan);
   useEffect(() => {
     setPagePlan(id === undefined || plan === undefined ? undefined : { plan, runId: id, ticks });
@@ -120,13 +172,15 @@ export function GoingOnPage({
       />
     );
   }
-  const kind = seen ? undefined : chipKind(run);
+  const kind = kindNow;
   const word = chipWord(run);
   if (kind === undefined || word === undefined) return null;
   const shown = (
     <RunChip
       kind={kind}
+      notice={notice.shown ? NOTICE_WORDS[kind] : undefined}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
+      onHold={notice.hold}
       onOpen={() => {
         askOpenRun(id, "bar");
         onOpen();

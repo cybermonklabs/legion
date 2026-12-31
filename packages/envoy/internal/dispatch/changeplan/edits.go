@@ -1,6 +1,7 @@
 package changeplan
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -17,38 +18,51 @@ import (
 )
 
 const (
-	editSuggests  = "edit:suggests"
-	editDirect    = "edit:direct"
-	editWhere     = "edit:where"
-	editDo        = "edit:do:"
-	editBlock     = "edit:block"
-	editBlockOf   = "block:"
-	editHow       = "edit:how"
-	editSeveral   = "edit:several"
-	editTo        = "edit:to"
-	moveSure      = 0.1
-	doChange      = "change"
-	doRemove      = "remove"
-	doMove        = "move"
-	severalSure   = 0.5
-	whereBefore   = "before:"
-	whereEnd      = "end"
-	whereMissing  = "missing"
-	directSure    = 0.9
-	blockRunes    = 300
-	documentShown = 8000
-	issueComment  = "/api/v2/issues/{key}/comments"
-	projectNote   = "/api/v2/artifacts/{id}/comments"
+	editSuggests      = "edit:suggests"
+	editDirect        = "edit:direct"
+	editWhere         = "edit:where"
+	editDo            = "edit:do:"
+	editBlock         = "edit:block"
+	editBlockOf       = "block:"
+	editHow           = "edit:how"
+	editSeveral       = "edit:several"
+	editTo            = "edit:to:"
+	moveSure          = 0.1
+	movesAsked        = 3
+	movesShown        = 4
+	moveClear         = 2
+	editMove          = "edit:move"
+	doChange          = "change"
+	doRemove          = "remove"
+	doMove            = "move"
+	severalSure       = 0.5
+	whereBefore       = "before:"
+	whereEnd          = "end"
+	whereMissing      = "missing"
+	howDirect         = "direct"
+	howSuggest        = "suggest"
+	blockRunes        = 300
+	documentShown     = 8000
+	issueComment      = "/api/v2/issues/{key}/comments"
+	projectNote       = "/api/v2/artifacts/{id}/comments"
+	blockEditsPattern = "/api/v2/artifacts/{id}/block-edits"
 )
 
 const suggestsQuestion = "Does `request` ask to change the words of a document: to suggest, propose or make new wording for it, or " +
 	"to add, replace, correct, remove or move words in it? Answer no when it only asks to comment on a document, to reply, or to " +
 	"give feedback that proposes no new wording."
 
-const directQuestion = "The person changes the text of %s. Do the words explicitly ask to make the change in the document's text " +
-	"directly, at once, such as to edit it directly or to change the text now? Answer no when they ask to suggest, propose or " +
-	"recommend it, and when they do not say how, since a change of a document is otherwise a suggestion that its author accepts " +
-	"or rejects."
+const directQuestion = "The person changes the text of %s. A change of a document is made as a suggestion, which its author " +
+	"accepts or rejects, unless the words say how to make it. How do the words say to make the change?"
+
+var directOptions = map[string]string{
+	howDirect: "Directly: the words say to change the document's own text now and not as a suggestion, as in \u201cedit it directly\u201d, " +
+		"\u201cchange the text now\u201d or \u201cno suggestion\u201d.",
+	howSuggest: "As a suggestion: the words say to suggest, propose or recommend it.",
+	none: "They do not say: the words only say what to add, put, change, replace, remove or move, or how the text should read, as in " +
+		"\u201cadd that \u2026\u201d, \u201cput a note \u2026\u201d, \u201creplace X with Y\u201d or \u201cmove X before Y\u201d; such words say what " +
+		"the change is, not how it is made.",
+}
 
 const documentRules = `You write the new words of a change that a person asked for in a document of Dispatch, an issue tracker. The input is JSON: "request", what the person asked; "page", the page they asked it on; "document", the document; "blocks", the blocks of the document to change, each with its number, its markdown now and what to do with it ("change", "remove", or "move" to the place "insert" gives); and "insert", where new words go, between the block "after" and the block "before" (either may be absent), when the request adds words or moves a block.
 Answer with JSON alone: {"blocks":{"<number>":"<the block's new markdown>"},"insert":"<the markdown of the new blocks>","summary":"<one or two sentences>"}. Write each block to change whole, in the form the document holds it: keep its heading marks or its list marker. Write it as it reads once the change is made: words of it that the change makes untrue go, such as words that say a question is still open when the request settles it. Leave out of "blocks" each block to remove or move. Write "insert" only when the input has "insert": the new blocks, and each block to move, whole and in its order, in the form of the blocks around them, so a new item of a list carries a list marker. Where the request quotes the new words, use them exactly. Change nothing else that the request does not ask to change. "summary" says in one or two plain sentences what the change does to the document, for the person who approves it, and names no block by its number.
@@ -67,10 +81,18 @@ var (
 )
 
 type document struct {
-	ID          string `json:"id"`
-	IssueKey    string `json:"issue_key"`
-	Markdown    string `json:"markdown"`
-	DeleteCount int    `json:"delete_count"`
+	ID          string          `json:"id"`
+	IssueKey    string          `json:"issue_key"`
+	Markdown    string          `json:"markdown"`
+	DeleteCount int             `json:"delete_count"`
+	Version     int             `json:"version"`
+	Blocks      []documentRange `json:"blocks"`
+}
+
+type documentRange struct {
+	ID   string `json:"id"`
+	From int    `json:"from"`
+	To   int    `json:"to"`
 }
 
 type block struct {
@@ -79,6 +101,7 @@ type block struct {
 	words    string
 	list     bool
 	at       int
+	start    int
 }
 
 type documentChange struct {
@@ -152,7 +175,7 @@ func (f *filler) edit() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	raw, found, err := f.source.Read(f.ctx, at, url.Values{"include": {"text"}})
+	raw, found, err := f.source.Read(f.ctx, at, url.Values{"include": {"text,blocks"}})
 	if err != nil {
 		return false, err
 	}
@@ -217,7 +240,7 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 		doMove:   "Move them to another place of the document, also when `request` says that other words should come after them.",
 	}
 	questions := map[string]agentloop.Question{
-		editDirect: noul("%s"+directQuestion, askedOn, called),
+		editDirect: choice(directOptions, "%s"+directQuestion, askedOn, called),
 		editWhere: choice(where, "%sThe person changes the text of %s. Where does `request` ask to put new words, such as a new sentence, "+
 			"step, list item, row or section, or the words that it moves? Words under or after a heading go right after that heading, and "+
 			"words before a step go right before it.", askedOn, called),
@@ -225,8 +248,6 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 			"remove or move? A block is a heading, a paragraph, a list item or a piece of code. A section that `request` names is the "+
 			"block of its heading; a block that only mentions or describes the same thing is not it. When it names several, the first of them in "+
 			"the document.", askedOn, called),
-		editTo: choice(to, "%sThe person changes the text of %s. If `request` moves words of it, where should they go: right before "+
-			"which block, or at its end?", askedOn, called),
 		editHow: choice(hows, "%sThe person changes the text of %s. What does `request` ask to do with the words of it that it names?",
 			askedOn, called),
 		editSeveral: noul("%sThe person changes the text of %s. Does `request` ask to change or remove words in two or more separate "+
@@ -241,12 +262,14 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 	if err != nil {
 		return documentChange{}, err
 	}
-	change := documentChange{gap: -1, direct: found[editDirect].Noul > directSure}
+	change := documentChange{gap: -1, direct: found[editDirect].Choice == howDirect && chosenLikelihood(found[editDirect]) > likely}
 	if found[editSeveral].Noul > severalSure {
 		if change.changed, change.removed, err = f.blocksChanged(called, blocks); err != nil {
 			return documentChange{}, err
 		}
-	} else if from, gap, moving := moveOf(found, named, hows, to, blocks); moving {
+	} else if from, gap, moving, err := moveOf(asks, called, found, hows, to, blocks); err != nil {
+		return documentChange{}, err
+	} else if moving {
 		change.removed, change.moved, change.gap = sectionOf(blocks, from), true, gap
 		return change, nil
 	} else if chosen := settledChoice(found, editBlock, named); chosen != "" {
@@ -272,31 +295,117 @@ func (f *filler) placeChange(called string, blocks []block, markdown string) (do
 	return change, nil
 }
 
-func moveOf(found answers, named, hows, to map[string]string, blocks []block) (from, gap int, moving bool) {
-	if settledChoice(found, editHow, hows) != doMove || found[editBlock].Choice == none {
-		return 0, 0, false
+func moveOf(asks chooser, called string, found answers, hows, to map[string]string, blocks []block) (from, gap int, moving bool, err error) {
+	if settledChoice(found, editHow, hows) != doMove {
+		return 0, 0, false, nil
 	}
-	best := moveSure
-	for option := range named {
-		n, err := strconv.Atoi(strings.TrimPrefix(option, editBlockOf))
-		if option == none || err != nil || n >= len(blocks) {
+	chances := movedBlocks(found[editBlock], len(blocks))
+	offered := map[int][]string{}
+	questions := map[string]agentloop.Question{}
+	for n := range chances {
+		moved := sectionOf(blocks, n)
+		options := map[string]string{}
+		for place, label := range to {
+			if at := placeAt(place, len(blocks)); at < moved[0] || at > moved[len(moved)-1]+1 {
+				options[place] = label
+			}
+		}
+		if len(options) == 0 {
 			continue
 		}
-		moved := sectionOf(blocks, n)
-		for place := range to {
-			at := len(blocks)
-			if place != whereEnd {
-				at, _ = strconv.Atoi(strings.TrimPrefix(place, whereBefore))
-			}
-			if at >= moved[0] && at <= moved[len(moved)-1]+1 {
-				continue
-			}
-			if odds := likelihoodOf(found[editBlock], option) * likelihoodOf(found[editTo], place); odds > best {
-				best, from, gap, moving = odds, n, at, true
+		offered[n] = slices.Sorted(maps.Keys(options))
+		questions[editTo+strconv.Itoa(n)] = choice(options, "%sThe person moves block %d of %s: %s%s. Where does `request` ask "+
+			"it to go: right before which block, or at the end of the document?", askedOn, n+1, called, shownBlock(blocks[n]),
+			sectionWords(blocks, n))
+	}
+	if len(questions) == 0 {
+		return 0, 0, false, nil
+	}
+	places, err := asks.decide(questions)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	var moves []move
+	for _, n := range slices.Sorted(maps.Keys(chances)) {
+		for _, place := range offered[n] {
+			if odds := chances[n] * likelihoodOf(places[editTo+strconv.Itoa(n)], place); odds > 0 {
+				moves = append(moves, move{from: n, place: place, odds: odds})
 			}
 		}
 	}
-	return from, gap, moving
+	slices.SortStableFunc(moves, func(a, b move) int { return cmp.Compare(b.odds, a.odds) })
+	if len(moves) == 0 || moves[0].odds <= moveSure {
+		return 0, 0, false, nil
+	}
+	chosen := moves[0]
+	if len(moves) > 1 && moves[0].odds < moveClear*moves[1].odds {
+		if chosen, err = pickMove(asks, called, moves[:min(len(moves), movesShown)], to, blocks); err != nil {
+			return 0, 0, false, err
+		}
+	}
+	return chosen.from, placeAt(chosen.place, len(blocks)), true, nil
+}
+
+type move struct {
+	from  int
+	place string
+	odds  float64
+}
+
+func (m move) option() string { return editBlockOf + strconv.Itoa(m.from) + ":" + m.place }
+
+func pickMove(asks chooser, called string, moves []move, to map[string]string, blocks []block) (move, error) {
+	options := map[string]string{}
+	for _, m := range moves {
+		where := to[m.place]
+		options[m.option()] = "Block " + strconv.Itoa(m.from+1) + ", " + shownBlock(blocks[m.from]) + sectionWords(blocks, m.from) +
+			", goes " + strings.ToLower(where[:1]) + where[1:]
+	}
+	found, err := asks.decide(map[string]agentloop.Question{editMove: choice(options, "%sThe person moves words of %s. Which of "+
+		"these moves does `request` ask for?", askedOn, called)})
+	if err != nil {
+		return move{}, err
+	}
+	if at := slices.IndexFunc(moves, func(m move) bool { return m.option() == found[editMove].Choice }); at >= 0 {
+		return moves[at], nil
+	}
+	return moves[0], nil
+}
+
+func movedBlocks(answer agentloop.Decision, blocks int) map[int]float64 {
+	likely := map[int]float64{}
+	if len(answer.Probabilities) == 0 {
+		if n, err := strconv.Atoi(strings.TrimPrefix(answer.Choice, editBlockOf)); err == nil && answer.Choice != none && n < blocks {
+			likely[n] = answer.Confidence
+		}
+		return likely
+	}
+	named := 1 - answer.Probabilities[none]
+	if named <= 0 {
+		return likely
+	}
+	options := slices.SortedFunc(maps.Keys(answer.Probabilities), func(a, b string) int {
+		return cmp.Compare(answer.Probabilities[b], answer.Probabilities[a])
+	})
+	for _, option := range options {
+		n, err := strconv.Atoi(strings.TrimPrefix(option, editBlockOf))
+		if option == none || err != nil || n >= blocks || answer.Probabilities[option] <= 0 {
+			continue
+		}
+		likely[n] = answer.Probabilities[option] / named
+		if len(likely) == movesAsked {
+			break
+		}
+	}
+	return likely
+}
+
+func placeAt(place string, blocks int) int {
+	if place == whereEnd {
+		return blocks
+	}
+	at, _ := strconv.Atoi(strings.TrimPrefix(place, whereBefore))
+	return at
 }
 
 func likelihoodOf(answer agentloop.Decision, option string) float64 {
@@ -485,6 +594,77 @@ func joinBlocks(near block, first, second string) string {
 }
 
 func (f *filler) directEdit(doc document, blocks []block, change documentChange, places []place, inserted, summary string) error {
+	operation, held := f.catalogue.Named(http.MethodPost + " " + blockEditsPattern)
+	if !held || doc.Version < 1 || len(blocks) == 0 {
+		return f.editByOps(doc, blocks, change, places, inserted, summary)
+	}
+	edits, mapped := blockEditsOf(doc, suggestedPlaces(blocks, change.gap, places, inserted))
+	if !mapped {
+		return f.editByOps(doc, blocks, change, places, inserted, summary)
+	}
+	f.operation, f.path, f.query = operation, map[string]string{"id": doc.ID}, map[string]goingapi.QueryValues{}
+	f.body = map[string]any{"version": float64(doc.Version), "edits": edits}
+	if doc.DeleteCount != 0 {
+		f.body["delete_count"] = float64(doc.DeleteCount)
+	}
+	return nil
+}
+
+type blockCut struct {
+	from, to int
+	with     string
+}
+
+func blockEditsOf(doc document, places []place) ([]any, bool) {
+	tops := topRanges(doc.Blocks, len(doc.Markdown))
+	cuts := map[int][]blockCut{}
+	for _, p := range places {
+		from, to, held := p.from.at, p.from.at+len(p.from.words), p.from.words
+		if p.with == "" {
+			from, to, held = p.from.start, p.from.start+len(p.from.markdown), p.from.markdown
+		}
+		if from < 0 || to > len(doc.Markdown) || from > to || doc.Markdown[from:to] != held {
+			return nil, false
+		}
+		at := slices.IndexFunc(tops, func(r documentRange) bool { return r.From <= from && to <= r.To })
+		if at < 0 {
+			return nil, false
+		}
+		if p.with == "" && to < tops[at].To && doc.Markdown[to] == '\n' {
+			to++
+		}
+		cuts[at] = append(cuts[at], blockCut{from: from, to: to, with: p.with})
+	}
+	var edits []any
+	for _, at := range slices.Sorted(maps.Keys(cuts)) {
+		top, made := tops[at], cuts[at]
+		slices.SortFunc(made, func(a, b blockCut) int { return a.from - b.from })
+		text := doc.Markdown[top.From:top.To]
+		for n := len(made) - 1; n >= 0; n-- {
+			if n > 0 && made[n-1].to > made[n].from {
+				return nil, false
+			}
+			text = text[:made[n].from-top.From] + made[n].with + text[made[n].to-top.From:]
+		}
+		edits = append(edits, map[string]any{"block": top.ID, "markdown": strings.Trim(text, "\n")})
+	}
+	return edits, len(edits) != 0
+}
+
+func topRanges(ranges []documentRange, size int) []documentRange {
+	sorted := slices.Clone(ranges)
+	slices.SortFunc(sorted, func(a, b documentRange) int { return cmp.Or(cmp.Compare(a.From, b.From), cmp.Compare(b.To, a.To)) })
+	var tops []documentRange
+	for _, r := range sorted {
+		if r.ID == "" || r.From < 0 || r.To > size || r.From >= r.To || len(tops) != 0 && r.From < tops[len(tops)-1].To {
+			continue
+		}
+		tops = append(tops, r)
+	}
+	return tops
+}
+
+func (f *filler) editByOps(doc document, blocks []block, change documentChange, places []place, inserted, summary string) error {
 	var ops []any
 	for _, p := range places {
 		op := map[string]any{"op": "replace", "find": p.from.words, "with": p.with}
@@ -638,7 +818,7 @@ func documentBlocks(markdown string) []block {
 		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
 			closeOpen()
 			fence = trimmed[:3]
-			open = &block{markdown: line, at: offset}
+			open = &block{markdown: line, at: offset, start: from}
 			continue
 		case trimmed == "" || thematicBreak.MatchString(text):
 			closeOpen()
@@ -647,18 +827,18 @@ func documentBlocks(markdown string) []block {
 		if marks := headingMarker.FindString(text); marks != "" {
 			closeOpen()
 			words := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(text[len(marks):]), "#"))
-			blocks = append(blocks, block{markdown: text, marker: marks, words: words, at: from + len(marks)})
+			blocks = append(blocks, block{markdown: text, marker: marks, words: words, at: from + len(marks), start: from})
 			continue
 		}
 		if marks := listMarks.FindString(text); marks != "" {
 			closeOpen()
-			open = &block{markdown: line, marker: marks, words: text[len(marks):], list: true, at: from + len(marks)}
+			open = &block{markdown: line, marker: marks, words: text[len(marks):], list: true, at: from + len(marks), start: from}
 			continue
 		}
 		if marks := quoteMarker.FindString(text); marks != "" {
 			if open == nil || !strings.HasPrefix(strings.TrimSpace(open.marker), ">") {
 				closeOpen()
-				open = &block{markdown: line, marker: marks, words: text[len(marks):], at: from + len(marks)}
+				open = &block{markdown: line, marker: marks, words: text[len(marks):], at: from + len(marks), start: from}
 				continue
 			}
 			open.markdown += line
@@ -670,7 +850,7 @@ func documentBlocks(markdown string) []block {
 			open.words += "\n" + trimmed
 			continue
 		}
-		open = &block{markdown: line, words: text, at: from}
+		open = &block{markdown: line, words: text, at: from, start: from}
 	}
 	closeOpen()
 	return blocks

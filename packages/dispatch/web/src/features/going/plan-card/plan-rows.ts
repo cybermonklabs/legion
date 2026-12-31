@@ -60,6 +60,7 @@ export interface ValueView {
   readonly before: readonly Part[];
   readonly choices: readonly ValueChoice[];
   readonly chosen: string | undefined;
+  readonly head: boolean;
   readonly input: ValueInput | undefined;
   readonly label: string;
   readonly name: string;
@@ -429,6 +430,7 @@ class RowReader {
       before: changed ? this.callParts(value.name, was) : [],
       choices,
       chosen: choices.find((choice) => choice.key === stable(now))?.key,
+      head: value.head === true,
       input,
       label: FIELD_LABELS[value.name] ?? valueTitle(value),
       name: value.name,
@@ -548,7 +550,51 @@ interface CallDocument {
   readonly summary: string | undefined;
 }
 
-function callDocument(after: Values): CallDocument | undefined {
+function blockDiff(was: unknown, now: unknown): readonly DiffLine[] {
+  const old = typeof was === "string" && was !== "" ? was.split("\n") : [];
+  const made = typeof now === "string" && now !== "" ? now.split("\n") : [];
+  let head = 0;
+  while (head < old.length && head < made.length && old[head] === made[head]) head++;
+  let tail = 0;
+  while (
+    tail < old.length - head &&
+    tail < made.length - head &&
+    old[old.length - 1 - tail] === made[made.length - 1 - tail]
+  )
+    tail++;
+  const lines = (texts: readonly string[], kind: DiffLine["kind"]): readonly DiffLine[] =>
+    texts.map((text) => ({ kind, text }));
+  return [
+    ...lines(old.slice(0, head), "same"),
+    ...lines(old.slice(head, old.length - tail), "removed"),
+    ...lines(made.slice(head, made.length - tail), "added"),
+    ...lines(old.slice(old.length - tail), "same"),
+  ];
+}
+
+function blockText(edits: unknown): ReadonlyMap<unknown, unknown> {
+  return new Map(
+    (Array.isArray(edits) ? edits : []).map((edit: unknown) => {
+      const { block, markdown } = valuesOf(edit);
+      return [block, markdown];
+    })
+  );
+}
+
+function callDocument(after: Values, before: Values | null): CallDocument | undefined {
+  if (Array.isArray(after.edits) && typeof after.version === "number") {
+    const was = blockText(before?.edits);
+    return {
+      diff: after.edits.flatMap((edit: unknown, at: number) => {
+        const { block, markdown } = valuesOf(edit);
+        const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
+        return [...gap, ...blockDiff(was.get(block), markdown)];
+      }),
+      hidden: ["edits", "version", "delete_count"],
+      suggested: false,
+      summary: undefined,
+    };
+  }
   const anchor = valuesOf(after.anchor);
   const suggested = valuesOf(after.suggestion).replace_with;
   if (typeof suggested === "string" && typeof anchor.quote === "string") {
@@ -586,7 +632,8 @@ export function cannotUndo(row: PlanRow): boolean {
 
 function callHead(says: string | undefined, values: readonly PlanValue[]): string | undefined {
   const said = says?.trim() ?? "";
-  const [first] = values;
+  const [first] = values.filter((value) => value.head !== true);
+  if (first === undefined && values.length > 0) return said;
   if (first === undefined) return said;
   const lead = `${first.label ?? valueName(first.name)} `;
   const at = said.indexOf(": ");
@@ -638,12 +685,13 @@ function classView(
     case "call": {
       const values = row.values ?? [];
       const head = callHead(row.says, values);
+      const headed = head !== undefined && values.some((value) => value.head === true);
       const target =
-        head === undefined || row.issue !== undefined
+        head === undefined || headed || row.issue !== undefined
           ? undefined
           : values.find((value) => value.in === "path" && value.shown !== undefined);
       const named =
-        head === undefined
+        head === undefined || headed
           ? []
           : row.issue !== undefined
             ? [reader.issue(row.issue)]
@@ -651,8 +699,11 @@ function classView(
               ? [text(target.shown)]
               : [];
       const edited = valueEdits[row.row] ?? {};
-      const document = callDocument(after);
-      const hidden = document?.summary === undefined ? [] : document.hidden;
+      const document = callDocument(after, before);
+      const hidden =
+        document === undefined || (document.suggested && document.summary === undefined)
+          ? []
+          : document.hidden;
       const verb =
         head !== undefined && document?.suggested === true
           ? row.issue === undefined
@@ -690,7 +741,8 @@ function classView(
       const parent = typeof after.parent === "string" ? [reader.issue(after.parent)] : [];
       const under = parent.length === 0 ? [] : [text(`in ${row.item}, under`), ...parent];
       const where = under.length === 0 ? [text(`in ${row.item}`)] : under;
-      const made = { ...base, chips, spec: textOf(after.spec) };
+      const typed = edits[row.row]?.spec;
+      const made = { ...base, chips, spec: typeof typed === "string" ? typed : textOf(after.spec) };
       if (row.created === undefined && row.state === "waiting") {
         return {
           ...made,

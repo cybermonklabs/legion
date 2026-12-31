@@ -8,6 +8,9 @@
     "editable": {
       "type": "boolean"
     },
+    "head": {
+      "type": "boolean"
+    },
     "in": {
       "enum": [
         "path",

@@ -647,6 +647,118 @@ test("a document change call row says what it changes first and keeps the lines 
   expect(direct.values).toEqual([]);
 });
 
+test("a block edit call row shows each block's old text beside its new text and can be undone", () => {
+  const edited = callRow(
+    0,
+    "POST",
+    "/api/v2/artifacts/a-spec/block-edits",
+    [
+      {
+        editable: false,
+        in: "path",
+        label: "document",
+        name: "id",
+        shown: "the spec of DEMO-7",
+        type: "string",
+        value: "a-spec",
+      },
+      {
+        editable: false,
+        in: "body",
+        label: "change",
+        name: "edits",
+        value: [
+          { block: "b-2", markdown: "The board shows its columns." },
+          { block: "b-4", markdown: "Fast to read.\n\nColumn order is saved for each person." },
+        ],
+      },
+      { editable: false, in: "body", name: "version", type: "integer", value: 3 },
+    ],
+    {
+      before: {
+        edits: [
+          { block: "b-2", markdown: "The board shows columns." },
+          { block: "b-4", markdown: "Fast to read." },
+        ],
+      },
+      says: "Edit: document the spec of DEMO-7; change The board shows its columns.",
+      undoable: true,
+    }
+  );
+  const view = rowView(edited, changePlan([edited]), {});
+  expect(partsText(view.sentence)).toBe("Edit the spec of DEMO-7");
+  expect(view.diff).toEqual([
+    { kind: "removed", text: "The board shows columns." },
+    { kind: "added", text: "The board shows its columns." },
+    { kind: "same", text: "…" },
+    { kind: "same", text: "Fast to read." },
+    { kind: "added", text: "" },
+    { kind: "added", text: "Column order is saved for each person." },
+  ]);
+  expect(view.values).toEqual([]);
+  expect(view.kept).toBe(false);
+});
+
+test("a message call row takes its head from the server and names its reader and delivery there alone", () => {
+  const message = callRow(
+    0,
+    "POST",
+    "/api/v2/issues/DEMO-18/messages",
+    [
+      {
+        editable: false,
+        head: true,
+        in: "path",
+        label: "issue",
+        name: "key",
+        type: "string",
+        value: "DEMO-18",
+      },
+      {
+        editable: true,
+        in: "body",
+        label: "message",
+        name: "body",
+        type: "string",
+        value: "Please rerun.",
+      },
+      {
+        allowed: ["aside", "btw", "steer"],
+        editable: true,
+        head: true,
+        in: "body",
+        label: "delivery",
+        name: "delivery",
+        shown: "a steer",
+        type: "string",
+        value: "steer",
+      },
+      {
+        editable: true,
+        head: true,
+        in: "body",
+        label: "recipient",
+        name: "target",
+        shown: "“Tester of DEMO-18”",
+        type: "string",
+        value: "session:session-tester-01",
+      },
+    ],
+    {
+      issue: "DEMO-18",
+      says: "Message to “Tester of DEMO-18” on DEMO-18 · as a steer: message Please rerun.",
+    }
+  );
+  const view = rowView(message, changePlan([message]), {});
+  expect(partsText(view.sentence)).toBe("Message to “Tester of DEMO-18” on DEMO-18 · as a steer");
+  expect(view.values.filter((value) => value.head).map((value) => value.name)).toEqual([
+    "key",
+    "delivery",
+    "target",
+  ]);
+  expect(view.values.filter((value) => !value.head).map((value) => value.name)).toEqual(["body"]);
+});
+
 test("a broadcast-like call row lists its recipients as items and its words as a body, and cannot be undone", () => {
   const view = rowView(broadcastCall, changePlan([broadcastCall]), {});
   expect(partsText(view.sentence)).toBe("Send a message to agent sessions");

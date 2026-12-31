@@ -28,7 +28,11 @@ import (
 // that name, or else from its id or its key, and Noun what such a record is called in a person's
 // words ("document"). The bar reads such a list as the person to find the record a write's path
 // names. Row, on a write, is what the write does in a person's words, with the record its path names
-// left for the row to name after it ("Comment on"); Words names, in a person's words, what a member
+// left for the row to name after it ("Comment on"); Heading, on a write, is instead the whole head of
+// its row, with each value it names as that value's name in braces ("Message to {target} on {key}"),
+// so the row names those values there and not again after it; Count, on a write, is the verb and the
+// noun by which a plan's title counts its rows ("Send message", for "Send 2 messages"); Words names,
+// in a person's words, what a member
 // or a path value of the write holds ("body": "comment") where its name is not that word; Example,
 // on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Same,
 // on a write, names another write of the catalogue, as its method and pattern, that makes the change
@@ -55,6 +59,8 @@ type Declared struct {
 	Of            string
 	Noun          string
 	Row           string
+	Heading       string
+	Count         string
 	Words         map[string]string
 	Example       string
 	Same          string
@@ -207,8 +213,8 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and
-// Edits are as the route declares them, Records naming each read and Same a write by the name of
+// Records, Prefix, Fills, Choices, People, Label, Of, Noun, Row, Heading, Count, Words, Example,
+// Same, Beyond and Edits are as the route declares them, Records naming each read and Same a write by the name of
 // its operation in the catalogue, and Of a served pattern; Needs holds the arm's.
 type Operation struct {
 	Name          string
@@ -238,6 +244,8 @@ type Operation struct {
 	Of            string
 	Noun          string
 	Row           string
+	Heading       string
+	Count         string
 	Words         map[string]string
 	Example       string
 	Same          string

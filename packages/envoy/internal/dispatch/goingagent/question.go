@@ -24,29 +24,45 @@ var _ question.Run = questionWork{}
 // Question is the work as the answer of a question sees its run.
 func (w *Work) Question() question.Run { return questionWork{w} }
 
-// answerSettled answers a run that has no line, or the line ask. Beside its first reads, the run
-// reads the line of its words with the first line's judgment: words that ask for a change go on
-// to a plan, after the answer when they also ask something.
+// answerSettled answers a run that has no line, or the line ask. It first reads the line of its
+// words with the first line's judgment: words that ask for a change go on to a plan, and to an
+// answer after it when they also ask something. A run on the line ask whose line's questions are
+// not all answered asks the rest in the answer's first decision, as that decision reads the words
+// alone too; when they ask for a change, that answer ends before it shows anything, and the plan
+// comes first.
 func (w *Work) answerSettled(ctx context.Context) (string, error) {
-	var line string
-	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
-	if page := w.run.Page; page != nil {
-		asked.Issue, asked.Project = page.Issue, page.Project
+	ask, missing := w.lineAsk()
+	if w.run.Line != agentwire.LineAsk || len(missing) == 0 {
+		reading, err := w.lineRead(ctx, ask, missing)
+		if err != nil {
+			return "", err
+		}
+		line, settled, err := w.settle(ctx, reading)
+		if err != nil {
+			return "", err
+		}
+		if line == agentwire.LineDo {
+			return w.planThenAnswer(ctx, settled.Answers)
+		}
+		return w.answerAs(ctx, false)
 	}
-	ask := changeplan.AskLine(asked)
-	_, err := w.answerWith(ctx, false, &question.Settle{State: ask.State, Questions: ask.Questions,
+	asks := false
+	_, err := w.answerWith(ctx, false, &question.Settle{State: ask.State, Questions: missing,
 		Read: func(ctx context.Context, found map[string]agentloop.Decision) (question.Settled, error) {
-			settled, answered, err := w.settle(ctx, ask.Read(found))
-			line = settled
-			return answered, err
+			w.holdLine(found, missing)
+			w.looked = found
+			line, settled, err := w.settle(ctx, ask.Read(w.run.LineAnswers))
+			if line == agentwire.LineDo {
+				asks = settled.Answers
+				return question.Settled{}, err
+			}
+			return settled, err
 		}})
-	switch {
-	case errors.Is(err, question.ErrUnasked):
-		return w.propose(ctx, false)
-	case err != nil:
+	if errors.Is(err, question.ErrUnasked) {
+		return w.planThenAnswer(ctx, asks)
+	}
+	if err != nil {
 		return "", err
-	case line == agentwire.LineDo:
-		return w.propose(ctx, true)
 	}
 	return agentwire.StateDone, nil
 }
@@ -77,29 +93,105 @@ func (w *Work) settle(ctx context.Context, reading question.Reading) (string, qu
 	return line, question.Settled{Answers: reading.Asked != nil && reading.Asked.Asks, ThenPlan: true}, nil
 }
 
-// answerFirst answers the question in a request that also asks for a change, and says whether it
-// answered one, in this turn or an earlier.
-func (w *Work) answerFirst(ctx context.Context) (bool, error) {
-	if w.run.Answered {
-		return true, nil
+// lineRequest is the run's words on its page, as the command bar's line route reads them.
+func (w *Work) lineRequest() changeplan.Request {
+	request := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
+	if page := w.run.Page; page != nil {
+		request.Issue, request.Project = page.Issue, page.Project
 	}
-	if !w.run.Shown {
-		state, err := json.Marshal(map[string]string{"request": w.run.Words})
-		if err != nil {
-			return false, err
-		}
-		found, err := w.Decide(ctx, state, question.AsksQuestions())
-		if err != nil {
-			return false, err
-		}
-		if !question.Asks(found) {
-			return false, nil
+	return request
+}
+
+// lineReading is the reading of the first line of the run's words on its page. It reads the
+// answers the run holds, those the line route read for the same words on the same page or the
+// run's own, and asks AskLine's decision once for any question they miss, holding its answers
+// for the plan.
+func (w *Work) lineReading(ctx context.Context) (question.Reading, error) {
+	ask, missing := w.lineAsk()
+	return w.lineRead(ctx, ask, missing)
+}
+
+func (w *Work) lineAsk() (changeplan.LineAsk, map[string]agentloop.Question) {
+	ask := changeplan.AskLine(w.lineRequest())
+	missing := map[string]agentloop.Question{}
+	for id, asked := range ask.Questions {
+		if _, held := w.run.LineAnswers[id]; !held {
+			missing[id] = asked
 		}
 	}
-	if _, err := w.answerAs(ctx, true); err != nil {
+	return ask, missing
+}
+
+func (w *Work) lineRead(ctx context.Context, ask changeplan.LineAsk, missing map[string]agentloop.Question) (question.Reading, error) {
+	if len(missing) != 0 {
+		state, err := json.Marshal(ask.State)
+		if err != nil {
+			return question.Reading{}, err
+		}
+		found, err := w.Decide(ctx, state, missing)
+		if err != nil {
+			return question.Reading{}, err
+		}
+		w.holdLine(found, missing)
+	}
+	return ask.Read(w.run.LineAnswers), nil
+}
+
+func (w *Work) holdLine(found map[string]agentloop.Decision, asked map[string]agentloop.Question) {
+	if w.run.LineAnswers == nil {
+		w.run.LineAnswers = map[string]agentloop.Decision{}
+	}
+	for id := range asked {
+		if answer, held := found[id]; held {
+			w.run.LineAnswers[id] = answer
+		}
+	}
+}
+
+// asksToo says whether the words of a run on the line do also ask something to answer, from its
+// first line, and false when the run already answered it.
+func (w *Work) asksToo(ctx context.Context) (bool, error) {
+	if w.run.Answered || w.run.Shown {
+		return !w.run.Answered, nil
+	}
+	reading, err := w.lineReading(ctx)
+	if err != nil {
 		return false, err
 	}
-	return true, nil
+	return reading.Asked != nil && reading.Asked.Asks, nil
+}
+
+// planThenAnswer plans the change the run's words ask for first, then answers what they also ask
+// with the model calls the plan left, and then keeps the plan. The plan keeps its calls: the
+// answer bounds itself by the calls left, an answer that finds none left is not given, and one
+// that the run's bound of calls ends leaves the plan kept.
+func (w *Work) planThenAnswer(ctx context.Context, asks bool) (string, error) {
+	outcome, err := w.plan(ctx)
+	if err != nil {
+		return "", err
+	}
+	answered := w.run.Answered
+	if !answered && (asks || w.run.Shown) && w.callsRemain() {
+		_, err := w.answerAs(ctx, outcome.Proposal != nil || !outcome.NoChange)
+		var refusal *agentwire.Error
+		switch {
+		case errors.As(err, &refusal) && refusal.Code == apicode.AgentCallBudget.FrameName():
+			w.a.log().Warn("dispatch: the answer beside a plan ran out of model calls", "run", w.run.ID)
+		case err != nil:
+			return "", err
+		default:
+			answered = true
+		}
+	}
+	if outcome.Proposal == nil && outcome.NoChange && answered {
+		return agentwire.StateDone, nil
+	}
+	return w.keep(ctx, outcome)
+}
+
+func (w *Work) callsRemain() bool {
+	left, bounded := questionWork{w}.CallsLeft()
+	return !bounded || left > 0
 }
 
 func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
@@ -107,7 +199,7 @@ func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
 }
 
 func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle *question.Settle) (string, error) {
-	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level, Settle: settle}
+	request := question.Request{Words: w.run.Words, Now: w.a.now(), ThenPlan: thenPlan, Shown: w.run.Shown, Level: w.run.Level, Settle: settle, Looked: w.looked}
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: request.Now}
 	for _, turn := range w.run.Earlier {
 		request.Earlier = append(request.Earlier, question.Turn{Words: turn.Words, Answer: turn.Reply, Withheld: turn.Withheld})

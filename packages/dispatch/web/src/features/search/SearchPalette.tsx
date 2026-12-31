@@ -56,6 +56,8 @@ import { NO_MODEL_WORDS } from "../going/answer-status";
 import { HISTORY_PATH } from "../going/history/history-route";
 import { askInPanel, keepAtSide } from "../going/panel/panel-store";
 import { StepWords } from "../going/plan-card/DoRow";
+import { Spinner } from "../going/plan-card/plan-parts";
+import { RunHead } from "../going/plan-card/RunHead";
 import { loadRunView, useRunView } from "../going/plan-card/run-view-store";
 import { ASK_OPTION_ID, DO_OPTION_ID, usePlanBar } from "../going/plan-card/usePlanBar";
 import { RunControls } from "../going/RunControls";
@@ -203,7 +205,7 @@ const STEP_DOING: Readonly<Record<string, string>> = {
 function doingOf(row: PaletteRow): string {
   if (row.kind === "action") return "to run";
   if (row.kind === "all-hits") return "to show them";
-  if (row.kind === "offer") return row.doing ?? STEP_DOING[row.id] ?? "to open";
+  if (row.kind === "offer") return STEP_DOING[row.id] ?? "to open";
   return "to open";
 }
 
@@ -432,6 +434,7 @@ function CommandLabel({ label }: { label: string }): ReactNode {
 
 function CommandOption({
   active,
+  busy = false,
   children,
   id,
   label,
@@ -439,6 +442,7 @@ function CommandOption({
   step,
 }: {
   active: boolean;
+  busy?: boolean;
   children: ReactNode;
   id: string;
   label: string;
@@ -454,7 +458,7 @@ function CommandOption({
     >
       {step === undefined ? (
         <>
-          <CommandLabel label={label} />
+          <BusyLabel busy={busy} label={label} />
           {children}
         </>
       ) : (
@@ -478,6 +482,16 @@ function CommandHint({ row }: { row: CommandRow }): ReactNode {
     );
   }
   return null;
+}
+
+function BusyLabel({ busy, label }: { busy: boolean; label: string }): ReactNode {
+  if (!busy) return <CommandLabel label={label} />;
+  return (
+    <span aria-busy="true" className="flex min-w-0 flex-1 items-center gap-2">
+      <Spinner />
+      <CommandLabel label={label} />
+    </span>
+  );
 }
 
 interface CommandSection {
@@ -516,6 +530,7 @@ function CommandGroup({
   const options = section.options.map(({ label, row }) => (
     <CommandOption
       active={row.id === activeId}
+      busy={row.kind === "offer" && row.busy === true}
       id={row.id}
       key={row.id}
       label={label}
@@ -778,22 +793,19 @@ function PaletteDialog({
   const fixedLine = nextStep(searchText, named);
   const newIssue = useNewIssueOffer({
     context: scope.context,
-    listed: showHits
-      ? results.flatMap((hit) =>
-          hit.owner.kind === "issue" && hit.owner.key !== undefined ? [hit.owner.key] : []
-        )
-      : [],
     login,
     offered: queryEnabled && !typedKey && canChange,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();
     },
+    onFiled: onClose,
     onPlan: (id) => {
       if (login === undefined) return;
       keepAtSide({ draft: "", earlier: [], id, login, place: scope.place, typed: "" });
       onClose();
     },
+    place: scope.place,
     project: scope.targets.project,
     words: searchText,
   });
@@ -1139,7 +1151,7 @@ function PaletteDialog({
       onSelect={(press) => selectRow(row, press)}
     >
       {row.step === undefined ? (
-        <CommandLabel label={row.label} />
+        <BusyLabel busy={row.busy === true} label={row.label} />
       ) : (
         <StepWords active={activeRow?.id === row.id} verb={row.step.verb} words={row.step.words} />
       )}
@@ -1266,7 +1278,7 @@ function PaletteDialog({
         <div
           aria-label="Search"
           aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
+          className={`pointer-events-auto flex h-full max-h-full w-full flex-col overflow-hidden rounded-b-lg border shadow-2xl md:h-auto md:max-w-180 md:rounded-lg ${card} ${borderDefault}`}
           ref={dialog.containerRef}
           role="dialog"
         >
@@ -1280,7 +1292,7 @@ function PaletteDialog({
               </Button>
             </div>
           ) : (
-            <runView.RunHead
+            <RunHead
               issue={changeBar.head.issue}
               onClose={onClose}
               onHistory={() => {
@@ -1517,7 +1529,10 @@ function PaletteDialog({
             className={`hidden shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-t px-3 py-2 text-xs ${listed ? "pointer-fine:flex" : ""} ${borderDefault} ${textMutedOnSurface}`}
             data-testid="search-keyboard-hints"
           >
-            {activeRow === undefined ? null : <Hint keys={["Enter"]} words={doingOf(activeRow)} />}
+            {activeRow === undefined ||
+            (activeRow.kind === "offer" && activeRow.busy === true) ? null : (
+              <Hint keys={["Enter"]} words={doingOf(activeRow)} />
+            )}
             {activeRow !== undefined && isPageRow(activeRow) ? (
               <Hint keys={[MOD_KEY_LABEL, "Enter"]} words="to open in a new tab" />
             ) : null}

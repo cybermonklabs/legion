@@ -160,6 +160,8 @@ func goingAPIOperations(
 		Of:            goingAPIServed(route.Going.Of),
 		Noun:          route.Going.Noun,
 		Row:           route.Going.Row,
+		Heading:       route.Going.Heading,
+		Count:         route.Going.Count,
 		Words:         route.Going.Words,
 		Example:       route.Going.Example,
 		Same:          goingAPIName(route.Going.Same),

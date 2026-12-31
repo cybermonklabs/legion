@@ -1,0 +1,251 @@
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, useLocation } from "react-router-dom";
+
+import { holdStreams } from "../../../__tests__/held-streams";
+import { api } from "../../../api/client";
+import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import type { ChangeRun } from "../plan-card/run-api";
+import { FilingNotice } from "./FilingNotice";
+import { keepFiling, keptFiling, resetFiling } from "./filing-store";
+
+const LOGIN = "ana@example.com";
+
+const WORDS = "the sextant rota is nowhere written down";
+
+const PLACE = {
+  context: {
+    block: "",
+    blocks: [],
+    issue: "DEMO-6",
+    issues: [],
+    path: "/issues/DEMO-6",
+    project: "DEMO",
+    selection: "",
+    session: "",
+  },
+  scope: undefined,
+};
+
+const filing = changePlan(
+  [
+    planRow(0, {
+      after: { title: "Write down the sextant rota" },
+      class: "create_plain",
+      created: "DEMO-31",
+      issue: undefined,
+      item: "DEMO",
+      state: "done",
+    }),
+  ],
+  { state: "done" }
+);
+
+const filed = changeRun({
+  issues: ["DEMO-31"],
+  line: "file",
+  plan: filing,
+  state: "done",
+  undoable: true,
+  words: WORDS,
+});
+
+let stop: (() => void) | undefined;
+
+let at = "/";
+
+afterEach(() => {
+  stop?.();
+  stop = undefined;
+  act(() => resetFiling());
+  jest.useRealTimers();
+});
+
+function Where(): null {
+  at = useLocation().pathname;
+  return null;
+}
+
+function show(run: ChangeRun, barOpen = false) {
+  const sent: { method: string; path: string; body: unknown }[] = [];
+  const spies = [
+    spyOn(api, "get").mockImplementation((() =>
+      Promise.resolve(structuredClone(run))) as unknown as typeof api.get),
+    spyOn(api, "send").mockImplementation(((request: {
+      readonly body: unknown;
+      readonly method: string;
+      readonly path: string;
+    }) => {
+      sent.push({ body: request.body, method: request.method, path: request.path });
+      if (request.path.endsWith("/reversal")) {
+        return Promise.resolve({
+          fields: [{ field: "issue", message: "closed", ok: true }],
+          state: "undone",
+        });
+      }
+      return Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+    }) as unknown as typeof api.send),
+  ];
+  const held = holdStreams();
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  act(() =>
+    keepFiling({
+      context: PLACE.context,
+      login: LOGIN,
+      place: PLACE,
+      project: "DEMO",
+      run: run.id,
+      words: WORDS,
+    })
+  );
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/DEMO-6"]}>
+      <QueryClientProvider client={queryClient}>
+        <Where />
+        <FilingNotice barOpen={barOpen} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  stop = () => {
+    for (const spy of spies) spy.mockRestore();
+    held.readStream.mockRestore();
+    view.unmount();
+    queryClient.clear();
+  };
+  return { reads: held.reads, sent };
+}
+
+async function notice(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = screen.getByTestId("going-filing");
+    expect(found.getAttribute("data-filing")).not.toBe("working");
+    return found;
+  });
+}
+
+test("once the issue is filed, the page's notice names it and offers Open and Undo, and says it once to a screen reader", async () => {
+  show(filed);
+  const shown = await notice();
+  expect(shown.getAttribute("data-filing")).toBe("filed");
+  expect(shown.textContent).toBe("Filed DEMO-31 “Write down the sextant rota”.OpenUndo");
+  expect(screen.getByRole("button", { name: "Open" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toBe(
+    "Filed DEMO-31 “Write down the sextant rota”."
+  );
+  expect(screen.getAllByRole("status")).toHaveLength(1);
+});
+
+test("a filing still at work shows Filing in its project with a spinner, and no button", async () => {
+  show(changeRun({ line: "file", state: "working", words: WORDS }));
+  const shown = await waitFor(() => screen.getByTestId("going-filing"));
+  expect(shown.getAttribute("data-filing")).toBe("working");
+  expect(shown.textContent).toBe("Filing in DEMO…");
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("the notice of a filed issue goes after 10 s, and stays while the pointer is on it", async () => {
+  show(filed);
+  const shown = await notice();
+  const user = userEvent.setup({ delay: null });
+  await user.hover(shown);
+  jest.useFakeTimers();
+  act(() => jest.advanceTimersByTime(12_000));
+  expect(screen.queryByTestId("going-filing")).not.toBeNull();
+  await user.unhover(shown);
+  act(() => jest.advanceTimersByTime(9_000));
+  expect(screen.queryByTestId("going-filing")).not.toBeNull();
+  act(() => jest.advanceTimersByTime(1_500));
+  expect(screen.queryByTestId("going-filing")).toBeNull();
+  expect(keptFiling()).toBeUndefined();
+});
+
+test("Undo in the notice closes the filed issue and says so", async () => {
+  const { sent } = show(filed);
+  await notice();
+  act(() => screen.getByRole("button", { name: "Undo" }).click());
+  await waitFor(() => {
+    expect(screen.getByTestId("going-filing").textContent).toBe(
+      "Filed DEMO-31 and closed it again."
+    );
+  });
+  expect(sent.map((one) => `${one.method} ${one.path}`)).toContain(
+    "PUT /api/v2/going-runs/run-1/reversal"
+  );
+});
+
+test("Open in the notice opens the filed issue, and the page did not move before it", async () => {
+  show(filed);
+  await notice();
+  expect(at).toBe("/issues/DEMO-6");
+  act(() => screen.getByRole("button", { name: "Open" }).click());
+  expect(at).toBe("/issues/DEMO-31");
+  expect(screen.queryByTestId("going-filing")).toBeNull();
+});
+
+test("no notice shows while the bar is open", async () => {
+  show(filed, true);
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(screen.queryByTestId("going-filing")).toBeNull();
+});
+
+test("what the run left out of the filed issue is part of the notice", async () => {
+  const { reads } = show(filed);
+  await notice();
+  const stream = await waitFor(() => {
+    const found = reads.find((one) => one.path === "/api/v2/going-runs/run-1/events");
+    expect(found).toBeDefined();
+    return found;
+  });
+  await act(async () => {
+    stream?.give(
+      `id: 1\nevent: call\ndata: ${JSON.stringify({ label: "Left out: the spec of DEMO-31" })}\n\n`
+    );
+    await new Promise((settled) => setTimeout(settled, 20));
+  });
+  await waitFor(() => {
+    expect(screen.getByTestId("going-filing").textContent).toContain(
+      "Filed DEMO-31 “Write down the sextant rota”. Left out: the spec of DEMO-31"
+    );
+  });
+});
+
+test("a filing that filed nothing says why and offers Try again, which files the words again", async () => {
+  const refused = "possible duplicate of DEMO-7";
+  const { sent } = show(
+    changeRun({
+      line: "file",
+      plan: changePlan(
+        [
+          planRow(0, {
+            after: { title: "Write down the sextant rota" },
+            class: "create_plain",
+            issue: undefined,
+            item: "DEMO",
+            reason: refused,
+            state: "failed",
+          }),
+        ],
+        { state: "done" }
+      ),
+      state: "failed",
+      words: WORDS,
+    })
+  );
+  const shown = await notice();
+  expect(shown.getAttribute("data-filing")).toBe("failed");
+  expect(shown.textContent).toContain(`Dispatch filed no issue: ${refused}`);
+  act(() => screen.getByRole("button", { name: "Try again" }).click());
+  await waitFor(() => {
+    expect(sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(1);
+  });
+  expect(sent.find((one) => one.path === "/api/v2/going-runs")?.body).toMatchObject({
+    kind: "new_issue",
+    line: "file",
+    words: WORDS,
+  });
+});

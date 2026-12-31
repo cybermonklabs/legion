@@ -124,10 +124,48 @@ func (f *fakeWire) Frames(_ context.Context, request agentwire.FramesRequest) (a
 
 func (f *fakeWire) Call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
 	f.record(event{call: &request})
+	answer, err := agentwire.CallAnswer{Status: 200}, error(nil)
 	if f.answer != nil {
-		return f.answer(ctx, request)
+		answer, err = f.answer(ctx, request)
 	}
-	return agentwire.CallAnswer{Status: 200}, nil
+	if request.Kind == agentwire.KindDecision && request.Decision != nil && err == nil && answer.Decision != nil && answer.Decision.Fault == "" {
+		decisionsAsked.note(f, request)
+	}
+	return answer, err
+}
+
+type askedDecisions struct {
+	mu      sync.Mutex
+	asked   map[string]bool
+	repeats []string
+}
+
+var decisionsAsked askedDecisions
+
+func (a *askedDecisions) note(wire *fakeWire, request agentwire.CallRequest) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.asked == nil {
+		a.asked = map[string]bool{}
+	}
+	for id, question := range request.Decision.Questions {
+		asked, err := json.Marshal(question)
+		if err != nil {
+			a.repeats = append(a.repeats, fmt.Sprintf("run %s: %s cannot be read: %v", request.Run, id, err))
+			continue
+		}
+		key := fmt.Sprintf("%p\x00%s\x00%s\x00%s\x00%s", wire, request.Run, id, request.Decision.State, asked)
+		if a.asked[key] {
+			a.repeats = append(a.repeats, fmt.Sprintf("run %s asked %s again against the same state %s", request.Run, id, request.Decision.State))
+		}
+		a.asked[key] = true
+	}
+}
+
+func (a *askedDecisions) twice() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.repeats)
 }
 
 func (f *fakeWire) End(_ context.Context, request agentwire.EndRequest) error {

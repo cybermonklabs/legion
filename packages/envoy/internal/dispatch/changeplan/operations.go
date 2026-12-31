@@ -42,7 +42,9 @@ const writesNothing = "No write. The words name or describe something to find or
 
 const writeRules = "A message, a request or work for an AI agent session, which words often name by its role on an issue, " +
 	"such as its architect, planner or tester, is a message on the issue that the session works on; a message to the " +
-	"session itself is only for a session that works on no issue. A comment, a reply or feedback on one of an issue's " +
+	"session itself is only for a session that works on no issue. Words that ask an agent session to do something, such " +
+	"as to review, check or rerun what is on the page, are a message to it; a review of a document is only the person's " +
+	"own verdict on it. A comment, a reply or feedback on one of an issue's " +
 	"documents (its spec, plan, design or notes), or a reply on one of its asks that does not answer the ask, is a comment " +
 	"on that issue; only a project's own documents take comments of their own. A change of what a document says, also a " +
 	"suggested one, is a change of the text of a document. Words that ask to file, add or log a bug, a task, an idea, a " +
