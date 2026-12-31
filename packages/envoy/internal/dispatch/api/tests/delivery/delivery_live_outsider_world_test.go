@@ -407,7 +407,7 @@ func (world *outsiderViewWorld) openWithToken(t *testing.T, who, session string,
 	caller := testserver.NewBrokerCaller(t)
 	answer := form(caller.Jkt)
 	answer.Session, answer.Person, answer.Projects = session, listedMember, []string{"HUB"}
-	token := "the-token-of-" + session
+	token := "the-token-of-" + session + "-" + caller.Jkt
 	world.broker.Says(token, answer)
 	return world.open(t, who, apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/ws/live", token, nil)))
 }
