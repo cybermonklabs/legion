@@ -135,6 +135,7 @@ import {
 } from "./issue-page-threads";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, test } from "./test";
 import {
   type ApiRequest,
@@ -2521,6 +2522,7 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     const second = await alice.newPage();
     await second.setViewportSize({ height: 900, width: 1440 });
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
