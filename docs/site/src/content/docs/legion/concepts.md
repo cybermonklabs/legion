@@ -286,8 +286,9 @@ The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue with an
-unfinished `blocked_by` dependency, or whose own first phase waits on an open child, holds no
-admission slot.
+unfinished `blocked_by` dependency holds no admission slot. Where Dispatch has no v2 workflow route,
+or where the daemon has no task admission, a started issue whose own first phase waits on an open
+child holds no admission slot either.
 The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.
@@ -313,9 +314,12 @@ an unfinished `blocked_by` dependency in any project, or an open child the daemo
 into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.
-A parent whose phases started and that an open child holds is different: its phase stops, and it
-waits in `awaiting_children` with no slot and in no line until no child under it is open, as
-"The children do the work first" above says.
+A parent whose phases started and that an open child holds is different where Dispatch has no v2
+workflow route, or where the daemon has no task admission: its phase stops, and it waits in
+`awaiting_children` with no slot and in no line until no child under it is open.
+On the v2 route an open child makes no wait for the whole parent. A parent that holds a slot keeps
+it and stays in its phase while its other tasks wait for its children. A parent that holds no slot
+takes none while none of its tasks is ready.
 
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
