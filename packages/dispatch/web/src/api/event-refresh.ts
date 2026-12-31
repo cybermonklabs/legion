@@ -176,10 +176,15 @@ function contentTargets(
 
 function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
   return [
-    ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
-    ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
-    ...(client?.getQueryData<ArtifactV2[]>(["artifacts", issue]) ?? []),
-  ].map((document) => document.id);
+    ...new Set(
+      [
+        ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+        ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
+        ...(client?.getQueryData<ArtifactV2[]>(["artifacts", issue]) ?? []),
+      ].map((document) => document.id)
+    ),
+  ];
 }
 
 function payloadValue(event: DispatchEvent, key: string): unknown {

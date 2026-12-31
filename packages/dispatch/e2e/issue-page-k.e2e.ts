@@ -474,9 +474,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
       Math.abs(box.y - (await boxOf(column, "the issue's column")).y - 22),
       "the view's box is not 22 px under the view row at 1440 px"
     ).toBeLessThanOrEqual(1);
-    await expect(planBody(page), "the view's box does not keep 120 px under the chart").toHaveCSS(
+    await expect(planBody(page), "the view's box does not keep 32 px under the chart").toHaveCSS(
       "margin-bottom",
-      "120px"
+      "32px"
     );
     await expectPlainView(page, "the chart");
 
@@ -551,9 +551,9 @@ test("the Plan filter draws the tasks as ordered steps @phone", async ({ browser
     ).toBeLessThanOrEqual(
       (await boxOf(tree(page).locator("[data-node-row]").first(), "the first step")).y + 1
     );
-    await expect(planBody(page), "the view's box does not keep 120 px under the steps").toHaveCSS(
+    await expect(planBody(page), "the view's box does not keep 32 px under the steps").toHaveCSS(
       "margin-bottom",
-      "120px"
+      "32px"
     );
     await expectPlainView(page, "the steps");
 

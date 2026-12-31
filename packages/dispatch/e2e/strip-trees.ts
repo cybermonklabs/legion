@@ -2,7 +2,7 @@ import type { BrowserContext, Page } from "@playwright/test";
 
 export async function serveWithoutDisplayTrees(target: BrowserContext | Page): Promise<void> {
   await target.route(
-    ({ pathname }) => /^\/api\/v[12]\//.test(pathname),
+    (url) => /^\/api\/v[12]\//.test(url.pathname),
     async (route) => {
       const response = await route.fetch();
       const body = (await response.text()).replaceAll(/"[a-z_]+_tree":/g, '"dropped_tree":');

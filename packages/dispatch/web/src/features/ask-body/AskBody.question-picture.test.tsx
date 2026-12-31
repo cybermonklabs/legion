@@ -3,6 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the `error` event below is a picture failing to load, which user-event has no form for.
 import { fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ReactNode } from "react";
 
 import { pictureReads } from "../../__tests__/document-rows";
@@ -16,12 +17,18 @@ import { Body, bodyOf, openAsk } from "./ask-body-fixture";
 
 beforeAll(warmMarkdownRenderer);
 
+const testWindow = window as unknown as HappyDOMWindow;
+let pageBefore = "about:blank";
+
 beforeEach(() => {
+  pageBefore = window.location.href;
   answerRequests(...pictureReads("rollout-png"));
 });
 
 afterEach(() => {
   for (const dialog of document.querySelectorAll("dialog")) dialog.remove();
+  // A press on a link moves the test window, and a read goes to the origin the window is at.
+  testWindow.happyDOM.setURL(pageBefore);
 });
 
 const WEB_PICTURE = "https://ci.example.test/flip-rate.png";
