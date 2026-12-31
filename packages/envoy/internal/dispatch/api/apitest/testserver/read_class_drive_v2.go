@@ -109,6 +109,7 @@ func init() {
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/issues/{key}/ask-threads", "/issues/$issue/ask-threads", `\bfrom\s+comments\s+c\s+where\s+c\.ask_id\s*=\s*a\.id\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
@@ -147,10 +148,10 @@ func init() {
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
 	referencedBy := "?to=$issueRef&surface=header&kind=mentions,child_of,attached_to&node_kind=artifact,block,issue,comment&session=$session"
+	read("/reference-rows", "/reference-rows"+referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`)
+	read("/reference-row-count", "/reference-row-count"+referencedBy,
+		`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+where\b`)
 	for _, both := range []struct{ pattern, target, sql string }{
-		{"/reference-rows", "/reference-rows" + referencedBy, `\)\s+as\s+c\s+\(kind,\s*from_kind,\s*from_id,\s*created_at,\s*ref_key\)`},
-		{"/reference-row-count", "/reference-row-count" + referencedBy,
-			`\bselect\s+count\(\*\)\s+from\s+\(.*\bfrom\s+graph_edges\s+g\b.*\)\s+as\s+e\s+where\b`},
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/definitions/{id}/stream", "/definitions/$definition/stream", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},

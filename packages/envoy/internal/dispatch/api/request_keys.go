@@ -126,6 +126,10 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			handler(w, r)
 			return
 		}
+		if _, err := s.ReadyPool(); err != nil {
+			s.RefuseKeyed(w, r, route, err, nil)
+			return
+		}
 		if prepared == nil {
 			var ready bool
 			r, prepared, ready = s.prepareKeyedBody(w, r, &mounted, wildcards, route, key, nil)
@@ -1108,14 +1112,13 @@ func (r *answerReader) scalar(kind jsontext.Kind) (string, error) {
 	return token.String(), nil
 }
 
-func (r *answerReader) list() ([]int64, error) {
+func (r *answerReader) list() (numbers []int64, err error) {
 	if r.decoder.PeekKind() != '[' {
 		return nil, r.value()
 	}
 	if _, err := r.decoder.ReadToken(); err != nil {
 		return nil, err
 	}
-	var numbers []int64
 	for kind := r.decoder.PeekKind(); kind != ']'; kind = r.decoder.PeekKind() {
 		if kind != '{' {
 			if err := r.value(); err != nil {
@@ -1123,25 +1126,25 @@ func (r *answerReader) list() ([]int64, error) {
 			}
 			continue
 		}
-		text, err := r.object()
+		number, err := r.object()
 		if err != nil {
 			return nil, err
 		}
-		if number, err := strconv.ParseInt(text, 10, 64); err == nil {
-			numbers = append(numbers, number)
+		if parsed, err := strconv.ParseInt(number, 10, 64); err == nil {
+			numbers = append(numbers, parsed)
 		}
 	}
-	_, err := r.decoder.ReadToken()
+	_, err = r.decoder.ReadToken()
 	return numbers, err
 }
 
-func (r *answerReader) object() (string, error) {
+func (r *answerReader) object() (number string, err error) {
 	if _, err := r.decoder.ReadToken(); err != nil {
 		return "", err
 	}
-	var id, messageID, number string
+	var id, messageID string
 	var versions []int64
-	var nested map[string]heldSpan
+	var heldUnder map[string]heldSpan
 	carriesBody := false
 	for r.decoder.PeekKind() == '"' {
 		token, err := r.decoder.ReadToken()
@@ -1149,9 +1152,9 @@ func (r *answerReader) object() (string, error) {
 			return "", err
 		}
 		name := token.String()
-		if replaced, repeated := nested[name]; repeated {
+		if replaced, repeated := heldUnder[name]; repeated {
 			clear(r.held[replaced.from:replaced.to])
-			delete(nested, name)
+			delete(heldUnder, name)
 		}
 		from := len(r.held)
 		switch name {
@@ -1171,10 +1174,10 @@ func (r *answerReader) object() (string, error) {
 			return "", err
 		}
 		if len(r.held) > from {
-			if nested == nil {
-				nested = map[string]heldSpan{}
+			if heldUnder == nil {
+				heldUnder = map[string]heldSpan{}
 			}
-			nested[name] = heldSpan{from: from, to: len(r.held)}
+			heldUnder[name] = heldSpan{from: from, to: len(r.held)}
 		}
 	}
 	if _, err := r.decoder.ReadToken(); err != nil {
