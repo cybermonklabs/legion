@@ -108,17 +108,16 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
-// decoder reads (apiRoute.decoded) declares no as_of, since /api/v2 stands at main's freeze
-// (dispatch://INFRA-4071/spec R2), but the one that answers it (GET /api/v2/me/inbox, decision 18 of
-// dispatch://INFRA-1152/artifact/plan-md): it answers as_of 400 QUERY_KEY_UNKNOWN, as it answers
-// every key it does not declare, and a query that does not decode 400 INVALID_QUERY, and its
-// handler never runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
-// to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
-// records the person it resolves, a write, and the cut decorator refuses every write under a cut, so a row
-// whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
-// resolved the caller before the as_of gate put the cut on the context. Each row is counted once
-// its assertions have run, and the count is held to the rows the registered server mounts at both
-// versions, so a walk that skipped a row fails.
+// decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
+// 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
+// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
+// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
+// runs its handler with no cut. The test identity records the person it resolves, a write, and the
+// cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
+// (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
+// as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
+// count is held to the rows the registered server mounts at both versions, so a walk that skipped a
+// row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)

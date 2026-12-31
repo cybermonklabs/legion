@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -50,7 +51,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := apiissues.IssueReadV2{Issue: parts.Issue, PullRequest: parts.PullRequest, ConversationNodes: parts.ConversationNodes}
 	if readsArtifacts {
-		if answer.Artifacts, err = s.ArtifactRowsV2(r.Context(), r, parts.Artifacts, parts.Heads, core.ArtifactV2Include{}); err != nil {
+		if answer.Artifacts, err = s.ArtifactRowsV2(r.Context(), r, parts.Artifacts, parts.Heads, core.ArtifactV2Include{}, asof.ElementsOf("/artifacts")); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

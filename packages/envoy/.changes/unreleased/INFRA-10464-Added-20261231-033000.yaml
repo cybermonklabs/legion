@@ -1,0 +1,23 @@
+kind: Added
+body: |-
+  Three `/api/v2` routes answer a past time, as their `/api/v1` routes do: `GET /api/v2/artifacts/{id}`,
+  `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`. Each takes `as_of`,
+  an RFC 3339 time with an offset, and each answers a read-only token that carries a cut as of that
+  cut. The answer names the time in `Dispatch-As-Of`, and in `Dispatch-As-Of-Absent` each member that
+  the records of that time do not give. Before, these routes refused `as_of` with
+  `400 QUERY_KEY_UNKNOWN` and such a token with `403 AS_OF_TOKEN_NOT_SERVED`.
+
+  At a past time the two lists refuse `include=text` with `400 AS_OF_NOT_SERVED`, and the project's
+  list refuses `issue=<key>` and `reference` too. With `include=text` or `include=blocks`, a document
+  whose newest version at that time stores nothing is `500 FILE_MISSING`, or
+  `503 FILE_STORE_UNCONFIGURED` where no file store is configured.
+
+  In the `/api/v2` OpenAPI document, `id`, `token` and `references` of `ArtifactBlock`, and `id` of
+  `BlockTableRow` and `BlockTableCell`, are no longer required, since an answer at a past time can
+  leave them out. An answer at the present still holds them.
+
+  A read-only token that carries a cut reads `GET /api/v2/me/inbox` as of its cut also when its
+  request repeats `as_of` or sends one that does not decode. Before, that was `400 INVALID_QUERY`.
+time: 2026-12-31T03:30:00Z
+custom:
+  Issue: INFRA-10464

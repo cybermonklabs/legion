@@ -1,6 +1,7 @@
 package documents
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -67,10 +69,12 @@ const artifactChangesText = "both versions read " +
 	"order."
 
 type artifactReadV2Query struct {
-	Include []string `query:"include,comma" enum:"text,blocks"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"text,blocks"`
 }
 
 type artifactListV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Slug           string   `query:"slug"`
 	IncludeDeleted bool     `query:"include_deleted"`
@@ -78,6 +82,7 @@ type artifactListV2Query struct {
 }
 
 type projectArtifactsV2Query struct {
+	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
 	Issue          core.QueryFilter[string] `query:"issue"`
 	Slug           string                   `query:"slug"`
@@ -119,6 +124,11 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	s.AnswerArtifactList(w, r, list, query.PageQuery, nil)
 }
 
+func refuseListTextAtCut(ctx context.Context, include []string) error {
+	return apiform.RefuseFormAtCut(ctx, slices.Contains(include, "text"), "include=text",
+		"a list at a past time answers no document's text, and GET /api/v2/artifacts/{id} answers one document's")
+}
+
 func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[artifactListV2Query](r)
 	var shape core.ReadShape
@@ -127,6 +137,9 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include)) {
+		return
+	}
 	key := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, key) {
 		return
@@ -150,6 +163,13 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	shape.Given("slug", query.Slug != "")
 	shape.Page(query.PageQuery)
 	core.NoteReadShape(r.Context(), shape)
+	if core.RefuseAtCut(w, r, refuseListTextAtCut(r.Context(), query.Include),
+		apiform.RefuseFormAtCut(r.Context(), query.Issue.Set && !query.Issue.None, "issue=<key>",
+			"a project's list at a past time keeps no one issue's documents, and GET /api/v2/issues/{key}/artifacts lists them"),
+		apiform.RefuseFormAtCut(r.Context(), query.Reference != nil, "reference",
+			"a project's list at a past time looks no reference up, and slug finds a document by its slug or its file name")) {
+		return
+	}
 	key := r.PathValue("key")
 	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, key); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -197,12 +217,12 @@ func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, core.ArtifactIncludeOf(include))
+	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, core.ArtifactIncludeOf(include))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows[0])
+	core.WriteJSON(w, http.StatusOK, row)
 }
 
 func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -220,12 +240,12 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.ArtifactRowsV2(r.Context(), r, []model.Artifact{renamed}, heads, core.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, core.ArtifactV2Include{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows[0])
+	core.WriteJSON(w, http.StatusOK, row)
 }
 
 type ApprovalRequestV2 struct {

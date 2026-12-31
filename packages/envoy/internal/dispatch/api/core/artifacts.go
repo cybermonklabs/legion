@@ -1221,16 +1221,7 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); atCut {
-		blocks, err := s.artifactBlocksAtTheCut(r.Context(), artifact.ID)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		WriteJSON(w, http.StatusOK, blocks)
-		return
-	}
-	blocks, err := s.documentBlocks(r.Context(), artifact.ID)
+	blocks, err := s.documentBlocks(r.Context(), artifact.ID, "")
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1238,7 +1229,10 @@ func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, blocks)
 }
 
-func (s *Server) documentBlocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error) {
+func (s *Server) documentBlocks(ctx context.Context, artifactID, place string) ([]model.ArtifactBlock, error) {
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		return s.artifactBlocksAtTheCut(ctx, artifactID, place)
+	}
 	blocks, err := s.Deps.Docs.Blocks(ctx, artifactID)
 	if err != nil {
 		return nil, err

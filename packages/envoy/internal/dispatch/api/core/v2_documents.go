@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,7 +161,18 @@ func NewArtifactV2(ctx context.Context, artifact model.Artifact, head ArtifactHe
 	return row
 }
 
-func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include) ([]ArtifactV2, error) {
+// ArtifactRowV2 is ArtifactRowsV2 for the one artifact that is the whole answer.
+func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include) (ArtifactV2, error) {
+	rows, err := s.ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
+	if err != nil {
+		return ArtifactV2{}, err
+	}
+	return rows[0], nil
+}
+
+// ArtifactRowsV2 reads artifacts as /api/v2 shows them. A read at a past time names what it leaves
+// out of a row by the row's JSON pointer in the answer, which at gives.
+func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]ArtifactHead, include ArtifactV2Include, at func(index int) string) ([]ArtifactV2, error) {
 	rows := make([]ArtifactV2, len(artifacts))
 	var textRows []int
 	var ids []string
@@ -171,6 +183,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	for index := range artifacts {
 		row := &rows[index]
 		*row = NewArtifactV2(ctx, artifacts[index], heads[artifacts[index].ID])
+		ApprovalAtTheCut(ctx, artifacts[index].Approval, at(index))
 		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
@@ -179,7 +192,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			textRows = append(textRows, index)
 			ids = append(ids, row.ID)
 		case include.blocks:
-			blocks, err := s.documentBlocks(ctx, row.ID)
+			blocks, err := s.documentBlocks(ctx, row.ID, at(index)+"/blocks")
 			if err != nil {
 				return nil, err
 			}
@@ -270,7 +283,7 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	items, err := s.ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include))
+	items, err := s.ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -339,11 +352,11 @@ func (s *Server) uploadRowV2(ctx context.Context, q Queryer, r *http.Request, ar
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, ArtifactV2Include{})
 	if err != nil {
 		return nil, err
 	}
-	return ArtifactUploadV2{Artifact: rows[0], Version: version}, nil
+	return ArtifactUploadV2{Artifact: row, Version: version}, nil
 }
 
 type ArtifactUploadV2 struct {
