@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Icon } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -100,7 +100,7 @@ export function DoneControl({ done, onPress }: { done: boolean; onPress: () => v
       onClick={onPress}
       type="button"
     >
-      <span aria-hidden="true">☑</span>
+      <Icon name="check-box" />
       {DONE_WORDS.name}
     </button>
   );
@@ -186,8 +186,8 @@ function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }
         type="button"
       >
         {agreed ? (
-          <span aria-hidden="true" className={linkText}>
-            ✓
+          <span className={linkText}>
+            <Icon name="check" />
           </span>
         ) : null}
         {agreed ? DONE_WORDS.agreed : DONE_WORDS.agree}

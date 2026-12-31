@@ -3,6 +3,7 @@ import {
   decideDelivery,
   digestOfWords,
   type HandledIdentity,
+  HandledIdentitySchema,
   heldAs,
   mayRepeat,
   type PersonIdentity,
@@ -23,6 +24,14 @@ import { REPEAT_CASES } from "./repeat-cases";
 
 const repeatsForGood = (held: HandledIdentity, next: HandledIdentity): boolean =>
   repeats(heldAs(held, T0), next, T0 + 73 * HOUR);
+
+test("an identity takes no field under a wrong name, and a record keeps the fields of a later build", () => {
+  // @ts-expect-error Code that builds an identity gives only the fields that it names.
+  const mail: HandledIdentity = { sessionId: "recipient-a", source: "agent", words: "plain" };
+  // @ts-expect-error Code that builds a person's identity gives only the fields that it names.
+  const person: PersonIdentity = { ...PERSON.person, editedAt: "2026-12-27T12:01:00Z" };
+  expect(HandledIdentitySchema.parse({ ...mail, person })).toEqual({ ...mail, person });
+});
 
 describe("source-bound handled identities", () => {
   test("keeps source sender words and unrelated content-grouping events distinct", () => {
@@ -301,5 +310,17 @@ describe("a second copy of a message on record", () => {
     );
     expect(decideDelivery(both, silent, undefined, T0).kind).toBe("handled");
     expect(decideDelivery(both, quiet, undefined, T0).kind).toBe("handled");
+  });
+
+  test("a copy that another session had hides no copy that this session would show", () => {
+    const post = { sessionId: BINDING.sessionId, source: "dispatch", eventId: "event-post" };
+    const passed = { kind: "passed-over", shown: false, reason: "another session had it" } as const;
+    const after = (heldElsewhere: true | undefined) =>
+      found(projectRecords(BINDING, [completion(post, { ...passed, heldElsewhere })]));
+    expect(decideDelivery(after(undefined), post, undefined, T0).kind).toBe("handled");
+    expect(decideDelivery(after(true), post, undefined, T0).kind).toBe("unseen");
+    expect(decideDelivery(after(true), { ...post, silent: true }, undefined, T0).kind).toBe(
+      "handled"
+    );
   });
 });

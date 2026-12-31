@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -163,6 +164,35 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 	if got := fake.requests.Load(); got != requests {
 		t.Errorf("the events made %d requests to GitHub, want none", got-requests)
+	}
+}
+
+func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) {
+	t.Parallel()
+	for format, digits := range map[string]int{"SHA-1": 40, "SHA-256": 64} {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			r, _, in := windowRepairTestRig(t)
+			body := windowPushBody(strings.Repeat("4", digits), strings.Repeat("0", digits))
+			body["ref"], body["deleted"], body["head_commit"], body["commits"] = "refs/heads/release", true, nil, []any{}
+			input := contracts.GithubEnvelopeInput{Event: "push", Delivery: "delivery-delete", Body: body, EventID: "event-delete", TraceID: "trace-delete"}
+			marker := contracts.GithubBodyMarker(contracts.GithubEnvelope(input), input, 2<<20, "past max_payload")
+			if head := marker.GithubBodyOmitted.HeadSha; head != "" {
+				t.Errorf("the marker of the deletion names head %q, want none", head)
+			}
+			if _, err := in.route(t.Context(), nil, &marker); err != nil {
+				t.Fatalf("route the marker: %v", err)
+			}
+			var moved string
+			if err := r.pool.QueryRow(t.Context(), `
+				select coalesce(string_agg(base_ref || ' uncertain=' || uncertain::text, ', ' order by base_ref), '')
+				from merge_window_base_force_pushes where repo = 'acme/widgets'`).Scan(&moved); err != nil {
+				t.Fatal(err)
+			}
+			if moved != "release uncertain=true" {
+				t.Errorf("bases marked as moved = %q, want release alone, uncertain since a marker carries no force flag", moved)
+			}
+		})
 	}
 }
 

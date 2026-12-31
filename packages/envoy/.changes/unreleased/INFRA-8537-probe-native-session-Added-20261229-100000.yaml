@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  With `ENVOY_PROBE_NATIVE_SESSION_ID`, the delivery probe also holds a session on the native path, by
+  the sign-in and the rights of an agent's session. It serves since when that session has no standing
+  heartbeat (`envoy_probe_native_heartbeat_missing_since_timestamp_seconds`), and the alert rule
+  `envoy_probe_native_heartbeat_unanswered` fires within 110 seconds of the first heartbeat that the
+  read service does not answer. A session that the broker does not offer the path raises no alert, and
+  what becomes of it changes nothing of the probe's two sends. Unset, the probe holds no such session
+  and serves no series of it.
+time: 2026-12-29T10:00:00Z
+custom:
+  Issue: INFRA-8537
