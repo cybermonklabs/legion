@@ -80,7 +80,8 @@ type Problem struct {
 	Reason string
 }
 
-// String is the problem as "field: reason".
+// String is the problem as "field: reason", the issue form of the envoy.json fixture set, in which
+// a problem of the whole file reads ": reason".
 func (p Problem) String() string { return p.Field + ": " + p.Reason }
 
 // FileError is a refused envoy.json, with every problem found.
@@ -92,7 +93,11 @@ type FileError struct {
 func (e *FileError) Error() string {
 	problems := make([]string, len(e.Problems))
 	for i, p := range e.Problems {
-		problems[i] = p.String()
+		if p.Field == "" {
+			problems[i] = p.Reason
+		} else {
+			problems[i] = p.String()
+		}
 	}
 	return e.Path + ": " + strings.Join(problems, "; ")
 }
