@@ -19,6 +19,8 @@ import {
   dangerText,
   linkHoverText,
   linkText,
+  pressClearance,
+  pressClearanceAbove,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { SCHEMA_REFUSAL_DELAYS_MS } from "../doc/connection";
@@ -203,7 +205,9 @@ function KeptEditEntry({
           {refusal}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div
+        className={`flex flex-wrap items-center justify-end gap-2 pr-1 ${pressClearance} ${pressClearanceAbove}`}
+      >
         {insertsText ? (
           <>
             <p
