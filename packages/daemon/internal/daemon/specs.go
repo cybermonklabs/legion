@@ -58,6 +58,7 @@ type specs struct {
 	knownIdentity           func(app appauth.AppRole) (runtime.GitIdentity, bool)
 	log                     *slog.Logger
 	repository              func(ctx context.Context, issue string) (launchRepository, error)
+	currentRepository       func(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository
 	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string

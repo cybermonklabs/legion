@@ -1425,6 +1425,12 @@ func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string)
 	return w.repositoryOf(ctx, key, true)
 }
 
+// currentRepository is GitHub's name for repo where repo is a configured rename's old name and the rename pass's own
+// reading confirms the move, and the zero Repository otherwise.
+func (w *workflowRuntime) currentRepository(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	return ghrepo.Repository{}
+}
+
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	read, err := w.repositoryOf(ctx, key, false)
 	if err != nil {

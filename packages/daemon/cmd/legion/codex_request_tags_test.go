@@ -116,7 +116,9 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 			t.Errorf("a resumed launch sent x-litellm-tags %q, want %q", got, want)
 		}
 	}
-	untagged := runtime.SpawnSpec{Generation: 3, Issue: "INFRA-4045", Repository: repository}
+	// A launch that opens a new session names its generation as the claim's fresh one, as the daemon's does; the
+	// bridge refuses a fresh launch while an earlier generation of the claim holds native data.
+	untagged := runtime.SpawnSpec{Generation: 3, CodexFreshGeneration: 3, Issue: "INFRA-4045", Repository: repository}
 	for _, got := range turn("untagged", worker(ctx, untagged, runtime.CodexTagsVariable+"=legion-project:FORGED")) {
 		if len(got) != 0 {
 			t.Errorf("a launch with no tag command sent x-litellm-tags %q, want none", got)
@@ -128,7 +130,8 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 		{`printf 'legion-issue:A-1\nlegion-project:FORGED'`, "The gateway tag command " + runtime.CodexTagsCommandVariable + " printed a control character"},
 	} {
 		refused, stop := context.WithTimeout(ctx, 10*time.Second)
-		spec := runtime.SpawnSpec{Generation: uint64(4 + index), Issue: "INFRA-4045", Repository: repository}
+		generation := uint64(4 + index)
+		spec := runtime.SpawnSpec{Generation: generation, CodexFreshGeneration: generation, Issue: "INFRA-4045", Repository: repository}
 		output, err := worker(refused, spec, runtime.CodexTagsCommandVariable+"="+tc.command).CombinedOutput()
 		stop()
 		if err == nil || !strings.Contains(string(output), tc.want) {

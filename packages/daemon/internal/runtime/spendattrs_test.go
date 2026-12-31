@@ -198,8 +198,23 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 			"a worker of an issue in a repository and an arm, which the arms still end", "",
 			SpawnSpec{Issue: issue, Role: claim.RoleTester, Repository: ghrepo.MustParse("Acme_Corp/widgets.go"),
 				Variants: []Variant{{Experiment: "memory", Name: "none"}}},
-			issuePair + ",legion.role=tester,legion.repository=Acme_Corp%2Fwidgets.go,legion.arms=memory%3Anone",
-			map[string]string{"legion.issue": issue, "legion.role": "tester", "legion.repository": "Acme_Corp/widgets.go", "legion.arms": "memory:none"},
+			issuePair + ",legion.role=tester,legion.repository=acme_corp%2Fwidgets.go,legion.arms=memory%3Anone",
+			map[string]string{"legion.issue": issue, "legion.role": "tester", "legion.repository": "acme_corp/widgets.go", "legion.arms": "memory:none"},
+		},
+		{
+			// An issue's record holds GitHub's spelling and a task's placement Dispatch's lower case: one repository
+			// is one value.
+			"a worker of a repository GitHub spells with capitals", "",
+			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse("Acme/Widgets")},
+			launchOnly + ",legion.repository=acme%2Fwidgets",
+			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.repository": "acme/widgets"},
+		},
+		{
+			"a worker whose repository a rename moved, which names GitHub's current name", "",
+			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse("sjawhar/legion"),
+				CurrentRepository: ghrepo.MustParse("CyberMonkLabs/Legion")},
+			launchOnly + ",legion.repository=cybermonklabs%2Flegion",
+			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.repository": "cybermonklabs/legion"},
 		},
 		{
 			"an operator value that already names the repository", "legion.repository=old/name," + live,
@@ -210,8 +225,8 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 		{
 			"the longest repository GitHub allows", "",
 			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse(longestRepository)},
-			launchOnly + ",legion.repository=" + strings.Replace(longestRepository, "/", "%2F", 1),
-			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.repository": longestRepository},
+			launchOnly + ",legion.repository=" + strings.Replace(strings.ToLower(longestRepository), "/", "%2F", 1),
+			map[string]string{"legion.issue": issue, "legion.role": "implementer", "legion.repository": strings.ToLower(longestRepository)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,7 +281,7 @@ func TestSpendAttributesRefusalAppliesTheDetectorsOwnRules(t *testing.T) {
 		{"a member naming legion.issue", "acme.project=legion,legion.issue=SHOP-1", `its member "legion.issue=SHOP-1" names legion.issue, which the runtime writes into every launch itself`},
 		{"a member naming legion.role, percent-encoded", "legion%2Erole=tester", `its member "legion%2Erole=tester" names legion.role, which the runtime writes into every launch itself`},
 		{"a member naming legion.arms", "acme.project=legion,legion.arms=memory%3Anone", `its member "legion.arms=memory%3Anone" names legion.arms, which the runtime writes into every launch that runs in an experiment's arm`},
-		{"a member naming legion.repository", "acme.project=legion,legion.repository=acme%2Fwidgets", `its member "legion.repository=acme%2Fwidgets" names legion.repository, which the runtime writes into every launch that works in an issue's repository`},
+		{"a member naming legion.repository", "acme.project=legion,legion.repository=acme%2Fwidgets", `its member "legion.repository=acme%2Fwidgets" names legion.repository, which the runtime writes into every launch that works in a repository`},
 		{"a member of U+0085 alone, which the detector keeps and throws on",
 			"acme.project=legion,\u0085",
 			fmt.Sprintf("its member %q does not split on = into exactly one key and one value", "\u0085")},
