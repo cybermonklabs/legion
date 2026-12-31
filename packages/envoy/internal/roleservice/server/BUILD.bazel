@@ -55,6 +55,7 @@ go_test(
         "plain_cases_test.go",
         "rig_test.go",
         "send_test.go",
+        "sign_in_again_test.go",
         "sender_test.go",
         "server_test.go",
     ],
