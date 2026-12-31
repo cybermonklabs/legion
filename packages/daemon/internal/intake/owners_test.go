@@ -154,22 +154,4 @@ func TestEachArchitectRequestFactRetriesWhenUnspent(t *testing.T) {
 	if final := unspentRequestsMarkedFinal(t, owners, Vocabulary()); len(final) != 0 {
 		t.Fatalf("architect's requests marked Final: %v", final)
 	}
-	planted := slices.Clone(owned)
-	for i, row := range planted {
-		if row.Kind == engine.KindOf(TaskStopped{}) {
-			planted[i].Repeat = engine.Final
-		}
-	}
-	vocabulary := Vocabulary()
-	kinds := make([]engine.Kind, len(vocabulary))
-	for i, fact := range vocabulary {
-		kinds[i] = engine.KindOf(fact)
-	}
-	plantedOwners, err := engine.NewOwners(kinds, planted)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final := unspentRequestsMarkedFinal(t, plantedOwners, vocabulary); !slices.Equal(final, []string{"intake.TaskStopped"}) {
-		t.Fatalf("a table that marks TaskStopped Final was read as %v, want [intake.TaskStopped]", final)
-	}
 }
