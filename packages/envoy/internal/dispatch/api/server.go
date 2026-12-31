@@ -830,9 +830,6 @@ func routeLayerTable() []routeLayer {
 		// approval request is refused before the layer looks its key up, claims it or replays what
 		// it holds (approve_policy.go). Every check outside this one has run before it.
 		{applies: core.KeyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
-		{applies: func(route core.ApiRoute) bool { return callerRuleRaisesFence(route.Caller) }, wrap: func(s *server, _ core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-			return s.refuseFenceInput(next)
-		}, judge: (*server).judgesNothing},
 		{applies: func(route core.ApiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
 		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
 		{applies: func(route core.ApiRoute) bool { return !route.Decoded() }, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
