@@ -184,7 +184,7 @@ func heldWhole(series map[string]float64) bool {
 
 func lastCompletedBy(scrapes []processScrape, at time.Time) *processScrape {
 	for i := len(scrapes) - 1; i >= 0; i-- {
-		if completedBy(scrapes[i], at) {
+		if scrapes[i].endedBy(at) {
 			return &scrapes[i]
 		}
 	}
