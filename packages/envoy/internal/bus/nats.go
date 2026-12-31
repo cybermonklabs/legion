@@ -152,7 +152,6 @@ func parseConnectOptions[O ConnectOption](options []O) connectOpts {
 	opts.logger = cmp.Or(opts.logger, followsDefault)
 	opts.clock = cmp.Or(opts.clock, clock.Real())
 	opts.dialClock = cmp.Or(opts.dialClock, clock.Real())
-	opts.flushClock = cmp.Or(opts.flushClock, opts.clock)
 	return opts
 }
 
@@ -1159,7 +1158,7 @@ func (c *Client) ownFlushClock() clock.Clock {
 	if c == nil {
 		return clock.Real()
 	}
-	return c.flushClock
+	return cmp.Or(c.flushClock, c.ownClock())
 }
 
 func (c *Client) ownDialClock() clock.Clock {
@@ -1858,6 +1857,20 @@ func (c *Client) deliveringSubscriptions() []*nats.Subscription {
 
 const reconnectRecheck = time.Second
 
+func (c *Client) awaitConnChange(ctx context.Context, changed <-chan struct{}) error {
+	recheck := c.ownClock().NewTimer(reconnectRecheck)
+	defer recheck.Stop()
+	select {
+	case <-ctx.Done():
+		return reconnectWaitEnded(ctx)
+	case <-c.stopCh:
+		return errStopped
+	case <-changed:
+	case <-recheck.C():
+	}
+	return nil
+}
+
 func (c *Client) ensureConnWithContext(ctx context.Context) error {
 	for {
 		c.mu.Lock()
@@ -1879,21 +1892,9 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		if conn != nil && status != nats.CLOSED {
 			c.reconnectWaits.Add(1)
-			if c.reconnectWaitTickForTest(changed) {
-				continue
+			if err := c.aroundReconnectWaitForTest(c.awaitConnChange)(ctx, changed); err != nil {
+				return err
 			}
-			recheck := c.ownClock().NewTimer(reconnectRecheck)
-			select {
-			case <-ctx.Done():
-				recheck.Stop()
-				return reconnectWaitEnded(ctx)
-			case <-c.stopCh:
-				recheck.Stop()
-				return errStopped
-			case <-changed:
-			case <-recheck.C():
-			}
-			recheck.Stop()
 			continue
 		}
 

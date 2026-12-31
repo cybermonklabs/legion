@@ -12,6 +12,7 @@ import (
 	"weak"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 var firstConnectGate atomic.Pointer[<-chan struct{}]
@@ -100,16 +101,18 @@ func calledForTest(hook func()) {
 	}
 }
 
-func (h *clientTestHooks) reconnectWaitTickForTest(connection <-chan struct{}) (changed bool) {
+func (h *clientTestHooks) aroundReconnectWaitForTest(wait func(context.Context, <-chan struct{}) error) func(context.Context, <-chan struct{}) error {
 	if h.reconnectWaitTick == nil {
-		return false
+		return wait
 	}
-	h.reconnectWaitTick()
-	select {
-	case <-connection:
-		return true
-	default:
-		return false
+	return func(ctx context.Context, changed <-chan struct{}) error {
+		h.reconnectWaitTick()
+		select {
+		case <-changed:
+			return nil
+		default:
+			return wait(ctx, changed)
+		}
 	}
 }
 
@@ -353,11 +356,14 @@ func (rp *ReplyPath) afterStartForTest() {
 
 func (h *replyPathTestHooks) beforeProbeForTest() { calledForTest(h.hooks.ConfirmationStarts) }
 
-func (h *replyPathTestHooks) beforeRefusalAppliedForTest(refusal replyEvent) (held bool) {
-	if h.holding {
-		h.held = append(h.held, refusal)
+func (h *replyPathTestHooks) aroundRefusalForTest(apply func(replyEvent) replyWork) func(replyEvent) replyWork {
+	if !h.holding {
+		return apply
 	}
-	return h.holding
+	return func(refusal replyEvent) replyWork {
+		h.held = append(h.held, refusal)
+		return replyIdle
+	}
 }
 
 func (rp *ReplyPath) releaseRefusals(held <-chan struct{}) {
@@ -412,6 +418,15 @@ func (s *SessionConsumers) faultForTest(fault *func(string) error, name string) 
 	return nil
 }
 
+func (s *SessionConsumers) unlessFaultedForTest(fault *func(string) error, name string, call func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
+	return func() (*jetstream.ConsumerInfo, error) {
+		if err := s.faultForTest(fault, name); err != nil {
+			return nil, err
+		}
+		return call()
+	}
+}
+
 func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
 
 func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
@@ -457,16 +472,16 @@ func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
 	setForTest(s, &s.requeueHooks.fault, fault)
 }
 
-func (s *SessionConsumers) beforeCreateForTest(name string) error {
-	return s.faultForTest(&s.createFault, name)
+func (s *SessionConsumers) aroundCreateForTest(name string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
+	return s.unlessFaultedForTest(&s.createFault, name, send)
 }
 
-func (s *SessionConsumers) beforeUpdateForTest(name string) error {
-	return s.faultForTest(&s.updateFault, name)
+func (s *SessionConsumers) aroundUpdateForTest(name string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
+	return s.unlessFaultedForTest(&s.updateFault, name, send)
 }
 
-func (s *SessionConsumers) beforeInfoForTest(name string) error {
-	return s.faultForTest(&s.infoFault, name)
+func (s *SessionConsumers) aroundInfoForTest(name string, read func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
+	return s.unlessFaultedForTest(&s.infoFault, name, read)
 }
 
 func (s *SessionConsumers) aroundDeleteForTest(name string, send func() error) func() error {

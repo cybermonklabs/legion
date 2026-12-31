@@ -1221,10 +1221,10 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	if !changed && !unanswered {
 		return false, nil
 	}
-	if err := s.beforeUpdateForTest(name); err != nil {
-		return false, err
-	}
-	if _, err := s.sendUpdate(ctx, name, next); err != nil {
+	send := s.aroundUpdateForTest(name, func() (*jetstream.ConsumerInfo, error) {
+		return s.sendUpdate(ctx, name, next)
+	})
+	if _, err := send(); err != nil {
 		return false, err
 	}
 	s.reportNarrowed(sessionID, s.droppedFilterSubjects(info.Config, filters))
@@ -1504,10 +1504,10 @@ func (c *SessionConsumerCreate) Send(ctx context.Context) (SessionConsumerStart,
 }
 
 func (s *SessionConsumers) sendCreate(ctx context.Context, name string, config jetstream.ConsumerConfig) (*jetstream.ConsumerInfo, error) {
-	if err := s.beforeCreateForTest(name); err != nil {
-		return nil, err
-	}
-	info, err := s.upsert(ctx, name, config, "create")
+	send := s.aroundCreateForTest(name, func() (*jetstream.ConsumerInfo, error) {
+		return s.upsert(ctx, name, config, "create")
+	})
+	info, err := send()
 	if err == nil {
 		s.setFilterUnanswered(name, unansweredFilter{})
 	}
@@ -1603,9 +1603,13 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 }
 
 func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	if err := s.beforeInfoForTest(name); err != nil {
-		return nil, err
-	}
+	read := s.aroundInfoForTest(name, func() (*jetstream.ConsumerInfo, error) {
+		return s.readInfo(ctx, name)
+	})
+	return read()
+}
+
+func (s *SessionConsumers) readInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	info, err := s.client.consumerInfo(ctx, name)
 	var refused *jetstream.APIError
 	if !errors.As(err, &refused) {

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -222,7 +221,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.role.reviewer"
 	conn := answeringServer(t, subject, "")
-	client := &Client{Conn: conn, flushClock: clock.Real()}
+	client := &Client{Conn: conn}
 	answered := func(msg *nats.Msg) error {
 		if err := conn.PublishMsg(msg); err != nil {
 			return err
@@ -240,7 +239,7 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", storedAck)
-	client := &Client{Conn: conn, flushClock: clock.Real()}
+	client := &Client{Conn: conn}
 
 	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second, Keep{})
 	if err != nil {
@@ -254,7 +253,7 @@ func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
 func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *testing.T) {
 	t.Parallel()
 	conn := answeringServer(t, "notifications.other", "")
-	client := &Client{Conn: conn, flushClock: clock.Real()}
+	client := &Client{Conn: conn}
 
 	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond, Keep{})
 	if err != nil {
@@ -273,7 +272,7 @@ func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
 	const window = 30 * time.Second
 	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
 		t.Helper()
-		client := &Client{Conn: answeringServer(t, "", ack), flushClock: clock.Real()}
+		client := &Client{Conn: answeringServer(t, "", ack)}
 		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window, Keep{})
 		if err != nil {
 			t.Fatalf("the forward was refused outright: %v", err)

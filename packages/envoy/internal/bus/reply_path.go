@@ -299,11 +299,7 @@ func (rp *ReplyPath) refused(nc *nats.Conn, subject, reason string) {
 	}
 	rp.mu.Lock()
 	ev := replyEvent{kind: refusalCalled, conn: nc, life: rp.rec.life, subject: subject, reason: reason}
-	if rp.beforeRefusalAppliedForTest(ev) {
-		rp.mu.Unlock()
-		return
-	}
-	work := rp.applyLocked(ev)
+	work := rp.aroundRefusalForTest(rp.applyLocked)(ev)
 	rp.mu.Unlock()
 	rp.wakeFor(work)
 }

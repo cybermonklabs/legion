@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 func awaitFirstConnectGate() {}
@@ -23,7 +24,9 @@ func (testHooks) ofClient() clientTestHooks { return clientTestHooks{} }
 
 type clientTestHooks struct{}
 
-func (*clientTestHooks) reconnectWaitTickForTest(<-chan struct{}) (changed bool) { return false }
+func (*clientTestHooks) aroundReconnectWaitForTest(wait func(context.Context, <-chan struct{}) error) func(context.Context, <-chan struct{}) error {
+	return wait
+}
 
 func (*clientTestHooks) jetStreamWatchTakenForTest() {}
 
@@ -103,15 +106,23 @@ func (*ReplyPath) afterStartForTest() {}
 
 func (*replyPathTestHooks) beforeProbeForTest() {}
 
-func (*replyPathTestHooks) beforeRefusalAppliedForTest(replyEvent) (held bool) { return false }
+func (*replyPathTestHooks) aroundRefusalForTest(apply func(replyEvent) replyWork) func(replyEvent) replyWork {
+	return apply
+}
 
 type sessionTestHooks struct{}
 
-func (*SessionConsumers) beforeCreateForTest(string) error { return nil }
+func (*SessionConsumers) aroundCreateForTest(_ string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
+	return send
+}
 
-func (*SessionConsumers) beforeUpdateForTest(string) error { return nil }
+func (*SessionConsumers) aroundUpdateForTest(_ string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
+	return send
+}
 
-func (*SessionConsumers) beforeInfoForTest(string) error { return nil }
+func (*SessionConsumers) aroundInfoForTest(_ string, read func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
+	return read
+}
 
 func (*SessionConsumers) aroundDeleteForTest(_ string, send func() error) func() error { return send }
 
