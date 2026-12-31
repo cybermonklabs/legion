@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
@@ -119,7 +120,18 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	var page string
 	if input.Context != nil {
-		page = strings.TrimSpace(input.Context.Issue)
+		place := &goingrun.Context{Issue: strings.TrimSpace(input.Context.Issue)}
+		viewer, err := s.ViewerAt(r.Context(), caller)
+		if err == nil {
+			err = s.HideLostPlacesSeenBy(r.Context(), caller, viewer, &place)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if place != nil {
+			page = place.Issue
+		}
 	}
 	answering, err := poolguard.ForConcurrentRead(core.DetachedFrom(r.Context()))
 	if err != nil {
