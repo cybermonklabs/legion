@@ -2373,6 +2373,13 @@ func (m *Machine) exitLeaves(ctx context.Context) exitLeft {
 	if m.claim.Role != claim.RoleArchitect || m.deps.ExitAwaits == nil {
 		return exitLeavesUnread
 	}
+	// An architect that ever held a task launch is an exact task claim, whose launches the task's start
+	// requests alone make: a relaunch of the supervisor's own would launch nothing.
+	if m.deps.TaskClaim != nil {
+		if exact, err := m.deps.TaskClaim(ctx, m.claim.Token); exact || err != nil {
+			return exitLeavesUnread
+		}
+	}
 	awaits, err := m.deps.ExitAwaits(ctx, m.claim)
 	switch {
 	case err != nil:
@@ -2393,18 +2400,21 @@ func (m *Machine) unproductiveExit(ctx context.Context, reason string) error {
 	if err := m.ended(ctx, exitEnd, releaseAfter); err != nil {
 		return err
 	}
-	return m.revive(ctx, "unproductive exit", false, true, nil, StartWork{}, reviveSession{charged: true}, nil)
+	m.reviveAfterWindow(m.deps.Clock.Now(), "unproductive exit", false, true, StartWork{}, reviveSession{charged: true}, nil)
+	return nil
 }
 
 func (c Claim) exitedUnproductive() bool { return c.LastStartFailure == UnproductiveExit }
 
+// forgetUnproductiveExits ends a run of unproductive exits at an exit that leaves work open. An architect that
+// reached ready counts failed launches only in such a run, so the count goes whether or not a restore cleared
+// the run's start failure.
 func (m *Machine) forgetUnproductiveExits() {
-	if !m.claim.exitedUnproductive() {
-		return
-	}
 	m.claim.Budgets.LaunchFailures = 0
 	m.clearLaunchFailures()
-	m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	if m.claim.exitedUnproductive() {
+		m.claim.LastStartFailure, m.claim.LastStartFailureAt = "", time.Time{}
+	}
 }
 
 func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {

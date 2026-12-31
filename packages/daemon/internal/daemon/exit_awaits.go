@@ -5,14 +5,19 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // exitAwaits reports whether an architect's exit leaves its issue something that starts the architect again: a
-// task another agent runs or will run, an open child, an open ask or a current wait. An issue that is closed,
-// parked or out of Legion needs no architect, so its architect's exit awaits nothing that counts as a failure.
+// task another agent runs or will run, an open child, an open ask or a current wait of the architect's. An issue
+// that is closed, out of the workflow or out of Legion needs no architect, so its architect's exit awaits nothing
+// that counts as a failure.
 func (w *workflowRuntime) exitAwaits(ctx context.Context, c supervise.Claim) (bool, error) {
 	reader, ok := w.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
@@ -30,22 +35,33 @@ func (w *workflowRuntime) exitAwaits(ctx context.Context, c supervise.Claim) (bo
 	if snapshot.Issue != c.Issue {
 		return false, fmt.Errorf("Dispatch answered the read of %s with %s", c.Issue, snapshot.Issue)
 	}
-	return exitLeavesOpen(snapshot), nil
+	children, err := store.ReadOnly(ctx, w.pool, "read the children of an exiting architect's issue",
+		func(ctx context.Context, tx pgx.Tx) (map[string][]record.DispatchIssueRow, error) {
+			return w.records.DispatchChildren(ctx, tx, []string{c.Issue})
+		})
+	if err != nil {
+		return false, fmt.Errorf("read the children of %s for what its architect's exit leaves open: %w", c.Issue, err)
+	}
+	return exitLeavesOpen(snapshot, children[c.Issue]), nil
 }
 
-func exitLeavesOpen(snapshot dispatch.WorkflowSnapshot) bool {
-	if !snapshot.Open || !snapshot.Labeled || dispatch.Parked(snapshot.Status) {
+// exitLeavesOpen reads the children of the issue from the snapshot, which names those bound to a task of the
+// plan, and from the local mirror of Dispatch, which also holds those a managing architect released unbound.
+func exitLeavesOpen(snapshot dispatch.WorkflowSnapshot, children []record.DispatchIssueRow) bool {
+	if !snapshot.Open || !snapshot.Labeled || record.OutOfWorkflow(snapshot.Status) {
 		return true
 	}
-	if slices.ContainsFunc(snapshot.Children, func(child dispatch.WorkflowChild) bool {
-		return child.Open && !dispatch.Parked(child.Status)
-	}) {
+	if slices.ContainsFunc(snapshot.Children, func(child dispatch.WorkflowChild) bool { return childRuns(child.WorkflowIssueState) }) ||
+		slices.ContainsFunc(children, func(child record.DispatchIssueRow) bool {
+			return childRuns(dispatch.WorkflowIssueState{Issue: child.Key, Status: child.Status, Open: child.Status != "cancelled"})
+		}) {
 		return true
 	}
 	if people := snapshot.People; people != nil {
 		if slices.ContainsFunc(people.Asks, func(ask dispatch.WorkflowAsk) bool { return ask.State == "open" }) ||
 			slices.ContainsFunc(people.Waits, func(wait dispatch.WorkflowWait) bool {
-				return wait.Current && wait.Acknowledged == nil && wait.AcknowledgedEventID == nil
+				return wait.TaskWait == nil && wait.TaskKey == nil && wait.Attempt == nil &&
+					wait.Current && wait.Acknowledged == nil && wait.AcknowledgedEventID == nil
 			}) {
 			return true
 		}
@@ -53,34 +69,47 @@ func exitLeavesOpen(snapshot dispatch.WorkflowSnapshot) bool {
 	return tasksRunWithoutTheArchitect(snapshot)
 }
 
-// tasksRunWithoutTheArchitect reports whether an open task of the plan can finish without the architect: a task
-// that needs one of the architect's own open tasks, directly or through another task, waits on the architect
-// that exited.
+func childRuns(child dispatch.WorkflowIssueState) bool {
+	return child.Open && !record.OutOfWorkflow(child.Status)
+}
+
+// tasksRunWithoutTheArchitect reports whether an open task of the plan runs or will run without the architect:
+// one with an attempt or ready to launch, one bound to a running child, one that needs another issue's work, or
+// one that needs such a task. A task held for what nobody will do, such as the architect's own open task or an
+// approval never asked, is no work that starts the architect again.
 func tasksRunWithoutTheArchitect(snapshot dispatch.WorkflowSnapshot) bool {
-	needs := make(map[string][]string)
+	tasks := make(map[string]dispatch.WorkflowTask)
 	if snapshot.Plan != nil {
 		for _, task := range snapshot.Plan.Tasks {
-			needs[task.ID] = task.Needs
+			tasks[task.ID] = task
 		}
 	}
-	var open []string
-	waitsOnArchitect := make(map[string]bool)
+	var waiting []string
+	runs := make(map[string]bool)
 	for _, slot := range snapshot.Tasks {
-		if slot.ClosedAt != nil || slot.Cancelled {
-			continue
-		}
-		open = append(open, slot.ID)
-		if slot.Role == string(claim.RoleArchitect) && slot.Child == nil {
-			waitsOnArchitect[slot.ID] = true
+		switch {
+		case slot.ClosedAt != nil || slot.Cancelled:
+		case slot.Child != nil:
+			runs[slot.ID] = childRuns(*slot.Child)
+		case slot.Role == string(claim.RoleArchitect):
+		case slot.Attempt != "" || slot.Ready || slot.LaunchReady || len(tasks[slot.ID].QualifiedNeeds) != 0:
+			runs[slot.ID] = true
+		default:
+			waiting = append(waiting, slot.ID)
 		}
 	}
 	for grew := true; grew; {
 		grew = false
-		for _, id := range open {
-			if !waitsOnArchitect[id] && slices.ContainsFunc(needs[id], func(need string) bool { return waitsOnArchitect[need] }) {
-				waitsOnArchitect[id], grew = true, true
+		for _, id := range waiting {
+			if !runs[id] && slices.ContainsFunc(tasks[id].Needs, func(need string) bool { return runs[need] }) {
+				runs[id], grew = true, true
 			}
 		}
 	}
-	return slices.ContainsFunc(open, func(id string) bool { return !waitsOnArchitect[id] })
+	for _, run := range runs {
+		if run {
+			return true
+		}
+	}
+	return false
 }
