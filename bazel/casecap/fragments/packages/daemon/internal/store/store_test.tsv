@@ -313,6 +313,7 @@
 ["TestMigrationPlanRolesKeepsReviewHeadsAndDropsThemOnTheWayBack"]	300
 ["TestMigrationPlanRolesRefusesABadRoleAndGoesWithItsVersion"]	300
 ["TestMigrationPlanStepTogether"]	300
+["TestMigrationProjectReleaseClusterReadsNoneForEachEarlierReleaseAndItsWayBackDropsTheColumn"]	300
 ["TestMigrationPullRequestsByTaskKeysEachRowByItsBranch"]	300
 ["TestMigrationPullRequestsByTaskKeysEachSettledHeadByItsBranch"]	300
 ["TestMigrationReleasedAgentMessages"]	300
