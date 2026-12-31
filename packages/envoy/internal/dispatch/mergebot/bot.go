@@ -438,6 +438,9 @@ func approvalSubjects(s mergewindow.Snapshot, admissions []mergewindow.Admission
 }
 
 func (b *Bot) issueResults(ctx context.Context, log *slog.Logger, repo string, seen evaluated) map[int]IssueResults {
+	if seen.snapshot.EventCIEvidence {
+		ctx = context.WithValue(ctx, windowReceiptReadStartKey{}, &windowReceiptReadStart{})
+	}
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, p := range seen.snapshot.PullRequests {
 		prs[p.Number] = p

@@ -217,6 +217,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	switch {
 	case len(heads) == 0:
 	case event:
+		receiptReadStarted = mergebot.WindowReceiptReadStart(ctx, receiptReadStarted)
 		atHeads, err = s.readCIRecordAt(cievents.WithReceiptReadStart(ctx, receiptReadStarted), reader, issueKey, heads, asked, gate)
 	case gate != nil:
 		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, asked, gate, bridgeSubjects)

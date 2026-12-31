@@ -3,6 +3,8 @@ package mergebot
 import (
 	"context"
 	"strings"
+	"sync"
+	"time"
 )
 
 type windowCIServingKey struct{}
@@ -16,6 +18,25 @@ func withWindowCIServing(ctx context.Context, event bool) context.Context {
 func WindowCIServingOf(ctx context.Context) (event, ok bool) {
 	event, ok = ctx.Value(windowCIServingKey{}).(bool)
 	return event, ok
+}
+
+type windowReceiptReadStartKey struct{}
+
+type windowReceiptReadStart struct {
+	once  sync.Once
+	start time.Time
+}
+
+// WindowReceiptReadStart uses the first database clock reading for the results
+// read of one merge-bot judgement. Each issue still reads its own checked
+// snapshot. Outside that judgement, a results read keeps its own start.
+func WindowReceiptReadStart(ctx context.Context, started time.Time) time.Time {
+	read, _ := ctx.Value(windowReceiptReadStartKey{}).(*windowReceiptReadStart)
+	if read == nil || started.IsZero() {
+		return started
+	}
+	read.once.Do(func() { read.start = started })
+	return read.start
 }
 
 type windowCheckFailuresKey struct{}
