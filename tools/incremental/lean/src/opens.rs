@@ -16,6 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// The kind of the plug-in's question. The path is what it asks of, from the root or whole.
 pub const OPENS: &str = "opens";
 
+/// How [`answer`] begins where something is there that this user can read.
+pub const CAN_READ: &str = "to read: yes";
+
 /// Whether this user can read and write what is at `path` now, each with the number of the error where not. A directory on the
 /// way that is none, or that this user may not search, gives its own error. A path that leads through a file is `no directory`,
 /// the word that the engine and the recorder say for it, and not its number.

@@ -27,7 +27,8 @@ pub enum NotUsed {
     Incomplete(Gap),
     /// Nobody vouches that all is in it that its run did.
     Unseen,
-    /// Another plug-in made it, or another version of this one.
+    /// Another plug-in made it, or another version of this one, or a version that could miss something of its unit
+    /// ([`crate::ability::Ability`]).
     Version,
     /// It was withdrawn, or reuse is switched off, or a withdrawal is lost.
     Withdrawn,

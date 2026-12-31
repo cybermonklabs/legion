@@ -12,6 +12,7 @@ use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -1287,4 +1288,50 @@ fn an_answer_from_before_an_output_was_put_back_does_not_serve_at_the_end() {
     assert!(matches!(&later["lists"], Why::Changed { question, .. } if *question == taken()), "{later:?}");
     let ends = scratch.drive(&mut plugin);
     assert_eq!((starts(&plugin, "lists"), scratch.read("lists.txt")), (2, tables()), "{ends:?}");
+}
+
+/// Two units read each other by an answer that says nothing of what it rests on, and all that they can make is in the store. A run puts
+/// back an earlier result of each and starts none, and the answer of one is another one after that. The run says so, and not that this
+/// one had run.
+#[test]
+fn of_a_unit_that_took_an_earlier_result_no_run_says_that_it_had_run() {
+    static TOLD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    incremental::aside::tell_by(|text| TOLD.lock().unwrap().push(text.to_owned()));
+    let names = ["left of two", "right of two"].map(str::to_owned);
+    let scratch = Scratch::new();
+    let other = |name: &str| if name == names[0] { &names[1] } else { &names[0] };
+    let sees = |name: &str| fs::read_to_string(scratch.path(other(name))).unwrap_or_default();
+    // The right one writes what it sees, and the left one the other of the two, so they never come to rest.
+    let makes = |name: &str| if (sees(name) == "1") == (name == names[0]) { "0" } else { "1" };
+    let run = |name: &str| {
+        let saw = sees(name);
+        scratch.write(name, makes(name));
+        with_path(done(name, vec![got(own("sees", name), &saw)]), "text", name)
+    };
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Own(_, name) => says(Says::Alone, &sees(name), &[]),
+        _ => yes(asked),
+    };
+    let mut plugin = Closures::new(names.iter().map(|name| unit(name)).collect(), answer, run);
+    for value in ["0", "1"] {
+        for name in &names {
+            scratch.write(other(name), value);
+            drive(&mut scratch.engine(&mut plugin), std::slice::from_ref(name), 2).unwrap();
+        }
+    }
+    names.iter().for_each(|name| scratch.write(name, "0"));
+    plugin.started.borrow_mut().clear();
+    TOLD.lock().unwrap().clear();
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    let started: usize = names.iter().map(|name| starts(&plugin, name)).sum();
+    assert!(
+        started == 0 && later.len() == 1,
+        "both are put back and one is out of date, or this shows nothing: {ends:?} {later:?}"
+    );
+    let is_of_it = |line: &String| names.iter().any(|name| line.starts_with(&format!("{name}: ")));
+    let told: Vec<String> = TOLD.lock().unwrap().iter().filter(|line| is_of_it(line)).cloned().collect();
+    let name = later.keys().next().unwrap();
+    let asked = format!("{{\"own\":[\"sees\",\"{name}\"]}}");
+    let wanted = "changed after its earlier result was taken, and this run does not decide about it again: the next run starts it";
+    assert_eq!(told, [format!("{name}: {asked} {wanted}")]);
 }

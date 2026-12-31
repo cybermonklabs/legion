@@ -1,5 +1,6 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
+use incremental::ability::ABILITIES;
 use incremental::accept;
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
@@ -124,6 +125,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--by") => {
                 let (name, text) = pair(text(value()?)?)?;
+                if name == ABILITIES {
+                    return Err(Error::new(format!("--by {ABILITIES} is what the engine says itself")));
+                }
                 options.maker.by.insert(name, text);
             }
             Some("--maker") => (options.maker.plugin, options.maker.version) = pair(text(value()?)?)?,

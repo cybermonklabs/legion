@@ -9,8 +9,9 @@ use crate::dec::Dec;
 use crate::graph::{Edge, Graph, Node};
 use crate::opens::{self, Began};
 use crate::project::{Lib, Module, Project, hex, sha256};
-use incremental::message::{Asked, Output, Question};
+use incremental::message::{Answer, Asked, Output, Question};
 use incremental::place::{Below, ROOT};
+use incremental::world::{Object, content};
 use incremental::{Error, On as _, Result};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -1333,6 +1334,36 @@ fn of_kernel(path: &str) -> bool {
     false
 }
 
+/// The bytes of a file that a compile read, from its start: how many, and their FNV-1a digest of 64 bits. `None` where the record
+/// does not say it, as for a file that was only opened or mapped.
+fn bytes_read(read: &str) -> Option<(usize, u64)> {
+    let (count, digest) = read.split_once(':')?;
+    Some((count.parse().ok()?, u64::from_str_radix(digest, 16).ok()?))
+}
+
+/// The content of the file at this path, as the engine names it, where the file still begins with what the compile read of it.
+/// `None` where it begins with something else now.
+///
+/// The content comes from the same read that is compared. A compile names such a file only when it ended, so nobody looked at it
+/// before, and somebody who has it mapped can change it in between and leave its time as it was.
+fn content_as_read(path: &str, (count, digest): (usize, u64)) -> Option<String> {
+    let mut is_as_read = false;
+    let mut of = |object: Object| match object {
+        Object::File(path) => {
+            let bytes = std::fs::read(path)?;
+            is_as_read = bytes.get(..count).is_some_and(|bytes| fnv1a(bytes) == digest);
+            Ok(sha256(&bytes))
+        }
+        list => list.digest(),
+    };
+    let content = content(Path::new(path), &mut of).ok()?;
+    is_as_read.then_some(content)
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3))
+}
+
 /// What the read record at `file` says that the compile used, besides the files `handed`, its directory `stage` and its
 /// setup file, what it made or changed, what no question can stand for, and whether it may have written elsewhere too.
 fn reads_of(
@@ -1432,7 +1463,18 @@ fn reads_of(
                 continue;
             }
         };
-        if seen.insert(asked.clone()) {
+        // Where the record has the bytes that the compile read, they say whether the file is still that one.
+        let as_read = bytes_read(read).filter(|_| asked.0 == 1).map(|read| content_as_read(path, read));
+        if as_read == Some(None) {
+            missing.push(format!("{path} changed after the compile read it"));
+        }
+        let is_first = seen.insert(asked.clone());
+        if let Some(content) = as_read.flatten() {
+            let name = asked.1;
+            if seen.insert((4, name.clone())) {
+                used.push(Asked::Got(Question::File(name), Answer::Found(content)));
+            }
+        } else if is_first {
             used.push(match asked {
                 (0, name) => {
                     let nothing = opens::nothing_at(&project.root.join(&name));
@@ -1468,6 +1510,8 @@ fn reads_of(
             used.push(Asked::Got(Question::Own(opens::OPENS.to_owned(), name), answer));
         }
     }
+    // Where one row has the bytes, the others of the same file ask nothing beside them.
+    used.retain(|asked| !matches!(asked, Asked::Alone(Question::File(name)) if seen.contains(&(4, name.clone()))));
     if knows_place {
         used.push(Asked::Alone(Question::Place(ROOT.to_owned())));
     }

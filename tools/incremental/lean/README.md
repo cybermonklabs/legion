@@ -155,6 +155,12 @@ A file or directory that a compile makes for itself under a random name is no in
   The same should happen where a source catches the error of `bv_decide` after its time limit (`sat.timeout`) and goes on in another way: that is from reading the code, no test has tried it.
   `incremental-engine check --rerun N` compiles up to `N` kept modules again and names each that gives something else this time.
 - The plug-in sees that a file is below `/proc` by its path. It does not see it where a link elsewhere leads there.
+- A file can change after the compile read it and before the plug-in looks at it, and keep its time, where somebody wrote it through a memory map.
+  Lean writes down a digest of the bytes that it read, and the plug-in compares it with the file as it is after the compile.
+  Nobody has such a digest of a file that the compile only mapped, looked for or gave to a program that it started, so there the time of the file decides alone.
+- An earlier version of this plug-in did not compare those bytes. A module whose own code opened a file that was there compiles once more for that.
+  One whose code only loaded a library itself (`dlopen`) does not, since its record does not say that this library came from the module's own code.
+  The library is compared from its next compile on. To have it compile now, change its source or withdraw its record (`incremental-engine withdraw`).
 
 **What it leaves out of the engine's optional words:**
 

@@ -7,6 +7,7 @@
 mod contents;
 mod unchanged;
 
+use incremental::ability::Ability;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status_from};
 use incremental::engine::Engine;
@@ -113,6 +114,7 @@ struct Inside {
     host: Py<PyAny>,
     name: String,
     version: String,
+    abilities: Vec<Ability>,
     takes: usize,
     /// Whether the host's `answer` takes the outputs that were put back ([`Plugin::look`]), which it says with `takes_put`.
     takes_put: bool,
@@ -211,6 +213,10 @@ impl Plugin for Inside {
 
     fn version(&self) -> &str {
         &self.version
+    }
+
+    fn abilities(&self) -> Vec<Ability> {
+        self.abilities.clone()
     }
 
     fn takes(&self) -> usize {
@@ -524,6 +530,7 @@ struct Asked {
     command: Vec<OsString>,
     name: String,
     version: String,
+    abilities: Vec<Ability>,
     /// What the host read of the project before, and since when.
     loaded: (Instant, SystemTime, Vec<Question>),
     /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
@@ -661,6 +668,7 @@ fn whole(
         host,
         name: asked.name,
         version: asked.version,
+        abilities: asked.abilities,
         takes: asked.jobs,
         takes_put,
         look: (None, None),
@@ -771,9 +779,12 @@ fn whole(
 /// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
 /// as none, and one that can not be written is not written: a stamp is only a reason not to read a file again.
 ///
+/// `abilities` names what the host hears and checks that an earlier one of the same version did not, each as a dict with `name`,
+/// `lacks` and `concerns` ([`Ability`]): a unit that it concerns and whose record was made without it runs once more.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, abilities = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -801,6 +812,7 @@ fn settle(
     checkouts: Vec<PathBuf>,
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
     stamps: Option<PathBuf>,
+    abilities: Option<Bound<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
@@ -856,6 +868,10 @@ fn settle(
         command,
         name,
         version,
+        abilities: match abilities {
+            Some(abilities) => depythonize(&abilities)?,
+            None => Vec::new(),
+        },
         loaded,
         keep_from,
         key: key_of(key)?,

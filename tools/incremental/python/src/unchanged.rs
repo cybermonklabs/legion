@@ -8,6 +8,7 @@
 //!
 //! What the host read is for the host to say, and all of it: also its variables and arguments ([`Asked::same`]).
 
+use incremental::ability::Ability;
 use incremental::drive::{Now, status};
 use incremental::engine::Engine;
 use incremental::hidden::{Hidden, Key};
@@ -42,6 +43,10 @@ pub struct Asked {
     pub stamps: Option<PathBuf>,
     pub name: String,
     pub version: String,
+    /// What the host hears and checks ([`Plugin::abilities`]). The next run may be of a host with more of them, so that one says in
+    /// [`Asked::same`] which program it is.
+    #[serde(default)]
+    pub abilities: Vec<Ability>,
     pub takes: usize,
     pub answers: Vec<(Question, Given)>,
     /// What the host wants back, such as what it says of such a run.
@@ -72,6 +77,10 @@ impl Plugin for Noted<'_> {
 
     fn version(&self) -> &str {
         &self.note.version
+    }
+
+    fn abilities(&self) -> Vec<Ability> {
+        self.note.abilities.clone()
     }
 
     fn takes(&self) -> usize {
