@@ -97,7 +97,12 @@ const testProject = "TEST"
 
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
+	return cloneStore(t, &migratedStoreTemplate, "legion_store_test")
+}
+
+func cloneStore(t *testing.T, template *testdb.Template, prefix string) *Store {
+	t.Helper()
+	store, err := Open(context.Background(), template.Clone(t, prefix))
 	if err != nil {
 		t.Fatalf("open the cloned database: %v", err)
 	}
@@ -737,16 +742,24 @@ func migrateThrough(t *testing.T, store *Store, version int) int {
 
 func migrationsThrough(t *testing.T, version int) []migrations.Migration {
 	t.Helper()
+	through, err := migrationsAtOrBelow(version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return through
+}
+
+func migrationsAtOrBelow(version int) ([]migrations.Migration, error) {
 	all, err := migrations.All()
 	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
+		return nil, fmt.Errorf("read the embedded migrations: %w", err)
 	}
 	for i, migration := range all {
 		if migration.Version > version {
-			return all[:i]
+			return all[:i], nil
 		}
 	}
-	return all
+	return all, nil
 }
 
 func applyVersion(t *testing.T, store *Store, version int) {
