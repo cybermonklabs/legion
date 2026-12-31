@@ -133,7 +133,7 @@ func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle *question.S
 func (w questionWork) Get(ctx context.Context, label, path string) (question.Read, error) {
 	arguments, refused := readCall(path)
 	if refused != nil {
-		return question.Read{}, refused
+		return w.notSent(label, path, refused), nil
 	}
 	read := heldRead{label: label, tool: agentwire.ToolDispatch, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
 	if !w.holding {
@@ -153,9 +153,20 @@ const readsAtOnce = 4
 // Get does, in the order of paths.
 func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]question.Read, error) {
 	reads := make([]question.Read, len(paths))
-	if w.holding || len(paths) < 2 {
-		for at, path := range paths {
-			read, err := w.Get(ctx, labels[at], path)
+	var sending []int
+	var held []heldRead
+	for at, path := range paths {
+		arguments, refused := readCall(path)
+		if refused != nil {
+			reads[at] = w.notSent(labels[at], path, refused)
+			continue
+		}
+		sending = append(sending, at)
+		held = append(held, heldRead{label: labels[at], tool: agentwire.ToolDispatch, arguments: arguments})
+	}
+	if w.holding || len(sending) < 2 {
+		for _, at := range sending {
+			read, err := w.Get(ctx, labels[at], paths[at])
 			if err != nil {
 				return nil, err
 			}
@@ -163,39 +174,31 @@ func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]qu
 		}
 		return reads, nil
 	}
-	held := make([]heldRead, len(paths))
-	for at, path := range paths {
-		arguments, refused := readCall(path)
-		if refused != nil {
-			return nil, refused
-		}
-		held[at] = heldRead{label: labels[at], tool: agentwire.ToolDispatch, arguments: arguments}
-	}
 	if err := w.saveSources(ctx); err != nil {
 		return nil, err
 	}
-	for at := range held {
-		held[at].step, held[at].call, held[at].shown = w.step+1+at, 1, true
-		if err := w.Show(ctx, question.FrameStep, question.StepData{Label: held[at].label, Step: held[at].step, Call: 1, State: question.StepRunning}); err != nil {
+	for n := range held {
+		held[n].step, held[n].call, held[n].shown = w.step+1+n, 1, true
+		if err := w.Show(ctx, question.FrameStep, question.StepData{Label: held[n].label, Step: held[n].step, Call: 1, State: question.StepRunning}); err != nil {
 			return nil, err
 		}
 	}
-	answers := make([]agentwire.CallAnswer, len(paths))
-	refusals := make([]*agentwire.Error, len(paths))
+	answers := make([]agentwire.CallAnswer, len(held))
+	refusals := make([]*agentwire.Error, len(held))
 	slots := make(chan struct{}, readsAtOnce)
 	var reading sync.WaitGroup
-	for at, path := range paths {
+	for n, at := range sending {
 		reading.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			answers[at], refusals[at] = w.readAnswer(ctx, path)
+			answers[n], refusals[n] = w.readAnswer(ctx, paths[at])
 		})
 	}
 	reading.Wait()
-	for at := range held {
-		read, err := w.answered(ctx, held[at], answers[at], refusals[at])
+	for n, at := range sending {
+		read, err := w.answered(ctx, held[n], answers[n], refusals[n])
 		if err != nil {
-			for _, left := range held[at+1:] {
+			for _, left := range held[n+1:] {
 				if _, shown := w.ended(ctx, left, nil); shown != nil {
 					return nil, shown
 				}
@@ -207,11 +210,19 @@ func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]qu
 	return reads, nil
 }
 
+func (w questionWork) notSent(label, path string, refused *agentwire.Error) question.Read {
+	w.a.log().Warn("dispatch: a question's read was not sent", "run", w.run.ID, "label", label, "path", path, "error", refused)
+	return question.Read{Unread: readRefusals[apicode.AgentBadRequest.FrameName()]}
+}
+
 func (w questionWork) answered(ctx context.Context, read heldRead, answer agentwire.CallAnswer, refusal *agentwire.Error) (question.Read, error) {
 	switch {
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
 	case refusal != nil && readRefusals[refusal.Code] != "":
+		if wrongCalls[refusal.Code] {
+			w.a.log().Warn("dispatch: the server refused a question's read", "run", w.run.ID, "label", read.label, "error", refusal)
+		}
 		return w.unread(ctx, read, refusalAnswer(refusal), readRefusals[refusal.Code])
 	case refusal != nil:
 		return w.ended(ctx, read, refusal)
@@ -232,7 +243,11 @@ var readRefusals = map[string]string{
 	apicode.AgentTooLarge.FrameName():    "its answer is too large to read",
 	apicode.AgentCallFailed.FrameName():  "Dispatch could not answer it now",
 	apicode.AgentCallRefused.FrameName(): "Dispatch refused it",
+	apicode.AgentBadRequest.FrameName():  "Dispatch refused it",
+	apicode.AgentUnknownTool.FrameName(): "Dispatch refused it",
 }
+
+var wrongCalls = map[string]bool{apicode.AgentBadRequest.FrameName(): true, apicode.AgentUnknownTool.FrameName(): true}
 
 func refusalAnswer(refusal *agentwire.Error) agentwire.CallAnswer {
 	body, _ := json.Marshal(map[string]string{"code": refusal.Code, "message": refusal.Message})

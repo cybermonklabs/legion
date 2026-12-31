@@ -217,8 +217,8 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 		switch {
 		case read.mounted && (err != nil || got.Status != http.StatusOK):
 			t.Errorf("the command bar reads %s: status %d, %v; want 200", read.path, got.Status, err)
-		case !read.mounted && err == nil:
-			t.Errorf("the command bar reads %s: status %d and no error, want an error that it reads no such route", read.path, got.Status)
+		case !read.mounted && (err != nil || got.Unread == "" || got.Status == http.StatusOK || len(got.Body) != 0):
+			t.Errorf("the command bar reads %s: %+v, %v; want a read that the server refused, with no body, and the run going on", read.path, got, err)
 		}
 	}
 }
