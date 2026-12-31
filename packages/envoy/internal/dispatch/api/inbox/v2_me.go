@@ -235,20 +235,6 @@ func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, s
 	return err == nil
 }
 
-func (s *Server) requireMarkedDocument(w http.ResponseWriter, r *http.Request, id string) bool {
-	if viewer, _ := core.ViewerFrom(r.Context()); core.ViewerHidesRows(r.Context()) {
-		found, sees, err := core.ReadSightRow(r.Context(), s.Database(), core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return false
-		}
-		if canonical, valid := access.CanonicalID(id); valid && found && !sees {
-			r = core.MarkHidden(r, []string{canonical}, nil)
-		}
-	}
-	return s.RequireArtifactV2(w, r, id)
-}
-
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
 	switch kind {
 	case "issue":
@@ -256,7 +242,7 @@ func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind,
 	case "agent":
 		return true
 	case "document":
-		return s.requireMarkedDocument(w, r, id)
+		return s.RequireArtifactV2(w, r, id)
 	case "thread":
 		return s.requireThreadV2(w, r, id)
 	case "message":
@@ -502,7 +488,6 @@ func (s *Server) writeMarks(w http.ResponseWriter, r *http.Request, actor model.
 	return updated, true
 }
 
-// checks in front of it (withinSeenDocument, withinSeenTarget), so this reads nothing for it, nor
 func (s *Server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*http.Request, error) {
 	if r.PathValue("kind") != "" {
 		return r, nil

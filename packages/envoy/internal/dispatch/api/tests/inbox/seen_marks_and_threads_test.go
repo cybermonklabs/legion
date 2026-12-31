@@ -372,91 +372,66 @@ func TestADismissedPositionTellsNoHiddenDismissal(t *testing.T) {
 	}
 }
 
-// TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead sends every write that names a
-// filter and no row, twice. The two projects hold the same conversations, so off the list the caller
-// changes as many as the second time, back on it, when the private project's are all that is left.
+// TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead sends each write that PATCH /api/v2/me/marks takes with a
+// filter, twice. The two projects hold the same conversations, so off the list the caller changes as many as the second time,
+// back on it, when the private project's are all that is left.
 func TestAnInboxWriteByFilterChangesNoConversationItsCallerCannotRead(t *testing.T) {
 	t.Parallel()
-	agents := map[string]any{"kind": []string{"agent"}}
-	v1 := func(path string) func(set map[string]any) (string, string, map[string]any) {
-		return func(set map[string]any) (string, string, map[string]any) {
-			maps.Copy(set, agents)
-			return http.MethodPost, "/api/v1/me/inbox/" + path, set
+	rig := newSeenRig(t)
+	var hidden []string
+	for project := range seenSessions {
+		open, dismissed := rig.direct(t, project), rig.direct(t, project)
+		rig.dismiss(t, "a direct message to an agent", dismissed)
+		if project == countsPrivateProject {
+			hidden = []string{open, dismissed, rig.replyTo(t, open), rig.replyTo(t, dismissed)}
 		}
 	}
-	v2 := func(set map[string]any) (string, string, map[string]any) {
-		return http.MethodPatch, "/api/v2/me/marks", map[string]any{"filter": agents, "set": set}
+	hiddenRows := func() string {
+		t.Helper()
+		var rows string
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select coalesce(string_agg(mark, ' ' order by mark), '') from (
+				select d::text as mark from user_agent_thread_dismissed d where d.login = $1 and d.message_id = any($2::uuid[])
+				union all
+				select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
+			) marks`, seenReader, hidden).Scan(&rows); err != nil {
+			t.Fatalf("read the marks on the private project's conversations: %v", err)
+		}
+		return rows
 	}
-	for version, writes := range map[string][]struct {
+	rig.makePrivate(t)
+	for _, write := range []struct {
 		name, through string
 		fields        map[string]any
-		request       func(set map[string]any) (method, path string, body map[string]any)
 	}{
-		"v1": {
-			{"read", "read_through", nil, v1("read")},
-			{"dismiss", "dismiss_through", nil, v1("dismiss")},
-			{"restore", "dismiss_through", map[string]any{"restore": true}, v1("dismiss")},
-		},
-		"v2": {
-			{"read", "read_through", nil, v2},
-			{"dismiss", "dismissed_through", nil, v2},
-			{"restore", "dismissed_through", map[string]any{"dismissed": false}, v2},
-		},
+		{"read", "read_through", nil},
+		{"dismiss", "dismissed_through", nil},
+		{"restore", "dismissed_through", map[string]any{"dismissed": false}},
 	} {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			rig := newSeenRig(t)
-			var hidden []string
-			for project := range seenSessions {
-				open, dismissed := rig.direct(t, project), rig.direct(t, project)
-				rig.dismiss(t, "a direct message to an agent", dismissed)
-				if project == countsPrivateProject {
-					hidden = []string{open, dismissed, rig.replyTo(t, open), rig.replyTo(t, dismissed)}
-				}
+		send := func(who string) int {
+			t.Helper()
+			set := map[string]any{write.through: testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)}
+			maps.Copy(set, write.fields)
+			answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": set})
+			if answer.Code != http.StatusOK {
+				t.Fatalf("%s, %s: %d %s", who, write.name, answer.Code, answer.Body.String())
 			}
-			hiddenRows := func() string {
-				t.Helper()
-				var rows string
-				if err := rig.database.Pool.QueryRow(t.Context(), `
-					select coalesce(string_agg(mark, ' ' order by mark), '') from (
-						select d::text as mark from user_agent_thread_dismissed d where d.login = $1 and d.message_id = any($2::uuid[])
-						union all
-						select r::text from user_agent_reply_read r where r.login = $1 and r.reply_id = any($2::uuid[])
-					) marks`, seenReader, hidden).Scan(&rows); err != nil {
-					t.Fatalf("read the marks on the private project's conversations: %v", err)
-				}
-				return rows
-			}
-			rig.makePrivate(t)
-			for _, write := range writes {
-				send := func(who string) int {
-					t.Helper()
-					set := map[string]any{write.through: testserver.DatabaseNow(t, rig.database.Pool).UTC().Format(time.RFC3339Nano)}
-					maps.Copy(set, write.fields)
-					method, path, body := write.request(set)
-					answer := rig.send(t, method, path, body)
-					if answer.Code != http.StatusOK {
-						t.Fatalf("%s, %s: %d %s", who, write.name, answer.Code, answer.Body.String())
-					}
-					count := apitest.DecodeBody[struct{ Marked, Dismissed, Restored, Updated int }](t, answer)
-					return count.Marked + count.Dismissed + count.Restored + count.Updated
-				}
-				rig.revoke(t)
-				before := hiddenRows()
-				off := send("off the list")
-				if after := hiddenRows(); after != before {
-					t.Errorf("%s by a caller off the list changed the private project's marks from %q to %q", write.name, before, after)
-				}
-				testserver.SeedMember(t, rig.database, rig.deps, seenReader, "full", countsPrivateProject)
-				on := send("back on the list")
-				if off == 0 || on != off {
-					t.Errorf("%s changed %d conversations for the caller off the list and %d once back on it, want the same count above 0", write.name, off, on)
-				}
-				if after := hiddenRows(); after == before {
-					t.Errorf("%s by a member of the private project left its marks at %q", write.name, before)
-				}
-			}
-		})
+			return apitest.DecodeBody[struct{ Updated int }](t, answer).Updated
+		}
+		rig.revoke(t)
+		before := hiddenRows()
+		off := send("off the list")
+		if after := hiddenRows(); after != before {
+			t.Errorf("%s by a caller off the list changed the private project's marks from %q to %q", write.name, before, after)
+		}
+		testserver.SeedMember(t, rig.database, rig.deps, seenReader, "full", countsPrivateProject)
+		on := send("back on the list")
+		if off == 0 || on != off {
+			t.Errorf("%s changed %d conversations for the caller off the list and %d once back on it, want the same count above 0", write.name, off, on)
+		}
+		if after := hiddenRows(); after == before {
+			t.Errorf("%s by a member of the private project left its marks at %q", write.name, before)
+		}
 	}
 }
 
@@ -909,8 +884,12 @@ func TestNoOtherCredentialMarksASessionItCannotRead(t *testing.T) {
 	requireWritten(token, "the token of a member of the private project", public, private)
 	rig.revoke(t)
 	requireWritten(token, "the token of the person off the list", public)
-	before := rig.storedMarks(t)
 	for who, caller := range map[string]seenRig{"their token": token, "their agent": rig.agent(t)} {
+		readable := seenMark("issue", rig.issue(t, countsPublicProject), pin)
+		requests["PATCH many after a readable one"] = func(rig seenRig, session string) *httptest.ResponseRecorder {
+			return rig.send(t, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{readable, seenMark("agent", session, pin)}})
+		}
+		before := rig.storedMarks(t)
 		for name, send := range requests {
 			refused, absent := send(caller, private), send(caller, unknown)
 			if absent.Code != http.StatusForbidden || !strings.Contains(absent.Body.String(), "SESSION_SCOPE") {
@@ -923,6 +902,7 @@ func TestNoOtherCredentialMarksASessionItCannotRead(t *testing.T) {
 				t.Errorf("%s, %s of the hidden and the unknown session changed the person's rows from %v to %v", who, name, before, after)
 			}
 		}
+		requireWritten(caller, who, public)
 	}
 	requireWritten(rig, "the person off the list, at their own sign-in", private)
 }
