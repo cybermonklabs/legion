@@ -720,6 +720,7 @@ func TestAReasonThatCannotBeJudgedIsHidden(t *testing.T) {
 			var role string
 			w := newReasonWorld(t, fault, func(w *reasonWorld) {
 				w.plantOnComment(t, w.Seen.Comment)
+				apitest.SeedExec(t, w.Rig.Database, "keep the deliveries judged by a session", `delete from comment_deliveries where session_id is null`)
 				w.heldBy(t, apitest.SightHiddenSession)
 				role = w.failedRoleMessage(t)
 			})
