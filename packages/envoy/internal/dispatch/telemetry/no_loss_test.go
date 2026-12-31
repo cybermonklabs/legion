@@ -360,10 +360,11 @@ func (b noLossBatch) within(t *testing.T, store *telemetrytest.Store, server str
 	var good holding
 	return testwait.Until(t, fmt.Sprintf("%s: %s to hold seq 1 to %d whole by %s", b.name, server, n, deadline.Format(time.RFC3339)), func() (sample, bool) {
 		held, err := b.read(ctx, t, store, server)
-		if err == nil {
+		at := time.Now()
+		if err == nil && !at.After(deadline) {
 			good = held
 		}
-		s := sample{held: good, at: time.Now(), err: err}
+		s := sample{held: good, at: at, err: err}
 		return s, s.inTime(n, deadline) || !s.at.Before(deadline)
 	})
 }
@@ -772,6 +773,9 @@ func TestNoLossControls(t *testing.T) {
 	deadline = began.Add(oneDownBound)
 	late.publishRange(t, store, 1, late.n-1)
 	bounded := late.within(t, store, up, late.n, deadline)
+	if bounded.held.copies == nil {
+		t.Fatalf("control: no successful read of the late batch before the %s bound: %s", oneDownBound, bounded.describe(late.n))
+	}
 	lastAt := time.Now()
 	late.publish(t, store, late.n)
 	_, held := lateControl.await(t, store, late, up, late.n, began)
