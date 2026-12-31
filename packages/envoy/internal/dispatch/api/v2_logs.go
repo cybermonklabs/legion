@@ -163,9 +163,8 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	trees := texttrees.Wanted(r)
 	_, limited := core.RestrictedPersonViewer(r.Context())
-	hides := core.ViewerHidesRows(r.Context())
 	var kept core.ListAnswerKey
-	if !hides {
+	if !limited {
 		kept = core.ListAnswerKeyFor(r, eventFeedV2Route, key, "")
 		kept.Etag = s.eventFeedV2ETag(who, basis, read, kept.Sight, trees)
 		if core.AnswerNotModified(w, r, kept.Etag) {
@@ -191,10 +190,6 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	encoded, err := core.EncodeListAnswer(core.ScopedEventPage(events))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if hides {
-		s.writeCutEvents(w, r, eventFeedV2Route, key, encoded, trees)
 		return
 	}
 	s.WriteListAnswer(w, kept, encoded, true)

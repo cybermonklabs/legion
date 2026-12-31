@@ -63,40 +63,27 @@ import {
   WrittenIssueEventPayloadSchema,
 } from "./dispatch-api";
 
-test("result events keep the check when the recording issue is omitted", () => {
-  const common = {
-    result_id: "result-1",
-    check_issue: "EXAMPLE-1",
-    check_block_id: "check-1",
-    commit_sha: "a".repeat(40),
-  };
+test("result events keep the check when the reader does not see the result", () => {
+  const check = { result_id: "result-1", check_issue: "EXAMPLE-1", check_block_id: "check-1" };
   const recorded = {
-    ...common,
+    ...check,
     check_artifact_id: "document-1",
     check_version: 1,
     when: "before_merge",
-    verdict: "pass",
-    role: "tester",
   } as const;
-  const retracted = { ...common, reason: "Ran the wrong check." };
-  expect(CheckResultEventPayloadSchema.parse({ ...recorded, issue: "EXAMPLE-2" })).toEqual({
-    ...recorded,
-    issue: "EXAMPLE-2",
-  });
-  expect(
-    CheckResultRetractedEventPayloadSchema.parse({ ...retracted, issue: "EXAMPLE-2" })
-  ).toEqual({
-    ...retracted,
-    issue: "EXAMPLE-2",
-  });
-  expect(CheckResultEventPayloadSchema.safeParse(recorded)).toMatchObject({
-    success: true,
-    data: recorded,
-  });
-  expect(CheckResultRetractedEventPayloadSchema.safeParse(retracted)).toMatchObject({
-    success: true,
-    data: retracted,
-  });
+  const result = { issue: "EXAMPLE-2", commit_sha: "a".repeat(40) };
+  for (const payload of [
+    recorded,
+    { ...recorded, ...result, verdict: "pass" as const, role: "tester" },
+  ]) {
+    expect(CheckResultEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  for (const payload of [check, { ...check, ...result, reason: "Ran the wrong check." }]) {
+    expect(CheckResultRetractedEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  const unnamed = { ...recorded, result_id: undefined };
+  expect(CheckResultEventPayloadSchema.safeParse(unnamed).success).toBe(false);
+  expect(CheckResultRetractedEventPayloadSchema.safeParse(unnamed).success).toBe(false);
 });
 
 test("a child event with no readable parent still has a valid event header", () => {

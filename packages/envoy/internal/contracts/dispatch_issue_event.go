@@ -7,6 +7,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // DispatchPayloadSummary is the one-line summary in an outbox envelope. A listener uses the
@@ -34,7 +36,8 @@ const (
 	dispatchArtifactVersion = "artifact.version"
 )
 
-func dispatchArtifactAttributionEvent(kind string) bool {
+// DispatchArtifactAttributionEvent reports whether an event of a document names agents in its payload.
+func DispatchArtifactAttributionEvent(kind string) bool {
 	switch kind {
 	case "artifact.created", "artifact.renamed", "artifact.removed", dispatchArtifactVersion:
 		return true
@@ -49,7 +52,7 @@ func DispatchWorkflowActorScoped(kind string) bool {
 	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", dispatchPlanRecorded:
 		return true
 	default:
-		return dispatchArtifactAttributionEvent(kind)
+		return DispatchArtifactAttributionEvent(kind)
 	}
 }
 
@@ -285,6 +288,11 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	if kind == "issue.pull_request_attribution_changed" {
 		nullKey("from")
 		nullKey("to")
+		var reason string
+		if json.Unmarshal(payload["reason"], &reason) == nil && slices.ContainsFunc(prtext.Keys(strings.ToUpper(reason)), hidden) {
+			delete(payload, "reason")
+			changed = true
+		}
 	}
 	for _, field := range [...]string{"ancestors", "blocked_by", "needs", "unmet_blockers"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed

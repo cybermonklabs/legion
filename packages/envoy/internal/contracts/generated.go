@@ -574,6 +574,11 @@ var DispatchEventTypes = []string{
 	"workflow.wait.declared",
 }
 
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = "event.withheld"
+
 // DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
 // search keeps versions of: an issue's title or primary document, or the body of a comment, a
 // message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in

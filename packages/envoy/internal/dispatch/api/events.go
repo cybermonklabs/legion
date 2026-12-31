@@ -38,7 +38,7 @@ var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL +
 	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
 
 var eventLogSightSQL = `(e.type in ` + workflowRecordTypesSQL + ` or ` +
-	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL, directConversationSessionSQL) + `)`
+	core.EventLogSightSQL(`(select arg from record_visibility)`, directConversationEventSQL) + `)`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.ActingReader(w, r)
@@ -54,10 +54,9 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	trees := texttrees.Wanted(r)
 	cut, atCut := asof.CutFrom(r.Context())
 	_, limited := core.RestrictedPersonViewer(r.Context())
-	hides := core.ViewerHidesRows(r.Context())
 	var kept core.ListAnswerKey
 	issueHeld := false
-	if !atCut && !hides {
+	if !atCut && !limited {
 		page, arguments, err := core.EventPage(r.Context(), core.IssueOwner(key), options)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -104,21 +103,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.WritePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	if hides {
-		s.writeCutEvents(w, r, eventFeedRoute, key, encoded, trees)
-		return
-	}
 	s.WriteListAnswer(w, kept, encoded, issueHeld)
-}
-
-func (s *server) writeCutEvents(w http.ResponseWriter, r *http.Request, route, issue string, encoded core.ListAnswerBytes, trees bool) {
-	hash := sha256.New()
-	_, _ = hash.Write(encoded)
-	kept := core.ListAnswerKeyFor(r, route, issue, s.ListETag(hash, trees))
-	if core.AnswerNotModified(w, r, kept.Etag) {
-		return
-	}
-	s.WriteListAnswer(w, kept, encoded, false)
 }
 
 func (s *server) eventFeedETag(who model.Actor, basis eventFeedBasis, options core.EventListOptions, sight string, trees bool) string {
@@ -213,8 +198,9 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, events)
 }
 
-var childEventFeedDescription = " The feed leaves out child events (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
-	") when the caller cannot see the child's project. The limit counts only visible events. The ETag for a present read also depends on the projects the caller sees."
+var childEventFeedDescription = " A child event (" + strings.Join(contracts.DispatchChildEventTypes(), ", ") +
+	") of a child whose project the caller cannot see is a row of type " + contracts.DispatchWithheldEvent + ": it keeps the event's id, seq and time, its payload is empty, " +
+	"and its actor is the same on each such row. The limit counts it. The ETag for a present read also depends on the projects the caller sees."
 
 // eventLogRecordVisibility is what a read of the event log (GET /api/v1/events/log, GET
 // /api/v2/events) adds to its statement for caller: prefix before the statement, with the query

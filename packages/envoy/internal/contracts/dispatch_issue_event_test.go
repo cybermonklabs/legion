@@ -34,6 +34,21 @@ func TestARedactedDispatchPayloadKeepsTheMemberOrderOfAnUntouchedOne(t *testing.
 			untouched: `{"key":"PUB-1","close":{"kind":"folded"},"status":"done"}`,
 		},
 		{
+			name: "pull request that a hidden issue lost", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":"PRIV-1","to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PUB-1 mentioned in the title"}`,
+		},
+		{
+			name: "pull request whose text names a third issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"title","reason":"PRIV-1 mentioned in the title"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"title"}`,
+		},
+		{
+			name: "pull request whose branch names a hidden issue", kind: "issue.pull_request_attribution_changed",
+			hidden:    `{"number":42,"from":null,"to":"PUB-1","source":"branch","reason":"the head branch legion/priv-1-work"}`,
+			untouched: `{"number":42,"from":null,"to":"PUB-1","source":"branch"}`,
+		},
+		{
 			name: "comment", kind: "comment.created",
 			hidden:    `{"id":"1","reply_block_projects":["PRIV"],"reply_block":{"text":"Private words","node":"comment/2#b2","quote":"words","block_id":"b2"},"body":"A reply"}`,
 			untouched: `{"id":"1","reply_block":{"text":"","node":"comment/2#b2","block_id":"b2"},"body":"A reply"}`,

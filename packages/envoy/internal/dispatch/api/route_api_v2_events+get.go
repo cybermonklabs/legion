@@ -13,9 +13,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
-			"log's safe horizon. Where a project is hidden from the caller, the page leaves out its events and each event that " +
-			"names an issue of it as its second issue (a child event, result.recorded and result.retracted), and the events it " +
-			"keeps name nothing of that project. Position: id, each " +
+			"log's safe horizon. Where a project is hidden from the caller, the page leaves out its events, each event that names " +
+			"an issue of it as its second issue (a child event, result.recorded and result.retracted), and each event of a direct " +
+			"conversation whose message the caller may not read. An event it keeps names no issue, document or check result of that " +
+			"project; an agent of the project stays named by its session id. Position: id, each " +
 			"event's id. after=<id> keeps the events above it and before=<id> those below it; sort=id (the default, oldest " +
 			"first) or -id, and with no sort a before alone reads down from it, newest first. limit 1 to 1000 (default 1000) " +
 			"and offset; {items, total, limit, offset}, and total is null on this route and on the caller's dismissed threads " +
