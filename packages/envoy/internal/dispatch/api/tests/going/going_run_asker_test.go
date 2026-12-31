@@ -59,6 +59,12 @@ type goingWorld struct {
 	agents                 []goingCaller
 	hiddenIssue, openIssue string
 	client                 agentwire.Client
+	missing                map[string]missingAnswer
+}
+
+type missingAnswer struct {
+	id, body string
+	status   int
 }
 
 func atSignIn(name, login string) goingCaller {
@@ -71,7 +77,8 @@ func atSignIn(name, login string) goingCaller {
 func newGoingWorld(t *testing.T, options testserver.TestServerOptions) goingWorld {
 	t.Helper()
 	rig := testserver.NewPrivateProjectRig(t, options)
-	w := goingWorld{rig: rig, member: atSignIn("the member at the sign-in", apitest.ListedPerson), outsider: atSignIn("an outsider", apitest.UnlistedPerson)}
+	w := goingWorld{rig: rig, member: atSignIn("the member at the sign-in", apitest.ListedPerson), outsider: atSignIn("an outsider", apitest.UnlistedPerson),
+		missing: map[string]missingAnswer{}}
 	w.hiddenIssue = rig.Issue(t, apitest.PrivateTestProject, "An issue of the private project", nil)
 	w.openIssue = rig.Issue(t, apitest.BrokerTestProject, "Open chart", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
@@ -180,16 +187,22 @@ var stopRun = map[string]string{"state": "stopped"}
 
 func runPath(run string) string { return apitest.CommandBarRuns + "/" + run }
 
-// requireAsMissing holds an answer about a row to what the same request answers about an id that nobody holds.
-func requireAsMissing(t *testing.T, what, id, code string, ask func(id string) *httptest.ResponseRecorder) {
+// requireAsMissing holds the answer of ask about a row to what the same caller's same request answers about an id that
+// nobody holds, which it asks once.
+func (w goingWorld) requireAsMissing(t *testing.T, caller goingCaller, request, of, id, code string, ask func(id string) *httptest.ResponseRecorder) {
 	t.Helper()
-	missing := uuid.NewString()
-	want, got := ask(missing), ask(id)
-	if want.Code != http.StatusNotFound || !strings.Contains(want.Body.String(), code) {
-		t.Fatalf("%s: a missing one answers %d %s, want 404 %s", what, want.Code, want.Body, code)
+	want, asked := w.missing[caller.name+request]
+	if !asked {
+		want.id = uuid.NewString()
+		answer := ask(want.id)
+		want.status, want.body = answer.Code, answer.Body.String()
+		w.missing[caller.name+request] = want
 	}
-	if got.Code != want.Code || strings.ReplaceAll(got.Body.String(), id, missing) != want.Body.String() {
-		t.Errorf("%s: %d %s, want the answer of a missing one: %d %s", what, got.Code, got.Body, want.Code, want.Body)
+	if want.status != http.StatusNotFound || !strings.Contains(want.body, code) {
+		t.Fatalf("%s asks %s of a missing one: %d %s, want 404 %s", caller.name, request, want.status, want.body, code)
+	}
+	if got := ask(id); got.Code != want.status || strings.ReplaceAll(got.Body.String(), id, want.id) != want.body {
+		t.Errorf("%s asks %s of %s: %d %s, want the answer of a missing one: %d %s", caller.name, request, of, got.Code, got.Body, want.status, want.body)
 	}
 }
 
@@ -255,7 +268,7 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 				t.Helper()
 				for _, caller := range callers {
 					if !mayRead(caller) {
-						requireAsMissing(t, caller.name+" asks "+method+" "+path, run, "GOING_RUN_NOT_FOUND", func(id string) *httptest.ResponseRecorder {
+						w.requireAsMissing(t, caller, method+" "+path, "the run", run, "GOING_RUN_NOT_FOUND", func(id string) *httptest.ResponseRecorder {
 							return caller.send(t, handler, method, runPath(id)+path, body)
 						})
 					}
@@ -282,7 +295,7 @@ func TestARunGoesToItsPersonAndToTheTokenThatAskedIt(t *testing.T) {
 			stored := w.count(t, `select count(*) from going_runs`)
 			for _, caller := range append(w.tokens(), w.outsider) {
 				if !mayRead(caller) {
-					requireAsMissing(t, caller.name+" goes on with it", run, "GOING_RUN_NOT_FOUND", func(id string) *httptest.ResponseRecorder {
+					w.requireAsMissing(t, caller, "continues", "the run", run, "GOING_RUN_NOT_FOUND", func(id string) *httptest.ResponseRecorder {
 						return caller.send(t, handler, http.MethodPost, apitest.CommandBarRuns, runInput(nil, id))
 					})
 				}
@@ -353,7 +366,7 @@ func TestAConversationNamesTheProjectsOfItsEarlierRuns(t *testing.T) {
 				return w.member.send(t, handler, route.method, runPath(id)+route.path, route.body)
 			}
 			if run.hidden {
-				requireAsMissing(t, what, run.id, "GOING_RUN_NOT_FOUND", ask)
+				w.requireAsMissing(t, w.member, route.method+" "+route.path, run.what, run.id, "GOING_RUN_NOT_FOUND", ask)
 			} else {
 				requireSaying(t, what, route.says, ask(run.id))
 			}
@@ -365,8 +378,8 @@ func TestAConversationNamesTheProjectsOfItsEarlierRuns(t *testing.T) {
 			return w.member.send(t, handler, http.MethodPost, apitest.CommandBarRuns, runInput(nil, id))
 		}
 		if run.hidden {
-			requireAsMissing(t, "who left the project reviews "+run.what, run.id, "GOING_RUN_NOT_FOUND", reviewed)
-			requireAsMissing(t, "who left the project goes on with "+run.what, run.id, "GOING_RUN_NOT_FOUND", goesOn)
+			w.requireAsMissing(t, w.member, "a review", run.what, run.id, "GOING_RUN_NOT_FOUND", reviewed)
+			w.requireAsMissing(t, w.member, "continues", run.what, run.id, "GOING_RUN_NOT_FOUND", goesOn)
 			continue
 		}
 		if answer := reviewed(run.id); !strings.Contains(answer.Body.String(), "GOING_PLAN_CHANGED") {
@@ -439,39 +452,42 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 	testserver.SeedMember(t, w.rig.Database, w.rig.Deps, "dave@example.com", "restricted", apitest.BrokerTestProject)
 	for _, reader := range []struct {
 		goingCaller
-		statements [8]int
-		graph      int
+		graph, graphStatements int
 	}{
-		{w.member, [...]int{8, 8, 15, 6, 8, 7, 9, 6}, http.StatusOK},
-		{w.hidden, [...]int{7, 7, 14, 2, 7, 3, 8, 5}, http.StatusOK},
-		{restricted, [...]int{8, 8, 15, 6, 8, 7, 9, 2}, http.StatusForbidden},
+		{w.member, http.StatusOK, 2},
+		{w.hidden, http.StatusOK, 2},
+		{restricted, http.StatusForbidden, 1},
 	} {
 		caller := reader.goingCaller
 		run := w.start(t, caller, map[string]string{"project": apitest.PrivateTestProject}, "")
 		w.answer(t, run)
 		question := w.ask(t, caller, apitest.PrivateTestProject)
 		testserver.AwaitBackgroundWrites(t, w.rig.Served)
-		for at, route := range []struct {
-			method, path string
-			body         any
-			status       int
+		for _, route := range []struct {
+			method, path       string
+			body               any
+			status, statements int
 		}{
-			{http.MethodGet, runPath(run), nil, http.StatusOK},
-			{http.MethodGet, runPath(run) + "/plan", nil, http.StatusOK},
-			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK},
-			{http.MethodGet, runPath(run) + "/events", nil, http.StatusOK},
-			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, run), http.StatusCreated},
-			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK},
-			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK},
-			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph},
+			{http.MethodGet, runPath(run), nil, http.StatusOK, 4},
+			{http.MethodGet, runPath(run) + "/plan", nil, http.StatusOK, 4},
+			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK, 8},
+			{http.MethodGet, runPath(run) + "/events", nil, http.StatusOK, 2},
+			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, run), http.StatusCreated, 4},
+			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 3},
+			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK, 4},
+			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph, reader.graphStatements},
 		} {
 			trace.Take()
 			answer := caller.send(t, counted, route.method, route.path, route.body)
 			testserver.AwaitBackgroundWrites(t, w.rig.Served)
-			sent, want := trace.Take(), reader.statements[at]
-			if answer.Code != route.status || len(sent) != want {
+			// The sign-in's own statements are not counted, so that a change of the sign-in leaves this test alone.
+			sent := slices.DeleteFunc(trace.Take(), func(statement apitest.ListReadStatement) bool {
+				return !strings.Contains(statement.Sql, "going_") && !strings.Contains(statement.Sql, "graph_nodes") &&
+					!strings.HasPrefix(strings.TrimSpace(statement.Sql), access.Marker+"VisibleProjectsSQL")
+			})
+			if answer.Code != route.status || len(sent) != route.statements {
 				t.Errorf("%s, %s %s: %d with %d statements, want %d with %d", caller.name, route.method,
-					strings.NewReplacer(run, "{run}", question, "{question}").Replace(route.path), answer.Code, len(sent), route.status, want)
+					strings.NewReplacer(run, "{run}", question, "{question}").Replace(route.path), answer.Code, len(sent), route.status, route.statements)
 			}
 			if route.status == http.StatusCreated {
 				w.count(t, `with ended as (update going_runs set state = 'stopped' where state = 'queued' returning 1) select count(*) from ended`)

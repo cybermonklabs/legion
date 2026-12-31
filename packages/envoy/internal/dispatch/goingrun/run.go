@@ -35,9 +35,9 @@ const (
 )
 
 // visibleRun holds every read and lock of a run for a caller, whose parameters readBy binds. A run answers with all that
-// its person may read, whichever project it was asked in. So once a project is private, the run goes only to the person
-// at their own sign-in and to the personal token that asked it, and only while they see each project that it, or a run
-// that it continues, names.
+// the credential which started it may read, whichever project it was asked in. So once a project is private, the run goes
+// only to its person at their own sign-in and to the personal token that asked it, and only while they see each project
+// that it, or a run that it continues, names.
 var visibleRun = keptRun + ` and (
 	with recursive reading as materialized (
 		select ` + access.ResolveArgumentSQL("$4") + ` as viewer
@@ -223,8 +223,8 @@ func Read(ctx context.Context, q store.Queryer, id string, caller model.Actor) (
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+visibleRun, args...))
 }
 
-// ReadLeased returns a run to the worker that holds its lease, never to a caller: the worker reads with the person's
-// rights as they stand, also after the person has lost a project that the run names.
+// ReadLeased returns a run to the worker that holds its lease, never to a caller. The worker goes on with the rights
+// that the run's credential has by then, also after its person has lost a project that the run names.
 func ReadLeased(ctx context.Context, q store.Queryer, id, login string) (Run, error) {
 	return scanRun(q.QueryRow(ctx, `select `+runColumns+` from going_runs r where `+keptRun, id, login, kept.Seconds()))
 }

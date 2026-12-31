@@ -30,7 +30,9 @@ var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadI
 // at excerptRunes as every edge's excerpt is, and a read of the run's own address answers every
 // word of them as the node's Text (Node, resolvedNode's wholeText), through the same predicate.
 //
-// A short answer is visible only to the credential that asked it. A command-bar run is visible
+// The words of a question are visible to the credential that asked it, where every personal token of
+// a person counts as one: a second token that sees the question's project reads them. The answer to
+// the question is held closer (interactionFrames). A command-bar run is visible
 // to credentials that prove its own person and hold the person scope. A gone node is absent.
 //
 // The loader reads no frame of a run: an edge whose far end is a run - the authored_by of every
