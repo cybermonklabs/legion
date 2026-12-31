@@ -39,11 +39,17 @@ function MetricName({ name }: { name: string }) {
   return shown;
 }
 
+/** A reason as a sentence after `label`, with one full stop at its end. */
+const sentence = (label: string, reason: string) =>
+  `${label}: ${reason}${reason.endsWith(".") ? "" : "."}`;
+
 /**
  * One run of the experiment's own record: the run it names, if any, its repository for audit,
- * and each reading in the window. A record that names no run says why in its reason. Values and
- * steps are printed as recorded, so no rounding or grouping changes them, and a value the record
- * does not hold stays absent.
+ * and each reading in the window. A record that names no run says why in its reason, and a run
+ * with readings whose window passes its last read says so above them. Values and steps are
+ * printed as recorded, so no rounding or grouping changes them, and a value the record does not
+ * hold stays absent. On a narrow screen the table scrolls sideways in its own box, and a line
+ * above it says so.
  */
 function RecordRun({
   run,
@@ -52,10 +58,9 @@ function RecordRun({
   run: ExperimentRecord["runs"][number];
   metrics: ExperimentRecord["metrics"];
 }) {
-  const reason = run.reason ?? "the answer gives no reason";
-  const unknown = `Unknown: ${reason}${reason.endsWith(".") ? "" : "."}`;
+  const unknown = sentence("Unknown", run.reason ?? "the answer gives no reason");
   return (
-    <section className="mt-3 min-w-0 overflow-x-auto" aria-label={`Record of ${run.experiment}`}>
+    <section className="mt-3 min-w-0" aria-label={`Record of ${run.experiment}`}>
       <h4 className="text-sm font-medium">{run.experiment}</h4>
       {(run.runName !== null || run.runId !== null) && (
         <p className={`text-xs ${textMutedOnSurface}`}>
@@ -70,39 +75,51 @@ function RecordRun({
       {run.readings.length === 0 ? (
         <p className={textSecondaryOnSurface}>{unknown}</p>
       ) : (
-        <table className="w-full text-sm tabular-nums">
-          <thead>
-            <tr className={`text-xs ${textMutedOnSurface}`}>
-              <th className={`${cell} whitespace-nowrap text-start align-bottom font-medium`}>
-                Time (UTC)
-              </th>
-              <th className={`${cell} text-end align-bottom font-medium`}>Step</th>
-              {metrics.map((metric) => (
-                <th key={metric} className={`${cell} text-end align-bottom font-medium`}>
-                  <MetricName name={metric} />
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {run.readings.map((reading) => (
-              <tr key={`${reading.at}\u0000${reading.step}`}>
-                <td className={`${cell} whitespace-nowrap`}>
-                  {readingTime.format(new Date(reading.at))}
-                </td>
-                <td className={`${cell} text-end`}>{String(reading.step)}</td>
-                {metrics.map((metric) => {
-                  const value = reading.values[metric];
-                  return (
-                    <td key={metric} className={`${cell} text-end`}>
-                      {value === undefined ? "—" : String(value)}
+        <>
+          {run.reason !== null && (
+            <p className={`mb-2 text-xs ${textSecondaryOnSurface}`}>
+              {sentence("Not complete", run.reason)}
+            </p>
+          )}
+          <p className={`mb-1 text-xs md:hidden ${textMutedOnSurface}`}>
+            {`The table scrolls sideways: it has ${2 + metrics.length} columns.`}
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm tabular-nums">
+              <thead>
+                <tr className={`text-xs ${textMutedOnSurface}`}>
+                  <th className={`${cell} whitespace-nowrap text-start align-bottom font-medium`}>
+                    Time (UTC)
+                  </th>
+                  <th className={`${cell} text-end align-bottom font-medium`}>Step</th>
+                  {metrics.map((metric) => (
+                    <th key={metric} className={`${cell} text-end align-bottom font-medium`}>
+                      <MetricName name={metric} />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {run.readings.map((reading) => (
+                  <tr key={`${reading.at}\u0000${reading.step}`}>
+                    <td className={`${cell} whitespace-nowrap`}>
+                      {readingTime.format(new Date(reading.at))}
                     </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                    <td className={`${cell} text-end`}>{String(reading.step)}</td>
+                    {metrics.map((metric) => {
+                      const value = reading.values[metric];
+                      return (
+                        <td key={metric} className={`${cell} text-end`}>
+                          {value === undefined ? "—" : String(value)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
     </section>
   );

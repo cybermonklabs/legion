@@ -2022,6 +2022,58 @@ test("a run that names no run, such as one not read yet, shows only its experime
   expect(lines).toEqual([expect.stringContaining(reason)]);
 });
 
+/** The lines, the number of reading rows, the table's box and the text of the first record run. */
+function recordRun(experiment: Experiment) {
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const section = view.container.querySelector(`section[aria-label='Record of ${run.experiment}']`);
+  const lines = [...(section?.querySelectorAll("p") ?? [])];
+  const table = section?.querySelector("table");
+  const shown = {
+    lines: lines.map((p) => p.textContent ?? ""),
+    lineClasses: lines.map((p) => p.className.split(" ")),
+    rows: section?.querySelectorAll("tbody tr").length ?? 0,
+    columns: section?.querySelectorAll("thead th").length ?? 0,
+    sectionClasses: section?.className.split(" ") ?? [],
+    boxClasses: table?.parentElement?.className.split(" ") ?? [],
+    text: section?.textContent ?? "",
+  };
+  view.unmount();
+  return shown;
+}
+
+test("a run with readings whose window passes its last read says so above its readings, in its own reason", () => {
+  const reason =
+    "its record was last read at 2026-12-21T12:30:00.000Z, so the window after that read is not read yet";
+  const complete = recordRun(fixture());
+  expect(complete.lines.filter((line) => line.startsWith("Not complete"))).toEqual([]);
+
+  const experiment = fixture();
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  run.reason = reason;
+  const past = recordRun(experiment);
+  expect(past.rows).toBeGreaterThan(0);
+  expect(past.rows).toBe(complete.rows);
+  expect(past.lines.filter((line) => line.startsWith("Not complete"))).toEqual([
+    `Not complete: ${reason}.`,
+  ]);
+  expect(past.text.indexOf("Not complete")).toBeLessThan(past.text.indexOf("Time (UTC)"));
+});
+
+test("the record's table scrolls sideways in its own box, and on a narrow screen a line above it says so", () => {
+  const shown = recordRun(fixture());
+  const cue = shown.lines.findIndex((line) => line.includes("scrolls sideways"));
+  expect(shown.boxClasses).toContain("overflow-x-auto");
+  // The run's heading and lines wrap with the page; only the table scrolls.
+  expect(shown.sectionClasses).not.toContain("overflow-x-auto");
+  expect(shown.lines[cue]).toBe(`The table scrolls sideways: it has ${shown.columns} columns.`);
+  expect(shown.columns).toBe(2 + recordMetricKeys.length);
+  // Hidden from the medium breakpoint up, where the table fits.
+  expect(shown.lineClasses[cue]).toContain("md:hidden");
+});
+
 test("a record and a selected experiment that keeps none, under one name, each show as their own entry", () => {
   const experiment = fixture();
   const [run] = experiment.record.runs;
