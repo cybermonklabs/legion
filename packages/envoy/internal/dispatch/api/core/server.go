@@ -1536,7 +1536,7 @@ func DecodeJSONWithin(r *http.Request, value any, limit int64, tooLarge *apicode
 // decodeJSONBody is decodeJSON for a route that reads its body's bytes again for what the decoded
 // value cannot say, such as whether a member was there at all (replaceFieldsRefusal); it answers
 // them.
-func DecodeJSONBody(r *http.Request, value any) ([]byte, error) {
+func decodeJSONBody(r *http.Request, value any) ([]byte, error) {
 	body, err := ReadJSONBody(r, value, MaxJSONRequestBytes, ErrJSONTooLarge)
 	if err != nil {
 		return nil, err

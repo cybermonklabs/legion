@@ -1611,11 +1611,11 @@ type EditArtifactInput struct {
 	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch made at another count is refused 409 and stores nothing."`
 }
 
-type JsonMember struct {
+type jsonMember struct {
 	Null bool `json:"-" dispatch:"private"`
 }
 
-func (m *JsonMember) UnmarshalJSON(data []byte) error {
+func (m *jsonMember) UnmarshalJSON(data []byte) error {
 	m.Null = string(data) == "null"
 	return nil
 }
@@ -1633,7 +1633,7 @@ func replaceFieldsRefusal(ops []model.EditOp, body []byte) error {
 		return nil
 	}
 	var named struct {
-		Ops []map[string]JsonMember `json:"ops"`
+		Ops []map[string]jsonMember `json:"ops"`
 	}
 	if err := json.NewDecoder(bytes.NewReader(body)).Decode(&named); err != nil {
 		return fmt.Errorf("read the edit's members: %w", err)
@@ -1688,7 +1688,7 @@ type EditArtifactResponse struct {
 
 func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 	var input EditArtifactInput
-	body, err := DecodeJSONBody(r, &input)
+	body, err := decodeJSONBody(r, &input)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
