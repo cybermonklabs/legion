@@ -9,7 +9,7 @@ const alicePodService = "person-alice";
 
 const alicePod: FakeLauncherCredential = {
   approved_by: "",
-  credential_id: "cred-alice-pod",
+  credential_id: "6f1c2d3e-4a5b-4c6d-8e7f-90a1b2c3d4e5",
   dispatch_scopes: null,
   expired: false,
   expires_at: "2026-11-18T13:00:00Z",

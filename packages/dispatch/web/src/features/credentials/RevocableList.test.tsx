@@ -16,6 +16,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { GrantsSection } from "./GrantsSection";
 import { MachineLoginsSection } from "./MachineLoginsSection";
 import { SignInsSection } from "./SignInsSection";
@@ -388,6 +389,7 @@ for (const section of sections) {
       render(<QueryClientProvider client={queryClient}>{section.section()}</QueryClientProvider>);
       const region = within(await screen.findByRole("region", { name: section.heading }));
       await user.click(await region.findByRole("button", { name: "Revoke" }));
+      expect(writesOf(queryClient).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
       await stopTheLateWrite(queryClient);
       expect(
         region.getByText(

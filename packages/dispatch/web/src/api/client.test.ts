@@ -58,27 +58,33 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
 }
 
 test("the machine logins and the sign-ins are read whole from /api/v2, and a revoke of one deletes it there", async () => {
-  const page = (...items: object[]) =>
-    Response.json({ items, limit: 200, offset: 0, total: items.length });
+  const logins = Array.from({ length: 201 }, (_, index) => ({ credential_id: `cred-${index}` }));
+  const signIns = Array.from({ length: 201 }, (_, index) => ({ signin_id: `signin-${index}` }));
+  const pages = (rows: readonly object[]) =>
+    [0, 199].map(
+      (offset) => () =>
+        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    );
   const { fetch, requests } = scriptedFetch([
-    () => page({ credential_id: "cred-1" }, { credential_id: "cred-2" }),
-    () => page({ signin_id: "signin-1" }),
+    ...pages(logins),
+    ...pages(signIns),
     () => new Response(null, { status: 204 }),
     () => Response.json({ tokens_ended: 3 }),
   ]);
   const client = createApiClient(fetch);
 
-  expect((await client.getMachineLogins()).map((login) => login.credential_id)).toEqual([
-    "cred-1",
-    "cred-2",
-  ]);
-  expect((await client.getSignIns()).map((signIn) => signIn.signin_id)).toEqual(["signin-1"]);
+  expect((await client.getMachineLogins()).map(({ credential_id }) => ({ credential_id }))).toEqual(
+    logins
+  );
+  expect((await client.getSignIns()).map(({ signin_id }) => ({ signin_id }))).toEqual(signIns);
   await client.revokeMachineLogin("cred/1", { key: "press-1" });
   await client.revokeSignIn("signin/1", { key: "press-2" });
 
   expect(requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/machine-logins?limit=200&offset=0"],
+    ["GET", "/api/v2/machine-logins?limit=200&offset=199"],
     ["GET", "/api/v2/me/signins?limit=200&offset=0"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=199"],
     ["DELETE", "/api/v2/machine-logins/cred%2F1"],
     ["DELETE", "/api/v2/me/signins/signin%2F1"],
   ]);

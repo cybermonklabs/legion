@@ -28,7 +28,7 @@ test("a list longer than a page is read to its end, in the route's order", async
   const { offsets, readPage } = served([rows]);
 
   expect(await everyRow(readPage, idOf)).toEqual(rows);
-  expect(offsets).toEqual([0, WHOLE_LIST_PAGE, 2 * WHOLE_LIST_PAGE]);
+  expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 2 * WHOLE_LIST_PAGE - 2]);
 });
 
 test("an empty list, answered as no items, is one read", async () => {
@@ -48,7 +48,7 @@ test("a row that leaves between two pages makes the read begin again, so no row 
   const { offsets, readPage } = served([before, after]);
 
   expect(await everyRow(readPage, idOf)).toEqual(after);
-  expect(offsets).toEqual([0, WHOLE_LIST_PAGE, 0, WHOLE_LIST_PAGE]);
+  expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 0, WHOLE_LIST_PAGE - 1]);
 });
 
 test("a row that a later page repeats makes the read begin again", async () => {
@@ -57,7 +57,25 @@ test("a row that a later page repeats makes the read begin again", async () => {
   const { offsets, readPage } = served([before, joinedAsAnotherLeft]);
 
   expect(await everyRow(readPage, idOf)).toEqual(joinedAsAnotherLeft);
-  expect(offsets).toEqual([0, WHOLE_LIST_PAGE, 0, WHOLE_LIST_PAGE]);
+  expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 0, WHOLE_LIST_PAGE - 1]);
+});
+
+test("a row that joins at the end as another leaves makes the read begin again", async () => {
+  const before = named(0, WHOLE_LIST_PAGE + 1);
+  const joinedAsAnotherLeft = [...before.slice(1), { id: "row-new" }];
+  const { offsets, readPage } = served([before, joinedAsAnotherLeft]);
+
+  expect(await everyRow(readPage, idOf)).toEqual(joinedAsAnotherLeft);
+  expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 0, WHOLE_LIST_PAGE - 1]);
+});
+
+test("two rows that change places between two pages make the read begin again", async () => {
+  const before = named(0, WHOLE_LIST_PAGE + 1);
+  const swapped = [before[WHOLE_LIST_PAGE] as Row, ...before.slice(1, -1), before[0] as Row];
+  const { offsets, readPage } = served([before, swapped]);
+
+  expect(await everyRow(readPage, idOf)).toEqual(swapped);
+  expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 0, WHOLE_LIST_PAGE - 1]);
 });
 
 test("a list that changes under every read is refused, not shown short", async () => {

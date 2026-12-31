@@ -673,6 +673,29 @@ export function unsubscribeArtifactRequest(id: string, sessionId: string): Write
   };
 }
 
+export function revokeMachineLoginRequest(credentialId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/machine-logins/{id}", { id: credentialId }),
+    underKey: true,
+  };
+}
+
+export function revokeSignInRequest(signInId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/me/signins/{id}", { id: signInId }),
+    underKey: true,
+  };
+}
+
+export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
+  return {
+    method: "POST",
+    path: routeUrl("/api/v1/credential-grants/{id}/revoke", { id: grantId }),
+  };
+}
+
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
   return {
     method: "DELETE",
@@ -2496,7 +2519,7 @@ export class DispatchApiClient {
   }
 
   async revokeCredentialGrant(grantId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/credential-grants/{id}/revoke", { id: grantId }, undefined, bounds);
+    await this.send(revokeCredentialGrantRequest(grantId), bounds);
   }
 
   async dismissCredentialRequest(recordId: string, bounds: WriteBounds): Promise<void> {
@@ -2516,7 +2539,7 @@ export class DispatchApiClient {
   }
 
   async revokeMachineLogin(credentialId: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v2/machine-logins/{id}", { id: credentialId }, bounds);
+    await this.send(revokeMachineLoginRequest(credentialId), bounds);
   }
 
   getSignIns() {
@@ -2527,7 +2550,7 @@ export class DispatchApiClient {
   }
 
   async revokeSignIn(signInId: string, bounds: WriteBounds): Promise<void> {
-    await this.remove("/api/v2/me/signins/{id}", { id: signInId }, bounds);
+    await this.send(revokeSignInRequest(signInId), bounds);
   }
 
   getCredentialCapabilities() {
