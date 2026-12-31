@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -197,7 +199,7 @@ func shadowWordByte(b byte) bool {
 }
 
 // shadowArtifactVersions lists the versions of artifact that body names as <artifact>@v<N>, where
-// the name is not the end of a longer name.
+// the name is not the end of a longer name and the digits end the version.
 func shadowArtifactVersions(body, artifact string) []int {
 	var versions []int
 	needle := artifact + "@v"
@@ -212,7 +214,7 @@ func shadowArtifactVersions(body, artifact string) []int {
 		for end < len(body) && body[end] >= '0' && body[end] <= '9' {
 			end++
 		}
-		if at > 0 && shadowNameByte(body[at-1]) || end == i {
+		if at > 0 && shadowNameByte(body[at-1]) || end == i || !shadowVersionEnds(body, end) {
 			continue
 		}
 		if n, err := strconv.Atoi(body[i:end]); err == nil {
@@ -220,6 +222,53 @@ func shadowArtifactVersions(body, artifact string) []int {
 		}
 	}
 	return versions
+}
+
+// shadowVersionEnds reports whether a version's digits end at end: the text ends there, or the
+// next character is a space or a mark other than '-' and '_', or a '.' that no letter or digit
+// follows. So "@v3." ends a sentence at v3, and "@v3.1", "@v3beta", "@v3_x" and "@v3-rc" name no
+// version.
+func shadowVersionEnds(body string, end int) bool {
+	if end == len(body) {
+		return true
+	}
+	r, size := utf8.DecodeRuneInString(body[end:])
+	switch {
+	case r == '.':
+		if end+size == len(body) {
+			return true
+		}
+		next, _ := utf8.DecodeRuneInString(body[end+size:])
+		return !unicode.IsLetter(next) && !unicode.IsDigit(next)
+	case r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r):
+		return false
+	}
+	return true
+}
+
+// shadowUnnamedStagings lists, once each and in the record's order, the stagings of the session's
+// record that body does not name.
+func shadowUnnamedStagings(body string, groups []shadowRecordGroup) []string {
+	var ids []string
+	for _, g := range groups {
+		for _, s := range g.Stagings {
+			if s.ID != "" && !strings.Contains(body, s.ID) && !slices.Contains(ids, s.ID) {
+				ids = append(ids, s.ID)
+			}
+		}
+	}
+	return ids
+}
+
+// shadowStagingList names stagings, the first five and how many more.
+func shadowStagingList(ids []string) string {
+	switch {
+	case len(ids) == 1:
+		return "staging " + ids[0]
+	case len(ids) <= 5:
+		return "stagings " + strings.Join(ids, ", ")
+	}
+	return fmt.Sprintf("stagings %s and %d more", strings.Join(ids[:5], ", "), len(ids)-5)
 }
 
 // shadowNamesMember reports whether body names #number, not the start of a longer number.
@@ -321,7 +370,7 @@ func checkShadowPlanted(out *result, r *buildShadowRecord, w shadowWindow, outco
 		switch {
 		case last.Verdict == "":
 			out.unread("the journal holds no verdict of failed group %s, so the planted fault's cause cannot be compared", last.ID)
-		case p.Member > 0 && strings.TrimSpace(p.Cause) != "" && (last.Verdict != p.Cause || !slices.Contains(left, p.Member)):
+		case p.Member > 0 && strings.TrimSpace(p.Cause) != "" && (last.Verdict != p.Cause || !slices.Equal(slices.Compact(slices.Sorted(slices.Values(left))), []int{p.Member})):
 			out.fail("the bot gave the planted fault's group %s the cause %s, not %s", p.Staging, shadowCause(last.Verdict, left), shadowCause(p.Cause, []int{p.Member}))
 		}
 	}
@@ -470,6 +519,11 @@ func checkShadowReader(out *result, r *buildShadowRecord, w shadowWindow) {
 		if !start.After(*ran.release.PublishedAt) {
 			faults = append(faults, fmt.Sprintf("the reader's session %s started at %s, before release %s (published %s), which can have run group %s",
 				c.Author.ID, shadowTime(start), ran.release.Tag, published, ran.last.ID))
+			continue
+		}
+		if unnamed := shadowUnnamedStagings(c.Body, r.Session.Groups); len(unnamed) > 0 {
+			faults = append(faults, fmt.Sprintf("the reader's comment %s does not name %s of the session's record, so it does not show the reader checked their comparisons and causes",
+				c.ID, shadowStagingList(unnamed)))
 			continue
 		}
 		out.summary = append(out.summary, fmt.Sprintf("the reader's comment %s names %s: its session %s started at %s, after release %s (published %s), the newest before the last staging ended at %s",

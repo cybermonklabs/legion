@@ -42,9 +42,11 @@ type shadowJudged struct {
 	tested   map[shadowMemberKey]string
 	order    []shadowMemberKey
 	members  []shadowRecordMember
-	// faulty is a group with a fault; unread a group whose faults are not all read; unreadable a
-	// group whose own record holds a code or a failure the check cannot read.
-	faulty, unread, unreadable bool
+	// blind holds each member whose runs' failures the record gives in a form the check cannot
+	// read, so R5's comparison of that member is unread.
+	blind map[shadowMemberKey]bool
+	// faulty is a group with a fault; unread a group whose faults are not all read.
+	faulty, unread bool
 }
 
 // testedBy reports whether a staging of the group tested the member at its head.
@@ -137,7 +139,7 @@ func (j *shadowGroupJudge) partition() []*shadowJudged {
 	named := map[string]bool{}
 	held := map[string]holding{}
 	for i, rg := range j.r.Session.Groups {
-		g := &shadowJudged{index: i, record: rg, recorded: map[string]shadowRecordStaging{}, tested: map[shadowMemberKey]string{}}
+		g := &shadowJudged{index: i, record: rg, recorded: map[string]shadowRecordStaging{}, tested: map[shadowMemberKey]string{}, blind: map[shadowMemberKey]bool{}}
 		groups = append(groups, g)
 		if len(rg.Stagings) == 0 {
 			j.out.fail("the session's record holds a group with no staging (groups[%d])", i)
@@ -240,8 +242,8 @@ func (j *shadowGroupJudge) readMembers(g *shadowJudged) {
 		}
 	}
 	if g.record.Reason != "" && !slices.Contains(shadowReasons, g.record.Reason) {
-		j.out.unread("group %s gives the reason %q, which is none of %s", g.label, g.record.Reason, shadowAnd(shadowReasons))
-		g.unread, g.unreadable = true, true
+		j.out.fail("group %s gives the reason %q, which is none of %s", g.label, g.record.Reason, shadowAnd(shadowReasons))
+		g.faulty = true
 	}
 	for _, m := range g.members {
 		for _, run := range []*shadowMainRun{m.MergeRun, m.ParentRun} {
@@ -261,7 +263,8 @@ func (j *shadowGroupJudge) readMembers(g *shadowJudged) {
 					labels[f.Label] = true
 					continue
 				}
-				g.unread, g.unreadable = true, true
+				g.unread = true
+				g.blind[shadowMemberKey{m.Number, m.Head}] = true
 			}
 		}
 	}
@@ -374,7 +377,8 @@ type shadowRunGap struct {
 }
 
 // runsMissing lists, for each member the train merged, a run of main at its merge commit or its
-// parent that the record does not give, gives at another commit, or gives with its failures unread.
+// parent that the record does not give, gives at another commit or with no run id, or gives with
+// its failures unread.
 func runsMissing(g *shadowJudged) []shadowRunGap {
 	var gaps []shadowRunGap
 	for _, m := range g.members {
@@ -390,6 +394,8 @@ func runsMissing(g *shadowJudged) []shadowRunGap {
 				gaps = append(gaps, shadowRunGap{m.Number, fmt.Sprintf("no run at its %s %s", run.what, shadowNone(run.at))})
 			case run.read.Commit != run.at:
 				gaps = append(gaps, shadowRunGap{m.Number, fmt.Sprintf("the run at its %s %s is of commit %s", run.what, shadowNone(run.at), shadowNone(run.read.Commit))})
+			case strings.TrimSpace(run.read.Run) == "":
+				gaps = append(gaps, shadowRunGap{m.Number, fmt.Sprintf("the run at its %s %s gives no run id", run.what, shadowNone(run.at))})
 			case run.read.Failures == nil:
 				gaps = append(gaps, shadowRunGap{m.Number, fmt.Sprintf("the failures of the run at its %s %s were not read", run.what, shadowNone(run.at))})
 			}
@@ -448,12 +454,19 @@ type shadowMerged struct {
 // new failures. Member k has other changes before it when its parent is not member k-1's merge
 // commit. It returns the faults of a counted group: a new failure with other changes at or before
 // it, or a new failure of a member a passed staging tested; and whether a member with new
-// failures has other changes at or before it. unread is a merge whose time is not read.
+// failures has other changes at or before it. unread is a merge whose time is not read, or, when
+// no member with new failures has other changes at or before it, a member whose failures the
+// record gives in a form the check cannot read.
 func (j *shadowGroupJudge) otherChanges(g *shadowJudged) (faults []string, holds, unread bool) {
 	var merged []shadowMerged
-	fresh := false
+	fresh, blind := false, false
 	for _, m := range g.members {
 		if !m.Merged || !g.testedBy(m) {
+			continue
+		}
+		if g.blind[shadowMemberKey{m.Number, m.Head}] {
+			blind = true
+			merged = append(merged, shadowMerged{member: m})
 			continue
 		}
 		labels, _ := shadowNewFailures(m)
@@ -461,7 +474,7 @@ func (j *shadowGroupJudge) otherChanges(g *shadowJudged) (faults []string, holds
 		fresh = fresh || len(labels) > 0
 	}
 	if !fresh {
-		return nil, false, false
+		return nil, false, blind
 	}
 	for i := range merged {
 		p, ok := j.pull(merged[i].member.Number)
@@ -508,7 +521,7 @@ func (j *shadowGroupJudge) otherChanges(g *shadowJudged) (faults []string, holds
 				g.label, m.member.Number, m.member.MergeCommit, strings.Join(m.fresh, ", ")))
 		}
 	}
-	return faults, holds, false
+	return faults, holds, blind && !holds
 }
 
 // passedTested reports whether a staging of the group that passed tested the member at its head.
@@ -589,9 +602,6 @@ func (j *shadowGroupJudge) judge(g *shadowJudged) {
 		return
 	}
 	j.journalFacts(g)
-	if g.unreadable {
-		return
-	}
 	if g.planted {
 		if !g.record.Counted && g.record.Reason == "" {
 			j.out.fail("group %s does not count, and the session's record gives no reason", g.label)
