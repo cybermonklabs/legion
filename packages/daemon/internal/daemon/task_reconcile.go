@@ -2181,11 +2181,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 }
 
 func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	if !snapshot.Open || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot) {
+	if !snapshot.Open || snapshot.Plan == nil {
 		return nil
 	}
 	for _, pull := range snapshot.PullRequests {
-		if pull.State != "open" {
+		if pull.State != "open" || taskMergeOrRetroRuns(snapshot, pull) {
 			continue
 		}
 		for _, set := range snapshot.Checks {
@@ -2205,48 +2205,127 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	return nil
 }
 
-func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot) bool {
+// taskMergeOrRetroRuns reports whether a launched retro, or a launched merger of the pull request, decides the response
+// to a CI failure on it. A merger whose launch names another pull request decides nothing for this one.
+func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) bool {
 	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
 		role := claim.Role(attempt.Definition.Role)
-		return attempt.Current && attempt.Report == nil && len(attempt.Launches) > 0 && (role == claim.RoleMerger || role == claim.RoleRetro)
+		if !attempt.Current || attempt.Report != nil || len(attempt.Launches) == 0 {
+			return false
+		}
+		return role == claim.RoleRetro || role == claim.RoleMerger && taskPlacementOnPull(attempt.Launches[len(attempt.Launches)-1].Placement, pull)
 	})
 }
 
-func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, head string) (claim.Role, []dispatch.WorkflowTaskSlot) {
+func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull) (claim.Role, []dispatch.WorkflowTaskSlot) {
 	definitions := make(map[string]string, len(snapshot.Plan.Tasks))
 	for _, task := range snapshot.Plan.Tasks {
 		definitions[task.ID] = task.Role
 	}
 	held := make(map[claim.Role][]dispatch.WorkflowTaskSlot)
+	var deliverers []string
 	for _, slot := range snapshot.Tasks {
-		if slot.Cancelled {
+		if slot.Cancelled || !taskSlotOnPull(snapshot, slot, pull) {
 			continue
 		}
 		role := taskRuntimeRole(cmp.Or(slot.Role, definitions[slot.ID]))
-		if role == claim.RoleImplementer && (!taskWorkCanBeHead(snapshot, slot, head) || taskCheckerDelivers(snapshot, slot)) {
-			continue
+		if role == claim.RoleImplementer {
+			if checkers, delivered := taskCheckerDelivery(snapshot, slot.ID, map[string]bool{}); delivered {
+				deliverers = append(deliverers, checkers...)
+				continue
+			}
+			if !taskWorkCanBeHead(snapshot, slot, pull.Head) {
+				continue
+			}
 		}
 		held[role] = append(held[role], slot)
 	}
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		if len(held[role]) > 0 {
-			return role, held[role]
+		slots := held[role]
+		if role != claim.RoleImplementer && len(deliverers) > 0 {
+			slots = slices.DeleteFunc(slices.Clone(slots), func(slot dispatch.WorkflowTaskSlot) bool { return !slices.Contains(deliverers, slot.ID) })
+		}
+		if len(slots) > 0 {
+			return role, slots
 		}
 	}
 	return claim.RoleArchitect, nil
 }
 
-// taskCheckerDelivers reports whether the slot's work does not merge separately and a checker that attests it merges
-// it. That work has no implementer of its own: Dispatch starts no fix of it for a CI failure, and the checker hears.
-func taskCheckerDelivers(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot) bool {
-	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == slot.ID })
-	if at < 0 || !verificationTaskNonmerging(snapshot, snapshot.Plan.Tasks[at], slot.Key) {
+// taskCheckerDelivery reports whether the work of task id reaches main only through checkers that attest it and merge
+// it, as Dispatch's checkerDelivers decides, and returns those checkers. Such work has no implementer of its own:
+// Dispatch starts no fix of it for a CI failure, so a checker that delivers it hears instead. The work does not merge
+// separately, each producer that needs it is itself delivered by checkers, and work no producer needs is attested by a
+// checker that merges it.
+func taskCheckerDelivery(snapshot dispatch.WorkflowSnapshot, id string, visiting map[string]bool) ([]string, bool) {
+	at := slices.IndexFunc(snapshot.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == id })
+	if at < 0 || visiting[id] || taskSeparatelyMerges(snapshot, snapshot.Plan.Tasks[at]) {
+		return nil, false
+	}
+	visiting[id] = true
+	defer delete(visiting, id)
+	var checkers []string
+	for _, other := range snapshot.Plan.Tasks {
+		if other.ChildIssue != "" || !taskProducesWork(other) || !taskNeedsTask(snapshot, other, id) {
+			continue
+		}
+		carriers, delivered := taskCheckerDelivery(snapshot, other.ID, visiting)
+		if !delivered {
+			return nil, false
+		}
+		checkers = append(checkers, carriers...)
+	}
+	for _, checker := range snapshot.Plan.Tasks {
+		if !taskProducesWork(checker) && checker.Merges != nil && *checker.Merges && slices.Contains(checker.Attests, id) {
+			checkers = append(checkers, checker.ID)
+		}
+	}
+	return checkers, len(checkers) > 0
+}
+
+// taskSeparatelyMerges follows Dispatch's Plan.SeparatelyMerges: an explicit merges choice, else a local producer that
+// no other local producer needs.
+func taskSeparatelyMerges(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask) bool {
+	if task.Merges != nil {
+		return *task.Merges
+	}
+	if task.ChildIssue != "" || !taskProducesWork(task) {
 		return false
 	}
-	return slices.ContainsFunc(snapshot.Plan.Tasks, func(checker dispatch.WorkflowTask) bool {
-		return !verificationBranchProducer(checker) && checker.ChildIssue == "" && checker.Merges != nil && *checker.Merges &&
-			slices.Contains(checker.Attests, slot.ID)
+	return !slices.ContainsFunc(snapshot.Plan.Tasks, func(other dispatch.WorkflowTask) bool {
+		return other.ChildIssue == "" && taskProducesWork(other) && taskNeedsTask(snapshot, other, task.ID)
 	})
+}
+
+func taskProducesWork(task dispatch.WorkflowTask) bool {
+	return task.Role == "implementer" || task.Type == "implementation" || task.Role == "joiner" || task.Type == "joining"
+}
+
+func taskNeedsTask(snapshot dispatch.WorkflowSnapshot, task dispatch.WorkflowTask, id string) bool {
+	at := slices.IndexFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == id })
+	return slices.Contains(task.Needs, id) || at >= 0 && slices.ContainsFunc(task.QualifiedNeeds, func(need dispatch.WorkflowQualifiedNeed) bool {
+		return need.Issue == snapshot.Issue && need.TaskKey == snapshot.Tasks[at].Key
+	})
+}
+
+// taskSlotOnPull reports whether the slot's current work can be on the pull request: its attempt names no pull request,
+// or its report or latest launch names this one.
+func taskSlotOnPull(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, pull dispatch.WorkflowPull) bool {
+	at := slices.IndexFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool { return attempt.ID == slot.Attempt })
+	if slot.Attempt == "" || at < 0 {
+		return true
+	}
+	attempt := snapshot.Attempts[at]
+	if attempt.Report != nil && attempt.Report.PullRequest != nil && attempt.Report.PullRequest.Number != 0 {
+		named := attempt.Report.PullRequest
+		return named.Number == pull.Number && (named.Repository == "" || strings.EqualFold(named.Repository, pull.Repository))
+	}
+	return len(attempt.Launches) == 0 || taskPlacementOnPull(attempt.Launches[len(attempt.Launches)-1].Placement, pull)
+}
+
+func taskPlacementOnPull(placement *report.Placement, pull dispatch.WorkflowPull) bool {
+	return placement == nil || placement.PullRequest == 0 ||
+		placement.PullRequest == pull.Number && (placement.Repository == "" || strings.EqualFold(placement.Repository, pull.Repository))
 }
 
 // taskWorkCanBeHead reports whether the slot's work can be the failing head: its task has not started, its current
@@ -2297,7 +2376,7 @@ func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx
 }
 
 func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) error {
-	role, slots := taskCheckFailureRecipient(snapshot, pull.Head)
+	role, slots := taskCheckFailureRecipient(snapshot, pull)
 	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
 	if err != nil {
 		return err
