@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Three faults of the process that embeds the queued texts are repaired:
+
+  - One failed read of the search upkeep gate or of the active embedder no longer ends its hold. The hold's end threw away each model call in flight, and the next holder paid for those calls again.
+  - A failed model call is now recorded before the text goes to the model again, also when another write holds the item at the time of the failure. Before, that text was sent again at once, with no growing delay, and a text that the model can never embed was not set aside.
+  - The line about a throttled group names the attempt that the queue holds.
+time: 2026-12-31T21:51:00Z
+custom:
+  Issue: INFRA-7301

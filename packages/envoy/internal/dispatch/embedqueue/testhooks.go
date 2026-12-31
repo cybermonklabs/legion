@@ -55,22 +55,12 @@ func (d Deps) PaceIntervalForTest() time.Duration {
 }
 
 func ProcessBatch(ctx context.Context, deps Deps) (succeeded, failed int, blocked, throttled bool, err error) {
-	if ready, err := deps.batchReady(ctx); err != nil || !ready {
-		return 0, 0, false, false, err
+	batch, err := nextBatch(ctx, deps, nil, scanStart)
+	if err != nil || batch.blocked {
+		return 0, 0, batch.blocked, false, err
 	}
-	rows, _, err := scanPending(ctx, deps, nil, scanStart)
-	if err == nil {
-		rows, err = withoutHeldOwners(ctx, deps, rows)
-	}
-	if err != nil {
-		return 0, 0, false, false, err
-	}
-	rows, settled, err := settleStored(ctx, deps, rows)
-	if err != nil {
-		return 0, 0, false, false, err
-	}
-	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, rows)
-	return settled + succeeded, failed, blocked, throttled, err
+	succeeded, failed, blocked, throttled, err = processRows(ctx, deps, batch.rows)
+	return batch.settled + succeeded, failed, blocked, throttled, err
 }
 
 func Cover(ctx context.Context, deps Deps) error {
