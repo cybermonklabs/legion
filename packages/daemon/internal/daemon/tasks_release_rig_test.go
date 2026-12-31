@@ -84,7 +84,7 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 	}
 	r.cfg.DispatchURL = r.dispatch.base
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Release before"}, http.StatusCreated, nil)
-	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	created, spec := r.approvedIssue(releaseTitle)
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": workflow.PhaseStatus(left.stands()), "labels": []string{"legion"}},
 		http.StatusOK, &created)

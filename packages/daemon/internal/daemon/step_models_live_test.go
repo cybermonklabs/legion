@@ -943,8 +943,8 @@ func (r *stepModelsLive) setUpDispatch() {
 	t.Helper()
 	r.dispatch.user(http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": r.cfg.Project, "name": "Step models chain"}, http.StatusCreated, nil)
-	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
-		map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	r.dispatch.user(http.MethodPatch, "/api/v2/projects/"+r.cfg.Project,
+		map[string]any{"default_repository": liveRepo}, http.StatusOK, nil)
 	for _, name := range []string{"A", "B"} {
 		issue := &stepModelsIssue{name: name, title: stepModelsTitles[name]}
 		var created struct {

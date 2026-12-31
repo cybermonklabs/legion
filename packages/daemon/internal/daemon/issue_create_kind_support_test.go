@@ -133,7 +133,7 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 		t.Fatalf("the daemon names project %s's controller pod %s, and the broker grants issue-create to %s", r.cfg.Project, pod, in.controllerPod)
 	}
 
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/gated-steps", map[string]any{"steps": []string{"spec"}}, nil)
 	var projects json.RawMessage
 	dispatchCall(t, r.scratch.base, http.MethodGet, "/api/v1/projects", nil, &projects)

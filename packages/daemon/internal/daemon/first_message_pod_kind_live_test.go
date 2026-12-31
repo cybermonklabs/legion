@@ -50,7 +50,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 		}
 	}
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", nil)
-	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": burstableLiveRepository.String()}, nil)
+	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 

@@ -49,8 +49,8 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": cfg.Project, "name": "Blocked issues"}, nil)
-	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
-		map[string]any{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/projects/"+cfg.Project,
+		map[string]any{"default_repository": "acme/widgets"}, nil)
 
 	rt := fake.NewRuntime()
 	rt.InPod = true

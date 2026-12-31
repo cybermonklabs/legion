@@ -430,7 +430,7 @@ func (p *admittedParkRig) onBoard(t *testing.T, r *idleWakeRig, name string) {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
 	dispatchCall(t, p.board.base, http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": name}, nil)
-	dispatchCall(t, p.board.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, nil)
+	dispatchCall(t, p.board.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": liveRepo}, nil)
 }
 
 func (p *admittedParkRig) seat(t *testing.T, r *idleWakeRig, key, tree string) {

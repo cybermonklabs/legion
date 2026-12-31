@@ -89,7 +89,7 @@ func newLateEchoScratch(t *testing.T) *lateEchoScratch {
 	t.Helper()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	key := createScratchDispatchIssue(t, board.base, "legion")
-	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/LEGION/default-repository", map[string]any{"repo": "acme/widgets"}, nil)
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]any{"default_repository": "acme/widgets"}, nil)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
