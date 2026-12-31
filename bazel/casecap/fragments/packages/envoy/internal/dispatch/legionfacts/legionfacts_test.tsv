@@ -52,7 +52,6 @@
 ["TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater"]	300
 ["TestASessionsEventOnTheProjectTakesTheRowOfAClosedIssueItLeftAndKeepsTheWorkedOnes"]	300
 ["TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor"]	300
-["TestAStoredObjectOfNumbersDecodesAsEncodingJSONDecodesIt"]	300
 ["TestAStoredRowGrownToAMomentIsTheComputationAtThatMomentToATenThousandthOfAnHour"]	300
 ["TestAStoredRowsGrowthNamesTheBacklogOrIceboxHoursByTheirOwnKey"]	300
 ["TestATreeObservationMovesAChildAndRecomputesBothRoots"]	300
@@ -99,11 +98,7 @@
 ["TestOneFactsWriteLogsOneIssueFactsChange"]	300
 ["TestOneFilingsWriteLogsOneIssueFilingsChange"]	300
 ["TestOnePassWritesEveryIssueWithPhaseWorkAndAdvancesEveryCursor"]	300
-["TestReadClosedInReadsTheClosedFactsIndex"]	300
 ["TestSessionIssuesAnswersTheBasesIssuesAndFilings"]	300
-["TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero"]	300
-["TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone"]	300
-["TestTheBoardsTwoReadsJoinedKeepEachIssuesRowWrittenLast"]	300
 ["TestTheChangedPullRequestsReadProbesThePrimaryKey"]	300
 ["TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithItsTree"]	300
 ["TestTheDaemonsFirstReportOfAParentMovesEveryIssueBeneathIt"]	300

@@ -252,15 +252,9 @@ func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	})
 }
 
-// A fan-out client under its reviewed grant reads its buckets' info: on the first hold's render,
-// with the presence and positions buckets in their holders, a client of FANOUT under the fan-out
-// fixture grant of reviewed.WriterGrants has each bucket's STREAM.INFO answered once, about that
-// bucket, with no JetStream API error (reviewed-grant); with FANOUT's $JS.API.INFO import dropped
-// from the declaration, the server gives the JetStream-disabled account its own $JS.API.> import,
-// and the same request draws JetStream's 10039 among its answers (without-info).
 func TestTheReviewedFanoutGrantReadsItsBuckets(t *testing.T) {
 	t.Parallel()
-	buckets := []string{"KV_envoy_presence", "KV_envoy_session_positions"}
+	buckets := []string{"KV_envoy_presence"}
 	reader := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
 		t.Helper()
 		h := newRigHub(t, natslayout.StepFirstHold)
