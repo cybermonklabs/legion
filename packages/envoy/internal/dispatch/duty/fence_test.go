@@ -222,3 +222,51 @@ func TestAHolderIdleInAFencedWriteDelaysItsSuccessorByTheIdleBoundAlone(t *testi
 		t.Fatalf("written by %q, want the successor alone", got)
 	}
 }
+
+func TestAFencedWriteInsideASecondLeaseNeedsBothGenerations(t *testing.T) {
+	t.Parallel()
+	for _, moved := range []string{"outer", "inner"} {
+		t.Run(moved, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			fencedWrites(t, database)
+			names := map[string]string{"outer": fencedLease, "inner": fencedLease + "-inner"}
+			advance := func(name string) duty.Fence {
+				t.Helper()
+				fence, err := duty.AdvanceGeneration(t.Context(), database.Pool, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return fence
+			}
+			outer, endOuter := duty.WithFence(t.Context(), advance(names["outer"]))
+			t.Cleanup(endOuter)
+			inner, endInner := duty.WithFence(outer, advance(names["inner"]))
+			t.Cleanup(endInner)
+			if _, err := duty.ExecFenced(inner, database.Pool, `insert into fenced_writes (holder) values ('both standing')`); err != nil {
+				t.Fatalf("control: the write while both generations stand: %v", err)
+			}
+			advance(names[moved])
+			if _, err := duty.ExecFenced(inner, database.Pool, `insert into fenced_writes (holder) values ('inner pass')`); !errors.Is(err, duty.ErrFenced) {
+				t.Fatalf("the inner pass's write after the %s generation moved answered %v, want %v", moved, err, duty.ErrFenced)
+			}
+			if cause := context.Cause(inner); !errors.Is(cause, duty.ErrFenced) {
+				t.Errorf("the inner pass goes on after its refused write (cause %v), want it ended by %v", cause, duty.ErrFenced)
+			}
+			_, err := duty.ExecFenced(outer, database.Pool, `insert into fenced_writes (holder) values ('outer pass')`)
+			if moved == "outer" && !errors.Is(err, duty.ErrFenced) || moved == "inner" && err != nil {
+				t.Fatalf("the outer pass's write after the %s generation moved answered %v", moved, err)
+			}
+			if ended := errors.Is(context.Cause(outer), duty.ErrFenced); ended != (moved == "outer") {
+				t.Errorf("after the %s generation moved, the outer pass ended %t (cause %v)", moved, ended, context.Cause(outer))
+			}
+			want := []string{"both standing"}
+			if moved == "inner" {
+				want = append(want, "outer pass")
+			}
+			if got := writtenBy(t, database); !slices.Equal(got, want) {
+				t.Fatalf("written by %q, want %q", got, want)
+			}
+		})
+	}
+}

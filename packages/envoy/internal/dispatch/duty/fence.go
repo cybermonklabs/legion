@@ -1,9 +1,11 @@
 package duty
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -55,12 +57,20 @@ type heldFence struct {
 }
 
 // WithFence answers a context of ctx that carries fence, under which BeginFenced, WriteFenced,
-// ExecFenced and CollectFenced fence each write, and the cancel that ends it. A fenced write that
-// finds the generation moved ends it too, with ErrFenced as its cause, so the pass that runs under
-// it ends.
+// ExecFenced and CollectFenced fence each write, and the cancel that ends it. The context keeps
+// every fence ctx already carries, so a pass that takes a second lease inside a first writes only
+// while both generations stand. A fenced write that finds a generation moved ends the context of
+// that generation's fence, with ErrFenced as its cause, so the pass that runs under it ends.
 func WithFence(ctx context.Context, fence Fence) (context.Context, context.CancelFunc) {
+	held := fencesOf(ctx)
 	ctx, end := context.WithCancelCause(ctx)
-	return context.WithValue(ctx, fenceKey{}, heldFence{fence, end}), func() { end(nil) }
+	held = append(slices.Clip(held), heldFence{fence, end})
+	return context.WithValue(ctx, fenceKey{}, held), func() { end(nil) }
+}
+
+func fencesOf(ctx context.Context) []heldFence {
+	held, _ := ctx.Value(fenceKey{}).([]heldFence)
+	return held
 }
 
 // Writer is the slice of a connection pool a fenced write needs: *pgxpool.Pool and *store.Pool
@@ -70,35 +80,56 @@ type Writer interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
-// BeginFenced begins a transaction on db with options. Where ctx carries a fence (WithFence), it
-// first reads the fence's generation for share in that transaction. A generation that has moved
-// past the fence's rolls the transaction back, ends the fence's context with ErrFenced as its
-// cause, and answers ErrFenced. Otherwise the row lock the read holds to the transaction's end
-// keeps a later holder's advance waiting, so every write of the transaction commits under the
-// fence's generation. Without a fence it is db.BeginTx.
+// BeginFenced begins a transaction on db with options. Where ctx carries fences (WithFence), it
+// first reads each fence's generation for share in that transaction. A generation that has moved
+// past its fence's rolls the transaction back, ends that fence's context with ErrFenced as its
+// cause, and answers ErrFenced. Otherwise the row locks the read holds to the transaction's end
+// keep a later holder's advance waiting, so every write of the transaction commits under the
+// fences' generations. Without a fence it is db.BeginTx.
 func BeginFenced(ctx context.Context, db Writer, options pgx.TxOptions) (pgx.Tx, error) {
 	tx, err := db.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
 	}
-	held, fenced := ctx.Value(fenceKey{}).(heldFence)
-	if !fenced {
+	held := fencesOf(ctx)
+	if len(held) == 0 {
 		return tx, nil
 	}
-	var generation int64
-	err = tx.QueryRow(ctx, `
-		select generation, set_config('idle_in_transaction_session_timeout', $2, true)
-		from duty_lease_generations where name = $1 for share`,
-		held.name, strconv.FormatInt(held.idle.Milliseconds(), 10)).Scan(&generation, nil)
-	if err == nil && generation == held.generation {
-		return tx, nil
+	names := make([]string, len(held))
+	idle := held[0].idle
+	for i, fence := range held {
+		names[i] = fence.name
+		idle = min(idle, fence.idle)
 	}
-	rollback(ctx, tx)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read the generation of the lease %s: %w", held.name, err)
+	generations := map[string]int64{}
+	rows, err := tx.Query(ctx, `
+		select name, generation, set_config('idle_in_transaction_session_timeout', $2, true)
+		from duty_lease_generations where name = any($1::text[]) order by name for share`,
+		names, strconv.FormatInt(idle.Milliseconds(), 10))
+	if err == nil {
+		var name string
+		var generation int64
+		_, err = pgx.ForEachRow(rows, []any{&name, &generation, nil}, func() error {
+			generations[name] = generation
+			return nil
+		})
 	}
-	held.end(ErrFenced)
-	return nil, fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, held.name, generation, held.generation)
+	if err != nil {
+		rollback(ctx, tx)
+		return nil, fmt.Errorf("read the generations of the leases %v: %w", names, err)
+	}
+	var moved error
+	for _, fence := range held {
+		if generation, found := generations[fence.name]; !found || generation != fence.generation {
+			fence.end(ErrFenced)
+			moved = cmp.Or(moved, fmt.Errorf("%w: %s is at %d, this holder's is %d", ErrFenced, fence.name, generation, fence.generation))
+		}
+	}
+	if moved != nil {
+		rollback(ctx, tx)
+		return nil, moved
+	}
+	return tx, nil
 }
 
 // WriteFenced runs write in a transaction BeginFenced opens with options, and commits it where
@@ -118,7 +149,7 @@ func WriteFenced(ctx context.Context, db Writer, options pgx.TxOptions, write fu
 // ExecFenced runs sql as the one statement of a transaction BeginFenced opens, and commits it.
 // Without a fence it is db.Exec.
 func ExecFenced(ctx context.Context, db Writer, sql string, arguments ...any) (tag pgconn.CommandTag, err error) {
-	if _, fenced := ctx.Value(fenceKey{}).(heldFence); !fenced {
+	if len(fencesOf(ctx)) == 0 {
 		return db.Exec(ctx, sql, arguments...)
 	}
 	err = WriteFenced(ctx, db, pgx.TxOptions{}, func(tx pgx.Tx) (err error) {
