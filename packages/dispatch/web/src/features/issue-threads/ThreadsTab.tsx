@@ -33,7 +33,13 @@ import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../li
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
-import { nearestScroll, putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
+import {
+  nearestScroll,
+  placingBox,
+  placingPort,
+  putTheBoxAt,
+  whereTheReaderIs,
+} from "../doc/readers-place";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
@@ -187,17 +193,15 @@ function offsetIn(scroller: HTMLElement, row: HTMLElement): number {
 }
 
 function showTheRow(scroller: HTMLElement | null, row: HTMLElement): void {
-  const port = scroller?.getBoundingClientRect();
-  const view = {
-    bottom: Math.min(port?.bottom ?? window.innerHeight, window.innerHeight),
-    top: Math.max(port?.top ?? 0, 0),
-  };
-  const at = row.getBoundingClientRect();
-  if (scroller === null || at.height > view.bottom - view.top) {
-    row.scrollIntoView({ block: "nearest" });
-    return;
+  if (scroller !== null) {
+    const list = placingPort(scroller);
+    const page = placingPort(null);
+    const view = { bottom: Math.min(list.bottom, page.bottom), top: Math.max(list.top, page.top) };
+    const at = placingBox(row);
+    const moved = at.bottom - at.top <= view.bottom - view.top ? nearestScroll(at, view) : 0;
+    if (moved !== 0) scroller.scrollTop += moved;
   }
-  scroller.scrollTop += nearestScroll(at, view);
+  row.scrollIntoView({ block: "nearest" });
 }
 
 function useSingleView(

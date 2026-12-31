@@ -1323,7 +1323,7 @@ test("on a phone a switch to another tab while a thread is open leaves the page 
   }
 });
 
-// SLOW(>=2s): it seeds 30 threads and opens one by its address at two window shapes on a phone.
+// SLOW(>=2s): it seeds 30 threads and opens three by their address at two window shapes on a phone.
 test("on a phone, upright or sideways, the back arrow of a thread its address opened shows the row that takes the focus, under the issue's title and the shell's header wherever both fit @phone", async ({
   browser,
 }) => {
@@ -1369,9 +1369,10 @@ test("on a phone, upright or sideways, the back arrow of a thread its address op
     await shut(30);
 
     await page.setViewportSize({ height: 844, width: 390 });
+    await shut(21);
+    await expect(title, "the issue's title over the 10th row").toBeInViewport();
+    await expect(home, "the shell's header over the 10th row").toBeInViewport();
     await shut(15);
-    await expect(title, "the issue's title over the 16th row").toBeInViewport();
-    await expect(home, "the shell's header over the 16th row").toBeInViewport();
   } finally {
     await alice.close();
   }
