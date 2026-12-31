@@ -78,6 +78,13 @@ type ClosedChildCheckNotice struct {
 	Proof ClosedChildNoticeProof `json:"closed_child"`
 }
 
+// StoredNotice is what a row of the kind notice stores. Each pointer beside Notice marks a payload
+// type of its own, which another executor sends.
+type StoredNotice struct {
+	Notice
+	Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
+}
+
 func (n Notice) validateObligation() error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
@@ -343,7 +350,7 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 func (n Notice) Published(id int64) (Notice, string) {
-	n = n.WithPacingOf(Notice{})
+	n = n.unpaced()
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}
@@ -356,9 +363,9 @@ func (n Notice) PublishKey(row OutboxRow) string {
 	return OutboxPublishKey(cmp.Or(n.ResendOf, row.ID), row.CreatedAt)
 }
 
-func (n Notice) WithPacingOf(from Notice) Notice {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
-	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
+func (n Notice) unpaced() Notice {
+	n.PacedAt, n.PacedFrom, n.PacedTurns = time.Time{}, time.Time{}, 0
+	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = time.Time{}, 0, 0, 0
 	return n
 }
 

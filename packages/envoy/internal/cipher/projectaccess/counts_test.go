@@ -90,6 +90,28 @@ func TestALateFullIsNotRemembered(t *testing.T) {
 	}
 }
 
+func TestALateYesIsNoFailedWrite(t *testing.T) {
+	t.Parallel()
+	st := storetest.Open(t)
+	dispatch := projectaccesstest.NewServer(t, keptProjects(), keptKinds())
+	r := keepingClientOf(dispatch, st)
+	r.readAll(t, map[string][]string{keptBob: {"NEWP"}})
+	r.clock.advance(projectaccess.CacheTTL)
+	dispatch.SetRow("NEWP", projectaccesstest.Row{Visibility: "private", Owner: keptCarol, Listed: []string{keptAda}})
+	dispatch.WhileOnItsWay("NEWP", func() {
+		loses(context.WithoutCancel(t.Context()), t, st, wire.AccessLoss{Person: keptAda, Project: "PRIV"})
+	})
+	if answer, err := r.client.Access(t.Context(), "NEWP", keptAda); err != nil || !answer.Visible {
+		t.Fatalf("Access(NEWP, ada), whose answer the loss overtook, = %+v, %v; want Dispatch's yes", answer, err)
+	}
+	if lines := r.warned("broker: Dispatch's answer of whether a person may see a project could not be kept", keptAda); len(lines) != 0 {
+		t.Errorf("the answer that the loss overtook is logged as a failed write: %v", lines)
+	}
+	dispatch.SetDown(true)
+	r.clock.advance(projectaccess.CacheTTL)
+	r.noProject(t, "NEWP", keptBob, "while Dispatch is down, kept from before the answer that the loss overtook")
+}
+
 // keeperWithoutNone fails to keep that a person is no member.
 type keeperWithoutNone struct{ projectaccess.Keeper }
 
