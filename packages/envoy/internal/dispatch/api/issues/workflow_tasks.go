@@ -563,7 +563,7 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 	if latest != nil {
 		p := latest.Placement
 		join := workflow.JoinedLaunchBasis(a, latest.Number)
-		original := number == latest.Number && join.MatchesRequest(request)
+		original := join.MatchesRequest(request) && (number == latest.Number || latest.Retired && number == latest.Number+1)
 		if p == nil || input.Repository != "" && !strings.EqualFold(input.Repository, p.Repository) ||
 			input.Revision != "" && input.Revision != p.Revision && !original || input.PullRequest != 0 && input.PullRequest != p.PullRequest {
 			return nil, core.ErrReportStale
