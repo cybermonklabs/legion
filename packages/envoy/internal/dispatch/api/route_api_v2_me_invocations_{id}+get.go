@@ -25,7 +25,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"More than 200 requested values is 400 INVALID_QUERY; a malformed step_key is 400 KEY_INVALID. " +
 			"Each step is {key, state, status}: a stored status means answered, otherwise a live lease means " +
 			"in_flight, an abandoned recovery point means recovered, a durable commit mark means committed, " +
-			"and every other step means none. status is the stored HTTP status or null. " +
+			"and every other step means none. A commit mark comes before the recovery point of a change outside " +
+			"Dispatch's database, and after every other recovery point. status is the stored HTTP status or null. " +
 			"The digest comes from Dispatch-Invocation-Digest: exactly 64 ASCII hexadecimal digits, accepted " +
 			"in either case and compared byte-for-byte without normalization; Dispatch-Invocation-Id uses " +
 			"the path id's grammar. Both write headers must be present once together with a valid " +
