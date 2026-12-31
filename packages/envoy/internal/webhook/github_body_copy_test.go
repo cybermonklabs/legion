@@ -178,7 +178,7 @@ func TestARenamedRepositorysBodyCopyGoesOnlyToItsCurrentName(t *testing.T) {
 // The body copy is the last record of its delivery, after the CI copy's records where the delivery
 // has them, so a reader that takes the copy has every other record of the delivery before it. A
 // pull request the merge queue dequeued has a CI copy; with a session that follows its CI subject,
-// the listener also stores the copy's reference and receipt in the notifications stream.
+// the listener also stores the copy's receipt and then its reference in the notifications stream.
 func TestTheBodyCopyIsItsDeliverysLastRecordWithOrWithoutTheCICopies(t *testing.T) {
 	t.Parallel()
 	body := githubFixtureBody(t, "pull-request-dequeued.json")
@@ -196,7 +196,7 @@ func TestTheBodyCopyIsItsDeliverysLastRecordWithOrWithoutTheCICopies(t *testing.
 		{"CI copies off", nil, []string{prSubject, bodySubject}},
 		{"CI copies on, with a session that follows the CI subject",
 			[]GitHubOption{withFixtureCICopies(), WithCISessionFollowers(alwaysFollowCI)},
-			[]string{receiptSubject, copySubject, receiptSubject, prSubject, referenceSubject, sessionReceiptSubject, bodySubject}},
+			[]string{receiptSubject, copySubject, receiptSubject, prSubject, sessionReceiptSubject, referenceSubject, bodySubject}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
