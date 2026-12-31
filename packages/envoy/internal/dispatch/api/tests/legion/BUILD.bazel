@@ -125,6 +125,7 @@ go_test(
         "workflow_task_tester_report_test.go",
         "workflow_task_text_test.go",
         "workflow_tasks_test.go",
+        "workflow_tested_delivery_production_test.go",
     ],
     args = skipped_tests(),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/tests/legion/legion_test.tsv",  # keep
