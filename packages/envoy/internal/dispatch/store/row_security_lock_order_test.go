@@ -216,7 +216,9 @@ func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 
 func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {
 	t.Parallel()
+	phase := storeCasePhases(t)
 	database, classes := openLockOrderStore(t)
+	phase("clone-and-install-lock-order-fixture")
 	locked, keyed, passes := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, sources := range installedSourceLocks(t, database, classes) {
 		for _, source := range sources.full {
@@ -238,6 +240,7 @@ func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {
 			keyed[lookup.child] = true
 		}
 	}
+	phase("read-installed-locks-and-propagation")
 	places := map[int]string{}
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
 		place := classes[name].LockOrder
@@ -246,6 +249,7 @@ func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {
 		}
 		places[place] = name
 	}
+	phase("check-unique-lock-order-places")
 	for _, name := range slices.Sorted(maps.Keys(locked)) {
 		table := classes[name]
 		if table.LockOrder == 0 {
@@ -277,6 +281,7 @@ func TestEveryTableWhoseRowsAWriteLocksHasAPlaceAndItsPrimaryKey(t *testing.T) {
 			}
 		}
 	}
+	phase("check-primary-keys-and-column-nullability")
 }
 
 func TestEveryPropagationTakesTablesInTheLockOrder(t *testing.T) {

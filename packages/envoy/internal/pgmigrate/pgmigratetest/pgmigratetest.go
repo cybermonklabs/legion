@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -73,7 +74,13 @@ var (
 )
 
 func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error {
+	return CheckTouchedTablesAreKnownWithPhases(fsys, dir, func(string, time.Duration) {}, outside...)
+}
+
+func CheckTouchedTablesAreKnownWithPhases(fsys fs.FS, dir string, logPhase func(string, time.Duration), outside ...string) error {
+	started := time.Now()
 	migrations, err := pgmigrate.Load(fsys, dir)
+	logPhase("load-migration-corpus", time.Since(started))
 	if err != nil {
 		return err
 	}
@@ -81,22 +88,29 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 	for _, table := range outside {
 		known[table] = true
 	}
+	var tableDefinitions, touchedTables time.Duration
 	for _, migration := range migrations {
 		if migration.Baseline != nil {
 			continue
 		}
+		started = time.Now()
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
 		}
 		for _, match := range renameTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[2])] = true
 		}
+		tableDefinitions += time.Since(started)
+		started = time.Now()
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !known[table] {
 				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist, or pgmigrate.TouchedTables misread a statement and then the extractor's patterns in touched.go need fixing, or a deployment's database holds the table and no migration made it, and then the check's caller names it among the outside tables", migration.Name, table)
 			}
 		}
+		touchedTables += time.Since(started)
 	}
+	logPhase("find-created-and-renamed-tables", tableDefinitions)
+	logPhase("extract-and-check-touched-tables", touchedTables)
 	return nil
 }
 

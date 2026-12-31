@@ -68,13 +68,19 @@ func buildOwedSet(t *testing.T, store *Store) map[IndexName]SQLState {
 // controls are TestALaterMigrationThatReliesOnAHeldBuildFails's.
 func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 	t.Parallel()
+	phase := storeCasePhases(t)
+	var subtestsReady time.Time
 	ctx := context.Background()
 	t.Run("held back", func(t *testing.T) {
 		t.Parallel()
+		storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+		phase := storeCasePhases(t)
 		store := heldStore(t, nil)
+		phase("open-empty-store")
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate the embedded set from empty with each marked build held back: %v", err)
 		}
+		phase("migrate-with-builds-held")
 		set, err := store.migrationSet()
 		if err != nil {
 			t.Fatal(err)
@@ -107,9 +113,11 @@ func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 			t.Fatalf("the held-back run owes %v; want each marked build that the baseline %d does not cover, %v", owed, baseline.Version, want)
 		}
 		t.Logf("held back %d marked builds that the baseline %d does not cover", len(owed), baseline.Version)
+		phase("check-exact-owed-set")
 		if failed := buildOwedSet(t, store); len(failed) != 0 {
 			t.Errorf("the job's builds of the owed set failed: %v", failed)
 		}
+		phase("build-owed-indexes")
 		if left := owedNames(t, store); len(left) != 0 {
 			t.Errorf("once the job built the owed set, it owes %v; want none", left)
 		}
@@ -118,17 +126,25 @@ func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 				t.Errorf("%s found %t, valid %t once the job built the owed set; want it valid", name, found, valid)
 			}
 		}
+		phase("verify-owed-set-empty-and-every-index-valid")
 	})
 	t.Run("built in the step", func(t *testing.T) {
 		t.Parallel()
+		storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+		phase := storeCasePhases(t)
 		store := openEmptyTestStore(t)
+		phase("open-empty-store")
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate the embedded set from empty: %v", err)
 		}
+		phase("migrate-with-builds-in-step")
 		if owed := owedNames(t, store); len(owed) != 0 {
 			t.Errorf("a database whose step built every marked build owes %v; want none", owed)
 		}
+		phase("verify-no-owed-index")
 	})
+	subtestsReady = time.Now()
+	phase("register-subtests")
 }
 
 // Each case adds to the embedded set a marked build of ib_held_k on a
@@ -140,6 +156,8 @@ func TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed(t *testing.T) {
 // retirement, leaves the owed set holding it.
 func TestALaterMigrationThatReliesOnAHeldBuildFails(t *testing.T) {
 	t.Parallel()
+	phase := storeCasePhases(t)
+	var subtestsReady time.Time
 	ctx := context.Background()
 	const tables = "create table ib_held (k integer, n integer); insert into ib_held select g, g from generate_series(1, 10) g; create table ib_ref (k integer)"
 	plain := markedSQL("ib_held_k", "ib_held (k)")
@@ -159,48 +177,71 @@ func TestALaterMigrationThatReliesOnAHeldBuildFails(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := heldStore(t, extra(row.build, row.later)).Migrate(ctx)
+			storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+			phase := storeCasePhases(t)
+			store := heldStore(t, extra(row.build, row.later))
+			phase("open-empty-store-and-extend-migrations")
+			err := store.Migrate(ctx)
+			phase("migrate-and-read-refusal")
 			if !ReadSQLState(err).Is(row.state) || !strings.Contains(err.Error(), "apply migration 29991231000003:") {
 				t.Fatalf("migrate answered %v; want the later migration to fail with SQLSTATE %s", err, row.state)
 			}
+			phase("verify-exact-refusal")
 		})
 	}
 	t.Run("a drop of a column the build names", func(t *testing.T) {
 		t.Parallel()
+		storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+		phase := storeCasePhases(t)
 		store := heldStore(t, extra(plain, "alter table ib_held drop column k"))
+		phase("open-empty-store-and-extend-migrations")
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate answered %v; want nil", err)
 		}
+		phase("migrate-with-column-drop")
 		if failed := buildOwedSet(t, store); len(failed) != 1 || !failed[IndexName{"public", "ib_held_k"}].Is(pgerrcode.UndefinedColumn) {
 			t.Errorf("the job's failures were %v; want ib_held_k's alone, with SQLSTATE 42703", failed)
 		}
+		phase("build-owed-indexes-and-check-error")
 	})
 	t.Run("an on conflict on the held unique build's key", func(t *testing.T) {
 		t.Parallel()
+		storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+		phase := storeCasePhases(t)
 		store := heldStore(t, extra(unique, "select 1"))
+		phase("open-empty-store-and-extend-migrations")
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate answered %v; want nil", err)
 		}
+		phase("migrate-with-build-held")
 		_, err := store.Pool.Exec(ctx, "insert into ib_held (k, n) values (1, 1) on conflict (k) do nothing")
 		if !ReadSQLState(err).Is(pgerrcode.InvalidColumnReference) {
 			t.Errorf("the write on conflict (k) answered %v; want SQLSTATE 42P10 while ib_held_k is not built", err)
 		}
+		phase("check-on-conflict-refusal")
 	})
 	t.Run("a drop of the index without its retirement", func(t *testing.T) {
 		t.Parallel()
+		storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+		phase := storeCasePhases(t)
 		store := openEmptyTestStore(t)
 		set, err := extendedMigrations(extra(plain, "drop index if exists ib_held_k"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		store.migrations = set
+		phase("open-empty-store-and-extend-migrations")
 		if err := store.Migrate(ctx); err != nil {
 			t.Fatalf("migrate answered %v; want nil", err)
 		}
+		phase("migrate-with-index-drop")
 		if owed := owedNames(t, store); !slices.Contains(owed, "public.ib_held_k") {
 			t.Errorf("after the drop of ib_held_k without its retirement the owed set is %v; want it to hold public.ib_held_k", owed)
 		}
+		phase("verify-index-still-owed")
 	})
+	subtestsReady = time.Now()
+	phase("register-subtests")
 }
 
 func TestOneShippedIndexBuildIsNeverOwed(t *testing.T) {

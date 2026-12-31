@@ -57,12 +57,17 @@ const sessionTuplePlaceFirst = `insert into agent_sessions(id, person, project_k
 
 func TestSessionTuplesProof06ConcurrentInsertBothOrders(t *testing.T) {
 	t.Parallel()
+	phase := storeCasePhases(t)
+	var subtestsReady time.Time
 	for _, existing := range []string{"row", "absent", "node"} {
 		for _, first := range []string{"tuple", "session"} {
 			for _, count := range []int{0, 201} {
 				t.Run(fmt.Sprintf("%s/%s/%d", existing, first, count), func(t *testing.T) {
 					t.Parallel()
+					storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+					phase := storeCasePhases(t)
 					database, _ := openSessionTuplesStore(t)
+					phase("open-store-and-install-tuple-fixture")
 					ctx := testwait.Context(t)
 					session := "concurrent"
 					if existing == "row" {
@@ -72,6 +77,7 @@ func TestSessionTuplesProof06ConcurrentInsertBothOrders(t *testing.T) {
 						sessionTupleNode(t, database, "session", session)
 					}
 					sessionTupleSeed(t, database, session, count, 0, 0)
+					phase("seed-session-node-and-tuples")
 					insert := sessionTupleInsertIn
 					if existing == "node" {
 						insert = sessionTupleInsertOut
@@ -89,10 +95,12 @@ func TestSessionTuplesProof06ConcurrentInsertBothOrders(t *testing.T) {
 					if _, err := firstTx.Exec(ctx, firstSQL, session); err != nil {
 						t.Fatal(err)
 					}
+					phase("open-transactions-and-write-first")
 					written := startRowSecurityStatement(t, ctx, secondTx, secondSQL, session)
 					if err, early := awaitBlockedBy(t, database, firstPID, secondPID, written); early {
 						t.Fatalf("second write did not wait for %s: %v", first, err)
 					}
+					phase("observe-second-write-blocked")
 					if err := firstTx.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
@@ -102,12 +110,16 @@ func TestSessionTuplesProof06ConcurrentInsertBothOrders(t *testing.T) {
 					if err := secondTx.Commit(ctx); err != nil {
 						t.Fatal(err)
 					}
+					phase("release-first-and-commit-second")
 					drainSessionTupleTest(t, database, session, 31)
 					requireSessionTupleProject(t, database, session, "ALPHA")
+					phase("drain-and-check-session-tuples")
 				})
 			}
 		}
 	}
+	subtestsReady = time.Now()
+	phase("register-subtests")
 }
 
 func TestSessionTuplesProof06InsertWaitsForFirstUseThenHoldsOnlyNode(t *testing.T) {

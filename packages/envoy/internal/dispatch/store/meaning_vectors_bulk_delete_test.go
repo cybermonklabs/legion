@@ -3,13 +3,16 @@ package store
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 	t.Helper()
+	phase := storeCasePhases(t)
 	db := openLabelTestStore(t)
+	phase("open-label-store")
 	ctx := testwait.Context(t)
 	exec := func(sql string) {
 		t.Helper()
@@ -22,10 +25,12 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 	}
 	exec(`insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ('33333333-3333-4333-8333-333333333333'::uuid, 'LABL', 'bulk', 'Bulk', 'doc', '{"kind":"user","id":"alice"}')`)
+	phase("create-meaning-vector-partitions-and-artifact")
 	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select 'document_block', '33333333-3333-4333-8333-333333333333#b' || g, 'text ' || g, 'h' || g, 'h' || g,
 		       ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
 		  from generate_series(1, 2000) g`)
+	phase("insert-2000-embeddings")
 	copies := func() int {
 		t.Helper()
 		var n int
@@ -50,7 +55,9 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 	if control != "" {
 		exec(control)
 	}
+	phase("verify-copies-and-install-sync-counter")
 	exec(removal)
+	phase("execute-removal")
 	if n := copies(); n != 0 {
 		t.Fatalf("after %q: %d copies, want 0", removal, n)
 	}
@@ -59,20 +66,25 @@ func bulkRemovalSyncCalls(t *testing.T, removal, control string) int {
 		t.Fatal(err)
 	}
 	t.Logf("per-row sync calls=%d", syncCalls)
+	phase("verify-copies-and-sync-count")
 	return syncCalls
 }
 
 func TestMeaningVectorBulkDeleteIsSetBased(t *testing.T) {
 	t.Parallel()
+	phase := storeCasePhases(t)
+	var subtestsReady time.Time
 	const removal = `delete from embeddings where kind = 'document_block'`
 	t.Run("statement level", func(t *testing.T) {
 		t.Parallel()
+		storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
 		if calls := bulkRemovalSyncCalls(t, removal, ""); calls != 0 {
 			t.Fatalf("statement trigger: per-row sync called %d times, want 0", calls)
 		}
 	})
 	t.Run("per-row control", func(t *testing.T) {
 		t.Parallel()
+		storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
 		control := `create or replace function public.meaning_vectors_embedding_delete_per_row_control() returns trigger
 			language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$;
 			drop trigger meaning_vectors_delete on embeddings;
@@ -83,6 +95,8 @@ func TestMeaningVectorBulkDeleteIsSetBased(t *testing.T) {
 			t.Fatalf("control: per-row sync called %d times, want 2000", calls)
 		}
 	})
+	subtestsReady = time.Now()
+	phase("register-subtests")
 }
 
 func TestMeaningVectorBulkClearIsSetBased(t *testing.T) {

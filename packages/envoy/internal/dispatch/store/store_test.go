@@ -33,6 +33,22 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
+func storeCasePhaseDuration(t *testing.T, name string, elapsed time.Duration) {
+	t.Helper()
+	t.Logf("STORE7377_PHASE case=%q phase=%s seconds=%.9f", t.Name(), name, elapsed.Seconds())
+}
+
+func storeCasePhases(t *testing.T) func(string) {
+	started := time.Now()
+	t.Cleanup(func() {
+		storeCasePhaseDuration(t, "cleanup-and-tail", time.Since(started))
+	})
+	return func(name string) {
+		storeCasePhaseDuration(t, name, time.Since(started))
+		started = time.Now()
+	}
+}
+
 func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
@@ -645,7 +661,10 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 // name it finds is a table the set itself creates, or one of handMadeTables.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations", handMadeTables...); err != nil {
+	logPhase := func(name string, elapsed time.Duration) {
+		storeCasePhaseDuration(t, name, elapsed)
+	}
+	if err := pgmigratetest.CheckTouchedTablesAreKnownWithPhases(migrationFiles, "migrations", logPhase, handMadeTables...); err != nil {
 		t.Fatal(err)
 	}
 }

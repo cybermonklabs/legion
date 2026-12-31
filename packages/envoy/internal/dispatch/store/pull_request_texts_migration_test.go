@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -144,6 +145,8 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 
 func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 	t.Parallel()
+	phase := storeCasePhases(t)
+	var subtestsReady time.Time
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name, options string
@@ -159,10 +162,14 @@ func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			storeCasePhaseDuration(t, "wait-for-parallel-slot", time.Since(subtestsReady))
+			phase := storeCasePhases(t)
 			store, name := localeDatabase(t, tc.options)
+			phase("create-and-open-locale-database")
 			if err := store.migrate(ctx, migrationsThrough(t, pullRequestTextsVersion-1)); err != nil {
 				t.Fatalf("migrate through %d: %v", pullRequestTextsVersion-1, err)
 			}
+			phase("migrate-to-before-refusal")
 			var folds bool
 			if err := store.Pool.QueryRow(ctx, `select lower('I') = 'i'`).Scan(&folds); err != nil {
 				t.Fatal(err)
@@ -170,8 +177,11 @@ func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 			if folds != tc.foldsI {
 				t.Errorf("lower('I') = 'i' is %v in this database, want %v (the control)", folds, tc.foldsI)
 			}
+			phase("verify-locale-folding-control")
 
 			err := store.migrate(ctx, migrationsThrough(t, pullRequestTextsVersion))
+			phase("apply-refusal-migration")
+			defer phase("verify-migration-result")
 			if tc.refusal == "" {
 				if err != nil {
 					t.Fatalf("the migration refused an admitted database: %v", err)
@@ -207,4 +217,6 @@ func TestTheMigrationRefusesADatabaseItCannotRead(t *testing.T) {
 			}
 		})
 	}
+	subtestsReady = time.Now()
+	phase("register-subtests")
 }
