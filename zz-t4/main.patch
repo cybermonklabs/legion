@@ -1,0 +1,2953 @@
+diff --git a/packages/envoy/.changes/unreleased/INFRA-7364-cell-widths-Fixed-20261230-181500.yaml b/packages/envoy/.changes/unreleased/INFRA-7364-cell-widths-Fixed-20261230-181500.yaml
+deleted file mode 100644
+index d9120aeca66..00000000000
+--- a/packages/envoy/.changes/unreleased/INFRA-7364-cell-widths-Fixed-20261230-181500.yaml
++++ /dev/null
+@@ -1,7 +0,0 @@
+-kind: Fixed
+-body: |-
+-  A table cell pasted from a web page can hold an alignment and a column width or a row span that the document's Markdown has no place for.
+-  An agent's edit of such a cell is no longer refused because the width or the span was there before.
+-time: 2026-12-30T18:15:00Z
+-custom:
+-  Issue: INFRA-7364
+diff --git a/packages/envoy/.changes/unreleased/INFRA-7364-edit-render-Changed-20261230-021500.yaml b/packages/envoy/.changes/unreleased/INFRA-7364-edit-render-Changed-20261230-021500.yaml
+deleted file mode 100644
+index 18d23cfcb10..00000000000
+--- a/packages/envoy/.changes/unreleased/INFRA-7364-edit-render-Changed-20261230-021500.yaml
++++ /dev/null
+@@ -1,9 +0,0 @@
+-kind: Changed
+-body: |-
+-  An agent's edit reads and renders its document before it takes its issue's lock, also when a page has the document open.
+-  Under the lock it takes only what changed since then.
+-  After an install of another block schema, the edit reads and renders the document again.
+-  What an edit stores and what it refuses stay the same.
+-time: 2026-12-30T02:15:00Z
+-custom:
+-  Issue: INFRA-7364
+diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
+index a5b8978de55..af1d2c7fc15 100644
+--- a/packages/envoy/ARCHITECTURE.md
++++ b/packages/envoy/ARCHITECTURE.md
+@@ -515,25 +515,14 @@ The four share one module, which pins their dependency versions, and one image;
+   Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
+   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
+ 
+-- `docs.LoadBeforeLock` names what an edit prepares before its transaction, and `store.Pool.BeginInTurnLoading` runs that as a step of the edit's turn, with no connection held by the turn and no lock.
+-  The edit loads and renders the stored document, or copies the open one, and reads its tree.
++- `docs.LoadBeforeLock` names what an edit loads before its transaction, and `store.Pool.BeginInTurnLoading` runs that load as a step of the edit's turn, with no connection held by the turn and no lock.
+   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
+   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
+   While an edit loads, neither it nor an edit that waits for it holds up any other write, so a comment can pass them; after the load the edit goes on in its old place.
+   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
+-  A load error ends the turn and is the edit's answer; an open document that cannot be copied yet is copied under the lock.
+-  An opening that runs again keeps what the edit prepared, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
++  A load error ends the turn and is the edit's answer; a resident room needs no preload.
++  An opening that runs again keeps the loaded document, but `ApplyOps` writes into it, so a second run of the edit itself after a schema install loads its own.
+   Under the document lock, a preload's generation and stored history bounds must still identify the same history before newer rows can be applied to it.
+-  Under that lock the edit takes only what changed since its load or its copy.
+-  It reads the whole tree again only after such a change, after an install of another block schema, and for a guarded `delete_row` or `delete_column` of an open document, whose checks read the open document itself.
+-  An edit that adds a row or a block also renders the whole document there and reads it back (`pmdoc.RefuseMisreadWrite`).
+-  A loaded document then splices its earlier rendering, and renders whole where the splice declines; a copy takes the rendering that the room keeps for the same position.
+-  Where the document's room has closed by then, or is behind the stored head, the edit keeps its copy and takes the rows stored since, as it does with a loaded document.
+-  It does so only if the store took every update that the copy holds, which the room's own record (`roomInstance.storedThrough`) answers under the lock: a text that the store refused must not come back through a copy.
+-  Any other copy that no longer fits is let go before the edit copies or loads again, so one edit never holds two: one from another room than the open one, or one with items or deletions that wait for a missing one.
+-  A copy before the lock does not drain the room as a fork does, because a drain can schedule a settlement, which belongs to the write under the lock.
+-  Under the lock the edit first reads the room's position and then encodes the later changes, because no read of a view encodes from a state vector; it looks again whether the document still stands there, and after three such looks it copies the document under the lock.
+-  The edit reads the position of the text's authors under the lock, before it takes the later changes, because text typed after its copy must still be credited to the person who typed it.
+   If a cold edit's stored-plus-parked struct bound crosses the decode cap, it reconstructs the folded stored baseline and replays its transaction updates before deciding whether to refuse or rebuild, since text runs decoded row by row can retain more boundaries than the folded form.
+   A committed fork supplies a loss verdict only when it was never installed as a room shadow and the stored generation, head and delete count still match; otherwise the verdict reads the current room or stored document.
+   Shadow installation remains recorded even when a failed apply or release clears its document, since earlier unstored page updates may already have changed the fork.
+diff --git a/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go b/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go
+index c5d786251a0..bab0021a27c 100644
+--- a/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go
++++ b/packages/envoy/internal/dispatch/api/apitest/testserver_docs.go
+@@ -7,7 +7,6 @@ import (
+ 	"log/slog"
+ 	"time"
+ 
+-	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+ 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+ 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+@@ -25,7 +24,6 @@ type DocsTestOptions struct {
+ 	NoCompactionQueue     bool
+ 	DocumentRoomIdle      time.Duration
+ 	Rooms                 roombus.Transport
+-	RoomQueryDeadline     clock.Deadline
+ 
+ 	AfterSettleVersionWrite func(room string) error
+ }
+@@ -51,7 +49,6 @@ func DocsTestServiceDeps(options DocsTestOptions, deps docs.Deps) docs.Deps {
+ 	deps.TestHooks = options.DocumentTestHooks
+ 	deps.RoomIdleTimeout = options.DocumentRoomIdle
+ 	deps.Rooms = cmp.Or(options.Rooms, roombus.None())
+-	deps.RoomQueryDeadline = options.RoomQueryDeadline
+ 	return deps
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/edit_request_line_test.go b/packages/envoy/internal/dispatch/api/tests/documents/edit_request_line_test.go
+index c34dbae250c..9dfe36a7725 100644
+--- a/packages/envoy/internal/dispatch/api/tests/documents/edit_request_line_test.go
++++ b/packages/envoy/internal/dispatch/api/tests/documents/edit_request_line_test.go
+@@ -7,7 +7,6 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"maps"
+-	"net"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"strconv"
+@@ -181,16 +180,15 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
+ 	replaceSecond := map[string]any{"ops": changeSecond("")}
+ 
+ 	for _, test := range []struct {
+-		name          string
+-		project       string
+-		body          map[string]any
+-		open          bool
+-		otherWrites   string
+-		clientLeft    bool
+-		cancelRefused bool
+-		limit         time.Duration
+-		status        int
+-		want          map[string]string
++		name        string
++		project     string
++		body        map[string]any
++		open        bool
++		otherWrites string
++		clientLeft  bool
++		limit       time.Duration
++		status      int
++		want        map[string]string
+ 	}{
+ 		{
+ 			name: "a document that is not open", project: "SHUT", body: replaceSecond, status: http.StatusOK,
+@@ -220,11 +218,6 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
+ 			name: "ended by its client before it had the lock", project: "LEFT", body: replaceSecond, clientLeft: true, status: http.StatusInternalServerError,
+ 			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
+ 		},
+-		{
+-			name: "ended by its client while the database takes no cancel, so the lock never answers", project: "GONE", body: replaceSecond,
+-			clientLeft: true, cancelRefused: true, status: http.StatusInternalServerError,
+-			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
+-		},
+ 		{
+ 			name: "ended by its own time limit before it had the lock", project: "LATE", body: replaceSecond, limit: 2 * time.Second, status: http.StatusTooManyRequests,
+ 			want: map[string]string{"edit_queue_wait_ms": "0", "edit_load_ms": "200", "edit_document_open": "false", "edit_lock_wait_ms": "3000"},
+@@ -251,16 +244,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
+ 			if err := store.LockOwner(t.Context(), hold, store.IssueOwner(key)); err != nil {
+ 				t.Fatalf("take the issue's lock for the other writer: %v", err)
+ 			}
+-			config := deps.Store.Pool.Config()
+-			dial := config.ConnConfig.DialFunc
+-			var refuseDials atomic.Bool
+-			config.ConnConfig.DialFunc = func(ctx context.Context, network, address string) (net.Conn, error) {
+-				if refuseDials.Load() {
+-					return nil, errors.New("the database takes no new connection")
+-				}
+-				return dial(ctx, network, address)
+-			}
+-			_, editHandler, pid := testserver.OneConnectionServerOn(t, deps, config)
++			editHandler, pid := testserver.OneConnectionHandler(t, deps)
+ 			ctx, closeRequest := context.WithCancel(store.WithTurnWait(store.WithBeforeCommit(t.Context(), func(context.Context, pgx.Tx) error {
+ 				requests.Advance(commit)
+ 				return nil
+@@ -283,7 +267,6 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
+ 				}
+ 			}
+ 			if test.clientLeft {
+-				refuseDials.Store(test.cancelRefused)
+ 				closeRequest()
+ 			} else if test.limit == 0 {
+ 				if err := hold.Commit(t.Context()); err != nil {
+@@ -377,8 +360,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
+ 			ops:  noOperations,
+ 		},
+ 		{
+-			name: "a row deleted with a precondition from a document that is open, in the copy made before the lock", project: "LIVE", open: true, conditional: true,
+-			want: map[string]string{"edit_lock_held_ms": "0"},
++			name: "a row deleted with a precondition from a document that is open", project: "LIVE", open: true, conditional: true,
++			want: map[string]string{"edit_lock_held_ms": "30"},
+ 			ops:  deleteRow(1),
+ 		},
+ 		{
+@@ -387,8 +370,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
+ 			ops:  noOperations,
+ 		},
+ 		{
+-			name: "a row deleted with a precondition from an open document that lacks a stored update, which the copy made before the lock takes", project: "LACKS", open: true, behind: true, conditional: true,
+-			want: map[string]string{"edit_lock_held_ms": "20", "edit_load_ms": "20"},
++			name: "a row deleted with a precondition from an open document that lacks a stored update, which is loaded whole to change it", project: "LACKS", open: true, behind: true, conditional: true,
++			want: map[string]string{"edit_lock_held_ms": "200", "edit_load_ms": "200"},
+ 			ops:  deleteRow(1),
+ 		},
+ 		{
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/edit_time_hooks_test.go b/packages/envoy/internal/dispatch/api/tests/documents/edit_time_hooks_test.go
+deleted file mode 100644
+index 323aa8a28ee..00000000000
+--- a/packages/envoy/internal/dispatch/api/tests/documents/edit_time_hooks_test.go
++++ /dev/null
+@@ -1,647 +0,0 @@
+-//go:build !race && testhooks
+-
+-package documents_test
+-
+-import (
+-	"bytes"
+-	"context"
+-	"encoding/json"
+-	"fmt"
+-	"net/http"
+-	"slices"
+-	"strconv"
+-	"strings"
+-	"sync/atomic"
+-	"testing"
+-	"time"
+-
+-	"github.com/reearth/ygo/crdt"
+-
+-	"github.com/sjawhar/envoy/clock"
+-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+-	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+-	"github.com/sjawhar/envoy/internal/dispatch/model"
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+-	"github.com/sjawhar/envoy/internal/dispatch/store"
+-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+-	"github.com/sjawhar/envoy/internal/testcleanup"
+-	"github.com/sjawhar/envoy/internal/testwait"
+-)
+-
+-func stateWithDeletedText(t *testing.T, state []byte) []byte {
+-	t.Helper()
+-	doc := decodedState(t, state)
+-	text, typed := textsOf(doc.GetXmlFragment("prosemirror"))[0], docs.MaxUpdateItems()+1
+-	doc.Transact(func(transaction *crdt.Transaction) { text.Insert(transaction, 0, strings.Repeat("a", typed), nil) })
+-	doc.Transact(func(transaction *crdt.Transaction) { text.Delete(transaction, 0, typed) })
+-	grown := crdt.EncodeStateAsUpdateV1(doc, nil)
+-	read := decodedState(t, grown)
+-	var clocks uint64
+-	for _, length := range read.StateVector() {
+-		clocks += length
+-	}
+-	if structs := read.StructCount(); clocks <= uint64(docs.MaxUpdateItems()) || 10*structs > docs.MaxUpdateItems() {
+-		t.Fatalf("the history holds %d characters in %d items, want more characters than %d in far fewer items", clocks, structs, docs.MaxUpdateItems())
+-	}
+-	return grown
+-}
+-
+-//nolint:paralleltest // it counts the decodes and renders of the whole process, which a test beside it would add to.
+-func TestAnEditDecodesAndRendersBeforeItsLock(t *testing.T) {
+-	const rows, edits = 40, 5
+-	rig := newEditRig(t, storetest.Open(t))
+-	changesCell := func(_ editedDocument, number int) editRequest {
+-		return editRequest{ops: replaces(rowText(number), fmt.Sprintf("done %03d", number))}
+-	}
+-	behindAnother := func(t *testing.T, document editedDocument, request editRequest) timedEdit {
+-		t.Helper()
+-		edit, _ := rig.editBehindAnother(t, document, request)
+-		return edit
+-	}
+-	for _, test := range []struct {
+-		name string
+-		edit func(document editedDocument, number int) editRequest
+-		send func(t *testing.T, document editedDocument, request editRequest) timedEdit
+-	}{
+-		{"a changed cell", changesCell, rig.edit},
+-		{"a changed cell after a wait for the lock", changesCell, behindAnother},
+-		{"an added row", func(_ editedDocument, number int) editRequest {
+-			return editRequest{ops: []model.EditOp{{Op: "insert", After: rowText(number), Markdown: rowLine(rows + number)}}}
+-		}, rig.edit},
+-		{"a conditional delete of a row", func(document editedDocument, _ int) editRequest {
+-			table := rig.blockWith(t, document, rowText(rows))
+-			op := model.EditOp{Op: "delete_row", Block: table, Index: json.RawMessage(strconv.Itoa(1))}
+-			return editRequest{ops: []model.EditOp{op}, guard: rig.guardInTable(t, document, op, table)}
+-		}, rig.edit},
+-	} {
+-		t.Run(test.name, func(t *testing.T) {
+-			document := rig.upload(t, strings.ReplaceAll(test.name, " ", "-")+".md", rowsDocument(rows))
+-			rig.index(t)
+-			rig.replaceStored(t, document, stateWithDeletedText(t, rig.stored(t, document)))
+-			for number := 1; number <= edits; number++ {
+-				request := test.edit(document, number)
+-				stored := rig.storedBytes(t, document)
+-				edit := test.send(t, document, request)
+-				if number != 1 && number != edits {
+-					continue
+-				}
+-				if decoded := edit.allBytes(workDecode); decoded > stored {
+-					t.Errorf("edit %d decoded %d bytes, want its history of %d bytes at most once", number, decoded, stored)
+-				}
+-				for _, work := range []string{workDecode, workRender} {
+-					if before, under := edit.bytes(work, beforeTheLock), edit.bytes(work, underTheLock); before == 0 || under != 0 {
+-						t.Errorf("edit %d: the %s of whole documents takes %d bytes before the lock and %d under it, want some and none", number, work, before, under)
+-					}
+-				}
+-			}
+-		})
+-	}
+-}
+-
+-//nolint:paralleltest // it counts the decodes and renders of the whole process, which a test beside it would add to.
+-func TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad(t *testing.T) {
+-	rig := newEditRig(t, storetest.Open(t))
+-	for _, test := range []struct {
+-		name   string
+-		writes []model.EditOp
+-		texts  []string
+-		gone   []string
+-	}{
+-		{
+-			name:   "one",
+-			writes: replaces("The second place.", "The second place, written since."),
+-			texts:  []string{"The second place, written since."},
+-		},
+-		{
+-			name: "three",
+-			writes: []model.EditOp{
+-				{Op: "replace", Find: "The second place.", With: "The second place, written since."},
+-				{Op: "insert", After: "The third place.", Markdown: "A place added since."},
+-				{Op: "delete", Find: "The fourth place."},
+-			},
+-			texts: []string{"The second place, written since.", "A place added since."},
+-			gone:  []string{"The fourth place."},
+-		},
+-		{name: "compaction", texts: []string{"The second place.", "The fifth place, written before."}},
+-	} {
+-		t.Run(test.name, func(t *testing.T) {
+-			document := rig.upload(t, "since-"+test.name+".md",
+-				"# Since\n\nThe first place.\n\nThe second place.\n\nThe third place.\n\nThe fourth place.\n\nThe fifth place.\n")
+-			rig.index(t)
+-			rig.writes(t, document, replaces("The fifth place.", "The fifth place, written before.")...)()
+-			loadedAt, err := rig.head(document)
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			between := func() {
+-				for _, op := range test.writes {
+-					rig.writes(t, document, op)()
+-				}
+-			}
+-			if len(test.writes) == 0 {
+-				between = func() {
+-					deleted, err := docs.NewPgVersioned(rig.database).Compact(context.Background(), document.id, 1)
+-					if err != nil || deleted == 0 {
+-						t.Errorf("the compaction in between folded %d rows (%v), want some", deleted, err)
+-					}
+-					if head, err := rig.head(document); err != nil || head != loadedAt {
+-						t.Errorf("the compaction left the head at %d (%v), want %d", head, err, loadedAt)
+-					}
+-				}
+-			}
+-
+-			edit := rig.edit(t, document, editRequest{ops: replaces("The first place.", "The first place, changed."), between: between})
+-
+-			storedAt, err := rig.head(document)
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			since := int(apitest.CountRows(t, rig.database, `
+-				select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1 and version > $2 and version < $3
+-			`, document.id, loadedAt, storedAt))
+-			if decoded := edit.bytes(workDecode, underTheLock); decoded > since || since > 0 && decoded == 0 {
+-				t.Errorf("the edit decoded %d bytes under its lock, want no more than the %d bytes of the rows written since its load", decoded, since)
+-			}
+-			if rendered := edit.bytes(workRender, underTheLock); rendered != 0 {
+-				t.Errorf("the edit rendered whole documents of %d bytes under its lock, want none", rendered)
+-			}
+-			rig.requireTexts(t, document, append(test.texts, "The first place, changed."), test.gone)
+-		})
+-	}
+-}
+-
+-func (r *editRig) requireTexts(t *testing.T, document editedDocument, texts, gone []string) {
+-	t.Helper()
+-	stored := pmdoc.TextContent(treeOf(t, decodedState(t, r.stored(t, document))))
+-	missing := func(text string) bool { return !strings.Contains(stored, text) }
+-	if slices.ContainsFunc(texts, missing) || !allOf(gone, missing) {
+-		t.Errorf("the stored document reads %q, want it with %q and without %q", stored, texts, gone)
+-	}
+-}
+-
+-func allOf(texts []string, holds func(text string) bool) bool {
+-	return !slices.ContainsFunc(texts, func(text string) bool { return !holds(text) })
+-}
+-
+-func replaces(find, with string) []model.EditOp {
+-	return []model.EditOp{{Op: "replace", Find: find, With: with}}
+-}
+-
+-func requireEditRefused(t *testing.T, what string, err error, code apicode.Code) {
+-	t.Helper()
+-	if err == nil || !strings.Contains(err.Error(), code.V1Name()) {
+-		t.Fatalf("%s: %v, want the refusal %s", what, err, code.V1Name())
+-	}
+-}
+-
+-func newRebuildingEditRig(t *testing.T, customize ...func(*testserver.TestServerOptions)) (rig *editRig, rebuilds func(t *testing.T, document editedDocument, markdown string)) {
+-	t.Helper()
+-	database, tracer := storetest.Open(t), &editTracer{}
+-	customize = append(customize, func(options *testserver.TestServerOptions) {
+-		options.DocumentTestHooks, options.RoomQueryDeadline = true, clock.DeadlineAt(testwait.GiveUpAt(t))
+-	})
+-	var broken *apitest.InvalidLoadOnceStore
+-	rig = newEditRigOn(newEditServer(t, database, tracer, customize...), newEditServer(t, database, nil, append(slices.Clone(customize), func(options *testserver.TestServerOptions) {
+-		options.Persistence = func(database *store.Store) docs.VersionedStore {
+-			broken = &apitest.InvalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), Invalid: make(map[string]bool)}
+-			return broken
+-		}
+-	})...), tracer)
+-	return rig, func(t *testing.T, document editedDocument, markdown string) {
+-		t.Helper()
+-		broken.FailNextLoad(document.id)
+-		rebuilt := apitest.DispatchRequest(t, rig.second.handler, http.MethodPost, "/api/v1/artifacts/"+document.id+"/rebuild", map[string]any{"markdown": markdown}, "alice")
+-		if rebuilt.Code != http.StatusOK {
+-			t.Fatalf("rebuild the document in between: status=%d body=%s", rebuilt.Code, rebuilt.Body.String())
+-		}
+-	}
+-}
+-
+-func (r *editRig) editsAround(t *testing.T, document editedDocument, edit editRequest, meanwhile func()) error {
+-	t.Helper()
+-	return r.answerAround(t, document, edit, meanwhile).err
+-}
+-
+-func (r *editRig) answerAround(t *testing.T, document editedDocument, edit editRequest, meanwhile func()) editAnswer {
+-	t.Helper()
+-	if err := r.documents.ArmLiveWritePause(document.id, docs.PauseBeforeLock); err != nil {
+-		t.Fatalf("arm the pause before the lock: %v", err)
+-	}
+-	testcleanup.Add(t, func() { _, _ = r.documents.ReleaseLiveWritePause(document.id, docs.PauseBeforeLock) })
+-	answered := r.sends(t, document, edit)
+-	if err := r.documents.AwaitLiveWriteParked(testwait.Context(t), document.id, docs.PauseBeforeLock); err != nil {
+-		t.Fatalf("await the edit between its load and its lock: %v", err)
+-	}
+-	meanwhile()
+-	if released, err := r.documents.ReleaseLiveWritePause(document.id, docs.PauseBeforeLock); err != nil || !released {
+-		t.Fatalf("let the edit take its lock: released=%t, %v", released, err)
+-	}
+-	return testwait.Receive(t, "the answer to the edit", answered)
+-}
+-
+-func TestAnEditOnAReplacedHistory(t *testing.T) {
+-	t.Parallel()
+-	for _, test := range []struct{ name, rebuilt string }{
+-		{"with the edit's place", "# Rebuilt\n\nThe first place.\n\nA line of the new history.\n"},
+-		{"without the edit's place", "# Rebuilt\n\nA line of the new history.\n"},
+-	} {
+-		t.Run(test.name, func(t *testing.T) {
+-			t.Parallel()
+-			rig, rebuilds := newRebuildingEditRig(t)
+-			document := rig.upload(t, "replaced.md", "# Replaced\n\nThe first place.\n\nA line of the old history.\n")
+-			var rebuilt []byte
+-			err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", "The first place, changed.")}, func() {
+-				rebuilds(t, document, test.rebuilt)
+-				rebuilt = rig.stored(t, document)
+-			})
+-			if strings.Contains(test.rebuilt, "The first place.") {
+-				if err != nil {
+-					t.Fatalf("the edit of a place that the new history holds: %v", err)
+-				}
+-				rig.requireTexts(t, document, []string{"The first place, changed.", "A line of the new history."}, []string{"A line of the old history."})
+-				return
+-			}
+-			requireEditRefused(t, "the edit of a place that the new history lacks", err, apicode.TargetNotFound)
+-			if !bytes.Equal(rig.stored(t, document), rebuilt) {
+-				t.Error("the refused edit changed the stored document")
+-			}
+-		})
+-	}
+-}
+-
+-func typesInPage(t *testing.T, page *apitest.SyncedPeer, after, typed string) {
+-	t.Helper()
+-	page.Edit(t, func(tree *pmdoc.Node) error {
+-		if !apitest.ReplaceInTextRun(tree, after, after+typed) {
+-			return fmt.Errorf("the page's document has no text %q", after)
+-		}
+-		return nil
+-	})
+-}
+-
+-func (s *editServer) awaitRoomText(t *testing.T, document editedDocument, want string) {
+-	t.Helper()
+-	testwait.Until(t, fmt.Sprintf("the server's room to hold %q (the room's text)", want), func() (string, bool) {
+-		text, err := s.documents.Text(context.Background(), document.id)
+-		if err != nil {
+-			t.Fatalf("read the server's room: %v", err)
+-		}
+-		return text, strings.Contains(text, want)
+-	})
+-}
+-
+-func TestAnEditKeepsWhatAPageTypedSinceItsLoad(t *testing.T) {
+-	t.Parallel()
+-	rig := newServerEditRig(t, storetest.Open(t), func(options *testserver.TestServerOptions) { options.DocumentTestHooks = true })
+-	document := rig.upload(t, "typed.md", "# Typed\n\nThe first place.\n\nThe second place.\n")
+-
+-	err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", "The changed place.")}, func() {
+-		page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
+-		testcleanup.Add(t, func() {
+-			if err := rig.documents.ReleaseRoomPersistenceHold(document.id); err != nil {
+-				t.Errorf("release the held room's persistence: %v", err)
+-			}
+-			if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
+-				t.Errorf("drain the held room before closing its page: %v", err)
+-			}
+-			page.CloseAndWait(t)
+-		})
+-		before := rig.stored(t, document)
+-		if err := rig.documents.HoldRoomPersistence(document.id, time.Hour); err != nil {
+-			t.Fatalf("hold what the server stores of its room: %v", err)
+-		}
+-		typesInPage(t, page, "The first place.", " Typed by the page.")
+-		rig.awaitRoomText(t, document, "Typed by the page.")
+-		if !bytes.Equal(rig.stored(t, document), before) {
+-			t.Fatal("the server stored the page's text, so the edit meets none that the store lacks")
+-		}
+-	})
+-	if err != nil {
+-		t.Fatalf("the edit of the place that the page typed after: %v", err)
+-	}
+-	rig.requireTexts(t, document, []string{"The changed place. Typed by the page."}, []string{"The first place."})
+-}
+-
+-func TestAGuardSeesWhatAPageTypedSinceTheEditsCopy(t *testing.T) {
+-	t.Parallel()
+-	rig := newServerEditRig(t, storetest.Open(t), func(options *testserver.TestServerOptions) { options.DocumentTestHooks = true })
+-	document := rig.upload(t, "guarded.md", "# Guarded\n\nThe first place.\n\nThe second place.\n")
+-	apitest.RunDocumentRoomSync(t, rig.database, rig.documents)
+-	page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
+-	testcleanup.Add(t, func() { page.CloseAndWait(t) })
+-	edit := editRequest{
+-		ops:   replaces("The first place.", "The changed place."),
+-		guard: rig.guard(t, document, editPlace{block: rig.blockWith(t, document, "The first place.")}),
+-	}
+-
+-	err := rig.editsAround(t, document, edit, func() {
+-		typesInPage(t, page, "The first place.", " Typed by the page.")
+-		rig.awaitRoomText(t, document, "Typed by the page.")
+-	})
+-
+-	requireEditRefused(t, "the guard read before the page typed", err, apicode.PreconditionFailed)
+-	rig.requireTexts(t, document, nil, []string{"The changed place."})
+-}
+-
+-type editedVersion struct {
+-	markdown string
+-	authors  []string
+-}
+-
+-func (s *editServer) versions(t *testing.T, document editedDocument) []editedVersion {
+-	t.Helper()
+-	rows, err := s.database.Pool.Query(context.Background(), `select markdown, authors from artifact_versions where artifact_id = $1 order by number`, document.id)
+-	if err != nil {
+-		t.Fatalf("read the document's versions: %v", err)
+-	}
+-	defer rows.Close()
+-	var versions []editedVersion
+-	for rows.Next() {
+-		var version editedVersion
+-		var raw []byte
+-		var authors []model.Actor
+-		if err := rows.Scan(&version.markdown, &raw); err != nil {
+-			t.Fatalf("read a version: %v", err)
+-		}
+-		if err := json.Unmarshal(raw, &authors); err != nil {
+-			t.Fatalf("decode a version's authors: %v", err)
+-		}
+-		for _, author := range authors {
+-			version.authors = append(version.authors, author.Kind)
+-		}
+-		slices.Sort(version.authors)
+-		versions = append(versions, version)
+-	}
+-	if err := rows.Err(); err != nil {
+-		t.Fatalf("read the document's versions: %v", err)
+-	}
+-	return versions
+-}
+-
+-func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
+-	t.Parallel()
+-	const changed, typed, written = "The first place, changed.", "Typed by the page.", "The third place, written on the other server."
+-	const agent, person = "session", "user"
+-	type between struct {
+-		rig      *editRig
+-		document editedDocument
+-		page     *apitest.SyncedPeer
+-		signals  *docstest.SignalWire
+-		rebuilds func(t *testing.T, document editedDocument, markdown string)
+-	}
+-	closes := func(t *testing.T, b between) {
+-		t.Helper()
+-		b.page.CloseAndWait(t)
+-		if err := b.rig.documents.Evict(context.Background(), b.document.id); err != nil {
+-			t.Fatalf("close the page's room: %v", err)
+-		}
+-	}
+-	rebuilds := func(t *testing.T, b between) {
+-		t.Helper()
+-		closes(t, b)
+-		b.rebuilds(t, b.document, "# Rebuilt\n\nThe first place.\n\n"+written+"\n")
+-	}
+-	for _, test := range []struct {
+-		name      string
+-		meanwhile func(t *testing.T, b between)
+-		copies    int64
+-		authors   map[string][]string
+-	}{
+-		{
+-			name:      "nothing typed",
+-			meanwhile: func(*testing.T, between) {},
+-			authors:   map[string][]string{changed: {agent}},
+-		},
+-		{
+-			name: "typing",
+-			meanwhile: func(t *testing.T, b between) {
+-				typesInPage(t, b.page, "The second place.", " "+typed)
+-				b.rig.awaitRoomText(t, b.document, typed)
+-			},
+-			authors: map[string][]string{changed: {agent, person}, typed: {agent, person}},
+-		},
+-		{
+-			name: "a write of the other server",
+-			meanwhile: func(t *testing.T, b between) {
+-				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.documents)
+-				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.second.documents)
+-				b.signals.AwaitReceiver(t, b.rig.documents.ProcessID())
+-				response := apitest.DispatchRequest(t, b.rig.second.handler, http.MethodPost, "/api/v1/artifacts/"+b.document.id+"/edits",
+-					map[string]any{"ops": replaces("The third place.", written)}, "alice")
+-				if response.Code != http.StatusOK {
+-					t.Fatalf("the write of the other server: status=%d body=%s", response.Code, response.Body.String())
+-				}
+-				b.rig.awaitRoomText(t, b.document, written)
+-			},
+-			authors: map[string][]string{changed: {agent}, written: {person}},
+-		},
+-		{
+-			name:      "the page closed",
+-			meanwhile: closes,
+-			authors:   map[string][]string{changed: {agent}},
+-		},
+-		{
+-			name: "the page closed and opened again",
+-			meanwhile: func(t *testing.T, b between) {
+-				closes(t, b)
+-				again := apitest.ConnectBrowserPeer(t, b.rig.documents, b.document.id)
+-				testcleanup.Add(t, func() { again.CloseAndWait(t) })
+-			},
+-			copies:  1,
+-			authors: map[string][]string{changed: {agent}},
+-		},
+-		{
+-			name:      "a rebuild",
+-			meanwhile: rebuilds,
+-			authors:   map[string][]string{changed: {agent}, written: {person}},
+-		},
+-		{
+-			name: "a rebuild, and the page opened again",
+-			meanwhile: func(t *testing.T, b between) {
+-				rebuilds(t, b)
+-				again := apitest.ConnectBrowserPeer(t, b.rig.documents, b.document.id)
+-				testcleanup.Add(t, func() { again.CloseAndWait(t) })
+-			},
+-			copies:  1,
+-			authors: map[string][]string{changed: {agent}, written: {person}},
+-		},
+-	} {
+-		t.Run(test.name, func(t *testing.T) {
+-			t.Parallel()
+-			signals := docstest.NewSignalWire()
+-			signals.Transport = roombus.None()
+-			rig, rebuilds := newRebuildingEditRig(t, func(options *testserver.TestServerOptions) { options.Rooms = signals })
+-			document := rig.upload(t, "open.md", "# Open\n\nThe first place.\n\nThe second place.\n\nThe third place.\n")
+-			page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
+-			testcleanup.Add(t, func() { page.CloseAndWait(t) })
+-			var copies atomic.Int64
+-			testcleanup.Add(t, func() { rig.documents.OnForkPointPositionForTest(nil) })
+-
+-			err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", changed)}, func() {
+-				test.meanwhile(t, between{rig: rig, document: document, page: page, signals: signals, rebuilds: rebuilds})
+-				rig.documents.OnForkPointPositionForTest(func(room string) {
+-					if room == document.id {
+-						copies.Add(1)
+-					}
+-				})
+-			})
+-			if err != nil {
+-				t.Fatalf("the edit of the open document: %v", err)
+-			}
+-			if made := copies.Load(); made != test.copies {
+-				t.Errorf("the edit copied the open document %d times under its lock, want %d", made, test.copies)
+-			}
+-			var texts []string
+-			versions := rig.versions(t, document)
+-			for text, authors := range test.authors {
+-				texts = append(texts, text)
+-				first := slices.IndexFunc(versions, func(version editedVersion) bool { return strings.Contains(version.markdown, text) })
+-				if first < 0 || !slices.Equal(versions[first].authors, authors) {
+-					t.Errorf("the first version with %q is number %d of %+v, want it by %q", text, first+1, versions, authors)
+-				}
+-				if last := versions[len(versions)-1].markdown; !strings.Contains(last, text) {
+-					t.Errorf("the edit's version reads %q, want it with %q", last, text)
+-				}
+-			}
+-			rig.requireTexts(t, document, texts, []string{"The first place."})
+-		})
+-	}
+-}
+-
+-//nolint:paralleltest // it counts the decodes and renders of the whole process, which a test beside it would add to.
+-func TestAnEditKeepsItsCopyOfARoomThatCloses(t *testing.T) {
+-	const changed, typed = "The first place, changed.", "Typed by the page."
+-	rig := newEditRig(t, storetest.Open(t), func(options *testserver.TestServerOptions) {
+-		options.DocumentTestHooks, options.TestHooks = true, true
+-	})
+-	closes := func(t *testing.T, document editedDocument, page *apitest.SyncedPeer) {
+-		t.Helper()
+-		page.CloseAndWait(t)
+-		if err := rig.documents.Evict(context.Background(), document.id); err != nil {
+-			t.Fatalf("close the page's room: %v", err)
+-		}
+-	}
+-	storesTyping := func(t *testing.T, document editedDocument) {
+-		t.Helper()
+-		if err := rig.documents.ReleaseRoomPersistenceHold(document.id); err != nil {
+-			t.Fatalf("let the store take the page's typing: %v", err)
+-		}
+-	}
+-	for _, test := range []struct {
+-		name      string
+-		types     bool
+-		meanwhile func(t *testing.T, document editedDocument, page *apitest.SyncedPeer)
+-		keeps     bool
+-		texts     []string
+-		gone      []string
+-	}{
+-		{name: "all of it stored at the copy", meanwhile: closes, keeps: true},
+-		{
+-			name:  "typing that was stored after the copy",
+-			types: true,
+-			meanwhile: func(t *testing.T, document editedDocument, page *apitest.SyncedPeer) {
+-				storesTyping(t, document)
+-				closes(t, document, page)
+-			},
+-			keeps: true,
+-			texts: []string{typed},
+-		},
+-		{
+-			name:  "typing that was never stored",
+-			types: true,
+-			meanwhile: func(t *testing.T, document editedDocument, _ *apitest.SyncedPeer) {
+-				failed := apitest.DispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/artifacts/_test/safe-delete",
+-					map[string]any{"fail_next_append": document.id}, "alice")
+-				if failed.Code != http.StatusNoContent {
+-					t.Fatalf("let the store of the page's typing fail: status=%d body=%s", failed.Code, failed.Body.String())
+-				}
+-				storesTyping(t, document)
+-				testwait.Until(t, "the failed room to close", func() (string, bool) {
+-					_, open := rig.documents.ResidentRoomHead(document.id)
+-					return document.id, !open
+-				})
+-				if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
+-					t.Fatalf("await the end of the failed room's close: %v", err)
+-				}
+-			},
+-			gone: []string{typed},
+-		},
+-		{
+-			name: "writes since the copy that were folded into the history",
+-			meanwhile: func(t *testing.T, document editedDocument, page *apitest.SyncedPeer) {
+-				closes(t, document, page)
+-				rig.writes(t, document, replaces("The third place.", "The third place, written since.")...)()
+-				rig.writes(t, document, replaces("The fourth place.", "The fourth place, written since.")...)()
+-				if folded, err := docs.NewPgVersioned(rig.database).Compact(context.Background(), document.id, 1); err != nil || folded == 0 {
+-					t.Fatalf("fold the history: %d rows, %v", folded, err)
+-				}
+-			},
+-			texts: []string{"The third place, written since.", "The fourth place, written since."},
+-		},
+-	} {
+-		t.Run(test.name, func(t *testing.T) {
+-			document := rig.upload(t, strings.ReplaceAll(test.name, " ", "-")+".md",
+-				"# Closed\n\nThe first place.\n\nThe second place.\n\nThe third place.\n\nThe fourth place.\n")
+-			rig.index(t)
+-			page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
+-			testcleanup.Add(t, func() { page.CloseAndWait(t) })
+-			copiedAt, err := rig.head(document)
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			if test.types {
+-				if err := rig.documents.HoldRoomPersistence(document.id, time.Hour); err != nil {
+-					t.Fatalf("hold the page's typing back from the store: %v", err)
+-				}
+-				testcleanup.Add(t, func() { _ = rig.documents.ReleaseRoomPersistenceHold(document.id) })
+-				typesInPage(t, page, "The second place.", " "+typed)
+-				rig.awaitRoomText(t, document, typed)
+-			}
+-
+-			answer := rig.answerAround(t, document, editRequest{ops: replaces("The first place.", changed)}, func() {
+-				test.meanwhile(t, document, page)
+-			})
+-
+-			if answer.err != nil {
+-				t.Fatalf("the edit of the document whose room closed: %v", answer.err)
+-			}
+-			storedAt, err := rig.head(document)
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			since := int(apitest.CountRows(t, rig.database, `
+-				select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1 and version > $2 and version < $3
+-			`, document.id, copiedAt, storedAt))
+-			decoded, rendered := answer.edit.bytes(workDecode, underTheLock), answer.edit.bytes(workRender, underTheLock)
+-			if test.keeps && (decoded > since || rendered != 0) {
+-				t.Errorf("the edit decoded %d bytes and rendered whole documents of %d under its lock, want at most the %d bytes of the rows written since its copy, and none",
+-					decoded, rendered, since)
+-			}
+-			if !test.keeps && rendered == 0 {
+-				t.Error("the edit rendered no whole document under its lock, want it to load the stored document in place of its copy")
+-			}
+-			rig.requireTexts(t, document, append(test.texts, changed), append(test.gone, "The first place."))
+-		})
+-	}
+-}
+-
+-func TestAnEditAsksASilentOwnerOnce(t *testing.T) {
+-	t.Parallel()
+-	owner := newSilentOwner()
+-	rig := newServerEditRig(t, storetest.Open(t), owner.joins)
+-	document := rig.upload(t, "owned.md", "# Owned\n\nThe first place.\n\nThe second place.\n")
+-	owner.owns(t, rig.database, document)
+-	asked := owner.asked.Load()
+-
+-	if _, err := rig.try(t, document, editRequest{ops: replaces("The first place.", "The changed place.")}); err != nil {
+-		t.Fatalf("the edit of a document whose owner answers nothing: %v", err)
+-	}
+-	if times := owner.asked.Load() - asked; times != 1 {
+-		t.Errorf("the edit asked the silent owner %d times, want once", times)
+-	}
+-	rig.requireTexts(t, document, []string{"The changed place."}, []string{"The first place."})
+-}
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditAsksASilentOwnerOnce b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditAsksASilentOwnerOnce
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditDecodesAndRendersBeforeItsLock b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditDecodesAndRendersBeforeItsLock
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditKeepsItsCopyOfARoomThatCloses b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditKeepsItsCopyOfARoomThatCloses
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditKeepsWhatAPageTypedSinceItsLoad b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditKeepsWhatAPageTypedSinceItsLoad
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditOnAReplacedHistory b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditOnAReplacedHistory
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAnEditTakesOnlyTheRowsWrittenSinceItsLoad
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time_rig/TestARowIsJudgedByItsMedianAndItsLimits b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time_rig/TestARowIsJudgedByItsMedianAndItsLimits
+deleted file mode 100644
+index e69de29bb2d..00000000000
+diff --git a/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAGuardSeesWhatAPageTypedSinceTheEditsCopy b/packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time_rig/TestARowIsOverItsLimitByItsMedian
+similarity index 100%
+rename from packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time/TestAGuardSeesWhatAPageTypedSinceTheEditsCopy
+rename to packages/envoy/internal/dispatch/api/tests/documents/test_membership/edit_time_rig/TestARowIsOverItsLimitByItsMedian
+diff --git a/packages/envoy/internal/dispatch/api/tests/parts.bzl b/packages/envoy/internal/dispatch/api/tests/parts.bzl
+index e6c9fe9ea94..cb29a13aa67 100644
+--- a/packages/envoy/internal/dispatch/api/tests/parts.bzl
++++ b/packages/envoy/internal/dispatch/api/tests/parts.bzl
+@@ -477,11 +477,6 @@ _PARTS = {
+         check = _CASES_CHECK,
+         plain = True,
+     ),
+-    "edit_time_test": _part(
+-        ["edit_time"],
+-        check = _CASES_CHECK,
+-        plain = True,
+-    ),
+     "issue_list_test": _part(
+         ["issue_list_gathering"],
+         check = _SKIPS_CHECK,
+@@ -627,7 +622,6 @@ _KEPT_BY_THE_GO_TEST = [
+     "bm25_project_access",
+     "bm25_ranker",
+     "continued_walk",
+-    "edit_time",
+     "edit_time_rig",
+     "edit_time_rows",
+     "either_ranker",
+diff --git a/packages/envoy/internal/dispatch/docs/ask_readings_test.go b/packages/envoy/internal/dispatch/docs/ask_readings_test.go
+index 1c82a9a5278..a8d7a7cf909 100644
+--- a/packages/envoy/internal/dispatch/docs/ask_readings_test.go
++++ b/packages/envoy/internal/dispatch/docs/ask_readings_test.go
+@@ -554,7 +554,7 @@ func TestPlacementQualificationKeepsItsWrappedRefusal(t *testing.T) {
+ 				{Op: "insert", After: "block:r1", Markdown: fragment}}
+ 			var wrapped error
+ 			err := joinedWrite(service, func(ctx context.Context) error {
+-				return service.applyLive(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"},
++				return service.applyLiveOperation(ctx, document, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, liveWriteOptions{},
+ 					func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+ 						_, err := applyBatch(validatedBatchTree(current), ops, nil, "", notInTransaction)
+ 						wrapped = errors.Join(errors.New("batch context"), err)
+diff --git a/packages/envoy/internal/dispatch/docs/batch_table_read_back_test.go b/packages/envoy/internal/dispatch/docs/batch_table_read_back_test.go
+index 7d5bb2c9c08..d73e2b4c859 100644
+--- a/packages/envoy/internal/dispatch/docs/batch_table_read_back_test.go
++++ b/packages/envoy/internal/dispatch/docs/batch_table_read_back_test.go
+@@ -52,41 +52,9 @@ func (b *comparedBatch) replace(t *testing.T, at int, table *pmdoc.Node) {
+ 	b.last = next
+ }
+ 
+-func copiedTree(node *pmdoc.Node) *pmdoc.Node {
+-	copied := *node
+-	copied.Children = slices.Clone(node.Children)
+-	for index, child := range copied.Children {
+-		copied.Children[index] = copiedTree(child)
+-	}
+-	return &copied
+-}
+-
+-func giveMintedIDs(want, settled *pmdoc.Node) {
+-	held := map[string]bool{}
+-	pmdoc.Walk(want, func(node *pmdoc.Node) bool {
+-		held[node.ID()] = true
+-		return true
+-	})
+-	var minted []string
+-	pmdoc.Walk(settled, func(node *pmdoc.Node) bool {
+-		if id := node.ID(); id != "" && !held[id] {
+-			minted = append(minted, id)
+-		}
+-		return true
+-	})
+-	given := 0
+-	pmdoc.EnsureBlockIDsWith(want, func() string {
+-		given++
+-		if given > len(minted) {
+-			return fmt.Sprintf("block %d without an id in the batch", given)
+-		}
+-		return minted[given-1]
+-	})
+-}
+-
+ func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
+ 	t.Helper()
+-	want = copiedTree(pmdoc.SettleDerived(b.first, b.last, b.whole.of))
++	want = pmdoc.SettleDerived(b.first, b.last, b.whole.of)
+ 	paired := pmdoc.SettleDerived(b.first, b.last, b.backs.edited(b.first, b.last))
+ 	read = !slices.ContainsFunc(b.last.Children, func(block *pmdoc.Node) bool {
+ 		return block.Type == "table" && b.whole.of(block).Block == nil
+@@ -98,8 +66,7 @@ func (b *comparedBatch) settle(t *testing.T) (want *pmdoc.Node, read bool) {
+ 	if err != nil {
+ 		t.Fatalf("%s: settle the batch: %v", b.name, err)
+ 	}
+-	giveMintedIDs(want, batch.tree)
+-	if read && !batch.tree.EqualWithBlockIDs(want) {
++	if read && !batch.tree.Equal(want) {
+ 		t.Errorf("%s: the batch settles its tables otherwise than the whole tables do", b.name)
+ 	}
+ 	return want, read
+@@ -145,28 +112,4 @@ func TestABatchOnATableSettlesAsTheWholeTable(t *testing.T) {
+ 			}
+ 		})
+ 	}
+-
+-	for index, test := range pmdoctest.TablesWithUnclearCellIDs() {
+-		t.Run(test.Name, func(t *testing.T) {
+-			t.Parallel()
+-			split := pmdoctest.TablesWithUnclearCellIDs()[index]
+-			split.After[0].Children[2].Children[0].Children[0].Children = pmdoctest.LineEnds()[:1]
+-			broken := compareBatch(test.Name+", with a row on two lines", split.Before[:]...)
+-			broken.replace(t, 0, split.After[0])
+-			if broken.refused == 0 {
+-				t.Error("no check refuses a row on two lines")
+-			}
+-
+-			batch := compareBatch(test.Name, test.Before[:]...)
+-			for at, table := range test.After {
+-				batch.replace(t, at, table)
+-			}
+-			if batch.refused != 0 {
+-				t.Errorf("%d checks refuse the edits, want none", batch.refused)
+-			}
+-			if _, read := batch.settle(t); !read {
+-				t.Error("a table does not read back")
+-			}
+-		})
+-	}
+ }
+diff --git a/packages/envoy/internal/dispatch/docs/decision_rebuild.go b/packages/envoy/internal/dispatch/docs/decision_rebuild.go
+index fda9f175087..9d0410b7a18 100644
+--- a/packages/envoy/internal/dispatch/docs/decision_rebuild.go
++++ b/packages/envoy/internal/dispatch/docs/decision_rebuild.go
+@@ -11,7 +11,7 @@ import (
+ 
+ // kept for one release: decisions-step
+ func (r *issueRestore) applyDecisionsStep(ctx context.Context, artifactID string, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+-	return r.service.applyLiveOperation(ctx, artifactID, DecisionStepActor, liveWriteOptions{decisionsStep: true}, withoutPrevious(mutate))
++	return r.service.applyLiveOperation(ctx, artifactID, DecisionStepActor, liveWriteOptions{decisionsStep: true}, mutate)
+ }
+ 
+ // kept for one release: decisions-step
+diff --git a/packages/envoy/internal/dispatch/docs/fork_client_id_test.go b/packages/envoy/internal/dispatch/docs/fork_client_id_test.go
+index b74ea902c53..a186314432f 100644
+--- a/packages/envoy/internal/dispatch/docs/fork_client_id_test.go
++++ b/packages/envoy/internal/dispatch/docs/fork_client_id_test.go
+@@ -51,7 +51,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
+ 			var err error
+ 			switch fork {
+ 			case "warm":
+-				forked, err = service.warmFork(context.Background(), write, room)
++				forked, err = service.warmFork(write, room)
+ 			case "cold":
+ 				service.persistence = &history
+ 				forked, err = service.coldFork(context.Background(), write, historyHead{head: 1, generation: history.generation}, 0)
+diff --git a/packages/envoy/internal/dispatch/docs/fork_clone_test.go b/packages/envoy/internal/dispatch/docs/fork_clone_test.go
+index 81807ea25a5..553d7e0715a 100644
+--- a/packages/envoy/internal/dispatch/docs/fork_clone_test.go
++++ b/packages/envoy/internal/dispatch/docs/fork_clone_test.go
+@@ -227,7 +227,7 @@ func TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID(t *testing.T) {
+ 	rendering.observe()
+ 
+ 	write := &liveWrite{artifactID: "room", clientID: live.ClientID(), state: newRoomState()}
+-	fork, err := service.warmFork(context.Background(), write, live)
++	fork, err := service.warmFork(write, live)
+ 	if err != nil {
+ 		t.Fatalf("fork the room: %v", err)
+ 	}
+diff --git a/packages/envoy/internal/dispatch/docs/livewrite.go b/packages/envoy/internal/dispatch/docs/livewrite.go
+index 98ea763fbaa..6520d97a892 100644
+--- a/packages/envoy/internal/dispatch/docs/livewrite.go
++++ b/packages/envoy/internal/dispatch/docs/livewrite.go
+@@ -38,7 +38,6 @@ type liveWrite struct {
+ 	shadow             *roomShadow
+ 	rendered           *pmdoc.RenderedDocument
+ 	renderingStored    bool
+-	prepared           markedTree
+ 	forkRendering      *layoutRendering
+ 	forkRead           forkReadMark
+ 	anchorsTree        *pmdoc.Node
+@@ -401,7 +400,7 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
+ 		return nil, err
+ 	}
+ 	if live != nil {
+-		return s.warmFork(ctx, write, live)
++		return s.warmFork(write, live)
+ 	}
+ 	return s.coldFork(ctx, write, stored, deletes)
+ }
+@@ -450,23 +449,13 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
+ 	return true, nil
+ }
+ 
+-func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
++func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
+ 	seq := write.state.creditSeq.Load()
+ 	s.serviceSeams.runAfterForkAuthorsTake(write.artifactID)
+-	var copied preloadedEdit
+-	if edit := preloadedFor(ctx, write); edit != nil {
+-		copied, *edit = *edit, preloadedEdit{}
+-	}
+-	point, read, err := s.catchUpOpen(&copied, live)
++	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	fork := copied.loaded.Doc
+-	if fork == nil {
+-		if fork, point, read, err = s.forkPoint(write.artifactID, live, write.clientID, nil); err != nil {
+-			return nil, err
+-		}
+-	}
+ 	write.clientID = fork.ClientID()
+ 	var hold *roomHold
+ 	point.cursor = nil
+@@ -478,7 +467,6 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
+ 	}
+ 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
+ 	write.forkRead, write.forkRendering = read.mark, read.rendering
+-	write.prepared, _ = copied.prepared()
+ 	return fork, nil
+ }
+ 
+@@ -498,12 +486,8 @@ func clientEndedLoad(ctx context.Context, err error) error {
+ }
+ 
+ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
+-	edit, err := s.preloaded(ctx, write)
+-	if err != nil {
+-		return nil, s.coldLoadFailed(ctx, write.artifactID, err)
+-	}
+ 	defer accesslog.EditOf(ctx).Load()()
+-	cold, err := s.coldDocument(ctx, write, edit)
++	document, err := s.coldDocument(ctx, write)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -512,42 +496,44 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
+ 		return nil, err
+ 	}
+ 	if live != nil {
+-		return s.warmFork(ctx, write, live)
++		return s.warmFork(write, live)
+ 	}
+-	write.takeCold(cold)
+-	return write.fork, nil
++	write.takeCold(document.Doc, document.Stamp.Version, document.Generation)
++	return document.Doc, nil
+ }
+ 
+-func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *preloadedEdit) (preloadedEdit, error) {
+-	if edit != nil {
+-		taken := *edit
+-		*edit = preloadedEdit{}
+-		return taken, nil
++func (s *Service) coldDocument(ctx context.Context, write *liveWrite) (LoadedDocument, error) {
++	document, err := s.preloaded(ctx, write)
++	if err != nil {
++		return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
+ 	}
+-	if !foldsFirst(ctx, write.artifactID) {
+-		var document LoadedDocument
++	if document == nil && !foldsFirst(ctx, write.artifactID) {
++		var loaded LoadedDocument
+ 		err := whileLoading(ctx, func() (err error) {
+-			document, err = s.persistence.LoadForEdit(ctx, write.artifactID, write.clientID)
++			loaded, err = s.persistence.LoadForEdit(ctx, write.artifactID, write.clientID)
+ 			return err
+ 		})
+ 		if err != nil {
+-			return preloadedEdit{}, s.coldLoadFailed(ctx, write.artifactID, err)
+-		}
+-		if document.Doc != nil {
+-			return preloadedEdit{loaded: document}, nil
++			return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
+ 		}
++		document = &loaded
++	}
++	if document != nil && document.Doc != nil {
++		loaded := *document
++		*document = LoadedDocument{}
++		return loaded, nil
+ 	}
+ 	loaded, err := s.loadForWrite(ctx, write.artifactID)
+ 	if err != nil {
+-		return preloadedEdit{}, s.coldLoadFailed(ctx, write.artifactID, err)
++		return LoadedDocument{}, s.coldLoadFailed(ctx, write.artifactID, err)
+ 	}
+ 	fork, err := buildFork(write.clientID, loaded.Update)
+ 	if err != nil {
+ 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
+-		return preloadedEdit{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
++		return LoadedDocument{}, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
+ 	}
+ 	s.commitHooks.coldForkDecoded(write.artifactID)
+-	return preloadedEdit{loaded: LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}}, nil
++	return LoadedDocument{Doc: fork, Stamp: DocumentStamp{Version: int64(loaded.Version)}, Generation: loaded.Generation}, nil
+ }
+ 
+ func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
+@@ -558,13 +544,12 @@ func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) er
+ 	return editLoadError(err)
+ }
+ 
+-func (w *liveWrite) takeCold(edit preloadedEdit) {
+-	w.clientID = edit.loaded.Doc.ClientID()
+-	w.fork, w.point, w.forkSeq, w.cold = edit.loaded.Doc, roomPoint{}, 0, true
++func (w *liveWrite) takeCold(fork *crdt.Doc, loaded, generation int64) {
++	w.clientID = fork.ClientID()
++	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
+ 	w.forkRead, w.forkRendering = forkReadMark{}, nil
+-	w.prepared, w.rendered = edit.prepared()
+-	w.forkHold = &roomHold{loaded: edit.loaded.Stamp.Version}
+-	w.generation = edit.loaded.Generation
++	w.forkHold = &roomHold{loaded: loaded}
++	w.generation = generation
+ }
+ 
+ func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, error) {
+@@ -620,7 +605,7 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
+ }
+ 
+ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
+-	if !w.renderingStored || w.fork != fork || w.rendered.Schema != pmdoc.ServedSchema() {
++	if !w.renderingStored || w.fork != fork {
+ 		return renderedTree{}, false
+ 	}
+ 	return w.storedRendering(), true
+@@ -636,9 +621,6 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument,
+ 		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+ 	}
+ 	write.forkRendering = nil
+-	if known != nil && known.Schema != pmdoc.ServedSchema() {
+-		known = nil
+-	}
+ 	if write.rendered == nil {
+ 		write.rendered = known
+ 	}
+@@ -658,7 +640,7 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument,
+ }
+ 
+ func (w *liveWrite) releaseFork() {
+-	w.fork, w.forkRendering, w.prepared = nil, nil, markedTree{}
++	w.fork, w.forkRendering = nil, nil
+ 	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/docs/marks.go b/packages/envoy/internal/dispatch/docs/marks.go
+index fb45e35268d..7c58d1b0353 100644
+--- a/packages/envoy/internal/dispatch/docs/marks.go
++++ b/packages/envoy/internal/dispatch/docs/marks.go
+@@ -300,7 +300,7 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
+ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
+ 	var kind string
+ 	stagedLinks := 0
+-	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
++	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID}, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+ 		fragment := doc.GetXmlFragment(fragmentName)
+ 		since := authoredClock(ctx, artifactID, doc)
+ 		valid, err := startTree(current, doc)
+@@ -378,7 +378,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
+ 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
+ 			)}
+ 		})
+-	}))
++	})
+ 	if err != nil {
+ 		return "", err
+ 	}
+diff --git a/packages/envoy/internal/dispatch/docs/mutation.go b/packages/envoy/internal/dispatch/docs/mutation.go
+index f0c77f8790d..dcb8d0cf85a 100644
+--- a/packages/envoy/internal/dispatch/docs/mutation.go
++++ b/packages/envoy/internal/dispatch/docs/mutation.go
+@@ -123,7 +123,6 @@ func (op *liveOperation) abandon() {
+ }
+ 
+ func (op *liveOperation) change(mutate func() error) (*marginWatch, error) {
+-	op.write.prepared = markedTree{}
+ 	unsubscribe := op.fork.OnUpdate(func(update []byte, _ any) {
+ 		op.updates = append(op.updates, append([]byte(nil), update...))
+ 	})
+@@ -189,15 +188,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
+ }
+ 
+ func (s *Service) applyLive(ctx context.Context, artifactID string, actor model.Actor, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+-	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, withoutPrevious(mutate))
+-}
+-
+-type liveMutation func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error
+-
+-func withoutPrevious(mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) liveMutation {
+-	return func(doc *crdt.Doc, current pmdoc.ValidDocument, _ func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
+-		return mutate(doc, current, transact)
+-	}
++	return s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{}, mutate)
+ }
+ 
+ type liveWriteOptions struct {
+@@ -210,7 +201,7 @@ type liveWriteOptions struct {
+ 	decidedComment string
+ }
+ 
+-func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate liveMutation) error {
++func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) error {
+ 	op, err := s.openLiveOperation(ctx, artifactID)
+ 	if err != nil {
+ 		return err
+@@ -271,36 +262,35 @@ func (s *Service) reforkLiveOperation(ctx context.Context, op *liveOperation) er
+ 	return nil
+ }
+ 
+-func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, opts liveWriteOptions, mutate liveMutation) (writtenOperation, error) {
++func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor model.Actor, opts liveWriteOptions, mutate func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error) (writtenOperation, error) {
+ 	fork, write := op.fork, op.write
+-	read := write.prepared
+-	var startErr error
+-	if read.tree.Node() == nil {
+-		read, startErr = s.readMarkedTree(fork)
+-	}
++	startSchema := pmdoc.ServedSchema()
++	before, startErr := s.readForkTree(fork)
+ 	if startErr != nil && !errors.Is(startErr, ErrDocOutsideSchema) {
+ 		return writtenOperation{}, startErr
+ 	}
+-	before := read.tree
+ 	var readTree *pmdoc.Node
+ 	if startErr == nil && len(write.updates) == 0 {
+ 		readTree = before.Node()
+ 	}
+-	started := s.renderingBefore(write, before, read.schema, startErr)
++	started := s.renderingBefore(write, before, startSchema, startErr)
++	if opts.refuse != nil {
++		opts.refuse.previous = started
++	}
+ 	start := func() error {
+ 		_, err := started()
+ 		return err
+ 	}
+ 	margin, mutateErr := op.change(func() error {
+-		return mutate(fork, before, started, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
++		return mutate(fork, before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
+ 	})
+ 	if mutateErr != nil {
+ 		return writtenOperation{}, joinedSchemaError(s.qualifyPlacementRetries(ctx, op.tx, write.artifactID, before.Node(), opts.refuse, actor, func() (string, error) {
+-			was, err := started()
++			rendered, err := started()
+ 			if err != nil {
+ 				return "", err
+ 			}
+-			return was.Markdown, nil
++			return rendered.Markdown, nil
+ 		}, func() (*crdt.Doc, error) { return fork, nil }, mutateErr), start)
+ 	}
+ 	if len(op.updates) == 0 {
+@@ -319,13 +309,13 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
+ 		return writtenOperation{}, joinedSchemaError(err, start)
+ 	}
+ 	contentChanged, weighedFrom := true, (*pmdoc.Node)(nil)
+-	was, err := started()
++	rendered, err := started()
+ 	if err != nil && !errors.Is(err, ErrDocOutsideSchema) {
+ 		return writtenOperation{}, err
+ 	}
+ 	var beforeMarkdown string
+ 	if err == nil {
+-		beforeMarkdown = was.Markdown
++		beforeMarkdown = rendered.Markdown
+ 	}
+ 	unchanged := beforeMarkdown == markdown
+ 	if unchanged {
+@@ -860,7 +850,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string,
+ 	var orphans int
+ 	var whole wholeText
+ 	var roomRemovals map[string]map[string]heldRemoval
+-	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, stamp: &whole.stamp, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, _ func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
++	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, stamp: &whole.stamp, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+ 		unchanged, roomRemovals, orphans = false, nil, 0
+ 		fragment := doc.GetXmlFragment(fragmentName)
+ 		valid, err := startTree(start, doc)
+@@ -1863,17 +1853,17 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
+ 	if live != nil {
+ 		return s.liveTree(live)
+ 	}
+-	edit, err := s.preloaded(ctx, write)
++	document, err := func() (*LoadedDocument, error) {
++		defer accesslog.EditOf(ctx).Load()()
++		return s.preloaded(ctx, write)
++	}()
+ 	if err != nil {
+ 		return nil, editLoadError(clientEndedLoad(ctx, err))
+ 	}
+-	if edit == nil {
+-		return s.storedTree(ctx, artifactID)
++	if document != nil {
++		return treeOf(document.Doc)
+ 	}
+-	if read, _ := edit.prepared(); read.tree.Node() != nil {
+-		return read.tree.Node(), nil
+-	}
+-	return treeOf(edit.loaded.Doc)
++	return s.storedTree(ctx, artifactID)
+ }
+ 
+ var (
+@@ -2022,7 +2012,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
+ 		return EditOutcome{}, err
+ 	}
+ 	write := batchWrite{ops: ops, precondition: precondition, working: working}
+-	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
++	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+ 		fragment := doc.GetXmlFragment(fragmentName)
+ 		since := authoredClock(ctx, artifactID, doc)
+ 		var mutationErr error
+@@ -2054,7 +2044,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
+ 				mutationErr = err
+ 				return
+ 			}
+-			if write.outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); mutationErr != nil {
++			if write.outcome, write.valid, write.written, mutationErr = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), write.previous, working); mutationErr != nil {
+ 				return
+ 			}
+ 			write.outcome.UnguardedBlocks = unguarded
+@@ -2094,6 +2084,7 @@ type batchWrite struct {
+ 	written      renderedTree
+ 	outcome      EditOutcome
+ 	precondition *model.EditPrecondition
++	previous     func() (*pmdoc.RenderedDocument, error)
+ 	working      stillWorking
+ }
+ 
+@@ -2159,30 +2150,30 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
+ 	if err := working(); err != nil {
+ 		return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+ 	}
+-	var runs []pmdoc.BlockRun
+-	var rendered *pmdoc.RenderedDocument
+-	if before, err := previous(); err == nil {
+-		runs = before.RunsTo(written.Node())
+-		rendered = splicedRendering(before, runs, written.Node())
+-	}
+-	if rendered == nil {
+-		if rendered, err = renderedDocumentOf(pmdoc.ServedSchema(), written); err != nil {
++	rendered, spliced := splicedRendering(previous, written.Node())
++	if !spliced {
++		markdown, offsets, layout, err := documentRenderingValidWithLayout(written)
++		if err != nil {
+ 			return EditOutcome{}, pmdoc.ValidDocument{}, renderedTree{}, err
+ 		}
++		rendered = renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, runs: rendered.runs}
+ 	}
+-	outcome.Written = batch.readBack(rendered.Tree, rendered.Markdown, rendered.Offsets)
+-	return outcome, written, renderedTree{tree: rendered.Tree, markdown: rendered.Markdown, offsets: rendered.Offsets, layout: rendered.Layout, runs: runs, stagedLinks: batch.stagedLinks}, nil
++	rendered.stagedLinks = batch.stagedLinks
++	outcome.Written = batch.readBack(rendered.tree, rendered.markdown, rendered.offsets)
++	return outcome, written, rendered, nil
+ }
+ 
+-func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, after *pmdoc.Node) *pmdoc.RenderedDocument {
++func splicedRendering(previous func() (*pmdoc.RenderedDocument, error), after *pmdoc.Node) (renderedTree, bool) {
++	before, err := previous()
++	if err != nil {
++		return renderedTree{}, false
++	}
+ 	blocksOf := func(tree *pmdoc.Node) func(int) (*pmdoc.Node, error) {
+ 		return func(index int) (*pmdoc.Node, error) { return tree.Children[index], nil }
+ 	}
++	runs := before.RunsTo(after)
+ 	markdown, offsets, layout, spliced := before.Layout.Splice(before.Markdown, before.Offsets, runs, blocksOf(after), blocksOf(before.Tree))
+-	if !spliced || before.Schema != pmdoc.ServedSchema() {
+-		return nil
+-	}
+-	return &pmdoc.RenderedDocument{Tree: after, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: before.Schema}
++	return renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, runs: runs}, spliced && before.Schema == pmdoc.ServedSchema()
+ }
+ 
+ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
+@@ -2194,7 +2185,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string,
+ 		return EditOutcome{Token: token}, nil
+ 	}
+ 	write := batchWrite{ops: ops, working: working}
+-	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
++	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+ 		fragment := doc.GetXmlFragment(fragmentName)
+ 		since := authoredClock(ctx, artifactID, doc)
+ 		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })
+@@ -2206,7 +2197,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string,
+ 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
+ 			return err
+ 		}
+-		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), previous, working); err != nil {
++		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), write.previous, working); err != nil {
+ 			return err
+ 		}
+ 		return recordInsertedText(ctx, artifactID, "", false, fragment, since, write.batch.writes, func() error {
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit.go b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+index 25378240ba5..524c7614cf3 100644
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit.go
+@@ -10,51 +10,36 @@ import (
+ 	"github.com/reearth/ygo/crdt"
+ 
+ 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
+ )
+ 
+ type preloadedEdit struct {
+ 	artifactID string
+ 	loaded     LoadedDocument
+-	open       roomPoint
+-	room       *roomInstance
+-	read       markedTree
+-	rendered   *pmdoc.RenderedDocument
+ 	foldFirst  bool
+ }
+ 
+-type markedTree struct {
+-	tree   pmdoc.ValidDocument
+-	schema pmdoc.Schema
+-}
+-
+ type preloadedEditKey struct{}
+ 
+-// LoadBeforeLock is what an edit of artifactID prepares in its turn, before its transaction
+-// (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds it. The edit
+-// locks owner. It loads and renders the stored document, or copies the one that is open in this
+-// process, and reads its tree. An open document that cannot be copied yet has nothing to load, and
+-// the edit copies it under the lock. Where the stored history leaves no document that an edit can
+-// own, the locked load folds that history without trying the edit's load again.
++// LoadBeforeLock is the load that an edit of artifactID makes in its turn, before its transaction
++// (store.Pool.BeginInTurnLoading), and the context in which the edit's ApplyOps finds the loaded
++// document. The edit locks owner. A document that is open in this process has nothing to load. Where
++// the stored history leaves no document that an edit can own, the locked load folds that history
++// without trying the edit's load again.
+ //
+-// An opening that runs again keeps what the edit prepared, and ApplyOps takes in what came since.
+-// ApplyOps writes into that document, so a second run of the edit itself loads its own. The copy of
+-// an open document serves after its room has closed too, if the store took all that the room held at
+-// the copy.
++// An opening that runs again keeps the loaded document, and ApplyOps applies the rows that came
++// since. ApplyOps writes into that document, so a second run of the edit itself loads its own.
+ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner store.Owner) (context.Context, store.TurnLoad) {
+ 	edit := &preloadedEdit{artifactID: artifactID}
+ 	return context.WithValue(ctx, preloadedEditKey{}, edit), store.TurnLoad{
+ 		Owner: owner,
+ 		Key:   artifactID,
+ 		Needed: func() bool {
+-			live := s.noteDocumentOpen(ctx, artifactID)
+-			return live == nil || s.cursorOf(live) != nil && s.renderingOf(live) != nil
++			return s.noteDocumentOpen(ctx, artifactID) == nil
+ 		},
+ 		Load: func(ctx context.Context) error {
+ 			defer s.hooks.parkBeforeLock(s.logger, artifactID)
+-			if live := s.srv.GetDoc(artifactID); live != nil {
+-				s.copyOpen(edit, live)
++			if s.srv.GetDoc(artifactID) != nil {
+ 				return nil
+ 			}
+ 			loaded, err := func() (LoadedDocument, error) {
+@@ -69,72 +54,11 @@ func (s *Service) LoadBeforeLock(ctx context.Context, artifactID string, owner s
+ 				return editLoadError(err)
+ 			}
+ 			edit.loaded, edit.foldFirst = loaded, loaded.Doc == nil
+-			if !edit.foldFirst {
+-				s.readPreloaded(edit)
+-			}
+ 			return nil
+ 		},
+ 	}
+ }
+ 
+-func (s *Service) copyOpen(edit *preloadedEdit, live *crdt.Doc) {
+-	room, rendering := s.instanceOf(live), s.renderingOf(live)
+-	if room == nil || rendering == nil {
+-		return
+-	}
+-	point := roomPoint{cursor: &room.cursor}
+-	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
+-	var laid *layoutRendering
+-	live.View(func(view *crdt.ApplyView) {
+-		point.seq, laid = rendering.seq, rendering.rendering
+-		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
+-	})
+-	if parks(loaded.Doc) {
+-		return
+-	}
+-	edit.loaded, edit.open, edit.room = loaded, point, room
+-	read, err := s.readMarkedTree(loaded.Doc)
+-	if err != nil {
+-		return
+-	}
+-	edit.read = read
+-	if laid.madeUnder(read.schema) {
+-		edit.rendered = laid.of(read.tree.Node())
+-	}
+-}
+-
+-func (s *Service) readMarkedTree(doc *crdt.Doc) (markedTree, error) {
+-	schema := pmdoc.ServedSchema()
+-	tree, err := s.readForkTree(doc)
+-	return markedTree{tree: tree, schema: schema}, err
+-}
+-
+-func (s *Service) readPreloaded(edit *preloadedEdit) {
+-	last := edit.rendered
+-	edit.read, edit.rendered = markedTree{}, nil
+-	read, err := s.readMarkedTree(edit.loaded.Doc)
+-	if err != nil {
+-		return
+-	}
+-	edit.read = read
+-	if last != nil {
+-		tree := read.tree.Node()
+-		if edit.rendered = splicedRendering(last, last.RunsTo(tree), tree); edit.rendered != nil {
+-			return
+-		}
+-	}
+-	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
+-		edit.rendered = rendered
+-	}
+-}
+-
+-func (e *preloadedEdit) prepared() (markedTree, *pmdoc.RenderedDocument) {
+-	if e.read.schema != pmdoc.ServedSchema() {
+-		return markedTree{}, nil
+-	}
+-	return e.read, e.rendered
+-}
+-
+ const (
+ 	historySizeLimit   = 250 * time.Millisecond
+ 	storedHistoryBytes = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
+@@ -155,73 +79,23 @@ func (s *Service) StoredHistoryBytes(ctx context.Context, pool *store.Pool, arti
+ 	return bytes, nil
+ }
+ 
+-func preloadedFor(ctx context.Context, write *liveWrite) *preloadedEdit {
++func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*LoadedDocument, error) {
+ 	edit, ok := ctx.Value(preloadedEditKey{}).(*preloadedEdit)
+ 	if !ok || edit.artifactID != write.artifactID || edit.loaded.Doc == nil {
+-		return nil
+-	}
+-	return edit
+-}
+-
+-const openCatchUps = 3
+-
+-func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, pointRead, error) {
+-	if edit.open.cursor == nil || edit.open.cursor != s.cursorOf(live) {
+-		*edit = preloadedEdit{}
+-		return roomPoint{}, pointRead{}, nil
+-	}
+-	for range openCatchUps {
+-		point, read, settles, err := s.atPoint(edit.artifactID, live, func(roomPoint, *crdt.ApplyView) {})
+-		if settles {
+-			s.scheduleSettle(edit.artifactID)
+-		}
+-		if err != nil {
+-			return roomPoint{}, pointRead{}, err
+-		}
+-		if point == edit.open {
+-			read.mark.noPendingDeletes = true
+-			return point, read, nil
+-		}
+-		later := crdt.EncodeStateAsUpdateV1(live, edit.loaded.Doc.StateVector())
+-		if crdt.ApplyUpdateV1(edit.loaded.Doc, later, nil) != nil || parks(edit.loaded.Doc) {
+-			break
+-		}
+-		edit.open, edit.read, edit.rendered = point, markedTree{}, nil
+-	}
+-	*edit = preloadedEdit{}
+-	return roomPoint{}, pointRead{}, nil
+-}
+-
+-func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEdit, error) {
+-	edit := preloadedFor(ctx, write)
+-	if edit == nil {
+ 		return nil, nil
+ 	}
+-	if edit.room != nil {
+-		if !edit.room.storedThrough(edit.open.seq) {
+-			*edit = preloadedEdit{}
+-			return nil, nil
+-		}
+-		edit.open, edit.room = roomPoint{}, nil
+-	}
+ 	tx, _ := txFromContext(ctx)
+ 	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
+-	bounds, kept, err := func() (storedBounds, bool, error) {
+-		defer accesslog.EditOf(ctx).Load()()
+-		return caughtUp(ctx, tx, write.artifactID, stand, edit.loaded.Doc, min(s.maxPendingItems, maxUpdateItems))
+-	}()
++	bounds, kept, err := caughtUp(ctx, tx, write.artifactID, stand, edit.loaded.Doc, min(s.maxPendingItems, maxUpdateItems))
+ 	if err != nil {
+ 		return nil, err
+ 	}
+ 	if !kept {
+-		*edit = preloadedEdit{}
++		edit.loaded = LoadedDocument{}
+ 		return nil, nil
+ 	}
+ 	edit.loaded.Stamp, edit.loaded.Generation = DocumentStamp{Version: bounds.high}, bounds.generation
+-	if bounds.high != stand.through {
+-		s.readPreloaded(edit)
+-	}
+-	return edit, nil
++	return &edit.loaded, nil
+ }
+ 
+ func foldsFirst(ctx context.Context, artifactID string) bool {
+diff --git a/packages/envoy/internal/dispatch/docs/preloaded_edit_test.go b/packages/envoy/internal/dispatch/docs/preloaded_edit_test.go
+index f9916e74f0a..a4dd6e6ef13 100644
+--- a/packages/envoy/internal/dispatch/docs/preloaded_edit_test.go
++++ b/packages/envoy/internal/dispatch/docs/preloaded_edit_test.go
+@@ -7,8 +7,6 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
+-	"maps"
+-	"math/rand/v2"
+ 	"runtime"
+ 	"slices"
+ 	"strings"
+@@ -1110,142 +1108,6 @@ func (r *catchUpStreamRows) Err() error {
+ 	return r.Rows.Err()
+ }
+ 
+-type pageChanges struct {
+-	rng  *rand.Rand
+-	peer *roomPeer
+-	undo *crdt.UndoManager
+-}
+-
+-func (c *pageChanges) letters() (*crdt.YXmlText, int) {
+-	texts := slices.DeleteFunc(c.peer.texts(), func(text *crdt.YXmlText) bool {
+-		return text.Len() < 6 || strings.HasPrefix(text.ToString(), "Copies ")
+-	})
+-	text := texts[c.rng.IntN(len(texts))]
+-	return text, 1 + c.rng.IntN(text.Len()-4)
+-}
+-
+-func (c *pageChanges) types() {
+-	text, at := c.letters()
+-	c.undo.StopCapturing()
+-	c.peer.send(func(txn *crdt.Transaction) { text.Insert(txn, at, "typed"[:1+c.rng.IntN(5)], nil) })
+-}
+-
+-func (c *pageChanges) deletes() {
+-	text, at := c.letters()
+-	c.undo.StopCapturing()
+-	c.peer.send(func(txn *crdt.Transaction) { text.Delete(txn, at, 1+c.rng.IntN(3)) })
+-}
+-
+-func (c *pageChanges) undoes() {
+-	c.peer.pending = c.peer.doc.StateVector()
+-	c.undo.Undo()
+-	c.peer.flush()
+-}
+-
+-func TestACopyBroughtUpToDateIsTheCopyMadeNow(t *testing.T) {
+-	t.Parallel()
+-	for seed := range uint64(4) {
+-		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+-			t.Parallel()
+-			service, artifactID := newTestService(t)
+-			service.settle = time.Hour
+-			holdRoomsResident(t, service)
+-			seedServiceText(t, service, artifactID, "# Copies 0\n\nalphaalphaalpha\n\nbravobravobravo\n\n- charliecharlie\n- deltadeltadelta\n\nechoechoechoecho\n")
+-			peer := newRoomPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, nil)
+-			page := &pageChanges{
+-				rng: rand.New(rand.NewPCG(seed, 7364)), peer: peer,
+-				undo: crdt.NewUndoManager(peer.doc, []crdt.SharedType{peer.fragment}),
+-			}
+-			defer page.undo.Destroy()
+-			agents := 0
+-			agentEdits := func() {
+-				if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+-					{Op: "replace", Find: fmt.Sprintf("Copies %d", agents), With: fmt.Sprintf("Copies %d", agents+1)},
+-					{Op: "insert", After: "end", Markdown: "agentagentagent"},
+-				}, preloadedAgent, nil); err != nil {
+-					t.Fatalf("seed %d: another agent's edit: %v", seed, err)
+-				}
+-				agents++
+-				peer.sync()
+-			}
+-			page.types()
+-			page.deletes()
+-			for round := range 16 {
+-				at := fmt.Sprintf("seed %d, round %d", seed, round)
+-				waitForLandedAppends(t, service, artifactID)
+-				loaded, err := loadEdit(testwait.Context(t), service, artifactID)
+-				if err != nil {
+-					t.Fatalf("%s: the copy before the lock: %v", at, err)
+-				}
+-				copied := loaded.Value(preloadedEditKey{}).(*preloadedEdit).loaded.Doc
+-				switch round {
+-				case 0:
+-				case 1:
+-					page.deletes()
+-				default:
+-					for range 1 + page.rng.IntN(5) {
+-						[]func(){page.types, page.types, page.deletes, page.undoes, agentEdits}[page.rng.IntN(5)]()
+-					}
+-				}
+-				waitForLandedAppends(t, service, artifactID)
+-				if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+-					op, err := service.openLiveOperation(joined, artifactID)
+-					if err != nil {
+-						return err
+-					}
+-					defer op.abandon()
+-					if op.fork != copied {
+-						t.Fatalf("%s: the edit did not take the copy that it made before its lock", at)
+-					}
+-					if credited := op.write.state.creditSeq.Load(); op.write.forkSeq != credited {
+-						t.Errorf("%s: the edit counts the authors of its text through change %d, want %d", at, op.write.forkSeq, credited)
+-					}
+-					fresh, _, _, err := service.forkPoint(artifactID, peer.room(), crdt.NewClientID(), nil)
+-					if err != nil {
+-						return err
+-					}
+-					if problem := copyDifference(op.fork, fresh); problem != "" {
+-						t.Errorf("%s: %s", at, problem)
+-					}
+-					return nil
+-				}); err != nil {
+-					t.Fatalf("%s: take the lock: %v", at, err)
+-				}
+-			}
+-			if agents == 0 {
+-				t.Fatalf("seed %d made no agent's edit", seed)
+-			}
+-		})
+-	}
+-}
+-
+-func copyDifference(kept, fresh *crdt.Doc) string {
+-	if got, want := kept.StateVector(), fresh.StateVector(); !maps.Equal(got, want) {
+-		return fmt.Sprintf("the copy brought up to date stands at %v, a new copy at %v", got, want)
+-	}
+-	if got, want := crdt.DeleteSetFromDoc(kept), crdt.DeleteSetFromDoc(fresh); !sameDeletes(want, got) {
+-		return "the copy brought up to date holds other deletions than a new copy: " + deleteDifference(got, want)
+-	}
+-	if got, want := kept.PendingStats(), fresh.PendingStats(); got.Items != want.Items || got.DeleteRanges != want.DeleteRanges {
+-		return fmt.Sprintf("the copy brought up to date parks %+v, a new copy %+v", got, want)
+-	}
+-	got, err := treeOf(kept)
+-	if err != nil {
+-		return fmt.Sprintf("read the copy brought up to date: %v", err)
+-	}
+-	want, err := treeOf(fresh)
+-	if err != nil {
+-		return fmt.Sprintf("read a new copy: %v", err)
+-	}
+-	if !got.EqualWithBlockIDs(want) {
+-		return "the copy brought up to date reads as another tree than a new copy"
+-	}
+-	if got, want := allTextRuns(kept), allTextRuns(fresh); !slices.Equal(got, want) {
+-		return fmt.Sprintf("the copy brought up to date holds the text %q, a new copy %q", got, want)
+-	}
+-	return ""
+-}
+-
+ type timedRoomLoad struct {
+ 	VersionedStore
+ 	loading func()
+diff --git a/packages/envoy/internal/dispatch/docs/render_reuse_test.go b/packages/envoy/internal/dispatch/docs/render_reuse_test.go
+index fa9fbe21b5a..582bc389262 100644
+--- a/packages/envoy/internal/dispatch/docs/render_reuse_test.go
++++ b/packages/envoy/internal/dispatch/docs/render_reuse_test.go
+@@ -8,8 +8,6 @@ import (
+ 	"fmt"
+ 	"log/slog"
+ 	"maps"
+-	"math/rand/v2"
+-	"reflect"
+ 	"runtime"
+ 	"slices"
+ 	"strings"
+@@ -1535,136 +1533,3 @@ func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *room
+ 	}
+ 	return rendering
+ }
+-
+-type otherWrites struct {
+-	rng  *rand.Rand
+-	next int
+-}
+-
+-func (w *otherWrites) words() string {
+-	w.next++
+-	return fmt.Sprintf("Words %d of the document.", w.next)
+-}
+-
+-func (w *otherWrites) document() string {
+-	return fmt.Sprintf("# Other writes\n\n%s\n\n%s\n\n%s\n\n%s\n\n%s\n\n- %s\n- %s\n\n| Key | Value |\n| --- | --- |\n| one | %s |\n| two | %s |\n\n%s\n\n%s\n",
+-		w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words(), w.words())
+-}
+-
+-func (w *otherWrites) replace(tree *pmdoc.Node) model.EditOp {
+-	var texts []string
+-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+-		if node.Type == "text" && strings.HasPrefix(node.Text, "Words ") {
+-			texts = append(texts, node.Text)
+-		}
+-		return true
+-	})
+-	return model.EditOp{Op: "replace", Find: texts[w.rng.IntN(len(texts))], With: w.words()}
+-}
+-
+-func (w *otherWrites) edit(tree *pmdoc.Node) []model.EditOp {
+-	var paragraphs []string
+-	for _, block := range tree.Children {
+-		if block.Type == "paragraph" && len(block.Children) == 1 && strings.HasPrefix(block.Children[0].Text, "Words ") {
+-			paragraphs = append(paragraphs, block.ID())
+-		}
+-	}
+-	w.rng.Shuffle(len(paragraphs), func(a, b int) { paragraphs[a], paragraphs[b] = paragraphs[b], paragraphs[a] })
+-	switch kind := w.rng.IntN(4); {
+-	case kind == 0:
+-		return []model.EditOp{{Op: "insert", After: "block:" + paragraphs[0], Markdown: w.words()}}
+-	case kind == 1 && len(paragraphs) > 4:
+-		return []model.EditOp{{Op: "delete", Block: paragraphs[0]}}
+-	case kind == 2:
+-		return []model.EditOp{{Op: "move", Block: paragraphs[0], After: "block:" + paragraphs[1]}}
+-	default:
+-		return []model.EditOp{w.replace(tree)}
+-	}
+-}
+-
+-func TestAnEditRendersAsTheWholeDocumentAfterOtherWrites(t *testing.T) {
+-	t.Parallel()
+-	const seed, rounds = 7364, 24
+-	service, artifactID := newTestService(t)
+-	service.settle = time.Hour
+-	others := &otherWrites{rng: rand.New(rand.NewPCG(seed, 0))}
+-	seedServiceText(t, service, artifactID, others.document())
+-	closeDocumentRoom(t, service, artifactID)
+-	spliced, whole := 0, 0
+-	for round := range rounds {
+-		at := fmt.Sprintf("seed %d, round %d", seed, round)
+-		loaded, err := loadEdit(context.Background(), service, artifactID)
+-		if err != nil {
+-			t.Fatalf("%s: the load before the lock: %v", at, err)
+-		}
+-		held := loaded.Value(preloadedEditKey{}).(*preloadedEdit).rendered
+-		if held == nil {
+-			t.Fatalf("%s: the edit rendered nothing before its lock", at)
+-		}
+-		for range 1 + others.rng.IntN(3) {
+-			ops := others.edit(persistedProofTree(t, service.store, artifactID))
+-			if _, err := joinedApplyOps(service, artifactID, ops, reuseAgent, nil); err != nil {
+-				t.Fatalf("%s: another write %+v: %v", at, ops, err)
+-			}
+-		}
+-		if round%6 == 5 {
+-			if _, err := joinedApplyOps(service, artifactID, []model.EditOp{
+-				{Op: "insert", After: "end", Markdown: fmt.Sprintf("Noted here.[^n%d]", round)},
+-				{Op: "insert", After: "end", Markdown: fmt.Sprintf("[^n%d]: Each note has a label of its own.", round)},
+-			}, reuseAgent, nil); err != nil {
+-				t.Fatalf("%s: a write of a footnote: %v", at, err)
+-			}
+-		}
+-		tree := persistedProofTree(t, service.store, artifactID)
+-		if splicedRendering(held, held.RunsTo(tree), tree) != nil {
+-			spliced++
+-		} else {
+-			whole++
+-		}
+-		forks := 0
+-		service.checkRendering = func(point string, write *liveWrite) {
+-			if point != "fork" {
+-				return
+-			}
+-			forks++
+-			if problem := wholeRenderingProblem(write); problem != "" {
+-				t.Errorf("%s: %s", at, problem)
+-			}
+-		}
+-		if err := joinedWriteContext(loaded, service, applyOps(service, artifactID, reuseAgent, others.replace(tree))); err != nil {
+-			t.Fatalf("%s: the edit: %v", at, err)
+-		}
+-		service.checkRendering = nil
+-		if forks != 1 {
+-			t.Fatalf("%s: the edit read %d forks, want one", at, forks)
+-		}
+-	}
+-	if spliced == 0 || whole == 0 {
+-		t.Fatalf("a splice took the other writes of %d rounds and declined those of %d, want some of each", spliced, whole)
+-	}
+-}
+-
+-func wholeRenderingProblem(write *liveWrite) string {
+-	if write.rendered == nil {
+-		return "the edit holds no rendering of the document it took its lock with"
+-	}
+-	tree, err := treeOfUnshared(write.fork)
+-	if err != nil {
+-		return fmt.Sprintf("read the edit's document: %v", err)
+-	}
+-	whole, err := renderedDocumentOf(pmdoc.ServedSchema(), tree)
+-	if err != nil {
+-		return fmt.Sprintf("render the edit's document: %v", err)
+-	}
+-	switch {
+-	case !write.rendered.Tree.EqualWithBlockIDs(whole.Tree):
+-		return "the edit's tree is not its document's"
+-	case write.rendered.Markdown != whole.Markdown:
+-		return fmt.Sprintf("the edit renders its document as %q, a whole render as %q", write.rendered.Markdown, whole.Markdown)
+-	case !reflect.DeepEqual(write.rendered.Offsets, whole.Offsets):
+-		return fmt.Sprintf("the edit holds the block offsets %+v, a whole render %+v", write.rendered.Offsets, whole.Offsets)
+-	case !reflect.DeepEqual(write.rendered.Layout, whole.Layout):
+-		return "the edit's layout is not a whole render's"
+-	}
+-	return ""
+-}
+diff --git a/packages/envoy/internal/dispatch/docs/request_abort_hooks_test.go b/packages/envoy/internal/dispatch/docs/request_abort_hooks_test.go
+index 8feb683af84..a3b9e076b4a 100644
+--- a/packages/envoy/internal/dispatch/docs/request_abort_hooks_test.go
++++ b/packages/envoy/internal/dispatch/docs/request_abort_hooks_test.go
+@@ -63,7 +63,7 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
+ 		}},
+ 		{"a write's fork", false, func(ctx context.Context, service *Service, artifactID string) error {
+ 			return inWrite(ctx, service, func(joined context.Context) error {
+-				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()}, nil)
++				_, err := service.coldDocument(joined, &liveWrite{artifactID: artifactID, clientID: crdt.NewClientID()})
+ 				return err
+ 			})
+ 		}},
+diff --git a/packages/envoy/internal/dispatch/docs/room_head_hooks_test.go b/packages/envoy/internal/dispatch/docs/room_head_hooks_test.go
+index f2b02703772..7607cd2b974 100644
+--- a/packages/envoy/internal/dispatch/docs/room_head_hooks_test.go
++++ b/packages/envoy/internal/dispatch/docs/room_head_hooks_test.go
+@@ -19,9 +19,22 @@ import (
+ 	"github.com/sjawhar/envoy/internal/testwait"
+ )
+ 
++func residentRoomHead(service *Service, artifactID string) (RoomHead, bool) {
++	live := service.srv.GetDoc(artifactID)
++	if live == nil {
++		return RoomHead{}, false
++	}
++	instance := service.instanceOf(live)
++	if instance == nil {
++		return RoomHead{}, false
++	}
++	generation, head := instance.committed.read()
++	return RoomHead{Generation: generation, Head: head}, true
++}
++
+ func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
+ 	t.Helper()
+-	kept, ok := service.ResidentRoomHead(artifactID)
++	kept, ok := residentRoomHead(service, artifactID)
+ 	if !ok {
+ 		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
+ 	}
+@@ -134,7 +147,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
+ 
+ 		held.freeLock(t)
+ 		testwait.Eventually(t, "the room to keep the head of its own committed batch", func() bool {
+-			kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
++			kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+ 			return ok && kept.Head > loaded.Head
+ 		})
+ 		waitForLandedAppends(t, pair.taskA, pair.artifactID)
+@@ -153,7 +166,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
+ 		if !written.Recorded || written.Removed || written.Head <= appended.Head {
+ 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", written, appended.Head)
+ 		}
+-		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
++		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+ 		if !ok {
+ 			t.Fatal("process A holds no room of the document while the other process's signal waits")
+ 		}
+@@ -198,7 +211,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
+ 		if !row.Recorded || row.Removed || row.Head <= loaded.Head {
+ 			t.Fatalf("process B's write left the room head at %+v, want a recorded, present row with a head past %d", row, loaded.Head)
+ 		}
+-		kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID)
++		kept, ok := residentRoomHead(pair.taskA, pair.artifactID)
+ 		if !ok {
+ 			t.Fatal("process A holds no room of the document after its signals were dropped")
+ 		}
+@@ -217,7 +230,7 @@ func TestTheResidentRoomHeadIsNeverAheadOfTheRow(t *testing.T) {
+ 		if evicted != nil {
+ 			t.Fatalf("evict the document's room: %v", evicted)
+ 		}
+-		if kept, ok := pair.taskA.ResidentRoomHead(pair.artifactID); ok {
++		if kept, ok := residentRoomHead(pair.taskA, pair.artifactID); ok {
+ 			t.Fatalf("an evicted room answers %+v, want no kept value at all", kept)
+ 		}
+ 
+diff --git a/packages/envoy/internal/dispatch/docs/room_head_testhooks.go b/packages/envoy/internal/dispatch/docs/room_head_testhooks.go
+index 5b2b92d5bde..188355ed776 100644
+--- a/packages/envoy/internal/dispatch/docs/room_head_testhooks.go
++++ b/packages/envoy/internal/dispatch/docs/room_head_testhooks.go
+@@ -69,18 +69,3 @@ func ReadRoomHead(ctx context.Context, q store.Queryer, artifactID string) (Room
+ 		return RoomHead{Generation: generation, Head: storedHead}, nil
+ 	}
+ }
+-
+-// ResidentRoomHead is the latest stored head of artifactID that its room in this process has heard
+-// of, and false where this process holds no room of it. Recorded and Removed are always false.
+-func (s *Service) ResidentRoomHead(artifactID string) (RoomHead, bool) {
+-	live := s.srv.GetDoc(artifactID)
+-	if live == nil {
+-		return RoomHead{}, false
+-	}
+-	instance := s.instanceOf(live)
+-	if instance == nil {
+-		return RoomHead{}, false
+-	}
+-	generation, head := instance.committed.read()
+-	return RoomHead{Generation: generation, Head: head}, true
+-}
+diff --git a/packages/envoy/internal/dispatch/docs/schema_install_steps_test.go b/packages/envoy/internal/dispatch/docs/schema_install_steps_test.go
+index 4b57b1d4498..2df99e300d5 100644
+--- a/packages/envoy/internal/dispatch/docs/schema_install_steps_test.go
++++ b/packages/envoy/internal/dispatch/docs/schema_install_steps_test.go
+@@ -292,58 +292,3 @@ func uploadAcrossACarryInstall(t *testing.T, creatable, approvedUnderInstalled,
+ 	requireCarryDecided(t, database, id, approvedUnderInstalled)
+ 	return readWriteRecord(t, service, id)
+ }
+-
+-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+-func TestAStepAfterAnInstallInTheVersionStepUsesNoOlderRendering(t *testing.T) {
+-	for _, resident := range []bool{true, false} {
+-		t.Run(fmt.Sprintf("room loaded %t", resident), func(t *testing.T) {
+-			t.Run("another version", func(t *testing.T) {
+-				service, id := editVersionInstallAnd(t, resident, func(ctx context.Context, service *Service, id string) error {
+-					_, err := service.NamedVersion(ctx, id, "Named again", schemaInstallReplayActor)
+-					return err
+-				})
+-				if number, stored := newestVersion(t, service, id); number != 3 || !strings.Contains(stored, taskSizeSpelling(true)) {
+-					t.Errorf("version %d holds %q, want version 3 with the task spelled%s", number, stored, taskSizeSpelling(true))
+-				}
+-			})
+-			t.Run("a comment", func(t *testing.T) {
+-				service, id := editVersionInstallAnd(t, resident, func(ctx context.Context, service *Service, id string) error {
+-					_, err := service.MarkQuote(ctx, id, MarkSpec{Kind: MarkComment, ID: "c-after-install", By: schemaInstallReplayActor}, "edited", nil)
+-					return err
+-				})
+-				var changed bool
+-				if err := service.store.Pool.QueryRow(context.Background(), `
+-					select content_changed from doc_updates where artifact_id = $1 order by version desc limit 1
+-				`, id).Scan(&changed); err != nil {
+-					t.Fatalf("read the comment's update: %v", err)
+-				}
+-				if changed {
+-					t.Error("the comment's update is stored as a change of the content")
+-				}
+-			})
+-		})
+-	}
+-}
+-
+-func editVersionInstallAnd(t *testing.T, resident bool, step func(ctx context.Context, service *Service, id string) error) (*Service, string) {
+-	t.Helper()
+-	pmdoctest.UseBlockSchema(t, sizeSchema(t, true))
+-	_, service, id := seededChecksDocument(t, sizedTaskDocument)
+-	installNow(t, service, sizeSchema(t, false))
+-	requireRoomLoaded(t, service, id, resident)
+-
+-	requireLanded := installDuringOrBefore(t, service, true, versionStep, sizeSchema(t, true))
+-	if err := joinedWrite(service, func(ctx context.Context) error {
+-		if err := applyOps(service, id, schemaInstallReplayActor, model.EditOp{Op: "replace", Find: "First paragraph.", With: "First paragraph, edited."})(ctx); err != nil {
+-			return err
+-		}
+-		if _, err := service.NamedVersion(ctx, id, "Named across the install", schemaInstallReplayActor); err != nil {
+-			return err
+-		}
+-		return step(ctx, service, id)
+-	}); err != nil {
+-		t.Fatalf("the write answered %v, want it taken", err)
+-	}
+-	requireLanded(1)
+-	return service, id
+-}
+diff --git a/packages/envoy/internal/dispatch/docs/send_hold.go b/packages/envoy/internal/dispatch/docs/send_hold.go
+index e226edb0f16..953bc1d3986 100644
+--- a/packages/envoy/internal/dispatch/docs/send_hold.go
++++ b/packages/envoy/internal/dispatch/docs/send_hold.go
+@@ -93,12 +93,6 @@ func (instance *roomInstance) deliverableLocked(position, parked uint64) bool {
+ 	return !slices.ContainsFunc(delivery.repairs, func(repair openRepair) bool { return repair.seq <= position })
+ }
+ 
+-func (instance *roomInstance) storedThrough(position uint64) bool {
+-	instance.unstoredMu.Lock()
+-	defer instance.unstoredMu.Unlock()
+-	return instance.delivery.failure == nil && instance.deliverableLocked(position, 0)
+-}
+-
+ func (instance *roomInstance) deliveryFailure() error {
+ 	if instance == nil {
+ 		return nil
+diff --git a/packages/envoy/internal/dispatch/pmdoc/block_runs_test.go b/packages/envoy/internal/dispatch/pmdoc/block_runs_test.go
+index 9b197a986ad..cca4d55c38e 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/block_runs_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/block_runs_test.go
+@@ -88,16 +88,15 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
+ 		name   string
+ 		doc    *Node
+ 		trials int
+-		corpus bool
+ 	}
+ 	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7364, 1))}
+ 	var sources []source
+ 	for _, size := range []int{1, 20_000, 60_000} {
+-		sources = append(sources, source{fmt.Sprintf("a generated document of %d bytes", size), generatedDocument(t, size), 60, false})
++		sources = append(sources, source{fmt.Sprintf("a generated document of %d bytes", size), generatedDocument(t, size), 60})
+ 	}
+ 	for _, corpus := range corpusMarkdown(t) {
+ 		if doc, err := Parse(corpus.markdown); err == nil && len(doc.Children) > 0 {
+-			sources = append(sources, source{corpus.name, doc, 4, true})
++			sources = append(sources, source{corpus.name, doc, 4})
+ 		}
+ 	}
+ 	tally := newSpliceTally()
+@@ -105,7 +104,7 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
+ 	for index, source := range sources {
+ 		tally.countDocument()
+ 		attempts += source.trials
+-		if source.corpus {
++		if index >= 3 {
+ 			tally.countDocument()
+ 			attempts += source.trials
+ 		}
+@@ -129,7 +128,7 @@ func TestRunsSpliceToTheWholeRender(t *testing.T) {
+ 				t.Errorf("%s: the runs %v write %d blocks for %d edits", name, runs, written, len(edits))
+ 			}
+ 			tally.count(edits[len(edits)-1], false, assertSpliceIsWhole(t, name, markdown, offsets, layout, before, after, runs))
+-			if source.corpus {
++			if index >= 3 {
+ 				prefix := fmt.Sprintf("runs-context-%d-%d-", index, trial)
+ 				wrap := func(doc *Node) *Node {
+ 					wrapped := cloneNode(doc)
+diff --git a/packages/envoy/internal/dispatch/pmdoc/layout_splice_test.go b/packages/envoy/internal/dispatch/pmdoc/layout_splice_test.go
+index 8dde5251766..feab2e1d10a 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/layout_splice_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/layout_splice_test.go
+@@ -57,12 +57,6 @@ func TestSpliceTakesTheAllowedStructuralChanges(t *testing.T) {
+ 		{"charged table inserted", &Node{Type: "doc", Children: []*Node{paragraph("intro"), paragraph("last")}}, func(doc *Node) blockChange {
+ 			return newBlockChanger(doc, "inserted", "table inserted").keep(1).insert(spliceSpanTable()).done()
+ 		}},
+-		{"a table's row changes beside a definition's text", &Node{Type: "doc", Children: []*Node{paragraph("intro"), spliceRowsTable("old"), definition, paragraph("last")}}, func(doc *Node) blockChange {
+-			return newBlockChanger(doc, "changed", "row and definition changed").keep(1).replace(spliceRowsTable("new")).replace(footnoteDefinition("n", paragraph("longer note"))).done()
+-		}},
+-		{"a table's row changes beside a changed charged table", &Node{Type: "doc", Children: []*Node{paragraph("intro"), spliceRowsTable("old"), spliceSpanTable(), paragraph("last")}}, func(doc *Node) blockChange {
+-			return newBlockChanger(doc, "changed", "row and charged table changed").keep(1).replace(spliceRowsTable("new")).replace(edited(doc.Children[2])).done()
+-		}},
+ 	} {
+ 		t.Run(row.name, func(t *testing.T) {
+ 			markdown, offsets, layout, err := RenderWithLayout(row.doc)
+@@ -258,14 +252,6 @@ func spliceSpanTable() *Node {
+ 	}}
+ }
+ 
+-func spliceRowsTable(last string) *Node {
+-	table := &Node{Type: "table", Children: []*Node{{Type: "table_header_row", Children: []*Node{spliceCell("table_header", "a", 1, 1)}}}}
+-	for _, cell := range []string{"kept", "calls [^n] and [^other]", last} {
+-		table.Children = append(table.Children, &Node{Type: "table_row", Children: []*Node{spliceCell("table_cell", cell, 1, 1)}})
+-	}
+-	return table
+-}
+-
+ func spliceTableOverHalfTheSpanBudget() *Node {
+ 	const rows = 60
+ 	table := &Node{Type: "table", Children: []*Node{
+diff --git a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go b/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
+index ae66a705538..de5f5ccb2ca 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
++++ b/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
+@@ -251,101 +251,3 @@ func copied(node *pmdoc.Node) *pmdoc.Node {
+ 	}
+ 	return &out
+ }
+-
+-// EditedTables is two tables before and after an edit of both. Pairs is how many of them a
+-// settlement may read by their changed rows (pmdoc.TablePairs), and Settled the alignment to which
+-// it takes the cell of each body row.
+-type EditedTables struct {
+-	Name          string
+-	Before, After [2]*pmdoc.Node
+-	Settled       []string
+-	Pairs         int
+-}
+-
+-// TablesWithUnclearCellIDs is edits of tables in which an id does not name one cell: two cells share
+-// it, or a cell has none. Each call makes new nodes, so a test can change them.
+-func TablesWithUnclearCellIDs() []EditedTables {
+-	return []EditedTables{
+-		{
+-			"a cell id in two tables",
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two", "left")),
+-				namedTable("second", namedCell("shared", "three", "left"), namedCell("b", "four", "left")),
+-			},
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two changed", "left")),
+-				namedTable("second", namedCell("shared", "three", "left"), namedCell("b", "four changed", "left")),
+-			},
+-			[]string{"left", "left", "left", "left"},
+-			0,
+-		},
+-		{
+-			"a cell id in two tables, one of which loses it",
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two", "left")),
+-				namedTable("second", namedCell("shared", "three", "left"), namedCell("b", "four", "left")),
+-			},
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two changed", "left")),
+-				namedTable("second", namedCell("b", "four", "left")),
+-			},
+-			[]string{"left", "left", "left"},
+-			0,
+-		},
+-		{
+-			"a cell without an id",
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("", "one", "center"), namedCell("a", "two", "left")),
+-				namedTable("second", namedCell("b", "three", "left"), namedCell("c", "four", "left")),
+-			},
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("", "one", "center"), namedCell("a", "two changed", "left")),
+-				namedTable("second", namedCell("b", "three", "left"), namedCell("c", "four changed", "left")),
+-			},
+-			[]string{"left", "left", "left", "left"},
+-			1,
+-		},
+-		{
+-			"a cell id that the edit repeats",
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two", "left")),
+-				namedTable("second", namedCell("b", "three", "left"), namedCell("c", "four", "left")),
+-			},
+-			[2]*pmdoc.Node{
+-				namedTable("first", namedCell("shared", "one", "center"), namedCell("a", "two changed", "left")),
+-				namedTable("second", namedCell("b", "three", "left"), namedCell("shared", "one", "center")),
+-			},
+-			[]string{"center", "left", "left", "center"},
+-			0,
+-		},
+-	}
+-}
+-
+-func namedTable(id string, cells ...*pmdoc.Node) *pmdoc.Node {
+-	named := func(kind, part string, children ...*pmdoc.Node) *pmdoc.Node {
+-		return &pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id + part)}, Children: children}
+-	}
+-	header := namedCell(id+"-heading", "State", "left")
+-	header.Type = "table_header"
+-	table := named("table", "", named("table_header_row", "-header", header))
+-	for index, cell := range cells {
+-		table.Children = append(table.Children, named("table_row", fmt.Sprintf("-row-%d", index+1), cell))
+-	}
+-	return table
+-}
+-
+-func namedCell(id, text, alignment string) *pmdoc.Node {
+-	cell := &pmdoc.Node{
+-		Type: "table_cell",
+-		Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
+-			Alignment: pmdoc.Some(alignment), Colspan: pmdoc.Some(1.0), Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
+-		}},
+-		Children: []*pmdoc.Node{{
+-			Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("text " + text)}, Children: []*pmdoc.Node{{Type: "text", Text: text}},
+-		}},
+-	}
+-	if id != "" {
+-		cell.Attrs.BlockID = pmdoc.Some(id)
+-	}
+-	return cell
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/read.go b/packages/envoy/internal/dispatch/pmdoc/read.go
+index 8da2f2f1333..14030dd9497 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/read.go
++++ b/packages/envoy/internal/dispatch/pmdoc/read.go
+@@ -22,7 +22,7 @@ func ReadBlockForRenderingInView(view *crdt.ApplyView, element *crdt.YXmlElement
+ 	if element == nil {
+ 		return nil, fmt.Errorf("%w: ReadBlockForRenderingInView wants an element, got nil", ErrSchema)
+ 	}
+-	return readElement(element, viewTextReader(view), 1, false, &inexactNodes{})
++	return readElement(element, viewTextReader(view), 1, false, nil)
+ }
+ 
+ func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+@@ -30,7 +30,7 @@ func ReadInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+ }
+ 
+ func ReadOwnedInView(view *crdt.ApplyView, frag *crdt.YXmlFragment) (*Node, error) {
+-	return readDocumentTree(frag, viewTextReader(view), true, &inexactNodes{})
++	return readDocumentTree(frag, viewTextReader(view), true, nil)
+ }
+ 
+ func viewTextReader(view *crdt.ApplyView) textReader {
+@@ -40,14 +40,12 @@ func viewTextReader(view *crdt.ApplyView) textReader {
+ }
+ 
+ type inexactNodes struct {
+-	comparesAttrs bool
+-
+ 	found int
+ 	nodes map[*Node]bool
+ }
+ 
+ func ReadUnshared(frag *crdt.YXmlFragment) (ValidDocument, error) {
+-	inexact := &inexactNodes{comparesAttrs: true}
++	inexact := &inexactNodes{}
+ 	readText := func(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
+ 		return readUnsharedText(text, copyAttrs, inexact)
+ 	}
+@@ -81,7 +79,7 @@ func readTextInTransaction(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error)
+ }
+ 
+ func readDocument(frag *crdt.YXmlFragment, readText textReader, copyAttrs bool) (*Node, error) {
+-	doc, err := readValidatedDocument(frag, readText, copyAttrs, &inexactNodes{})
++	doc, err := readValidatedDocument(frag, readText, copyAttrs, nil)
+ 	return doc.Node(), err
+ }
+ 
+@@ -120,7 +118,7 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if n.Type == "text" {
++			if inexact != nil && n.Type == "text" {
+ 				inexact.found++
+ 			}
+ 			out = append(out, n)
+@@ -129,7 +127,7 @@ func readChildren(frag *crdt.YXmlFragment, readText textReader, depth int, copyA
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text" {
++			if inexact != nil && (len(nodes) == 0 || len(out) > 0 && out[len(out)-1].Type == "text") {
+ 				inexact.found++
+ 			}
+ 			out = append(out, nodes...)
+@@ -145,11 +143,14 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs
+ 		return nil, err
+ 	}
+ 	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
+-	foundBefore := inexact.found
++	foundBefore := 0
++	if inexact != nil {
++		foundBefore = inexact.found
++	}
+ 	served := active.Load()
+ 	if typ, typed := served.types[e.NodeName]; typed {
+ 		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
+-		if inexact.comparesAttrs && !equalYElementAttrs(e.GetAttributeValues(), n) {
++		if inexact != nil && !equalYElementAttrs(e.GetAttributeValues(), n) {
+ 			inexact.found++
+ 		}
+ 	}
+@@ -158,7 +159,7 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs
+ 		return nil, err
+ 	}
+ 	n.Children = children
+-	if inexact.found > foundBefore {
++	if inexact != nil && inexact.found > foundBefore {
+ 		if inexact.nodes == nil {
+ 			inexact.nodes = make(map[*Node]bool)
+ 		}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback.go b/packages/envoy/internal/dispatch/pmdoc/readback.go
+index 1281a04a9d1..a0d6c0fa9fe 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"maps"
+ 	"slices"
+ 	"sort"
+ 	"strings"
+@@ -193,7 +194,7 @@ func refuseMisread(found misread, refused, err error) error {
+ 
+ type misread struct {
+ 	id, differs, kind, reason string
+-	spread                    bool
++	spreadAlone               bool
+ }
+ 
+ func misreads(want, got *Node, ignore skip) []misread {
+@@ -207,19 +208,18 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
+ 		*found = append(*found, misread{id: id, differs: differs, kind: kind, reason: reason})
+ 	}
+ 	own := selfDifference(want, got, ignore)
+-	if own.kind != "" {
++	switch {
++	case own.kind != "":
+ 		kind := want.Type + " as " + got.Type
+ 		add(want.ID(), kind, kind, own.kind)
+ 		return
+-	}
+-	for _, attribute := range own.attributes {
+-		reason := attribute.reason(want)
++	case own.attribute != "":
+ 		*found = append(*found, misread{
+-			id:      want.ID(),
+-			differs: want.Type + " " + reason,
+-			kind:    want.Type + " " + attribute.key,
+-			reason:  reason,
+-			spread:  attribute.key == "spread",
++			id:          want.ID(),
++			differs:     want.Type + " " + own.attribute,
++			kind:        want.Type + " " + own.attributeKey,
++			reason:      own.attribute,
++			spreadAlone: own.attributeKey == "spread" && !differsBeside(want, got, ignore, "spread"),
+ 		})
+ 	}
+ 	if isTextblock(want.Type) {
+@@ -257,15 +257,15 @@ func pairChildren(parent string, written, back []*Node, ignore skip) ([][2]int,
+ }
+ 
+ type ownDifference struct {
+-	kind, text, textDiffers string
+-	attributes              []attributeDifference
++	kind, attribute, attributeKey, text, textDiffers string
+ }
+ 
+ func selfDifference(want, got *Node, ignore skip) ownDifference {
+ 	if want.Type != got.Type {
+ 		return ownDifference{kind: blockName(want.Type) + " reads back as " + blockName(got.Type)}
+ 	}
+-	own := ownDifference{attributes: attributeDifferences(want, got, ignore)}
++	own := ownDifference{}
++	own.attribute, own.attributeKey = attributeReason(want, got, ignore)
+ 	if isTextblock(want.Type) && !ignore.text && !inlineEqual(want.Children, got.Children) {
+ 		wanted, read := TextContent(want), TextContent(got)
+ 		own.text = fmt.Sprintf("%s reads back holding %q, not %q", blockName(want.Type), read, wanted)
+@@ -497,8 +497,12 @@ func attributeDrift(doc, back *Node) map[string]bool {
+ }
+ 
+ func collectDrift(node, back *Node, drift map[string]bool) {
+-	for _, attribute := range attributeDifferences(node, back, skip{names: drift}) {
+-		drift[attribute.key] = true
++	for {
++		key, _, _, differs := attributeDifference(node, back, skip{names: drift})
++		if !differs {
++			break
++		}
++		drift[key] = true
+ 	}
+ 	children := back.Children
+ 	if isTextblock(node.Type) {
+@@ -517,8 +521,8 @@ func readDifference(want, got *Node, ignore skip) string {
+ 		return own.kind
+ 	}
+ 	list := want.Type == "bullet_list" || want.Type == "ordered_list"
+-	if !list && len(own.attributes) > 0 {
+-		return own.attributes[0].reason(want)
++	if !list && own.attribute != "" {
++		return own.attribute
+ 	}
+ 	if isTextblock(want.Type) {
+ 		return own.text
+@@ -538,22 +542,19 @@ func readDifference(want, got *Node, ignore skip) string {
+ 			return reason
+ 		}
+ 	}
+-	if len(own.attributes) > 0 {
+-		return own.attributes[0].reason(want)
+-	}
+-	return ""
++	return own.attribute
+ }
+ 
+-type attributeDifference struct {
+-	key          string
+-	wanted, read any
+-}
+-
+-func (d attributeDifference) reason(want *Node) string {
+-	if want.Type == "list_item" && d.key == "checked" && d.read == nil {
+-		return "a task item reads back as a plain list item"
++func attributeReason(want, got *Node, ignore skip) (reason, key string) {
++	key, wanted, read, differs := attributeDifference(want, got, ignore)
++	switch {
++	case !differs:
++		return "", ""
++	case want.Type == "list_item" && key == "checked" && read == nil:
++		return "a task item reads back as a plain list item", key
++	default:
++		return fmt.Sprintf("%s reads back with %s %v, not %v", blockName(want.Type), key, orNone(read), orNone(wanted)), key
+ 	}
+-	return fmt.Sprintf("%s reads back with %s %v, not %v", blockName(want.Type), d.key, orNone(d.read), orNone(d.wanted))
+ }
+ 
+ func orNone(value any) any {
+@@ -563,9 +564,9 @@ func orNone(value any) any {
+ 	return value
+ }
+ 
+-func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
++func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) {
+ 	if ignore.all {
+-		return nil
++		return "", nil, nil, false
+ 	}
+ 	wanted, read := writtenAttrs(want), tokenAttrs(got.Type, got.Attrs)
+ 	keys := make([]string, 0, len(wanted))
+@@ -578,13 +579,19 @@ func attributeDifferences(want, got *Node, ignore skip) []attributeDifference {
+ 		}
+ 	}
+ 	sort.Strings(keys)
+-	var differ []attributeDifference
+ 	for _, key := range keys {
+ 		if !ignore.has(key) && !sameRawAttrValue(wanted[key], read[key]) {
+-			differ = append(differ, attributeDifference{key: key, wanted: wanted[key], read: read[key]})
++			return key, wanted[key], read[key], true
+ 		}
+ 	}
+-	return differ
++	return "", nil, nil, false
++}
++
++func differsBeside(want, got *Node, ignore skip, name string) bool {
++	names := map[string]bool{name: true}
++	maps.Copy(names, ignore.names)
++	_, _, _, differs := attributeDifference(want, got, skip{all: ignore.all, names: names})
++	return differs
+ }
+ 
+ func writtenAttrs(node *Node) map[string]any {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback_stored.go b/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
+index b904ddbde18..6a2bd6c0aa3 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback_stored.go
+@@ -293,7 +293,7 @@ func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
+ }
+ 
+ func (m *storedMisreads) keptSpread(found misread, before, after *Node) bool {
+-	if !found.spread || !m.spreads[found.id] {
++	if !found.spreadAlone || !m.spreads[found.id] {
+ 		return false
+ 	}
+ 	if m.before == nil {
+diff --git a/packages/envoy/internal/dispatch/pmdoc/readback_test.go b/packages/envoy/internal/dispatch/pmdoc/readback_test.go
+index 412b14675dc..de0d7197e9e 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/readback_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/readback_test.go
+@@ -385,44 +385,3 @@ func TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith(t *testing.
+ 		t.Errorf("excused %+v, want only the old alignment %+v", verdict.Excused, want)
+ 	}
+ }
+-
+-func TestAnEditedCellKeepsEachOldDifference(t *testing.T) {
+-	t.Parallel()
+-	before, err := Parse("| h |\n| :- |\n| old |\n")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	EnsureBlockIDs(before)
+-	edited := func(text, alignment string, width float64) *Node {
+-		doc := cloneNode(before)
+-		cell := doc.Children[0].Children[1].Children[0]
+-		core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+-		core.Alignment, core.Colwidth = Some(alignment), Some([]float64{width})
+-		cell.Attrs.Core = core
+-		cell.Children[0].Children = []*Node{{Type: "text", Text: text}}
+-		return doc
+-	}
+-	pasted := edited("old", "center", 120)
+-	previous, err := Render(pasted)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	for _, test := range []struct {
+-		name    string
+-		width   float64
+-		refused bool
+-	}{
+-		{"the width it had", 120, false},
+-		{"another width", 80, true},
+-	} {
+-		after := edited("new", "left", test.width)
+-		rendered, err := Render(after)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		verdict, err := RefuseMisreadStored(pasted, previous, after, rendered, nil)
+-		if err != nil || (verdict.Refusal != nil) != test.refused {
+-			t.Errorf("a cell that loses its old alignment and holds %s: refused %v (%v), want refused %t", test.name, verdict.Refusal, err, test.refused)
+-		}
+-	}
+-}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/table_rows_test.go b/packages/envoy/internal/dispatch/pmdoc/table_rows_test.go
+index 404bccec145..31c8fe6c938 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows_test.go
+@@ -174,11 +174,69 @@ func TestARowPutInAgainWithOtherIDsCountsAsChanged(t *testing.T) {
+ 
+ func TestTablePairsSettleAsTheWholeTables(t *testing.T) {
+ 	t.Parallel()
+-	for _, test := range pmdoctest.TablesWithUnclearCellIDs() {
+-		t.Run(test.Name, func(t *testing.T) {
++	for _, test := range []struct {
++		name          string
++		before, after [2]*pmdoc.Node
++		want          []string
++		pairs         int
++	}{
++		{
++			"a cell id in two tables",
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two", "left")),
++				namedTable("second", alignedCell("shared", "three", "left"), alignedCell("b", "four", "left")),
++			},
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two changed", "left")),
++				namedTable("second", alignedCell("shared", "three", "left"), alignedCell("b", "four changed", "left")),
++			},
++			[]string{"left", "left", "left", "left"},
++			0,
++		},
++		{
++			"a cell id in two tables, one of which loses it",
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two", "left")),
++				namedTable("second", alignedCell("shared", "three", "left"), alignedCell("b", "four", "left")),
++			},
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two changed", "left")),
++				namedTable("second", alignedCell("b", "four", "left")),
++			},
++			[]string{"left", "left", "left"},
++			0,
++		},
++		{
++			"a cell without an id",
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("", "one", "center"), alignedCell("a", "two", "left")),
++				namedTable("second", alignedCell("b", "three", "left"), alignedCell("c", "four", "left")),
++			},
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("", "one", "center"), alignedCell("a", "two changed", "left")),
++				namedTable("second", alignedCell("b", "three", "left"), alignedCell("c", "four changed", "left")),
++			},
++			[]string{"left", "left", "left", "left"},
++			1,
++		},
++		{
++			"a cell id that the edit repeats",
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two", "left")),
++				namedTable("second", alignedCell("b", "three", "left"), alignedCell("c", "four", "left")),
++			},
++			[2]*pmdoc.Node{
++				namedTable("first", alignedCell("shared", "one", "center"), alignedCell("a", "two changed", "left")),
++				namedTable("second", alignedCell("b", "three", "left"), alignedCell("shared", "one", "center")),
++			},
++			[]string{"center", "left", "left", "center"},
++			0,
++		},
++	} {
++		t.Run(test.name, func(t *testing.T) {
+ 			t.Parallel()
+-			before := &pmdoc.Node{Type: "doc", Children: test.Before[:]}
+-			after := &pmdoc.Node{Type: "doc", Children: test.After[:]}
++			before := &pmdoc.Node{Type: "doc", Children: test.before[:]}
++			after := &pmdoc.Node{Type: "doc", Children: test.after[:]}
+ 			for _, doc := range []*pmdoc.Node{before, after} {
+ 				if _, err := pmdoc.ValidateDocument(doc, "SettleDerived"); err != nil {
+ 					t.Fatalf("a document cannot hold these tables: %v", err)
+@@ -189,13 +247,13 @@ func TestTablePairsSettleAsTheWholeTables(t *testing.T) {
+ 			for _, pair := range pairs {
+ 				backs[pair.Before], backs[pair.After] = pmdoc.ReadBackBlockPair(pair.Before, pair.After, pmdoc.ReadBackBlock)
+ 			}
+-			if len(pairs) != test.Pairs {
+-				t.Errorf("%d tables may be read by their changed rows, want %d", len(pairs), test.Pairs)
++			if len(pairs) != test.pairs {
++				t.Errorf("%d tables may be read by their changed rows, want %d", len(pairs), test.pairs)
+ 			}
+ 
+ 			want := pmdoc.SettleDerived(before, after, pmdoc.ReadBackBlock)
+-			if got := bodyAlignments(t, want); !slices.Equal(got, test.Settled) {
+-				t.Errorf("the whole tables settle the cells as %q, want %q", got, test.Settled)
++			if got := bodyAlignments(t, want); !slices.Equal(got, test.want) {
++				t.Errorf("the whole tables settle the cells as %q, want %q", got, test.want)
+ 			}
+ 			got := pmdoc.SettleDerived(before, after, func(block *pmdoc.Node) pmdoc.BlockReadBack {
+ 				if back, paired := backs[block]; paired {
+@@ -204,12 +262,41 @@ func TestTablePairsSettleAsTheWholeTables(t *testing.T) {
+ 				return pmdoc.ReadBackBlock(block)
+ 			})
+ 			if !got.EqualWithBlockIDs(want) {
+-				t.Errorf("the pairs settle the cells as %q, want %q as the whole tables do", bodyAlignments(t, got), test.Settled)
++				t.Errorf("the pairs settle the cells as %q, want %q as the whole tables do", bodyAlignments(t, got), test.want)
+ 			}
+ 		})
+ 	}
+ }
+ 
++func namedTable(id string, cells ...*pmdoc.Node) *pmdoc.Node {
++	named := func(kind, part string, children ...*pmdoc.Node) *pmdoc.Node {
++		return &pmdoc.Node{Type: kind, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(id + part)}, Children: children}
++	}
++	header := alignedCell(id+"-heading", "State", "left")
++	header.Type = "table_header"
++	table := named("table", "", named("table_header_row", "-header", header))
++	for index, cell := range cells {
++		table.Children = append(table.Children, named("table_row", fmt.Sprintf("-row-%d", index+1), cell))
++	}
++	return table
++}
++
++func alignedCell(id, text, alignment string) *pmdoc.Node {
++	cell := &pmdoc.Node{
++		Type: "table_cell",
++		Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
++			Alignment: pmdoc.Some(alignment), Colspan: pmdoc.Some(1.0), Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(1.0),
++		}},
++		Children: []*pmdoc.Node{{
++			Type: "paragraph", Attrs: pmdoc.Attrs{BlockID: pmdoc.Some("text " + text)}, Children: []*pmdoc.Node{{Type: "text", Text: text}},
++		}},
++	}
++	if id != "" {
++		cell.Attrs.BlockID = pmdoc.Some(id)
++	}
++	return cell
++}
++
+ func bodyAlignments(t *testing.T, doc *pmdoc.Node) []string {
+ 	t.Helper()
+ 	var alignments []string
+diff --git a/packages/envoy/internal/dispatch/pmdoc/unchanged_elements_test.go b/packages/envoy/internal/dispatch/pmdoc/unchanged_elements_test.go
+index 54200286ef1..2b008f1c13b 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/unchanged_elements_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/unchanged_elements_test.go
+@@ -189,12 +189,12 @@ func TestOnlyADocumentReadFromItsElementsSaysWhichNodesAreInexact(t *testing.T)
+ 	}
+ }
+ 
+-type TwinDocuments struct {
++type twinDocuments struct {
+ 	t               *testing.T
+ 	whole, skipping *crdt.Doc
+ }
+ 
+-func NewTwinDocuments(t *testing.T, stored *crdt.Doc) TwinDocuments {
++func newTwinDocuments(t *testing.T, stored *crdt.Doc) twinDocuments {
+ 	t.Helper()
+ 	update := crdt.EncodeStateAsUpdateV1(stored, nil)
+ 	twin := func() *crdt.Doc {
+@@ -204,10 +204,10 @@ func NewTwinDocuments(t *testing.T, stored *crdt.Doc) TwinDocuments {
+ 		}
+ 		return doc
+ 	}
+-	return TwinDocuments{t: t, whole: twin(), skipping: twin()}
++	return twinDocuments{t: t, whole: twin(), skipping: twin()}
+ }
+ 
+-func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *Node, unchanged map[*Node]*crdt.YXmlElement) {
++func (d twinDocuments) write(name string, edit func(stored *Node) *Node) (want *Node, unchanged map[*Node]*crdt.YXmlElement) {
+ 	d.t.Helper()
+ 	wholeFragment, fragment := d.whole.GetXmlFragment("prosemirror"), d.skipping.GetXmlFragment("prosemirror")
+ 	before, err := ReadUnshared(fragment)
+@@ -298,7 +298,7 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
+ 				}
+ 				writeUpdate(t, doc, fragment, tree)
+ 			}
+-			want, unchanged := NewTwinDocuments(t, doc).Write(test.name, func(stored *Node) *Node {
++			want, unchanged := newTwinDocuments(t, doc).write(test.name, func(stored *Node) *Node {
+ 				edited := cloneNode(stored)
+ 				EnsureBlockIDs(edited)
+ 				test.edit(edited)
+@@ -354,11 +354,11 @@ func TestAWriteThatSkipsUnchangedBlocksStoresTheSameUpdate(t *testing.T) {
+ 				editor.breakIDs(before)
+ 			}
+ 			stored, _ := writeTree(t, before, crdt.WithClientID(1))
+-			twins := NewTwinDocuments(t, stored)
++			twins := newTwinDocuments(t, stored)
+ 			for range 2 {
+ 				var kinds []string
+ 				edits++
+-				want, unchanged := twins.Write(fmt.Sprintf("%s, trial %d", source.name, trial), func(stored *Node) *Node {
++				want, unchanged := twins.write(fmt.Sprintf("%s, trial %d", source.name, trial), func(stored *Node) *Node {
+ 					named := cloneNode(stored)
+ 					ensureBlockIDs(named, editor.mint)
+ 					var after *Node
+@@ -410,10 +410,10 @@ func TestAWriteIntoAnInexactDocumentStoresTheSameUpdate(t *testing.T) {
+ 		}
+ 	}
+ 	for _, document := range documents {
+-		twins := NewTwinDocuments(t, document.doc)
++		twins := newTwinDocuments(t, document.doc)
+ 		for _, position := range []string{"first", "last"} {
+ 			added := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Added " + position + "."}}}
+-			want, _ := twins.Write(document.name+", a block added "+position, func(stored *Node) *Node {
++			want, _ := twins.write(document.name+", a block added "+position, func(stored *Node) *Node {
+ 				edited := cloneNode(stored)
+ 				if position == "first" {
+ 					edited.Children = slices.Insert(edited.Children, 0, added)
+diff --git a/packages/envoy/internal/dispatch/pmdoc/unchanged_rows_test.go b/packages/envoy/internal/dispatch/pmdoc/unchanged_rows_test.go
+index f893f22f7d9..03b994e833b 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/unchanged_rows_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/unchanged_rows_test.go
+@@ -1,6 +1,7 @@
+ package pmdoc_test
+ 
+ import (
++	"bytes"
+ 	"fmt"
+ 	"testing"
+ 
+@@ -38,16 +39,40 @@ func TestAWriteThatSkipsUnchangedRowsStoresTheSameUpdate(t *testing.T) {
+ 			store()
+ 		}
+ 
+-		twins := pmdoc.NewTwinDocuments(t, stored)
++		update := crdt.EncodeStateAsUpdateV1(stored, nil)
++		whole, skipping := crdt.New(crdt.WithClientID(2)), crdt.New(crdt.WithClientID(2))
++		for _, twin := range []*crdt.Doc{whole, skipping} {
++			if err := crdt.ApplyUpdateV1(twin, update, nil); err != nil {
++				t.Fatalf("seed %d: copy the stored table: %v", seed, err)
++			}
++		}
++		wholeFragment, skippingFragment := whole.GetXmlFragment("prosemirror"), skipping.GetXmlFragment("prosemirror")
+ 		for turn := range editsOfEach {
+-			name, edit := fmt.Sprintf("seed %d, edit %d", seed, turn), ""
+-			want, _ := twins.Write(name, func(held *pmdoc.Node) *pmdoc.Node {
+-				var edited *pmdoc.Node
+-				edited, edit = random.Edit(held.Children[1])
+-				return &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{held.Children[0], edited, held.Children[2]}}
+-			})
+-			if want == nil || t.Failed() {
+-				t.Fatalf("%s, %s: the edited document is refused: %t", name, edit, want == nil)
++			before, err := pmdoc.ReadUnshared(skippingFragment)
++			if err != nil {
++				t.Fatalf("seed %d: read the stored table: %v", seed, err)
++			}
++			held := before.Node()
++			edited, edit := random.Edit(held.Children[1])
++			name := fmt.Sprintf("seed %d, edit %d, %s", seed, turn, edit)
++			after := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{held.Children[0], edited, held.Children[2]}}
++			want, err := pmdoc.ValidateDocument(after, "a test's edit")
++			if err != nil {
++				t.Fatalf("%s: %v", name, err)
++			}
++			runs := (&pmdoc.RenderedDocument{Tree: held}).RunsTo(after)
++			if err := whole.TransactE(func(txn *crdt.Transaction) error {
++				return pmdoc.UpdateDocument(txn, wholeFragment, want, held)
++			}); err != nil {
++				t.Fatalf("%s: write with the whole compare: %v", name, err)
++			}
++			if err := skipping.TransactE(func(txn *crdt.Transaction) error {
++				return pmdoc.UpdateEditedDocument(txn, skippingFragment, before, runs, want, held)
++			}); err != nil {
++				t.Fatalf("%s: write without the unchanged rows: %v", name, err)
++			}
++			if !bytes.Equal(crdt.EncodeStateAsUpdateV1(whole, nil), crdt.EncodeStateAsUpdateV1(skipping, nil)) {
++				t.Fatalf("%s: the write without the unchanged rows stores another update than the whole compare", name)
+ 			}
+ 		}
+ 	}
+diff --git a/packages/envoy/internal/dispatch/pmdoc/whole_document_test.go b/packages/envoy/internal/dispatch/pmdoc/whole_document_test.go
+index 47592ee3827..37b96fb05b9 100644
+--- a/packages/envoy/internal/dispatch/pmdoc/whole_document_test.go
++++ b/packages/envoy/internal/dispatch/pmdoc/whole_document_test.go
+@@ -67,7 +67,7 @@ func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
+ 	if e == nil {
+ 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
+ 	}
+-	return readElement(e, readLiveText, 1, false, &inexactNodes{})
++	return readElement(e, readLiveText, 1, false, nil)
+ }
+ 
+ func RefuseMisreadDocument(doc *Node) error {
+diff --git a/packages/envoy/internal/dispatch/store/README.md b/packages/envoy/internal/dispatch/store/README.md
+index 452ffd5b081..1fc75bf0c9c 100644
+--- a/packages/envoy/internal/dispatch/store/README.md
++++ b/packages/envoy/internal/dispatch/store/README.md
+@@ -565,11 +565,11 @@ After five executions on one connection PostgreSQL can keep one plan for lists o
+ With the document's id beside the list, that plan reads the document's rows and compares each with the whole list: for 3,900 stored and 3,900 new references one such delete took 5 s, and 15 to 76 ms for each of the first five executions.
+ Such a statement compares the target columns that end the key as one row, with `>=` and `<=`, and the target's id once more as an expression, as `isLinkOfItsBlock` and `isNamedTarget` do.
+ On tables without statistics PostgreSQL rates an index on the target as highly as the primary key and takes it where it is smaller, and then reads the rows of every document that names the same target.
+-That index serves the row comparison too, but PostgreSQL expects many rows from it there, and only the primary key narrows them by the source or the document first; a hash join of long lists uses the expression.
++Only the primary key serves the row comparison well, and a hash join of long lists uses the expression.
+ Where the source alone precedes the target in the key, as in `refs`, the statement compares it with `= any(array[…])`, as `isNamedReference` does.
+-With `=`, PostgreSQL can sort the list and join it with the key's index on the source alone, and then it compares each of the document's references with each entry.
++With `=`, PostgreSQL can join the list and the key's index on the source alone, since both are in that order, and then compares each of the document's references with each entry.
+ A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
+-With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
++With `is null` PostgreSQL can take an index that begins with that column, and it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
+ Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
+ 
+ An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
