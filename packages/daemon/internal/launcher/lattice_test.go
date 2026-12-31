@@ -664,6 +664,35 @@ func TestALatticeAskAfterAWriteSavesOnceAndALaterWriteSavesAgain(t *testing.T) {
 	}
 }
 
+// TestALatticeAskThatTheWatcherCannotReachAnswersInTwoSecondsAndStillSaves holds the watcher on the
+// write's event for the whole ask. The ask's wait for the watcher shares the 2 s limit, so the
+// tool gets a local answer in time and the save still starts.
+func TestALatticeAskThatTheWatcherCannotReachAnswersInTwoSecondsAndStillSaves(t *testing.T) {
+	t.Parallel()
+	rig := newLatticeRig(t)
+	defer close(rig.release)
+	rig.write("first")
+	select {
+	case <-rig.held:
+	case <-rig.ctx.Done():
+		t.Fatal("the watcher read no event for the write")
+	}
+	asked := rig.ask()
+	select {
+	case got := <-asked:
+		if got["state"] != "local" || got["reason"] != "2 s wait expired" {
+			t.Fatalf("the ask's answer while the watcher was held = %v, want local because the 2 s wait expired", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the ask got no answer within 3 s while the watcher was held")
+	}
+	save := rig.nextSave("the ask whose wait expired")
+	if got := rig.capture(save, "the save after the expired wait"); got.body != "first" {
+		t.Fatalf("the save after the expired wait read %q, want %q", got.body, "first")
+	}
+	close(save.finish)
+}
+
 type latticeLoopRunner func(workspace.Command) workspace.Result
 
 func (r latticeLoopRunner) Run(_ context.Context, c workspace.Command) (workspace.Result, error) {
