@@ -432,7 +432,7 @@ func (p *rolePass) refuse(msg *nats.Msg, code, message string) {
 	if pass, err := native.DecodeRolePassRequest(msg.Data); err == nil {
 		record.passed(pass)
 	}
-	record.refuseWith(answer, http.StatusServiceUnavailable, outcomeRolePassBusy, listenerwire.APIError{Code: code, Error: message})
+	record.refuseWith(answer, http.StatusServiceUnavailable, requestOutcome(code), listenerwire.APIError{Code: code, Error: message})
 	p.reply(msg, answer)
 }
 
