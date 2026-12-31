@@ -59,7 +59,7 @@ type causeReadCounted struct {
 
 func (g *causeReadCounted) FailedTargets(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error) {
 	g.reads.Add(1)
-	return mergebot.RunFailures{}, errors.New("the failed targets of the run are not readable")
+	return mergebot.RunFailures{}, errors.New("GitHub answered 502 for the failed targets of the run")
 }
 
 func (g *causeReadCounted) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
@@ -73,11 +73,20 @@ func (g *causeReadCounted) Changes(ctx context.Context, repo string, number int,
 // A failed run whose every member is not ready at its end ends not_ready, under either tester, and
 // the bot reads no cause of it: no member is left for a cause to name, and the read goes to GitHub.
 // While a cause read fails, a bot that reads one keeps the staging open, so no other group starts:
-// the build service's tester read the changes of the members before it read their readiness.
+// the build service's tester read the changes of the members before it read their readiness, and
+// the GitHub tester read the failed targets of a job that failed in a setup step before it.
 func TestStagingReadsNoCauseOfAFailedRunWithNoReadyMemberLeft(t *testing.T) {
 	t.Parallel()
-	for _, tester := range []string{mergebot.TesterGitHub, mergebot.TesterBuild} {
-		t.Run(tester, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, tester string
+		setupStep    bool
+	}{
+		{mergebot.TesterGitHub, mergebot.TesterGitHub, false},
+		{mergebot.TesterBuild, mergebot.TesterBuild, false},
+		{"github_setup_step_failure", mergebot.TesterGitHub, true},
+	} {
+		tester := tc.tester
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newStagingRig(t)
 			reads := &causeReadCounted{stagingReads: r.g}
@@ -97,9 +106,13 @@ func TestStagingReadsNoCauseOfAFailedRunWithNoReadyMemberLeft(t *testing.T) {
 			for _, m := range running.Members {
 				notReadyInWindow(r, m.Number, mergebot.LeftOutDraft)
 			}
-			if finish != nil {
+			switch {
+			case finish != nil:
 				finish(running, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
-			} else {
+			case tc.setupStep:
+				r.g.jobs[100] = append(greenStagingJobs(), mergebot.RunJob{CheckRunID: 501, Name: "setup shard", HeadSHA: "sha", Status: "completed",
+					Conclusion: "failure", Steps: 2, FailedSteps: 1, FailedInSetupStep: true})
+			default:
 				r.g.jobs[100] = redStagingJobs()
 			}
 			r.step(t)
