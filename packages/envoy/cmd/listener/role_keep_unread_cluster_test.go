@@ -359,10 +359,11 @@ func TestOnThreeServersAGapEndsOnceItsMessagesArriveOrLeave(t *testing.T) {
 			h.requireLeaderReads(t, hubFirst, "inside", true)
 		}, arrives: []string{"inside"}},
 		{name: "the stream of the server that leads next no longer holds their numbers", ends: func(t *testing.T, h *spoiledHub) {
-			through := h.gaps(t, hubFirst)[0].Through
 			h.lead(t, hubWhole)
-			if err := h.direct.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: through + 1}); err != nil {
-				t.Fatalf("let the stream drop its messages up to %d: %v", through, err)
+			// The damaged server cannot purge its block. It is never current again, which the cluster's own cleanup waits for.
+			t.Cleanup(func() { h.cluster.Servers[hubSpoiled].Stop(t) })
+			if err := h.direct.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: h.at[hubFirst]["behind-0"]}); err != nil {
+				t.Fatalf("let the stream drop the block and what lies before it: %v", err)
 			}
 		}},
 	} {
