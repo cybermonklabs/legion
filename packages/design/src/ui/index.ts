@@ -5,6 +5,7 @@ export { Checkbox, type CheckboxProps } from "./Checkbox";
 export type { StatedTone } from "./Chip";
 export { Chip, type ChipProps, type ChipTone } from "./Chip";
 export { ChipText, type ChipTextProps } from "./Chip";
+export { type ChoiceChip, ChoiceChips, type ChoiceChipsProps } from "./ChoiceChips";
 export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {

@@ -107,6 +107,7 @@ export type ChipProps = Omit<
         readonly removable?: boolean;
         readonly selected?: boolean;
         readonly size?: BarSize;
+        readonly smallOnPhone?: never;
         readonly tone?: ChipTone;
         readonly value?: never;
         readonly wrap?: never;
@@ -115,6 +116,7 @@ export type ChipProps = Omit<
         readonly removable?: never;
         readonly selected: boolean;
         readonly size: "page";
+        readonly smallOnPhone?: boolean;
         readonly tone?: never;
         readonly value?: MarkedValue | undefined;
         readonly wrap?: never;
@@ -122,6 +124,7 @@ export type ChipProps = Omit<
     | ({
         readonly selected?: never;
         readonly size: "page";
+        readonly smallOnPhone?: never;
         readonly tone?: StatedTone;
         readonly wrap?: boolean;
       } & (
@@ -138,6 +141,7 @@ export function Chip({
   removable = false,
   selected,
   size = "comfortable",
+  smallOnPhone = false,
   title,
   tone = "neutral",
   value,
