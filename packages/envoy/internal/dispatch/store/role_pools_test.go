@@ -220,7 +220,7 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
 	t.Parallel()
 	p := openTestStore(t).Pool
-	request, err := OpenRequestPool(t.Context(), p)
+	request, err := openRequestPoolAtItsShare(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
