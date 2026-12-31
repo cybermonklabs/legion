@@ -315,21 +315,19 @@ func TestARulesChangeRecordedWithinTheSettleOfAWakeKeepsTheRulesUnread(t *testin
 // however late the window records its answer: the record judges the margin at the read's start,
 // on the database's clock, which times the wake's fence too, not at the time of the write.
 //
-// Fails where the record judges the margin by the time it writes.
+// Fails where the record judges the margin by the time it writes, or does not judge it.
 func TestARulesReadStartedWithinTheSettleOfAWakeKeepsTheRulesUnreadWhenRecordedLate(t *testing.T) {
 	t.Parallel()
 	h, _ := readyUnderRules(t)
 	h.Pass()
 	h.DeliverRuleset(false)
-	// During the read the wake moves back so that its settle margin ends lead after now, and the
-	// read then takes longer than lead: the margin has not passed at the read's start, and has
-	// passed when the window records the answer. The rules change during the read, so the row shows
-	// that the window recorded the answer.
-	const lead = 2 * time.Second
+	// During the read the wake moves back so that its settle margin ends at that moment, on the
+	// database's clock: the margin has not passed at the read's start, which came before, and has
+	// passed when the window records the answer, which comes after. The rules change during the
+	// read, so the row shows that the window recorded the answer.
 	h.GitHub.DuringRulesRead(func() {
 		h.Exec(`update merge_window_readiness_policy_fences set recorded_at = clock_timestamp() - $2::float8 * interval '1 second'
-			where repo = $1`, mergewindowtest.Repo, (mergewindow.RulesSettle - lead).Seconds())
-		time.Sleep(lead + time.Second)
+			where repo = $1`, mergewindowtest.Repo, mergewindow.RulesSettle.Seconds())
 		h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
 	})
 	h.Pass()
