@@ -421,22 +421,25 @@ describe("dispatch artifact-delete", () => {
   test.each([
     ["stopped before its commit", "TRANSACTION_TIMEOUT"],
     ["lost the answer of its commit for", "TRANSACTION_OUTCOME_UNKNOWN"],
-  ])("a delete that Dispatch %s is sent again under its key and ends deleted", async (_what, code) => {
-    deleteAnswer = () => {
-      deleteAnswer = undefined;
-      return Response.json({ code, error: "the 5s bound ended" }, { status: 503 });
-    };
+  ])(
+    "a delete that Dispatch %s is sent again under its key and ends deleted",
+    async (_what, code) => {
+      deleteAnswer = () => {
+        deleteAnswer = undefined;
+        return Response.json({ code, error: "the 5s bound ended" }, { status: 503 });
+      };
 
-    const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"]);
+      const deleted = await run(["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"]);
 
-    expect(deleted.code, deleted.stdout).toBe(0);
-    expect(documents.map(({ id }) => id)).toEqual(["spec-1", "runbook-3"]);
-    expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      "DELETE /api/v2/artifacts/design-2",
-      "DELETE /api/v2/artifacts/design-2",
-    ]);
-    expect(deleteKeys).toEqual([expect.any(String), deleteKeys[0] ?? null]);
-  });
+      expect(deleted.code, deleted.stdout).toBe(0);
+      expect(documents.map(({ id }) => id)).toEqual(["spec-1", "runbook-3"]);
+      expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+        "DELETE /api/v2/artifacts/design-2",
+        "DELETE /api/v2/artifacts/design-2",
+      ]);
+      expect(deleteKeys).toEqual([expect.any(String), deleteKeys[0] ?? null]);
+    }
+  );
 });
 
 describe("dispatch artifact-restore", () => {
