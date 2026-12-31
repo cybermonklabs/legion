@@ -5,6 +5,8 @@ package routes_test
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -163,5 +166,52 @@ func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees(t *testing.T) {
 		if !slices.Contains(walked, write) {
 			t.Errorf("the walk kept no project of %s in sight: the tour doesn't hold it", write)
 		}
+	}
+}
+
+func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original chart")
+	other := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private chart")
+	path, _ := w.Propose(t, "Rename the chart", apitest.E4Rename(t, issue, "Renamed chart"))
+	plan := w.ReadPlan(t, path)
+	review, key := map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review", review, "", key)
+	}
+	first := send()
+	requireWritten(t, "reject the plan", first, http.StatusOK)
+	held := apitest.DecodeBody[goingplan.Plan](t, first)
+	kept := held
+	kept.Titles = maps.Clone(held.Titles)
+	if kept.Titles == nil {
+		kept.Titles = map[string]string{}
+	}
+	kept.Titles[other] = "Private chart"
+	kept.Rows = slices.Clone(held.Rows)
+	kept.Rows[0].Reason = "would create a cycle: " + issue + ", " + other + ", " + issue
+	stored, err := json.Marshal(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apitest.SeedExec(t, w.Db, "the kept review names an issue of another project and its title",
+		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key like '%' || $1`, key, string(stored)+"\n")
+	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), string(stored)) {
+		t.Fatalf("while the other project is public, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), stored)
+	}
+	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", send, func() []byte {
+		return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
+	})
+	want := kept
+	want.Titles = held.Titles
+	want.Rows = slices.Clone(kept.Rows)
+	want.Rows[0].Reason = "Dispatch refused this change."
+	wanted, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), string(wanted)) {
+		t.Errorf("the repeat answers %d %s, want the kept review without the other project's issue %s", again.Code, again.Body.String(), wanted)
 	}
 }
