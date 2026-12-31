@@ -1,0 +1,90 @@
+import { messageFor } from "@legion/envoy-client/errors";
+import { z } from "zod";
+
+/** Names the socket of Envoy's program. The launcher sets it for the agent. */
+export const PROGRAM_SOCKET_VAR = "ENVOY_AGENT_SOCKET";
+
+/** The socket is away for a moment when the program starts again: ten seconds of tries. */
+const TRY_AGAIN_MS = 250;
+const TRIES = 40;
+const INBOX_MOST = 50;
+
+const Topics = z.array(z.string());
+const Subscribed = z.object({
+  added: Topics,
+  already: Topics,
+  refused: z.array(z.object({ topic: z.string(), reason: z.string() })),
+  warnings: z.array(z.string()),
+  registration_error: z.string().optional(),
+});
+const Unsubscribed = z.object({
+  removed: Topics,
+  kept: Topics,
+  registration_error: z.string().optional(),
+});
+const Session = z.object({ topics: z.array(z.object({ topic: z.string() })) });
+const Inbox = z.object({ messages: z.array(z.record(z.string(), z.unknown())) });
+const Fault = z.object({ error: z.string() });
+
+/**
+ * Envoy's own program beside the agent. It holds the session's registration, so the session's topics
+ * and its inbox are asked of it. Each request can be sent again: a second one changes nothing more.
+ */
+export interface ProgramBeside {
+  readonly subscribe: (
+    topics: readonly string[],
+    signal?: AbortSignal
+  ) => Promise<z.infer<typeof Subscribed>>;
+  /** Without topics it ends every subscription that can end. */
+  readonly unsubscribe: (
+    topics: readonly string[] | undefined,
+    signal?: AbortSignal
+  ) => Promise<z.infer<typeof Unsubscribed>>;
+  readonly following: (signal?: AbortSignal) => Promise<readonly string[]>;
+  readonly inbox: (signal?: AbortSignal) => Promise<readonly Readonly<Record<string, unknown>>[]>;
+}
+
+export function programBesideAt(socket: string): ProgramBeside {
+  const send = async (
+    path: string,
+    body: object | undefined,
+    signal: AbortSignal | undefined
+  ): Promise<{ readonly ok: boolean; readonly said: unknown }> => {
+    for (let tries = 1; ; tries += 1) {
+      try {
+        const response = await fetch(`http://envoy${path}`, {
+          unix: socket,
+          ...(signal === undefined ? {} : { signal }),
+          ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+        });
+        return { ok: response.ok, said: await response.json() };
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (tries === TRIES) {
+          throw new Error(`Envoy's program does not answer: ${messageFor(error)}`);
+        }
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, TRY_AGAIN_MS);
+      await promise;
+    }
+  };
+  const ask = async <T>(
+    answer: z.ZodType<T>,
+    path: string,
+    body?: object,
+    signal?: AbortSignal
+  ): Promise<T> => {
+    const { ok, said } = await send(path, body, signal);
+    if (!ok) throw new Error(Fault.parse(said).error);
+    return answer.parse(said);
+  };
+  return {
+    subscribe: (topics, signal) => ask(Subscribed, "/subscribe", { topics }, signal),
+    unsubscribe: (topics, signal) => ask(Unsubscribed, "/unsubscribe", { topics }, signal),
+    following: async (signal) =>
+      (await ask(Session, "/session", undefined, signal)).topics.map(({ topic }) => topic),
+    inbox: async (signal) =>
+      (await ask(Inbox, `/inbox?limit=${INBOX_MOST}`, undefined, signal)).messages,
+  };
+}
