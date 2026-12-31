@@ -32,22 +32,12 @@ func WithOwnerRules(ctx context.Context, route string, rules []OwnerRule) contex
 	return context.WithValue(ctx, ownerRulesKey{}, &declaredRules{route: route, rules: rules})
 }
 
-var undeclaredRuleObserver func(ctx context.Context, route string, rule OwnerRule)
-
-// ObserveUndeclaredRulesForTest has observe hear each refusal of a rule that a route does not declare. A
-// test binary sets it before its tests run.
-func ObserveUndeclaredRulesForTest(observe func(ctx context.Context, route string, rule OwnerRule)) {
-	undeclaredRuleObserver = observe
-}
-
 func checkOwnerRule(ctx context.Context, rule OwnerRule) error {
 	declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules)
 	if declared == nil || slices.Contains(declared.rules, rule) {
 		return nil
 	}
-	if undeclaredRuleObserver != nil {
-		undeclaredRuleObserver(ctx, declared.route, rule)
-	}
+	afterUndeclaredRule(ctx, declared.route, rule)
 	return fmt.Errorf("%s: owner rule %q: %w", declared.route, rule, ErrOwnerRuleNotDeclared)
 }
 
@@ -83,20 +73,20 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 		return fn(tx)
 	}
 	if _, err := tx.Exec(ctx, switchToOwnerSQL); err != nil {
-		rollbackBounded(ctx, tx)
+		RollbackDetached(ctx, tx)
 		return fmt.Errorf("run as the owner for the rule %q: %w", rule, err)
 	}
 	role.asOwner = true
 	defer func() {
 		if role.asOwner {
 			role.asOwner = false
-			rollbackBounded(ctx, tx)
+			RollbackDetached(ctx, tx)
 		}
 	}()
 	failed := fn(tx)
 	role.asOwner = false
 	if _, err := tx.Exec(ctx, switchBackSQL); err != nil {
-		rollbackBounded(ctx, tx)
+		RollbackDetached(ctx, tx)
 		return errors.Join(failed, fmt.Errorf("give the transaction back to %s after the rule %q: %w", RequestRole, rule, err))
 	}
 	return failed
@@ -118,7 +108,7 @@ func (t *requestTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 
 func (t *requestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := requireStatementRules(ctx, sql); err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return t.Tx.QueryRow(ctx, sql, args...)
 }
@@ -132,7 +122,7 @@ func (t *requestTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 
 func (t *requestTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := requireBatchRules(ctx, batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return t.Tx.SendBatch(ctx, batch)
 }
@@ -154,14 +144,11 @@ type WrappedTx interface {
 
 func unwrapped(tx pgx.Tx) pgx.Tx {
 	for {
-		switch wrapped := tx.(type) {
-		case WrappedTx:
-			tx = wrapped.Unwrapped()
-		case *trackedTx:
-			tx = wrapped.Tx
-		default:
+		wrapped, ok := tx.(WrappedTx)
+		if !ok {
 			return tx
 		}
+		tx = wrapped.Unwrapped()
 	}
 }
 
@@ -224,7 +211,7 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	finish := func(failed error) error {
 		err := results.Close()
 		if failed != nil || err != nil {
-			rollbackBounded(ctx, o.tx)
+			RollbackDetached(ctx, o.tx)
 		}
 		return errors.Join(failed, err)
 	}
@@ -240,7 +227,7 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 func (o ownerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	rows, err := o.Query(ctx, sql, args...)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return batchRow{rows: rows}
 }
@@ -255,7 +242,7 @@ func (o ownerStatements) Query(ctx context.Context, sql string, args ...any) (pg
 }
 func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := o.pool.guard(ctx); err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -54,6 +53,7 @@ type taskwayRuns struct {
 	waiting     map[claim.Token]agentStateOfPod
 	refusals    *taskCustodyRefusals
 	diagnostics taskwayDiagnostics
+	decideClaim func(ctx context.Context, token claim.Token, ev supervise.Event) error
 }
 
 type agentStateOfPod struct {
@@ -96,11 +96,14 @@ func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, lau
 func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.now == nil || r.held[launch] {
+	if r.held[launch] {
 		delete(r.refusing, launch)
 		return false
 	}
-	at, span := r.now(), r.refusing[launch]
+	at, span := time.Now(), r.refusing[launch]
+	if r.now != nil {
+		at = r.now()
+	}
 	if at.Sub(span.last) > refusalGap {
 		span.since = at
 	}
@@ -440,7 +443,7 @@ func (t *taskwayRuns) workHeld(ctx context.Context, claimOf func(claim.Token) (s
 	case !found:
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
 			Reason: "The daemon does not hold this run now. Ask again."}, true
-	case c.StoppedStartRow != 0 || supervise.ClaimOver(&c):
+	case c.StopHolds() || supervise.ClaimOver(&c):
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskNone}, true
 	case c.ProjectReleased():
 		return shimwire.LauncherStartTaskAnswer{ID: id, State: shimwire.StartTaskWait,
@@ -468,7 +471,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		return fmt.Errorf("%w: the end of turn %s of %s", errTurnEndsUnwired, ended.End.Turn, token)
 	}
 	run, ordered := runs.AgentRun(token)
-	if !ordered || run.PodUID != podUID {
+	if ordered && run.PodUID != podUID {
 		return fmt.Errorf("the launcher in pod %s no longer holds the agent run of %s", podUID, token)
 	}
 	saved, err := recorder.SaveTurnEnd(ctx, token, ended, now())
@@ -483,7 +486,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 			"claim", token, "generation", ended.Generation, "session", ended.Session,
 			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
 	}
-	return nil
+	return t.lastTry(ctx, token, ended)
 }
 
 // SendReport sends a report that the agent of a claim saved. Until the daemon can send one it says so,
@@ -539,11 +542,10 @@ func restoreAgentRuns(ctx context.Context, reader taskwayRunReader, claims []sup
 	living := map[claim.Token]taskway.Run{}
 	for _, c := range claims {
 		loc := c.Locator
-		if loc == nil || !c.ProcessEndedAt().IsZero() || supervise.ClaimOver(&c) ||
-			loc.Runtime != runtime.RuntimeSandbox || loc.Sandbox == nil {
+		if loc == nil || !c.ProcessEndedAt().IsZero() || supervise.ClaimOver(&c) || loc.LauncherID() == "" {
 			continue
 		}
-		living[c.Token] = taskway.Run{Generation: c.Generation, PodUID: loc.Sandbox.PodUID}
+		living[c.Token] = taskway.Run{Generation: c.Generation, PodUID: loc.LauncherID()}
 	}
 	if len(living) == 0 {
 		return nil
@@ -589,7 +591,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	}
 	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
 	w.custodyRefusals.mu.Lock()
-	w.custodyRefusals.tell, w.custodyRefusals.now = noticeKeeper(st), time.Now
+	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.mu.Unlock()
 	p.agentRuns.mu.Lock()
 	p.agentRuns.refusals = &w.custodyRefusals

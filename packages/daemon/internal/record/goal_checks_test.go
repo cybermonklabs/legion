@@ -129,7 +129,7 @@ func TestGoalCheckEndDropsOnlyUnleasedRowsOfItsOpening(t *testing.T) {
 		}
 		pending := func(key, opening string, want bool) {
 			t.Helper()
-			got, err := records.GoalCheckNoticePending(ctx, tx, key, opening, 0)
+			got, err := records.GoalCheckNoticePending(ctx, tx, key, opening)
 			must(t, err)
 			if got != want {
 				t.Fatalf("notice pending for %s (%s) = %t, want %t", key, opening, got, want)
@@ -168,6 +168,13 @@ func TestGoalCheckEndDropsOnlyUnleasedRowsOfItsOpening(t *testing.T) {
 		must(t, err)
 		if len(goals) != 1 || goals[b.Key].Opening != opening {
 			t.Fatalf("goals after ending %s = %+v, want %s alone", a.Key, goals, b.Key)
+		}
+		for project, want := range map[string]int{b.Project: 1, other.Project: 0} {
+			goals, err := records.GoalChecksOfIssue(ctx, tx, project, b.Key)
+			must(t, err)
+			if len(goals) != want || want == 1 && goals[b.Key].Opening != opening {
+				t.Fatalf("the goal of %s in project %s = %+v, want %d", b.Key, project, goals, want)
+			}
 		}
 
 		dropped, err = records.EndGoalChecksOfProject(ctx, tx, a.Project)

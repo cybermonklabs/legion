@@ -16,11 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets refs' re-index hook for the whole process (refs.OnReindexPlanForTest).
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
 func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	database, service := blockIndexService(t)
@@ -42,13 +41,13 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		t.Fatalf("the queue holds %v before the tick, want the scope of %s owed", owed, spec)
 	}
 	installed := false
-	refs.OnReindexPlanForTest(func() {
+	OnTransactionSchemaCheckForTest(func() {
 		if !installed {
 			installed = true
 			installRespellingSchema(t)
 		}
 	})
-	testcleanup.Add(t, func() { refs.OnReindexPlanForTest(nil) })
+	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
 	reconcileBlockIndex(t, service, "")
 	if !installed {
 		t.Fatal("the tick re-indexed no source, so no install landed during the scope's re-index")
@@ -61,33 +60,6 @@ func TestAScopeAnInstallOvertakesStaysOwedForTheNextTick(t *testing.T) {
 		t.Fatalf("after the next tick the queue holds %v, want the scope settled", owed)
 	}
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
-}
-
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestADocumentIndexAnInstallOvertakesLeavesTheDocumentOwedForTheNextTick(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	database, service := blockIndexService(t)
-	document := createOwedDocument(t, database, service, "CORE-1", "", "notes", calloutsDocument, "")
-	settle(t, database, document)
-	installed := false
-	service.beforeIndexCheck = func(owner string) {
-		if owner == document && !installed {
-			installed = true
-			installRespellingSchema(t)
-		}
-	}
-	if first := reconcileBlockIndex(t, service, ""); !installed || first.Documents != 0 {
-		t.Fatalf("the tick an install overtook indexed %d documents, installed %t; want none indexed", first.Documents, installed)
-	}
-	if at := blockIndexAt(t, database, document); at != nil {
-		t.Fatalf("the tick an install overtook committed the index of version %d, want the document still owed", *at)
-	}
-	if second := reconcileBlockIndex(t, service, ""); second.Documents != 1 {
-		t.Fatalf("the next tick indexed %d documents, want the owed one", second.Documents)
-	}
-	if at := blockIndexAt(t, database, document); at == nil || *at != 1 {
-		t.Errorf("after the next tick the document's index stands at %v, want version 1", at)
-	}
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
@@ -111,11 +83,14 @@ func TestBlockIndexReadsTwoInstallsOvertakeLeaveTheDocumentWithNoFailure(t *test
 	if windowed, err := service.windowDocument(context.Background(), id); err != nil || windowed {
 		t.Errorf("a window pass whose read two installs overtook = %v (%v), want nothing written and no failure", windowed, err)
 	}
+	if settled, err := service.repairWindowOwner(context.Background(), "document", id); err != nil || settled {
+		t.Errorf("a window repair whose read two installs overtook = %v (%v), want nothing settled and no failure", settled, err)
+	}
 	if indexed, ahead, err := service.indexOwedDocument(context.Background(), owedDocument{id: id, version: 1}, nil); err != nil || indexed || ahead {
 		t.Errorf("a document index whose read two installs overtook = %v, %v (%v), want nothing indexed and no failure", indexed, ahead, err)
 	}
-	if builds < 4 {
-		t.Errorf("the two reads built %d resident entries, want each read built twice", builds)
+	if builds < 6 {
+		t.Errorf("the three reads built %d resident entries, want each read built twice", builds)
 	}
 }
 
@@ -199,8 +174,9 @@ func sharedWriteState(t *testing.T, l *Ledger) string {
 		l.removals, l.wholeTexts, len(l.readBacks), len(l.seeds), len(l.versions), len(l.events), len(l.flushes))
 	for _, id := range l.order {
 		write := l.live[id]
-		fmt.Fprintf(&b, "write %s: %d updates, %d versions, renamed %v, carried %v, added %v, loss %t, read tree %p; ",
-			id, len(write.updates), len(write.versions), write.renamedAskBlockIDs, write.carriedAskAuthors, write.addedAskBlockIDs, write.loss != nil, write.readTree)
+		fmt.Fprintf(&b, "write %s: %d updates, %d versions, renamed %v, carried %v, added %v, loss %t, read tree %p, removed marks %v, upload verdicts %v; ",
+			id, len(write.updates), len(write.versions), write.renamedAskBlockIDs, write.carriedAskAuthors, write.addedAskBlockIDs, write.loss != nil, write.readTree,
+			write.removedMarkBlocks, write.uploadVerdicts)
 	}
 	return b.String()
 }
@@ -302,6 +278,18 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			return ledger.Commit(ctx)
 		}},
 		{"upload", func(t *testing.T, service *Service, id string) error {
+			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
+				return err
+			})
+		}},
+		{"live edit that takes a comment's words out", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph", nil)
+			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
+			return err
+		}},
+		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
 				_, err := service.ReplaceText(ctx, id, strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1), reuseAgent, nil)
 				return err

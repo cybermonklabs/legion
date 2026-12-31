@@ -22,13 +22,16 @@ type storedQuestion struct {
 
 // StoreQuestions stores each question r names, one storedQuestion a line, as an ask written before
 // Dispatch capped a create's question holds it: in the ask's row, its ask.opened event, the keyword
-// version of that event (textversions.RewriteAskOpenedVersion) and revision 1 of its parts, the
-// revision the create indexed, with its windows written, so a reference pinned to that revision and
-// a search at a cut read the whole question, and nothing of the ask is owed. Production still
-// serves such questions. Each ask is one transaction under the ask's owner lock, as every writer of
-// an ask takes it, and it answers how many it stored.
+// version of that event (RewriteAskOpenedVersion) and revision 1 of its parts, the
+// revision the create indexed, so a reference pinned to that revision and a search at a cut read
+// the whole question. Production still serves such questions. Each ask is one transaction under the
+// ask's owner lock, as every writer of an ask takes it, and it answers how many it stored.
 //
-// It refuses a question whose cut or whole text writes a mention (refs.WritesMention): revision 1 is
+// It leaves each ask owed its windows (windows_owed_at), as a create does, and the Dispatch that
+// serves the database writes them. That Dispatch can be older than this command, and its database
+// then lacks functions that this command's own write of a window calls.
+//
+// It refuses a question whose cut or whole text writes a mention (writesMention): revision 1 is
 // written as a first index, which deletes no block mention the cut text left and gives a new one no
 // source event, so only a question that writes none keeps the ask's edges what they would be. It
 // refuses an edited ask, whose ask.edited events hold the wording each edit replaced.
@@ -58,7 +61,7 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if found, err := refs.LockItemOwner(ctx, tx, refs.ItemAsk, line.ID); err != nil {
+	if _, found, err := refs.LockItemOwner(ctx, tx, refs.ItemAsk, line.ID); err != nil {
 		return err
 	} else if !found {
 		return errors.New("no such ask")
@@ -73,7 +76,7 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if edited {
 		return errors.New("the ask has been edited, and its history names the question it was opened with")
 	}
-	if refs.WritesMention(cut, seedOrigins) || refs.WritesMention(line.Question, seedOrigins) {
+	if writesMention(cut, seedOrigins) || writesMention(line.Question, seedOrigins) {
 		return errors.New("its cut or whole text writes a reference, a bare issue key or a #id")
 	}
 	ask := model.Ask{ID: line.ID, Question: line.Question}
@@ -106,15 +109,40 @@ func storeQuestion(ctx context.Context, database *store.Store, line storedQuesti
 	if !read {
 		return errors.New("its index did not read the question's references, so their reconciliation has nothing to plan against")
 	}
-	windowed, err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt)
-	if err != nil {
+	if err := writeAskParts(ctx, tx, ask, refs.NeverIndexed(), held, ask.CreatedAt); err != nil {
 		return err
 	}
-	if !windowed {
-		return errors.New("its parts do not split into the blocks its index holds, so no window was written")
-	}
-	if err := textversions.RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
+	if err := RewriteAskOpenedVersion(ctx, tx, ask.ID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+const lockFillTableQuery = `lock table public.search_text_versions_fill in exclusive mode`
+
+const rewriteAskOpenedVersionQuery = `
+	update public.search_text_versions v
+	   set body = r.body, search = ` + textversions.ItemVectorSQL + `
+	  from (select e.id, ` + textversions.AskBodySQL + ` as body
+	          from public.events e
+	         where e.type = 'ask.opened' and e.payload->>'id' = $1::text) r
+	 where v.kind = 'ask' and v.id = $1::text and v.event_id = r.id`
+
+// RewriteAskOpenedVersion keeps the keyword version of ask askID's ask.opened event to the event's
+// payload as tx has just changed it. It takes the fill's cursor table first (lockFillTableQuery),
+// whether or not the fill has made its cursor row: a batch that read the event before the change
+// has then committed its version, which the rewrite finds, and a batch that has not read it waits
+// for tx and reads the changed payload. The lock goes through store.ExecLockWait, so a wait behind
+// a fill batch outlasts the role's default statement_timeout. tx must be read committed, as the
+// fill's batches are: under repeatable read the rewrite would read the snapshot taken before the
+// lock, without the version a batch committed while tx waited. It writes no cursor row, so the
+// fill's holder and rules are the fill's alone.
+func RewriteAskOpenedVersion(ctx context.Context, tx pgx.Tx, askID string) error {
+	if err := store.ExecLockWait(ctx, tx, lockFillTableQuery); err != nil {
+		return fmt.Errorf("lock the keyword fill's cursor: %w", err)
+	}
+	if _, err := tx.Exec(ctx, rewriteAskOpenedVersionQuery, askID); err != nil {
+		return fmt.Errorf("rewrite the keyword version of ask %s's opening: %w", askID, err)
+	}
+	return nil
 }

@@ -6,9 +6,9 @@ import type {
   AgentStreamToolKind,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
-import { createContext, type ReactNode, useContext, useId, useMemo, useState } from "react";
+import { DisclosureButton } from "@legion/design/ui";
+import { createContext, memo, type ReactNode, useContext, useId, useMemo, useState } from "react";
 
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { ScrollingText } from "../../components/ScrollingText";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -20,12 +20,14 @@ import {
 import { MODE_LABELS } from "../conversation/delivery";
 import { type StateLook, SUBAGENT_LOOKS, useNow } from "./ActivityLists";
 import { spanWords } from "./activity";
+import { PlanLine, SubagentLines } from "./activity-rows";
 import { AgentImagesBlock } from "./agent-images-part";
 import { CodeDiff } from "./assistant-ui/code-diff";
 import { TerminalBlock } from "./assistant-ui/terminal-block";
 import { ToolFallback } from "./assistant-ui/tool-fallback";
 import type { ToolFields, ToolThreadPart } from "./conversation";
-import { readNativeQuestion } from "./native-question";
+import { askQuestionOf } from "./native-question";
+import { type CallSubagents, RememberedSubagents } from "./subagent-memory";
 import { useRowFocus, useToolRowOpen } from "./tool-run-store";
 
 export type ToolPartProps = ToolCallMessagePartProps &
@@ -61,15 +63,17 @@ function RawArguments({ argsText }: { argsText: string }): ReactNode {
   const id = useId();
   return (
     <div>
-      <DisclosureToggle
-        compact
-        controls={id}
-        expanded={open}
-        label="raw"
-        onToggle={() => setOpen((shown) => !shown)}
-        testId="agent-tool-raw"
-        textClassName={`text-xs ${textMutedOnCanvas}`}
-      />
+      <div className={`flex items-center text-xs any-pointer-coarse:min-h-11 ${textMutedOnCanvas}`}>
+        <DisclosureButton
+          aria-controls={id}
+          data-testid="agent-tool-raw"
+          dense
+          onClick={() => setOpen((shown) => !shown)}
+          open={open}
+        >
+          raw
+        </DisclosureButton>
+      </div>
       <div id={id}>
         {open ? (
           <ScrollingText className={preClasses} name={RAW_ARGUMENTS_NAME}>
@@ -335,30 +339,70 @@ function QuestionPart({ part, tool }: SlotProps): ReactNode {
   );
 }
 
+function PlanPart({ part, tool }: SlotProps): ReactNode {
+  const shown = tool.result?.kind === "plan" ? tool.result : undefined;
+  return shown?.changes === undefined ? (
+    <PlainPart part={part} tool={tool} />
+  ) : (
+    <PlanLine
+      changes={shown.changes}
+      omitted={shown.changesOmitted}
+      status={tool.status}
+      toolCallId={part.toolCallId}
+    />
+  );
+}
+
+const CallLines = memo(function CallLines({
+  call: { children, named },
+  part,
+  tool,
+}: SlotProps & { call: CallSubagents }): ReactNode {
+  const text = outputOf(part);
+  const subagents = useMemo(
+    () => Array.from(children.values(), (held) => held.subagent),
+    [children]
+  );
+  return (
+    <SubagentLines
+      omitted={Math.max(0, named - subagents.length)}
+      status={tool.status}
+      subagents={subagents}
+      toolCallId={part.toolCallId}
+      toolName={part.toolName}
+    >
+      {text === "" ? undefined : <PlainOutput text={text} />}
+    </SubagentLines>
+  );
+});
+
+function SubagentPart(props: SlotProps): ReactNode {
+  const call = useContext(RememberedSubagents)?.get(props.part.toolCallId);
+  return call === undefined ? <PlainPart {...props} /> : <CallLines call={call} {...props} />;
+}
+
 const TOOL_SLOTS: Partial<Record<AgentStreamToolKind, (props: SlotProps) => ReactNode>> = {
   edit: EditPart,
   execute: ExecutePart,
   fetch: FetchPart,
   other: PlainPart,
+  plan: PlanPart,
   question: QuestionPart,
   read: ReadPart,
   search: SearchPart,
+  subagent: SubagentPart,
 };
 
 export const ThreadTakesReplies = createContext(true);
 
 function PlainPart({ part, tool }: SlotProps): ReactNode {
   const replies = useContext(ThreadTakesReplies);
-  const asking = useAuiState(
-    (state) =>
-      !tool.kindSent &&
-      part.toolName === "ask" &&
-      part.result === undefined &&
-      state.message.status?.type !== "running"
-  );
+  const streaming = useAuiState((state) => state.message.status?.type === "running");
+  const answered = part.result !== undefined;
   const question = useMemo(
-    () => (asking ? readNativeQuestion(part.argsText) : undefined),
-    [asking, part.argsText]
+    () =>
+      tool.kindSent ? undefined : askQuestionOf(part.toolName, part.argsText, answered, streaming),
+    [tool.kindSent, part.toolName, part.argsText, answered, streaming]
   );
   return (
     <ToolRow

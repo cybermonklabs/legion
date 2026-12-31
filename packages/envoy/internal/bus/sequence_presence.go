@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,13 +16,13 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// SequenceBinding identifies the notification stream by metadata ID or CI epoch, but not both.
+// SequenceBinding identifies a stream by metadata ID or CI epoch, but not both.
 type SequenceBinding struct {
 	StreamID string
 	Epoch    int64
 }
 
-// SequenceTarget optionally requires a CI receipt to remain within the final observed tail.
+// SequenceTarget optionally requires a CI receipt from the requested stream to remain within its final observed tail.
 type SequenceTarget struct {
 	Sequence        uint64
 	ReceiptSequence uint64
@@ -44,8 +43,13 @@ type SequenceResult struct {
 	Err      error
 }
 
-// ReadSequencePresence collects exact reads before one final absence observation; no observation is reusable by another invocation.
-func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
+// ErrNewerStreamLacksSequence is wrapped by the error of an unresolved SequenceResult whose final observation the
+// stream's leader answered at an epoch newer than the binding's, with complete, consistent state that places the target
+// below the stream's first sequence, among its listed deletions or above its last sequence, and does not report it lost.
+var ErrNewerStreamLacksSequence = errors.New("the stream's leader holds it at a newer epoch without the sequence")
+
+// ReadSequencePresence collects exact reads from stream before one final absence observation; no observation is reusable by another invocation.
+func (c *Client) ReadSequencePresence(ctx context.Context, stream string, binding SequenceBinding, targets []SequenceTarget) []SequenceResult {
 	results := make([]SequenceResult, len(targets))
 	ambiguous := false
 	var collectionErr error
@@ -63,7 +67,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 			result.Err = sequenceUnknown(target.Sequence, errors.New("sequence must be positive"))
 			continue
 		}
-		answer, err := c.readExactSequence(ctx, target.Sequence)
+		answer, err := c.readExactSequence(ctx, stream, target.Sequence)
 		if err != nil {
 			collectionErr = err
 			result.Err = sequenceUnknown(target.Sequence, err)
@@ -87,7 +91,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 		err = ctx.Err()
 	}
 	if err == nil {
-		snapshot, err = c.readSequenceSnapshot(ctx, binding)
+		snapshot, err = c.readSequenceSnapshot(ctx, stream, binding)
 		if err == nil {
 			err = ctx.Err()
 		}
@@ -111,7 +115,7 @@ func (c *Client) ReadSequencePresence(ctx context.Context, binding SequenceBindi
 }
 
 func sequenceUnknown(seq uint64, cause error) error {
-	return fmt.Errorf("bus: notification sequence %d remains unresolved: %w", seq, cause)
+	return fmt.Errorf("bus: sequence %d remains unresolved: %w", seq, cause)
 }
 
 type exactAnswer struct {
@@ -119,10 +123,10 @@ type exactAnswer struct {
 	err               error
 }
 
-func (c *Client) readExactSequence(ctx context.Context, seq uint64) (exactAnswer, error) {
+func (c *Client) readExactSequence(ctx context.Context, stream string, seq uint64) (exactAnswer, error) {
 	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
 	request = append(request, `,"no_hdr":true}`...)
-	reply, err := c.requestConfirmed(ctx, storedMessageAPI, request)
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+stream, request)
 	if err != nil {
 		return exactAnswer{}, err
 	}
@@ -165,20 +169,19 @@ func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err e
 }
 
 type sequenceSnapshot struct {
-	first, last uint64
-	deleted     []uint64
-	lost        map[uint64]struct{}
+	state      *streamState
+	newerEpoch bool
 }
 
-func (c *Client) readSequenceSnapshot(ctx context.Context, binding SequenceBinding) (sequenceSnapshot, error) {
+func (c *Client) readSequenceSnapshot(ctx context.Context, stream string, binding SequenceBinding) (sequenceSnapshot, error) {
 	if !binding.valid() {
 		return sequenceSnapshot{}, errors.New("exact presence requires one nonempty stream identity or positive epoch")
 	}
-	reply, err := c.requestConfirmed(ctx, streamInfoSubject, []byte(`{"deleted_details":true}`))
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, []byte(`{"deleted_details":true}`))
 	if err != nil {
 		return sequenceSnapshot{}, err
 	}
-	snapshot, err := decodeSequenceSnapshot(reply.Data, binding)
+	snapshot, err := decodeSequenceSnapshot(reply.Data, stream, binding)
 	eventline.APIError("Client.readSequenceSnapshot", "STREAM.INFO", err)
 	return snapshot, err
 }
@@ -187,7 +190,7 @@ func (binding SequenceBinding) valid() bool {
 	return binding.StreamID != "" && binding.Epoch == 0 || binding.StreamID == "" && binding.Epoch > 0
 }
 
-func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnapshot, error) {
+func decodeSequenceSnapshot(data []byte, stream string, binding SequenceBinding) (sequenceSnapshot, error) {
 	if !binding.valid() {
 		return sequenceSnapshot{}, errors.New("exact presence requires one nonempty stream identity or positive epoch")
 	}
@@ -199,14 +202,7 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 			Replicas int               `json:"num_replicas"`
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
-		State *struct {
-			Messages   *uint64         `json:"messages"`
-			First      *uint64         `json:"first_seq"`
-			Last       *uint64         `json:"last_seq"`
-			NumDeleted json.RawMessage `json:"num_deleted"`
-			Deleted    json.RawMessage `json:"deleted"`
-			Lost       json.RawMessage `json:"lost"`
-		} `json:"state"`
+		State   *streamState           `json:"state"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *nats.APIError         `json:"error"`
 	}
@@ -216,46 +212,30 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 	if response.Error != nil {
 		return sequenceSnapshot{}, response.Error
 	}
-	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != Stream {
-		return sequenceSnapshot{}, errors.New("detailed stream info has an unexpected type or stream name")
+	if response.Type != "io.nats.jetstream.api.v1.stream_info_response" || response.Config == nil || response.Config.Name != stream {
+		return sequenceSnapshot{}, fmt.Errorf("%w: detailed stream info has an unexpected type or stream name", ErrOtherAnswer)
 	}
 	if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
 		return sequenceSnapshot{}, err
 	}
 	if binding.StreamID != "" {
 		if response.Config.Metadata[StreamIDMetadataKey] != binding.StreamID {
-			return sequenceSnapshot{}, errors.New("notification stream metadata identity changed or is missing")
+			return sequenceSnapshot{}, errors.New("stream metadata identity changed or is missing")
 		}
-	} else if response.Created.IsZero() || StreamEpoch(response.Created) != binding.Epoch {
-		return sequenceSnapshot{}, errors.New("notification stream epoch changed or is missing")
+	} else if response.Created.IsZero() {
+		return sequenceSnapshot{}, errors.New("stream creation time is missing")
 	}
 	state := response.State
-	if state == nil || state.Messages == nil || state.First == nil || state.Last == nil {
+	if state == nil || !state.carries(stateMessages|stateFirst|stateLast) {
 		return sequenceSnapshot{}, errors.New("detailed stream info lacks required state fields")
 	}
-	var count uint64
-	var snapshot sequenceSnapshot
-	snapshot.first, snapshot.last = *state.First, *state.Last
-	if len(state.NumDeleted) != 0 {
-		if bytes.Equal(bytes.TrimSpace(state.NumDeleted), []byte("null")) {
-			return sequenceSnapshot{}, errors.New("deleted count is null")
-		}
-		if err := json.Unmarshal(state.NumDeleted, &count); err != nil {
-			return sequenceSnapshot{}, fmt.Errorf("invalid deleted count: %w", err)
-		}
+	if state.null&(stateNumDeleted|stateDeleted|stateLost) != 0 {
+		return sequenceSnapshot{}, errors.New("detailed stream info gives its deleted count, deleted list or lost sequences as null")
 	}
-	if len(state.Deleted) != 0 {
-		if bytes.Equal(bytes.TrimSpace(state.Deleted), []byte("null")) {
-			return sequenceSnapshot{}, errors.New("deleted list is null")
-		}
-		if err := json.Unmarshal(state.Deleted, &snapshot.deleted); err != nil {
-			return sequenceSnapshot{}, fmt.Errorf("invalid deleted list: %w", err)
-		}
-	}
-	if count != uint64(len(snapshot.deleted)) {
+	messages, first, last, count := state.Messages, state.FirstSeq, state.LastSeq, state.NumDeleted
+	if count != uint64(len(state.Deleted)) {
 		return sequenceSnapshot{}, errors.New("deleted list is incomplete")
 	}
-	messages, first, last := *state.Messages, snapshot.first, snapshot.last
 	if messages == 0 {
 		initial := first == 0 && last == 0
 		empty := last != math.MaxUint64 && first == last+1
@@ -271,48 +251,60 @@ func decodeSequenceSnapshot(data []byte, binding SequenceBinding) (sequenceSnaps
 			return sequenceSnapshot{}, errors.New("stream message and deletion counts disagree with its span")
 		}
 	}
-	for i, seq := range snapshot.deleted {
-		if seq <= first || seq > last || i > 0 && seq <= snapshot.deleted[i-1] {
+	for i, seq := range state.Deleted {
+		if seq <= first || seq > last || i > 0 && seq <= state.Deleted[i-1] {
 			return sequenceSnapshot{}, errors.New("deleted sequences must increase strictly, exceed the retained first sequence, and not exceed the final tail")
 		}
 	}
-	if len(state.Lost) != 0 {
-		var lost struct {
-			Messages *[]uint64 `json:"msgs"`
-			Bytes    *uint64   `json:"bytes"`
-		}
-		if err := json.Unmarshal(state.Lost, &lost); err != nil {
-			return sequenceSnapshot{}, fmt.Errorf("invalid lost stream entries: %w", err)
-		}
-		if lost.Messages == nil || lost.Bytes == nil {
+	if state.given&stateLost != 0 {
+		switch lost := state.Lost; {
+		case state.invalid&stateLost != 0:
+			return sequenceSnapshot{}, errors.New("invalid lost stream entries")
+		case lost.Messages == nil || lost.Bytes == nil:
 			return sequenceSnapshot{}, errors.New("lost stream metadata is incomplete")
+		case slices.Contains(*lost.Messages, 0):
+			return sequenceSnapshot{}, errors.New("lost stream metadata contains an invalid or null sequence")
 		}
-		snapshot.lost = make(map[uint64]struct{}, len(*lost.Messages))
-		for _, seq := range *lost.Messages {
-			if seq == 0 {
-				return sequenceSnapshot{}, errors.New("lost stream metadata contains an invalid or null sequence")
-			}
-			snapshot.lost[seq] = struct{}{}
+	}
+	snapshot := sequenceSnapshot{state: state}
+	if binding.StreamID == "" {
+		switch epoch := StreamEpoch(response.Created); {
+		case epoch < binding.Epoch:
+			return sequenceSnapshot{}, fmt.Errorf("the stream's leader holds it at epoch %d, older than %d", epoch, binding.Epoch)
+		case epoch > binding.Epoch:
+			snapshot.newerEpoch = true
 		}
 	}
 	return snapshot, nil
 }
 
 func (s sequenceSnapshot) absence(target SequenceTarget) error {
-	if _, lost := s.lost[target.Sequence]; lost {
+	if lost := s.state.Lost.Messages; lost != nil && slices.Contains(*lost, target.Sequence) {
 		return errors.New("stream explicitly reports the target lost")
 	}
-	if target.ReceiptSequence != 0 && s.last < target.ReceiptSequence {
+	first, last := s.state.FirstSeq, s.state.LastSeq
+	if s.newerEpoch {
+		if target.Sequence < first || target.Sequence > last || s.lists(target.Sequence) {
+			return ErrNewerStreamLacksSequence
+		}
+		return errors.New("the stream's leader holds it at a newer epoch, and its state does not place the sequence outside it")
+	}
+	if target.ReceiptSequence != 0 && last < target.ReceiptSequence {
 		return errors.New("final stream tail precedes the CI receipt")
 	}
-	if target.Sequence < s.first {
+	if target.Sequence < first {
 		return nil
 	}
-	if target.Sequence > s.last {
+	if target.Sequence > last {
 		return errors.New("owed target exceeds the final stream tail")
 	}
-	if _, deleted := slices.BinarySearch(s.deleted, target.Sequence); deleted {
+	if s.lists(target.Sequence) {
 		return nil
 	}
 	return errors.New("exact GET failed but final stream metadata does not prove deletion")
+}
+
+func (s sequenceSnapshot) lists(seq uint64) bool {
+	_, deleted := slices.BinarySearch(s.state.Deleted, seq)
+	return deleted
 }

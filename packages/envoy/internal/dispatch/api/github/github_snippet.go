@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
@@ -96,7 +97,9 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	stop := core.AuthTimeOf(r.Context()).Span()
 	named, err := issues.ProjectsNameRepository(r.Context(), pool, viewer.Sees, repository)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -108,7 +111,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	owner, name, _ = strings.Cut(repository, "/")
 	warn := func(message string, err error) {
 		if !gitHubSnippetUnreadable(err) && !accesslog.ClosedByClient(w, err) {
-			slog.Warn(message, "repository", repository, "blob", query.Blob, "error", err)
+			slog.Warn(message, append([]any{"repository", repository, "blob", query.Blob}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	reader, as, err := s.snippetReader(r, caller, human)
@@ -117,7 +120,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 		reader, as = githubauthority.Reader{}, githubapp.Credential{}
 	}
 	backing := store.GitHubSnippets{Pool: pool}
-	authority, err := backing.Authority(r.Context(), repository, reader)
+	authority, err := snippetAuthority(r.Context(), backing, repository, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -145,7 +148,7 @@ func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 			core.WriteJSON(w, http.StatusOK, gitHubSnippetAnswer{})
 			return
 		}
-		authority, err = backing.Authority(r.Context(), repository, reader)
+		authority, err = snippetAuthority(r.Context(), backing, repository, reader)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

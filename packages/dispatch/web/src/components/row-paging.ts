@@ -86,6 +86,7 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
       }
       return {
         ...state,
+        asked: moved ? state.asked.filter((asked) => asked !== state.cursor) : state.asked,
         cursor: event.cursor,
         drawn: event.drawn,
         pressed: moved ? undefined : state.pressed,

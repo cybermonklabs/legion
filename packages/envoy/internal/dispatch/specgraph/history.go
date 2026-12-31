@@ -1,14 +1,11 @@
 package specgraph
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"reflect"
 	"slices"
-	"strings"
 )
 
 type History interface {
@@ -97,10 +94,6 @@ func historyFault(h History) error {
 		return h.check()
 	case *FixtureHistory:
 		return h.check()
-	case GitHistory:
-		return h.dirFault()
-	case *GitHistory:
-		return h.dirFault()
 	}
 	return nil
 }
@@ -142,88 +135,4 @@ func pathsChanged(a, b map[string]string) []string {
 	}
 	slices.Sort(changed)
 	return changed
-}
-
-type GitHistory struct {
-	Dir string `input:"nonzero"`
-}
-
-func (g GitHistory) dirFault() error {
-	if g.Dir == "" {
-		return errors.New("specgraph: history: a GitHistory sets no Dir, so git would read the clone of the working directory of the process")
-	}
-	return nil
-}
-
-var gitDiffArgs = []string{"diff", "--no-renames", "--ignore-submodules=none", "--no-relative",
-	"--name-only", "-z", "--end-of-options"}
-
-func (g GitHistory) Changed(from, to string) ([]string, bool, error) {
-	fault := func(err error) error {
-		return fmt.Errorf("specgraph: history: git cannot read the commits %s and %s of the clone at %s: %s",
-			quoted(from), quoted(to), quoted(g.Dir), gitReason(err))
-	}
-	switch held, err := g.holds(from, to); {
-	case err != nil:
-		return nil, false, fault(err)
-	case !held:
-		return nil, false, nil
-	}
-	out, err := g.git("", slices.Concat(gitDiffArgs, []string{from, to, "--"})...)
-	if err != nil {
-		return nil, false, fault(err)
-	}
-	changed := strings.Split(string(bytes.TrimSuffix(out, []byte{0})), "\x00")
-	if len(out) == 0 {
-		changed = nil
-	}
-	slices.Sort(changed)
-	return changed, true, nil
-}
-
-func (g GitHistory) holds(ids ...string) (bool, error) {
-	var input strings.Builder
-	for _, id := range ids {
-		if strings.Contains(id, "\n") {
-			return false, nil
-		}
-		input.WriteString(id)
-		input.WriteString("^{commit}\n")
-	}
-	out, err := g.git(input.String(), "cat-file", "--batch-check")
-	if err != nil {
-		return false, err
-	}
-	answers := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-	if len(answers) != len(ids) {
-		return false, fmt.Errorf("git cat-file --batch-check gave %d answers for %d commits", len(answers), len(ids))
-	}
-	for _, answer := range answers {
-		if fields := strings.Fields(answer); len(fields) != 3 || fields[1] != "commit" {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-func (g GitHistory) command(args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-C", g.Dir, "--no-replace-objects"}, args...)...)
-	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
-	return cmd
-}
-
-func (g GitHistory) git(stdin string, args ...string) ([]byte, error) {
-	cmd := g.command(args...)
-	cmd.Stdin = strings.NewReader(stdin)
-	return cmd.Output()
-}
-
-func gitReason(err error) string {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		if line, _, _ := strings.Cut(strings.TrimSpace(string(exit.Stderr)), "\n"); line != "" {
-			return quoted(line)
-		}
-	}
-	return quoted(err.Error())
 }

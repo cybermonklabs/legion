@@ -83,7 +83,7 @@ func MaxMarginRecordSizeText() string { return binarySize(maxMarginRecordBytes) 
 
 type marginWatch struct {
 	marks *crdt.YMap
-	was   map[string]any
+	was   map[string]int
 }
 
 func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
@@ -94,9 +94,9 @@ func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 				continue
 			}
 			if watch.was == nil {
-				watch.was = map[string]any{}
+				watch.was = map[string]int{}
 			}
-			watch.was[key] = change.OldValue
+			watch.was[key] = marginText(change.OldValue)
 		}
 	})
 	return watch, stop
@@ -104,9 +104,9 @@ func watchMargin(fork *crdt.Doc) (watch *marginWatch, stop func()) {
 
 func (w *marginWatch) refusal() error {
 	grew := 0
-	for key, was := range w.was {
+	for key, wasText := range w.was {
 		now, _ := w.marks.Get(key)
-		text, wasText := marginText(now), marginText(was)
+		text := marginText(now)
 		if text > maxMarginRecordBytes && text > wasText {
 			return fmt.Errorf("%w: a comment's margin record - its body, its replies and its suggestion's replacement - holds at most %s (%d bytes) of text, and this change would make one hold %d bytes (it held %d); shorten the comment or the suggestion, or start a new thread",
 				ErrDocumentTooLarge, binarySize(maxMarginRecordBytes), maxMarginRecordBytes, text, wasText)
@@ -258,9 +258,7 @@ func (s *Service) transactWithinItemLimit(ctx context.Context, doc *crdt.Doc, re
 			return fmt.Errorf("%w: the server's own write would leave its live state at %d items, past the %d ygo decodes in one update",
 				ErrDocumentTooLarge, items, s.roomItemLimit)
 		}
-		if s.afterSettleItemsCounted != nil {
-			s.afterSettleItemsCounted()
-		}
+		s.serviceSeams.runAfterSettleItemsCounted()
 		err = doc.TransactE(func(transaction *crdt.Transaction) error {
 			if err := ctx.Err(); err != nil {
 				return fmt.Errorf("make the server's own write once its items were counted: %w", err)

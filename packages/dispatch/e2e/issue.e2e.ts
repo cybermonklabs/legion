@@ -9,6 +9,7 @@ import {
   createIssue,
   createIssueArtifact,
   createMessage,
+  createPriority,
   createProject,
   editAsk,
   getIssue,
@@ -18,12 +19,14 @@ import {
   putProjectDefaultRepository,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
 import { needsYouCards } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { focusHolder } from "./focus";
 import { nextFrames } from "./frames";
 import { untilRoutesSeeRequests } from "./held-press";
 import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import { expectView, viewPanel } from "./issue-views";
 import { watchWrites } from "./keyed-writes";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -32,6 +35,20 @@ import { type Browser, expect, type Locator, test } from "./test";
 import { expectQueriesSettled, issueAskReads, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
+
+async function expectOptions(options: Locator, rows: readonly string[]): Promise<void> {
+  await expect
+    .poll(() =>
+      options.evaluateAll((all) =>
+        all.map((option) =>
+          `${option.querySelector('svg[data-icon="check"]') === null ? "" : "✓"}${option.textContent ?? ""}`
+            .replace(/\s+/g, " ")
+            .trim()
+        )
+      )
+    )
+    .toEqual(rows);
+}
 
 test("database reset clears fake Envoy subscribers before the next issue", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -540,7 +557,8 @@ test("Back keeps a pending question visible while the previous document's ask re
       await expect(pendingCard).toBeVisible();
     });
 
-    await page.getByRole("tab", { exact: true, name: "Spec" }).click();
+    await page.keyboard.press("t");
+    await page.keyboard.press("s");
     await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
     await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
     await answeredCard.getByRole("radio", { name: "Ship" }).check();
@@ -598,9 +616,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     await expect(answeredCard).toHaveCount(0);
 
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationAsk = page
-      .locator("#issue-conversation-panel")
-      .getByTestId(`ask-${answer.id}`);
+    const conversationAsk = viewPanel(page, "All").getByTestId(`ask-${answer.id}`);
     await expect(conversationAsk).toHaveCount(1);
     await expect(conversationAsk).toContainText("Answered by");
     await expect(pendingCard).toBeVisible();
@@ -954,7 +970,7 @@ test("a quote-anchored ask identifies its document in the margin and Conversatio
     await expect(marginCard).toContainText("quoted passage");
 
     await page.getByRole("tab", { name: "Conversation" }).click();
-    const conversationCard = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
+    const conversationCard = viewPanel(page, "All").getByTestId(`ask-${ask.id}`);
     await expect(conversationCard.getByRole("link", { name: "spec.md" })).toHaveAttribute(
       "href",
       documentHref
@@ -1120,7 +1136,7 @@ test("a human can request an agent's unsubscribe from an issue and the session i
       subscribedAgents.getByText("Unsubscribe requested", { exact: true })
     ).toBeVisible();
     await expect(subscribedAgents.getByRole("button", { name: "Unsubscribe" })).toHaveCount(0);
-    await expect(subscribedAgents).toContainText("No released agent program can confirm this yet");
+    await expect(subscribedAgents).toContainText("the agent's program has not confirmed it yet");
 
     await expect
       .poll(async () =>
@@ -1252,7 +1268,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
 });
 
 // SLOW(>=2s): a cold load of the spec, and a tap that opens the picker before one that leaves it
-test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab above keeps its own edge", async ({
+test("on a touch screen 1280 px wide, the version picker takes a tap just over it, and the tab or view button above keeps its own edge", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1273,15 +1289,38 @@ test("on a touch screen 1280 px wide, the version picker takes a tap just over i
     await page.keyboard.press("Escape");
     await expect(picker).toHaveAttribute("aria-expanded", "false");
 
-    const over = page.getByRole("tab", { name: "Decisions" });
-    const tab = await over.boundingBox();
-    if (tab === null) throw new Error("the Decisions tab is not drawn");
+    const controls = [
+      ...(await page.getByTestId("issue-tabs").getByRole("tab").all()).map((control) => ({
+        control,
+        state: "aria-selected",
+      })),
+      ...(
+        await page.getByRole("group", { exact: true, name: "View" }).getByRole("button").all()
+      ).map((control) => ({ control, state: "aria-pressed" })),
+    ];
+    let over: (typeof controls)[number] | undefined;
+    let tab: { height: number; width: number; x: number; y: number } | null = null;
+    for (const candidate of controls) {
+      const edge = await candidate.control.boundingBox();
+      if (
+        edge === null ||
+        (await candidate.control.getAttribute(candidate.state)) === "true" ||
+        edge.y + edge.height > box.y ||
+        Math.min(edge.x + edge.width, box.x + box.width) <= Math.max(edge.x, box.x) ||
+        (tab !== null && edge.y + edge.height <= tab.y + tab.height)
+      ) {
+        continue;
+      }
+      over = candidate;
+      tab = edge;
+    }
+    if (over === undefined || tab === null) {
+      throw new Error("no tab or view button stands over the picker");
+    }
     const left = Math.max(tab.x, box.x);
     const right = Math.min(tab.x + tab.width, box.x + box.width);
-    expect(right, "the Decisions tab stands over the picker").toBeGreaterThan(left);
-    expect(tab.y + tab.height).toBeLessThanOrEqual(box.y);
     await page.touchscreen.tap((left + right) / 2, tab.y + tab.height - 1);
-    await expect(over).toHaveAttribute("aria-selected", "true");
+    await expect(over.control).toHaveAttribute(over.state, "true");
   } finally {
     await context.close();
   }
@@ -1412,14 +1451,11 @@ test("issue header delivers the click that ends a title edit to the control unde
         page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Short title" })
       ).toBeVisible();
 
-      const pin = page.getByRole("button", { name: "Pin issue" });
+      const pin = page.getByRole("button", { exact: true, name: "Pin issue" });
       await pressWhileEditingTitle(pin);
-      await expect(page.getByRole("button", { name: "Unpin issue" })).toHaveAttribute(
-        "aria-pressed",
-        "true"
-      );
+      await expect(page.getByRole("button", { name: "Unpin issue" })).toBeVisible();
       await pressWhileEditingTitle(page.getByRole("button", { name: "Unpin issue" }));
-      await expect(pin).toHaveAttribute("aria-pressed", "false");
+      await expect(pin).toBeVisible();
 
       await pressWhileEditingTitle(page.getByRole("button", { name: "Close issue" }));
       await expect(page.getByRole("button", { name: "Reopen issue" })).toBeVisible();
@@ -1484,10 +1520,7 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
     await page.keyboard.press("t");
     await expect(page.getByTestId("chord-indicator")).toHaveText(/t/);
     await page.keyboard.press("c");
-    await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
+    await expectView(page, "All");
 
     await typeTitle("Saved by a click outside");
     await header.getByText(issue.key, { exact: true }).click();
@@ -1497,6 +1530,137 @@ test("Enter in the title's editor, and a click outside it, close it and leave th
       { title: "Saved by Enter" },
       { title: "Saved by a click outside" },
     ]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a long title keeps its lines and its place while it is edited @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const title =
+    "A title long enough to take several lines of the header on a phone and two at a desk, so that a box of one line would hide its end from the person who edits it";
+  const issue = await createIssue({ project: "CORE", title });
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const header = page.getByTestId("issue-header");
+    const heading = header.getByRole("heading", { level: 1, name: title });
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/issues/${issue.key}`);
+      await expect(heading).toBeVisible();
+      const read = await heading.boundingBox();
+      expect(read?.height, `the title takes one line at ${width} px`).toBeGreaterThan(50);
+
+      await header.getByRole("button", { name: "Edit title" }).click();
+      await expect(editor).toBeFocused();
+      expect(await editor.boundingBox(), `the title moves at ${width} px`).toEqual(read);
+      expect(
+        await editor.evaluate((box: HTMLTextAreaElement) => ({
+          caret: box.selectionStart,
+          hidden: box.scrollHeight - box.clientHeight,
+        }))
+      ).toEqual({ caret: title.length, hidden: 0 });
+      await editor.click({ position: { x: 2, y: 2 } });
+      await expect(editor).toBeFocused();
+      const edge = await editor.evaluate((box: HTMLTextAreaElement) => {
+        const frame = box.parentElement?.parentElement;
+        if (!frame) throw new Error("the title's text area has no frame");
+        const drawn = getComputedStyle(frame).borderTopColor;
+        frame.style.borderColor = "var(--color-focus)";
+        return { drawn, focus: getComputedStyle(frame).borderTopColor };
+      });
+      expect(edge.drawn, "the frame under the mouse does not show the focus").toBe(edge.focus);
+      await page.keyboard.press("Escape");
+      await expect(heading).toBeVisible();
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): Four page loads, and two titles opened at two sizes and with a large font.
+test("by touch, the box of a one-line title is 44 px high and its words stay where the heading drew them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Ship it" });
+  const priority = await createPriority({ owner: "alice", title: "Ship it" });
+  const place = (part: Locator) =>
+    part.evaluate((at) => {
+      const { height, width, x, y } = at.getBoundingClientRect();
+      const { borderTopWidth, lineHeight, paddingTop } = getComputedStyle(at);
+      const words = y + Number.parseFloat(borderTopWidth) + Number.parseFloat(paddingTop);
+      return { height, hidden: at.scrollHeight - at.clientHeight, lineHeight, width, words, x, y };
+    });
+
+  for (const hasTouch of [true, false]) {
+    const context = await asUser(browser, "alice", { hasTouch });
+    try {
+      for (const kind of ["issue", "priority"] as const) {
+        const page = await context.newPage();
+        await page.goto(kind === "issue" ? `/issues/${issue.key}` : `/priorities/${priority.id}`);
+        const header = page.getByTestId(`${kind}-header`);
+        const heading = header.getByRole("heading", { level: 1, name: "Ship it" });
+        const editor = header.getByRole("textbox", {
+          name: kind === "issue" ? "Issue title" : "Title",
+        });
+        const opener =
+          kind === "issue" ? header.getByRole("button", { name: "Edit title" }) : heading;
+        const heightAt = async (width: number) => {
+          await page.setViewportSize({ height: 900, width });
+          await expect(heading).toBeVisible();
+          const closed = await place(heading);
+          await opener.click();
+          await expect(editor).toBeFocused();
+          const height = hasTouch ? Math.max(44, closed.height) : closed.height;
+          expect(
+            await place(editor),
+            `the box of the ${kind}'s title at ${width} px, touch ${hasTouch}`
+          ).toEqual({ ...closed, height });
+          await page.keyboard.press("Enter");
+          await expect(editor).toHaveCount(0);
+          return closed.height;
+        };
+        expect(await heightAt(390)).toBe(38);
+        expect(await heightAt(1024)).toBe(30);
+        await setDefaultFont(page, 32);
+        expect(await heightAt(280)).toBeGreaterThan(44);
+        await page.close();
+      }
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("text of two lines pasted into the middle of a title becomes one line with the caret after it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "prefix suffix" });
+  const context = await asUser(browser, "alice", {
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const header = page.getByTestId("issue-header");
+    await header.getByRole("button", { name: "Edit title" }).click();
+    const editor = header.getByRole("textbox", { name: "Issue title" });
+    await expect(editor).toBeFocused();
+    await editor.evaluate((box: HTMLTextAreaElement) => box.setSelectionRange(7, 7));
+    await page.evaluate(() => navigator.clipboard.writeText("A\n  B"));
+    await page.keyboard.press("ControlOrMeta+v");
+    await expect(editor).toHaveValue("prefix A   Bsuffix");
+    await page.keyboard.type("X");
+    await expect(editor, "the caret leaves the pasted text").toHaveValue("prefix A   BXsuffix");
+    await page.keyboard.press("Enter");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ title: "prefix A   BXsuffix" });
   } finally {
     await context.close();
   }
@@ -1521,7 +1685,7 @@ test("issue header reassigns through the Assignee picker; a personal token's iss
     await expect(control).toHaveAccessibleName(`Assignee of ${issue.key} bob`);
     await control.focus();
     await control.click();
-    await expect(people.getByRole("option")).toHaveText(["Unassigned", "alice", "✓bob"]);
+    await expectOptions(people.getByRole("option"), ["Unassigned", "alice", "✓bob"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1610,7 +1774,7 @@ test("issue header suggests its project's default repository, and a child resolv
     );
     await control.focus();
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const patch = page.waitForRequest(
       (request) =>
@@ -1639,7 +1803,7 @@ test("issue header suggests its project's default repository, and a child resolv
     });
 
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓acme/gadgets",
@@ -1674,9 +1838,10 @@ test("issue header suggests its project's default repository, and a child resolv
       "placeholder",
       "owner/name"
     );
-    await expect(
-      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option")
-    ).toHaveText(["✓Inherit"]);
+    await expectOptions(
+      page.getByRole("listbox", { name: `Repository of ${bare.key} options` }).getByRole("option"),
+      ["✓Inherit"]
+    );
   } finally {
     await context.close();
   }
@@ -1701,7 +1866,7 @@ test("an open issue's header follows its project's default repository as it is s
     const repositories = page.getByRole("listbox", { name: `Repository of ${issue.key} options` });
     const listed = async (rows: string[], placeholder?: string): Promise<void> => {
       await control.click();
-      await expect(repositories.getByRole("option")).toHaveText(rows);
+      await expectOptions(repositories.getByRole("option"), rows);
       if (placeholder !== undefined) {
         await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveAttribute(
           "placeholder",
@@ -1762,7 +1927,7 @@ test("an issue takes a repository other than its project's default, and keeps it
       "acme/widgets, inherited or the project's default"
     );
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText(["✓Inherit", "acme/widgets"]);
+    await expectOptions(repositories.getByRole("option"), ["✓Inherit", "acme/widgets"]);
 
     const written = page.waitForResponse(
       (response) =>
@@ -1779,7 +1944,7 @@ test("an issue takes a repository other than its project's default, and keeps it
     await page.reload();
     await expect(control).toHaveAccessibleName(`Repository of ${issue.key} other/elsewhere`);
     await control.click();
-    await expect(repositories.getByRole("option")).toHaveText([
+    await expectOptions(repositories.getByRole("option"), [
       "Inherit",
       "acme/widgets",
       "✓other/elsewhere",

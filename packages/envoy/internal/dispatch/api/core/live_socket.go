@@ -39,7 +39,7 @@ type LiveSocket struct {
 	Cancel       context.CancelFunc   `json:"-" dispatch:"private"`
 	Credential   *model.Credential    `json:"-" dispatch:"private"`
 	Caller       model.Actor          `json:"-" dispatch:"private"`
-	ReadMu       sync.Mutex           `json:"-" dispatch:"private"`
+	Reading      chan struct{}        `json:"-" dispatch:"private"`
 	Read         LiveSocketRead       `json:"-" dispatch:"private"`
 	Queue        chan any             `json:"-" dispatch:"private"`
 	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
@@ -293,6 +293,8 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		}
 		queued.from.progress.Written = frame.Position
 		return true
+	case LiveAgentFrame:
+		return queued.from.Withdrawn.Load() || socket.writeFrame(ctx, frame)
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}
@@ -335,44 +337,25 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 type LiveSocketSet struct {
-	mu      sync.Mutex
-	open    map[*LiveSocket]struct{}
 	serving duty.Work
+
+	openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	set.mu.Lock()
-	defer set.mu.Unlock()
 	if !set.serving.Begin(1) {
 		return false
 	}
-	if set.open == nil {
-		set.open = map[*LiveSocket]struct{}{}
-	}
-	set.open[socket] = struct{}{}
+	set.afterOpen(socket)
 	return true
 }
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
-	set.mu.Lock()
-	delete(set.open, socket)
-	set.mu.Unlock()
+	set.afterClose(socket)
 	set.serving.Done()
 }
 
-func (set *LiveSocketSet) all() []*LiveSocket {
-	set.mu.Lock()
-	defer set.mu.Unlock()
-	sockets := make([]*LiveSocket, 0, len(set.open))
-	for socket := range set.open {
-		sockets = append(sockets, socket)
-	}
-	return sockets
-}
-
 func (set *LiveSocketSet) Wait() {
-	set.mu.Lock()
 	set.serving.Stop()
-	set.mu.Unlock()
 	set.serving.Wait()
 }

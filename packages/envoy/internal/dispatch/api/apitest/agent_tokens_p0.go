@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const AgentTokensPath = "/api/v1/me/agent-tokens"
+const AgentTokensPath = "/api/v2/me/agent-tokens"
 
 func PersonalTokenID(t *testing.T, database *store.Store, token string) string {
 	t.Helper()
@@ -38,12 +38,19 @@ func DecodeTokenAnswer[T any](t *testing.T, response *httptest.ResponseRecorder)
 
 func ListedTokenScopes(t *testing.T, handler http.Handler) map[string][]string {
 	t.Helper()
-	listed := DispatchRequest(t, handler, http.MethodGet, AgentTokensPath, nil, "alice")
+	listed := DispatchRequest(t, handler, http.MethodGet, AgentTokensPath+"?limit=200", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list alice's tokens: status %d, want %d", listed.Code, http.StatusOK)
 	}
 	scopes := map[string][]string{}
-	for _, token := range DecodeTokenAnswer[[]AgentTokenRow](t, listed) {
+	page := DecodeTokenAnswer[struct {
+		Items []AgentTokenRow `json:"items"`
+		Total int             `json:"total"`
+	}](t, listed)
+	if page.Total != len(page.Items) {
+		t.Fatalf("alice's token list holds %d of her %d tokens", len(page.Items), page.Total)
+	}
+	for _, token := range page.Items {
 		scopes[token.ID] = token.Scopes
 	}
 	return scopes

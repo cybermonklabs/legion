@@ -37,7 +37,7 @@ echo v0 > "$root/bin/nats-version"
 
 run() {
   local script=$1 name=$2 stub=$3 report=$4 status=0
-  local args=(module example.com bin bin/test2json - ./pkg)
+  local args=(module example.com bin bin/test2json ./pkg)
   [ "$script" != forced-order.sh ] || args=(-binaries bin ./pkg)
   env -u RUNNER_TEMP -u LEGION_DEADLINE_END -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u GO_TEST_TIMEOUT \
     TEST_SRCDIR="$work/src" TEST_TMPDIR="$work/tmp" TEST_TIMEOUT=60 TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs-$script" \

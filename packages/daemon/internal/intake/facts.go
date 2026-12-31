@@ -99,6 +99,8 @@ type DispatchIssue struct {
 
 	StatusMoveSeq int64
 
+	ParkSeq int64
+
 	StatusChanged     bool
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
@@ -108,6 +110,8 @@ type DispatchIssue struct {
 	FoldedCloseSeq int64
 
 	Listed bool
+
+	Recorded bool `json:"-"`
 
 	TodoMoveSeq int64
 
@@ -122,6 +126,8 @@ type DispatchIssue struct {
 	// (status_role "managing_parent"). Dispatch writes that role only on the park it permits the
 	// current managing architect's proven session: its active child's move to backlog (R35).
 	ManagingParentPark bool
+
+	ExplicitStop bool
 
 	OutdatedBy int64
 }
@@ -667,21 +673,28 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
 }
 
-// DispatchConsumerPosition is how far the Dispatch consumer has read. AckFloorStream stays true
-// after the read. Idle is true only of the moment of the read, and a CoveredThrough past the ack
-// floor only of the hold it was read for, so HoldVersion is that hold's version from before the
-// read: neither says anything of a hold that began later.
+// DispatchConsumerPosition is how far the Dispatch consumers of Source have read. AckFloorStream
+// stays true after the read. Idle is true only of the moment of the read, and a CoveredThrough past
+// the ack floor only of the hold it was read for, so HoldVersion is that hold's version from before
+// the read: neither says anything of a hold that began later. A consumer that was made again starts
+// its own count, so none of them says anything of a barrier of another source.
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
 	CoveredThrough int64
 	HoldVersion    uint64
 	Idle           bool
+	Source         DispatchSource
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
-func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return max(p.AckFloorStream, p.CoveredThrough) >= target || p.Idle
+// Reached reports whether the consumers have handled every matching message up to barrier. A
+// sequence counts only against a position read through the same source.
+func (p DispatchConsumerPosition) Reached(barrier RecoveryBarrier) bool {
+	if barrier.state == barrierNone {
+		return true
+	}
+	return barrier.ReadThrough(p.Source) && (p.Idle || max(p.AckFloorStream, p.CoveredThrough) >= barrier.sequence)
 }
 
 type IssueStatus struct {
@@ -1265,6 +1278,10 @@ type ListenerWake struct {
 
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
+func (w ListenerWake) NamesSession() bool {
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed
+}
+
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
@@ -1300,6 +1317,7 @@ type Result struct {
 	WaitEnded  bool
 	Started    []claim.Role
 	OutdatedBy int64
+	Discarded  bool
 }
 
 type Refusal struct {
@@ -1334,12 +1352,6 @@ func PlanDocumentChanged(issue, artifact string) *Refusal {
 
 func GroupClause(issue string, group record.Assignment) string {
 	return fmt.Sprintf("%s is in the variant %s of the experiment %s, whose issues run the project's default steps.", issue, group.Variant, group.Experiment)
-}
-
-func PlanNotTaken(issue string, group record.Assignment) *Refusal {
-	return &Refusal{Status: 409, Code: "PLAN_NOT_TAKEN", Message: GroupClause(issue, group) +
-		" Legion takes no plan from its owner for this issue, only a version that changes nothing but the text of its running task default." +
-		" This plan changed nothing."}
 }
 
 func TaskNotStopped(issue string, group record.Assignment) *Refusal {
@@ -1525,8 +1537,18 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	if !joins && !readAlready(ctx) {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
+	var reread []record.LaunchKey
 	for {
 		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		var needed *ReadsNeeded
+		if errors.As(err, &needed) && !joins &&
+			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
+			slog.Info("intake: a step of a fact needs a read of an agent the fact skipped while it was starting; its attempt was refused with nothing written, and it runs again once the fact reads those launches",
+				"source", source, "event_id", eventID, "launches", needed.Keys)
+			ctx = needed.read(ctx, needed.Keys)
+			reread = append(reread, needed.Keys...)
+			continue
+		}
 		var pending interface{ SettleProcessStart(context.Context) error }
 		if joins || !errors.As(err, &pending) {
 			return result, err
@@ -1553,12 +1575,30 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	var result Result
 	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
 		result = Result{}
+		if err := checkDispatchIssueReplayHold(ctx, tx); err != nil {
+			return err
+		}
 
 		if stale, err := staleClaimGeneration(ctx, tx, fact); err != nil {
 			return err
 		} else if stale != nil {
 			result = Result{Refusal: stale}
 			return nil
+		}
+		if _, wake := fact.(ListenerWake); wake {
+			discarded, err := discardedCopy(ctx, tx, source, eventID)
+			if err != nil {
+				return err
+			}
+			if discarded != 0 {
+				result = Result{Discarded: true}
+				if err := recordStreamPosition(ctx, tx); err != nil {
+					return err
+				}
+				return endReplay(ctx, func(replay replayClose) (bool, error) {
+					return record.NewStore().FollowIntakeDiscard(ctx, tx, replay.project, replay.id, discarded, replay.by, replay.now())
+				})
+			}
 		}
 		firstSeen, err := record.NewStore().MarkProcessed(ctx, tx, source, eventID)
 		if err != nil {

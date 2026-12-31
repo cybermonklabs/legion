@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -232,13 +233,13 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
-	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+	return searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
-	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
+	issueThen := asof.IssueThen("present_issue", cut, "i", "key", "project_key", "title", "status", "created_by", "updated_at")
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
@@ -267,7 +268,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, scope,
-			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen), `
+			searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)
                 from `+askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
 				askrows.Author, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.CreatedAt, askrows.EditedAt))+` k
@@ -278,7 +279,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 ` + searchMeaningAskProjection
 	message := searchAsOfWalkedIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, scope,
-			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen), `
+			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen), `
                 select jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
@@ -291,31 +292,22 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
 }
 
-const searchComparedDistance = "(x.embedding <=> $9::vector) + 0"
-
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
-	walk := ""
+	project, filter := "null", ""
 	if scope == meaningOneProject {
-		walk = " and x.project_key = $2"
+		project = "$2"
 	}
 	if windowFilter != "" {
-		walk += " and " + windowFilter
+		filter = `
+           where ` + windowFilter
 	}
-	windows := `
-              select x.id, x.covers, ` + searchComparedDistance + ` as distance
-                from embeddings x
-               where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-               order by ` + searchComparedDistance + `
-              offset 0`
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from (` + windows + `
-            ) e
-           where e.distance < 'NaN'
+            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
           offset 0
         ) tested
        where tested.kept is not null
@@ -345,7 +337,7 @@ func searchAsOfWalkedIssues(arm, cut, columns, walk string) string {
           join public.issues present_issue on present_issue.key = keys.key
         offset 0
       ) present_issue` +
-		searchAsOfIssueThen(cut, "key", "title", "status", "updated_at") + `
+		asof.IssueThen("present_issue", cut, "i", "key", "title", "status", "updated_at") + `
   )
   select ` + columns + `, i.title as issue_title, i.status as issue_status,
          coalesce(i.updated_at, (w.kept->>'created_at')::timestamptz) as updated_at, w.distance

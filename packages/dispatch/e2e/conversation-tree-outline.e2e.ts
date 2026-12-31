@@ -1,12 +1,13 @@
 /** @stack real the outline's own acts at 800 px: a row zooms with its breadcrumb and comes back,
  *  the bullet opens the row's menu, words a reader selects are quoted into a row under the one she
- *  read, Tab and Shift+Tab move a requirement, and Delete takes away her own post while Ctrl+Z
- *  writes it again */
+ *  read, also after a session has moved another row above it, Tab and Shift+Tab move a requirement,
+ *  and Delete takes away her own post while Ctrl+Z writes it again */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { selectWords } from "./ask-card";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
 
 const PROJECT = "OUTL";
 
@@ -22,6 +23,7 @@ interface ReadNode {
   readonly id: string;
   readonly state: string;
   readonly parent?: { readonly kind: string; readonly id: string };
+  readonly text?: string;
 }
 
 let made = false;
@@ -225,6 +227,95 @@ test("tree-quote: words a reader selects in a row offer the bar, and Quote opens
   await expect(line.getByRole("textbox").first()).toHaveValue("> readers agree\n\n");
 });
 
+for (const [how, moved, places] of [
+  ["their own line moves down", "read", ["next", "read", "last"]],
+  ["a line from below moves above them", "last", ["last", "read", "next"]],
+] as const) {
+  // SLOW(>=2s): one page load; a selection, a move by a session, and a row written from the quote.
+  test(`tree-quote: words a reader has selected in a requirement stay selected for Quote reply when ${how}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 800 });
+    const key = await newIssue("Quote a requirement that moves");
+    const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+    const under = `dispatch://${key}/comment/${post}`;
+    const rules = {
+      read: await propose(key, under, "Each reader reads its own lease."),
+      next: await propose(key, under, "A reader that lags says so."),
+      last: await propose(key, under, "A lease that ran out reads nothing."),
+    };
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    const readRow = rowOf(page, nodeRow(rules.read.address));
+    await expect(rowOf(page, nodeRow(rules.last.address))).toBeVisible();
+    await selectWords(readRow, "its own lease");
+    const bar = page.locator("[data-selection-bar]");
+    await expect(bar).toBeVisible();
+
+    const after = moved === "read" ? rules.next.address : under;
+    await operate(key, { after, node: rules[moved].address, op: "move", under }, "session");
+    await expect
+      .poll(() => drawnRows(page), "the page draws the line at its new place")
+      .toEqual([`comment/${post}`, ...places.map((rule) => nodeRow(rules[rule].address))]);
+    expect(
+      await page.evaluate(() => document.getSelection()?.toString()),
+      "the words are still selected"
+    ).toBe("its own lease");
+    await expect(bar).toBeVisible();
+    await page.keyboard.press("q");
+    const line = page.locator("[data-tree-line]");
+    await expect(line).toHaveAttribute("data-tree-parent", nodeRow(rules.read.address));
+    await expect(line.getByRole("textbox").first()).toHaveValue("> its own lease\n\n");
+  });
+}
+
+// SLOW(>=2s): two page loads; two quotes written through the server and read back from it.
+test("tree-quote-link: a quote of a link to a requirement is stored with the words the reader selected, and reads as them outside the tree", async ({
+  page,
+}) => {
+  await page.setViewportSize({ height: 900, width: 800 });
+  const key = await newIssue("Quote a link to a requirement");
+  const source = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const rule = await propose(
+    key,
+    `dispatch://${key}/comment/${source}`,
+    "Each reader reads its own lease."
+  );
+  const worded = await comment(
+    key,
+    `dispatch://${key}`,
+    `This follows [the lease rule](${rule.address}) as it stands.`
+  );
+  const bare = await comment(key, `dispatch://${key}`, `Compare ${rule.address} with it.`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
+  const replyTo = async (post: string) =>
+    (await readNodes(key)).find((node) => node.parent?.id === post)?.text;
+  const quoted = [
+    [worded, "the lease rule"],
+    [bare, "Each reader reads its own lease."],
+  ] as const;
+  for (const [post, words] of quoted) {
+    const postRow = rowOf(page, `comment/${post}`);
+    await expect(postRow.locator(`[data-dispatch-ref="${rule.address}"]`)).toHaveText(words);
+    await selectWords(postRow, words);
+    await page.locator(`[data-selection-bar] [data-selection-action="Quote reply"]`).click();
+    const field = page.locator("[data-tree-line]").getByRole("textbox").first();
+    await expect(field).toHaveValue(`> [${words}](${rule.address})\n\n`);
+    await field.pressSequentially("Agreed.");
+    await field.press("Control+Enter");
+    await expect.poll(() => replyTo(post)).toBe(`> [${words}](${rule.address})\n\nAgreed.`);
+    await expect(field, "the save opens the next row").toHaveValue("");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+  }
+
+  await page.goto(`/issues/${key}/conversation?conversation=today`);
+  for (const [post, words] of quoted) {
+    const turn = page.locator(`[data-turn="comment:${post}"]`);
+    await turn.getByRole("button", { name: "Expand thread" }).click();
+    await expect(turn.locator("blockquote")).toHaveText(words);
+  }
+});
+
 // SLOW(>=2s): one page load; two moves through the server and a read that holds where they landed.
 test("tree-move: Shift+Tab takes a requirement out from under the question it stands in, and Tab puts it back under it, each kept by the server", async ({
   page,
@@ -308,7 +399,33 @@ async function rowTops(page: Page): Promise<Record<string, number>> {
   );
 }
 
-async function openPickUnder(page: Page, width: number, height: number, above = 0, rules = 1) {
+async function listBeside(field: Locator): Promise<string> {
+  return field.evaluate((line) => {
+    const list = document.querySelector('[data-ref-picker-float] [role="listbox"]');
+    if (list === null) return "no list";
+    const at = line.getBoundingClientRect();
+    const box = list.getBoundingClientRect();
+    const where = `list ${box.top}..${box.bottom}, line ${at.top}..${at.bottom}`;
+    const inWindow =
+      box.left >= 0 &&
+      box.right <= window.innerWidth &&
+      box.top >= 0 &&
+      box.bottom <= window.innerHeight;
+    if (!inWindow) return `out of the window: ${where}`;
+    if (box.bottom <= at.top && box.bottom >= at.top - 8) return "above";
+    if (box.top >= at.bottom && box.top <= at.bottom + 8) return "under";
+    return `apart from the line: ${where}`;
+  });
+}
+
+async function openPickUnder(
+  page: Page,
+  width: number,
+  height: number,
+  above = 0,
+  rules = 1,
+  word = "lease"
+) {
   await page.setViewportSize({ height, width });
   const key = await newIssue(`A list over the rows at ${width} px`);
   for (let at = 0; at < above; at += 1) {
@@ -316,7 +433,7 @@ async function openPickUnder(page: Page, width: number, height: number, above = 
   }
   const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
   for (let at = 1; at < rules; at += 1) {
-    await propose(key, `dispatch://${key}/comment/${post}`, `A lease runs out, the ${at} way.`);
+    await propose(key, `dispatch://${key}/comment/${post}`, `A ${word} runs out, the ${at} way.`);
   }
   const rule = await propose(
     key,
@@ -342,28 +459,20 @@ for (const [width, height] of [
   [1440, 900],
 ] as const) {
   // SLOW(>=2s): one page load; a line written under a requirement, with the [[ list opened in it.
-  test(`tree-pick-float at ${width} px: the [[ list stands over the rows below the line, moves none of them, and stays in the window`, async ({
+  test(`tree-pick-float at ${width} px: the [[ list stands over the rows beside the line, above or under it, moves none of them, and stays in the window`, async ({
     page,
   }) => {
     const field = await openPickUnder(page, width, height);
     await field.pressSequentially("It follows ");
     const before = await rowTops(page);
     await field.pressSequentially("[[lease");
-    const list = page.getByRole("listbox");
-    await expect(list).toBeVisible();
-    expect(await rowTops(page), "no row moved when the list opened").toEqual(before);
-    const box = await list.boundingBox();
-    const room = page.viewportSize();
-    expect(box, "the list is drawn").not.toBeNull();
-    if (box === null || room === null) return;
-    expect(box.x, "the list's left edge stands in the window").toBeGreaterThanOrEqual(0);
-    expect(box.x + box.width, "and its right edge").toBeLessThanOrEqual(room.width);
-    expect(box.y, "and its top").toBeGreaterThanOrEqual(0);
-    expect(box.y + box.height, "and its foot").toBeLessThanOrEqual(room.height);
-    const at = await field.boundingBox();
-    expect(at === null ? -1 : box.y, "it stands under the line").toBeGreaterThanOrEqual(
-      at === null ? 0 : at.y + at.height
+    await expect(page.getByRole("option"), "the one requirement that holds the word").toHaveCount(
+      1
     );
+    await expect
+      .poll(() => listBeside(field), "the list stands against the line, above or under it")
+      .toMatch(/^(above|under)$/);
+    expect(await rowTops(page), "no row moved when the list opened").toEqual(before);
   });
 }
 
@@ -391,6 +500,38 @@ test("tree-pick-float-above: where the window has no room under the line, the [[
   if (box === null || now === null) return;
   expect(box.y, "the list's top stands in the window").toBeGreaterThanOrEqual(0);
   expect(box.y + box.height, "the list stands above the line").toBeLessThanOrEqual(now.y);
+});
+
+// SLOW(>=2s): one page load; a line near the window's foot, with a long [[ list opened in it and then narrowed to one row.
+test("tree-pick-float-keeps-side: a [[ list that stands above the line for want of room under it stays above it when its rows narrow to one that would fit under it", async ({
+  page,
+}) => {
+  const field = await openPickUnder(page, 800, 600, 20, 5, "lead");
+  const at = await field.boundingBox();
+  expect(at, "the line is drawn").not.toBeNull();
+  if (at === null) return;
+  await page.evaluate((by) => window.scrollBy(0, by), at.y + at.height - (600 - 100));
+  const before = await rowTops(page);
+  const fitsUnder = () =>
+    field.evaluate((line) => {
+      const list = document.querySelector('[data-ref-picker-float] [role="listbox"]');
+      const height = list?.getBoundingClientRect().height ?? Number.POSITIVE_INFINITY;
+      return line.getBoundingClientRect().bottom + 4 + height <= window.innerHeight - 4;
+    });
+  await field.pressSequentially("[[lea");
+  const options = page.getByRole("option");
+  await expect
+    .poll(() => options.count(), "every requirement that holds the letters")
+    .toBeGreaterThanOrEqual(5);
+  await expect.poll(() => listBeside(field), "the long list stands above the line").toBe("above");
+  expect(await fitsUnder(), "the long list has no room under the line").toBe(false);
+  await field.pressSequentially("se");
+  await expect(options, "the one requirement that holds the word").toHaveCount(1);
+  await expect
+    .poll(() => listBeside(field), "the narrowed list stays above the line")
+    .toBe("above");
+  expect(await fitsUnder(), "the narrowed list would fit under the line").toBe(true);
+  expect(await rowTops(page), "no row moved while the list stood open").toEqual(before);
 });
 
 // SLOW(>=2s): one page load; a check written under a requirement, with a Fails when of three lines.
@@ -647,6 +788,76 @@ test.describe("with a finger", () => {
     ).toBeLessThanOrEqual(room);
   });
 });
+
+for (const { byline, height, line, touch, width } of FIELD_STATES) {
+  test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
+    test.use({ hasTouch: touch, viewport: { height, width } });
+
+    // SLOW(>=2s): one page load; a row opened, grown, refused, opened again and saved.
+    test("tree-line-still: the line a reader writes opens as high as one line of a row, grows by one line, and keeps its words in their place when the server refuses them and when it saves them", async ({
+      page,
+    }) => {
+      const key = await newIssue(`A line that stays put at ${width} px`);
+      const first = await comment(key, `dispatch://${key}`, "A thought above the line.");
+      const last = await comment(key, `dispatch://${key}`, "A thought below the line.");
+      await page.route("**/api/v2/issues/*/comments", (route) =>
+        route.request().method() === "POST"
+          ? route.fulfill({
+              json: { code: "COMMENT_INPUT", error: "Dispatch refused the words" },
+              status: 400,
+            })
+          : route.fallback()
+      );
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const above = rowOf(page, `comment/${first}`);
+      const below = rowOf(page, `comment/${last}`);
+      await expect(below).toBeVisible();
+      await above.click();
+      const aboveTop = await topOf(above);
+      const oneLine = (await wordsPlace(above.locator(".dispatch-markdown"))).height;
+
+      await above.press("Enter");
+      const row = page.locator("[data-tree-line]");
+      const field = row.getByRole("textbox", { name: "Row words" });
+      await expect(field).toBeFocused();
+      const open = await wordsPlace(field);
+      const belowTop = await topOf(below);
+      expect(open.line, "the height of a line of text").toBe(line);
+      expect(open.height, "the open line is as high as one line of a row").toBe(oneLine);
+      expect(await topOf(above), "opening the line moved the row above").toBe(aboveTop);
+
+      const words = await writeUntilTwoLines(field);
+      const grown = { ...open, height: open.height + line };
+      expect(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
+      expect(await topOf(above), "the second line moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
+
+      await field.press("Escape");
+      await expect(row.locator("[data-tree-unsaved]")).toHaveText("Dispatch refused the words");
+      const refused = row.locator("[data-tree-words] > span").first();
+      await expect(refused).toHaveText(words);
+      expect(await wordsPlace(refused), "the refusal moved the words").toEqual(grown);
+      expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the refusal's own line moves the row below").toBe(
+        belowTop + line + 20
+      );
+      await page.keyboard.press("Enter");
+      await expect(field, "Enter opens the refused line again").toBeFocused();
+      expect(await wordsPlace(field), "opening the line again moved the words").toEqual(grown);
+
+      await page.unroute("**/api/v2/issues/*/comments");
+      await field.press("Escape");
+      await expect(row).toHaveCount(0);
+      const saved = page.locator("[data-tree-row] .dispatch-markdown").filter({ hasText: words });
+      await expect(saved).toHaveCount(1);
+      expect(await wordsPlace(saved), "the save moved the words").toEqual(grown);
+      expect(await topOf(above), "the save moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the author and time under the words move the row below").toBe(
+        belowTop + line + byline
+      );
+    });
+  });
+}
 
 // SLOW(>=2s): one page load; a row deleted from the menu and written again by Ctrl+Z.
 test("tree-undelete-place: Ctrl+Z puts a deleted first row back at the top of its parent, not after its siblings", async ({

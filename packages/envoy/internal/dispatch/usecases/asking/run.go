@@ -52,6 +52,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	var facts asks.Facts
 	var lock store.OwnerLock
 	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		requested = RunRequested{}
 		if facts, err = asks.FactsUnchecked(ctx, tx, asked.AskID); err != nil {
 			return err
 		}
@@ -105,7 +106,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 		return requested, err
 	}
 	rewrite.At = run.Started.UTC()
-	event, err := a.Events.Append(ctx, tx, runEvent("ask.rewriting", who, ask.ID, Owner{ask.IssueKey, ask.ArtifactID}, rewrite, stored.Scope))
+	event, err := a.Events.Append(ctx, tx, runEvent(model.AskRewriting, who, ask.ID, Owner{ask.IssueKey, ask.ArtifactID}, rewrite, stored.Scope))
 	if err != nil {
 		return requested, err
 	}
@@ -142,7 +143,7 @@ func (a *Asks) FailRun(ctx context.Context, run Run, reason string, who model.Ac
 	if facts.Scope != nil {
 		scope = *facts.Scope
 	}
-	event, err := a.Events.Append(ctx, tx, runEvent("ask.rewrite_failed", who, run.AskID, Owner{facts.IssueKey, facts.ArtifactID}, model.TextRewrite{
+	event, err := a.Events.Append(ctx, tx, runEvent(model.AskRewriteFailed, who, run.AskID, Owner{facts.IssueKey, facts.ArtifactID}, model.TextRewrite{
 		State: model.RewriteFailed, By: model.RewriteByPerson, At: finishedAt.UTC(), Original: original, Reason: reason, Instructions: run.Instructions,
 	}, scope))
 	if err != nil {
@@ -151,11 +152,10 @@ func (a *Asks) FailRun(ctx context.Context, run Run, reason string, who model.Ac
 	return []model.Event{event}, tx.Commit(ctx)
 }
 
-func runEvent(kind string, who model.Actor, askID string, owner Owner, rewrite model.TextRewrite, scope string) model.Event {
-	return model.Event{
-		IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Type: kind, Actor: who,
-		Payload: model.AskRewriteEventPayload{
-			ID: askID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Rewrite: rewrite, ScopeArtifactID: scope,
-		},
-	}
+func runEvent(
+	kind model.EventPayload[model.AskRewriteEventPayload], who model.Actor, askID string, owner Owner, rewrite model.TextRewrite, scope string,
+) model.Event {
+	return kind.New(model.Event{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, who, model.AskRewriteEventPayload{
+		ID: askID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, Rewrite: rewrite, ScopeArtifactID: scope,
+	})
 }

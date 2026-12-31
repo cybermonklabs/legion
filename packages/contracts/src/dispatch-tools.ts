@@ -12,6 +12,7 @@ export {
   type DispatchToolSpec,
   DOC_EDIT_OPS,
   dispatchToolSchema,
+  FIRST_CHECK_PREFIX,
   HANDOFF_PHASE_PATTERN,
   HANDOFF_PHASE_RULE_WORDS,
   ISSUE_ROUTE_STATUSES,
@@ -20,6 +21,7 @@ export {
   isBareCommentReply,
   isJsonObjectText,
   isSessionMoveAPIPath,
+  isSessionMoveRoute,
   issueStatusOptionsOf,
   POINTER_ACTIONS,
   POINTER_KINDS,
@@ -96,6 +98,8 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/dispatch_lens.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_finding.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_risk.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_requirement.ts
+//carry:part packages/contracts/src/dispatch-tools/dispatch_check.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_constraint.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_constraints.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_pointer.ts

@@ -86,14 +86,6 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored envoybustest.StoredMessage, err error) {
-	err = g.gated(ctx, subject, func() error {
-		stored, err = g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
-		return err
-	})
-	return stored, err
-}
-
 func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (stored envoybustest.StoredMessage, crossed envoybustest.KeptSearch, err error) {
 	crossed = searched
 	err = g.gated(ctx, subject, func() error {
@@ -144,14 +136,14 @@ type gatedKeepWindow struct {
 	keeps gatedKeeps
 }
 
-func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w gatedKeepWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
 	if subject != w.keeps.subject || !w.keeps.gate.takes() {
-		return w.Sender.PublishStoredAsync(subject, item, msgID)
+		return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 	}
 	answer := make(chan error, 1)
 	go func() {
 		<-w.keeps.gate.open
-		answer <- <-w.Sender.PublishStoredAsync(subject, item, msgID)
+		answer <- <-w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 	}()
 	return answer
 }
@@ -223,7 +215,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
 	}, func(o *Outbox) {
 		if silent {
-			row.window.setOutbox(o)
+			row.window.setOutbox(t, o)
 		} else {
 			o.clock = fake
 		}

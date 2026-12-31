@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -46,7 +47,7 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 			}
 			input := map[string]any{"body": "Are you there?", "mentions": []map[string]any{{"target": "session:s1"}}}
 			if tc.replyToS1 {
-				root := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				root := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 					"body": "Where should this go?", "actor": map[string]any{"kind": "session", "id": "s1"},
 				})
 				input["reply_to"] = apitest.DecodeMentionedComment(t, root).ID
@@ -164,13 +165,13 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
 	}
 	published := apitest.EventDeliveries(t, database, "comment.created", created.ID)
-	if len(published) != 1 || !slices.Contains(published[0].Destinations, contracts.RoleTopicPrefix+"planner") {
+	if len(published) != 1 || !slices.Contains(published[0].Destinations, subjectnamestest.RoleTopic("planner")) {
 		t.Fatalf("comment.created deliveries = %#v, want the one event's, the planner route among them", published)
 	}
 	before := apitest.CommentCreatedRow(t, database, created.ID)
 
 	route("role:implementer")
-	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+created.ID+"/deliveries", map[string]any{
+	retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/comments/"+created.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if retry.Code != http.StatusCreated {
@@ -184,7 +185,8 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 
 	publisher := &apitest.RecordingOutboxPublisher{}
 	runOutboxUntilSettled(t, deps, publisher, issue.Key)
-	if topics := publisher.TopicsAbout(t, created.ID); slices.Contains(topics, contracts.RoleTopicPrefix+"implementer") {
+	newRoute := contracts.TopicForms(contracts.RoleTopicPrefix + "implementer")
+	if topics := publisher.TopicsAbout(t, created.ID); slices.ContainsFunc(topics, func(topic string) bool { return slices.Contains(newRoute, topic) }) {
 		t.Fatalf("the outbox published %#v about the comment once its retry failed, want nothing to the new route", topics)
 	}
 	after := apitest.CommentCreatedRow(t, database, created.ID)

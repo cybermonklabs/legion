@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -67,6 +68,7 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
+	facts.LetRowsDiffer(t, writes.database.Pool)
 	left := seedPreStoreFollowers(t, writes)
 	seedCopiesOnDispatchsForm(t, writes.database, left)
 
@@ -118,6 +120,7 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 func requireTheSessionBatchLockOrder(t *testing.T) {
 	writes := newAddressingWrites(t)
 	database := writes.database
+	facts.LetRowsDiffer(t, database.Pool)
 	seedPreStoreFollowers(t, writes)
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
 		store.IssueOwner("CENS-1"))

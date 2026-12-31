@@ -4,18 +4,20 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) InSettingsRead(ctx context.Context, settings string, read func(tx pgx.Tx) error) error {
-	tx, err := s.Begin(ctx)
+	return s.InSettingsReadWith(ctx, pgx.TxOptions{}, settings, read)
+}
+
+func (s *Server) InSettingsReadWith(ctx context.Context, options pgx.TxOptions, settings string, read func(tx pgx.Tx) error) error {
+	tx, err := s.beginWith(ctx, options)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		rollback, cancelRollback := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-		defer cancelRollback()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, settings); err != nil {
 		return err
 	}

@@ -55,7 +55,7 @@ func (s *pathStand) requireCounted(t *testing.T, what string, before, want map[s
 func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
-		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row"}
+		"path no_answer", "path bad_row", "project_list no_answer", "label_key no_answer", "label_key no_row", "label_key bad_row", "end no_answer"}
 	want := map[string]float64{"path no_answer": s.unreadPaths(t)}
 	counts := s.reads(t)
 	for _, pair := range failed {
@@ -339,9 +339,13 @@ func TestADispatchThatDoesNotAnswerIsNoFailedReadOfADatabase(t *testing.T) {
 	s.start(t, settings)
 	kept := connectTo(t, s.databaseURL)
 	for _, table := range []string{"person_standing", "person_member_kind"} {
-		if forgotten, err := kept.Exec(t.Context(), `delete from `+table); err != nil || forgotten.RowsAffected() == 0 {
-			t.Fatalf("%s forgot %d of Dispatch's answers (%v), want the person's, since a kept one lets the session in", table, forgotten.RowsAffected(), err)
-		}
+		testwait.Eventually(t, table+" to forget Dispatch's answer about the person, since a kept one lets the session in", func() bool {
+			forgotten, err := kept.Exec(t.Context(), `delete from `+table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return forgotten.RowsAffected() > 0
+		})
 	}
 	dispatch.SetStall(time.Minute)
 	asked, counted := dispatch.Calls(), s.reads(t)

@@ -19,7 +19,7 @@ func TestTheListenerDurableHandlesStoredHeaders(t *testing.T) {
 	t.Parallel()
 	const machine = "example-reader"
 	consumer := bus.ListenerDurable(machine)
-	addressedtest.Reader(t, natsgrant.Listener(machine), consumer, func(client *bus.Client, handler nats.MsgHandler) (func(), error) {
+	addressedtest.Reader(t, natsgrant.Listener(machine, storeWords), consumer, func(client *bus.Client, handler nats.MsgHandler) (func(), error) {
 		receiver := newDurableReceiver(durableReceiverOptions{
 			client:    client,
 			consumer:  consumer,

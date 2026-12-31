@@ -1,0 +1,21 @@
+# proxy-git-403-of-no-rate-evidence-names-a-class: a 403 github.com gives with no rate evidence, a
+# permission's in git's own text among them, names class unclassified on its call line, so a reader
+# counting refusals by class counts a refused permission as a refusal of a rate.
+# must fail: TestAGitHost403NamesARateClassOnlyOnItsRateEvidence
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/githubrate/gitanswer.go
++++ b/packages/envoy/githubrate/gitanswer.go
+@@ -30,10 +30,8 @@
+ }
+ 
+ func gitKind(status int, header http.Header, body ruleBody) LimitKind {
+-	if kind := ruleKind(status, header, body); kind != UnclassifiedLimit {
+-		return kind
+-	}
+-	return NoLimit
++	// MUTANT: a 403 of github.com that names no limit is an unclassified refusal.
++	return ruleKind(status, header, body)
+ }
+ 
+ func parseGitBody(body []byte) ruleBody {

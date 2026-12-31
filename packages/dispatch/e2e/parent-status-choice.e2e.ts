@@ -337,8 +337,11 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     await straySelect.check();
     await pickFromList(epicPick, closing.title);
     await patchIssue(closing.key, { parent: roadmap.key });
+    const closingRow = page.getByRole("checkbox", { name: `Select ${closing.key}`, exact: true });
+    await expect(closingRow, "the epic's row is in the table").toBeVisible();
     await patchIssue(closing.key, { status: "done" });
     await patchIssue(roadmap.key, { status: "done" });
+    await expect(closingRow, "the page has the epic's close").toHaveCount(0);
     await epicPick.click();
     await expect(page.getByRole("option", { name: closing.title })).toHaveCount(0);
     await page.keyboard.press("Escape");

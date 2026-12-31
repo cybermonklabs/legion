@@ -67,7 +67,7 @@ func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testi
 		}
 		answered = stored.Markdown
 		ledger := ledgerFrom(ctx)
-		_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{reuseAgent}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
+		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{reuseAgent}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("an upload an install overtook answered %v, want it taken", err)
@@ -94,7 +94,7 @@ func TestASeedsVersionQueuedAfterATighteningInstallKeepsTheSeedsStamp(t *testing
 			t.Fatalf("install the schema whose callout holds paragraphs alone: %v", err)
 		}
 		ledger := ledgerFrom(ctx)
-		_, err = ledger.QueueVersion(ctx, id, stored.Markdown, []model.Actor{seeder}, nil, ledger.SchemaVersionOf(id, stored.Markdown))
+		_, err = ledger.QueueVersion(ctx, id, stored, []model.Actor{seeder}, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("the seed and its version answered %v, want them taken", err)
@@ -471,5 +471,41 @@ func TestAVersionAnInstallOvertookLeavesATokenThatAnEditTakes(t *testing.T) {
 				t.Errorf("an edit that names the token of an unchanged document answered %v, want it taken", err)
 			}
 		})
+	}
+}
+
+// An edit mints an id for each block that has none, new ones in each run of its step.
+//
+//nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
+func TestAnEditAnInstallOvertakesNamesTheBlockOfItsSecondRunOnTheCommentItOrphans(t *testing.T) {
+	useCalloutKindUncreatable(t)
+	service, id := newResidentReadService(t, calloutsDocument)
+	typeUnstampedBlock(t, newRoomPeer(t, service, id, 1, reuseAlice, nil), "Alpha, bravo.")
+	waitForLandedAppends(t, service, id)
+	placed := markOccurrence(t, service, id, uploadCommentID(0), "bravo", nil)
+	if placed.held != "" {
+		t.Fatalf("the paragraph just typed holds the id %q before the edit, want none", placed.held)
+	}
+	runs := 0
+	service.afterLiveChange = func() { runs++ }
+	installAtFirstWriteCheck(t, service)
+	if _, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: ", bravo"}}, reuseAgent, nil); err != nil {
+		t.Fatalf("the edit an install overtook answered %v, want it taken", err)
+	}
+	if runs != 2 {
+		t.Fatalf("the edit's step ran %d times, want once more after the install", runs)
+	}
+	var written string
+	pmdoc.Walk(liveTree(t, service, id), func(node *pmdoc.Node) bool {
+		if node.Type == "paragraph" && blockTextOf(node) == "Alpha." {
+			written = node.ID()
+		}
+		return true
+	})
+	if stored := loadAnchor(t, service, "comments", placed.id); !stored.Orphaned || written == "" {
+		t.Fatalf("after the edit the comment is orphaned %t and its paragraph holds the id %q, want an orphan and an id", stored.Orphaned, written)
+	}
+	if named := anchorBlockID(t, service, "comments", placed.id); named != written {
+		t.Errorf("the comment names the block %q, want %q, the paragraph the second run of the edit wrote", named, written)
 	}
 }

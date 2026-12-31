@@ -74,15 +74,20 @@ func newCIRigOn(t *testing.T, url string, registry *cievents.Registry, options c
 	if !options.noDurable {
 		r.makeDurable()
 	}
-	r.tuning = newCIIntakeTuning()
-	r.tuning.fetchWait, r.tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	r.tuning = shortCIIntakeWaits()
 	r.tuning.retryLaterDelay, r.tuning.failureBackoff = time.Second, 10*time.Millisecond
 	r.tuning.log = slog.New(slog.NewJSONHandler(r.logs, nil))
 	fetched := func(int) { r.fetches.Add(1) }
-	r.tuning.fetched.Store(&fetched)
+	setFetched(t, r.tuning, &fetched)
 	watched := func() { r.watches.Add(1) }
-	r.tuning.watched.Store(&watched)
+	setWatched(t, r.tuning, &watched)
 	return r
+}
+
+func shortCIIntakeWaits() *ciIntakeTuning {
+	tuning := newCIIntakeTuning()
+	tuning.fetchWait, tuning.bindEvery = 100*time.Millisecond, 50*time.Millisecond
+	return tuning
 }
 
 func (r *ciRig) makeStream() {
@@ -149,6 +154,16 @@ func (r *ciRig) makeDurable() {
 	}); err != nil {
 		r.t.Fatalf("make %s: %v", ciRigDurable, err)
 	}
+}
+
+func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
+	if met == nil {
+		met = metrics.New()
+	}
+	intake := newCILane(tuning, client, pool, leases, registry, testnatsstream.NotificationsStream, ciIntakeDurable, ciIntakeDurable)
+	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
+	intake.windowFailures = ciIntakeWindowFailures(met)
+	return intake
 }
 
 func (r *ciRig) start() (*CIIntake, func()) {
@@ -244,6 +259,14 @@ func (r *ciRig) publish(item contracts.Envelope) uint64 {
 		r.t.Fatalf("publish %s: %v", item.Topic, err)
 	}
 	return ack.Sequence
+}
+
+func (r *ciRig) awaitExpired(seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("message %d to expire", seq), func() (error, bool) {
+		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
 }
 
 func (r *ciRig) publishDelivery(kind, delivery, body string) uint64 {
@@ -606,6 +629,6 @@ func (r *ciRig) blockCommits(failWith error) (release func(), reached func() int
 		<-gate
 		return failWith
 	}
-	r.tuning.beforeCommit.Store(&hook)
+	setBeforeCommit(r.t, r.tuning, &hook)
 	return func() { once.Do(func() { close(gate) }) }, count.Load
 }

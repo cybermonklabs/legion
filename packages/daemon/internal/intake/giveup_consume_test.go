@@ -16,8 +16,9 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -34,6 +35,7 @@ var errAlwaysFails = errors.New("the handler always fails")
 func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := boundSpec(logs, 6, time.Second)
@@ -99,6 +101,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
+			recordCaptureIssue(t, raw, "CAPTURE-3")
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 3, time.Nanosecond)
@@ -150,8 +153,8 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	}
 }
 
-//nolint:paralleltest // its first delivery has to come before the stream's 3 s MaxAge deletes the message, a margin the load of tests beside it can eat.
 func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		stop bool
@@ -161,10 +164,12 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-			js := testnats.JetStream(t)
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
+			recordCaptureIssue(t, pool, "CAPTURE-3")
+			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
-			spec.NakDelay, spec.RetentionMargin = 2*time.Second, time.Second
+			clock := newSweepClock()
+			clock.ahead.Store(int64(subjectforms.NotificationRetention - defaultRetentionMargin))
+			spec.Clock, spec.NakDelay = clock, 2*time.Second
 			var calls atomic.Int32
 			entered := make(chan struct{}, 1)
 			handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
@@ -211,6 +216,7 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
+			recordCaptureIssue(t, pool, "CAPTURE-3")
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 			stop := startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -262,6 +268,7 @@ func waitEntered(t *testing.T, entered <-chan struct{}, what string) {
 func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-3")
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
@@ -281,7 +288,7 @@ func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	failing := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
 	behind := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	testwait.Eventually(t, "the Dispatch floor past the given-up event and the one behind it", func() bool {
-		position, err := consumers.DispatchPosition(context.Background(), 0)
+		position, err := consumers.DispatchPosition(context.Background(), NoBarrier())
 		return err == nil && position.AckFloorStream >= int64(behind.Sequence)
 	})
 	if given := waitGivenUp(t, pool, dispatchConsumerName(spec.Project), failing.Sequence); given.GiveUpReason != record.GiveUpBound {
@@ -305,6 +312,7 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 			defer cancel()
 			pool := migratedPool(t)
+			recordCaptureIssue(t, pool, "CAPTURE-3")
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 4, time.Nanosecond)
 			dispatch := dispatchConsumerName(spec.Project)

@@ -135,10 +135,9 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		for _, ref := range forTheTick {
 			awaitThisBuildsCure(t, builds, ref)
 		}
-		var ticks, steps []string
-		testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
-			len(forTheTick)), func() (withOutput[int], bool) {
-			ticks, steps = nil, nil
+		logged := testwait.Until(t, fmt.Sprintf("this build's block-index ticks (object_nodes=) and its decisions step's phase 1 (rows= of kind=artifact) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
+			len(forTheTick)), func() (withOutput[string], bool) {
+			var ticks, steps []string
 			written := 0
 			for _, line := range current.serverLines() {
 				var count string
@@ -156,10 +155,10 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 					written += nodes
 				}
 			}
-			return readWith(written, current.Output), written >= len(forTheTick)
-		})
-		t.Logf("this build's block-index ticks: %q", ticks)
-		t.Logf("this build's decisions step's document rows: %q", steps)
+			return readWith(fmt.Sprintf("%d node(s), by the block-index ticks %q and the decisions step's document rows %q", written, ticks, steps),
+				current.Output), written >= len(forTheTick)
+		}).read
+		t.Logf("this build logged %s", logged)
 	})
 }
 
@@ -229,22 +228,15 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 
 func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
 	t.Helper()
-	deadline := time.Now().Add(3*docs.BlockIndexReconcileInterval + 30*time.Second)
-	for {
+	const within = 3*docs.BlockIndexReconcileInterval + 30*time.Second
+	untilWithin(t, within, time.Second, fmt.Sprintf("the block-index tick's object pass or the decisions step's phase 1 to cure the node of %s, with no backfill run", ref), func() (string, bool) {
 		held := documentNodeState(t, builds, ref)
-		expired := time.Now().After(deadline)
-		if held == graphstore.StateLive || expired {
-			census := runTwoBuildStoreCensus(t, builds)
-			if held == graphstore.StateLive && len(incompleteLines(census)) == 0 {
-				return
-			}
-			if expired {
-				t.Fatalf("this build left the node of %s %s and the census naming %q after a wait of %s, with no backfill run: neither the block-index tick's object pass nor the decisions step's phase 1 cured it",
-					ref, held, incompleteLines(census), 3*docs.BlockIndexReconcileInterval+30*time.Second)
-			}
+		if held != graphstore.StateLive {
+			return "the node is " + held, false
 		}
-		time.Sleep(time.Second)
-	}
+		incomplete := incompleteLines(runTwoBuildStoreCensus(t, builds))
+		return fmt.Sprintf("the node is %s and the census names %q", held, incomplete), len(incomplete) == 0
+	})
 }
 
 func incompleteLinesNaming(census, ref string) []string {

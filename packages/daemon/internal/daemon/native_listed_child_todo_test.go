@@ -3,6 +3,10 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -47,7 +52,7 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +81,7 @@ func (r listedTodoRig) listed() {
 // todoEvent is the person's todo of the child, delivered to the issue worker as its own event.
 func (r listedTodoRig) todoEvent() {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2)); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the person's todo of %s: %v", writeChild, err)
 	}
 }
@@ -127,6 +132,269 @@ func TestAStoppedChildsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.
 			}
 		})
 	}
+}
+
+// TestAStoppedRootsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration is the root's case of the test
+// above, on the daemon's task path (newBacklogStopRig): a person's backlog stops the running root, the
+// person sets it back to todo and then retitles it. A listing that reads the root at todo past the
+// retitle, while the stop holds, then the owed admission pass that applies what the listing retained,
+// must leave the todo to its own event (listingHoldsStoppedTodo): had they taken the retitle's
+// revision, the todo's event would be outdated, and the root would stand done at its old generation
+// with no stop once the issue worker's custody write cleared it. The control takes the notifications
+// with no listing before them.
+func TestAStoppedRootsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		reads int
+	}{
+		{name: "control: the notifications with no listing before them"},
+		{name: "the listing reads the root at todo past the retitle first", reads: 1},
+		{name: "two listings read the root at todo past the retitle first", reads: 2},
+	} {
+		reads := tc.reads
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
+			for pass := range reads {
+				rig.pass(t)
+				if _, err := rig.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("root-todo-%d", pass), intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatalf("the admission pass after listing %d of %s: %v", pass+1, backlogStopRoot, err)
+				}
+				rig.settle(t)
+			}
+			rig.receive(t, todo)
+			rig.receive(t, retitle)
+			got := readIssue(t, rig.w.pool, backlogStopRoot)
+			if got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after its person's todo and a retitle, with %d listings before their notifications, stands at %s/%s, sequence %d, "+
+					"generation %d, stopped by %q; want it resumed once by its own todo, at generation %d with no stop",
+					backlogStopRoot, reads, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+type failingRootDispatch struct {
+	*backlogStopDispatch
+	todo int64
+
+	failMu        sync.Mutex
+	history, read int
+	failed        int
+}
+
+func (d *failingRootDispatch) fails(left *int) bool {
+	d.failMu.Lock()
+	defer d.failMu.Unlock()
+	if *left == 0 {
+		return false
+	}
+	*left--
+	d.failed++
+	return true
+}
+
+func (d *failingRootDispatch) failures() int {
+	d.failMu.Lock()
+	defer d.failMu.Unlock()
+	return d.failed
+}
+
+func (d *failingRootDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if key == backlogStopRoot && d.fails(&d.history) {
+		return nil, &dispatch.TransientError{Err: errors.New("the stand-in Dispatch does not answer the event log of " + key)}
+	}
+	return d.backlogStopDispatch.EventsAfter(ctx, key, after)
+}
+
+func (d *failingRootDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if key == backlogStopRoot && id == d.todo && d.fails(&d.read) {
+		return nil, false, &dispatch.TransientError{Err: fmt.Errorf("the stand-in Dispatch does not answer event %d of %s", id, key)}
+	}
+	return d.backlogStopDispatch.IssueEvent(ctx, key, id)
+}
+
+// TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
+// stopped root at its record and hands its person's todo to the issue worker as that event
+// (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
+// after it. A root stopped before it ever had a handout gets no todo from a snapshot reload:
+// recoverTaskRootReopen reads no history for it. So when the listing cannot read the root's event
+// log, the issue reconcile must decide the root again, and when the issue worker cannot read the
+// stored todo back, the same event must be offered again: each when the test runs the owed retry, as
+// runIssueReconciliation does once it is due, with no other listing. A root that had a handout resumes
+// the same way. The queue forgets the issue before the failed replay is kept, so the test waits until
+// the retry is owed, or has run already. One row holds the issue worker's warning about the failed
+// replay (pausingHandler) until the test has seen the queue forget the root with no replay kept, and
+// fails if that warning never comes. The root resumes once, and the late notifications change nothing.
+// The controls have no failed read.
+func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		history, read int
+		holdWarning   bool
+		handout       bool
+	}{
+		{name: "control: every read answers"},
+		{name: "the listing cannot read the root's event log", history: 1},
+		{name: "the issue worker cannot read the stored todo back", read: 1},
+		{name: "the issue worker cannot read the stored todo back and its warning is held", read: 1, holdWarning: true},
+		{name: "control: a root that had a handout, every read answers", handout: true},
+		{name: "a root that had a handout: the listing cannot read its event log", history: 1, handout: true},
+		{name: "a root that had a handout: the issue worker cannot read the stored todo back", read: 1, handout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			if tc.handout {
+				seedCatchUp(t, rig.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					return records.StartHandout(ctx, tx, backlogStopRoot)
+				})
+				if handed := readIssue(t, rig.w.pool, backlogStopRoot); handed == nil || handed.HandoutSeq == 0 {
+					t.Fatalf("premise: %s after its handout = %+v, want a handout recorded", backlogStopRoot, handed)
+				}
+			}
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
+			failing := &failingRootDispatch{backlogStopDispatch: rig.client, todo: 1000 + todo.Seq, history: tc.history, read: tc.read}
+			rig.w.dispatch = failing
+			release := func() {}
+			var reached chan struct{}
+			if tc.holdWarning {
+				reached = make(chan struct{})
+				held, once := make(chan struct{}), &sync.Once{}
+				release = func() { once.Do(func() { close(held) }) }
+				t.Cleanup(release)
+				rig.w.log = slog.New(&pausingHandler{Handler: rig.w.log.Handler(), msg: "could not replay an event a listing left to the issue worker",
+					reached: reached, release: held, once: &sync.Once{}})
+			}
+			rig.pass(t)
+			queue := rig.w.taskIssues
+			if tc.holdWarning {
+				select {
+				case <-reached:
+				case <-time.After(time.Minute):
+					t.Fatalf("the issue worker logged no failed replay of %s within a minute, so the row holds nothing", backlogStopRoot)
+				}
+				testwait.Eventually(t, "the queue to have forgotten "+backlogStopRoot+" with its failed replay not yet kept", func() bool {
+					queue.mu.Lock()
+					defer queue.mu.Unlock()
+					_, working := queue.issues[backlogStopRoot]
+					return !working && len(queue.retryReplays) == 0
+				})
+				release()
+			}
+			if tc.history+tc.read > 0 {
+				testwait.Eventually(t, "the failed read of "+backlogStopRoot+" to be owed to the paced retry, or retried already", func() bool {
+					if queue.owesRetry() || rig.w.owesIssueReconcile() {
+						return true
+					}
+					now := readIssue(t, rig.w.pool, backlogStopRoot)
+					return failing.failures() == tc.history+tc.read && now.StoppedBy == "" && now.Generation == stopped.Generation+1
+				})
+			}
+			for due := 0; queue.owesRetry() || rig.w.owesIssueReconcile(); due++ {
+				if due == 5 {
+					t.Fatalf("%s still owes a retry after %d paced retries", backlogStopRoot, due)
+				}
+				queue.retry(t.Context())
+				rig.w.reconcileOwed(t.Context())
+				rig.settle(t)
+			}
+			if got, want := failing.failures(), tc.history+tc.read; got != want {
+				t.Fatalf("premise: the stand-in Dispatch failed %d reads, want %d", got, want)
+			}
+			got := readIssue(t, rig.w.pool, backlogStopRoot)
+			if got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after a listing past its person's todo and a retitle, whose notifications never arrive, stands at %s/%s, sequence %d, "+
+					"generation %d, stopped by %q; want it resumed once by its own todo, at generation %d with no stop",
+					backlogStopRoot, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+			rig.receive(t, todo)
+			rig.receive(t, retitle)
+			if late := readIssue(t, rig.w.pool, backlogStopRoot); late.StoppedBy != "" || late.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after the late notifications stands at generation %d, stopped by %q; want generation %d with no stop",
+					backlogStopRoot, late.Generation, late.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+// TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent: xpRoot is the root of its own
+// tree and its record names a parent (ACME-2, newXPRig), so a listing takes it through the child
+// block of reconcileTaskAdmission, not the root block, which wants no parent on either side. A listing
+// that reads it at todo past a later edit, while the stop holds, must leave the person's todo to its
+// own event (listingHoldsStoppedTodo) and hand that event to the issue worker: the root resumes once,
+// at its next generation, re-admitted by that todo, before the notifications arrive, and the late
+// notifications change nothing. The control takes the notifications with no listing before them.
+func TestAStoppedRootWithAParentInItsRecordLeavesItsOwnTodoToItsOwnEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		listed bool
+	}{
+		{name: "control: the notifications with no listing before them"},
+		{name: "the listing reads the root at todo past a later edit first", listed: true},
+	} {
+		listed := tc.listed
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newXPRig(t, xpShape{})
+			r.stop(r.notice(), false)
+			todo := r.todo()
+			edit := r.update("retitled in Dispatch", "title")
+			edit.Lifecycle = false
+			resumedOnce := func(when string) {
+				t.Helper()
+				got := r.issue()
+				readmission := got.Readmitted()
+				if got.StoppedBy != "" || got.Generation != r.stopped.Generation+1 || readmission == nil || readmission.Seq != todo.Revision {
+					t.Fatalf("%s, a root with the parent %s in its record, %s, with its person's todo at %d and an edit at %d, stands at %s/%s, "+
+						"cursor %d, generation %d (stopped at %d), stopped by %q, re-admitted by %+v; want it resumed once by its own todo, at generation %d",
+						xpRoot, xpParent, when, todo.Revision, edit.Revision, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, r.stopped.Generation,
+						got.StoppedBy, readmission, r.stopped.Generation+1)
+				}
+			}
+			if listed {
+				summaries, err := r.board.ListIssues(t.Context(), "LEGION", nil)
+				if err != nil {
+					t.Fatalf("the listing of %s: %v", xpRoot, err)
+				}
+				if err := r.w.reconcileTaskAdmission(t.Context(), summaries, false); err != nil {
+					t.Fatalf("the listing of %s at %d: %v", xpRoot, edit.Revision, err)
+				}
+				r.settle()
+				r.pass()
+				resumedOnce("after a listing past both and before their notifications")
+			}
+			r.read(todo)
+			r.read(edit)
+			resumedOnce("after the notifications")
+		})
+	}
+}
+
+func (r *xpRig) update(title string, changed ...string) intake.IssueHint {
+	return r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": title, "status": "todo", "rank": "Y",
+		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": changed, "parent": xpParent})
+}
+
+func (r *xpRig) settle() {
+	r.t.Helper()
+	(&gcRig{t: r.t, queue: r.queue}).settle()
 }
 
 // lostTodoReadDispatch serves the child's event log, but Dispatch cannot read its stored todo back
@@ -214,5 +482,49 @@ func TestAStoppedChildsOwnTodoWhoseStreamEventIsLostResumesFromTheListingOnce(t 
 				t.Errorf("the resumed %s still owes a read at %d", writeChild, owed)
 			}
 		})
+	}
+}
+
+func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}
+	closed := json.RawMessage(fmt.Sprintf(`{"id":2,"seq":2,"type":"issue.closed","issue_key":%q,"created_at":%q,"actor":{"kind":%q,"id":%q},`+
+		`"payload":{"key":%q,"parent":%q,"status":"done","closed_at":%q,"close":{"disposition":"verified","request_id":"a45df778-7cbd-44bf-88a8-904d3f019d26"}}}`,
+		writeChild, at.Format(time.RFC3339), daemon.Kind, daemon.ID, writeChild, writeRoot, at.Format(time.RFC3339)))
+	w, client, _ := writeBoard(t, record.DoneStatus, 2, []json.RawMessage{closed}, nil)
+	under := writeRoot
+	client.issues = map[string]dispatch.Issue{writeChild: {Key: writeChild, Project: "CAPTURE", Title: writeChild, Status: record.DoneStatus,
+		Rank: "B", Parent: &under, ResolvedRepo: "acme/widgets", LastSeq: 2}}
+	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Status: record.DoneStatus, Revision: 2,
+		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"},
+		People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: record.DoneStatus, IssueRevision: 2,
+			Changed: &dispatch.WorkflowPeopleSource{EventID: 2, Sequence: 2, At: at, Actor: daemon}}}}
+	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	queue.life, queue.lifecycleHandlers = life, admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	w.taskIssues, w.life = queue, life
+	for _, read := range []string{"the first read after the lost close", "a second read"} {
+		if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: writeChild, Revision: 2}); err != nil {
+			t.Fatalf("%s of %s: %v", read, writeChild, err)
+		}
+		got := readIssue(t, w.pool, writeChild)
+		applied, err := store.ReadOnly(t.Context(), w.pool, "count the applied close", func(ctx context.Context, tx pgx.Tx) (int, error) {
+			var n int
+			err := tx.QueryRow(ctx, `select count(*) from processed_events where source = 'dispatch'`).Scan(&n)
+			return n, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Phase != phase.Done || got.Status != record.DoneStatus || got.LastDispatchSeq != 2 || got.Generation != 2 || applied != 1 {
+			t.Fatalf("after %s %s stands at %s/%s, sequence %d, generation %d, its close applied %d times: want it closed once at its verified close (sequence 2)",
+				read, writeChild, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, applied)
+		}
 	}
 }

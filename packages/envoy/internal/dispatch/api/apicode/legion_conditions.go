@@ -6,13 +6,20 @@ var (
 	RunReportCallerWrong    = Condition{"caller is not the issue daemon or the launch's worker as required"}
 	RunReportAbsent         = Condition{"run, launch binding, or report receipt missing"}
 	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
-	RunReportPullUnproved   = Condition{"Dispatch cannot confirm the original repository and pull request IDs yet"}
+	RunReportPullUnproved   = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
 	TaskTextAbsent          = Condition{"the launch has no saved task text"}
 	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
 	WorkflowWaitAbsent      = Condition{"this issue does not hold the wait"}
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
 	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
 	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
+)
+
+// The conditions of the plan version an issue's workflow selected, which a close, a check read and
+// an approval each read.
+var (
+	SelectedPlanVersionMissing = Condition{"the selected plan version has no row"}
+	SelectedPlanMalformed      = Condition{"the selected plan version is no valid document"}
 )
 
 var (

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -89,8 +90,10 @@ func TestAWalkThatFallsBehindTheFrontWarnsNoSessionThatLostNothing(t *testing.T)
 	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(recordCostBehind) } })
 	behind := 0
 	for cycle, message := range messages {
+		now := time.Now().Add(walkedAge + time.Duration(cycle)*presenceInterval)
+		rig.setClock(now)
 		budget, cancel := fake.WithTimeout(ctx, expiryWalkBudget)
-		err := rig.walkAt(budget, time.Now().Add(walkedAge+time.Duration(cycle)*presenceInterval))
+		err := rig.walkAt(budget, now)
 		cancel()
 		place := rig.readPlace(t)
 		t.Logf("cycle %d left the place at %+v (%v)", cycle+1, place, err)
@@ -278,7 +281,7 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 			rig.store(t, rig.inbox())
 			frame := standIn.receive(t, 1)[0]
 			if told {
-				rig.awaitReport(t)
+				rig.awaitReport(t, 1)
 				rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
 			} else {
 				requireFrameWithoutGap(t, frame)
@@ -297,6 +300,41 @@ func TestEachRuleOfTheStreamsFrontLeavesMailTheWalkHasSeenToIt(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestANoticeThatComesBeforeItsRecordIsReadOnceTheRecordHoldsIt(t *testing.T) {
+	t.Parallel()
+	probe, reads := &bucketWriteProbe{}, &knownLeaderReads{}
+	rig := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
+	rig.join(t, expirySession)
+	rig.requireNoLoss(t, "before any mail left", expiryReturn{})
+	gone := rig.storeBeside(t)
+	if err := rig.harness.client.JS().DeleteMsg(bus.Stream, gone); err != nil {
+		t.Fatalf("remove the message at %d from the stream's front: %v", gone, err)
+	}
+	reads.open(t, rig.url)
+	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now, session.WithKnownSessionBucketWrap(reads.wrap))
+	written := make(chan struct{})
+	write := sync.OnceFunc(func() { close(written) })
+	t.Cleanup(write)
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				<-written
+			}
+			return nil
+		}
+	})
+	standIn := rig.attach(t, answerReceived)
+	rig.store(t, rig.inbox())
+	frame := standIn.receive(t, 1)[0]
+	reads.arm(rig.sessionID, func(_ context.Context, read int) error {
+		if read > 1 {
+			write()
+		}
+		return nil
+	}, nil)
+	rig.requireFrameNames(t, frame, rig.frontKey(t, gone))
 }
 
 func TestAPlacePastTheStreamsEndIsTakenAgainAtTheFront(t *testing.T) {
@@ -338,6 +376,7 @@ func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			server, url := testnats.Start(t)
+			url = timedURL(t, url)
 			relay := newRelayRigUnownedOn(t, relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld)), url, relayPauseFirst, relayPauseMax)
 			fake := clocktest.New(time.Now())
 			relay.relays.clock = fake
@@ -403,17 +442,26 @@ func TestTheFrontsAgeIsServedWhereTheServerCannotLoadItsMessage(t *testing.T) {
 
 func TestTheListenerSaysHowItKnowsOfALossThatItTells(t *testing.T) {
 	t.Parallel()
+	loseOne := func(t *testing.T, rig *expiryRig) uint64 {
+		t.Helper()
+		lost := rig.store(t, rig.inbox())
+		rig.pass(t, walkedAge)
+		rig.ageOut(t, lost)
+		return lost
+	}
 	for _, row := range []struct {
-		knownBy string
-		lose    func(t *testing.T, rig *expiryRig) uint64
+		name, knownBy string
+		framed        bool
+		lose          func(t *testing.T, rig *expiryRig) uint64
 	}{
-		{"message", func(t *testing.T, rig *expiryRig) uint64 {
-			lost := rig.store(t, rig.inbox())
-			rig.pass(t, walkedAge)
-			rig.ageOut(t, lost)
-			return lost
+		{"a message by an answer", "message", false, loseOne},
+		{"a message by a frame", "message", true, func(t *testing.T, rig *expiryRig) uint64 {
+			t.Helper()
+			rig.requireNoLoss(t, "at the first registration", expiryReturn{resume: &rig.resume})
+			return loseOne(t, rig)
 		}},
-		{"front", func(t *testing.T, rig *expiryRig) uint64 {
+		{"the front by an answer", "front", false, func(t *testing.T, rig *expiryRig) uint64 {
+			t.Helper()
 			first, next := rig.store(t, rig.inbox()), rig.store(t, rig.inbox())
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, next)
@@ -422,16 +470,32 @@ func TestTheListenerSaysHowItKnowsOfALossThatItTells(t *testing.T) {
 			return next
 		}},
 	} {
-		t.Run(row.knownBy, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newExpiryRig(t)
 			lost := row.lose(t, rig)
+			if row.framed {
+				rig.requireFrameNames(t, rig.awaitNoticeFrame(t, rig.attach(t, answerDone)), rig.lossKeys(t, lost)...)
+			}
 			for range 2 {
 				rig.requireLoss(t, "after the loss", expiryReturn{}, lost)
+			}
+			info, err := rig.consumers.Info(testwait.Context(t), rig.sessionID)
+			if err != nil {
+				t.Fatalf("read the session's consumer: %v", err)
+			}
+			numbers := map[string]uint64{"stream_seq": 0, "stream_first_seq": lost + 1, "consumer_start": info.Config.OptStartSeq}
+			if row.knownBy == "message" {
+				numbers["stream_seq"] = lost
 			}
 			lines := linesIn(rig.harness.logs.String(), "listener tells a session of missing messages", map[string]any{"level": "INFO", "session_id": rig.sessionID})
 			if len(lines) != 1 || lines[0]["known_by"] != row.knownBy {
 				t.Fatalf("the listener logged %v for a loss that it told twice under one key, want one line with known_by %q", lines, row.knownBy)
+			}
+			for field, want := range numbers {
+				if got := lines[0][field]; got != float64(want) {
+					t.Errorf("the line's %s is %v, want %d", field, got, want)
+				}
 			}
 		})
 	}

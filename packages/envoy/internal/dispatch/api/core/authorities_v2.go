@@ -16,16 +16,18 @@ var sessionAddressingType = reflect.TypeFor[routing.SessionAddressing]()
 
 func BodyTypes(body RequestBodyForAPI) []reflect.Type {
 	var types []reflect.Type
-	for _, value := range append(slices.Collect(maps.Values(body.Arms)), body.Type) {
-		if value != nil {
-			types = append(types, reflect.TypeOf(value))
+	for _, typ := range append(slices.Collect(maps.Values(body.Arms)), reflect.TypeOf(body.Type)) {
+		if typ != nil {
+			types = append(types, typ)
 		}
 	}
 	return types
 }
 
 func AddressesSessions(body RequestBodyForAPI) bool {
-	return slices.ContainsFunc(BodyTypes(body), func(typ reflect.Type) bool { return reflect.PointerTo(typ).Implements(sessionAddressingType) })
+	return slices.ContainsFunc(BodyTypes(body), func(typ reflect.Type) bool {
+		return typ.Implements(sessionAddressingType) || reflect.PointerTo(typ).Implements(sessionAddressingType)
+	})
 }
 
 func MemberValue(raw json.RawMessage) string {

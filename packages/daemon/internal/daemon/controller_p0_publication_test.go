@@ -100,7 +100,7 @@ func TestDefaultControllerPublicationLetsTheControllerReopenButNotSetP0(t *testi
 	}
 	pool := isolatedOutboxPool(t)
 	registerProjectControllerAs(t, pool.Config().ConnString(), project, session)
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	runner := newOutbox(pool, record.NewStore(), client, nil, nil, nil, nil, nil, tellCoreNothing, refuseCorePoint, time.Now, nil,
 		"pub", project, t.TempDir(), "", nil, nil, false, quietLogger())
 	runner.putProjectController, runner.controllerP0 = client.PutProjectController, cfg.ControllerP0

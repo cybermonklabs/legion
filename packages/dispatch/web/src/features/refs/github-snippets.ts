@@ -1,4 +1,5 @@
 import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
 
@@ -25,7 +26,6 @@ export interface GitHubLineLink {
 }
 
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-const COMMIT = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;
 
 function nameOf(segment: string): string | undefined {
@@ -195,6 +195,7 @@ export function gitHubSnippetFigure(
   figure.dataset.githubSnippet = "";
   figure.className = `my-3 overflow-hidden rounded-lg border ${borderDefault}`;
   const caption = document.createElement("figcaption");
+  // biome-ignore lint/plugin/literal-style: a header without a reviewed design keeps its spacing (INFRA-8370 R3)
   caption.className = `px-3 py-1.5 text-xs ${surfaceMutedBg}`;
   const anchor = document.createElement("a");
   anchor.href = href;
@@ -346,7 +347,9 @@ function startSnippet(drawing: SnippetDraw): void {
             metadata !== undefined &&
             Date.now() < metadata.deadline &&
             !invalidated;
-          const atACommit = COMMIT.test(link.blob.slice(0, link.blob.indexOf("/")));
+          const atACommit = COMMIT_ID_PATTERN.test(
+            link.blob.slice(0, link.blob.indexOf("/")).toLowerCase()
+          );
           const deadline =
             snippet === null
               ? requestStart + BRANCH_ANSWER_MS

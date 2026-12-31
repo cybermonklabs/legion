@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While a project is private, an agent that reads its answers, or a conversation with `?session=`, under a personal token that lists the project is hidden from a full member who may not see the project, as after any other use of that token. A look at an agent that is known to act for another person changes nothing for that agent.
+time: 2026-12-31T06:00:00Z
+custom:
+  Issue: INFRA-10021

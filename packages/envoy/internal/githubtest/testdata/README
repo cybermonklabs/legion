@@ -39,3 +39,10 @@ closed-pull-request.json: `gh api repos/cybermonklabs/legion/pulls/6758` on 2026
 comments-page.json: `gh api 'repos/cybermonklabs/legion/issues/59/comments?since=2026-02-25T00:00:00Z&per_page=2'` on 2026-12-02T05:19:35Z.
 issue-comment.json: `gh api repos/cybermonklabs/legion/issues/comments/3962233679` on 2026-12-02T05:19:35Z.
 rate-limit.headers: `gh api -i rate_limit` on 2026-12-02T05:17:36Z, retaining the success response headers with a neutral request ID and no body.
+
+These are captures of GitHub's answers to calls it refuses, taken on 2026-12-04 with their status line written as HTTP/2.0, which Go's reader takes.
+The caller's address in the rate limit is a documentation address, and the repository in the GraphQL error does not exist.
+refused-token-mint-401.txt: `POST /app/installations/{id}/access_tokens` with an App JWT that GitHub does not accept.
+refused-search-rate-limit-403.txt: an unauthenticated `GET /search/repositories` past its limit of 10 a minute.
+graphql-error-200.txt: a GraphQL query of a repository that does not exist, which GitHub answers 200 with an error.
+plain-text-200.txt: `GET /zen`, which GitHub answers with plain text.

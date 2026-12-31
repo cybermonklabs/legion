@@ -41,6 +41,26 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
+	t.Helper()
+	parts := strings.Split(after, ":")
+	if len(parts) != 4 || parts[0] != "a1" || len(parts[1]) != 32 || strings.Trim(parts[1], "0123456789abcdef") != "" {
+		t.Fatalf("after %s the entry of %s holds admission token %q: want an authority-bound token with a 128-bit lower-hex nonce", what, sessionID, after)
+	}
+	for _, digest := range parts[2:] {
+		if len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+			t.Fatalf("after %s the entry of %s holds malformed admission authority %q", what, sessionID, digest)
+		}
+	}
+	beforeNonce := before
+	if prior := strings.Split(before, ":"); len(prior) == 4 && prior[0] == "a1" {
+		beforeNonce = prior[1]
+	}
+	if parts[1] == beforeNonce {
+		t.Errorf("after %s the entry of %s reused its admission nonce", what, sessionID)
+	}
+}
+
 type fakeStreamInfo struct {
 	info           *nats.StreamInfo
 	err            error
@@ -93,7 +113,7 @@ func TestSendHandler_StampsSenderAndReturnsRecipient(t *testing.T) {
 		t.Fatalf("register source session: %v", err)
 	}
 
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 	message := strings.Repeat("a", 161) + "\n\nsecond paragraph\n\nthird paragraph"
 	requestBody, err := json.Marshal(map[string]interface{}{
 		"source_session": "ses_source",
@@ -733,11 +753,13 @@ func trailingListenersOn(t *testing.T, sessionClock *clocktest.Fake, clientOptio
 		if err != nil {
 			t.Fatalf("open the %s's interest registry: %v", name, err)
 		}
+		t.Cleanup(registry.StopWatch)
 		waitForRegistry(t, registry)
 		sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
 		if err != nil {
 			t.Fatalf("open the %s's session registry: %v", name, err)
 		}
+		t.Cleanup(sessions.StopWatch)
 		waitForSessions(t, sessions)
 		agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
 		if err != nil {
@@ -770,6 +792,8 @@ func roleClaimLiveWindow(d *listenerDeps) time.Duration {
 	return live
 }
 
+const registrationStampLead = time.Second
+
 func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration) {
 	t.Helper()
 	roles, err := d.client.JS().KeyValue(bus.RoleClaimBucket)
@@ -784,7 +808,7 @@ func ageRoleClaim(t *testing.T, d *listenerDeps, role string, age time.Duration)
 	if err != nil {
 		t.Fatalf("decode %s's claim: %v", role, err)
 	}
-	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - age.Milliseconds()
+	aged := min(time.Now().UnixMilli(), claim.LastAnsweredAt()) - (age + registrationStampLead).Milliseconds()
 	claim.ClaimedAt, claim.RenewedAt = aged, aged
 	if d.registry.ClaimRenewedWithin(claim, age) {
 		t.Fatalf("%s's claim, aged to %d, still reads renewed within %s on its registry's clock: it was stamped ahead of that clock", role, aged, age)
@@ -1151,6 +1175,7 @@ func TestARoleHolderWhoseSessionCannotBeReadKeepsItsClaim(t *testing.T) {
 		if claimant.sessions, err = session.OpenSessionRegistry(t.Context(), harness.client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(harness.sessionClock.Now)); err != nil {
 			t.Fatalf("open the claimant's session registry: %v", err)
 		}
+		t.Cleanup(claimant.sessions.StopWatch)
 		harness.sessions.StopWatch()
 		claimRole(t, claimant, "ses_holder", "unread")
 		awaitKeptHandoversIdle(t, &harness.config, "unread")
@@ -1356,6 +1381,7 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open first role registry: %v", err)
 	}
+	t.Cleanup(firstRegistry.StopWatch)
 	firstSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn,
 		session.WithSessionReplicas(1),
 		session.WithSessionTTL(sessionTTL),
@@ -1363,6 +1389,7 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open first session registry: %v", err)
 	}
+	t.Cleanup(firstSessions.StopWatch)
 	if err := firstSessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register role holder: %v", err)
 	}
@@ -1395,10 +1422,12 @@ func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore role registry: %v", err)
 	}
+	t.Cleanup(restoredRegistry.StopWatch)
 	restoredSessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(sessionClock.Now))
 	if err != nil {
 		t.Fatalf("restore session registry: %v", err)
 	}
+	t.Cleanup(restoredSessions.StopWatch)
 	waitForSessions(t, restoredSessions)
 	restoredState := &listenerDeps{client: client, registry: restoredRegistry, sessions: restoredSessions}
 	get := func() *httptest.ResponseRecorder {
@@ -1927,9 +1956,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 		if err := json.Unmarshal(stored.Value(), &admitted); err != nil {
 			t.Fatalf("decode the admitted registration: %v", err)
 		}
-		if len(admitted.Token) != 32 || strings.Trim(admitted.Token, "0123456789abcdef") != "" {
-			t.Fatal("an admitted registration must store a random 128-bit lower-hex activity token")
-		}
+		requireNewAdmissionToken(t, "ses_steady", "", admitted.Token, "registration")
 		if seenAdmissions[admitted.Token] {
 			t.Fatal("a heartbeat reused an earlier admission's activity token")
 		}
@@ -2169,6 +2196,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open interest registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	routeClient, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open session registry connection: %v", err)
@@ -2178,6 +2206,7 @@ func TestSubscribeHandlerFailsWhenSessionRegistryPutFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	routeClient.Close()
 
 	state := onStillClock(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}, clocktest.New(time.Now()))
@@ -2210,7 +2239,7 @@ func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()
 	status := writeNATSError(recorder, fmt.Errorf("merge topics into %s's interest record: %w after %d attempts",
-		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record")
+		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record", "")
 	if status != http.StatusServiceUnavailable || recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("writeNATSError answered %d (recorder %d), want 503: a write that gave up is retryable",
 			status, recorder.Code)
@@ -2476,7 +2505,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	}`), &placed); err != nil {
 		t.Fatalf("decode the registration that names a pane: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, session.TokenProjects{}, false, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names a pane: %v", err)
 	}
 
@@ -2484,7 +2513,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	if err := json.Unmarshal([]byte(`{"session_id":"ses_moved"}`), &left); err != nil {
 		t.Fatalf("decode the registration that names none: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, session.TokenProjects{}, false, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names none: %v", err)
 	}
 
@@ -2504,7 +2533,7 @@ func TestSendHandler_StampsInterestSenderWithoutSessionEntry(t *testing.T) {
 		"ses_source": nil,
 	}, []string{"ses_target"})
 	claimRoles(t, registry, "ses_source", "reviewer", "maintainer")
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(`{
@@ -2566,6 +2595,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 			if err != nil {
 				t.Fatalf("open the writing listener's registry: %v", err)
 			}
+			t.Cleanup(writer.StopWatch)
 			if _, err := writer.Upsert(store.Interest{
 				SessionID: sender, MachineID: "test-machine", Dir: "/test/" + sender,
 			}, []string{contracts.LegacyAgentSubject(sender)}); err != nil {
@@ -2580,7 +2610,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 					t.Fatalf("the listener's interest cache holds %s: the stamp could be read from the cache", sender)
 				}
 			}
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 			recorder := httptest.NewRecorder()
 			route.handler(state).ServeHTTP(recorder, postJSON(route.path, sendBody(route.body)))
@@ -2639,6 +2669,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 			if err != nil {
 				t.Fatalf("open the writing listener's session registry: %v", err)
 			}
+			t.Cleanup(writer.StopWatch)
 			for _, registration := range []struct {
 				sessionID string
 				title     string
@@ -2655,7 +2686,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 					t.Fatalf("the listener's session cache answers %s with %v: the title could be read from the cache", registration.sessionID, err)
 				}
 			}
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 			for _, want := range []struct {
 				sender string
@@ -2938,10 +2969,12 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(t.Context(), client.Conn, session.WithSessionReplicas(1), session.WithSessionClock(clocktest.New(time.Now()).Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.Put("ses_live", session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
 		t.Fatalf("register ses_live: %v", err)
 	}
@@ -2949,11 +2982,13 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open legion agent registry: %v", err)
 	}
+	var logged logtest.Buffer
 	mux := http.NewServeMux()
-	registerV1Routes(mux, withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: newLegionAgentRegistry(legionAgents)}), "test-machine", logging.New("test"))
+	registerV1Routes(mux, withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions, legionAgents: newLegionAgentRegistry(legionAgents)}), "test-machine", logging.NewWithWriter("test", &logged))
 
 	long := strings.Repeat("s", 5000)
 	longRole := strings.Repeat("r", 4100)
+	longest := strings.Repeat("s", 3<<20)
 	for _, tc := range []struct {
 		name, method, path, body string
 		want                     int
@@ -2961,12 +2996,16 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 		{"subscribe a long session id", http.MethodPost, "/v1/interests/subscribe", `{"session_id":"` + long + `","self_subscribed":true}`, http.StatusRequestEntityTooLarge},
 		{"subscribe a session id holding an empty token", http.MethodPost, "/v1/interests/subscribe", `{"session_id":"sess..x","self_subscribed":true}`, http.StatusBadRequest},
 		{"unsubscribe a long session id", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + long + `","topics":["notifications.agent.x"]}`, http.StatusRequestEntityTooLarge},
+		{"subscribe a session id that fills the body", http.MethodPost, "/v1/interests/subscribe", `{"session_id":"` + longest + `","self_subscribed":true}`, http.StatusRequestEntityTooLarge},
+		{"unsubscribe a session id that fills the body", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + longest + `","topics":["notifications.agent.x"]}`, http.StatusRequestEntityTooLarge},
+		{"unsubscribe a topic that fills the body", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + long + `","topics":["` + longest + `"]}`, http.StatusRequestEntityTooLarge},
+		{"unsubscribe topics that fill the body", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + long + `","topics":["x"` + strings.Repeat(`,"x"`, 1<<19) + `]}`, http.StatusRequestEntityTooLarge},
 		{"read a long session id's interests", http.MethodGet, "/v1/interests/" + long, "", http.StatusRequestEntityTooLarge},
 		{"remove a long session id's interests", http.MethodDelete, "/v1/interests/" + long, "", http.StatusRequestEntityTooLarge},
 		{"remove a long session id", http.MethodDelete, "/v1/sessions/" + long, "", http.StatusRequestEntityTooLarge},
 		{"read a long session id's entry", http.MethodGet, "/v1/registry/" + long, "", http.StatusRequestEntityTooLarge},
 		{"read a long role", http.MethodGet, "/v1/roles/" + long, "", http.StatusRequestEntityTooLarge},
-		{"claim a long role", http.MethodPost, "/v1/roles/set", `{"session_id":"ses_live","role":"` + longRole + `"}`, http.StatusRequestEntityTooLarge},
+		{"claim a long role", http.MethodPost, "/v1/roles/set", `{"session_id":"ses_live","role":"` + longRole + `"}`, http.StatusBadRequest},
 		{"publish to a long role", http.MethodPost, "/v1/messages/publish", `{"topic":"notifications.role.` + longRole + `","message":"hi"}`, http.StatusRequestEntityTooLarge},
 		{"subscribe a session id outside the key alphabet", http.MethodPost, "/v1/interests/subscribe", `{"session_id":"ses:bad","self_subscribed":true}`, http.StatusBadRequest},
 		{"unsubscribe a session id outside the key alphabet", http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"ses:bad","topics":["notifications.agent.x"]}`, http.StatusBadRequest},
@@ -2997,6 +3036,15 @@ func TestV1RoutesAnswerAKeyNATSWouldRefuseWith4xx(t *testing.T) {
 				t.Fatalf("the refusal left the connection %v (its round trip after the request: %v), want it connected", client.Conn.Status(), err)
 			}
 		})
+	}
+	lines := strings.Split(logged.String(), "\n")
+	for _, line := range lines {
+		if len(line) > 32<<10 {
+			t.Errorf("the log holds a line of %d bytes: %.200s", len(line), line)
+		}
+	}
+	if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, "… (3145728 bytes)") }) {
+		t.Error("no line of the log says that it left out most of a text of 3 MiB")
 	}
 }
 
@@ -3126,7 +3174,7 @@ func TestPublishHandlerRefusesAnUncapturedNotificationTopicByName(t *testing.T) 
 		publishHandler(state, logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/messages/publish", strings.NewReader(`{"topic":"`+topic+`","message":"hello"}`)))
 		return recorder
 	}
-	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy", bus.ExceptionTopicPrefix + "notifications.github.acme.widgets.pr.1"} {
+	for _, topic := range []string{"notifications.lxspec.probe.all", "notifications.teamx.deploy"} {
 		t.Run(topic, func(t *testing.T) {
 			probe, err := client.Conn.SubscribeSync(topic)
 			if err != nil {

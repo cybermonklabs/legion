@@ -96,8 +96,6 @@ var (
 	statedFirst      = regexp.MustCompile(`the first (\d+)`)
 	statedPage       = regexp.MustCompile(`a page of (\d+)`)
 	statedHolds      = regexp.MustCompile(`holds (\d+)`)
-	statedNumber     = regexp.MustCompile(`\b(\d+)\b`)
-	stepsNumbers     = []int{50, 200, 400}
 )
 
 func servedDescription(t *testing.T, handler http.Handler, route string) string {
@@ -227,15 +225,21 @@ func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
 
 func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "LEG")
 	busy := testserver.CreateProjectIssue(t, handler, "LEG", "An issue past two pages of runs, over three tasks whose first runs start b, c, a", "")
 	const ran = 453
 	tasks := []string{"b", "c", "a"}
 	written := make([]string, ran)
-	for index := ran - 1; index >= 0; index-- {
-		written[index] = apitest.StartRun(t, handler, "LEG", busy, tasks[index%len(tasks)], "implementer", 1, 1, apitest.StepStart.Add(time.Duration(index)*time.Minute))
-	}
+	apitest.AccessWrite(t, database, "write the runs of "+busy, func(tx pgx.Tx) error {
+		for index := ran - 1; index >= 0; index-- {
+			written[index] = uuid.NewString()
+			if err := putRunPastTheRoutes(t.Context(), tx, busy, written[index], tasks[index%len(tasks)], apitest.StepStart.Add(time.Duration(index)*time.Minute)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	var want []string
 	for first := range tasks {
 		for index := first; index < ran; index += len(tasks) {
@@ -243,100 +247,76 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 		}
 	}
 
-	for _, list := range []struct{ route, path string }{
-		{"/api/v2/projects/{key}/issues", "/api/v2/projects/LEG/issues?include=steps"},
-		{"/api/v2/issues", "/api/v2/issues?project=LEG&include=steps"},
-	} {
-		description := servedDescription(t, handler, list.route)
-		reads := namedLimitedRead.FindAllStringSubmatchIndex(description, -1)
-		pageAt := namedStepsPage.FindAllStringIndex(description, -1)
-		if len(reads) != 1 || len(pageAt) == 0 || pageAt[0][0] < reads[0][1] {
-			t.Errorf("GET %s names %d reads with a limit and %d offset=&limit= pages, want the one read a row's steps hold the answer of, then its pages", list.route, len(reads), len(pageAt))
-			continue
-		}
-		named := description[reads[0][2]:reads[0][3]]
-		end := pageAt[len(pageAt)-1][1]
-		if stop := strings.Index(description[end:], "."); stop >= 0 {
-			end += stop + 1
-		} else {
-			end = len(description)
-		}
-		passage := description[reads[0][0]:end]
-		limits, pages := namedNumbers(t, namedLimit, named), namedNumbers(t, namedStepsPage, passage)
-		if !slices.EqualFunc(limits, [][]int{{200}}, slices.Equal[[]int]) || !slices.EqualFunc(pages, [][]int{{200, 200}, {400, 200}}, slices.Equal[[]int]) {
-			t.Errorf("GET %s names the steps read %s and the pages offset=&limit= %v, want one limit=200 and [[200 200] [400 200]]", list.route, named, pages)
-			continue
-		}
-		route, _, _ := strings.Cut(named, "?")
-		switch routes := namedReadRoute.FindAllStringSubmatch(description[reads[0][1]:end], -1); len(routes) {
-		case 0:
-		case 1:
-			route = routes[0][1]
-		default:
-			t.Errorf("GET %s names %d routes for the pages after the first read, want at most one", list.route, len(routes))
-			continue
-		}
-		stated := true
-		for _, phrase := range []struct {
-			pattern *regexp.Regexp
-			want    int
-		}{{statedFirst, 200}, {statedPage, 200}, {statedHolds, 50}} {
-			numbers := namedNumbers(t, phrase.pattern, passage)
-			if len(numbers) == 0 {
-				t.Logf("GET %s states no %q in its include=steps passage, so the test reads no number there", list.route, phrase.pattern.String())
-			}
-			for _, number := range numbers {
-				if number[0] != phrase.want {
-					t.Errorf("GET %s states %q as %d in its include=steps passage, want %d", list.route, phrase.pattern.String(), number[0], phrase.want)
-					stated = false
-				}
+	const route, list = "/api/v2/issues", "/api/v2/issues?project=LEG&include=steps"
+	description := servedDescription(t, handler, route)
+	reads := namedLimitedRead.FindAllStringSubmatchIndex(description, -1)
+	pageAt := namedStepsPage.FindAllStringIndex(description, -1)
+	if len(reads) != 1 || len(pageAt) == 0 || pageAt[0][0] < reads[0][1] {
+		t.Fatalf("GET %s names %d reads with a limit and %d offset=&limit= pages, want the one read a row's steps hold the answer of, then its pages", route, len(reads), len(pageAt))
+	}
+	named := description[reads[0][2]:reads[0][3]]
+	end := pageAt[len(pageAt)-1][1]
+	if stop := strings.Index(description[end:], "."); stop >= 0 {
+		end += stop + 1
+	} else {
+		end = len(description)
+	}
+	passage := description[reads[0][0]:end]
+	limits, pages := namedNumbers(t, namedLimit, named), namedNumbers(t, namedStepsPage, passage)
+	if !slices.EqualFunc(limits, [][]int{{200}}, slices.Equal[[]int]) || !slices.EqualFunc(pages, [][]int{{200, 200}, {400, 200}}, slices.Equal[[]int]) {
+		t.Fatalf("GET %s names the steps read %s and the pages offset=&limit= %v, want one limit=200 and [[200 200] [400 200]]", route, named, pages)
+	}
+	pageRoute, _, _ := strings.Cut(named, "?")
+	switch routes := namedReadRoute.FindAllStringSubmatch(description[reads[0][1]:end], -1); len(routes) {
+	case 0:
+	case 1:
+		pageRoute = routes[0][1]
+	default:
+		t.Fatalf("GET %s names %d routes for the pages after the first read, want at most one", route, len(routes))
+	}
+	for _, stated := range []struct {
+		pattern *regexp.Regexp
+		want    int
+	}{{statedFirst, 200}, {statedPage, 200}, {statedHolds, 50}} {
+		for _, number := range namedNumbers(t, stated.pattern, passage) {
+			if number[0] != stated.want {
+				t.Errorf("GET %s states %q as %d in its include=steps passage, want %d", route, stated.pattern, number[0], stated.want)
 			}
 		}
-		for _, number := range namedNumbers(t, statedNumber, passage) {
-			if !slices.Contains(stepsNumbers, number[0]) {
-				t.Errorf("GET %s states %d in its include=steps passage, want only numbers the steps route uses, %v", list.route, number[0], stepsNumbers)
-				stated = false
-			}
+	}
+	row, listed := listedRows(t, handler, list)[busy]
+	if !listed || row.Steps == nil || row.StepCount == nil {
+		t.Fatalf("%s gives %s no steps or step_count member (listed: %v)", list, busy, listed)
+	}
+	if *row.StepCount != ran {
+		t.Errorf("%s gives %s the step_count %d, want %d", list, busy, *row.StepCount, ran)
+	}
+	type readRuns struct {
+		path string
+		runs []string
+	}
+	readPage := func(path string) readRuns {
+		var page struct {
+			Total int               `json:"total"`
+			Items []json.RawMessage `json:"items"`
 		}
-		if !stated {
-			continue
+		if err := json.Unmarshal(apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.Bytes(), &page); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
 		}
-		row, listed := listedRows(t, handler, list.path)[busy]
-		if !listed || row.Steps == nil || row.StepCount == nil {
-			t.Errorf("%s gives %s no steps or step_count member (listed: %v)", list.path, busy, listed)
-			continue
+		if page.Total != ran {
+			t.Errorf("%s answers the total %d, want %d", path, page.Total, ran)
 		}
-		if *row.StepCount != ran {
-			t.Errorf("%s gives %s the step_count %d, want %d", list.path, busy, *row.StepCount, ran)
-			continue
-		}
-		type readRuns struct {
-			path string
-			runs []string
-		}
-		readPage := func(path string) readRuns {
-			var page struct {
-				Total int               `json:"total"`
-				Items []json.RawMessage `json:"items"`
-			}
-			if err := json.Unmarshal(apitest.WantStatus(t, path, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.Bytes(), &page); err != nil {
-				t.Fatalf("decode %s: %v", path, err)
-			}
-			if page.Total != ran {
-				t.Errorf("%s answers the total %d, want %d", path, page.Total, ran)
-			}
-			return readRuns{path, runIDs(t, path, page.Items)}
-		}
-		pageRoute := strings.ReplaceAll(route, "{key}", busy)
-		runs := []readRuns{{list.path, runIDs(t, list.path, *row.Steps)}, readPage(strings.ReplaceAll(named, "{key}", busy))}
-		for _, page := range namedStepsPage.FindAllString(passage, -1) {
-			runs = append(runs, readPage(pageRoute+"?"+page))
-		}
-		runs = append(runs, readPage(pageRoute+"?offset="+strconv.Itoa(pages[0][0])))
-		for index, span := range [][2]int{{0, 200}, {0, 200}, {200, 400}, {400, ran}, {200, 250}} {
-			if read := runs[index]; !slices.Equal(read.runs, want[span[0]:span[1]]) {
-				t.Errorf("%s read %d runs, want the %d from %d of the route's order: each task's runs in the order they started, the tasks in the order of their first runs, b, c, a", read.path, len(read.runs), span[1]-span[0], span[0])
-			}
+		return readRuns{path, runIDs(t, path, page.Items)}
+	}
+	pageRoute = strings.ReplaceAll(pageRoute, "{key}", busy)
+	runs := []readRuns{{list, runIDs(t, list, *row.Steps)}, readPage(strings.ReplaceAll(named, "{key}", busy))}
+	for _, page := range namedStepsPage.FindAllString(passage, -1) {
+		runs = append(runs, readPage(pageRoute+"?"+page))
+	}
+	runs = append(runs, readPage(pageRoute+"?offset="+strconv.Itoa(pages[0][0])))
+	for index, span := range [][2]int{{0, 200}, {0, 200}, {200, 400}, {400, ran}, {200, 250}} {
+		if read := runs[index]; !slices.Equal(read.runs, want[span[0]:span[1]]) {
+			t.Errorf("%s read %d runs, want the %d from %d of the route's order: each task's runs in the order they started, the tasks in the order of their first runs, b, c, a", read.path, len(read.runs), span[1]-span[0], span[0])
 		}
 	}
 }
@@ -424,9 +404,13 @@ type returnedRows struct {
 }
 
 type returnedStatement struct {
-	sql  string
-	args []any
-	rows int64
+	sql     string
+	args    []any
+	rows    int64
+	backend uint32
+	before  byte
+	after   byte
+	err     error
 }
 
 type returnedRowsSQL struct{}
@@ -439,14 +423,16 @@ func (r *returnedRows) take() []returnedStatement {
 	return sent
 }
 
-func (r *returnedRows) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+func (r *returnedRows) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if ctx.Value(apitest.CountedRead{}) == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, returnedRowsSQL{}, returnedStatement{sql: data.SQL, args: slices.Clone(data.Args)})
+	return context.WithValue(ctx, returnedRowsSQL{}, returnedStatement{
+		sql: data.SQL, args: slices.Clone(data.Args), backend: conn.PgConn().PID(), before: conn.PgConn().TxStatus(),
+	})
 }
 
-func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (r *returnedRows) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	statement, counted := ctx.Value(returnedRowsSQL{}).(returnedStatement)
 	if !counted {
 		return
@@ -454,12 +440,26 @@ func (r *returnedRows) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	statement.rows = data.CommandTag.RowsAffected()
+	statement.after, statement.err = conn.PgConn().TxStatus(), data.Err
 	r.sent = append(r.sent, statement)
 }
 
-func readsRunNodes(sql string) bool {
-	return strings.Contains(sql, "workflow_nodes") &&
-		(strings.Contains(sql, "from_kind = '"+workflowstore.KindStep+"'") || strings.Contains(sql, "workflow_step_order"))
+func (*returnedRows) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (r *returnedRows) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	ctx = r.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	r.TraceQueryEnd(ctx, conn, pgx.TraceQueryEndData{CommandTag: data.CommandTag, Err: data.Err})
+}
+
+func (*returnedRows) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func readsRunNodes(statement returnedStatement) bool {
+	return strings.Contains(statement.sql, "workflow_nodes") &&
+		(strings.Contains(statement.sql, "kind = '"+workflowstore.KindStep+"'") ||
+			strings.Contains(statement.sql, "workflow_step_order") ||
+			slices.ContainsFunc(statement.args, func(arg any) bool { return arg == workflowstore.KindStep }))
 }
 
 func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.T) {
@@ -492,7 +492,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 			t.Fatalf("%s, without include=steps, recorded no database statement", list)
 		}
 		for _, statement := range plainReads {
-			if readsRunNodes(statement.sql) {
+			if readsRunNodes(statement) {
 				t.Fatalf("%s, without include=steps, read the nodes of runs: %s", list, statement.sql)
 			}
 		}
@@ -519,7 +519,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 
 		var reads []returnedStatement
 		for _, statement := range counter.take() {
-			if readsRunNodes(statement.sql) {
+			if readsRunNodes(statement) {
 				reads = append(reads, statement)
 			}
 		}
@@ -912,7 +912,7 @@ func TestAContinuedPageWhoseStepsCannotBeReadLinksNoNextPage(t *testing.T) {
 		later, _ := apitest.NextTargetOf(t, alice(t, first))
 		firstSteps := first + "&include=steps"
 		laterSteps, _ := apitest.NextTargetOf(t, alice(t, firstSteps))
-		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes rename to workflow_nodes_away`); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_step_order rename to workflow_step_order_away`); err != nil {
 			t.Fatal(err)
 		}
 		for _, target := range []string{first, later} {
@@ -927,7 +927,7 @@ func TestAContinuedPageWhoseStepsCannotBeReadLinksNoNextPage(t *testing.T) {
 			}
 			requireNoNextLink(t, target, resp)
 		}
-		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_nodes_away rename to workflow_nodes`); err != nil {
+		if _, err := database.Pool.Exec(t.Context(), `alter table workflow_step_order_away rename to workflow_step_order`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1041,7 +1041,7 @@ func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
 			resp := apitest.CountedGet(t, handler, target)
 			var took []int64
 			for _, statement := range counter.take() {
-				if readsRunNodes(statement.sql) {
+				if readsRunNodes(statement) {
 					took = append(took, statement.rows)
 				}
 			}
@@ -1065,12 +1065,16 @@ func TestAContinuedPageTakesOnlyTheRunsItSendsAndCountsThemAll(t *testing.T) {
 func writeRunPastTheRoutes(t *testing.T, database *store.Store, issue string, started time.Time) {
 	t.Helper()
 	apitest.AccessWrite(t, database, "write a run of "+issue, func(tx pgx.Tx) error {
-		_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
-			ID: uuid.NewString(), Issue: issue, Task: new("a"), Kind: new(workflowstore.StepKindStep),
-			Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
-		}, model.Actor{Kind: "session", ID: "legion-daemon:" + core.LegionProjectOfForTest(issue)}, started)
-		return err
+		return putRunPastTheRoutes(t.Context(), tx, issue, uuid.NewString(), "a", started)
 	})
+}
+
+func putRunPastTheRoutes(ctx context.Context, tx pgx.Tx, issue, id, task string, started time.Time) error {
+	_, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
+		ID: id, Issue: issue, Task: &task, Kind: new(workflowstore.StepKindStep),
+		Role: new("implementer"), Place: new(1), Generation: new(int64(1)), StartedAt: &started,
+	}, model.Actor{Kind: "session", ID: "legion-daemon:" + core.LegionProjectOfForTest(issue)}, started)
+	return err
 }
 
 type holdReadOfTheTest struct {

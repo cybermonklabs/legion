@@ -3,6 +3,8 @@
 package testserver
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -12,8 +14,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("misc", miscTourSteps) }
@@ -32,7 +37,17 @@ func miscTourSteps() []TourStep {
 		return func(*testing.T, *RouteTour) TourRequest { return TourRequest{Query: query, As: alice} }
 	}
 	window := func() (string, string) {
-		return time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+		return apitest.DriveClock(-time.Hour, time.RFC3339), apitest.DriveClock(time.Minute, time.RFC3339)
+	}
+	referencedBy := func(surface string, page url.Values) func(*testing.T, *RouteTour) TourRequest {
+		return func(t *testing.T, tour *RouteTour) TourRequest {
+			query := url.Values{
+				"to": {"dispatch://" + tour.Issue(t).Key}, "surface": {surface},
+				"kind": {"mentions,attached_to"}, "node_kind": {"artifact,block"},
+			}
+			maps.Copy(query, page)
+			return TourRequest{Query: query, As: alice}
+		}
 	}
 	return []TourStep{
 		{
@@ -59,9 +74,9 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
-			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
-				tour.AgentStream.SetHistory(apitest.PlannerSessionID, "probe", agentstream.Frame(apitest.AgentHistoryEmptyPage))
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK, Unowned: true,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				tour.Set(t, sidebyside.State{History: &sidebyside.History{Session: apitest.PlannerSessionID, Before: "probe", Frame: json.RawMessage(apitest.AgentHistoryEmptyPage)}})
 				return TourRequest{
 					Path: map[string]string{"session_id": apitest.PlannerSessionID}, Query: url.Values{"before": {"probe"}}, As: alice,
 				}
@@ -77,8 +92,8 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-tour-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
+				SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+					SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session},
@@ -97,8 +112,8 @@ func miscTourSteps() []TourStep {
 				answer.Session = "ses-unsub-report-" + uuid.NewString()[:8]
 				tour.BrokerSays(token, answer)
 				user := model.Actor{Kind: "user", ID: "alice"}
-				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, map[string]any{
-					"session_id": answer.Session, "by": user, "topics": []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
+				req := SeedUnsubscribeEvent(t, tour.Database, core.IssueOwnerForTest(issue.Key), "subscription.removed", user, model.SubscriptionRemovedEventPayload{
+					SessionID: answer.Session, By: user, Topics: []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")},
 				}, time.Time{})
 				return TourRequest{
 					Path: map[string]string{"session_id": answer.Session, "event_id": events.EnvelopeEventID(req.ID)},
@@ -123,6 +138,18 @@ func miscTourSteps() []TourStep {
 				issue := "dispatch://" + tour.Issue(t).Key
 				return TourRequest{Query: url.Values{"ref": {issue, "dispatch://NOPE-1"}}, As: alice}
 			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-rows", Status: http.StatusOK,
+			Setup: referencedBy("header", nil),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-rows", Name: "a page past the first on the new page", Status: http.StatusOK,
+			Setup: referencedBy("details", url.Values{"limit": {"1"}, "offset": {"1"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/reference-row-count", Status: http.StatusOK,
+			Setup: referencedBy("details", nil),
 		},
 		{
 			Method: http.MethodGet, Pattern: "/block-schema", Status: http.StatusOK,
@@ -173,7 +200,7 @@ func miscTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.searchRecord(t)
-				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				before := apitest.DriveClock(time.Minute, time.RFC3339Nano) + "," + uuid.NewString()
 				from, to := window()
 				return TourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
 			},
@@ -205,7 +232,7 @@ func miscTourSteps() []TourStep {
 				first, second := tour.Project(t), tour.Project(t)
 				lower := apitest.SeedLegionIssue(t, tour.Database, first, 1, "Issue lower on the board", "b", nil, "")
 				higher := apitest.SeedLegionIssue(t, tour.Database, second, 1, "Issue higher on the board", "a", nil, "")
-				return TourRequest{Body: api.DeliveryRankOrderRequestForTest{Issues: []string{lower, higher}}, As: alice}
+				return TourRequest{Body: issues.DeliveryRankOrderRequestForTest{Issues: []string{lower, higher}}, As: alice}
 			},
 		},
 		{
@@ -333,7 +360,7 @@ func miscTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/request-keys/{key}/received", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				key := ReceivingRequestKey(t, tour.Served, "tour-")
+				key := apitest.ReceivingRequestKey(t, tour.Set, "tour-")
 				return TourRequest{Path: map[string]string{"key": key}, As: alice}
 			},
 		},
@@ -400,7 +427,7 @@ func miscTourSteps() []TourStep {
 				token := "a-tour-roster-token-" + uuid.NewString()
 				answer := apitest.ReadOnlyToken(caller.Jkt)
 				answer.Service, answer.Session = apitest.TourExclusionService, apitest.TourExclusionService
-				tour.BrokerTokens.Says(token, answer)
+				tour.BrokerSays(token, answer)
 				return TourRequest{Path: map[string]string{"key": apitest.TourExclusionProject}, As: TourCaller{Token: token, Broker: caller}}
 			},
 			Missing: []TourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
@@ -410,13 +437,19 @@ func miscTourSteps() []TourStep {
 
 func (tour *RouteTour) goingRequest(t *testing.T) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/going-requests",
-		map[string]any{"words": "Where does the tour end?"}, "alice")
+	return tour.GoingRequestOf(t, TourPerson("alice"))
+}
+
+func (tour *RouteTour) GoingRequestOf(t *testing.T, asker TourCaller) string {
+	t.Helper()
+	created := tour.Send(t, tour.RequireMounted(t, http.MethodPost, "/going-requests"), TourRequest{
+		Body: map[string]any{"words": "Where does the tour end?"}, As: asker,
+	}, "")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("ask a question: %d %s", created.Code, created.Body.String())
 	}
 	AwaitBackgroundWrites(t, tour.Served)
-	return apitest.DecodeBody[api.GoingRequestForTest](t, created).ID
+	return apitest.DecodeBody[going.GoingRequestForTest](t, created).ID
 }
 
 func (tour *RouteTour) goingRun(t *testing.T) string {
@@ -442,7 +475,7 @@ func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 		request := TourRequest{
 			Path: map[string]string{"id": plan.Run},
 			As:   TourCaller{Cookie: w.AliceCookie},
-			Body: api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+			Body: going.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 				Rows: []goingplan.Tick{{Row: 0, Tick: &ticked}}},
 		}
 		if ended {
@@ -457,14 +490,14 @@ func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 
 func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
-	tour.Issue(t)
-	response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
+	issue := tour.Issue(t)
+	response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/search-results?q="+issue.Key, nil, "alice")
 	if response.Code != http.StatusOK {
-		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
+		t.Fatalf("search for the issue %s: %d %s", issue.Key, response.Code, response.Body.String())
 	}
-	answer := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
-	if answer.SearchID == "" || len(answer.Items) == 0 {
-		t.Fatalf("the search of the toured issues answered search_id %q and %d hits, want an id and a hit", answer.SearchID, len(answer.Items))
+	answer := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
+	if answer.SearchID == "" || len(answer.Items) == 0 || answer.Items[0].ID != issue.Key {
+		t.Fatalf("the search for the issue %s answered search_id %q and %d hits, want an id and the issue first: %.500s", issue.Key, answer.SearchID, len(answer.Items), response.Body.String())
 	}
 	AwaitBackgroundWrites(t, tour.Served)
 	return answer.SearchID, answer.Items[0]

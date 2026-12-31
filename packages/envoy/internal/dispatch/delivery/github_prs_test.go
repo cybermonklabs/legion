@@ -25,14 +25,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
-
-type fakeInstallation struct {
-	id        int64
-	repos     []string
-	suspended bool
-}
 
 type fakeGitHub struct {
 	t                     *testing.T
@@ -41,7 +36,6 @@ type fakeGitHub struct {
 	tokenMints            atomic.Int64
 	permissions           map[string]string
 	installationRepos     []string
-	installations         []fakeInstallation
 	scopedRepositoryID    int64
 	tokenLifetime         time.Duration
 	tokenExpiry           sync.Map
@@ -113,34 +107,14 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		}
 	})
 	f.mux.HandleFunc("GET /app/installations", func(w http.ResponseWriter, r *http.Request) {
-		installations := f.installations
-		if installations == nil {
-			installations = []fakeInstallation{{id: f.installID, repos: f.installationRepos}}
-		}
-		payload := make([]map[string]any, len(installations))
-		for i, inst := range installations {
-			payload[i] = map[string]any{
-				"id": inst.id, "app_slug": "delivery-test",
-				"account":     map[string]any{"login": fmt.Sprintf("account-%d", inst.id)},
-				"permissions": f.permissions,
-			}
-			if inst.suspended {
-				payload[i]["suspended_at"] = "2026-11-30T00:00:00Z"
-			}
-		}
-		mustEncode(t, w, payload)
+		mustEncode(t, w, []map[string]any{{
+			"id": f.installID, "app_slug": "delivery-test",
+			"account":     map[string]any{"login": fmt.Sprintf("account-%d", f.installID)},
+			"permissions": f.permissions,
+		}})
 	})
 	f.mux.HandleFunc("GET /installation/repositories", func(w http.ResponseWriter, r *http.Request) {
 		repos := f.installationRepos
-		if f.installations != nil {
-			id := installationIDFromToken(r)
-			for _, inst := range f.installations {
-				if inst.id == id {
-					repos = inst.repos
-					break
-				}
-			}
-		}
 		payload := make([]map[string]any, len(repos))
 		for i, name := range repos {
 			payload[i] = map[string]any{"full_name": name}
@@ -296,7 +270,7 @@ func fillPullIDs(pull map[string]any, path string, number int) {
 
 func (f *fakeGitHub) newHoldingClient(options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	return f.newTestClient(append(options, githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))...)
+	return f.newTestClient(append(options, githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))...)
 }
 
 var fixtureAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })

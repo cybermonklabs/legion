@@ -8,26 +8,56 @@ import (
 	"maps"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-// Reader is who a message is cut for.
+// Reader is who a message is cut for. What names a session of Replaced counts as naming the reader.
 type Reader struct {
-	Session                        string
-	Sees                           func(project string) bool
-	SeesUnplaced, SeesUnknownQuote func() bool
-	SeesResult                     func(project string) bool
-	KeepsUnsourced                 bool
+	Session           string
+	Replaced          []string
+	Sees              func(project string) bool
+	SeesUnplaced      func() bool
+	SeesUnknownQuote  func() bool
+	SeesCutReferences func() bool
+	SeesResult        func(project string) bool
+	KeepsUnsourced    bool
+
+	seesListed func(session string) bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
 
-func (r Reader) seesSession(id string) bool { return id == r.Session || r.seesUnplaced() }
+func (r Reader) is(id string) bool { return id == r.Session || slices.Contains(r.Replaced, id) }
+
+func (r Reader) seesSession(id string) bool { return r.is(id) || r.seesUnplaced() }
+
+func (r Reader) knowsSession(id string) bool {
+	return r.is(id) || r.seesListed != nil && r.seesListed(id)
+}
+
+// HideSessions takes out of the payload of an event that a list shows what it says of a session that seesSession refuses, and reports
+// whether that changed it. It takes what Cut takes for a session that reads the event live, with these differences for the readers of
+// a list: a hidden session is blank where Cut leaves the member out, a list of sessions keeps those that seesSession takes, a delivery
+// keeps the ids of its session and its envelope and loses its title and its errors alone. One to a role that names no session loses its
+// title, which can be that of any session that holds the role, and keeps its errors unless the role is of a project that sees refuses.
+// The authors of the event are not its to judge.
+func HideSessions(kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool) (bool, error) {
+	reader := Reader{Sees: sees, seesListed: seesSession}
+	sessionsHidden, err := reader.hideSessions(kind, payload)
+	if err != nil {
+		return false, err
+	}
+	deliveriesHidden, err := reader.hideDeliveries(kind, payload)
+	return sessionsHidden || deliveriesHidden, err
+}
 
 // Failure is a panic of the code that cuts a Dispatch event, with the event that it was cutting.
+// It goes to a log, so EventID is a whole number or a fixed text, and Kind a type of
+// contracts.DispatchEventTypes or a fixed text.
 type Failure struct {
 	EventID, Kind string
 	Cause         any
@@ -40,7 +70,15 @@ func (f *Failure) Error() string {
 
 func recoverCut(event *map[string]json.RawMessage, err *error) {
 	if cause := recover(); cause != nil {
-		*err = &Failure{EventID: string((*event)["id"]), Kind: roleframe.JSONText((*event)["type"]), Cause: cause, Stack: debug.Stack()}
+		failure := &Failure{EventID: "not-a-number", Kind: "not-a-known-type", Cause: cause, Stack: debug.Stack()}
+		var id *int64
+		if json.Unmarshal((*event)["id"], &id) == nil && id != nil {
+			failure.EventID = strconv.FormatInt(*id, 10)
+		}
+		if kind := roleframe.JSONText((*event)["type"]); slices.Contains(contracts.DispatchEventTypes, kind) {
+			failure.Kind = kind
+		}
+		*err = failure
 	}
 }
 
@@ -56,6 +94,10 @@ var followerEventTypes = []string{
 
 // Cut returns the message without what its Dispatch event holds that the reader may not see, and
 // the text itself where there is nothing to cut.
+//
+// It does not ask whether the reader may see the message at all. So the caller asks Projects first,
+// together with Undelivered and the projects of the subject, and nobody who may not see one of them
+// gets the text. It leaves what the event holds for the servers alone (WithoutListenerFields).
 //
 // On an error the message is not to be shown: it can hold what the reader may not see.
 func (t Text) Cut(reader Reader) (shown []byte, err error) {
@@ -82,7 +124,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	followerEvent := slices.Contains(followerEventTypes, kind)
 	originalBody := payload["body"]
 	projected, err := contracts.ProjectableDispatchEvent(kind).Apply(event["payload"], payload, reader.Sees,
-		reader.SeesUnknownQuote, reader.seesUnplaced)
+		reader.SeesUnknownQuote, reader.SeesCutReferences, reader.seesUnplaced)
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
@@ -159,15 +201,13 @@ func (r Reader) keepOwnMentionKey(data []byte) (kept map[string]string, hidden b
 	if err == nil && len(raw) != 0 {
 		err = json.Unmarshal(raw, &keys)
 	}
-	own, named := keys[r.Session]
-	if err == nil && (len(keys) == 0 || named && len(keys) == 1) || r.seesUnplaced() {
+	kept = maps.Clone(keys)
+	maps.DeleteFunc(kept, func(id, _ string) bool { return !r.is(id) })
+	if err == nil && len(kept) == len(keys) || r.seesUnplaced() {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
-	}
-	if named {
-		kept = map[string]string{r.Session: own}
 	}
 	return kept, true, nil
 }
@@ -271,38 +311,37 @@ var sessionMembers = map[string][]string{
 	"step.recorded":              {"session"},
 }
 
-type heldRole struct {
-	Session string `json:"session"`
-}
+const blankSession = `""`
 
 func (r Reader) hideSessions(kind string, payload map[string]json.RawMessage) (bool, error) {
-	_, changed := payload[approvalFollowers]
-	delete(payload, approvalFollowers)
-	others := func(id string) bool { return id != r.Session }
+	changed, err := r.hideApprovalFollowers(payload)
+	if err != nil {
+		return false, err
+	}
+	others := func(id string) bool { return !r.knowsSession(id) }
 	if follower, named := payload["session_id"]; named && slices.Contains(followerEventTypes, kind) &&
 		others(roleframe.JSONText(follower)) && !r.seesUnplaced() {
-		delete(payload, "session_id")
+		if r.seesListed != nil {
+			payload["session_id"] = json.RawMessage(blankSession)
+		} else {
+			delete(payload, "session_id")
+		}
 		changed = true
 	}
 	for _, member := range sessionMembers[kind] {
 		id := string(payload[member])
-		if id != "" && id != "null" && id != `""` && others(roleframe.JSONText(payload[member])) && !r.seesUnplaced() {
-			payload[member] = json.RawMessage(`""`)
+		if id != "" && id != "null" && id != blankSession && others(roleframe.JSONText(payload[member])) && !r.seesUnplaced() {
+			payload[member] = json.RawMessage(blankSession)
 			changed = true
 		}
 	}
 	if kind == "issue.role_holders_changed" {
 		for _, member := range []string{"holders", "previous_holders"} {
-			var holders []heldRole
-			if raw := payload[member]; raw != nil {
-				if err := json.Unmarshal(raw, &holders); err != nil {
-					return false, err
-				}
+			hidden, err := r.hideHolders(payload, member, others)
+			if err != nil {
+				return false, err
 			}
-			if slices.ContainsFunc(holders, func(role heldRole) bool { return others(role.Session) }) && !r.seesUnplaced() {
-				delete(payload, member)
-				changed = true
-			}
+			changed = changed || hidden
 		}
 	}
 	if raw := payload["ask_sessions"]; raw != nil {
@@ -316,6 +355,49 @@ func (r Reader) hideSessions(kind string, payload map[string]json.RawMessage) (b
 		}
 	}
 	return changed, nil
+}
+
+func (r Reader) hideApprovalFollowers(payload map[string]json.RawMessage) (bool, error) {
+	raw, named := payload[approvalFollowers]
+	if !named || r.seesListed == nil {
+		delete(payload, approvalFollowers)
+		return named, nil
+	}
+	var followers map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &followers); err != nil {
+		return false, err
+	}
+	count := len(followers)
+	maps.DeleteFunc(followers, func(id string, _ json.RawMessage) bool { return !r.knowsSession(id) })
+	if len(followers) == count {
+		return false, nil
+	}
+	payload[approvalFollowers], _ = json.Marshal(followers)
+	return true, nil
+}
+
+func (r Reader) hideHolders(payload map[string]json.RawMessage, member string, others func(id string) bool) (bool, error) {
+	var holders []map[string]json.RawMessage
+	if raw := payload[member]; raw != nil {
+		if err := json.Unmarshal(raw, &holders); err != nil {
+			return false, err
+		}
+	}
+	hidden := func(holder map[string]json.RawMessage) bool { return others(roleframe.JSONText(holder["session"])) }
+	if !slices.ContainsFunc(holders, hidden) || r.seesUnplaced() {
+		return false, nil
+	}
+	if r.seesListed == nil {
+		delete(payload, member)
+		return true, nil
+	}
+	for _, holder := range holders {
+		if hidden(holder) {
+			holder["session"] = json.RawMessage(blankSession)
+		}
+	}
+	payload[member], _ = json.Marshal(holders)
+	return true, nil
 }
 
 const hiddenDeliveryErrorJSON = `"the delivery failed"`
@@ -336,18 +418,19 @@ func (r Reader) keepOwnDelivery(kind string, payload map[string]json.RawMessage)
 }
 
 func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) (bool, error) {
+	target := roleframe.JSONText(payload["target"])
 	switch {
 	case kind == "message.delivery" || kind == messageAccepted || kind == "message.withdrawn":
-		return r.hideDelivery(payload, `""`), nil
+		return r.hideDelivery(payload, target, `""`), nil
 	case kind == "comment.delivery":
-		return r.hideDelivery(payload, `null`), nil
+		return r.hideDelivery(payload, target, `null`), nil
 	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
 		return false, nil
 	}
 	changed := false
 	for _, member := range [...]string{"suppressed_route_session_id", "suppressed_route"} {
 		session, addressed := strings.CutPrefix(roleframe.JSONText(payload[member]), "session:")
-		if session != "" && session != r.Session && (addressed || member != "suppressed_route") {
+		if session != "" && !r.knowsSession(session) && (addressed || member != "suppressed_route") {
 			delete(payload, member)
 			changed = true
 		}
@@ -357,7 +440,7 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		if err := json.Unmarshal(raw, &authors); err != nil {
 			return false, err
 		}
-		kept := slices.DeleteFunc(authors, func(session string) bool { return session != r.Session })
+		kept := slices.DeleteFunc(authors, func(session string) bool { return !r.knowsSession(session) })
 		if len(kept) != len(authors) {
 			payload["suppressed_authors"], _ = json.Marshal(kept)
 			changed = true
@@ -395,7 +478,11 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 		if entry == nil {
 			return false, errListEntry
 		}
-		if !holds(entry) || !r.hideDelivery(entry, none) {
+		target := roleframe.JSONText(entry["target"])
+		if target == "" {
+			target = roleframe.JSONText(payload["target"])
+		}
+		if !holds(entry) || !r.hideDelivery(entry, target, none) {
 			continue
 		}
 		if entries[index], err = contracts.EncodeInStoredOrder(raw, entry); err != nil {
@@ -409,8 +496,21 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field, none string,
 	return changed, nil
 }
 
-func (r Reader) hideDelivery(delivery map[string]json.RawMessage, none string) bool {
-	if session := roleframe.JSONText(delivery["session_id"]); session != "" && session == r.Session {
+func (r Reader) seesDelivery(session, target string) bool {
+	if session != "" || r.seesListed == nil {
+		return session != "" && r.knowsSession(session)
+	}
+	if addressed, direct := strings.CutPrefix(target, "session:"); direct {
+		return r.knowsSession(addressed)
+	}
+	project := contracts.RoleProject(strings.TrimPrefix(target, "role:"))
+	return project == contracts.NoProject || r.Sees(project)
+}
+
+func (r Reader) hideDelivery(delivery map[string]json.RawMessage, target, none string) bool {
+	session := roleframe.JSONText(delivery["session_id"])
+	seen := r.seesDelivery(session, target)
+	if seen && (r.seesListed == nil || session != "" || strings.HasPrefix(target, "session:")) {
 		return false
 	}
 	changed := false
@@ -420,9 +520,14 @@ func (r Reader) hideDelivery(delivery map[string]json.RawMessage, none string) b
 			changed = true
 		}
 	}
-	hide("session_id", none)
+	if r.seesListed == nil {
+		hide("session_id", none)
+		hide("envelope_id", `null`)
+	}
 	hide("title", `""`)
-	hide("envelope_id", `null`)
+	if seen {
+		return changed
+	}
 	for _, field := range [...]string{"error", "resolve_error"} {
 		if roleframe.JSONText(delivery[field]) != "" {
 			hide(field, hiddenDeliveryErrorJSON)

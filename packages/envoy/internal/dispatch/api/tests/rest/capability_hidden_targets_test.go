@@ -73,6 +73,10 @@ func TestAStepOnATargetItsCallerDoesNotSeeIsJudgedAsItsCall(t *testing.T) {
 			}}
 		judged(t, naming, "dispatch_resolve_ask", map[string]string{"ask": ask}, map[string]any{"kind": "resolved", "reason": "Settled unseen."},
 			apitest.WantDenied("PROJECT_SCOPE"))
+		judged(t, naming, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityPrivateIssue}, map[string]any{"title": "Retitled unseen"},
+			apitest.WantDenied("PROJECT_SCOPE"))
+		judged(t, naming, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"parent": apitest.CapabilityPrivateIssue},
+			apitest.WantDenied("PARENT_INPUT"))
 	})
 }
 
@@ -468,6 +472,14 @@ func judgedRouteTargetDrives(targets hiddenTargetFixtures) map[string]judgedRout
 			refused: otherActor,
 		},
 		"DELETE /api/v2/asks/{id}/followers/{session_id}": {
+			tool:    "dispatch_unfollow",
+			refused: otherActor,
+		},
+		"PUT /api/v2/comments/{id}/followers/{session_id}": {
+			tool:    "dispatch_follow",
+			refused: otherActor,
+		},
+		"DELETE /api/v2/comments/{id}/followers/{session_id}": {
 			tool:    "dispatch_unfollow",
 			refused: otherActor,
 		},
@@ -896,7 +908,7 @@ func planPairStep(t *testing.T, served *api.ServerForTest, class apitest.Credent
 	if !named {
 		actor = class.Actor()
 	}
-	steps, gaps, err := api.GoingStepsForTest(api.ServerCapabilityRoutesForTest(served), entry, cleaned, session)
+	steps, gaps, err := api.GoingStepsForTest(api.ServerCapabilityRoutesForTest(served), entry, apitest.GoingArguments(t, cleaned), session)
 	if err != nil {
 		t.Fatalf("plan %s for %s %s: %v", tool, route.Method, route.Pattern, err)
 	}
@@ -917,7 +929,11 @@ func withPairActor(t *testing.T, step api.PlannedStepForTest, actor any) api.Pla
 	if actor == nil {
 		return step
 	}
-	body, err := api.WithStepActorForTest(step, actor)
+	named, err := json.Marshal(actor)
+	if err != nil {
+		t.Fatalf("encode the acting session: %v", err)
+	}
+	body, err := api.WithStepActorForTest(step, named)
 	if err != nil {
 		t.Fatalf("attach actor to %s %s: %v", api.PlannedStepRouteForTest(&step).Method, api.PlannedStepRouteForTest(&step).Pattern, err)
 	}

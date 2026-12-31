@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -27,7 +29,7 @@ import (
 
 func failingCommits(r *ciRig) {
 	outage := func() error { return errors.New("the injected outage") }
-	r.tuning.beforeCommit.Store(&outage)
+	setBeforeCommit(r.t, r.tuning, &outage)
 }
 
 func TestAProcessThatLosesTheCIHoldReportsNoLag(t *testing.T) {
@@ -95,7 +97,7 @@ func TestTheIntakeExportsWhetherItHoldsABoundDurable(t *testing.T) {
 		}
 		return nil
 	}
-	r.tuning.beforeCreate.Store(&refuse)
+	setBeforeCreate(t, r.tuning, &refuse)
 	r.startWith(r.registry, holder)
 	testwait.Until(t, "three refused creates", func() (int32, bool) { n := tries.Load(); return n, n >= 3 })
 	atCreate.Range(func(try, got any) bool {
@@ -176,7 +178,13 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 		if _, ok := r.parked(r.streamEpoch(), seq); !ok {
 			t.Fatal("message not parked")
 		}
-		testwait.Span(t, 3*time.Second, "past MaxAge")
+		later := ciEnvelope("pull_request", "published-after-parked", `{}`)
+		later.Topic = "notifications.github.octo-org.octo-repo.pr.7.opened"
+		laterSeq := r.publish(later)
+		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, laterSeq); err != nil {
+			t.Fatalf("the retention keeper's message %d is not in the stream: %v", laterSeq, err)
+		}
+		r.awaitExpired(laterSeq)
 		r.awaitFetches(2)
 		if gaps := r.gapRows(); len(gaps) != 0 {
 			t.Errorf("parked message produced gaps %+v", gaps)
@@ -217,7 +225,7 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 		check := func(at time.Time, quiet bool, created int64) []ciGap {
 			t.Helper()
 			reading.now, reading.quiet, reading.consumerCreated = at, quiet, created
-			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+			_, counted, err := watchCIPosition(t.Context(), pool, "dispatch-ci", func(context.Context, ciPosition) (ciStreamReading, error) {
 				return reading, nil
 			}, at)
 			if err != nil {
@@ -279,7 +287,7 @@ func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 	check := func(at time.Time, quiet bool) {
 		t.Helper()
 		reading.now, reading.quiet = at, quiet
-		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context, ciPosition) (ciStreamReading, error) {
 			return reading, nil
 		}, at); err != nil {
 			t.Fatal(err)
@@ -356,7 +364,7 @@ func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
 	})
 	stop()
 	p, _ := r.position()
-	testwait.Span(t, 3*time.Second, "pending message to expire")
+	r.awaitExpired(seq)
 	r.start()
 	gap := r.awaitGaps(1)[0]
 	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 {
@@ -415,15 +423,23 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	t.Parallel()
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
-	r.start()
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+	const label = "test"
+	pprof.Do(t.Context(), pprof.Labels(label, t.Name()), func(context.Context) { r.start() })
 	r.awaitBound()
 	release, reached := r.blockCommits(nil)
 	t.Cleanup(release)
-	r.publishDelivery(ciTestKind, "blocked", `{}`)
+	blocked := r.publishDelivery(ciTestKind, "blocked", `{}`)
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	watched := r.watches.Load()
-	testwait.Span(t, 2*time.Second, "expiration with no fetch")
+	r.awaitExpired(blocked)
+	running := goroutinetest.Labelled(label, t.Name(), "delivery.(*CIIntake).")
+	held := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).commit(") })
+	watching := slices.ContainsFunc(running, func(trace string) bool { return strings.Contains(trace, "delivery.(*CIIntake).deliver.func") })
+	if len(running) != 2 || !held || !watching {
+		t.Fatalf("while its commit is held the intake runs %d goroutines, want two, its delivery loop in the commit and the watch on its hold: a gap check on a timer would be one more\n%s",
+			len(running), strings.Join(running, "\n\n"))
+	}
 	if gaps := r.gapRows(); len(gaps) != 0 || r.watches.Load() != watched {
 		t.Fatalf("checks while blocked: %d; gaps %+v", r.watches.Load()-watched, gaps)
 	}

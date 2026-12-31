@@ -6,6 +6,7 @@ import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contrac
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
+import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
@@ -323,7 +324,11 @@ test("a bound producer submits the pull request it opened as a report fact", asy
         ...ops,
         env: { ...ops.env, DISPATCH_STATE_DIR: reportState() },
         dispatch: async () =>
-          new DispatchClient("http://dispatch.test", bearerCredential("session-token"), dispatchFetch),
+          new DispatchClient(
+            "http://dispatch.test",
+            bearerCredential("session-token"),
+            dispatchFetch
+          ),
       },
       {
         op: "handoff_complete",
@@ -417,7 +422,11 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
       if (loseReply) throw new Error("lost response");
       return Response.json(response);
     }) as typeof fetch;
-    return new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport);
+    return new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("session-token"),
+      fetchReport
+    );
   };
   return {
     ops: { ...ops, env, dispatch },
@@ -436,7 +445,12 @@ function queuedReportFixture(legacy = false, status: "accepted" | "historical" =
       }
     },
     replay: () =>
-      replayPendingTaskReports({ session, env, dispatch, warn: (warning) => warnings.push(warning) }),
+      replayPendingTaskReports({
+        session,
+        env,
+        dispatch,
+        warn: (warning) => warnings.push(warning),
+      }),
   };
 }
 
@@ -537,10 +551,7 @@ test.each(["accepted", "historical"] as const)(
 
 test("replay keeps each offline launch until Dispatch answers for that session and launch", async () => {
   const run = "00000000-0000-4000-8000-000000000121";
-  const bindings = [
-    "00000000-0000-4000-8000-000000000122",
-    "00000000-0000-4000-8000-000000000123",
-  ];
+  const bindings = ["00000000-0000-4000-8000-000000000122", "00000000-0000-4000-8000-000000000123"];
   const { ops, routes } = runtime({ ...implementer, role: "tester" });
   const env = { ...ops.env, DISPATCH_STATE_DIR: reportState() };
   for (const [index, binding] of bindings.entries()) {
@@ -680,7 +691,13 @@ test.each([false, true])(
         op: "handoff_complete",
         summary: "Implemented.",
         report: body,
-        task_report: { run, launch: 1, binding_id: binding, phase: "implementing", report_write_route: "reports" },
+        task_report: {
+          run,
+          launch: 1,
+          binding_id: binding,
+          phase: "implementing",
+          report_write_route: "reports",
+        },
       }
     ).then(
       (receipt) => receipt.status,
@@ -744,7 +761,10 @@ test("a bound report can be corrected after Dispatch rejects its input", async (
     sent.push({ body: submission, key: new Headers(init?.headers).get("Idempotency-Key") });
     if (submission.failed_tasks?.[0] === "input-a") return Response.json(receipt);
     return Response.json(
-      { code: "RUN_REPORT_INPUT", error: "the failing task must name the attested tasks it failed" },
+      {
+        code: "RUN_REPORT_INPUT",
+        error: "the failing task must name the attested tasks it failed",
+      },
       { status: 400 }
     );
   }) as typeof fetch;
@@ -758,9 +778,9 @@ test("a bound report can be corrected after Dispatch rejects its input", async (
   await expect(executePhaseOp(bound, input)).rejects.toThrow(
     "RUN_REPORT_INPUT: the failing task must name the attested tasks it failed"
   );
-  await expect(
-    executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })
-  ).resolves.toEqual(receipt);
+  await expect(executePhaseOp(bound, { ...input, failed_tasks: ["input-a"] })).resolves.toEqual(
+    receipt
+  );
   const original = {
     launch: 2,
     binding_id: binding,
@@ -777,7 +797,11 @@ test("a bound report can be corrected after Dispatch rejects its input", async (
     { ...original, failed_tasks: ["input-a"] },
     original,
   ]);
-  expect(sent.map(({ key }) => key)).toEqual([expect.any(String), expect.any(String), sent[0]?.key]);
+  expect(sent.map(({ key }) => key)).toEqual([
+    expect.any(String),
+    expect.any(String),
+    sent[0]?.key,
+  ]);
   expect(sent[0]?.key).not.toBe(sent[1]?.key);
   expect(routes).toEqual([]);
 });
@@ -933,9 +957,9 @@ test("a refusal recorded without the original caller input requires confirmation
     task_report: { ...queuedInput.task_report, report_write_route: "reports" },
   };
   await expect(executePhaseOp(ops, input)).rejects.toThrow("RUN_REPORT_INPUT");
-  await expect(
-    executePhaseOp(ops, { ...input, summary: "Proposed correction." })
-  ).rejects.toThrow("The task report outcome needs confirmation.");
+  await expect(executePhaseOp(ops, { ...input, summary: "Proposed correction." })).rejects.toThrow(
+    "The task report outcome needs confirmation."
+  );
   await fixture.replay();
   expect(keys).toEqual([key]);
   expect(fixture.requests).toEqual([]);
@@ -1101,11 +1125,21 @@ test("a bound report can be repeated unchanged after a lost answer without conta
 });
 
 test("a bound retro retries the same rating after Dispatch loses the reply", async () => {
-  const { ops, routes, lookups } = runtime({ ...implementer, role: "retro", sessionID: "ses_retro" });
+  const { ops, routes, lookups } = runtime({
+    ...implementer,
+    role: "retro",
+    sessionID: "ses_retro",
+  });
   const run = "00000000-0000-4000-8000-000000000081";
   const binding = "00000000-0000-4000-8000-000000000082";
   const reason = "The review caught a missing case.";
-  const task = { run, launch: 3, binding_id: binding, phase: "step", report_write_route: "reports" };
+  const task = {
+    run,
+    launch: 3,
+    binding_id: binding,
+    phase: "step",
+    report_write_route: "reports",
+  };
   const input = {
     op: "handoff_complete",
     summary: "Reviewed the plan.",
@@ -1245,8 +1279,7 @@ async function assertProtectedMergerReplay(length: number) {
 }
 
 test("a bound merger reports the exact completed pull to Dispatch and replays it unchanged", () =>
-  assertProtectedMergerReplay(40)
-);
+  assertProtectedMergerReplay(40));
 
 test.each([40, 64])("a merger reports %i-character GitHub commits", assertProtectedMergerReplay);
 
@@ -1690,10 +1723,16 @@ test("handoff_complete posts the merged head an implementer stands on once GitHu
     reads.push(new URL(url.toString()).pathname);
     return Response.json({
       issue: implementer.issue,
-      pull_requests: [{
-        repository: pull.repository, number: pull.number + 1, state: "merged", head,
-        head_repository: pull.repository, original_branch: pull.branch,
-      }],
+      pull_requests: [
+        {
+          repository: pull.repository,
+          number: pull.number + 1,
+          state: "merged",
+          head,
+          head_repository: pull.repository,
+          original_branch: pull.branch,
+        },
+      ],
       legacy_merged_pulls: pulls,
     });
   }) as typeof fetch;
@@ -3624,10 +3663,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
   const input = { op: "declare_wait", ask_id, ask_revision: 8, wait_id, wake_at };
   const { ops, routes } = runtime({ ...implementer, role: "architect" });
   const puts: unknown[] = [];
-  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), (async (
-    url,
-    init
-  ) => {
+  const answer = keyedLayer(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
     puts.push([init?.method, path, JSON.parse(String(init?.body))]);
     return Response.json({
@@ -3641,7 +3677,8 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
         ? { acknowledged_event_id: 20, disposition: "received" }
         : {}),
     });
-  }) as typeof fetch);
+  }) as typeof fetch;
+  const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer);
   const session = { ...ops, dispatch: async () => dispatch };
   await expect(executePhaseOp({ ...session, claim: implementer }, input)).rejects.toThrow();
   await expect(executePhaseOp(session, { ...input, ask_revision: undefined })).rejects.toThrow();

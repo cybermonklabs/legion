@@ -3,13 +3,13 @@
 # must fail: TestLiveAccountsOfARefusedReadComeWithWhatTheServerNamed/that_gives_another_start_after_a_malformed_answer_about_an_account
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -416,8 +416,7 @@
- 			malformed = fmt.Errorf("%w: %q answered the %s asked of %q", ErrPartial, a.Server.Name, subject, server)
- 		}
+@@ -445,8 +445,7 @@
+ 	for _, raw := range raws {
+ 		a, malformed := decodeAnswer(raw)
  		if malformed != nil {
 -			err = cmp.Or(err, malformed)
 -			continue
-+			return answer{}, cmp.Or(err, malformed)
++			return answers, cmp.Or(err, malformed)
  		}
  		answers = append(answers, a)
  	}

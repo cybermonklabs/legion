@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -18,16 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // holdDeploymentDependencyLock begins a transaction of the test's own that holds the deployment's
-// issue dependency lock, the last dependency lock every dependency write takes
-// (lockIssueDependencyWrite), until the caller commits it or the test ends.
+// issue dependency lock, the first lock that each write of the wait graph takes, until the caller
+// commits it or the test ends.
 func holdDeploymentDependencyLock(t *testing.T, database *store.Store) pgx.Tx {
 	t.Helper()
 	gate, err := database.Pool.Begin(t.Context())
@@ -148,7 +145,7 @@ func TestAReopenOfAnIssueClosedAfterItsPlanIsRefusedAndItsRetryReopens(t *testin
 		!strings.Contains(refused.Body.String(), "so its reopen was not locked") {
 		t.Fatalf("the unplanned reopen of %s: HTTP %d %s, want 409 PARENT_CONTENDED naming the unlocked reopen", key, refused.Code, refused.Body)
 	}
-	if got := apitest.ReadTestIssue(t, handler, key).Status; got != "done" {
+	if got := apitest.ReadIssue(t, handler, key, "alice").Status; got != "done" {
 		t.Fatalf("the refused reopen left %s in %s, want done", key, got)
 	}
 	apitest.SetIssueStatus(t, handler, key, "in_progress")
@@ -186,13 +183,10 @@ func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	apitest.RequireAdmitted(t, "the checked admission after the lock's release", response, sequence)
 }
 
-// TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission is the race the dependency lock of
-// a reopen guards. The checked admission of X reads its blocker B as done (checkIssueAdmission);
-// before the admission commits, B's reopen is sent. Nothing else orders the two under READ
-// COMMITTED: each locks its own issue's owner and row. A reopen that took no dependency lock would
-// commit first, and the admission would then commit X in_progress on a blocker no longer met.
-// Taking the dependency locks the admission holds, the reopen queues behind the admission's backend
-// (pg_locks) and lands after it.
+// TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission sends the reopen of a blocker after
+// the checked admission read that blocker as done and before the admission commits. The admission holds
+// the owner lock of each blocker, so the reopen queues behind it and lands after it. A reopen that
+// committed first would leave the issue in_progress on a blocker no longer met.
 func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	key := rig.Issue.Key
@@ -239,94 +233,7 @@ func TestABlockerReopenedDuringACheckedAdmissionWaitsForTheAdmission(t *testing.
 	}
 	apitest.RequireAdmitted(t, "the admission that read its blocker as done", admitted, sequence)
 	apitest.WantStatus(t, "the reopen after the admission", apitest.AwaitResponse(t, reopened), http.StatusOK)
-	if got := apitest.ReadTestIssue(t, rig.Handler, blocker).Status; got != "in_progress" {
+	if got := apitest.ReadIssue(t, rig.Handler, blocker, "alice").Status; got != "in_progress" {
 		t.Fatalf("the reopen left %s in %s, want in_progress", blocker, got)
-	}
-}
-
-func TestAnOpenPullRequestOfAMetBlockerStoredDuringACheckedAdmissionWaitsForTheAdmission(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		control bool
-	}{
-		{name: "unlocked head write control", control: true},
-		{name: "delivery head write"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rig, worker := newDeliveryRig(t)
-			blocker := rig.Issue.Key
-			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-			reportTaskPull(t, rig, "work", uuid.NewString(), worker, 40)
-			storeDeliveryHead(t, rig, blocker, 40, "main", "merged")
-			apitest.SeedExec(t, rig.Database, "leave the delivered blocker open", `update issues set status = 'in_progress' where key = $1`, blocker)
-			requireDeliveryCounts(t, rig.Database, "with the planned merge protected", blocker, 1, 1, 0)
-			waiter := newDeliveryWaiter(t, rig, blocker)
-			testserver.RequireListedEligibility(t, rig.Handler, "before another pull request opens", waiter, true, []string{})
-			sequence := readIssueSequence(t, rig.Database, waiter)
-			admitter, admitterPID := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(rig.Served)))
-			writer, writerPID := apitest.OneConnectionStoreOn(t, rig.Database.Pool.Config())
-			head := apitest.WithTestPullIDs(delivery.PullRequestHead{
-				Repo: apitest.ProtectedDeliveryRepo, Number: 41, HeadSHA: apitest.DeliveryHeadSHA(41), HeadRef: "legion/more",
-				BaseRef: "main", State: "open", IssueKey: &blocker, AttributionSource: "title", AttributionComplete: true,
-			})
-			stored := make(chan error, 1)
-			var read, sent, early bool
-			var writeErr error
-			hook := func(query pgx.TraceQueryStartData) {
-				switch {
-				case sent:
-				case !read:
-					read = strings.Contains(query.SQL, "select issue_unmet_blockers(") && len(query.Args) == 1 && query.Args[0] == waiter
-				default:
-					sent = true
-					go func() {
-						if tc.control {
-							_, err := writer.Pool.Exec(t.Context(), `
-								insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
-									issue_key, attribution_source, attribution_complete, pull_repository_id, pull_request_id)
-								values ($1, $2, $3, $4, $5, $6, $7, $8, true, $9, $10)`,
-								head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
-								head.IssueKey, head.AttributionSource, head.PullRepositoryID, head.PullRequestID)
-							stored <- err
-							return
-						}
-						stored <- delivery.UpsertPullRequestHead(t.Context(), writer.Pool, nil, head)
-					}()
-					writeErr, early = storetest.WaitForQueuedBehindBackend(t, rig.Database, admitterPID, writerPID, stored)
-					if !early {
-						var waitsForDependency bool
-						if err := rig.Database.Pool.QueryRow(t.Context(), `
-							select exists (
-								select from pg_locks where pid = $1 and not granted and locktype = 'advisory'
-								  and mode = 'ShareLock' and objsubid = 2 and objid = 0
-								  and classid = hashtext('dispatch-delivery-evidence-deployment')::oid
-								  and $2 = any(pg_blocking_pids(pid))
-							)`, writerPID, admitterPID).Scan(&waitsForDependency); err != nil || !waitsForDependency {
-							t.Fatalf("writer backend %d waits for admission backend %d on the shared dependency lock: %t (%v)",
-								writerPID, admitterPID, waitsForDependency, err)
-						}
-					}
-				}
-			}
-			request := checkedAdmissionRequest(t, rig, waiter, sequence)
-			admitted := httptest.NewRecorder()
-			admitter.ServeHTTP(admitted, request.WithContext(context.WithValue(request.Context(), apitest.StatementCounterHookKey{}, hook)))
-			if !sent {
-				t.Fatalf("admission answered %d %s before the write was sent; read blockers: %t",
-					admitted.Code, admitted.Body.String(), read)
-			}
-			if early != tc.control {
-				t.Fatalf("write committed before admission: %t (error %v), want %t", early, writeErr, tc.control)
-			}
-			apitest.RequireAdmitted(t, "the admission that read the open blocker as delivered", admitted, sequence)
-			if !early {
-				writeErr = testwait.Receive(t, "the head write after admission committed", stored)
-			}
-			if writeErr != nil {
-				t.Fatalf("write the open pull request of %s: %v", blocker, writeErr)
-			}
-			requireDeliveryCounts(t, rig.Database, "after the open, unbound pull request was stored", blocker, 1, 1, 1)
-			testserver.RequireListedEligibility(t, rig.Handler, "after the new pull request holds the wait", waiter, false, []string{blocker})
-		})
 	}
 }

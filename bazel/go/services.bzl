@@ -51,6 +51,27 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_dispatch_disk": struct(
+        label = "//bazel/postgres:server_dispatch_disk",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_disk",
+        },
+        data = [],
+    ),
+    "postgres_dispatch_cold_start": struct(
+        label = "//bazel/postgres:server_dispatch_cold_start",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
+            "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
+            "DISPATCH_TEST_COLD_START_TEMPLATES": "1",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_dispatch_cold_start",
+        },
+        data = [],
+    ),
     "postgres_dispatch_client": struct(
         label = "//bazel/postgres:server_dispatch_client",
         env = {
@@ -143,6 +164,17 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_replicas_first_migrated": struct(
+        label = "//bazel/clickhouse:replicas_first_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
+        },
+        data = [],
+    ),
     "clickhouse_volume": struct(
         label = "//bazel/clickhouse:server_volume",
         env = {
@@ -155,6 +187,7 @@ SERVICES = {
         label = "//bazel/clickhouse:server_claims",
         env = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_claims.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_claims.http}",
         },
         data = [],
@@ -189,11 +222,23 @@ SERVICES = {
     "clickhouse_volume_timeline": struct(
         label = "//bazel/clickhouse:server_volume_timeline",
         env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "migrated",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline.http}",
         },
-        data = [],
+        data = ["//bazel/clickhouse:state_migrated"],
+    ),
+    "clickhouse_volume_timeline_held": struct(
+        label = "//bazel/clickhouse:server_volume_timeline_held",
+        env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
+            "TELEMETRY_CLICKHOUSE_HOLDS_VIEWS": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_held.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_timeline_held.http}",
+        },
+        data = ["//bazel/clickhouse:state_migrated"],
     ),
     "clickhouse_ci_wait_volume": struct(
         label = "//bazel/clickhouse:server_volume_ci_wait_volume",
@@ -219,6 +264,15 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.native}",
             "TELEMETRY_CLICKHOUSE_STATE": "before 20261224013000",
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_starting_state.http}",
+        },
+        data = [],
+    ),
+    "clickhouse_before_public_views_events_quota": struct(
+        label = "//bazel/clickhouse:server_before_public_views_events_quota",
+        env = {
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "before 20261230113000",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_before_public_views_events_quota.http}",
         },
         data = [],
     ),

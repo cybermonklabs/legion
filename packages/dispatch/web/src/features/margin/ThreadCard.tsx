@@ -11,7 +11,7 @@ import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSending } from "../../hooks/useSending";
 import {
   inlineWarningText,
@@ -25,6 +25,7 @@ import {
   borderDefault,
   card,
   dangerText,
+  pressClearance,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -53,7 +54,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useMargin } from "./margin-context";
 import { SuggestionDiff } from "./SuggestionDiff";
-import type { CommentActionFailure } from "./useCommentActionQueue";
+import { type CommentActionFailure, offeredActions } from "./useCommentActionQueue";
 import {
   composerOwner,
   type MarginItemAction,
@@ -387,12 +388,7 @@ export function ThreadCard({
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
-  const actionableSuggestion =
-    !isClosed &&
-    rootSuggestion !== null &&
-    rootSuggestion.accepted === null &&
-    !thread.resolved &&
-    root.anchor?.orphaned !== true;
+  const offered = isClosed ? [] : offeredActions(root, actionFailure);
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
@@ -483,34 +479,41 @@ export function ThreadCard({
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
+  const cardUnlessPressed = (left: HTMLElement) => stopUnlessPressed(left, articleRef.current);
+  const replyTaken = useFocusHandOff((left) =>
+    expandButton.current === null ? cardUnlessPressed(left) : undefined
+  );
+  const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
   };
   const replyComposer =
     expanded && rootDeleted === null && !decidedWithNoSend ? (
-      <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
-        <MentionComposer
-          box="margin-thread-reply"
-          closed={isClosed}
-          finishing={terminalSuggestion}
-          frame={composerClassName}
-          inline
-          kind="comment"
-          mutationKey={replyMutationKey}
-          onCancelReply={() => closeReply(true)}
-          onClose={closeReply}
-          onSent={() => {}}
-          owner={composerOwner(owner)}
-          replyParent={root}
-          replyTo={{
-            actor: root.author,
-            excerpt: "",
-            id: root.id,
-            parentKind: "comment",
-            questionDocument: root.question_document,
-          }}
-        />
+      <div className="contents" ref={replyTaken}>
+        <div className="contents" hidden={hideReplyComposer} ref={replyLeft}>
+          <MentionComposer
+            box="margin-thread-reply"
+            closed={isClosed}
+            finishing={terminalSuggestion}
+            frame={composerClassName}
+            inline
+            kind="comment"
+            mutationKey={replyMutationKey}
+            onCancelReply={() => closeReply(true)}
+            onClose={closeReply}
+            onSent={() => {}}
+            owner={composerOwner(owner)}
+            replyParent={root}
+            replyTo={{
+              actor: root.author,
+              excerpt: "",
+              id: root.id,
+              parentKind: "comment",
+              questionDocument: root.question_document,
+            }}
+          />
+        </div>
       </div>
     ) : null;
   const keptReply =
@@ -615,9 +618,9 @@ export function ThreadCard({
         {rootSuggestion === null ? null : (
           <header className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <Pill>Suggestion</Pill>
-            {actionableSuggestion ? (
+            {offered.includes("reject") ? (
               <span className="flex items-center gap-2">
-                {root.anchor === null ? null : (
+                {offered.includes("accept") ? (
                   <Button
                     aria-label="Accept suggestion"
                     onClick={(event) => {
@@ -629,7 +632,7 @@ export function ThreadCard({
                   >
                     Accept
                   </Button>
-                )}
+                ) : null}
                 <Button
                   aria-label="Reject suggestion"
                   onClick={(event) => {
@@ -673,12 +676,14 @@ export function ThreadCard({
               </>
             )}
             {isClosed ? null : (
-              <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
-                {actionableSuggestion ? null : thread.resolved && !terminalSuggestion ? (
+              <div
+                className={`mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3 ${pressClearance}`}
+              >
+                {offered.includes("reopen") ? (
                   <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
                   </Button>
-                ) : !thread.resolved ? (
+                ) : offered.includes("resolve") ? (
                   <Button
                     key="resolve"
                     onClick={(event) => {
@@ -710,7 +715,7 @@ export function ThreadCard({
                 )}
               </p>
             ) : null}
-            {thread.resolved &&
+            {root.resolved &&
             (!terminalSuggestion || !decisionRead.isPending) &&
             !resolutionIsDecision &&
             root.resolved_by !== null &&
@@ -860,7 +865,7 @@ export function ThreadCard({
         {composerFirst ? null : replyComposer}
         {expanded ? null : renderDeliveries?.(root)}
         {actionFailure === undefined ? null : (
-          <div className="mt-2">
+          <div className="mt-2" ref={failureLeft}>
             <QueryError
               message={actionFailure.message}
               onRetry={actionFailure.retryable ? onRetryAction : undefined}

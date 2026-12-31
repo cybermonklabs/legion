@@ -613,6 +613,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-208")
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -757,7 +758,11 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
 	recovering := make(chan struct{}, 1)
 	release := make(chan struct{})
 	releaseRecovery := sync.OnceFunc(func() { close(release) })
+	var opened atomic.Bool
 	spec.DispatchGap = func() {
+		if !opened.Load() {
+			return
+		}
 		select {
 		case recovering <- struct{}{}:
 		default:
@@ -774,6 +779,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecovery(t *testing.T) {
 		return true
 	}
 	consumers := openIntake(t, js, pool, spec)
+	opened.Store(true)
 	defer consumers.Close()
 	defer releaseRecovery()
 	if err := consumers.StartDispatch(ctx); err != nil {
@@ -828,7 +834,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 	delivery := newDelivery(t, dispatchConsumerName(spec.Project), replayIssueSubject("CAPTURE-3"), []byte(`{`), 1, spec.Clock.Now())
 	watched := &ackWatch{fakeDelivery: delivery, onAck: func() { calls = append(calls, "ack") }}
 
-	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}, &consumerProgress{}) {
+	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}) {
 		t.Fatal("the native receiver did not take the invalid owned notification")
 	}
 	if want := []string{"recover", "ack"}; !slices.Equal(calls, want) {

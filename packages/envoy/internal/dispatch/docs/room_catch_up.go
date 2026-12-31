@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,17 +14,11 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type documentHead struct {
-	R string `json:"r"`
-	V int64  `json:"v"`
-	P string `json:"p"`
-	G *int64 `json:"g,omitempty"`
-}
 
 type remoteUpdateOrigin struct{ slot *suppressSlot }
 
@@ -158,38 +151,63 @@ func caughtUp(ctx context.Context, q store.Queryer, room string, stand roomStand
 }
 
 func (s *Service) catchUpRoomFromPool(ctx context.Context, rooms *pgxpool.Pool, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	conn, err := rooms.Acquire(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
-	}
-	defer conn.Release()
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		defer conn.Release()
-		return readCatchUp(ctx, conn, room, through)
-	})
-}
-
-func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
-	return s.catchUpRoomReading(ctx, room, live, func(through int64) (storedBounds, []storedRow, error) {
-		return readCatchUp(ctx, q, room, through)
-	})
-}
-
-func (s *Service) catchUpRoomReading(ctx context.Context, room string, live *crdt.Doc, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	instance := s.instanceOf(live)
 	if instance == nil {
 		return catchUpGone, nil
 	}
-	instance.catchUp.Lock()
-	defer instance.catchUp.Unlock()
+	if err := lockCatchUp(ctx, instance.catchUpTurn); err != nil {
+		return 0, err
+	}
+	defer instance.catchUpTurn.Release(1)
+	for {
+		conn, err := rooms.Acquire(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("take a connection to read the document's stored updates past its room: %w", err)
+		}
+		if instance.catchUp.TryAcquire(1) {
+			defer instance.catchUp.Release(1)
+			defer conn.Release()
+			return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+				defer conn.Release()
+				return readCatchUp(ctx, conn, room, through)
+			})
+		}
+		conn.Release()
+		if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+			return 0, err
+		}
+		instance.catchUp.Release(1)
+	}
+}
+
+func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string, live *crdt.Doc) (catchUpOutcome, error) {
+	instance := s.instanceOf(live)
+	if instance == nil {
+		return catchUpGone, nil
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return 0, err
+	}
+	defer instance.catchUp.Release(1)
+	return s.catchUpRoomLocked(ctx, room, live, instance, func(through int64) (storedBounds, []storedRow, error) {
+		return readCatchUp(ctx, q, room, through)
+	})
+}
+
+func lockCatchUp(ctx context.Context, lock *semaphore.Weighted) error {
+	if err := lock.Acquire(ctx, 1); err != nil {
+		return fmt.Errorf("wait for the room's other catch-up: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) catchUpRoomLocked(ctx context.Context, room string, live *crdt.Doc, instance *roomInstance, read func(through int64) (storedBounds, []storedRow, error)) (catchUpOutcome, error) {
 	if s.srv.GetDoc(room) != live {
 		return catchUpGone, nil
 	}
 	through, above := instance.cursor.held()
 	bounds, rows, err := read(through)
-	if s.catchUps.afterRead != nil {
-		s.catchUps.afterRead(room)
-	}
+	s.catchUps.noteRead(room)
 	if err != nil {
 		return 0, err
 	}
@@ -214,7 +232,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	}
 	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
-		err = fmt.Errorf("prepare the stored updates a catch-up applies: %w", err)
+		err = fmt.Errorf("prepare the stored updates: %w", err)
 		s.failRoom(room, err)
 		return 0, err
 	}
@@ -239,7 +257,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
+	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
 		s.failRoom(room, err)
@@ -277,7 +295,7 @@ func (s *Service) historyReplacedUnderLock(ctx context.Context, room string, liv
 	if cursor == nil {
 		return false, nil
 	}
-	err = s.roomReread.underLock(ctx, func(tx pgx.Tx) error {
+	err = s.roomReread.locks.underLock(ctx, func(tx pgx.Tx) error {
 		return lockDocumentRoom(ctx, tx, room)
 	}, func(tx pgx.Tx) error {
 		if err := cursor.resolved(ctx); err != nil {
@@ -313,11 +331,9 @@ const (
 )
 
 type roomCatchUps struct {
-	service   *Service
-	now       func() time.Time
-	decided   func(room string)
-	afterRead func(room string)
-	ownHead   string
+	catchUpSeams
+	service *Service
+	now     func() time.Time
 
 	mu       sync.Mutex
 	lane     *roomSyncLane
@@ -386,63 +402,6 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	}
 }
 
-func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
-	var head documentHead
-	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
-		c.ownHead = ""
-		c.service.log().Warn("dispatch: drop a document head notification that does not decode", "payload", payload, "error", err)
-		return
-	}
-	defer c.noteDecided(head.R)
-	if head.G != nil {
-		c.service.raiseResidentRoomHead(head.R, *head.G, head.V)
-	}
-	own := head.P == c.service.processID
-	if own {
-		c.ownHead = head.R
-	} else {
-		c.ownHead = ""
-		c.service.noteOwnedUpdates(head.R, head.V)
-	}
-	if live := c.service.srv.GetDoc(head.R); live != nil {
-		if cursor := c.service.cursorOf(live); cursor != nil {
-			generation := cursor.historyGeneration()
-			switch {
-			case head.G != nil && *head.G > generation:
-				c.request(head.R, catchUpNotified)
-				return
-			case own:
-				return
-			case head.G != nil && *head.G < generation:
-				return
-			case head.V <= cursor.heldThrough():
-				return
-			}
-		} else if own {
-			return
-		}
-	} else if own {
-		return
-	}
-	c.request(head.R, catchUpNotified)
-}
-
-func (c *roomCatchUps) changed(_ context.Context, room string) {
-	defer c.noteDecided(room)
-	own := c.ownHead == room
-	c.ownHead = ""
-	if own {
-		return
-	}
-	c.request(room, catchUpNotified)
-}
-
-func (c *roomCatchUps) noteDecided(room string) {
-	if c.decided != nil {
-		c.decided(room)
-	}
-}
-
 func (c *roomCatchUps) woke(ctx context.Context) {
 	for _, room := range c.dueRooms() {
 		c.catchUpFor(ctx, room, catchUpAsked)
@@ -456,10 +415,6 @@ const (
 	catchUpNotified catchUpCause = 1 << 0
 	catchUpSwept    catchUpCause = 1 << 1
 )
-
-func (c *roomCatchUps) catchUp(ctx context.Context, room string) {
-	c.catchUpFor(ctx, room, catchUpAsked)
-}
 
 func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchUpCause) {
 	service := c.service
@@ -498,17 +453,14 @@ func (c *roomCatchUps) takeLoading(room string, live *crdt.Doc, cause catchUpCau
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	loading, ok := c.loading[room]
-	if !ok {
-		return true
-	}
-	if live == nil {
+	if loading, ok := c.loading[room]; ok && live == nil {
 		if instance := loading.instance.Value(); instance != nil && now.Before(loading.until) {
 			c.deferLocked(room, now.Add(catchUpLoadingWait), cause)
 			return false
 		}
 	}
 	delete(c.loading, room)
+	delete(c.deferred, room)
 	return true
 }
 
@@ -594,5 +546,4 @@ func (c *roomCatchUps) settled(room string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.attempts, room)
-	delete(c.deferred, room)
 }

@@ -47,7 +47,7 @@ func (s *server) judgeAskReword(ctx context.Context, q core.Queryer, caller core
 	if err := askroutes.RefuseEmptyEdit(input); err != nil {
 		return nil, err
 	}
-	writer, err := core.IssueWriterOf(ctx, q, caller, input.Actor)
+	writer, err := core.WriterOrPersonOf(ctx, q, caller, input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func (s *server) judgeAskUnderOwner(ctx context.Context, q core.Queryer, id stri
 }
 
 func (s *server) judgeAskResolve(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, ask asks.Ask, body askroutes.ResolveAskStateInput) (*core.RuleAtCall, error) {
-	writer, err := core.IssueWriterOf(ctx, q, caller, body.Actor)
+	writer, err := core.WriterOrPersonOf(ctx, q, caller, body.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -193,20 +193,21 @@ func (s *server) judgeAskDecline(ctx context.Context, q core.Queryer, caller cor
 		return nil, err
 	}
 	if askroutes.DeclineChangesNothing(ask, body, person) {
-		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		err := core.RefuseUnchangedActSession(ctx, q, person, body.Actor)
 		return nil, err
 	}
 	if _, err := core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
 		return nil, err
 	}
-	if _, err := askroutes.DeclineNoteOf(body.Reason); err != nil {
+	decline, err := askroutes.DeclineOf(body.Reason, body.ExpectedEditedAt)
+	if err != nil {
 		return nil, err
 	}
 	stored, err := s.judgeAskUnderOwner(ctx, q, ask.ID, core.OwnerOf(ask.IssueKey, ask.ArtifactID))
 	if err != nil {
 		return nil, err
 	}
-	if err := asking.RefuseDeclining(stored); err != nil {
+	if err := asking.RefuseDeclining(stored, decline); err != nil {
 		return nil, err
 	}
 	return blockStateAtCall(stored), nil
@@ -226,7 +227,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		return nil, err
 	}
 	if repeats {
-		_, err := core.UnchangedActSessionOf(ctx, q, person, body.Actor)
+		err := core.RefuseUnchangedActSession(ctx, q, person, body.Actor)
 		return nil, err
 	}
 	if person, err = core.ActSessionOf(ctx, q, person, body.Actor); err != nil {
@@ -257,7 +258,7 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.Deps.SpecForm.OnSnapshot().ApprovalDocuments(ctx, q, stored.Approval, lead, state); err != nil {
+		if _, err := s.Deps.SpecForm.ApprovalDocuments(ctx, q, core.TermsUnheld(), stored.Approval, lead, state); err != nil {
 			return nil, err
 		}
 		if cited, err := judgeTaskSpecCitations(ctx, q, artifact); err != nil || cited != nil {
@@ -270,30 +271,9 @@ func (s *server) judgeAskAnswer(ctx context.Context, q core.Queryer, caller core
 func (s *server) judgeAskFollower(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
 	askID := step.Path.PathValue("id")
 	follows := step.Route.Method != http.MethodDelete
-	sessionID, err := askroutes.FollowerSessionOf(step.Path.PathValue("session_id"), follows)
+	sessionID, err := judgeFollowerSession(ctx, q, caller, step, follows)
 	if err != nil {
 		return nil, err
-	}
-	if !caller.Human {
-		input, _ := step.Decoded.Body.(core.ActorInput)
-		named := input.Actor
-		asTheSession, sessionErr := core.SessionActorOf(ctx, q, caller.Actor, named)
-		asPerson, err := askroutes.FollowerActsAsPerson(asTheSession, sessionErr, caller.Credential.Holds(model.ScopePerson), sessionID)
-		if err != nil {
-			return nil, err
-		}
-		if asPerson {
-			acting, err := stepActingPerson(ctx, q, caller, step)
-			if err != nil {
-				return nil, err
-			}
-			if err := core.PathSessionPersonRefusal(ctx, q, acting, sessionID); err != nil {
-				return nil, err
-			}
-			if _, err := core.ActSessionOf(ctx, q, acting, named); err != nil {
-				return nil, err
-			}
-		}
 	}
 	if _, err := askFacts(ctx, q, askID); err != nil {
 		return nil, missingTargetUnreadable(err)
@@ -306,6 +286,35 @@ func (s *server) judgeAskFollower(ctx context.Context, q core.Queryer, caller co
 		return nil, err
 	}
 	return nil, asking.RefuseUnfollowing(followed)
+}
+
+func judgeFollowerSession(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, follows bool) (string, error) {
+	sessionID, err := askroutes.FollowerSessionOf(step.Path.PathValue("session_id"), follows)
+	if err != nil {
+		return "", err
+	}
+	if !caller.Human {
+		input, _ := step.Decoded.Body.(core.ActorInput)
+		named := input.Actor
+		asTheSession, sessionErr := core.SessionActorOf(ctx, q, caller.Actor, named)
+		asPerson, err := askroutes.FollowerActsAsPerson(asTheSession, sessionErr, caller.Credential.Holds(model.ScopePerson), sessionID)
+		if err != nil {
+			return "", err
+		}
+		if asPerson {
+			acting, err := stepActingPerson(ctx, q, caller, step)
+			if err != nil {
+				return "", err
+			}
+			if err := core.PathSessionPersonRefusal(ctx, q, acting, sessionID); err != nil {
+				return "", err
+			}
+			if _, err := core.ActSessionOf(ctx, q, acting, named); err != nil {
+				return "", err
+			}
+		}
+	}
+	return sessionID, nil
 }
 
 func judgeAskHandOn(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep, id, named string) error {

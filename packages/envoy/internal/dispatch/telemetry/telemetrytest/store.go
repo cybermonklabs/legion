@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -31,6 +34,8 @@ var (
 	// Admin does not stand in for it: only the reader roles turn off the query condition cache,
 	// which can hide a row a test just inserted.
 	DispatchRows = telemetry.Login{User: "legion_dispatch_rows", Password: "rows"}
+	// ReaderPlans holds Reader's role without its limit on settings, for the tests whose queries set others.
+	ReaderPlans = telemetry.Login{User: "legion_read_plans", Password: "plans"}
 )
 
 func schemaGrants() []string {
@@ -56,21 +61,29 @@ type Options struct {
 
 	replicaNative [2]string
 	prebuilt      bool
+	backup        string
+	holdsViews    bool
 }
 
 func EnvOptions() Options {
-	reader := os.Getenv("TELEMETRY_READER_BIN")
-	if runfile := os.Getenv("TELEMETRY_READER_RUNFILE"); runfile != "" {
-		reader = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(runfile))
-	}
 	return Options{
 		ClickHouseURL:    os.Getenv("TELEMETRY_CLICKHOUSE_URL"),
 		ClickHouseNative: os.Getenv("TELEMETRY_CLICKHOUSE_NATIVE"),
 		NATSURL:          os.Getenv("TELEMETRY_NATS_URL"),
-		ReaderBinary:     reader,
+		ReaderBinary:     cmp.Or(runfile(os.Getenv("TELEMETRY_READER_RUNFILE")), os.Getenv("TELEMETRY_READER_BIN")),
 		replicaNative:    [2]string{os.Getenv("TELEMETRY_REPLICA_NATIVE_1"), os.Getenv("TELEMETRY_REPLICA_NATIVE_2")},
 		prebuilt:         os.Getenv("TELEMETRY_CLICKHOUSE_STATE") != "",
+		backup:           runfile(os.Getenv("TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE")),
+		holdsViews:       os.Getenv("TELEMETRY_CLICKHOUSE_HOLDS_VIEWS") != "",
 	}
+}
+
+// runfile is the path of the runfile at path, or "" for "".
+func runfile(path string) string {
+	if path == "" {
+		return ""
+	}
+	return filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(path))
 }
 
 type Server struct {
@@ -80,13 +93,15 @@ type Server struct {
 }
 
 type Store struct {
-	URL             string
-	NATSURL         string
-	JS              nats.JetStreamContext
-	Carried         []string
-	durables        map[string]string
-	reader          readerSetup
-	running         *runningReader
+	URL      string
+	NATSURL  string
+	JS       nats.JetStreamContext
+	Carried  []string
+	durables map[string]string
+	reader   readerSetup
+	running  *runningReader
+	// keepsReader keeps the running reader when the test that started it ends (KeepReader).
+	keepsReader     bool
 	servers         []Server
 	down            map[string]bool
 	managedReplicas bool
@@ -94,6 +109,9 @@ type Store struct {
 	heldSubjects map[string]bool
 	heldMessages map[heldMessageKey]bool
 	caseMessages map[heldMessageKey]bool
+
+	holdsViews     bool
+	startAtRefresh map[string]bool
 }
 
 type SharedStore struct {
@@ -120,8 +138,22 @@ func Start(t testing.TB, options Options) *Store {
 	if natsURL == "" || clickHouse == "" && !replicated {
 		t.Fatal(noServers)
 	}
+	// Count the store before the first change to the servers, so that a test that goes on from a
+	// store an earlier test left (Continue) sees that this one took the servers even if it fails
+	// part way.
+	storesStarted.Add(1)
+	// A reader a test kept (KeepReader) belongs to the store that test left. This store takes
+	// the same NATS durables and the same ClickHouse, and resets them, so that reader stops
+	// here rather than reading beside this store's own.
+	if problems, stopped := stopKeptReaders(); stopped > 0 {
+		t.Logf("stopped %d reader(s) a test before kept: this store takes the same servers", stopped)
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+	}
 	reader := readerSetup{binary: options.ReaderBinary,
-		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, log: filepath.Join(t.TempDir(), "reader.log")}
+		natsURL: natsURL, clickHouseNative: options.ClickHouseNative, dir: t.TempDir()}
+	reader.log = filepath.Join(reader.dir, "reader.log")
 	servers := []Server{{Name: "clickhouse", URL: clickHouse, Native: options.ClickHouseNative}}
 	if replicated {
 		servers = serviceReplicas(t, options)
@@ -153,16 +185,28 @@ func Start(t testing.TB, options Options) *Store {
 			}
 			return fmt.Sprint(ready), ready
 		})
+		t.Logf("took the prebuilt store that %s restored when it started", servers[0].Name)
 	} else if options.prebuilt && options.KeepSchema {
 		if err := emptyStore(ctx, admin); err != nil {
 			t.Fatal(err)
 		}
-	} else if err := ResetStore(ctx, admin, servers); err != nil {
-		t.Fatal(err)
+	} else if options.prebuilt && options.backup != "" && !replicated {
+		// The server restored this backup when it started; a later case gets the same store
+		// back, not a migration of an empty one.
+		started := time.Now()
+		if err := RestoreStore(ctx, servers[0], options.backup, options.holdsViews); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("restored the prebuilt store on %s in %s (refreshable views held: %t)", servers[0].Name, time.Since(started), options.holdsViews)
+	} else {
+		if err := ResetStore(ctx, admin, servers); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("made an empty store on %s", strings.Join(serverNames(servers), ", "))
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
+		servers:  servers, down: map[string]bool{}, managedReplicas: replicated, holdsViews: options.holdsViews}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -190,7 +234,7 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 func emptyStore(ctx context.Context, admin *telemetry.Client) error {
 	for _, statement := range []string{
 		"DROP DATABASE IF EXISTS control SYNC",
-		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User,
+		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + ReaderPlans.User,
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("empty the store: %s: %w", statement, err)
@@ -215,21 +259,8 @@ func EmptyTables(ctx context.Context, admin *telemetry.Client) error {
 }
 
 func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
-	for _, server := range servers {
-		client := telemetry.NewClient(server.URL, Admin)
-		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
-			if err := client.Exec(ctx, statement); err != nil {
-				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
-			}
-		}
-	}
-	for _, statement := range []string{
-		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + Connect.User,
-		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
-	} {
-		if err := admin.Exec(ctx, statement); err != nil {
-			return fmt.Errorf("clear the store: %s: %w", statement, err)
-		}
+	if err := clearStore(ctx, admin, servers); err != nil {
+		return err
 	}
 	database := "CREATE DATABASE events ENGINE = Replicated('/clickhouse/databases/events_" + strings.ReplaceAll(uuid.NewString(), "-", "") + "', '{shard}', '{replica}')"
 	for _, server := range servers {
@@ -245,6 +276,163 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 		}
 	}
 	return nil
+}
+
+// RestoreStore clears the store on server as ResetStore does, then restores the prebuilt store
+// in backup (cmd/storestate), which the server restored when it started: with holdViews, on a
+// server that holds its refreshable views from its start, as RestoreHeldFixture does.
+func RestoreStore(ctx context.Context, server Server, backup string, holdViews bool) error {
+	if err := clearStore(ctx, telemetry.NewClient(server.URL, Admin), []Server{server}); err != nil {
+		return err
+	}
+	restore := RestoreFixture
+	if holdViews {
+		restore = RestoreHeldFixture
+	}
+	if err := restore(ctx, server.URL, backup); err != nil {
+		return fmt.Errorf("restore the prebuilt store in %s on %s: %w", backup, server.Name, err)
+	}
+	return nil
+}
+
+// HoldsViews reports whether the store's server holds its refreshable views from its start
+// (TELEMETRY_CLICKHOUSE_HOLDS_VIEWS, bazel/clickhouse/run-clickhouse.sh's CLICKHOUSE_HOLD_VIEWS):
+// its restore starts none of them, and a case starts each view it refreshes (StartAtRefresh).
+func (s *Store) HoldsViews() bool {
+	return s.holdsViews
+}
+
+// StartAtRefresh records that each of views, held, starts with the case's next refresh of it
+// (TakeStart). A held view that has never run runs as it starts, so a start before that refresh
+// would run it once more.
+func (s *Store) StartAtRefresh(views ...string) {
+	if s.startAtRefresh == nil {
+		s.startAtRefresh = map[string]bool{}
+	}
+	for _, view := range views {
+		s.startAtRefresh[view] = true
+	}
+}
+
+// TakeStart reports whether view starts with this refresh (StartAtRefresh), and if so records
+// that it has started.
+func (s *Store) TakeStart(view string) bool {
+	start := s.startAtRefresh[view]
+	delete(s.startAtRefresh, view)
+	return start
+}
+
+// Continue gives the store to t, a test that goes on from the store an earlier test left: it
+// changes nothing in the store and connects to its NATS for t, whose connection the earlier test's
+// cleanup closed. Where that test kept the store's reader (KeepReader), the same reader reads on
+// for t, and Continue only checks that it still answers, which saves t the reader's start;
+// otherwise Continue starts one for t, as Migrate did for the earlier test. The reader's log and
+// its configuration are in a directory the test binary owns, not in a test's temporary directory,
+// so a kept reader writes a log that each test after it can still read.
+func (s *Store) Continue(t testing.TB) {
+	t.Helper()
+	conn, err := nats.Connect(s.NATSURL)
+	if err != nil {
+		t.Fatalf("connect to the store's NATS at %s: %v", s.NATSURL, err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	s.JS = js
+	if s.running == nil {
+		s.StartReader(t)
+		return
+	}
+	s.requireReaderRuns(t)
+	s.logReaderAtFailure(t)
+}
+
+// clearStore drops the store's databases on each server, and its logins and roles.
+func clearStore(ctx context.Context, admin *telemetry.Client, servers []Server) error {
+	for _, server := range servers {
+		client := telemetry.NewClient(server.URL, Admin)
+		for _, statement := range []string{"DROP DATABASE IF EXISTS control SYNC", "DROP DATABASE IF EXISTS events SYNC"} {
+			if err := client.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("clear the store on %s: %s: %w", server.Name, statement, err)
+			}
+		}
+	}
+	for _, statement := range []string{
+		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + ReaderPlans.User + ", " + Connect.User,
+		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
+	} {
+		if err := admin.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("clear the store: %s: %w", statement, err)
+		}
+	}
+	return nil
+}
+
+// Unlocked is a telemetry.Lock that holds no key, for a store that has one runner.
+func Unlocked(ctx context.Context, fn func(context.Context, func(context.Context) error) error) error {
+	return fn(ctx, func(context.Context) error { return nil })
+}
+
+// MigrateBefore applies the embedded migrations older than version with no key held, and refuses a
+// store that records version or a later one. A test then stores rows as the release before version
+// would and applies the rest with telemetry.Migrate.
+func MigrateBefore(ctx context.Context, client *telemetry.Client, version int) ([]int, error) {
+	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
+}
+
+// baseLacks is how many of the newest migrations MigrateBase leaves out where the change adds none, so
+// that one pass of the runner over its store applies several: cmd/dispatch's boot test applies one.
+const baseLacks = 2
+
+// MigrateBase applies the embedded migrations whose versions the schema files named in base have, with
+// no key held: the store that the change's own migrations meet (cmd/storestate). A file
+// renamed since then keeps its version, and a store that recorded the version skips it. Where the
+// change adds a file, the store holds every version of base, so that a file older than base's newest
+// runs after it, as a running store applies it. Where base has every version, or names no file, the
+// baseLacks newest stay out.
+func MigrateBase(ctx context.Context, client *telemetry.Client, base []string) ([]int, error) {
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[int]bool, len(migrations))
+	added := false
+	for _, migration := range migrations {
+		held[migration.Version] = slices.ContainsFunc(base, func(name string) bool {
+			return strings.HasPrefix(name, strconv.Itoa(migration.Version)+"_")
+		})
+		added = added || !held[migration.Version]
+	}
+	if len(base) == 0 || !added {
+		for index, migration := range migrations {
+			held[migration.Version] = index < len(migrations)-baseLacks
+		}
+	}
+	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return held[migration.Version] })
+}
+
+func migrateRelease(ctx context.Context, client *telemetry.Client, holds func(pgmigrate.Migration) bool) ([]int, error) {
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		return nil, err
+	}
+	release := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool { return !holds(migration) })
+	applied, err := telemetry.MigrateWith(ctx, client, Unlocked, release)
+	if err != nil {
+		return applied, err
+	}
+	recorded, err := client.Query(ctx, "SELECT version FROM events.legion_schema_versions FINAL ORDER BY version FORMAT TabSeparated")
+	if err != nil {
+		return applied, fmt.Errorf("read the migrations the store records: %w", err)
+	}
+	for version := range strings.FieldsSeq(recorded) {
+		if !slices.ContainsFunc(release, func(migration pgmigrate.Migration) bool { return strconv.Itoa(migration.Version) == version }) {
+			return applied, fmt.Errorf("the store records clickhouse migration %s, which the release asked for does not hold", version)
+		}
+	}
+	return applied, nil
 }
 
 func (s *Store) ProvisionCI(t testing.TB) {
@@ -267,8 +455,12 @@ func (s *Store) Client(login telemetry.Login) *telemetry.Client {
 }
 
 func (s *Store) Servers() []string {
-	names := make([]string, 0, len(s.servers))
-	for _, server := range s.servers {
+	return serverNames(s.servers)
+}
+
+func serverNames(servers []Server) []string {
+	names := make([]string, 0, len(servers))
+	for _, server := range servers {
 		names = append(names, server.Name)
 	}
 	return names
@@ -286,6 +478,38 @@ func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statem
 		t.Fatalf("%s as %s on %s: %v", statement, login.User, name, err)
 	}
 	return strings.TrimSuffix(answer, "\n")
+}
+
+// FlushLogs writes the logs of the server that Client reads. ClickHouse answers a statement before it
+// logs the statement's end, so FlushLogs first waits for each statement that runs there to leave.
+func (s *Store) FlushLogs(t testing.TB) {
+	t.Helper()
+	flushLogs(t, s.Client(Admin))
+}
+
+// FlushLogsOn is FlushLogs for the server of that name.
+func (s *Store) FlushLogsOn(t testing.TB, name string) {
+	t.Helper()
+	flushLogs(t, s.ServerClient(t, name, Admin))
+}
+
+func flushLogs(t testing.TB, admin *telemetry.Client) {
+	t.Helper()
+	read := func(statement string) string {
+		answer, err := admin.Query(t.Context(), statement+" FORMAT TabSeparated")
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return strings.TrimSpace(answer)
+	}
+	running := read("SELECT arrayStringConcat(groupArray(query_id), ' ') FROM system.processes WHERE query_id != queryID()")
+	testwait.Until(t, "the statements that ran before the flush to end", func() (string, bool) {
+		left := read("SELECT arrayStringConcat(groupArray(query_id), ' ') FROM system.processes WHERE has(splitByChar(' ', " + quote(running) + "), query_id)")
+		return left, left == ""
+	})
+	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("flush the logs: %v", err)
+	}
 }
 
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
@@ -341,10 +565,11 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
-	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
+	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
+	t.Logf("applied %d migrations to the store on %s", len(applied), strings.Join(s.Servers(), ", "))
 	return applied
 }
 
@@ -358,6 +583,8 @@ func (s *Store) GrantReaders(t testing.TB) {
 		"GRANT legion_dispatch_reader TO " + DispatchReader.User,
 		"CREATE USER " + DispatchRows.User + " IDENTIFIED WITH sha256_password BY '" + DispatchRows.Password + "' SETTINGS max_execution_time = 0",
 		"GRANT legion_dispatch_reader TO " + DispatchRows.User,
+		"CREATE USER " + ReaderPlans.User + " IDENTIFIED WITH sha256_password BY '" + ReaderPlans.Password + "' SETTINGS readonly = 0",
+		"GRANT legion_reader TO " + ReaderPlans.User,
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("grant the readers: %s: %v", statement, err)

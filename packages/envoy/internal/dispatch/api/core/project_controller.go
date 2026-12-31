@@ -25,7 +25,7 @@ type ProjectControllerInput struct {
 
 func (writer IssueWriter) ProvesProjectDaemon(project string) bool {
 	return writer.Actor.Proven && CredentialProvesSession(writer.Actor) &&
-		writer.Actor.ID == LegionDaemonSessionPrefix+project && writer.CallerProject == project &&
+		writer.Actor.ID == LegionDaemonSessionPrefix+project && writer.CallerProject.Is(project) &&
 		writer.Credential.Holds(model.ScopeLegionStatus) && writer.Credential.Session == writer.Actor.ID &&
 		!writer.Credential.Holds(model.ScopePerson)
 }
@@ -44,20 +44,23 @@ func lockProjectStatusControllerMatch(ctx context.Context, q Queryer, writer Iss
 }
 
 func projectP0ControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
 }
 
 func LockProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
 }
 
 func readProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
 }
 
 func projectControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project, statement string) (bool, error) {
 	if !writer.Actor.Proven || !CredentialProvesSession(writer.Actor) ||
-		(writer.CallerProject != "" && writer.CallerProject != project) {
+		!writer.CallerProject.Allows(project) {
 		return false, nil
 	}
 	return queryProjectControllerMatch(ctx, q, statement, project, writer.Actor.ID)

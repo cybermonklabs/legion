@@ -1,11 +1,13 @@
 package listenerwire
 
+import "github.com/sjawhar/envoy/listenerwire/native"
+
 // ReasonExpired and ReasonRecipientRefused are the final reasons of a stored notice
 // (RoleLaneException.Reason): the message's keep window ended with no read of it, and the session
 // that held the role took it and refused it.
 const (
-	ReasonExpired          = "expired"
-	ReasonRecipientRefused = "recipient_refused"
+	ReasonExpired          = native.RoleEndedExpired
+	ReasonRecipientRefused = native.RoleEndedRecipientRefused
 )
 
 // RoleLaneException is the one body of a report that a message was not delivered: the payload of
