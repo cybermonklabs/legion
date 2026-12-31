@@ -1,6 +1,6 @@
-# The cases of c-order, c-burst and c-stream at `eaad6933`
+# The cases of c-order, c-burst and c-stream at `94f96f96`
 
-From INFRA-9586's tester, 31 December. Pull request cybermonklabs/legion#18690, commit `eaad6933cf6e0f559ad1ea8d6157136c74d6f2e4` (tree `35dea827`), on main `dade9a53`. Verification v73.
+From INFRA-9586's tester, 31 December. Pull request cybermonklabs/legion#18690, commit `94f96f96991305633b4bc7bdd1354539e7cde9f4` (tree `de2df80e`), on main `3ecce1a0`. Verification v73.
 
 **746 cases ran by name, each in my own runs at this commit, and 746 passed.** 122 of them are tests of main that this change edits, and 35 are new.
 

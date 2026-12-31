@@ -1,10 +1,10 @@
-Four faults of my own, each alone in a copy of eaad6933. The same tests pass on the unchanged code in the same runs.
+Four faults of my own, each alone in a copy of 94f96f96. The same tests pass on the unchanged code in the same runs.
 
-1. The lane's window is 1: 200 events take 400 round trips to their topics and 50 take 100, the three commits take 4.29 s, 4.31 s and 4.31 s, and each kind of copy takes 200 round trips, with the copy form off and on. All three tests fail.
+1. The lane's window is 1: 200 events take 400 round trips to their topics and 50 take 100, the three commits take 4.30 s, 4.30 s and 4.31 s, and each kind of copy takes 200 round trips, with the copy form off and on. All three tests fail.
 2. Fast batches for the owner's topics alone: the parent takes 200 round trips, and so does the session with the copy form off and on, "want at most 50". Both tests of the copies fail.
 3. main's condition of before this change is back in batchable: with DISPATCH_SESSION_COPY_FORM on, the session takes 200 round trips and that run fails; with it off, it takes 8 and passes.
 4. The fast publisher keeps orbit.go's own limit of two unanswered flow answers: the batch beside the open one stops at 5 messages while the answers are held, and its test fails.
 
-With real programs, main without this change (dade9a53) and the copy form on: 120 events that each also go to a session take the same 2 batches as without a session, so no copy goes in a batch. The drive reports it for each of the three commits (gs://theorem-build-io-us-central1/results/legion/20261231T130518Z-dade9a53acef-f94e/artifacts.tar.gz).
+With real programs, main without this change (3ecce1a0) and the copy form on: 120 events that each also go to a session take the same 2 batches as without a session, so no copy goes in a batch. The drive reports it for each of the three commits (gs://theorem-build-io-us-central1/results/legion/20261231T133248Z-3ecce1a0373a-5bc1/artifacts.tar.gz).
 
-gs://theorem-build-io-us-central1/results/legion/20261231T121627Z-eaad6933cf6e-30e0/artifacts.tar.gz (1 and 3), gs://theorem-build-io-us-central1/results/legion/20261231T121737Z-eaad6933cf6e-fc41/artifacts.tar.gz (2), gs://theorem-build-io-us-central1/results/legion/20261231T121406Z-eaad6933cf6e-6df3/artifacts.tar.gz (4).
+gs://theorem-build-io-us-central1/results/legion/20261231T131506Z-94f96f969913-fdb7/artifacts.tar.gz (1 and 3), gs://theorem-build-io-us-central1/results/legion/20261231T131616Z-94f96f969913-8f4a/artifacts.tar.gz (2), gs://theorem-build-io-us-central1/results/legion/20261231T131248Z-94f96f969913-3747/artifacts.tar.gz (4).

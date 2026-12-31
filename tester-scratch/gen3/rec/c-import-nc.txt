@@ -1,7 +1,7 @@
-The same label at eaad6933, once for each of three files of mine that import github.com/synadia-io/orbit.go/jetstreamext, each removed afterwards. Each run fails (bazel exit 3) and names the file:
+The same label at 94f96f96, once for each of three files of mine that import github.com/synadia-io/orbit.go/jetstreamext, each removed afterwards. Each run fails (bazel exit 3) and names the file:
 
 - packages/envoy/internal/dispatch/outbox/zz_tester_import_control.go
 - packages/envoy/internal/dispatch/zztester/zz_tester_import_control.go, a directory with no BUILD file
 - packages/envoy/internal/bus/zzsub/zz_tester_import_control.go, a package under the bus's directory
 
-gs://theorem-build-io-us-central1/results/legion/20261231T122702Z-eaad6933cf6e-47a8/artifacts.tar.gz (import-outbox.log, import-no-build.log, import-under-bus.log).
+gs://theorem-build-io-us-central1/results/legion/20261231T132809Z-94f96f969913-71b3/artifacts.tar.gz (import-outbox.log, import-no-build.log, import-under-bus.log).

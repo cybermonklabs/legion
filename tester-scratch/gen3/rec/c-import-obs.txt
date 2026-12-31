@@ -1,3 +1,3 @@
-Own run at eaad6933cf6e0f559ad1ea8d6157136c74d6f2e4 (tree 35dea827) of cybermonklabs/legion#18690, against Verification v73, 31 December. bazel test --config=ci //packages/envoy/internal/orbitimports:orbitimports_test: PASSED (exit 0). At this head only packages/envoy/internal/bus imports orbit.go.
+Own run at 94f96f96991305633b4bc7bdd1354539e7cde9f4 (tree de2df80e) of cybermonklabs/legion#18690, against Verification v73, 31 December. bazel test --config=ci //packages/envoy/internal/orbitimports:orbitimports_test: PASSED (exit 0). At this head only packages/envoy/internal/bus imports orbit.go.
 
-gs://theorem-build-io-us-central1/results/legion/20261231T122702Z-eaad6933cf6e-47a8/artifacts.tar.gz (import-head.log).
+gs://theorem-build-io-us-central1/results/legion/20261231T132809Z-94f96f969913-71b3/artifacts.tar.gz (import-head.log).

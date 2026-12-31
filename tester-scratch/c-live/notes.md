@@ -93,3 +93,7 @@
 - 13:16:42.593Z PRODUCTION'S HAND-OVER 67.4.1 -> 69.0.0: released .585, taken .593 (0.008 s), 5.4 s between passes; old worker sent to 13:16:40. No warning.
 - 13:19Z: FOUR RESULTS RECORDED at eaad6933 (c-burst 0f600176, c-stream e3ce9b7d, c-import 29438413, c-order 55e696a5). Implementer told to push the join 94f96f96. KEEP THE TURN OPEN (architect 12:51Z: ending it brings a new session). Then: results at the join, handoff_complete needs the task of entry 7, second look 14:20Z.
 - 13:21Z: c-order recorded again (02503edf) with the right condition of DISPATCH_SESSION_COPY_FORM: the listener that Dispatch sends through needs DISPATCH'S NATS user (else 403); my rig has its own. Do NOT advise widening the listener's grant.
+- 13:30Z: JOIN PUSHED, branch legion/INFRA-9586 = 94f96f96, so the -j1 runs count. nums: 193 ms fastest, 4/2/8 trips (join/logs/nums-j1.txt). main's web build is red since 13:14Z (LONE_MODIFIERS; #18885/#18894 repair), so CI of every PR is red until then.
+- 13:30:29.305Z -> .314Z SEVENTH take: r6f4t (69.0.0, 14 min old) was ending since 13:29:11Z, xlrf7 took over (0.010 s). Same ReplicaSet, one pod replaced.
+- 13:34:31Z: #18582 is on main (43adee1d). c-live counts only on a release that holds all three merges; the look at 14:20Z is the second look of the earlier change.
+- 13:43Z: FOUR RESULTS RECORDED at the join 94f96f96. Handoff text: final/join/rec/handoff-94f9.json (needs the task of entry 7: end the turn).
