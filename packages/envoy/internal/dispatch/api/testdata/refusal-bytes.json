@@ -969,20 +969,6 @@
       "pull_request": 16247
     }
   },
-  "v1/delivery-settings-access": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/settings/delivery\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n",
-    "message_change": {
-      "kind": "fixed message in place of upstream error text",
-      "pull_request": 16247
-    }
-  },
   "v1/deploys-only-token": {
     "status": 403,
     "content_type": "application/json",
@@ -2048,6 +2034,16 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"invalid JSON body: unexpected EOF\",\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+  },
+  "v2/delivery-settings-access": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n",
+    "message_change": {
+      "kind": "fixed message in place of upstream error text",
+      "pull_request": 16247
+    }
   },
   "v2/deploys-only-token": {
     "status": 403,
