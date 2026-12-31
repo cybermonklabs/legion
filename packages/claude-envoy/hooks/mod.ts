@@ -417,7 +417,6 @@ function createLink(): SessionLink {
       if (isTaken || response.status === MOD_STATUS_UNNAMED) {
         if (isTaken) {
           sockets.delete(path)
-          if (path !== ownSocket) sockets.add(path)
         }
         connected = false
         return { isRefused: true }
