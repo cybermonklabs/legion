@@ -10,6 +10,8 @@ import {
   type Line,
   type LineKind,
   type LineWords,
+  rowLine,
+  rowLineKey,
   type StoredNode,
   storedRowId,
   unsaved,
@@ -17,6 +19,8 @@ import {
 import { TREE_WORDS } from "./tree-words";
 
 const LINE = "line:walk";
+
+type Start = "saved" | "new" | "opened";
 
 const STORED = {
   check: "check",
@@ -99,12 +103,14 @@ function dice(seed: number): (sides: number) => number {
   };
 }
 
-async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step[]) {
+async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   resetTreeLineStores();
   window.localStorage.clear();
   const isNode = kind === "check" || kind === "requirement";
+  const key = start === "opened" ? rowLineKey(storedRowId({ id: "n0", kind: STORED[kind] })) : LINE;
   const said: string[] = [];
   const sent: SentBody[] = [];
+  const keys: string[] = [];
   const faults: string[] = [];
   const rows: Row[] = [];
   const landed = { negative: new Set<string>(), text: new Set<string>(), whole: new Set<string>() };
@@ -151,21 +157,32 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     ]);
   };
 
-  if (start === "saved") addRow("T0", kind === "check" ? "N0" : "");
+  if (start !== "new") addRow("T0", kind === "check" ? "N0" : "");
   const store = treeLineStore("alice", KEY);
   const page: { current: LinesPage } = {
     current: {
       client: new QueryClient(),
-      live: LINE,
+      live: key,
       readAgain: () => undefined,
       readAt,
       treeNow: { current: tree() },
     },
   };
-  const lineNow = (): Line | undefined => store.snapshot().lines.find((line) => line.key === LINE);
+  const lineNow = (): Line | undefined => store.snapshot().lines.find((line) => line.key === key);
   const drawnRow = (stored: StoredNode) =>
     page.current.treeNow.current.rows.get(storedRowId(stored));
   const rowOf = (stored: StoredNode | undefined) => rows.find((row) => row.id === stored?.id);
+
+  const seenAs = (drawn: LineWords) => {
+    for (const row of rows) {
+      row.told.clear();
+      row.unseen.clear();
+      for (const field of FIELDS) {
+        if (isNode && row[field] !== (drawn[field] ?? "")) row.unseen.add(field);
+      }
+    }
+    refused = undefined;
+  };
 
   const openSaved = () => {
     const drawn = drawnRow({ id: "n0", kind: STORED[kind] });
@@ -182,16 +199,19 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       text: drawn.text,
       ...(kind === "check" ? { negative, savedNegative: negative } : {}),
     });
-    for (const row of rows) {
-      const drawnWords = { negative: negative ?? "", text: drawn.text };
-      row.told.clear();
-      row.unseen.clear();
-      for (const field of FIELDS) {
-        if (isNode && row[field] !== drawnWords[field]) row.unseen.add(field);
-      }
-    }
-    refused = undefined;
+    seenAs({ negative, text: drawn.text });
     return true;
+  };
+
+  const writeOver = (words: string) => {
+    if (lineNow() === undefined) {
+      const drawn = drawnRow({ id: "n0", kind: STORED[kind] });
+      const line = drawn === undefined ? undefined : rowLine(drawn);
+      if (line === undefined) return;
+      store.open(line);
+      seenAs(line);
+    }
+    store.type(key, words);
   };
 
   const land = (key: string, row: Row): Outcome => {
@@ -289,7 +309,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     leave: () => {
       if (page.current.live === null) return;
       page.current = { ...page.current, live: null };
-      if (lineNow() !== undefined) store.leave(LINE);
+      if (lineNow() !== undefined) store.leave(key);
     },
     lose: () =>
       settle((flight) => {
@@ -317,13 +337,17 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
         line !== undefined &&
         (line.stored === undefined ||
           (line.edit === undefined && line.failed === undefined && unsaved(line)));
-      page.current = { ...page.current, live: waits ? LINE : null };
+      page.current = { ...page.current, live: waits ? key : null };
       detach = store.attach(page);
       store.treeRead(readAt);
     },
     reopen: () => {
       if (page.current.live !== null) return;
-      if (lineNow() !== undefined || openSaved()) page.current = { ...page.current, live: LINE };
+      const opens =
+        start === "opened"
+          ? drawnRow({ id: "n0", kind: STORED[kind] }) !== undefined
+          : lineNow() !== undefined || openSaved();
+      if (opens) page.current = { ...page.current, live: key };
     },
     wait: () => {
       const due = [...timers.values()];
@@ -340,10 +364,15 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       act[step as keyof typeof act]();
       return;
     }
-    if (page.current.live === null || lineNow() === undefined) return;
+    if (page.current.live === null) return;
     const words = step.slice(at + 1);
-    if (step.startsWith("type")) store.type(LINE, words);
-    else if (kind === "check") store.setNegative(LINE, words);
+    if (start === "opened") {
+      if (step.startsWith("type")) writeOver(words);
+      return;
+    }
+    if (lineNow() === undefined) return;
+    if (step.startsWith("type")) store.type(key, words);
+    else if (kind === "check") store.setNegative(key, words);
   };
 
   const lookForLoss = (before: Line | undefined) => {
@@ -377,13 +406,13 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     }
     const isShown =
       line?.stored !== undefined &&
-      page.current.live !== LINE &&
+      page.current.live !== key &&
       line.failed === undefined &&
       line.edit === undefined &&
       !unsaved(line) &&
-      !store.snapshot().sending.has(LINE) &&
+      !store.snapshot().sending.has(key) &&
       drawnRow(line.stored) !== undefined;
-    if (isShown) store.drop([LINE]);
+    if (isShown) store.drop([key]);
   };
 
   const run = async (step: Step) => {
@@ -391,10 +420,15 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     said.push(step);
     const line = lineNow();
     const count = sent.length;
+    const known = new Set(keys);
     take(step);
     await settled();
     if (step !== "leave") lookForLoss(line);
     if (sent.length - count > 2) faults.push("one step sent more than two writes");
+    const fresh = keys.slice(count).some((each) => !known.has(each));
+    if (start === "opened" && step === "wait" && page.current.live === key && fresh) {
+      faults.push("an edit of a saved row went out at a pause in the typing");
+    }
   };
 
   const mocks = [
@@ -406,12 +440,13 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
     spyOn(window, "clearTimeout").mockImplementation(((id: number) => {
       timers.delete(id);
     }) as never),
-    spyOn(api, "send").mockImplementation(((request: WriteRequest, { key }: { key: string }) => {
+    spyOn(api, "send").mockImplementation(((request: WriteRequest, bounds: { key: string }) => {
       const body = request.body as SentBody;
       const line = lineNow();
-      const words = sentAs.get(key) ?? asSent(line ?? { text: "" });
-      sentAs.set(key, words);
+      const words = sentAs.get(bounds.key) ?? asSent(line ?? { text: "" });
+      sentAs.set(bounds.key, words);
       sent.push(body);
+      keys.push(bounds.key);
       said.push(`  sends ${JSON.stringify(body)}`);
       if ((body.ops ?? []).some((op) => op.op !== "create" && op.revision === undefined)) {
         faults.push("an edit of a node went out without a revision");
@@ -420,7 +455,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
       refused = undefined;
       return new Promise((resolve, reject) => {
         flights.push({
-          key,
+          key: bounds.key,
           request,
           settle: (outcome) =>
             "error" in outcome ? reject(outcome.error) : resolve(outcome.answer),
@@ -432,7 +467,7 @@ async function play(kind: LineKind, start: "saved" | "new", steps: readonly Step
   let detach = store.attach(page);
   try {
     if (start === "saved") openSaved();
-    else store.open({ after: null, key: LINE, kind, parent: "requirement/r", text: "" });
+    if (start === "new") store.open({ after: null, key, kind, parent: "requirement/r", text: "" });
     for (const step of steps) await run(step);
     const stands = { line: lineNow(), row: rows[0] === undefined ? undefined : { ...rows[0] } };
     const sentBySteps = [...sent];
@@ -465,7 +500,7 @@ const setNegative = (negative_control: string, revision = "1") => ({
 const CASES: readonly {
   readonly what: string;
   readonly kind: LineKind;
-  readonly start?: "new";
+  readonly start?: Exclude<Start, "saved">;
   readonly steps: readonly Step[];
   readonly sent: readonly unknown[];
   readonly line?: Partial<Line>;
@@ -691,6 +726,14 @@ const CASES: readonly {
     steps: ["type:T1", "wait", "type:T1 ", "type:T1", "forbid", "wait"],
     what: "a pause does not send the refused words of a new row again",
   },
+  {
+    kind: "post",
+    row: { text: "T2" },
+    sent: [{ body: "T2" }],
+    start: "opened",
+    steps: ["type:T1", "wait", "type:T2", "wait", "leave", "wait", "answer"],
+    what: "an edit of a saved post opened in its row goes out when the row is left, not at a pause in the typing",
+  },
 ];
 
 for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {
@@ -711,9 +754,9 @@ for (const { what, kind, start = "saved", steps, sent, line, row } of CASES) {
 const WALKS = Number(process.env.TREE_WALKS ?? 1_500);
 const LENGTH = 18;
 
-for (const start of ["saved", "new"] as const) {
+for (const start of ["saved", "new", "opened"] as const) {
   for (const kind of KINDS) {
-    test(`whatever the order of typing, leaving, answers and other people's changes, the words of a ${start} ${kind} are not lost, repeated or put over another person's`, async () => {
+    test(`whatever the order of typing, leaving, answers and other people's changes, the words of ${start === "opened" ? "an" : "a"} ${start} ${kind} are not lost, repeated or put over another person's`, async () => {
       const shortest = new Map<string, string>();
       for (let seed = 1; seed <= WALKS; seed += 1) {
         const roll = dice(seed * 7_919);
