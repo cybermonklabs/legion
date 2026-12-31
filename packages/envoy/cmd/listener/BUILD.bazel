@@ -1407,6 +1407,7 @@ go_test(
         "role_kept_refused_test.go",
         "role_kept_repeat_test.go",
         "role_kept_unread_test.go",
+        "role_kept_withheld_test.go",
         "role_kv_reach_test.go",
         "role_lane_read_bound_test.go",
         "role_lane_test.go",
