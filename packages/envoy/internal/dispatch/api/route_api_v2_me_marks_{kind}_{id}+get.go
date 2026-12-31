@@ -18,8 +18,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"is not held to exist.",
 		Handler:  (&server{Server: s}).getMarkV2,
 		Resource: "marks", Kind: core.KindItemForAPI, Key: "{kind}/{id}",
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.MarkV2{}},
-		IDs:      v2MarkIDs(),
-		Refusals: markTargetRefusals(),
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.MarkV2{}},
+		IDs:         v2MarkIDs(),
+		Refusals:    markTargetRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })
