@@ -191,6 +191,8 @@ func hiddenRowsBaseFilled(t *testing.T) storetest.Filled {
 	return storetest.Filled{
 		Key: "the readable rows every hidden-rows fixture and its twin copy (writeHiddenRowsBase)",
 		Fill: func(_ context.Context, database *store.Store) error {
+			started := time.Now()
+			defer func() { t.Logf("HIDDEN PHASE template base-fill wall=%s", time.Since(started)) }()
 			options := hiddenRowsServerOptions(t, database)
 			options.SearchItemsWorkerRuns = false
 			handler, deps, served, stop := testserver.NewStoppableTestServer(t, options)
@@ -210,7 +212,9 @@ func hiddenRowsVectorBaseFilled(t *testing.T) storetest.Filled {
 		Fill: func(_ context.Context, database *store.Store) error {
 			apitest.SeedExec(t, database, "the meaning vector fill done",
 				`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
+			started := time.Now()
 			graphs(t, database)
+			t.Logf("HIDDEN PHASE template graph-build wall=%s", time.Since(started))
 			return nil
 		},
 	}
@@ -351,20 +355,27 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 	if meaning != hiddenRowsArmsOff {
 		filled = hiddenRowsVectorBaseFilled(t)
 	}
+	started := time.Now()
 	database := storetest.OpenFilled(t, filled)
+	t.Logf("HIDDEN PHASE %s open-filled wall=%s", side, time.Since(started))
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	options := hiddenRowsServerOptions(t, database)
 	if meaning != hiddenRowsArmsOff {
 		options.MeaningVectorArms = true
 		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
 	}
+	started = time.Now()
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
+	t.Logf("HIDDEN PHASE %s start-server wall=%s", side, time.Since(started))
+	started = time.Now()
 	w := &hiddenTwinWorld{
 		side: side, handler: handler, database: database, deps: deps, served: served, base: readHiddenRowsBase(t, database),
 		hidden: map[string]map[string]bool{hiddenRowsReader: {}, hiddenRowsScopedReader: {}, hiddenRowsRestrictedReader: {}},
 		labels: map[string]string{}, meaning: meaning, walked: map[string]bool{}, read: map[string]bool{},
 	}
+	t.Logf("HIDDEN PHASE %s read-base wall=%s", side, time.Since(started))
 	if meaning != hiddenRowsArmsOff {
+		started = time.Now()
 		core.NewMeaningVectorResidency().Prewarm(t.Context(), database, time.Minute)
 		indexes, err := store.ReadMeaningVectorIndexes(t.Context(), database.Pool, nil)
 		if err != nil || len(indexes) == 0 {
@@ -375,6 +386,7 @@ func newHiddenTwinWorld(t *testing.T, side string, meaning hiddenRowsMeaningMode
 				t.Fatalf("%s: the %s graph of %s is not resident after the prewarm", side, index.Kind, index.Project)
 			}
 		}
+		t.Logf("HIDDEN PHASE %s prewarm wall=%s", side, time.Since(started))
 		served.BeforeMeaningItem = w.sawItem
 	}
 	b := w.base
@@ -433,6 +445,8 @@ func (w *hiddenTwinWorld) labelled(items []string) string {
 
 func (w *hiddenTwinWorld) settle(t *testing.T) {
 	t.Helper()
+	started := time.Now()
+	defer func() { t.Logf("HIDDEN PHASE %s settle wall=%s", w.side, time.Since(started)) }()
 	testserver.AwaitBackgroundWrites(t, w.served)
 	testserver.WindowOwedOwners(t, w.deps)
 	apitest.ProcessAllPending(t, w.database, hiddenRowsEmbedder{})
@@ -695,7 +709,9 @@ func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
 func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target + " as " + login
+	started := time.Now()
 	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
+	t.Logf("HIDDEN PHASE %s request wall=%s", what, time.Since(started))
 	var results []displaymodel.SearchResult
 	var total, reachable int
 	var capped bool
@@ -707,6 +723,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 		found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 		results, total, reachable, capped, degraded = found.Results, found.Total, found.Reachable, found.TotalCapped, found.Degraded
 	}
+	started = time.Now()
 	answer := hiddenTwinAnswer{path: searchReadPath(t, w.database, w.served, what, response)}
 	if answer.path != path {
 		t.Errorf("%s read its keywords on the path %q, want %q", what, answer.path, path)
@@ -728,6 +745,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 			}
 		}
 	}
+	t.Logf("HIDDEN PHASE %s records-and-checks wall=%s", what, time.Since(started))
 	switch shape {
 	case hiddenRowsMeaningList:
 		if len(results) == 0 {
