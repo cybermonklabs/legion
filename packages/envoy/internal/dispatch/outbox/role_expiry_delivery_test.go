@@ -597,8 +597,8 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 			}
 			defer tx.Rollback(ctx)
 			ended := store.KeptDeliveryCopy{EnvelopeID: earlyEnvelope, Role: role, PostKind: kind.post, PostID: early.ID}
-			if end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || !found || !end.ForwardUnconfirmed {
-				t.Fatalf("the settle reads the early copy's end as %+v, found %t, %v; want found, with its forward unconfirmed", end, found, err)
+			if end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || !found || !end.ForwardUnconfirmed || end.KeepFor != "3h0m0s" {
+				t.Fatalf("the settle reads the early copy's end as %+v, found %t, %v; want found, with its forward unconfirmed and the three hours its notice named", end, found, err)
 			}
 			ended.Role = "kept-delivery-another-role"
 			if end, found, err := store.ReadKeptDeliveryExpiry(ctx, tx, ended); err != nil || found {

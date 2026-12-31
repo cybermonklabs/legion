@@ -460,8 +460,9 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil || !held {
 		return holderWrite{}, false, err
 	}
+	end := keptDeliveryEndOf(notice)
 	if attempts.laterRelease {
-		if err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {
+		if err := recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
 			return holderWrite{}, false, err
 		}
 		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; the later release wrote the post, so its end is recorded and its attempts are left to that release",
@@ -472,7 +473,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return holderWrite{}, false, err
 	}
-	if err := recordKeptDeliveryEnd(ctx, tx, post, notice); err != nil {
+	if err := recordKeptDeliveryEnd(ctx, tx, post, notice, end); err != nil {
 		return holderWrite{}, false, err
 	}
 	mode := notice.Mode
@@ -481,7 +482,10 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 			return holderWrite{}, false, fmt.Errorf("read the delivery mode of %s %s's attempts to role %s: %w", post.Kind, post.ID, notice.Role, err)
 		}
 	}
-	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryFailure(notice.Role, notice.ForwardUnconfirmed, notice.Cause, mode))
+	// The keep time is the one recorded with the end, which the API's settle of an attempt whose
+	// send reports later reads (keptDeliveryEnded in internal/dispatch/api), so both errors match.
+	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
+	settled, err := attempts.fail(ctx, tx, notice.EventID, model.KeptDeliveryFailure(notice.Role, keptFor, notice.ForwardUnconfirmed, notice.Cause, mode))
 	if err != nil {
 		return holderWrite{}, false, err
 	}
@@ -505,11 +509,18 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	return written, true, nil
 }
 
-func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry) error {
-	end := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(ctx, tx, end, store.KeptDeliveryEnd{
+// keptDeliveryEndOf is the end of a copy that notice says: its cause, and the keep time it names,
+// or the listener's default window for a notice that names none (store.KeptDeliveryKeepFor).
+func keptDeliveryEndOf(notice bus.KeptCopyExpiry) store.KeptDeliveryEnd {
+	return store.KeptDeliveryEnd{
 		ForwardUnconfirmed: notice.ForwardUnconfirmed, Cause: notice.Cause, Mode: notice.Mode,
-	}); err != nil {
+		KeepFor: store.KeptDeliveryKeepFor(notice.KeepFor),
+	}
+}
+
+func recordKeptDeliveryEnd(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, notice bus.KeptCopyExpiry, end store.KeptDeliveryEnd) error {
+	copied := store.KeptDeliveryCopy{EnvelopeID: notice.EventID, Role: notice.Role, PostKind: post.Kind, PostID: post.ID}
+	if err := store.RecordKeptDeliveryExpiry(ctx, tx, copied, end); err != nil {
 		return fmt.Errorf("record the end of the copy %s of %s %s's delivery to role %s: %w", notice.EventID, post.Kind, post.ID, notice.Role, err)
 	}
 	return nil

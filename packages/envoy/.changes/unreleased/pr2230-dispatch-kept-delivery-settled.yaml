@@ -10,13 +10,19 @@ body: |-
   when this Dispatch presents no identity, and with an identity neither is retried on the shared
   token.
   The attempt records `queued` while the listener keeps the copy. When the listener's expiry
-  notice of that copy arrives - its hour ended with no session taking it, or the role's live
+  notice of that copy arrives - its keep time ended with no session taking it, or the role's live
   holder does not take its delivery mode - the outbox settles every attempt of that post to that
   role the copy carried that nobody answered (`queued`, no session pinned, no reply) as `failed`,
-  with the error "The listener deferred the message for one hour, and no live session was the
+  with the error "The listener deferred the message for <keep time>, and no live session was the
   holder of role:<token> in that time." and no envelope, so the dashboard offers Retry, and
   appends one `comment.delivery` or `message.delivery` receipt for each, written by the outbox's
-  own system actor. A copy whose forward the listener began and never confirmed may have reached
+  own system actor. The keep time is the one the notice names (`keep_for`), in hours where it is a
+  whole number of hours ("for two hours") and in minutes otherwise ("for 90 minutes"), with
+  counts up to thirteen in words, or "for one hour", the listener's default window, where the
+  notice names none. Where Dispatch does not know the keep time - the notice names one no read
+  takes, or the end was recorded before Dispatch recorded keep times - the error names none: "The
+  listener deferred the message. No live session was the holder of role:<token> before the
+  message expired." A copy whose forward the listener began and never confirmed may have reached
   the role's holder, which its notice says (`forward_unconfirmed`): the attempt is then settled
   with the error "The listener deferred the message, and its forward to the holder of
   role:<token> was not confirmed. The holder may already have the message.", whose last sentence
@@ -31,10 +37,11 @@ body: |-
   A notice can be read before the API has recorded the attempt `queued`, while the attempt is
   still `pending`. The outbox then settles nothing and moves its cursor past the notice, and
   records the end of the copy in the new `kept_delivery_expiries` table, keyed by the copy's
-  envelope id, the role and the post; the API's settle, which takes the same owner lock, reads
-  that record before it writes `queued` and settles the attempt `failed` in the same way, its
-  receipt saying so. The attempt ends settled in either order, and no pending attempt holds the
-  outbox's cursor back. A row of that table is kept for 73 hours after the outbox recorded it.
+  envelope id, the role and the post, with the copy's keep time; the API's settle, which takes the
+  same owner lock, reads that record before it writes `queued` and settles the attempt `failed`
+  with the same error, its receipt saying so. The attempt ends settled in either order, and no
+  pending attempt holds the outbox's cursor back. A row of that table is kept for 73 hours after
+  the outbox recorded it.
   That is the copy's hour on the role's kept lane, plus a margin of 72 hours for a Dispatch
   outage. The margin is set equal to `contracts.DeliveryDuplicateWindow`. The row has one reader:
   Dispatch's write of `queued` after the listener's `202 kept` answer. Dispatch can be down
@@ -45,7 +52,13 @@ body: |-
   table and the release before it neither reads nor writes it, so a rolling update runs that
   release over the new schema unchanged. Nothing needs draining before a rollback past it. With
   a listener of an earlier release, which ignores the post, the publish is answered `404` and the
-  attempt fails with the listener's text, as before.
+  attempt fails with the listener's text, as before. Migration
+  `20261231015501_kept_delivery_expiry_keep_for` adds the nullable `keep_for` column, which holds
+  the keep time the notice named, or `1h0m0s` where it named none, and grants `dispatch_reader`
+  its read. It writes the catalog alone; a row stored before it, or recorded by the release
+  before it, holds no keep time, which reads as unknown. The release before it names no
+  `keep_for`, so a rolling update runs that release over the new schema unchanged, and a rollback
+  past it is an image rollback alone.
 time: 2026-11-27T05:43:46.000000000Z
 custom:
     Issue: pr2230

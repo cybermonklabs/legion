@@ -1,11 +1,21 @@
 package model
 
 import (
+	"strconv"
+	"time"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func KeptDeliveryFailure(role string, forwardUnconfirmed bool, cause, mode string) string {
+// KeptDeliveryFailure is the error of an attempt whose copy the listener deferred for role ended
+// with no session taking it. keptFor is how long the listener kept the copy: the keep time its
+// expiry notice names (bus.ParseKeepFor of bus.KeptCopyExpiry.KeepFor), or the listener's default
+// window for a notice that names none. Zero is a keep time Dispatch does not know: a notice names
+// one no read takes, or an end was recorded before Dispatch recorded keep times
+// (store.ReadKeptDeliveryExpiry). The error then names no keep time. The error of a forward not
+// confirmed, and of each other cause, names none either.
+func KeptDeliveryFailure(role string, keptFor time.Duration, forwardUnconfirmed bool, cause, mode string) string {
 	address := "role:" + role
 	if forwardUnconfirmed {
 		return "The listener deferred the message, and its forward to the holder of " + address +
@@ -22,8 +32,40 @@ func KeptDeliveryFailure(role string, forwardUnconfirmed bool, cause, mode strin
 		return "The listener deferred the message, and did not forward it to the holder of " + address +
 			": with the header that names where it was first published, the message is too large for the message bus."
 	}
-	return "The listener deferred the message for one hour, and no live session was the holder of " + address +
+	words, known := keptForWords(keptFor)
+	if !known {
+		return "The listener deferred the message. No live session was the holder of " + address +
+			" before the message expired."
+	}
+	return "The listener deferred the message for " + words + ", and no live session was the holder of " + address +
 		" in that time."
+}
+
+// keptForWords spells a keep time as KeptDeliveryFailure names it: a whole number of hours in hours
+// ("one hour", "two hours"), any other whole number of minutes in minutes ("90 minutes"). It
+// answers false for a keep time that is no positive whole number of minutes, which it does not
+// round.
+func keptForWords(keptFor time.Duration) (string, bool) {
+	switch {
+	case keptFor <= 0 || keptFor%time.Minute != 0:
+		return "", false
+	case keptFor%time.Hour == 0:
+		return countInWords(int(keptFor/time.Hour), "hour"), true
+	}
+	return countInWords(int(keptFor/time.Minute), "minute"), true
+}
+
+// countInWords spells a count of unit as core.CountInWords in internal/dispatch/api/core does, which
+// imports this package: in words up to thirteen, in digits above.
+func countInWords(n int, unit string) string {
+	if n != 1 {
+		unit += "s"
+	}
+	words := [...]string{"zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen"}
+	if n >= 0 && n < len(words) {
+		return words[n] + " " + unit
+	}
+	return strconv.Itoa(n) + " " + unit
 }
 
 // KeptExpiryMoveSQL is the assignments by which a copy's expiry settles an attempt it carried

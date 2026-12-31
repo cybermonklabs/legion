@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -574,7 +575,11 @@ func keptDeliveryEnded(
 	if mode == "" {
 		mode = delivery
 	}
-	failed := model.KeptDeliveryFailure(role, end.ForwardUnconfirmed, end.Cause, mode)
+	// The keep time the outbox recorded with the end, as it words its own settle of the copy's
+	// attempts (settleKeptDelivery in internal/dispatch/outbox): unknown for a row recorded before
+	// keep times were, whose error then names none.
+	keptFor, _ := bus.ParseKeepFor(end.KeepFor)
+	failed := model.KeptDeliveryFailure(role, keptFor, end.ForwardUnconfirmed, end.Cause, mode)
 	return keptDeliveryEnd{
 		state: model.DeliveryStateFailed, failure: &failed, expiryEnvelopeID: envelopeID,
 		undelivered: new(rolesend.TellKeptEnd(end.ForwardUnconfirmed, end.Cause)),
