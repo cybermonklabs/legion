@@ -1070,6 +1070,7 @@ interface ChannelTurnStopParts<Host extends object, Mod> {
 interface ChannelSessionOf<Event> {
   readonly delivery: ChannelDelivery
   readonly turnStop?: ChannelTurnStop
+  ensureRegistered(): Promise<void>
   topics(): readonly string[]
   follow(topics: readonly string[]): Promise<FollowResult>
   unfollow(topics: readonly string[] | undefined): Promise<UnfollowResult>
@@ -4894,6 +4895,9 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       } finally {
         await removeRoleRecord(file)
       }
+    },
+    async ensureRegistered() {
+      if (!registrations.acceptedAfter(0)) await registrations.register()
     },
     stopping() {
       return vars.shuttingDown

@@ -86,7 +86,7 @@ export async function attachCodexEnvoyRole(deps: {
   readonly sessionID: () => string
   readonly client: Pick<EnvoyClient, "setRole">
   readonly clientInstanceID: string
-  readonly session: Pick<ChannelSession, "rememberRole" | "stopping">
+  readonly session: Pick<ChannelSession, "ensureRegistered" | "rememberRole" | "stopping">
   readonly signal: AbortSignal
   readonly timeoutMs?: number
   readonly log: (line: string) => void
@@ -95,11 +95,14 @@ export async function attachCodexEnvoyRole(deps: {
   const sessionID = deps.sessionID()
   const markerFile = deps.marker
   const bindingFile = codexRoleBindingPath(markerFile)
-  const timeout = AbortSignal.timeout(deps.timeoutMs ?? SESSION_LIVE_WINDOW_MS + ROLE_RETRY_MS)
+  const waitMs = deps.timeoutMs ?? SESSION_LIVE_WINDOW_MS + ROLE_RETRY_MS
+  const timedOut = `Timed out attaching the Codex Envoy role for thread ${sessionID}`
+  const timeout = AbortSignal.timeout(waitMs)
   const signal = AbortSignal.any([deps.signal, timeout])
   const watchingThread = (): boolean =>
     !deps.signal.aborted && !deps.session.stopping() && deps.sessionID() === sessionID
   const active = (): boolean => !signal.aborted && watchingThread()
+  let binding: z.output<typeof CodexRoleBinding>
   try {
     const markerData = await waitForRoleFile(
       markerFile,
@@ -119,15 +122,22 @@ export async function attachCodexEnvoyRole(deps: {
     )
     signal.throwIfAborted()
     if (!active()) return
-    const binding = CodexRoleBinding.parse(receipt)
+    binding = CodexRoleBinding.parse(receipt)
     if (binding.threadId !== sessionID) {
       throw new Error("The Codex role receipt names a different thread than the bridge marker")
     }
-    const { claimToken: role, replaces } = binding
-    const retryState = { conditioned: false, legacy: false }
+  } catch (error) {
+    if (!watchingThread()) return
+    throw timeout.aborted ? new Error(timedOut, { cause: error }) : error
+  }
+  const { claimToken: role, replaces } = binding
+  try {
     await claimRoleAgainOnBusy(
-      async () => {
-        while (active()) {
+      async (retryState) => {
+        if (!watchingThread()) return
+        await deps.session.ensureRegistered()
+        const deadline = Date.now() + waitMs
+        while (watchingThread()) {
           const result = await deps.client.setRole({
             sessionID,
             role,
@@ -135,10 +145,10 @@ export async function attachCodexEnvoyRole(deps: {
             clientInstanceID: deps.clientInstanceID,
             retryUnansweredConditionally: true,
             retryState,
-            signal,
+            signal: deps.signal,
             ...(replaces === undefined ? {} : { previousSessionID: replaces }),
           })
-          if (!active()) return
+          if (!watchingThread()) return
           if (result.claimed) {
             logRoleClaimWarnings(deps.log, role, sessionID, result.warnings)
             await deps.session.rememberRole(role)
@@ -147,20 +157,14 @@ export async function attachCodexEnvoyRole(deps: {
           if (result.holder !== sessionID) {
             throw new Error(`Envoy role ${role} is held by live session ${result.holder}`)
           }
-          await delay(ROLE_RETRY_MS, undefined, { signal })
+          if (Date.now() >= deadline) throw new Error(timedOut)
+          await delay(ROLE_RETRY_MS, undefined, { signal: deps.signal })
         }
       },
       roleClaimWords(role),
-      { signal, log: deps.log },
+      { signal: deps.signal, log: deps.log },
     )
-    signal.throwIfAborted()
   } catch (error) {
-    if (!watchingThread()) return
-    if (timeout.aborted) {
-      throw new Error(`Timed out attaching the Codex Envoy role for thread ${sessionID}`, {
-        cause: error,
-      })
-    }
-    throw error
+    if (watchingThread()) throw error
   }
 }

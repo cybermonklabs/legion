@@ -13,13 +13,17 @@ import {
   type StateReader,
 } from "@legion/pi-shared/daemon-client";
 import {
+  claimAgainReason,
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
-  listenerAskedToClaimAgain,
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
-import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
+import {
+  claimEnvoyRole,
+  refusedForHolder,
+  subscribeLegionNotice,
+} from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import {
@@ -82,6 +86,7 @@ export function createControllerSession(
 ): ControllerSession {
   const { daemon, persistedTranscript, pi } = deps;
   let controllerSessionID: string | undefined;
+  const claimedFor = new Set<string>();
   let controllerCapability: string | undefined;
   let mintControllerGrant: (() => Promise<LegionGrant>) | undefined;
   let controllerReader: StateReader | undefined;
@@ -266,14 +271,20 @@ export function createControllerSession(
       if (claimRefusedForStop(error)) stopped.abort();
       throw error;
     };
+    const heldByOwnSession = (error: unknown): boolean => {
+      const holder = refusedForHolder(error);
+      return holder !== undefined && holder !== sessionID && claimedFor.has(holder);
+    };
+    claimedFor.add(sessionID);
     try {
       await claimRoleAgainOnBusy(
-        () =>
+        (retryState) =>
           claimEnvoyRole(
             sessionID,
             registration.claimToken,
             envoyContext,
-            registration.replaces
+            registration.replaces,
+            retryState
           ).catch(heardStop),
         roleClaimWords(registration.claimToken),
         supervised && startedBy === "daemon"
@@ -294,6 +305,7 @@ export function createControllerSession(
                 if (ui.setWidget !== undefined) showWaiting(line, error);
               },
               maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
+              claimAgain: heldByOwnSession,
               firstDelayMs: retryFirstDelayMs,
               signal: stopped.signal,
             }
@@ -303,7 +315,7 @@ export function createControllerSession(
         claimWidget.clear();
         claimWidget = undefined;
       }
-      if (error instanceof Error && listenerAskedToClaimAgain(error)) {
+      if (error instanceof Error && claimAgainReason(error) !== undefined) {
         const gaveUp = claimStandsWithoutHandover(error)
           ? new Error(
               `this controller holds its Envoy role ${registration.claimToken}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${messageFor(error)}`,
