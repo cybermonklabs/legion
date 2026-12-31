@@ -120,8 +120,8 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		withholds func(copyScope) bool
 	}{
 		{"the private-project rule", []agreementBody{text}, func(scope copyScope) bool {
-			if verdict, record := privateRecordVerdict(scope, projects); record {
-				return verdict.action != framePass
+			if project, refused, record := privateRecordFrame(scope); record {
+				return refused.action != framePass || !slices.Contains(projects, project)
 			}
 			private := func() ([]string, bool) { return []string{"PRIV"}, true }
 			return privateFrameVerdict(mailAccess{receives: projects, known: true}, private, func() bool { return true }, scope).action != framePass
