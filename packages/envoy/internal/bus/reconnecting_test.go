@@ -323,6 +323,18 @@ func TestAVersionRefusalOnAConnectionThatReconnectedSinceIsReadAsUnsent(t *testi
 	}
 }
 
+func TestAFaultThatIsNoMissingMessageStillEndsAStoredRead(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if failure := recover(); failure == nil {
+			t.Error("a read that broke on an index gave an ordinary error")
+		}
+	}()
+	var none []*nats.RawStreamMsg
+	_, err := messageOrError(func() (*nats.RawStreamMsg, error) { return none[len(none)], nil })
+	t.Errorf("the read went on with %v", err)
+}
+
 func TestAStoredReadWhoseAnswerHoldsNoMessageIsAnError(t *testing.T) {
 	t.Parallel()
 	conn := testnats.Connect(t, testnats.URL(t))
