@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file, which user-event's paste does not carry
 import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -13,10 +13,11 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { rows, textBoxes } from "../../__tests__/list-picks";
-import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
+import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
   answerAskAnswers,
@@ -47,21 +48,26 @@ import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
+import { writesOf } from "../writes/write-store";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
-import { answerDraft, setAnswerPick } from "./answer-drafts";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
+import { answerDraft, answerDraftsSignedIn, setAnswerDraft, setAnswerPick } from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
   firstAnswer,
   installAskCardApiMocks,
+  keyedCard,
   openAsk,
   renderCard,
   thread,
 } from "./ask-card-fixture";
+import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
+import { replyDraft, setReplyDraft } from "./reply-drafts";
 import { ThreadBody } from "./ThreadBody";
 
 beforeAll(async () => {
@@ -1076,6 +1082,7 @@ function paneCard(ask: Ask): ReactNode {
       ask={ask}
       documents={null}
       getAskThread={async () => thread(ask)}
+      headFrame={AskCardHeadFrame}
       head={{
         issue: { status: "in_progress", title: "Ledger cluster move" },
         priority: { priority: null, priority_from: null, resolved_priority: null },
@@ -2105,6 +2112,139 @@ test("b on Ask back instead keeps focus until the question lands, then hands it 
   }
 });
 
+const ASKED_BACK = "How does this fit our release plan?";
+
+function askBackCard(open: Ask): ReactNode {
+  return (
+    <KeymapProvider>
+      <div data-testid="ancestor" tabIndex={-1}>
+        <AskCard ask={open} getAskThread={async () => thread(open)} initialThread={thread(open)} />
+      </div>
+    </KeymapProvider>
+  );
+}
+
+async function undoesTo(user: UserEvent, box: HTMLTextAreaElement): Promise<string> {
+  await user.click(box);
+  await user.keyboard("{Control>}z{/Control}");
+  return box.value;
+}
+
+test("signed in, b on Ask back instead closes the choice once the question lands, hands the focus to the ancestor, and undo brings nothing back", async () => {
+  answerDraftsSignedIn("alice");
+  const user = userEvent.setup();
+  const open = answeredAsk({ answer: null, options: [], state: "open" });
+  const out = Promise.withResolvers<Comment>();
+  const posted = answerIssueComments().mockReturnValue(out.promise);
+  const client = signedInClient();
+  const { view } = renderCard(askBackCard(open), client);
+  try {
+    await user.click(await view.findByLabelText("Your answer"));
+    await user.paste(ASKED_BACK);
+    await user.click(view.getByRole("button", { name: "Answer" }));
+    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    expect(instead).toHaveFocus();
+    await user.keyboard("b");
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+    await waitFor(() => expect(instead).not.toBeInTheDocument());
+    expect(view.getByTestId("ancestor")).toHaveFocus();
+    const box = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+    expect(box).toHaveValue("");
+    expect(await undoesTo(user, box)).toBe("");
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+  }
+});
+
+const FOOT_REPLIES = [
+  {
+    box: (container: HTMLElement) => within(container).findByRole("textbox", NOTE),
+    card: (open: Ask) => approvalNoteCard(open, () => {}),
+    name: "an approval's Reply",
+    open: () => approvalAsk(),
+    send: async (user: UserEvent, container: HTMLElement) => {
+      await user.click(within(container).getByRole("button", { name: "Reply" }));
+    },
+  },
+  {
+    box: (container: HTMLElement) => within(container).findByLabelText("Your answer"),
+    card: askBackCard,
+    name: "an ask back by b",
+    open: () => answeredAsk({ answer: null, options: [], state: "open" }),
+    send: async (user: UserEvent, container: HTMLElement) => {
+      act(() => within(container).getByRole("button", { name: "Answer" }).focus());
+      await user.keyboard("b");
+    },
+  },
+] as const;
+
+for (const surface of FOOT_REPLIES) {
+  test(`signed in, ${surface.name} that lands empties the box, and undo brings nothing back`, async () => {
+    answerDraftsSignedIn("alice");
+    const user = userEvent.setup();
+    const open = surface.open();
+    const out = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments().mockReturnValue(out.promise);
+    const client = signedInClient();
+    const { view } = renderCard(surface.card(open), client);
+    try {
+      const box = (await surface.box(view.container)) as HTMLTextAreaElement;
+      await user.click(box);
+      await user.paste(ASKED_BACK);
+      await surface.send(user, view.container);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+      await waitFor(() => expect(box).toHaveValue(""));
+      await afterFrameAndTasks();
+      expect(answerDraft(open.id)).toBe("");
+      expect(await undoesTo(user, box)).toBe("");
+    } finally {
+      act(() => writesOf(client).clear());
+      view.unmount();
+    }
+  });
+
+  test(`signed in, words changed after a refusal stay with their undo when ${surface.name} lands`, async () => {
+    answerDraftsSignedIn("alice");
+    const user = userEvent.setup();
+    const open = surface.open();
+    const landed = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments()
+      .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this reply." }))
+      .mockReturnValue(landed.promise);
+    const client = signedInClient();
+    const { view } = renderCard(surface.card(open), client);
+    const scope = within(view.container);
+    const changed = `${ASKED_BACK} Before Friday.`;
+    try {
+      const box = (await surface.box(view.container)) as HTMLTextAreaElement;
+      await user.click(box);
+      await user.paste(ASKED_BACK);
+      await surface.send(user, view.container);
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+      await scope.findByRole("alert");
+      await user.click(box);
+      box.setSelectionRange(box.value.length, box.value.length);
+      await user.paste(" Before Friday.");
+      expect(box).toHaveValue(changed);
+      await user.click(within(scope.getByRole("alert")).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls.at(-1)?.[1]).toEqual({ ask_id: open.id, body: ASKED_BACK });
+      await act(async () => landed.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
+      await waitFor(() => expect(scope.queryByText(/Sending|Replying/)).toBeNull());
+      await afterFrameAndTasks();
+      expect(box).toHaveValue(changed);
+      expect(answerDraft(open.id)).toBe(changed);
+      expect(await undoesTo(user, box)).toBe(ASKED_BACK);
+    } finally {
+      act(() => writesOf(client).clear());
+      view.unmount();
+    }
+  });
+}
+
 test("an answer outside an Inbox that lands with no answer to give lands the focus as the ask is read again, and a later close of the form drawn again leaves it on the body", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -2221,6 +2361,7 @@ function approvalNoteCard(
         ask={ask}
         documents={null}
         getAskThread={async () => thread(ask)}
+        headFrame={AskCardHeadFrame}
         head={{
           issue: { status: "in_progress", title: "Ledger cluster move" },
           priority: { priority: null, priority_from: null, resolved_priority: null },
@@ -2476,6 +2617,64 @@ test("the approval's foot holds Approve while the reply it sent is out", async (
   }
 });
 
+for (const edited of [true, false]) {
+  test(`a refused reply to an approval, sent again with Retry ${edited ? "after the reader changed the box" : "with the box unchanged"}, ${edited ? "leaves the new words and the caret" : "empties the box"}`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-reply-retry-${edited ? "edited" : "same"}` };
+    const sent = "Who signs off on the rollback?";
+    const typed = "The rollback has an owner now.";
+    const landed = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments()
+      .mockRejectedValueOnce(new ApiError(409, { error: "Dispatch refused this reply." }))
+      .mockReturnValue(landed.promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      const box = (await scope.findByRole("textbox", NOTE)) as HTMLTextAreaElement;
+      await user.type(box, sent);
+      await user.click(scope.getByRole("button", { name: "Reply" }));
+      const alert = await scope.findByRole("alert");
+      expect(alert).toHaveTextContent("Dispatch refused this reply.");
+      if (edited) {
+        await user.clear(box);
+        await user.type(box, typed);
+        box.setSelectionRange(4, 4);
+      }
+      await user.click(within(alert).getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
+      expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: sent });
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(scope.queryByRole("alert")).toBeNull());
+      await afterFrameAndTasks();
+      expect(posted).toHaveBeenCalledTimes(2);
+      expect(box).toHaveValue(edited ? typed : "");
+      expect(answerDraft(open.id)).toBe(edited ? typed : "");
+      if (edited) expect([box.selectionStart, box.selectionEnd]).toEqual([4, 4]);
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
+for (const note of ["", "Looks right to me."]) {
+  test(`a reply typed in an open approval's own reply box before its foot took replies shows in the foot's box${note === "" ? "" : ", after the note"}`, async () => {
+    const open = { ...approvalAsk(), id: `ask-stranded-reply-${note === "" ? "alone" : "note"}` };
+    const reply = "Who signs off on the rollback?";
+    setReplyDraft(open.id, { text: reply, writtenSettled: false });
+    if (note !== "") setAnswerDraft(open.id, note);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      const kept = note === "" ? reply : `${note}\n\n${reply}`;
+      expect(await scope.findByRole("textbox", NOTE)).toHaveValue(kept);
+      expect(answerDraft(open.id)).toBe(kept);
+      expect(replyDraft(open.id)).toBe("");
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}
+
 test("the approval's foot holds Approve while a picture pasted into the note uploads, then sends the note with it", async () => {
   const user = userEvent.setup();
   const open = { ...approvalAsk(), id: "ask-upload-holds-approve" };
@@ -2510,6 +2709,56 @@ test("the approval's foot holds Approve while a picture pasted into the note upl
     await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
     expect(answer.mock.calls[0]?.[1]).toMatchObject({
       selected: ["Approve"],
+      text: withPicture,
+    });
+  } finally {
+    drawn.view.unmount();
+    uploadArtifact.mockRestore();
+  }
+});
+
+test("the approval's foot holds Send request for changes while a picture pasted into the reason uploads, then sends the reason with it", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-upload-holds-changes" };
+  const { promise: landed, resolve: land } = Promise.withResolvers<void>();
+  const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
+    await landed;
+    return { artifact: { name: "shot.png", slug: "shot-png" }, version: { number: 1 } } as never;
+  });
+  const answer = answerAskAnswers().mockResolvedValue({ ...open, state: "answered" });
+  const drawn = renderCard(approvalNoteCard(open, () => {}));
+  const scope = within(drawn.view.container);
+  const reason = "Step 4 needs the staging number.";
+  try {
+    await user.click(await scope.findByRole("button", { name: "Request changes" }));
+    const box = (await scope.findByRole("textbox", {
+      name: "Reason (required)",
+    })) as HTMLTextAreaElement;
+    await user.click(box);
+    await user.paste(reason);
+    fireEvent.paste(box, {
+      clipboardData: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" })],
+      },
+    });
+    await scope.findByText("Uploading file…");
+    const send = scope.getByRole("button", { name: "Send request for changes" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    await user.click(send);
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    act(() => send.closest("form")?.requestSubmit());
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+
+    land();
+    const withPicture = `${reason} ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)`;
+    await waitFor(() => expect(box.value).toBe(withPicture));
+    expect(send).not.toHaveAttribute("aria-disabled");
+    await user.click(send);
+    await waitFor(() => expect(answer).toHaveBeenCalledTimes(1));
+    expect(answer.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Request changes"],
       text: withPicture,
     });
   } finally {
@@ -2571,6 +2820,129 @@ test("Next change in the head's More closes the menu and hands the focus back to
   }
 });
 
+test("the head's More is drawn while it holds the thread's own acts alone, so Pin in More is never cut off", async () => {
+  const user = userEvent.setup();
+  const { view } = renderCard(
+    <HeadActsContext
+      value={(threadId) => (
+        <button role="menuitem" type="button">
+          {`Pin ${threadId}`}
+        </button>
+      )}
+    >
+      <AskMoreMenu
+        acts={{ className: "", of: "ask-1" }}
+        label="Ship it?"
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </HeadActsContext>
+  );
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("More shuts when its last entry goes while it is open, so the next Escape reaches the page", async () => {
+  const user = userEvent.setup();
+  const pin = (threadId: string) => (
+    <button role="menuitem" type="button">
+      {`Pin ${threadId}`}
+    </button>
+  );
+  const drawn = (acts: (threadId: string) => ReactNode) => (
+    <HeadActsContext value={acts}>
+      <AskMoreMenu
+        acts={{ className: "", of: "ask-1" }}
+        label="Ship it?"
+        namesQuestion={false}
+        openPage={undefined}
+        reference={undefined}
+        sessionAuthor={undefined}
+      />
+    </HeadActsContext>
+  );
+  const { rerender, view } = renderCard(drawn(pin));
+  const heard = jest.fn();
+  window.addEventListener("keydown", heard);
+  try {
+    await user.click(view.getByRole("button", { name: "More" }));
+    expect(view.getByRole("menuitem", { name: "Pin ask-1" })).toBeTruthy();
+    rerender(drawn(() => null));
+    expect(view.queryByRole("button", { name: "More" })).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(heard).toHaveBeenCalledTimes(1);
+    rerender(drawn(pin));
+    expect(view.queryByRole("menuitem", { name: "Pin ask-1" })).toBeNull();
+  } finally {
+    window.removeEventListener("keydown", heard);
+    view.unmount();
+  }
+});
+
+test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
+  const { view } = renderCard(
+    <AskMoreMenu
+      acts={{ className: "", of: "ask-1" }}
+      label="Ship it?"
+      namesQuestion={false}
+      openPage={undefined}
+      reference={undefined}
+      sessionAuthor={undefined}
+    />
+  );
+  try {
+    expect(view.queryByRole("button", { name: "More" })).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a mark that leaves the head with the focus in it takes no focus when it is drawn again later", async () => {
+  const user = userEvent.setup();
+  const open = openAsk({ id: "ask-mark-back" });
+  const card = (marks: boolean) => (
+    <>
+      <button type="button">Elsewhere</button>
+      <AskCard
+        ask={open}
+        getAskThread={async () => thread(open)}
+        headFrame={AskCardHeadFrame}
+        head={{
+          actions: {},
+          issue: { status: "in_progress", title: "Ledger cluster move" },
+          mark: marks ? { marked: false, onMark: () => {} } : undefined,
+          priority: { priority: null, priority_from: null, resolved_priority: null },
+        }}
+        initialThread={thread(open)}
+      />
+    </>
+  );
+  const drawn = renderCard(card(true));
+  try {
+    const mark = drawn.view.getByRole("checkbox", { name: /^Select / });
+    mark.focus();
+    expect(mark).toHaveFocus();
+    drawn.rerender(card(false));
+    await afterFrameAndTasks();
+    expect(drawn.view.queryByRole("checkbox", { name: /^Select / })).toBeNull();
+    const elsewhere = drawn.view.getByRole("button", { name: "Elsewhere" });
+    await user.click(elsewhere);
+    expect(elsewhere).toHaveFocus();
+    drawn.rerender(card(true));
+    await afterFrameAndTasks();
+    expect(drawn.view.getByRole("checkbox", { name: /^Select / })).toBeTruthy();
+    expect(elsewhere, "the focus the reader moved since").toHaveFocus();
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
 test("Skip to the answer in the head's More closes the menu and hands the focus on to the answer's first option", async () => {
   const user = userEvent.setup();
   const open = openAsk({ id: "ask-skip-answer" });
@@ -2579,6 +2951,7 @@ test("Skip to the answer in the head's More closes the menu and hands the focus 
     <AskCard
       ask={open}
       getAskThread={async () => thread(open)}
+      headFrame={AskCardHeadFrame}
       head={{
         actions: {
           onSkipToAnswer: () => {
@@ -2694,3 +3067,66 @@ test("an outline card draws no thread of its own, open or answered, and keeps th
     outline.unmount();
   }
 });
+
+for (const second of SECOND_PRESSES) {
+  test(`Ctrl+Enter pressed twice ${second} on a picked option sends one answer`, async () => {
+    const user = userEvent.setup();
+    const open = answeredAsk({ answer: null, state: "open" });
+    const send = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const { view } = renderCard(
+      <KeymapProvider>
+        <AskCard
+          ask={open}
+          frame="block"
+          getAskThread={async () => thread(open)}
+          initialThread={thread(open)}
+          onAnswered={() => {}}
+        />
+      </KeymapProvider>
+    );
+    try {
+      const choice = await view.findByRole("radio", { name: "Ship" });
+      await user.click(choice);
+      expect(choice).toHaveFocus();
+      await pressSendTwice(user, choice, second, () => send.mock.calls.length);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`Ctrl+Enter pressed twice ${second} in the answer box sends one answer`, async () => {
+    const user = userEvent.setup();
+    const open = answeredAsk({ answer: null, options: [], state: "open" });
+    const send = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const { view } = renderCard(keyedCard(open));
+    try {
+      const box = await view.findByRole("textbox", { name: "Your answer" });
+      await user.type(box, "Ship on Friday.");
+      await pressSendTwice(user, box, second, () => send.mock.calls.length);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test(`Ctrl+Enter pressed twice ${second} in an approval's note box sends one reply and no approval`, async () => {
+    const user = userEvent.setup();
+    const open = { ...approvalAsk(), id: `ask-note-twice-${SECOND_PRESSES.indexOf(second)}` };
+    const answer = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const posted = answerIssueComments().mockReturnValue(Promise.withResolvers<Comment>().promise);
+    const drawn = renderCard(approvalNoteCard(open, () => {}));
+    const scope = within(drawn.view.container);
+    try {
+      const box = await scope.findByRole("textbox", NOTE);
+      await user.type(box, APPROVAL_NOTE);
+      await pressSendTwice(user, box, second, () => posted.mock.calls.length);
+      expect({ approvals: answer.mock.calls.length, replies: posted.mock.calls.length }).toEqual({
+        approvals: 0,
+        replies: 1,
+      });
+    } finally {
+      drawn.view.unmount();
+    }
+  });
+}

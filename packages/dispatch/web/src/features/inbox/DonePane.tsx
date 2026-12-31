@@ -22,6 +22,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { ThreadHead, type ThreadHeadProps } from "../threads/ThreadHead";
 import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import {
   DoneActLine,
   type DoneView,
@@ -146,6 +147,7 @@ function PressedCard({
   return (
     <AskCard
       ask={{ ...ask.ask, document: owner }}
+      headFrame={AskCardHeadFrame}
       head={head}
       initialThread={ask}
       mode={opens ? "change" : "answer"}

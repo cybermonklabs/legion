@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
 func TestTheRuleHoldsOnlyInTheProjectsItLists(t *testing.T) {
@@ -157,7 +158,7 @@ func TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWou
 
 func TestAStatusChangeThatReopensNamesTheClosedIssuesItMoves(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	top := rig.File(t, "Closed top", "in_progress", "")
 	upper := rig.File(t, "Closed upper issue", "in_progress", top)
 	leaf := rig.File(t, "Closed leaf", "done", upper)

@@ -83,14 +83,8 @@ export function AskMoreMenu({
     setOpen(false);
     (to ?? trigger.current)?.focus({ preventScroll: true });
   };
-  usePanelDismiss({
-    dialogScope: "[data-ask-card]",
-    onOpenChange: setOpen,
-    open,
-    panelRef: panel,
-    triggerRef: trigger,
-  });
-  if (
+  const empty =
+    (acts === undefined || headActs(acts.of) === null) &&
     assign === undefined &&
     mute === undefined &&
     onNextChange === undefined &&
@@ -99,9 +93,16 @@ export function AskMoreMenu({
     openPage === undefined &&
     reference === undefined &&
     reviews === undefined &&
-    sessionAuthor === undefined
-  )
-    return null;
+    sessionAuthor === undefined;
+  if (empty && open) setOpen(false);
+  usePanelDismiss({
+    dialogScope: "[data-ask-card]",
+    onOpenChange: setOpen,
+    open,
+    panelRef: panel,
+    triggerRef: trigger,
+  });
+  if (empty) return null;
   const name = namesQuestion ? `More for ${label}` : "More";
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the More button and its menu as one unit: focus that leaves both closes the menu, and while the menu is open the page's letter and digit keys stand down; the button and the menu items are its controls

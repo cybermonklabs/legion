@@ -90,6 +90,49 @@ test("beside the list Previous item and Next item stand in its bar and step the 
   }
 });
 
+// SLOW(>=2s): two questions seeded, then each step pressed by key and by pointer at the list's end.
+test("at 1146 px Next item and Previous item at the list's end are held and keep the focus, and j and k step on from there", async ({
+  browser,
+}) => {
+  await seedQuestions(2);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await openInbox(page, 1146, 2);
+    const [first, second] = await drawnIds(page);
+    if (first === undefined || second === undefined) {
+      throw new Error("the list holds no second row");
+    }
+    await selectRow(page, first);
+    await expectOpen(page, first, "the first item");
+    const ends = async (name: string, id: string) => {
+      const step = page.getByRole("button", { exact: true, name });
+      await step.focus();
+      await page.keyboard.press("Enter");
+      await expectOpen(page, id, `${name} to the list's end`);
+      await expect(step, `${name} at the list's end keeps the focus`).toBeFocused();
+      await expect(step, `${name} at the list's end is held`).toHaveAttribute(
+        "aria-disabled",
+        "true"
+      );
+      await page.keyboard.press("Enter");
+      await step.click({ force: true });
+      await expectOpen(page, id, `${name} pressed at the list's end`);
+      await expect(step, `${name} pressed at the list's end keeps the focus`).toBeFocused();
+    };
+    await ends("Next item", second);
+    await page.keyboard.press("k");
+    await expectOpen(page, first, "k from the held Next item");
+    await page.keyboard.press("j");
+    await expectOpen(page, second, "j from Next item");
+    await ends("Previous item", first);
+    await page.keyboard.press("j");
+    await expectOpen(page, second, "j from the held Previous item");
+  } finally {
+    await alice.close();
+  }
+});
+
 // Review Focus 3: an item the reader opened stays open when the window crosses the split width
 // either way - in the column beside the list from the split width, and in the phone layout's
 // reading view below it - and the address keeps it.

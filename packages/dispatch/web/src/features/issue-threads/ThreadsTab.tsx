@@ -427,7 +427,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
     if (drawn == null) return;
     const box = drawn.getBoundingClientRect();
     if (!held) heights.set(id, box.height);
-    else if (onScreen(list, box)) cards.keep(id);
+    else if (onScreen(list, box)) cards.show(id);
   }, [cards, heights, held, id, list]);
   useLayoutEffect(() => {
     const drawn = drawnRow(list, id);

@@ -5,11 +5,13 @@ import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { unreadWrites } from "../threads/thread-layout";
 import { ASK_CARD_FRAME, AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { type DocumentAtBlock, DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
-import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { PaneCardColumn } from "./pane-card-column";
+import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import {
   ColumnThread,
@@ -221,6 +223,7 @@ export function AskThreadPane({
                   ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
                   documentPanel={document}
                   documentLoading={!at.ready}
+                  headFrame={AskCardHeadFrame}
                   head={{
                     ...head,
                     actions: {

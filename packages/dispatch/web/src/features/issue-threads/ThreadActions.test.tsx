@@ -118,6 +118,31 @@ test("the root turn of an open comment thread offers Resolve and a resolved one 
   expect(reopen.mock.calls[0]?.[0]).toBe(ROOT.id);
 });
 
+for (const accepted of [true, false]) {
+  test(`a suggestion ${accepted ? "accepted" : "rejected"} and then reopened offers Resolve, sent for that comment, and once resolved offers neither Resolve nor Reopen`, async () => {
+    const user = userEvent.setup();
+    const decided = { ...ANCHORED, suggestion: { accepted, replace_with: "Mirror 2" } } as Comment;
+    const client = seeded({ ...decided, resolved: false }, { closed_at: null });
+    const resolve = spyOn(api, "resolveComment").mockResolvedValue({ ...decided, resolved: true });
+    drawActions(client);
+    expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject suggestion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Resolve" }));
+    await waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+    expect(resolve.mock.calls[0]?.[0]).toBe(ROOT.id);
+
+    act(() => {
+      client.setQueryData(commentQuery(ROOT.id).queryKey, {
+        ...READ,
+        comment: { ...decided, resolved: true },
+      });
+    });
+    expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+  });
+}
+
 test("a press begun on a pending Resolve and let go after the answer sends nothing more, so it does not reopen the thread", async () => {
   const user = userEvent.setup();
   const client = seeded(ROOT, { closed_at: null });
@@ -192,6 +217,106 @@ test.each([
     expect(screen.getByRole("button", { name })).toHaveFocus();
   }
 );
+
+function RevisitedActions({
+  turn,
+  visit,
+}: {
+  readonly turn: ThreadTurn;
+  readonly visit: number;
+}): ReactNode {
+  const actions = useThreadActions(ISSUE, THREAD);
+  return (
+    <section data-testid="inbox-pane-scroller" tabIndex={-1}>
+      <div key={visit}>{actions?.(turn)}</div>
+    </section>
+  );
+}
+
+async function discardAfterRevisit(
+  client: DispatchQueryClient,
+  root: Comment,
+  name: string,
+  settle?: Comment
+): Promise<void> {
+  const user = userEvent.setup();
+  const drawn = (visit: number) => (
+    <QueryClientProvider client={client}>
+      <RevisitedActions turn={turnOf(root)} visit={visit} />
+    </QueryClientProvider>
+  );
+  const view = render(drawn(0));
+  await user.click(screen.getByRole("button", { name }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+  if (settle !== undefined) {
+    act(() => {
+      client.setQueryData(commentQuery(root.id).queryKey, { ...READ, comment: settle });
+    });
+  }
+  view.rerender(drawn(1));
+  const discard = screen.getByRole("button", { name: "Discard" });
+  for (let tab = 0; tab < 5 && document.activeElement !== discard; tab += 1) await user.tab();
+  expect(discard).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("alert")).toBeNull();
+}
+
+test("Discard of a refused Resolve after the reader left the thread and came back focuses the thread's present Resolve", async () => {
+  spyOn(api, "resolveComment").mockRejectedValueOnce(
+    new ApiError(409, { error: "The comment changed." })
+  );
+  await discardAfterRevisit(seeded(ROOT), ROOT, "Resolve");
+  expect(screen.getByRole("button", { name: "Resolve" })).toHaveFocus();
+});
+
+test("Discard of a refused act whose thread offers no act any more focuses the pane's scroller", async () => {
+  spyOn(api, "acceptComment").mockRejectedValueOnce(
+    new ApiError(409, { error: "The comment changed." })
+  );
+  const settled = {
+    ...ANCHORED,
+    resolved: true,
+    suggestion: { accepted: true, replace_with: "Mirror 2" },
+  } as Comment;
+  await discardAfterRevisit(seeded(ANCHORED), ANCHORED, "Accept suggestion", settled);
+  expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+});
+
+function SwitchedActions({ root }: { readonly root: Comment }): ReactNode {
+  const actions = useThreadActions(ISSUE, { kind: "comment", thread_id: root.id } as MyReplyRow);
+  return (
+    <section data-testid="inbox-pane-scroller" tabIndex={-1}>
+      <div key={root.id}>{actions?.(turnOf(root))}</div>
+    </section>
+  );
+}
+
+test("Discard of a Reject refused while a Resolve of another thread waited behind it focuses the refused thread's own Reject", async () => {
+  const user = userEvent.setup();
+  const other = { ...ROOT, id: "comment-other" } as Comment;
+  const client = seeded(ANCHORED);
+  client.setQueryData(commentQuery(other.id).queryKey, { ...READ, comment: other });
+  const refused = Promise.withResolvers<Comment>();
+  spyOn(api, "rejectComment").mockReturnValue(refused.promise);
+  spyOn(api, "resolveComment").mockResolvedValue({ ...other, resolved: true });
+  const drawn = (root: Comment) => (
+    <QueryClientProvider client={client}>
+      <SwitchedActions root={root} />
+    </QueryClientProvider>
+  );
+  const view = render(drawn(ANCHORED));
+  await user.click(screen.getByRole("button", { name: "Reject suggestion" }));
+  view.rerender(drawn(other));
+  await user.click(screen.getByRole("button", { name: "Resolve" }));
+  await act(async () => refused.reject(new ApiError(409, { error: "The comment changed." })));
+  view.rerender(drawn(ANCHORED));
+  expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+  const discard = screen.getByRole("button", { name: "Discard" });
+  act(() => discard.focus());
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Reject suggestion" })).toHaveFocus();
+});
 
 test("a failed Resolve says why beside the button and Retry sends it again", async () => {
   const user = userEvent.setup();

@@ -65,6 +65,7 @@ import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
   type AnswerPick,
   type AnswerWords,
+  answerDraft,
   clearAnswerDraft,
   clearAnswerQuestionBack,
   dropAnswerDraft,
@@ -93,6 +94,7 @@ import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-la
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -552,11 +554,14 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press, focus) => {
-      resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
-      if (drawnFor(press)) {
-        setQuestionChoice(false);
-        setBackLanded(true);
+      const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
+      if (held === "" || held === press.text.trim()) {
+        resetLandedAnswer(press.ask.id);
+        setAnswerTextOf(press.ask.id, "");
+        if (drawnFor(press)) {
+          setQuestionChoice(false);
+          setBackLanded(true);
+        }
       }
       const drawn = pressWriteOut(focus);
       void readWithinBound(
@@ -612,6 +617,16 @@ export function useAskAnswerForm({
       return seed;
     });
   }, [ask.id, keptAnswerBody, offeredOptions]);
+  const openApproval = displayedAsk.kind === "approval" && displayedAsk.state === "open";
+  const strandedReply = useReplyDraftSelected(ask.id, (draft) =>
+    openApproval && !draft.writtenSettled ? draft.text : ""
+  );
+  useLayoutEffect(() => {
+    if (strandedReply.trim() === "" || !clearReplyDraft(ask.id, strandedReply)) return;
+    setAnswerDraft(ask.id, (current) =>
+      current.trim() === "" ? strandedReply : `${current}\n\n${strandedReply}`
+    );
+  }, [ask.id, strandedReply]);
   useEffect(() => {
     if (formRefusal === undefined || !takeFormRefusalReason(formRefusalKey)) return;
     const reason = formRefusal.changesReason ?? "";

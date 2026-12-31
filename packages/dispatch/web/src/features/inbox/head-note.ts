@@ -48,12 +48,21 @@ export function useHeadNote(band: RefObject<HTMLElement | null>, note: HTMLEleme
   useLayoutEffect(() => {
     const frame = band.current;
     if (frame === null || note === null) return;
+    const watched = new Set<Element>();
+    const watch = (targets: Element[]): void => {
+      for (const target of watched) {
+        if (targets.includes(target)) continue;
+        sizes?.unobserve(target);
+        watched.delete(target);
+      }
+      for (const target of targets) {
+        if (watched.has(target)) continue;
+        sizes?.observe(target);
+        watched.add(target);
+      }
+    };
     const place = (): void => {
-      sizes?.disconnect();
-      if (note.childElementCount === 0) return;
-      const parts = placeNote(frame, note);
-      sizes?.observe(frame);
-      for (const part of parts) sizes?.observe(part);
+      watch(note.childElementCount === 0 ? [] : [frame, ...placeNote(frame, note)]);
     };
     const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
     const contents =

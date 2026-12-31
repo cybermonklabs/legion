@@ -24,13 +24,13 @@ func (s *server) pageLogin(w http.ResponseWriter, r *http.Request, formerHostOri
 	case err != nil && presentsAuthorization(r):
 		s.WriteAuthenticationError(w, r, err)
 	case len(formerHostOrigins) != 0 && errors.Is(err, identity.ErrNoIdentity):
-		identity.WriteErrorWithFields(w, err, &identity.ErrorFields{Former: true, Origins: formerHostOrigins})
+		identity.WriteErrorWithFields(w, r, core.RequestRefusalForm(r), err, &identity.ErrorFields{Former: true, Origins: formerHostOrigins})
 	case err != nil:
 		closed := accesslog.ClosedByClient(w, err)
 		if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
 			slog.Warn("dispatch: caller lookup failed", "route", accesslog.RouteOf(r.Context()), "code", code.V1Name(), "error", docs.LoggedFault(err))
 		}
-		identity.WriteError(w, err)
+		identity.WriteError(w, r, core.RequestRefusalForm(r), err)
 	case page.Caller.Credential.ApproveOnly:
 		core.WriteError(w, r, apicode.ApproveOnlyToken, s.ApproveRefusal)
 	case !page.Caller.Credential.Cut.IsZero():

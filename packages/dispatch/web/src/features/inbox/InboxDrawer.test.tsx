@@ -16,6 +16,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
+import { setAnswerPick } from "./answer-drafts";
 import { InboxDrawer } from "./InboxDrawer";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { mockIssueReads } from "./inbox-page-fixture";
@@ -332,6 +333,37 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
   } finally {
     view.unmount();
     screenIs.restore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("an approval card in the drawer whose request is approved sends its box's words back as a question", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  const getAsk = mockAskReads([row]);
+  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue(specAt("approved"));
+  const send = spyOn(api, "send").mockReturnValue(new Promise(() => {}));
+  const view = renderDrawer();
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId("ask-ask-a");
+    await waitFor(() => expect(within(card).queryAllByRole("radio")).toHaveLength(0));
+    await user.type(within(card).getByRole("textbox"), "Which version did you approve?");
+    await user.click(within(card).getByRole("button", { name: /^Ask back\b/ }));
+    await waitFor(() =>
+      expect(send.mock.calls.map(([request]) => JSON.stringify(request))).toEqual([
+        expect.stringContaining('"body":"Which version did you approve?"'),
+      ])
+    );
+  } finally {
+    view.unmount();
+    screenIs.restore();
+    send.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -799,3 +831,84 @@ test("Shift+F and Shift+V in the drawer open its Filter panel and its View menu,
     getInbox.mockRestore();
   }
 });
+
+test.each(["a new press", "a key repeat"] as const)(
+  "a second Ctrl+Enter as %s after the drawer's answer moves on sends nothing for the next card's stored pick",
+  async (press) => {
+    const user = userEvent.setup();
+    const first = issueAsk({ id: "ask-drawer-a", options: [] });
+    const second = issueAsk({
+      id: "ask-drawer-b",
+      issue: { assignee: "alice", key: "CORE-2", title: "Fix the other thing" },
+      issue_key: "CORE-2",
+      options: [{ label: "Markdown" }, { label: "PDF" }],
+      question: "Which format?",
+    });
+    setAnswerPick(second.id, { held: false, other: false, selected: ["PDF"] });
+    let served = [first, second];
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    const getAsk = mockAskReads([first, second]);
+    const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
+      const asked = id === first.id ? first : second;
+      served = served.filter((row) => row.id !== id);
+      return {
+        ...asked,
+        answer: {
+          at: "2026-09-11T03:00:00Z",
+          selected: input.selected ?? [],
+          text: input.text ?? "",
+          user: "alice",
+        },
+        state: "answered",
+      };
+    });
+    const view = renderDrawer();
+    try {
+      await user.click(screen.getByRole("button", { name: "Open inbox" }));
+      const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+      const card = await within(dialog).findByTestId(`ask-${first.id}`);
+      expect(within(dialog).getByTestId(`ask-${second.id}`)).toBeTruthy();
+      await user.type(
+        within(card).getByRole("textbox", { name: "Your answer" }),
+        "Ship on Friday."
+      );
+      const held = press === "a key repeat";
+      await user.keyboard(held ? "{Control>}{Enter>}" : "{Control>}{Enter}{/Control}");
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(within(dialog).queryByTestId(`ask-${first.id}`)).not.toBeInTheDocument()
+      );
+      await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      expect(
+        within(within(dialog).getByTestId(`ask-${second.id}`)).getByRole("checkbox", {
+          name: "Select CORE-2: Which format?",
+        })
+      ).toHaveFocus();
+      if (held) {
+        act(() => {
+          (document.activeElement ?? document.body).dispatchEvent(
+            new KeyboardEvent("keydown", {
+              bubbles: true,
+              cancelable: true,
+              code: "Enter",
+              ctrlKey: true,
+              key: "Enter",
+              repeat: true,
+            })
+          );
+        });
+        await user.keyboard("{/Enter}{/Control}");
+      } else await user.keyboard("{Control>}{Enter}{/Control}");
+      await act(async () => {
+        await new Promise((settle) => setTimeout(settle, 50));
+      });
+      expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([first.id]);
+    } finally {
+      view.unmount();
+      setAnswerPick(second.id, { held: false, other: false, selected: [] });
+      answerAsk.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+);

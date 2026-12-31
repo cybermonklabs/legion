@@ -44,6 +44,7 @@ export interface AskCardHead {
     onNextChange?: () => void;
     onShowInDocument?: () => void;
     onSkipToAnswer?: () => void;
+    shownDocument?: string;
     oneQuestion?: boolean;
   };
   mark?:
@@ -124,7 +125,7 @@ export function askHeadActs({
       namesQuestion: actions?.oneQuestion !== true,
       reviews:
         ask.kind === "approval" && ask.approval != null
-          ? { artifactId: ask.approval.artifact_id, issueKey }
+          ? { artifactId: actions?.shownDocument ?? ask.approval.artifact_id, issueKey }
           : undefined,
       sessionAuthor: sessionHandles(ask.author),
     },

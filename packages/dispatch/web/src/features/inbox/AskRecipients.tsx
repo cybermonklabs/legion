@@ -1,8 +1,8 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useState } from "react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
-import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
+import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -11,6 +11,7 @@ import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
 import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
@@ -94,6 +95,7 @@ export interface AskRecipientsProps {
   claimant: string | null;
   disclosure?: boolean;
   followers: readonly AskFollower[];
+  followersUnread?: boolean;
   owner: AskOwner;
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
   route: string | null;
@@ -197,6 +199,7 @@ export function AskReaches({
       claimant={thread?.claimant ?? null}
       disclosure
       followers={thread?.followers ?? []}
+      followersUnread={thread === undefined}
       owner={ask}
       route={thread?.route ?? null}
       routeHolder={thread?.route_holder ?? null}
@@ -210,6 +213,7 @@ export function AskRecipients({
   claimant,
   disclosure = false,
   followers,
+  followersUnread = false,
   owner,
   removeFollower = removeAskFollower,
   route,
@@ -243,7 +247,9 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted =
+    !followersUnread &&
+    (!readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const asksAnother =
     confirming !== undefined &&
@@ -251,6 +257,7 @@ export function AskRecipients({
       (confirming.kind === "subscriber" && confirming.subscription.id !== subscription?.id));
   if (asksAnother) setConfirming(undefined);
   const [opened, setOpened] = useState(false);
+  const reachesRef = useRef<HTMLButtonElement>(null);
   const listed = !disclosure || opened;
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
@@ -322,7 +329,18 @@ export function AskRecipients({
 
   const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
   return (
-    <section aria-label="Recipients" className={disclosure ? "min-w-0" : undefined}>
+    <section
+      aria-label="Recipients"
+      className={disclosure ? "min-w-0" : undefined}
+      onKeyDown={(event) => {
+        if (!opened || confirming !== undefined || event.key !== "Escape") return;
+        if (inputMethodKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOpened(false);
+        reachesRef.current?.focus({ preventScroll: true });
+      }}
+    >
       {disclosure ? (
         // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with main's chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button
@@ -330,6 +348,7 @@ export function AskRecipients({
           className={`${dsGhostControl} -ml-2 ${textMutedOnSurface}`}
           data-ask-reaches=""
           onClick={() => setOpened((shown) => !shown)}
+          ref={reachesRef}
           type="button"
         >
           <span className="grid tabular-nums *:col-start-1 *:row-start-1">
@@ -337,7 +356,11 @@ export function AskRecipients({
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
               className="whitespace-nowrap"
-              text={subscribersQuery.isError ? heading : reachLabel({ count, unknownRoute })}
+              text={
+                subscribersQuery.isError || followersUnread
+                  ? heading
+                  : reachLabel({ count, unknownRoute })
+              }
             />
           </span>
           <ChevronIcon expanded={opened} />
@@ -462,7 +485,11 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
-            message="Subscribers unavailable — Envoy listener unreachable."
+            message={
+              isListenerUnreachable(subscribersQuery.error)
+                ? "Subscribers unavailable — Envoy listener unreachable."
+                : RECIPIENTS_NOT_LOADED
+            }
             onRetry={() => subscribersQuery.refetch()}
             retrying={subscribersQuery.isFetching}
           />

@@ -86,18 +86,12 @@ export function useRequestDocuments(
   });
   return documents.map((document, index): RequestDocument => {
     const read = reads[index];
-    if (read?.data === undefined) {
+    const approval = read?.data?.approval;
+    const approved = approval?.state === "approved" && approval.version === document.version;
+    if (read?.data === undefined || (read.isError && approved)) {
       return { document, state: read?.isError ? "failed" : "pending" };
     }
-    const approval = read.data.approval;
-    return {
-      artifact: read.data,
-      document,
-      state:
-        approval?.state === "approved" && approval.version === document.version
-          ? "approved"
-          : "awaiting",
-    };
+    return { artifact: read.data, document, state: approved ? "approved" : "awaiting" };
   });
 }
 

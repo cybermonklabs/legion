@@ -55,9 +55,7 @@ function ReasonBadge({
   tipProps,
   words,
 }: {
-  action:
-    | { onPress: (badge: Element | null) => void; pressed?: boolean; words: string }
-    | undefined;
+  action: { onPress: (badge: Element | null) => void; words: string } | undefined;
   children: ReactNode;
   look: string;
   mark: string;
@@ -104,12 +102,7 @@ function ReasonBadge({
         </p>
         {action === undefined ? null : (
           <div className="mt-2 -ml-3 flex">
-            <Button
-              aria-pressed={action.pressed}
-              data-ask-rewrite-act=""
-              onClick={act(action.onPress)}
-              variant="ghost"
-            >
+            <Button data-ask-rewrite-act="" onClick={act(action.onPress)} variant="ghost">
               {action.words}
             </Button>
           </div>
@@ -223,7 +216,7 @@ export function RewriteBadge({
   if (reasonPanel && reason !== undefined) {
     return (
       <ReasonBadge
-        action={{ onPress: onToggle, pressed: showingOriginal, words: press }}
+        action={{ onPress: onToggle, words: press }}
         look={tone}
         mark={showingOriginal ? "original" : "rewritten"}
         reason={reason}

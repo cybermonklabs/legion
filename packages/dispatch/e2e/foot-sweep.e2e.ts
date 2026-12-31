@@ -46,7 +46,12 @@ import { APPROVAL_FOOT, inboxAt, seedApprovalPlace } from "./inbox-pane-scroll";
 import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expectConversationInFront } from "./live-view-cost";
-import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
+import {
+  issueFileVideoRoute,
+  listedRequests,
+  routeRows,
+  waitForRouteSettled,
+} from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { settledValue } from "./settled";
 import { type Browser, expect, type Page, test } from "./test";
@@ -150,7 +155,10 @@ for (const routes of routeRows(ROUTES_PER_ROW)) {
   test(`both floats leave the foot clear on ${names} at desktop endpoints, and no end room once closed @foot`, async ({
     browser,
   }) => {
-    const seed = await seedReviewRoutes({ boundMs: expectTimeout });
+    const seed = await seedReviewRoutes({
+      boundMs: expectTimeout,
+      includeVideo: routes.includes(issueFileVideoRoute),
+    });
     const refused = (await listIssues("CORE")).find((issue) => issue.title === REFUSED_TITLE);
     if (refused === undefined) throw new Error(`The review corpus holds no "${REFUSED_TITLE}"`);
     const context = await asUser(browser, "alice");

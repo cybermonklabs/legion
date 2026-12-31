@@ -28,5 +28,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:                    v2MarkIDs(),
 		Refusals:               markWriteRefusals(),
 		AuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredMark,
+		RefusalForm:            core.RefusalProblem,
 	}
 })

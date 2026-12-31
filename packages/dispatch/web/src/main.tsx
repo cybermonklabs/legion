@@ -1,4 +1,5 @@
 import "./first-route";
+import "./features/shell/hear-keys-first";
 
 import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
