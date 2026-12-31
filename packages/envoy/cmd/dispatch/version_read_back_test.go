@@ -533,6 +533,181 @@ func (m versionManifest) withCompatibleAbsentMarker(previous string, reading ver
 	return reading
 }
 
+var v1PlanNeedMembers = []string{"plan_needs", "plan_needed_by"}
+
+func isV1PlanNeedMarker(marker string) bool {
+	if marker == "/plan_needs" || marker == "/plan_needed_by" {
+		return true
+	}
+	rest, child := strings.CutPrefix(marker, "/children/")
+	index, member := strings.CutSuffix(rest, "/plan_needs")
+	if !child || !member || index == "" {
+		return false
+	}
+	if index == "*" {
+		return true
+	}
+	_, err := strconv.ParseUint(index, 10, 32)
+	return err == nil
+}
+
+// withoutV1PlanNeeds is INFRA-6722's exception. Each release from #13801 to INFRA-6722's removal,
+// 62.8.0 among them, sends plan_needs, plan_needed_by and each child's plan_needs in the v1 issue
+// answer and names them in its Dispatch-As-Of-Absent header; this build sends none. The copy of the
+// manifest it answers leaves out exactly those members and markers, only where the manifest's
+// answer holds them and this build's lacks them, and compares every other path. That check is the
+// end of the exception: once the previous release sends none of them it leaves nothing out, and
+// TestEveryVersionThePreviousReleaseWroteReadsBackTheSame says it can go.
+func (m versionManifest) withoutV1PlanNeeds(reading versionManifest) (versionManifest, []string) {
+	const header = "Dispatch-As-Of-Absent"
+	comparable := versionManifest{reads: m.reads, answers: m.answers}
+	var leftOut []string
+	for _, read := range m.reads {
+		if read.route != "GET /api/v1/issues/{key}" {
+			continue
+		}
+		key := read.key()
+		base, other := m.answers[key], reading.answers[key]
+		if base.status != http.StatusOK || other.status != http.StatusOK {
+			continue
+		}
+		var dropped []string
+		changed := base
+		baseDoc, baseErr := decodeVersionJSON(base.body)
+		otherDoc, otherErr := decodeVersionJSON(other.body)
+		baseObject, baseIsObject := baseDoc.(map[string]any)
+		otherObject, otherIsObject := otherDoc.(map[string]any)
+		if baseErr == nil && otherErr == nil && baseIsObject && otherIsObject {
+			for _, member := range v1PlanNeedMembers {
+				_, inBase := baseObject[member]
+				if _, inOther := otherObject[member]; inBase && !inOther {
+					delete(baseObject, member)
+					dropped = append(dropped, "/"+member)
+				}
+			}
+			baseChildren, _ := baseObject["children"].([]any)
+			otherChildren, _ := otherObject["children"].([]any)
+			for index, row := range baseChildren {
+				child, isObject := row.(map[string]any)
+				if _, inBase := child["plan_needs"]; !isObject || !inBase {
+					continue
+				}
+				if index < len(otherChildren) {
+					if otherChild, isObject := otherChildren[index].(map[string]any); isObject {
+						if _, inOther := otherChild["plan_needs"]; inOther {
+							continue
+						}
+					}
+				}
+				delete(child, "plan_needs")
+				dropped = append(dropped, "/children/"+strconv.Itoa(index)+"/plan_needs")
+			}
+			if len(dropped) > 0 {
+				var encoded bytes.Buffer
+				encoder := json.NewEncoder(&encoded)
+				encoder.SetEscapeHTML(false)
+				if err := encoder.Encode(baseObject); err != nil {
+					continue
+				}
+				changed.body = bytes.TrimSuffix(encoded.Bytes(), []byte("\n"))
+			}
+		}
+		if want := base.header.Values(header); len(want) == 1 {
+			observed := other.header.Values(header)
+			var kept []string
+			for _, marker := range strings.Split(want[0], ",") {
+				if isV1PlanNeedMarker(marker) && (len(observed) != 1 || !slices.Contains(strings.Split(observed[0], ","), marker)) {
+					dropped = append(dropped, header+" "+marker)
+					continue
+				}
+				kept = append(kept, marker)
+			}
+			if len(kept) != len(strings.Split(want[0], ",")) {
+				changed.header = base.header.Clone()
+				changed.header.Set(header, strings.Join(kept, ","))
+			}
+		}
+		if len(dropped) == 0 {
+			continue
+		}
+		if len(leftOut) == 0 {
+			comparable.answers = maps.Clone(m.answers)
+		}
+		comparable.answers[key] = changed
+		leftOut = append(leftOut, read.subject+", "+read.String()+": "+strings.Join(dropped, ", "))
+	}
+	return comparable, leftOut
+}
+
+func TestPreviousComparisonLeavesOutOnlyTheV1PlanNeedsThisBuildLacks(t *testing.T) {
+	const header = "Dispatch-As-Of-Absent"
+	const sent = `{"key":"KEEP-1","blocks":[],"plan_needs":[],"plan_needed_by":[{"issue":"KEEP-2","task":"t1","reference":"dispatch://KEEP-1"}],` +
+		`"children":[{"key":"KEEP-3","title":"child","plan_needs":[{"issue":"KEEP-2","task":"t2","reference":"dispatch://KEEP-2"}]},{"key":"KEEP-4","title":"other"}]}`
+	const lacking = `{"key":"KEEP-1","blocks":[],"children":[{"key":"KEEP-3","title":"child"},{"key":"KEEP-4","title":"other"}]}`
+	const markers = "/children/*/plan_needs,/children/0/plan_needs,/design_gates,/plan_needed_by,/plan_needs,/pull_request,/referenced_by_count"
+	const withoutMarkers = "/design_gates,/pull_request,/referenced_by_count"
+	const withConversationNodes = "/conversation_nodes,/design_gates,/pull_request,/referenced_by_count"
+	const releaseV62_8_0 = "4a975a39f108a781a84707f06cb64d76455ab0c6"
+	cut := "?as_of=2026-12-01"
+	for _, row := range []struct {
+		name, commit, route, query, oldBody, currentBody, oldAbsent, currentAbsent, currentVary string
+		equal                                                                                   bool
+		leftOut                                                                                 int
+		lineNames, lineLacks                                                                    string
+	}{
+		{name: "62.8.0's body: the three members, which this build lacks", commit: releaseV62_8_0, oldBody: sent, currentBody: lacking, equal: true, leftOut: 1},
+		{name: "another member this build lacks", commit: releaseV62_8_0, oldBody: sent, currentBody: `{"key":"KEEP-1","children":[{"key":"KEEP-3","title":"child"},{"key":"KEEP-4","title":"other"}]}`,
+			leftOut: 1, lineNames: "/blocks is not in the answer"},
+		{name: "a child's other member this build lacks", commit: releaseV62_8_0, oldBody: sent, currentBody: `{"key":"KEEP-1","blocks":[],"children":[{"key":"KEEP-3"},{"key":"KEEP-4","title":"other"}]}`,
+			leftOut: 1, lineNames: "/children/0/title is not in the answer"},
+		{name: "a plan member this build still sends is compared", commit: releaseV62_8_0, oldBody: sent, leftOut: 1, lineNames: "/plan_needs holds 1 elements",
+			currentBody: `{"key":"KEEP-1","blocks":[],"plan_needs":[{"issue":"KEEP-9"}],"children":[{"key":"KEEP-3","title":"child"},{"key":"KEEP-4","title":"other"}]}`},
+		{name: "a plan_needs member at another path", commit: releaseV62_8_0, oldBody: `{"key":"KEEP-1","open_asks":[{"id":"a","plan_needs":[]}]}`, currentBody: `{"key":"KEEP-1","open_asks":[{"id":"a"}]}`,
+			lineNames: "/open_asks/0/plan_needs is not in the answer"},
+		{name: "another route", commit: releaseV62_8_0, route: "/children", oldBody: sent, currentBody: lacking, lineNames: "/children/0/plan_needs is not in the answer"},
+		{name: "62.8.0's cut: the plan markers gone", commit: releaseV62_8_0, query: cut, oldBody: lacking, currentBody: lacking,
+			oldAbsent: markers, currentAbsent: withoutMarkers, equal: true, leftOut: 1},
+		{name: "62.8.0's cut: conversation_nodes stays its own line", commit: releaseV62_8_0, query: cut, oldBody: lacking, currentBody: lacking,
+			oldAbsent: markers, currentAbsent: withConversationNodes, leftOut: 1, lineNames: "/conversation_nodes", lineLacks: "plan_need"},
+		{name: "62.0.0's cut: the plan markers gone, and conversation_nodes new since it", commit: releaseV62_0_0, query: cut, oldBody: lacking, currentBody: lacking,
+			oldAbsent: markers, currentAbsent: withConversationNodes, equal: true, leftOut: 1},
+		{name: "another marker gone", commit: releaseV62_8_0, query: cut, oldBody: lacking, currentBody: lacking,
+			oldAbsent: markers, currentAbsent: "/design_gates,/referenced_by_count", leftOut: 1, lineNames: "/pull_request", lineLacks: "plan_need"},
+		{name: "Vary stays its own line", commit: releaseV62_8_0, query: cut, oldBody: sent, currentBody: lacking,
+			oldAbsent: markers, currentAbsent: withoutMarkers, currentVary: "Accept-Encoding, Authorization", leftOut: 1, lineNames: "Vary", lineLacks: "plan_need"},
+		{name: "a release that sends none", commit: releaseV42_2_0, query: cut, oldBody: lacking, currentBody: lacking,
+			oldAbsent: withoutMarkers, currentAbsent: withoutMarkers, equal: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			read := versionRead{subject: "the issue", route: "GET /api/v1/issues/{key}" + row.route, target: "/api/v1/issues/KEEP-1" + row.route + row.query}
+			answer := func(absent, vary, text string) versionAnswer {
+				h := http.Header{"Content-Type": {"application/json"}, "Vary": {"Accept-Encoding"}}
+				if absent != "" {
+					h.Set(header, absent)
+				}
+				if vary != "" {
+					h.Set("Vary", vary)
+				}
+				return versionAnswer{status: http.StatusOK, header: h, body: []byte(text)}
+			}
+			old := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.oldAbsent, "", row.oldBody) })
+			current := readEvery([]versionRead{read}, func(versionRead) versionAnswer { return answer(row.currentAbsent, row.currentVary, row.currentBody) })
+			comparable, leftOut := old.withoutV1PlanNeeds(current)
+			reading := comparable.withCompatibleAbsentMarker(row.commit, current)
+			line, _ := comparable.difference(read, reading, acrossBuilds)
+			if (line == "") != row.equal || !strings.Contains(line, row.lineNames) || (row.lineLacks != "" && strings.Contains(line, row.lineLacks)) {
+				t.Errorf("comparison = %q, want equal %t, naming %q and not %q", line, row.equal, row.lineNames, row.lineLacks)
+			}
+			if len(leftOut) != row.leftOut {
+				t.Errorf("left out %q, want %d lines", leftOut, row.leftOut)
+			}
+			if got := old.answers[read.key()]; string(got.body) != row.oldBody || got.header.Get(header) != row.oldAbsent {
+				t.Errorf("the exception changed the manifest it was given: %s, %q", got.body, got.header.Get(header))
+			}
+		})
+	}
+}
+
 func TestPreviousComparisonAllowsOnlyTheNewAbsentMarkerOfItsRoute(t *testing.T) {
 	const previous = releaseV42_2_0
 	const previousOfIssue = releaseV62_0_0

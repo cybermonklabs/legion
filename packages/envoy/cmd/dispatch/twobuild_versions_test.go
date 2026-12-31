@@ -911,7 +911,8 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
-	currentReading = manifest.withCompatibleAbsentMarker(builds.build.commit, currentReading)
+	comparable, leftOut := manifest.withoutV1PlanNeeds(currentReading)
+	currentReading = comparable.withCompatibleAbsentMarker(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
 	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
@@ -947,9 +948,15 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	})
 	releasePlanIndex()
 	var problems []string
-	currentLines, additions := manifest.differences(currentReading, acrossBuilds)
+	currentLines, additions := comparable.differences(currentReading, acrossBuilds)
 	for _, line := range currentLines {
 		problems = append(problems, "the "+builds.currentName()+": "+line)
+	}
+	for _, line := range leftOut {
+		t.Logf("the %s: %s: INFRA-6722 took these off the v1 issue answer, and the comparison with the previous release leaves them out", builds.currentName(), line)
+	}
+	if len(leftOut) == 0 {
+		t.Logf("the previous release (%s) sends none of the v1 issue answer's plan needs: withoutV1PlanNeeds left nothing out, and can go", builds.build.commit)
 	}
 	previousLines, _ := manifest.differences(previousReading, oneBuild)
 	for _, line := range previousLines {
