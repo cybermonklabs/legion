@@ -227,6 +227,7 @@ async function expectFormInset(page: Page, when: string): Promise<void> {
 async function oneRowHolding(page: Page, words: string, what: string): Promise<string> {
   const rows = nodeRows(page).filter({ hasText: words });
   await expect(rows, `${what} is not drawn as one row`).toHaveCount(1);
+  await expect(composerField(page), `the box still holds ${what}`).toHaveValue("");
   const id = (await rows.getAttribute("data-node-id")) ?? "";
   expect(
     (await placesHolding(page, words)).filter((place) => place !== id),
