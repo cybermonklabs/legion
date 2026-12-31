@@ -199,82 +199,103 @@ func (o capOracle) report(t *testing.T, dependent bool) {
 	t.Logf("%d verdicts, %d depend on an unread fact, %d wrong passes, %d wrong waits, %d needless Not judged", o.verdicts, o.depends, o.wrongPass, o.wrongWait, o.needlessUnread)
 }
 
-func TestQueueCapCompletionInvariant(t *testing.T) {
-	t.Parallel()
-	t.Run("stacks and holders", func(t *testing.T) {
-		r := rand.New(rand.NewSource(2331))
-		var oracle capOracle
-		answers := make(mergewindow.Answers)
-		got, out := make(map[int]capOutcome), make(map[int]capOutcome)
-		const trials = 20000
-		var eligible, evaluatedWorlds int
-		for iter := range trials {
-			var c capSample
-			for k := 0; k < 1+r.Intn(3); k++ {
-				c.stack = append(c.stack, capReadiness(r.Intn(int(capReadinessCount))))
-				c.stackRank = append(c.stackRank, 1+r.Intn(60))
-			}
-			for k := 0; k < 1+r.Intn(3); k++ {
-				c.other = append(c.other, capReadiness(r.Intn(int(capReadinessCount))))
-				c.rank = append(c.rank, 1+r.Intn(60))
-			}
-			c.lower, c.lowerRank = capReadiness(r.Intn(2)), 1+r.Intn(60)
-			c.upper, c.upperRank = capReadiness(r.Intn(int(capReadinessCount))), 1+r.Intn(60)
-			c.limit, c.occupied = 1+r.Intn(3), r.Intn(2)
-			numbers := []int{21, 22}
-			for k := range c.stack {
-				numbers = append(numbers, k+1)
-			}
-			for k := range c.other {
-				numbers = append(numbers, 11+k)
-			}
-			for _, a := range numbers {
-				for _, b := range numbers {
-					if a < b && r.Intn(5) == 0 {
-						c.edges = append(c.edges, conflictEdges(headOf(a), headOf(b))...)
-					}
+// capStacksAndHoldersParts splits the draws of "stacks and holders" over that many top-level tests, so
+// that each stays under the case time cap: every test draws the same 20,000 samples from one seed and
+// evaluates every capStacksAndHoldersParts-th of them.
+const capStacksAndHoldersParts = 3
+
+func capStacksAndHolders(t *testing.T, part int) {
+	r := rand.New(rand.NewSource(2331))
+	var oracle capOracle
+	answers := make(mergewindow.Answers)
+	got, out := make(map[int]capOutcome), make(map[int]capOutcome)
+	const trials = 20000
+	var eligible, evaluatedWorlds, drawn int
+	for iter := range trials {
+		var c capSample
+		for k := 0; k < 1+r.Intn(3); k++ {
+			c.stack = append(c.stack, capReadiness(r.Intn(int(capReadinessCount))))
+			c.stackRank = append(c.stackRank, 1+r.Intn(60))
+		}
+		for k := 0; k < 1+r.Intn(3); k++ {
+			c.other = append(c.other, capReadiness(r.Intn(int(capReadinessCount))))
+			c.rank = append(c.rank, 1+r.Intn(60))
+		}
+		c.lower, c.lowerRank = capReadiness(r.Intn(2)), 1+r.Intn(60)
+		c.upper, c.upperRank = capReadiness(r.Intn(int(capReadinessCount))), 1+r.Intn(60)
+		c.limit, c.occupied = 1+r.Intn(3), r.Intn(2)
+		numbers := []int{21, 22}
+		for k := range c.stack {
+			numbers = append(numbers, k+1)
+		}
+		for k := range c.other {
+			numbers = append(numbers, 11+k)
+		}
+		for _, a := range numbers {
+			for _, b := range numbers {
+				if a < b && r.Intn(5) == 0 {
+					c.edges = append(c.edges, conflictEdges(headOf(a), headOf(b))...)
 				}
-			}
-			s := c.snapshot(nil)
-			unread := make([]int, 0, 4)
-			kinds := c.readiness()
-			for n, r := range kinds {
-				if r.completions() != nil {
-					unread = append(unread, n)
-				}
-			}
-			if len(unread) == 0 || len(unread) > 4 {
-				continue
-			}
-			eligible++
-			worlds := 1 << len(unread)
-			capOutcomes(capEvaluate(s, c.edges, answers), got)
-			override := make(map[int]capReadiness, len(unread))
-			var possible [23]capOutcome
-			for mask := range worlds {
-				for bit, n := range unread {
-					override[n] = kinds[n].completions()[mask>>bit&1]
-				}
-				capOutcomes(capEvaluate(c.snapshot(override), c.edges, answers), out)
-				for _, n := range numbers {
-					if kind, ok := out[n]; ok {
-						possible[n] |= kind
-					} else {
-						possible[n] |= capNeither
-					}
-				}
-			}
-			evaluatedWorlds += worlds
-			for n, kind := range got {
-				if kind == capPass && possible[n] != capPass && oracle.wrongPass < 3 {
-					t.Logf("trial %d snapshot: %+v", iter, c)
-				}
-				oracle.check(t, iter, n, kind, possible[n], false)
 			}
 		}
-		oracle.report(t, true)
-		t.Logf("evaluated %d eligible partial inputs from %d draws and evaluated %d completions", eligible, trials, evaluatedWorlds)
-	})
+		if iter%capStacksAndHoldersParts != part {
+			continue
+		}
+		drawn++
+		s := c.snapshot(nil)
+		unread := make([]int, 0, 4)
+		kinds := c.readiness()
+		for n, r := range kinds {
+			if r.completions() != nil {
+				unread = append(unread, n)
+			}
+		}
+		if len(unread) == 0 || len(unread) > 4 {
+			continue
+		}
+		eligible++
+		worlds := 1 << len(unread)
+		capOutcomes(capEvaluate(s, c.edges, answers), got)
+		override := make(map[int]capReadiness, len(unread))
+		var possible [23]capOutcome
+		for mask := range worlds {
+			for bit, n := range unread {
+				override[n] = kinds[n].completions()[mask>>bit&1]
+			}
+			capOutcomes(capEvaluate(c.snapshot(override), c.edges, answers), out)
+			for _, n := range numbers {
+				if kind, ok := out[n]; ok {
+					possible[n] |= kind
+				} else {
+					possible[n] |= capNeither
+				}
+			}
+		}
+		evaluatedWorlds += worlds
+		for n, kind := range got {
+			if kind == capPass && possible[n] != capPass && oracle.wrongPass < 3 {
+				t.Logf("trial %d snapshot: %+v", iter, c)
+			}
+			oracle.check(t, iter, n, kind, possible[n], false)
+		}
+	}
+	oracle.report(t, true)
+	t.Logf("part %d of %d: evaluated %d eligible partial inputs from %d of %d draws and evaluated %d completions", part+1, capStacksAndHoldersParts, eligible, drawn, trials, evaluatedWorlds)
+}
+
+func TestQueueCapCompletionInvariantStacksAndHoldersPart2(t *testing.T) {
+	t.Parallel()
+	capStacksAndHolders(t, 1)
+}
+
+func TestQueueCapCompletionInvariantStacksAndHoldersPart3(t *testing.T) {
+	t.Parallel()
+	capStacksAndHolders(t, 2)
+}
+
+func TestQueueCapCompletionInvariant(t *testing.T) {
+	t.Parallel()
+	t.Run("stacks and holders", func(t *testing.T) { capStacksAndHolders(t, 0) })
 	for _, scenario := range []string{"equal ranks", "recorded entries", "moving heads", "unread ranks", "two unread ranks", "impossible heads", "rank-only candidates", "unread queue place", "unread stack"} {
 		t.Run(scenario, func(t *testing.T) {
 			r := randv2.New(randv2.NewPCG(19019, 92841))
