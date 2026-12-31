@@ -403,8 +403,8 @@ func (j *Journal) ClearLaunch() error {
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
-// runs go, except those of the launch that the agent still has and the newest end of the present
-// conversation, which the launcher tells to a client that follows it. An open turn stays open:
+// runs go, except those of the launch that the agent still has and the ends of the present
+// conversation from its last turn that was no compaction. An open turn stays open:
 // the caller reads it first, and ends it as interrupted.
 func (j *Journal) NewRun(run string) error {
 	return j.change(func(s *state, now time.Time) error {
@@ -412,12 +412,12 @@ func (j *Journal) NewRun(run string) error {
 			return nil
 		}
 		s.Run = run
-		newest := s.Ended[s.Conversation.ID]
+		stays := s.sinceLastTurn()
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
 			if !end.Confirmed || (s.Launch != Launch{} && end.Launch == s.Launch) {
 				return false
 			}
-			return end.Conversation != s.Conversation.ID || end.Number != newest
+			return !stays(end)
 		})
 		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return !m.Own && m.old(now) })
 		return nil
@@ -661,9 +661,9 @@ func (j *Journal) Given(key string) bool {
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal
-// keeps at most 1,000 confirmed ends. The oldest go first, but not the newest end of the present
-// conversation, which is one of the 1,000. Confirm returns ErrUnknownTurn for a turn that has not
-// ended, and for one whose confirmed end the journal has dropped.
+// keeps at most 1,000 confirmed ends. The oldest go first, but not the ends that NewRun keeps of
+// the present conversation, which are among the 1,000. Confirm returns ErrUnknownTurn for a turn that
+// has not ended, and for one whose confirmed end the journal has dropped.
 func (j *Journal) Confirm(turn string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		i := slices.IndexFunc(s.Ends, func(end End) bool { return end.Turn == turn })
@@ -677,9 +677,9 @@ func (j *Journal) Confirm(turn string) error {
 				surplus++
 			}
 		}
-		newest := s.Ended[s.Conversation.ID]
+		stays := s.sinceLastTurn()
 		s.Ends = slices.DeleteFunc(s.Ends, func(end End) bool {
-			if !end.Confirmed || surplus <= 0 || (end.Conversation == s.Conversation.ID && end.Number == newest) {
+			if !end.Confirmed || surplus <= 0 || stays(end) {
 				return false
 			}
 			surplus--
@@ -707,8 +707,7 @@ func (j *Journal) LastEnd() (End, bool) {
 }
 
 // LastTurn gives the newest end of the present conversation that is not the end of a compaction, or
-// false when there is none or the journal has dropped it or a later end. The daemon has each end that
-// the journal dropped.
+// false when there is none or the journal has dropped it or a later end.
 func (j *Journal) LastTurn() (End, bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()

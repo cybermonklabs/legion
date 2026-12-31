@@ -62,7 +62,7 @@ func (r *runner) heard(signal Signal) {
 }
 
 func (r *runner) losesWork() {
-	if end, known := r.journal.LastEnd(); known && end.Reason == launcherwire.EndReasonStopped {
+	if end, known := r.journal.LastTurn(); known && end.Reason == launcherwire.EndReasonStopped {
 		return
 	}
 	if err := r.failure(r.journal.LoseWork(r.settings.Conversation)); err != nil {

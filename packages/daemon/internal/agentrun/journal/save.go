@@ -86,6 +86,14 @@ func (s *state) lastTurn() (End, bool) {
 	return End{}, false
 }
 
+func (s *state) sinceLastTurn() func(End) bool {
+	conversation, from := s.Conversation.ID, s.Ended[s.Conversation.ID]
+	if last, known := s.lastTurn(); known {
+		from = last.Number
+	}
+	return func(end End) bool { return end.Conversation == conversation && end.Number >= from }
+}
+
 func (s *state) window(start time.Time) Window {
 	window := Window{Conversation: s.Conversation.ID, Since: start.Add(-time.Millisecond)}
 	if before, known := s.lastEnd(); known {

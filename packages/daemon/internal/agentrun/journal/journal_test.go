@@ -770,7 +770,7 @@ func TestTheLastTurnIsNoCompaction(t *testing.T) {
 	want("before the first turn", "")
 	compacts()
 	want("after a compaction alone", "")
-	unconfirmed := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	older := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
 	stopped := r.end(r.begin(""), launcherwire.EndReasonStopped).Turn
 	want("after a turn", stopped)
 	first, second := compacts(), compacts()
@@ -782,10 +782,18 @@ func TestTheLastTurnIsNoCompaction(t *testing.T) {
 	for _, turn := range []string{stopped, first, second} {
 		r.must(r.Confirm(turn))
 	}
-	want("with its end confirmed", stopped)
 	r.must(r.NewRun("run-2"))
-	if got := turnsOf(r.Unconfirmed()); !slices.Contains(got, unconfirmed) {
-		t.Fatalf("the journal has the unconfirmed ends %q, want the older turn %s, or the next check shows nothing", got, unconfirmed)
+	r.must(r.NewRun("run-3"))
+	want("in later runs, with each end confirmed", stopped)
+	if later, known := r.EndsAfter(stopped); !known || !slices.Equal(turnsOf(later), []string{first, second}) {
+		t.Errorf("EndsAfter the last turn = %q, %v, want both compactions", turnsOf(later), known)
+	}
+
+	r.must(r.SetConversation(Conversation{ID: "conversation-2", Directory: "/work"}))
+	r.must(r.NewRun("run-4"))
+	r.must(r.SetConversation(Conversation{ID: "conversation-1", Directory: "/work"}))
+	if got := turnsOf(r.Unconfirmed()); !slices.Contains(got, older) {
+		t.Fatalf("the journal has the unconfirmed ends %q, want the older turn %s, or the next check shows nothing", got, older)
 	}
 	want("when the journal dropped it", "")
 	next := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
