@@ -349,7 +349,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/agents/{session_id}/interrupts":                          noObject,
 	"POST /api/v1/artifacts/{id}/restores":                                 noObject,
 	"POST /api/v1/issues/{key}/status-writes":                              noObject,
-	"POST /api/v1/me/push-subscriptions":                                   noObject,
 	"POST /api/v1/search-records/{id}/opened-hits":                         noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
