@@ -1560,6 +1560,7 @@ module repositoryWithheldTrace {
 }
 
 module restartTrace {
+  pure val projectionControl: int = "wrong type"
   import promise.*
   action init = initProfile("restartRestore")
   action step = traceStep(settledWith("delivered") and mailbox.sid > 1)
