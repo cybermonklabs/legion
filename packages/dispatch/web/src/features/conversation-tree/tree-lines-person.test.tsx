@@ -1426,6 +1426,79 @@ test("a new post whose answer was lost stands for the row at its own place, not 
     }
   }));
 
+for (const [kind, twins] of [
+  ["post", "newer"],
+  ["post", "older"],
+  ["question", "newer"],
+  ["question", "older"],
+] as const) {
+  test(`a new ${kind} whose answer was lost, and the reply under it, go with its own row when ${twins === "newer" ? "a newer" : "an older"} row beside it has the same words`, () =>
+    onShortRetry(async () => {
+      const { restore, sent, state } = server(lost);
+      try {
+        const twin = {
+          ...madeRow(kind, "Yes.", "twin"),
+          made_at: twins === "newer" ? "2026-12-30T11:00:00Z" : "2026-12-30T09:00:00Z",
+        };
+        const first = madeRow("post", "The first post.", "c1");
+        const alice = open("alice", { nodes: twins === "older" ? [first, twin] : [first] });
+        const key = writeOne(alice.view, "Yes.", kind);
+        await waitFor(() => expect(sent).toHaveLength(1));
+        let reply = "";
+        act(() => {
+          reply = alice.view.result.current.open({ after: null, parent: key });
+        });
+        act(() => alice.view.result.current.type(reply, "The reply."));
+        act(() => alice.view.result.current.leave(reply));
+        alice.tree.nodes = [first, madeRow(kind, "Yes.", "own"), twin];
+        state.answer = () => {
+          state.answer = () => Promise.resolve({ id: "reply" });
+          return committed();
+        };
+        await waitFor(() => expect(sent).toHaveLength(3), { timeout: 5_000 });
+        expect(sent[2]).toMatchObject({
+          under: `dispatch://${KEY}/${STORED[kind]}/own`,
+          words: "The reply.",
+        });
+        alice.view.unmount();
+      } finally {
+        restore();
+      }
+    }));
+}
+
+test("later words of a new post that the next read does not hold go out once the person leaves the line, not at a pause in the typing", () =>
+  onShortWait(POST_PAUSE_MS, SHORT_WAIT_MS, () =>
+    onShortWait(RETRY_MS[0], SHORT_WAIT_MS / 5, async () => {
+      const { restore, sent, state } = server(lost);
+      try {
+        const alice = open("alice");
+        const key = writeOne(alice.view, "The post.");
+        await waitFor(() =>
+          expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.unsaved)
+        );
+        state.answer = committed;
+        act(() => alice.view.result.current.reopen(key));
+        act(() => alice.view.result.current.type(key, "The post, and more."));
+        await waitFor(() =>
+          expect(alice.view.result.current.lines[0]?.failed).toBe(TREE_WORDS.notes.notFound)
+        );
+        state.answer = () => Promise.resolve({ id: "c9" });
+        await rest(SHORT_WAIT_MS * 1.5);
+        act(() => alice.view.result.current.type(key, "The post, and still more."));
+        await rest(SHORT_WAIT_MS * 1.5);
+        expect(sent).toHaveLength(2);
+        expect(alice.view.result.current.live).toBe(key);
+        act(() => alice.view.result.current.leave(key));
+        await waitFor(() => expect(sent).toHaveLength(3));
+        expect(sent[2]).toMatchObject({ method: "POST", words: "The post, and still more." });
+        alice.view.unmount();
+      } finally {
+        restore();
+      }
+    })
+  ));
+
 test("later words of a new post whose answer was lost stay in its line with the reason when the next read does not hold the post, and other words go out as a new one", () =>
   onShortRetry(async () => {
     const { restore, sent, state } = server(lost);

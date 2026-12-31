@@ -31,6 +31,7 @@ import {
   refusalWords,
   respondsToAddress,
   rowHolds,
+  rowsWithItsWords,
   type StoredNode,
   sameWords,
   saysMore,
@@ -275,6 +276,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
       negative: line.negative,
       request: built,
       text: line.text,
+      twins: rowsWithItsWords(tree, line, line, place.row, login).map((row) => row.id),
     };
     patch(line.key, { create });
     return create;
@@ -615,7 +617,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
         key,
         window.setTimeout(() => {
           pauses.delete(key);
-          save(key);
+          if (lineOf(key)?.failed !== TREE_WORDS.notes.notFound) save(key);
         }, POST_PAUSE_MS)
       );
     },
