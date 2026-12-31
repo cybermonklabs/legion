@@ -669,6 +669,25 @@ def test_what_a_library_keeps_counts_though_another_read_it_first(
     assert stage(ask_for_all)["earlier"] == ["table.txt"]
 
 
+@pytest.mark.parametrize("is_pillow", [True, False])
+def test_the_formats_that_pillow_registers_as_it_opens_the_first_image_are_none_of_its_content(
+    is_pillow: bool, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    text = """
+        formats, _initialized = {}, 0
+        def open(path):
+            global _initialized
+            import builtins
+            with builtins.open(path) as file:
+                formats["PNG"], _initialized = object, 1
+                return file.read()
+    """
+    name = "PIL/Image" if is_pillow else "another"
+    images = load(text, "images", f"{sys.prefix}/lib/python3.13/site-packages/{name}.py")
+    stage(lambda: images.open("table.txt"))
+    assert stage(ask_for_all)["files"] == ([] if is_pillow else ["table.txt"])
+
+
 def test_what_a_library_kept_in_an_earlier_stage_is_no_news(
     stage: Finish, library: Callable[[str], types.ModuleType]
 ) -> None:
