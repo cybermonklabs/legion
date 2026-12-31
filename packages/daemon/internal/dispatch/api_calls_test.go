@@ -470,8 +470,9 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return errorOf(c.OpenTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput")))
 		},
-		answer: map[string]any{"task": "build"},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
+		answer:   map[string]any{"task": "build"},
+		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
+		refusals: []string{dispatch.IssueClosedCode},
 	},
 	"ImportTaskWorkflow": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -564,7 +565,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
-			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type team_issue team_project team_run",
+			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
