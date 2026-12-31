@@ -1093,6 +1093,7 @@ func TestTheRunnerGrantsTheReadRoleTheVersionTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx = readerTx(t, st)
+	readerSQL(t, tx, "revoke select (version) on public.schema_migrations from dispatch_reader")
 	role = readerProbeRole(t, tx)
 	query := "select " + strings.Join(columns, ", ") + " from schema_migrations limit 0"
 	if err := readAs(t, tx, role, query); err != nil {
