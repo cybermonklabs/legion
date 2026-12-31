@@ -1,27 +1,6 @@
--- The repository CI views that Dispatch's reader reads cost ClickHouse less to plan (INFRA-9347). Their
--- names, parameters, columns, types and rows do not change, and no grant changes.
---
--- A parameterized view that reads another one has ClickHouse analyse the inner view once more at each
--- level above it, so a view's planning cost grows with each read of an inner view and with its depth.
--- Before this migration events.repository_ci_heads read events.repository_ci_runs three times beside
--- events.repository_ci_jobs; events.repository_ci_wait_part_ranks read the heads twice (through
--- events.repository_ci_wait_parts and events.repository_ci_waits); events.repository_ci_double_runs read
--- events.repository_ci_jobs three times; and events.repository_ci_rework and events.repository_ci_r5_counts
--- each read events.repository_ci_jobs six times and events.repository_ci_runs two or three times, through
--- their WITH tables, which ClickHouse expands at each use. Now:
--- - events.repository_ci_heads reads the window's heads once, as an array (window_heads), and takes the
---   first and last creation of their first attempts from it (head_times);
--- - events.repository_ci_wait_part_ranks reads events.repository_ci_wait_parts alone, and takes the 90th
---   percentile of each kind's ended waits from the heads those parts name (an ended wait has at least two
---   parts: its first job's run queue and runner wait);
--- - events.repository_ci_double_runs, events.repository_ci_rework and events.repository_ci_r5_counts read
---   events.repository_ci_jobs once for their job rows, with window functions in place of the joins of a
---   merge group's job to its pull request's jobs and to their 90th percentile; events.repository_ci_rework
---   and events.repository_ci_r5_counts read events.repository_ci_runs once, with the jobs counted by run;
--- - events.issue_ci_totals and events.issue_ci_waits read events.issue_ci_summary_of directly, one level
---   less than through events.issue_ci_summary.
---
--- Every statement is a CREATE OR REPLACE VIEW, which can run again and keeps the view's grants.
+-- ClickHouse expands each reference to a WITH subquery and replans a parameterized view at each
+-- layer that calls it. The repository CI reads below share those inputs within each query.
+-- Replacing a view keeps the grants on its name and can be retried after an interrupted migration.
 
 CREATE OR REPLACE VIEW events.repository_ci_heads
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -68,25 +47,32 @@ FROM (
         sum(seconds) / 60 / any(kind_heads) AS mean_minutes, any(kind_heads) AS heads, uniqExact(head_sha) AS heads_with_part,
         countIf(inconsistent = 1) AS inconsistent_parts
     FROM (
-        SELECT *, waits[toUInt64(ceil(0.9 * length(waits)))] AS p90, arrayCount(x -> x >= p90, waits) AS kind_heads
+        SELECT *, toUInt32(sum(part_index = 1) OVER (PARTITION BY kind)) AS kind_heads
         FROM (
-            SELECT *, arraySort(arrayMap(x -> x.2, groupUniqArray((head_sha, assumeNotNull(wait_seconds))) OVER (PARTITION BY kind))) AS waits
+            -- The first part counts its head once. RANGE includes every head tied at the current
+            -- wait, so every part at the 90th percentile stays in the ranking.
+            SELECT *, sum(part_index = 1) OVER (PARTITION BY kind) AS ended_heads,
+                sum(part_index = 1) OVER (PARTITION BY kind ORDER BY wait_seconds
+                    RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS heads_at_or_below
             FROM events.repository_ci_wait_parts(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')},
                 required = {required:Array(String)})
         )
+        WHERE heads_at_or_below >= ceil(0.9 * ended_heads)
     )
-    WHERE wait_seconds >= p90
     GROUP BY repository, kind, part, path, job, step
 );
 
 CREATE OR REPLACE VIEW events.repository_ci_double_runs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request, runner_minutes, toUInt8(p90 > 600) AS over_ten
+SELECT run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request, runner_minutes, toUInt8(over_ten) AS over_ten
 FROM (
     SELECT *,
         max(kind = 'pull_request' AND pull_request > 0) OVER (PARTITION BY pull_request, path, name) AS on_pull_request,
-        arraySort(groupArrayIf(assumeNotNull(job_seconds), kind = 'pull_request' AND counted = 1) OVER (PARTITION BY path, name)) AS times,
-        times[toUInt64(greatest(1, ceil(0.9 * length(times))))] AS p90
+        -- The nearest-rank 90th percentile exceeds 600 seconds if fewer than 90% of the
+        -- counted jobs finished within 600 seconds. An empty partition gives false.
+        kind = 'pull_request' AND counted = 1 AS counted_on_pull_request,
+        10 * countIf(counted_on_pull_request AND job_seconds <= 600) OVER (PARTITION BY path, name)
+            < 9 * countIf(counted_on_pull_request) OVER (PARTITION BY path, name) AS over_ten
     FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
     WHERE ran = 1 AND kind IN ('pull_request', 'merge_group')
 )
@@ -110,12 +96,13 @@ FROM (
         if(r.status = 'completed' AND r.conclusion = 'cancelled', 'cancelled run', '')]) AS item
     UNION ALL
     SELECT item, run_id, run_attempt, job_id, workflow, path, name, head_sha, pull_request, toUInt64(1), runner_minutes,
-        if(item = 'cancelled job', timed_out, toUInt8(0)), if(item = 'double run', toUInt8(p90 > 600), toUInt8(0))
+        if(item = 'cancelled job', timed_out, toUInt8(0)), toUInt8(item = 'double run' AND over_ten)
     FROM (
         SELECT *,
             max(ran = 1 AND kind = 'pull_request' AND pull_request > 0) OVER (PARTITION BY pull_request, path, name) AS on_pull_request,
-            arraySort(groupArrayIf(assumeNotNull(job_seconds), ran = 1 AND kind = 'pull_request' AND counted = 1) OVER (PARTITION BY path, name)) AS times,
-            times[toUInt64(greatest(1, ceil(0.9 * length(times))))] AS p90
+            kind = 'pull_request' AND counted = 1 AS counted_on_pull_request,
+            10 * countIf(counted_on_pull_request AND job_seconds <= 600) OVER (PARTITION BY path, name)
+                < 9 * countIf(counted_on_pull_request) OVER (PARTITION BY path, name) AS over_ten
         FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
     )
     ARRAY JOIN arrayFilter(x -> x != '', [if(ran = 1 AND kind = 'merge_group' AND pull_request > 0 AND on_pull_request, 'double run', ''),
@@ -126,7 +113,7 @@ CREATE OR REPLACE VIEW events.repository_ci_r5_counts
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     (SELECT argMax(default_branch, received_at) FROM events.ci_jobs WHERE repository = lower({repository:String}) AND steps_read = 1) AS branch
-SELECT lower({repository:String}) AS repository, f.1 AS figure, f.2 AS items, f.3 AS runner_minutes
+SELECT lower({repository:String}) AS repository, f.1 AS figure, f.2 AS items, ifNull(f.3, toUInt64(0)) AS runner_minutes
 FROM (
     SELECT
         sum(m.doubles) AS double_items, sum(m.double_minutes) AS double_minutes,
@@ -144,9 +131,10 @@ FROM (
         FROM (
             SELECT *,
                 max(ran = 1 AND kind = 'pull_request' AND pull_request > 0) OVER (PARTITION BY pull_request, path, name) AS on_pull_request,
-                arraySort(groupArrayIf(assumeNotNull(job_seconds), ran = 1 AND kind = 'pull_request' AND counted = 1) OVER (PARTITION BY path, name)) AS times,
                 ran = 1 AND kind = 'merge_group' AND pull_request > 0 AND on_pull_request AS double_run,
-                times[toUInt64(greatest(1, ceil(0.9 * length(times))))] > 600 AS over_ten
+                kind = 'pull_request' AND counted = 1 AS counted_on_pull_request,
+                10 * countIf(counted_on_pull_request AND job_seconds <= 600) OVER (PARTITION BY path, name)
+                    < 9 * countIf(counted_on_pull_request) OVER (PARTITION BY path, name) AS over_ten
             FROM events.repository_ci_jobs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')})
         )
         GROUP BY run_id, run_attempt
