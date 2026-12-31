@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-
+	"errors"
 	"fmt"
 
 	"slices"
@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -129,17 +130,41 @@ type LockBackOffSeries struct {
 	Refusals *metrics.FixedCounter
 }
 
-// backOff counts one more back-off of a write and refuses it past lockBackOffs.
-func (s *Server) backOff(ctx context.Context, write string, backOffs *int) error {
-	if *backOffs++; *backOffs <= lockBackOffs {
-		return nil
+// lockHeld reports whether err is a try's answer that another write held a lock the write needed:
+// a board rank key (boardrank.Contended) or owner locks of projects whose delivery order it
+// publishes (rankOrderOwnersHeld). A write that gets one lets go of everything and calls backOff.
+func lockHeld(err error) bool {
+	var contended *boardrank.Contended
+	var held *rankOrderOwnersHeld
+	return errors.As(err, &contended) || errors.As(err, &held)
+}
+
+// backOff is the back-off of a write that let go of everything because a try found a lock held
+// (lockHeld). It counts one more back-off of the write, refuses the write past lockBackOffs, and
+// otherwise waits, in a transaction that holds nothing else, for the one lock that err names, and
+// returns nil so that the write starts again.
+func (s *Server) backOff(ctx context.Context, write string, backOffs *int, err error) error {
+	if *backOffs++; *backOffs > lockBackOffs {
+		s.LockBackOffs.Refusals.Inc()
+		s.Log().WarnContext(ctx, "dispatch: a write was refused with WRITE_CONFLICT after its lock back-offs",
+			"route", RouteName(ctx), "write", write, "back_offs", lockBackOffs)
+		refusal := Errorf(apicode.WriteConflict, "other writes took the locks this write needed %d times; nothing was applied", lockBackOffs)
+		refusal.RetryAfter = 1
+		return refusal
 	}
-	s.LockBackOffs.Refusals.Inc()
-	s.Log().WarnContext(ctx, "dispatch: a write was refused with WRITE_CONFLICT after its lock back-offs",
-		"route", RouteName(ctx), "write", write, "back_offs", lockBackOffs)
-	refusal := Errorf(apicode.WriteConflict, "other writes took the locks this write needed %d times; nothing was applied", lockBackOffs)
-	refusal.RetryAfter = 1
-	return refusal
+	pool, poolErr := s.ReadyPool()
+	if poolErr != nil {
+		return poolErr
+	}
+	var contended *boardrank.Contended
+	if errors.As(err, &contended) {
+		return boardrank.WaitKey(ctx, pool, contended)
+	}
+	var held *rankOrderOwnersHeld
+	if errors.As(err, &held) {
+		return waitRankOrderOwners(ctx, pool, held)
+	}
+	return err
 }
 
 // noteBackOffs logs how many times a write that ended backed off, where it backed off at all.
@@ -158,19 +183,25 @@ func (h *rankOrderOwnersHeld) Error() string {
 	return fmt.Sprintf("the owner locks %v of projects whose delivery order the write moves are held", h.Owners)
 }
 
-// waitRankOrderOwners waits, in a transaction that holds nothing else, until it can take the owners
-// that tryRankOrders found held, and lets them go at once.
+// waitRankOrderOwners waits, in a transaction that holds nothing else, until it can take the first
+// owner that tryRankOrders found held, and lets it go at once. It waits for that one owner alone: a
+// wait for several would hold the first while it waits for the next, and so hold a lock the write
+// says it gave up. The write's next try finds any other owner still held and waits for it then.
 func waitRankOrderOwners(ctx context.Context, pool *store.Pool, held *rankOrderOwnersHeld) error {
+	if len(held.Owners) == 0 {
+		return nil
+	}
+	owner := held.Owners[0]
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
-	if err := store.LockOwners(ctx, tx, held.Owners...); err != nil {
+	if err := store.LockOwners(ctx, tx, owner); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return fmt.Errorf("wait for the owner locks %v: %w", held.Owners, err)
+		return fmt.Errorf("wait for the owner lock %v: %w", owner, err)
 	}
 	return nil
 }

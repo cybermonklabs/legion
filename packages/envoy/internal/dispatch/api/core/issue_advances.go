@@ -19,6 +19,8 @@ func normalizeIssueAdvances(ids []string) ([]string, error) {
 	if len(ids) > contracts.MaxIssueAdvances {
 		return nil, apiform.CountExceeded(apicode.AdvancesInput, "advances", len(ids), contracts.MaxIssueAdvances)
 	}
+	// A write that backs off reads its input again, so the request's own slice must stay as sent.
+	ids = slices.Clone(ids)
 	slices.Sort(ids)
 	return slices.Compact(ids), nil
 }

@@ -32,6 +32,11 @@ type closeLockRetry struct {
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
 	ctx = MarkDependencyWrites(ctx)
 	call.firstRead = &firstIssueRead{}
+	// One count of lock back-offs for the whole write: an ordinary close that finds its checks changed
+	// writes again (writeIssueWithRank), and the limit (lockBackOffs) holds across those writes.
+	backOffs := 0
+	call.backOffs = &backOffs
+	defer func() { s.noteBackOffs(ctx, call.Key, backOffs) }()
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry
@@ -71,23 +76,15 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 			call.rankVisibility = access.VisibilityArgument(viewer)
 		}
 	}
-	changed, backOffs := 0, 0
+	if call.backOffs == nil {
+		call.backOffs = new(int)
+	}
+	changed := 0
 	for {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
-		var contended *boardrank.Contended
-		var held *rankOrderOwnersHeld
 		switch {
-		case errors.As(err, &contended), errors.As(err, &held):
-			if err := s.backOff(ctx, call.Key, &backOffs); err != nil {
-				return IssueWriteResult{}, err
-			}
-			pool, err := s.ReadyPool()
-			if err == nil && contended != nil {
-				err = boardrank.WaitKey(ctx, pool, contended)
-			} else if err == nil {
-				err = waitRankOrderOwners(ctx, pool, held)
-			}
-			if err != nil {
+		case lockHeld(err):
+			if err := s.backOff(ctx, call.Key, call.backOffs, err); err != nil {
 				return IssueWriteResult{}, err
 			}
 		case move != nil && errors.Is(err, boardrank.ErrPlanChanged):
@@ -95,7 +92,6 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 				return IssueWriteResult{}, rankPlacementChanged()
 			}
 		default:
-			s.noteBackOffs(ctx, call.Key, backOffs)
 			return written, err
 		}
 	}

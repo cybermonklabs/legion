@@ -302,24 +302,15 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		// project's owner could close that ring. A create that finds the key held lets go of
 		// everything, waits for the key alone and starts again (boardrank.WaitKey).
 		if err := boardrank.TryRankKeys(r.Context(), tx, []string{input.Project}); err != nil {
-			var contended *boardrank.Contended
-			if !errors.As(err, &contended) {
+			if !lockHeld(err) {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			if err := tx.Rollback(r.Context()); err != nil {
-				s.WriteHandlerError(w, r, err)
+			if rollbackErr := tx.Rollback(r.Context()); rollbackErr != nil {
+				s.WriteHandlerError(w, r, rollbackErr)
 				return
 			}
-			err := s.backOff(r.Context(), input.Project, &backOffs)
-			var pool *store.Pool
-			if err == nil {
-				pool, err = s.ReadyPool()
-			}
-			if err == nil {
-				err = boardrank.WaitKey(r.Context(), pool, contended)
-			}
-			if err != nil {
+			if err := s.backOff(r.Context(), input.Project, &backOffs, err); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}

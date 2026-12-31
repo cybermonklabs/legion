@@ -101,6 +101,8 @@ type IssueWriteCall struct {
 	WriteID        string             `json:"-" dispatch:"private"`
 	rankVisibility []byte
 	firstRead      *firstIssueRead
+	// backOffs counts the write's lock back-offs across its writeIssueWithRank calls (backOff).
+	backOffs *int
 }
 
 type IssueWriteCallStep struct {

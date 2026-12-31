@@ -13,22 +13,22 @@ import (
 
 // A write may let go of its locks to wait for one it tried as many times as lockBackOffs allows; the
 // next back-off refuses it with WRITE_CONFLICT, which applied nothing and may be sent again, and says
-// so in its own words and log line. A write that ended after backing off logs how many times it did.
+// so in its own words and log line, before it waits for anything. A write that ended after backing
+// off logs how many times it did.
 func TestAWriteThatKeepsLosingItsLocksIsAWriteConflict(t *testing.T) {
 	t.Parallel()
 	var logged bytes.Buffer
 	s := &Server{}
 	s.Deps.Logger = slog.New(slog.NewTextHandler(&logged, nil))
 	ctx := context.Background()
-	backOffs := 0
-	for range lockBackOffs {
-		if err := s.backOff(ctx, "AA-1", &backOffs); err != nil {
-			t.Fatalf("back-off %d refused: %v", backOffs, err)
-		}
-	}
+	backOffs := lockBackOffs
+	held := &rankOrderOwnersHeld{}
 	var refused *apicode.Refused
-	if err := s.backOff(ctx, "AA-1", &backOffs); !errors.As(err, &refused) || refused.Code != apicode.WriteConflict || refused.RetryAfter != 1 {
+	if err := s.backOff(ctx, "AA-1", &backOffs, held); !errors.As(err, &refused) || refused.Code != apicode.WriteConflict || refused.RetryAfter != 1 {
 		t.Fatalf("the back-off after %d answered %v, want WRITE_CONFLICT with Retry-After 1", lockBackOffs, err)
+	}
+	if backOffs != lockBackOffs+1 {
+		t.Errorf("the refused back-off left the count at %d, want %d", backOffs, lockBackOffs+1)
 	}
 	if strings.Contains(refused.Message, "dependency graph") {
 		t.Errorf("the refusal speaks of the dependency graph: %q", refused.Message)
