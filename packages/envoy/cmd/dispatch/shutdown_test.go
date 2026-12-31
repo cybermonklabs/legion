@@ -1529,19 +1529,12 @@ func startDispatchProcessWithSettleDelay(t *testing.T, databaseURL string, settl
 }
 
 var previousReleaseOpeners = []string{
-	"internal/dispatch/api.(*MergeBotTeller).Tell",
 	"internal/dispatch/api.(*server).openArtifactWrite",
 	"internal/dispatch/api.(*server).rebuildDocument",
 	"internal/dispatch/api/core.(*Server).ApplyEdits",
 	"internal/dispatch/api/core.(*Server).NameVersion",
 	"internal/dispatch/api/core.(*Server).storeArtifact",
-	"internal/dispatch/delivery.(*Attributor).AttributePullRequests",
-	"internal/dispatch/delivery.fanOutBatch",
-	"internal/dispatch/delivery.recordDeployedEvent",
-	"internal/dispatch/delivery.upsertPullRequestHead",
 	"internal/dispatch/docs.(*Service).settleRoomWithin",
-	"internal/dispatch/outbox.inHolderTransaction",
-	"internal/dispatch/prclose.(*Closer).recordClose",
 }
 
 // movedOpener is what a move to another package leaves of an opener: its receiver's type and its own
