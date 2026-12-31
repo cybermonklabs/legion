@@ -468,7 +468,7 @@ export function AgentConversationPage({
   const top = (
     <>
       <header
-        className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1 xl:any-pointer-coarse:py-2 ${pressClearance}`}
+        className={`flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 pr-1 ${pressClearance}`}
         data-testid="agent-view-header"
       >
         <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
