@@ -1645,7 +1645,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
-	if clamped {
+	if clamped && !asks {
 		startSeq = bound.firstStart()
 	} else if asks && !recorded {
 		if startSeq, err = s.startAtOwed(ctx, sessionID, bound, startSeq); err != nil {
