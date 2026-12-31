@@ -520,6 +520,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 			return
 		}
+		resp.SetExtra(oauthwire.ExtraProjectsRequired, true)
 	}
 	if binding.ID != "" {
 		if err := p.trackActorResponse(txCtx, binding, resp); err != nil {
@@ -546,9 +547,6 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if credentialID != "" {
 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
-	}
-	if limited {
-		resp.SetExtra(oauthwire.ExtraProjectsRequired, true)
 	}
 	if pending := signIn.Request; pending != nil {
 		answer := map[string]any{"state": pending.State}

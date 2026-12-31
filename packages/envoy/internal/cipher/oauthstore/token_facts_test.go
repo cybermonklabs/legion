@@ -113,8 +113,11 @@ func tokenDeletions() []tokenDeletion {
 		{"the sweep of a narrowed token", narrowedTokens, sweep(narrowedTokens)},
 		{"an access token by its signature", accessTokens, bySignature},
 		{"a narrowed token by its signature", narrowedTokens, bySignature},
-		{"the tokens of a retired login", accessTokens, func(t *testing.T, _ *oauthstore.Store, pool *pgxpool.Pool, _, credential string) error {
-			return inTransaction(t, pool, func(tx pgx.Tx) error { return oauthstore.DeleteCredentialTokens(t.Context(), tx, credential) })
+		{"the sweep of a retired login's token", accessTokens, func(t *testing.T, s *oauthstore.Store, pool *pgxpool.Pool, signature, credential string) error {
+			if err := inTransaction(t, pool, func(tx pgx.Tx) error { return oauthstore.RetireCredentialTokens(t.Context(), tx, credential) }); err != nil {
+				t.Fatalf("retire the login of %s: %v", signature, err)
+			}
+			return sweep(accessTokens)(t, s, pool, signature, credential)
 		}},
 		{"the cascade of a deleted login", narrowedTokens, func(t *testing.T, _ *oauthstore.Store, pool *pgxpool.Pool, _, credential string) error {
 			_, err := pool.Exec(t.Context(), `delete from launcher_credentials where id = $1`, credential)
