@@ -583,6 +583,17 @@ for (const kind of ["answer", "approval"] as const) {
         await page.keyboard.press("Enter");
         await expect.poll(states).toMatchObject({ [chosen]: chosenAlone[chosen] });
         await page.waitForTimeout(1_500);
+        console.log(
+          `READBACK ${JSON.stringify({
+            test: test.info().title,
+            chosen: { id: chosen, state: (await getAsk(chosen)).ask.state },
+            untouched: { id: untouched, state: (await getAsk(untouched)).ask.state },
+            keptInTheBrowser: await keptAsks(page, ids),
+            rowsInThePendingList: await rows.evaluateAll((all) =>
+              all.map((row) => row.textContent?.replace(/\s+/g, " ").trim() ?? "")
+            ),
+          })}`
+        );
         expect(await states(), `the second Enter reached the other ${kind}`).toEqual(chosenAlone);
         expect(await keptAsks(page, ids), `the untouched ${kind} still waits`).toEqual([untouched]);
         await expect(rows).toHaveCount(1);

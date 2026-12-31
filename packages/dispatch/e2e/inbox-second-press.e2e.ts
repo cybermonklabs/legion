@@ -17,6 +17,9 @@ import { expect, test } from "./test";
 const PROJECT = "TWICE";
 const AFTER_THE_HOLD_MS = 1_100;
 
+const readback = (what: string, value: unknown) =>
+  console.log(`READBACK ${JSON.stringify({ test: test.info().title, what, value })}`);
+
 const stateOf = async (askId: string) => (await getAsk(askId)).ask.state;
 
 async function question(title: string): Promise<string> {
@@ -123,6 +126,7 @@ async function twoPicked(page: Page, place: "drawer" | "reading pane") {
 async function expectOnlyTheFirst(page: Page, first: string, next: string): Promise<void> {
   await expect.poll(() => stateOf(first)).toBe("answered");
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  readback("after the second press", { pressed: { id: first, state: await stateOf(first) }, untouched: { id: next, state: await stateOf(next) } });
   expect(await stateOf(next)).toBe("open");
 }
 
@@ -234,6 +238,7 @@ test("the second click on Answer never posts the reply typed on the next item", 
   const pressAgain = await pressTwice(page, POINTERS.click, spot, reply);
   await expect.poll(() => stateOf(first)).toBe("answered");
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  readback("after the second press", { pressed: { id: first, state: await stateOf(first) }, untouched: { id: next, repliesPosted: await posted() } });
   expect(await posted()).toBe(0);
   await expect(pane.getByRole("textbox", { name: "Reply" })).toHaveValue(words);
 
@@ -262,6 +267,7 @@ test("the second click on Cancel never posts the reason as a reply", async ({ pa
   const spot = { x: x + width / 4, y: y + height / 2 };
   const pressAgain = await pressTwice(page, POINTERS.click, spot, button("Reply"));
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
+  readback("after the second press", { asked: { id: asked, state: await stateOf(asked), repliesPosted: await posted() } });
   expect(await posted()).toBe(0);
 
   await pressAgain();
@@ -288,7 +294,8 @@ test("the second click beside the Decline dialog never presses the Answer under 
   const pressAgain = await pressTwice(page, POINTERS.click, spot, answer);
   await expect(dialog).toHaveCount(0);
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
-  expect(await stateOf(asked)).toBe("open");
+  readback("after the second press", { asked: { id: asked, state: await stateOf(asked) } });
+    expect(await stateOf(asked)).toBe("open");
 
   await pressAgain();
   await expect.poll(() => stateOf(asked)).toBe("answered");
@@ -331,6 +338,7 @@ test.describe("on a phone", () => {
 
     const pressAgain = await pressTwice(page, POINTERS.tap, spot, approve(page, asked));
     await page.waitForTimeout(AFTER_THE_HOLD_MS);
+    readback("after the second press", { asked: { id: asked, state: await stateOf(asked) } });
     expect(await stateOf(asked)).toBe("open");
 
     await pressAgain();
