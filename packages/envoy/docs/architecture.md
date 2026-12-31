@@ -1580,6 +1580,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   The listener looks at that record again when a relay of the session starts, learns a later floor or ends here, and forgets each such answer whose message is no longer owed.
   While the known-session store cannot serve, it forgets none of them.
   An answer that comes only once its relay has ended is kept as well, until the walk's next cycle finds no record that owes it (`sessionRelays.pruneLeftAnswers`).
+  Each cycle with that store open takes off the record what it still owes of the answers kept here, since a session that has left has no relay whose judgement would (`sessionRelays.oweLate`).
+  A listener that stops before such a cycle forgets them, and another one can then tell the session of a message that it had answered.
   A message that the listener refused, or that the session's socket withheld, counts too, but only once the listener's `Ack()` of it has returned no error, and only as long as its relay stands and still remembers it as settled (`sessionRelays.withheldLocked`).
   While the listener holds that acknowledgement back and answers each repeat of the message itself, the message counts too (`sessionRelays.holdsAnswer`).
   A relay that starts again or learns the consumer's floor forgets what lies behind that floor, and an acknowledgement that ends later brings none of it back.
@@ -1720,7 +1722,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
 - **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`copyrules.LaneMessageRefusal`), and a message whose sender gave it a shorter `Nats-TTL`.
-- **CI copies:** the reference of a CI copy is owed like any other message, except to a session whose follows also take the receipt stored before it.
+- **CI copies:** the reference of a CI copy is owed like any other message, except to a session whose follows also take its receipt.
   The receipt names the same delivery, so it alone is owed to that session, by the walk (`expiryReach.owes`) and by the relay's memory of unanswered mail (`sessionRelays.takeExpiry`).
   A follow of the receipt counts there only where it was made before the receipt was stored.
   The webhook stores the receipt first, so no reference stands in the stream without it (`githubOptions.tellCIFollowers`).
@@ -1729,6 +1731,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A reference that names no place is of an older webhook, which can have stored the receipt after it, and the place right before the reference then stands for the receipt's (`ciReceiptOf`).
   The reference is also stored under a repository's former name, but the receipt only under its current one, so a follow of the former name's whole CI lane takes no receipt.
   The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
+  Only the session's record says since when it follows the receipt, so while the listener holds no record of the session, as where its known-session store is not open, the receipt does not stand: the session can then get both, and never neither.
   That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.
 
 The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
