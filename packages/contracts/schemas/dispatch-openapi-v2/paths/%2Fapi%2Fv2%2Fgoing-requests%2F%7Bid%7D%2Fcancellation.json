@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Stop an answer owned by the calling credential. Once a project is private, another personal token of the same person is another caller. Omit reason or use stopped for Stop. Use superseded when another question replaces it. A repeat returns the original cancellation time and keeps the first ending.",
+    "description": "Stop an answer owned by the calling credential. Once a project is private, another personal token of the same person is another caller, and a credential that lists a private project which it doesn't see gets 404 GOING_REQUEST_NOT_FOUND for a question of no project, because the answer can hold that project's words. Omit reason or use stopped for Stop. Use superseded when another question replaces it. A repeat returns the original cancellation time and keeps the first ending.",
     "operationId": "putApiV2GoingRequestsByIdCancellation",
     "parameters": [
       {
