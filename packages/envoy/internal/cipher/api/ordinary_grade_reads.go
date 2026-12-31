@@ -23,11 +23,18 @@ import (
 const (
 	ordinaryGradeRosterLimit    = 1000
 	ordinaryGradeTicketLifetime = 15 * time.Minute
-	// ordinaryGradeRosterBudget bounds a roster's GitHub reads, counted from the roster's start.
+	// ordinaryGradeRosterBudget bounds a roster's row reads (each row's tip and caller file),
+	// counted from the roster's start.
 	// Contract: the writer, the roster's one caller, reads the roster with a 25-second timeout (its
 	// roster call sets timeout=25), and the broker writes the answer only once the roster is done,
-	// so the whole answer must arrive well inside 25 seconds. The reads stop at 15 seconds; the
+	// so the whole answer must arrive inside 25 seconds. The row reads stop at 15 seconds; the
 	// rest is for the tickets of the rows read by then and for the answer.
+	// When the stored budget is unverified, the roster first reads GitHub's rate limit (readBudget)
+	// under the request's context. The budget does not cut that read: its own bounds are 8 seconds
+	// for the installation token and 8 seconds for /rate_limit (cipherd's
+	// ordinaryGradeProviderTimeout), so it can take up to about 16 seconds. Its time counts against
+	// the 15 seconds, which run from the roster's start, so a slow rate read leaves less time, or
+	// none, for the row reads, and the answer still arrives inside 25 seconds.
 	// A request whose deadline is nearer than 22.5 seconds gives its roster two thirds of the time
 	// it has left; under the broker's 45-second request deadline the budget is 15 seconds.
 	ordinaryGradeRosterBudget = 15 * time.Second
