@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -347,6 +350,58 @@ func TestAListAtACutBuildsNoIssueThatNobodyTouched(t *testing.T) {
 	}
 }
 
+// seedAtCutWithoutEmptyCommentMarks runs only on the historical list fixture's database.
+// These two deferred triggers mark existing comments. The lock keeps the empty
+// comments table unchanged while those triggers are paused.
+func seedAtCutWithoutEmptyCommentMarks(t *testing.T, database *store.Store, table, statement string, args ...any) {
+	t.Helper()
+	ctx := context.Background()
+	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `lock table public.comments in share mode`); err != nil {
+			return err
+		}
+		const hasCommentsQuery = `select exists (select from public.comments)`
+		var hasComments bool
+		if err := tx.QueryRow(ctx, hasCommentsQuery).Scan(&hasComments); err != nil {
+			return err
+		}
+		if hasComments {
+			_, err := tx.Exec(ctx, statement, args...)
+			return err
+		}
+		relation := pgx.Identifier{"public", table}.Sanitize()
+		triggerName := table + "_scope_marks"
+		trigger := pgx.Identifier{triggerName}.Sanitize()
+		var alwaysEnabled bool
+		if err := tx.QueryRow(ctx, `select tgenabled = 'A' from pg_catalog.pg_trigger
+			where tgrelid = to_regclass($1) and tgname = $2`, relation, triggerName).Scan(&alwaysEnabled); err != nil {
+			return err
+		}
+		if !alwaysEnabled {
+			return fmt.Errorf("expected trigger %s on %s to be enabled always", trigger, relation)
+		}
+		if _, err := tx.Exec(ctx, `alter table `+relation+` disable trigger `+trigger); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, hasCommentsQuery).Scan(&hasComments); err != nil {
+			return err
+		}
+		if hasComments {
+			return fmt.Errorf("the %s fixture write created comments with scope marking paused", table)
+		}
+		_, err := tx.Exec(ctx, `alter table `+relation+` enable always trigger `+trigger)
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s: %v", table, err)
+	}
+}
+
 // TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue: a list of hundreds of issues at a cut reads no
 // more rows of asks and of artifacts once issues that it does not list have thousands more of them.
 // For so many issues the planner can take a read of a whole table to be the cheaper join.
@@ -370,9 +425,9 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	standing := []cutBulkState{{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`}}
 	seed := func(project, title string, first, count int) {
 		cutBulk{project: project, first: first, count: count, title: title, states: standing}.Write(t, database, template)
-		apitest.SeedExec(t, database, "a document of each", `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+		seedAtCutWithoutEmptyCommentMarks(t, database, "artifacts", `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
 			select key, project_key, 'spec', 'spec.md', 'doc', true, created_by, created_at from issues where project_key = $1 and number >= $2`, project, first)
-		apitest.SeedExec(t, database, "an ask of each", `with asked as (
+		seedAtCutWithoutEmptyCommentMarks(t, database, "asks", `with asked as (
 				insert into asks (id, issue_key, author, question, created_at, state)
 				select gen_random_uuid(), key, '{"kind":"session","id":"another-agent"}', 'A question?', $3::timestamptz, 'open'
 				from issues where project_key = $1 and number >= $2 returning id, issue_key, author, question, created_at
