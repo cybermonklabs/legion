@@ -91,6 +91,7 @@ a {
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-link: var(--color-link);
   --app-success: var(--color-success);
 }
 
@@ -110,6 +111,7 @@ a {
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-link: var(--color-page-ink);
   --color-success: var(--color-page-passed);
 }
 
@@ -129,6 +131,7 @@ a {
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-link: var(--app-link);
   --color-success: var(--app-success);
 }
 

@@ -30,7 +30,7 @@ const WRAPS_OVER_A_NOTE = `${WRAPS} py-[calc(0.5rem-1px)] max-md:px-2! md:py-[ca
 const LINK_WRAPS = "inline-flex min-w-min text-left wrap-break-word";
 
 const LINK_TONE: Readonly<Record<LinkVariant, string>> = {
-  link: "text-primary dark:text-accent",
+  link: "text-link",
   "link-danger": "text-danger",
 };
 
