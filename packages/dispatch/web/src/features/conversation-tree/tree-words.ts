@@ -4,6 +4,7 @@ import type { NodeState } from "./conversation-wire";
 export const TREE_WORDS = {
   accepting: "Accepting…",
   acts: { accept: "Accept", edit: "Edit", reject: "Reject" },
+  answerFailed: "Couldn't load the answer box.",
   closed: { declined: "Declined", resolved: "Closed", retracted: "Withdrawn" },
   contents: "Contents",
   decided: "decided",
