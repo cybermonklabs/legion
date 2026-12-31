@@ -26,24 +26,64 @@ func AddOutputFlags(cmd *cobra.Command) *Output {
 	return &out
 }
 
-// ValidateFields refuses any selection absent from the declared names or nested JSON Pointers.
+// ValidateFields refuses any selection that the schema does not declare. A schema entry is a
+// field name or a JSON Pointer to a nested field, in which the token "-" stands for any index of
+// an array. A selected name must be a declared name; a selected pointer must match a declared
+// pointer token by token, or be the one-token pointer of a declared name.
 func ValidateFields(selection string, schema []string) error {
 	if selection == "" {
 		return nil
 	}
 	for index, field := range strings.Split(selection, ",") {
-		if slices.Contains(schema, field) {
-			continue
+		if !declaredField(field, schema) {
+			return Usage(fmt.Sprintf("--fields selection %d is not in the output schema. Available fields: %s", index+1, strings.Join(schema, ", ")))
 		}
-		if strings.HasPrefix(field, "/") && strings.Count(field, "/") == 1 {
-			name, ok := decodePointerToken(field[1:])
-			if ok && slices.Contains(schema, name) {
+	}
+	return nil
+}
+
+func declaredField(field string, schema []string) bool {
+	if !strings.HasPrefix(field, "/") {
+		return slices.Contains(schema, field)
+	}
+	selected, ok := pointerTokens(field)
+	if !ok {
+		return false
+	}
+	for _, entry := range schema {
+		declared := []string{entry}
+		if strings.HasPrefix(entry, "/") {
+			if declared, ok = pointerTokens(entry); !ok {
 				continue
 			}
 		}
-		return Usage(fmt.Sprintf("--fields selection %d is not in the output schema. Available fields: %s", index+1, strings.Join(schema, ", ")))
+		if slices.EqualFunc(selected, declared, func(token, want string) bool {
+			if want == "-" {
+				return arrayIndex(token)
+			}
+			return token == want
+		}) {
+			return true
+		}
 	}
-	return nil
+	return false
+}
+
+func pointerTokens(pointer string) ([]string, bool) {
+	tokens := strings.Split(pointer[1:], "/")
+	for i, token := range tokens {
+		decoded, ok := decodePointerToken(token)
+		if !ok {
+			return nil, false
+		}
+		tokens[i] = decoded
+	}
+	return tokens, true
+}
+
+func arrayIndex(token string) bool {
+	index, err := strconv.Atoi(token)
+	return err == nil && index >= 0 && strconv.Itoa(index) == token
 }
 
 // Write emits a successful result. With --json and no selection it writes body byte for byte.
@@ -142,10 +182,10 @@ func fieldValue(row json.RawMessage, field string) json.RawMessage {
 			_ = json.Unmarshal(row, &object)
 			row = object[token]
 		case '[':
-			index, err := strconv.Atoi(token)
-			if err != nil || index < 0 || strconv.Itoa(index) != token {
+			if !arrayIndex(token) {
 				return nil
 			}
+			index, _ := strconv.Atoi(token)
 			var values []json.RawMessage
 			if json.Unmarshal(row, &values) != nil || index >= len(values) {
 				return nil
