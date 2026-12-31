@@ -432,7 +432,7 @@ function CommentThreadBody({
   return (
     <div className="contents" ref={opened}>
       {comments.isError ? (
-        <div className="mt-2" ref={refreshErrorLeft}>
+        <div className="mt-2">
           <QueryError
             message="Could not refresh this thread. Showing what was last loaded."
             onRetry={() => void comments.refetch()}
