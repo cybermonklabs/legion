@@ -40,6 +40,7 @@ import {
   issueThreadRow,
   mergeIssueThreads,
   threadPosition,
+  withIssuePriority,
 } from "./issue-thread-rows";
 import { threadEventsQuery } from "./thread-events";
 import type { ThreadsSection } from "./threads-view";
@@ -145,10 +146,10 @@ export interface IssueThreadList {
   readonly left: number | undefined;
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
-  readonly more: (() => void) | undefined;
+  readonly more: (() => Promise<unknown>) | undefined;
   readonly pending: boolean;
   readonly refreshFailed: boolean;
-  readonly retry: () => void;
+  readonly retry: () => Promise<unknown>;
   readonly retrying: boolean;
   readonly rows: readonly IssueThreadsEntry[];
   readonly settled: boolean;
@@ -171,7 +172,8 @@ export function waitingEntries(
     }),
     ...waitingRows(replies, issue.key)
       .filter((thread) => !askIds.has(thread.thread_id))
-      .map((thread): IssueThreadEntry => {
+      .map((reply): IssueThreadEntry => {
+        const thread = withIssuePriority(issue, reply);
         const ask = askRoots.get(thread.thread_id);
         return {
           ...(ask === undefined ? {} : { facts: { ask, kind: "ask" } }),
@@ -445,9 +447,8 @@ export function useIssueThreads(
       ? (replies.isError && replies.data === undefined) ||
         (inbox.isError && inbox.data === undefined)
       : lost > 0 && lost === asked;
-  const fetchNext = () => {
-    for (const index of next) void streamReads[index]?.fetchNextPage({ cancelRefetch: false });
-  };
+  const fetchNext = () =>
+    Promise.all(next.map((index) => streamReads[index]?.fetchNextPage({ cancelRefetch: false })));
   const reach =
     merged === undefined || section === "waiting" || reads.some(lostRead)
       ? undefined
@@ -481,15 +482,16 @@ export function useIssueThreads(
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
     pending: merged === undefined && !failed,
-    retry: () => {
-      if (section === "waiting") {
-        if (replies.isError) void replies.refetch();
-        if (inbox.isError) void inbox.refetch();
-        for (const read of rootReads) if (read.isError) void read.refetch();
-      }
-      for (const read of reads) if (read.isError || firstPageLost(read)) void read.refetch();
-      if (section === "agents" && handoffs.isError) void handoffs.refetch();
-    },
+    retry: () =>
+      Promise.all(
+        [
+          ...(section === "waiting"
+            ? [replies, inbox, ...rootReads].filter((read) => read.isError)
+            : []),
+          ...reads.filter((read) => read.isError || firstPageLost(read)),
+          ...(section === "agents" && handoffs.isError ? [handoffs] : []),
+        ].map((read) => read.refetch())
+      ),
     retrying,
     rows: paged.rows,
     settled: !reads.some((read) => read.isError || read.isFetching || firstPageLost(read)),
@@ -562,10 +564,14 @@ function usePagedEntries(
   rows: readonly IssueThreadsEntry[],
   ready: boolean,
   more: boolean,
-  reading: { readonly busy: boolean; readonly failed: boolean; readonly fetchNext: () => void }
+  reading: {
+    readonly busy: boolean;
+    readonly failed: boolean;
+    readonly fetchNext: () => Promise<unknown>;
+  }
 ): {
   readonly rows: readonly IssueThreadsEntry[];
-  readonly showMore: () => void;
+  readonly showMore: () => Promise<unknown>;
   readonly wanting: boolean;
 } {
   const [cut, setCut] = useState<Cut>(() => firstCut(view));
@@ -592,14 +598,14 @@ function usePagedEntries(
       setCut({ at, pressed: false, view, want: undefined });
       return;
     }
-    if (pressed && short && !reading.busy && !reading.failed) reading.fetchNext();
+    if (pressed && short && !reading.busy && !reading.failed) void reading.fetchNext();
   });
   return {
     rows: drawn,
     showMore: () => {
       const wanted = drawn.length + ISSUE_THREADS_PAGE;
       setCut({ at: held.at, pressed: true, view, want: wanted });
-      if (rows.length < wanted && more) reading.fetchNext();
+      return rows.length < wanted && more ? reading.fetchNext() : Promise.resolve();
     },
     wanting: pressed && !settled,
   };

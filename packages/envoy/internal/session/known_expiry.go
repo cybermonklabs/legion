@@ -53,7 +53,8 @@ type ExpiryAccessRule struct {
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
-// message asks.
+// message asks. With PrivateRecord the first of Projects is the project of the message's private name, which
+// alone decides who may see it, so the list must keep its order.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
@@ -118,6 +119,18 @@ const (
 // FrontKeyStream is the key stream of a gap that the front of the stream at streamID tells. A host shows nothing for a
 // key it has confirmed, and the last message before the front can itself be a loss, so the two never share a key.
 func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
+
+// StartKey is the key of the gap that a start after a loss tells where the session confirmed the stream's front, or a
+// later one, before: a client shows nothing for a key that it confirmed. made is when the start's consumer was made, and
+// the key's sequence is that time in microseconds, which a client reads exactly as a JavaScript number. The key names no
+// front, so its confirmation moves no position. A made that is not known has no key.
+func StartKey(streamID string, made time.Time) *ExpiryKey {
+	at := made.UnixMicro()
+	if at <= 0 {
+		return nil
+	}
+	return &ExpiryKey{StreamID: frontKeyPrefix + "start:" + streamID, Sequence: uint64(at)}
+}
 
 // AfterKeyStream is the key stream of a possible loss, which no message names: what followed an open set's place can
 // have left the stream before it was handed out. Under the stream's own identity it could share a key with a message

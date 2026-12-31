@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A kept role message reaches its holder also where the id of its forward is taken by a copy that is
+  not this message: another message under the same key, a copy on another subject, one that cannot be
+  decoded, or one that was deleted from the stream. The listener compares the copy at each id that it
+  tries and goes past every one that is not its message, so several messages under one key all arrive.
+  A key of the form that Envoy makes ends with a `key_conflict` letter instead, since the plugin
+  remembers such a key by itself. A daemon's notice is not taken for another daemon's with the same
+  key and text. One limit stays: a plugin without durable records that has read a copy with the same
+  event id before drops the message.
+time: 2026-12-31T08:00:00Z
+custom:
+  Issue: INFRA-9913

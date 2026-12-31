@@ -108,10 +108,17 @@ type ChangedNodeLine = {
   readonly text?: string;
 };
 
+const NODE_KIND_WORDS: Readonly<Record<string, string | undefined>> = {
+  ask: "question",
+  comment: "post",
+};
+
 function nodeKind(node: ChangedNodeLine): string {
-  if (node.kind !== undefined) return node.kind;
-  const kind = /^dispatch:\/\/(requirement|check)\//u.exec(node.address)?.[1];
-  return kind ?? "node";
+  const kind =
+    node.kind ??
+    /^dispatch:\/\/(requirement|check)\//u.exec(node.address)?.[1] ??
+    /^dispatch:\/\/[^/]+\/(ask|comment)\/[^/]+$/u.exec(node.address)?.[1];
+  return kind === undefined ? "node" : (NODE_KIND_WORDS[kind] ?? kind);
 }
 
 function nodeVerb(act: string): string {
@@ -313,7 +320,13 @@ function describe(event: DispatchEvent): string | SentencePart[] {
             event,
             "payload.body",
             event.payload.body ?? "",
-            textSourceOf("message", event.payload.id, event.issue_key, event.question_document)
+            textSourceOf(
+              "message",
+              event.payload.id,
+              event.issue_key,
+              event.question_document,
+              event.actor.kind
+            )
           ),
         ]
       );

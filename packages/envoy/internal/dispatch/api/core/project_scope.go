@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,7 +76,7 @@ func (tie ProjectTie) Credential(restricted bool) access.Credential {
 // TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
 // their projects a named one and a results one are, since no other was bound to its list.
 func TieOf(actor model.Actor) ProjectTie {
-	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == ciphertoken.ProjectScopeNamed || token.ResultsOnly) {
+	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == cipheroauth.ProjectScopeNamed || token.ResultsOnly) {
 		return ProjectTie{gone: true}
 	}
 	return TiedTo(Deref(actor.Project))
@@ -226,7 +227,7 @@ func SignInRefusal(actor model.Actor, broker bool) error {
 		*actor.Service)
 }
 
-var writingServiceScopes = []string{ciphertoken.ProjectScopeNamed, ciphertoken.ProjectScopePublic, ciphertoken.ProjectScopeDeploys}
+var writingServiceScopes = []string{cipheroauth.ProjectScopeNamed, cipheroauth.ProjectScopePublic, cipheroauth.ProjectScopeDeploys}
 
 func writesAsItsService(credential *model.Credential) bool {
 	return credential != nil && slices.Contains(writingServiceScopes, credential.ProjectScope)

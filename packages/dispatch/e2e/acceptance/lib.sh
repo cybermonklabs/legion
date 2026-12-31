@@ -224,7 +224,7 @@ sign_in() {
 
 mint_token() {
   local plaintext scopes
-  request "cookie:$1" POST /api/v1/me/agent-tokens "$(jq -cn --arg n "${driver%.sh} $1 $stamp" '{name: $n}')"
+  request "cookie:$1" POST /api/v2/me/agent-tokens "$(jq -cn --arg n "${driver%.sh} $1 $stamp" '{name: $n}')"
   want_status 201 setup "mint a personal token for $1"
   plaintext="$(jq -er '.token | select(type == "string" and . != "")' "$work/body")" ||
     fail setup "mint a personal token for $1" "the answer holds no token"
@@ -238,7 +238,7 @@ mint_token() {
 revoke_tokens() {
   local person
   for person in "${!minted[@]}"; do
-    request "cookie:$person" DELETE "/api/v1/me/agent-tokens/$(q "${minted[$person]}")"
+    request "cookie:$person" DELETE "/api/v2/me/agent-tokens/$(q "${minted[$person]}")"
     [[ "$status" == 2?? ]] ||
       printf '%s: could not revoke the token %s minted: HTTP %s: %s\n' "$driver" "$person" "$status" "$(body)" >&2
   done
@@ -575,10 +575,12 @@ fleet_serves_merge() {
 # shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
 largest_priority() {
   local largest
-  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  fetch "$work/priorities" "$base/api/v2/priorities?limit=200" -H "@$work/auth"
   [[ "$code" == 200 ]] ||
-    cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
-  largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
+    cannot_measure "GET /api/v2/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
+  jq -e '.total == (.items | length)' "$work/priorities" >/dev/null 2>&1 ||
+    cannot_measure "GET /api/v2/priorities?limit=200 answered $(jq -c '[(.items | length), .total]' "$work/priorities" 2>/dev/null) as [rows, total]: the largest priority can be on another page"
+  largest="$(jq -r '[.items[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
     | sort_by(-.open) | .[0] // empty | "\(.id) \(.open)"' "$work/priorities" 2>/dev/null)" || largest=''
   read -r priority open_issues <<<"$largest" || true
   [[ -n "${priority:-}" && "${open_issues:-0}" =~ ^[1-9][0-9]*$ ]] ||

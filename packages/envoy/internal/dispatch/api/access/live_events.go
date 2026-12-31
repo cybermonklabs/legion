@@ -1,0 +1,802 @@
+package access
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire"
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+const (
+	maxLiveReplay      = 3000
+	maxLiveReplayBytes = 16 << 20
+	liveEventsBuffer   = 64
+)
+
+func (s *Server) StartEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
+	if view.Window != nil || view.Query != nil || view.At != nil || view.SessionID != nil {
+		refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "an events view names its kind and nothing else")
+		return nil, &refusal
+	}
+	var since *int64
+	if resume != nil {
+		value, err := strconv.ParseInt(resume.Since, 10, 64)
+		if err != nil || value < 0 {
+			refusal := core.LiveRefusal(sub, apicode.InvalidFrame, "resume.since must be a decimal event id")
+			return nil, &refusal
+		}
+		since = &value
+	}
+	return s.StartEventsSubscription(ctx, stream, sub, since), nil
+}
+
+func (s *Server) StartEventsSubscription(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
+	return runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
+}
+
+func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) {
+	replacedFrom := int64(-1)
+	var subscription events.RelaySubscription
+	var subscribed bool
+	defer func() {
+		if subscribed {
+			subscription.Cancel()
+		}
+	}()
+	readerCtx, epoch, err := s.socketViewContext(ctx, stream)
+	if err != nil {
+		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+		return
+	}
+	var head int64
+	var resumeHeld bool
+	behind := -1
+	for {
+		next, err := s.EventRelay.Subscribe(ctx, liveEventsBuffer)
+		if err != nil {
+			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not subscribe to the event stream relay", err: err})
+			return
+		}
+		if subscribed {
+			subscription.Cancel()
+		}
+		subscription, subscribed = next, true
+		var cursorAt *time.Time
+		if head, cursorAt, behind, resumeHeld, err = eventSubscriptionCheck(ctx, s.Deps.Store.Pool, subscription.Head, since); err != nil {
+			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log's head", err: err})
+			return
+		}
+		if !events.EventLogWasReset(subscription.Head, subscription.HeadAt, head, cursorAt) {
+			break
+		}
+		if since == nil && replacedFrom < 0 {
+			if replacedFrom, err = s.eventLogUnbrokenThrough(ctx); err != nil {
+				s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log's unbroken ids", err: err})
+				return
+			}
+		}
+		subscription.Wake()
+		for open := true; open; {
+			select {
+			case <-ctx.Done():
+				return
+			case _, open = <-subscription.Events:
+			}
+		}
+	}
+
+	if !access.SeesEveryRow(socketViewer(readerCtx)) {
+		if readerCtx, epoch, err = s.renewedSocketView(ctx, stream); err != nil {
+			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+			return
+		}
+	}
+	replay, err := s.resolveEventReplay(readerCtx, since, subscription, resumeHeld, replacedFrom, behind)
+	if err != nil {
+		through := subscription.Head
+		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
+		return
+	}
+	viewer := socketViewer(readerCtx)
+	losses, err := access.LossesSince(ctx, s.Deps.Store.Pool, viewer, replay.start)
+	if err != nil {
+		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
+		return
+	}
+	replay.complete = replay.complete && !losses.Any
+	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
+		return
+	}
+	delivery := socketEventDelivery{
+		server: s.Server, stream: stream, sub: sub, start: replay.start, ctx: readerCtx, viewer: viewer, epoch: epoch, ended: subscription.Ended,
+		toldHidings: losses.Hidings,
+	}
+	if !delivery.sendPage(ctx, replay.start, replay.events) {
+		return
+	}
+
+	after := replay.after
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-delivery.epoch:
+			if !delivery.refresh(ctx) {
+				return
+			}
+			continue
+		case event, open := <-subscription.Events:
+			if open {
+				if event.Event.ID <= after {
+					continue
+				}
+				if !delivery.sendPage(ctx, after, []events.RelayedEvent{event}) {
+					return
+				}
+				after = event.Event.ID
+				continue
+			}
+		}
+		select {
+		case <-subscription.Ended:
+			endEventsBehind(ctx, stream, sub, after, eventsEnd{reason: "the event relay ended its run: the event log was reset, or the server is shutting down"})
+			return
+		default:
+		}
+		slog.Info("dispatch: the event relay dropped an events subscription that fell behind", "sub", sub, "after", after, "lag", replayLag{})
+		if !delivery.refresh(ctx) {
+			return
+		}
+		next, caughtUp, end := s.resumeEvents(delivery.ctx, subscription.Ended, after)
+		if end.reason != "" {
+			endEventsBehind(ctx, stream, sub, after, end)
+			return
+		}
+		subscription.Cancel()
+		subscription = next
+		if !delivery.sendPage(ctx, after, caughtUp.events) {
+			slog.Info("dispatch: an events subscription stopped before it queued its catch-up", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
+			return
+		}
+		slog.Info("dispatch: an events subscription caught up from the event log after a relay drop", "sub", sub, "after", after, "through", caughtUp.after, "lag", caughtUp.lag)
+		after = caughtUp.after
+	}
+}
+
+type socketEventDelivery struct {
+	server      *core.Server
+	stream      core.LiveStreamer
+	sub         string
+	start       int64
+	ctx         context.Context
+	viewer      model.Viewer
+	epoch       <-chan struct{}
+	ended       <-chan struct{}
+	toldHidings []int64
+}
+
+func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []events.RelayedEvent) bool {
+	var hidden []int64
+	var viewer model.Viewer
+	var seesUnknownReplySource func() bool
+	var hides func(contracts.DispatchWorkflowActor) bool
+	var judgedEpoch <-chan struct{}
+	var resolved bool
+	for index, event := range events {
+		if !d.refresh(ctx) {
+			return false
+		}
+		again, ok := d.followAccessEvent(ctx, event.Event, after)
+		if !ok {
+			return false
+		}
+		if index == 0 || again || judgedEpoch != d.epoch {
+			var err error
+			if hidden, err = d.hiddenEvents(events[index:]); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which events the reader sees", err: err})
+				return false
+			}
+			if hides, err = d.hiddenAgentsOf(events[index:], hidden); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which agents the events name", err: err})
+				return false
+			}
+			judgedEpoch, resolved = d.epoch, false
+		}
+		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
+			after = event.Event.ID
+			continue
+		}
+		if contracts.ProjectableDispatchRelationships(event.Event.Type).Needed() {
+			if !resolved {
+				var err error
+				viewer, seesUnknownReplySource, err = d.eventProjection()
+				if err != nil {
+					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read the event viewer", err: err})
+					return false
+				}
+				resolved = true
+			}
+			if seesUnknownReplySource != nil {
+				changed, err := d.server.ProjectEventRelationships(d.ctx, &event.Event, viewer, seesUnknownReplySource)
+				if err == nil && changed {
+					event.Encoded, err = core.EncodeLiveEvent(event.Event)
+				}
+				if err != nil {
+					endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not project an event", err: err})
+					return false
+				}
+			}
+		}
+		if hides != nil {
+			var err error
+			if event.Encoded, err = withoutHiddenOrigins(event.Encoded, hides); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not take the origins of hidden agents out of an event", err: err})
+				return false
+			}
+		}
+		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
+			return false
+		}
+		after = event.Event.ID
+	}
+	return true
+}
+
+// hiddenAgentsOf tells which agents that page names the reader does not see, by one question for
+// the events that are not hidden. It is nil for a reader who sees every row.
+func (d *socketEventDelivery) hiddenAgentsOf(page []events.RelayedEvent, hidden []int64) (func(contracts.DispatchWorkflowActor) bool, error) {
+	if access.SeesEveryRow(d.viewer) {
+		return nil, nil
+	}
+	var placed []contracts.DispatchWorkflowActor
+	for _, event := range page {
+		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
+			continue
+		}
+		agents, err := contracts.FindDispatchAgents(event.Encoded)
+		if err != nil {
+			return nil, fmt.Errorf("event %d: %w", event.Event.ID, err)
+		}
+		placed = append(placed, agents.Placed()...)
+	}
+	hides, err := d.server.HiddenAgents(d.ctx, d.viewer, placed)
+	if err != nil {
+		d.server.WarnOriginsUnread(d.ctx, err)
+	}
+	return hides, nil
+}
+
+func withoutHiddenOrigins(encoded []byte, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
+	agents, err := contracts.FindDispatchAgents(encoded)
+	if err != nil {
+		return nil, err
+	}
+	return agents.HideOrigins(hides), nil
+}
+
+const liveEventReaderSQL = `(select arg from record_visibility)`
+
+var liveEventOfEveryProjectSQL = access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
+	access.EveryProjectClause(liveEventReaderSQL) + `)`
+
+var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") + ` then ` + liveEventOfEveryProjectSQL + `
+	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
+	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
+	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
+	else ` + liveEventOfEveryProjectSQL + ` end)`
+
+func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64, error) {
+	caller, _ := model.SocketReader(d.ctx)
+	_, _, personJudged := directConversationReader(caller)
+	seesAll := access.SeesEveryRow(d.viewer)
+	var hidden, asked []int64
+	var written []time.Time
+	for _, relayed := range page {
+		event := relayed.Event
+		sight := eventSeen
+		if !seesAll {
+			sight = seesEvent(caller, d.viewer, event)
+		}
+		switch {
+		case sight == eventHidden:
+			hidden = append(hidden, event.ID)
+		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && directConversationEvent(event):
+			asked, written = append(asked, event.ID), append(written, event.CreatedAt)
+		}
+	}
+	if len(asked) == 0 {
+		return hidden, nil
+	}
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return nil, err
+	}
+	arguments := []any{asked, written, credential}
+	visible := liveEventVisibleSQL
+	if person, judged := directConversationEventVisibleSQL(caller, &arguments); judged {
+		visible += ` and ` + person
+	}
+	rows, err := d.server.Deps.Store.Pool.Query(d.ctx, workflowRecordVisibilitySQL("$3")+`select e.id, `+visible+`
+		from unnest($1::bigint[], $2::timestamptz[]) as asked(id, created_at)
+		join events e on e.id = asked.id and e.created_at = asked.created_at
+	`, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	var seen bool
+	read, err := pgx.ForEachRow(rows, []any{&id, &seen}, func() error {
+		if !seen {
+			hidden = append(hidden, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if read.RowsAffected() != int64(len(asked)) {
+		return nil, errSocketEventLogChanged
+	}
+	slices.Sort(hidden)
+	return hidden, nil
+}
+
+type eventSight int
+
+const (
+	eventHidden eventSight = iota
+	eventSeen
+	eventAsked
+)
+
+var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThreadStateUpdatedEventType}
+
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
+	if !store.JudgesEventType(event.Type) {
+		return eventAsked
+	}
+	switch event.Type {
+	case wireevents.GitHubRepositoryInvalidatedEvent:
+		return eventSeen
+	case model.PriorityUpdatedEventType:
+		return seenIf(viewer.Open)
+	case model.RoleUndeliveredEventType, model.ResultSuperseded.Type():
+		return eventAsked
+	case model.UserAgentStateUpdatedEventType:
+		if caller.Credential.Holds(model.ScopePerson) && markOf(viewer.Person, event) {
+			return eventSeen
+		}
+		return eventAsked
+	}
+	switch {
+	case event.Project == "":
+		return eventAsked
+	case !viewer.Reads(event.Project):
+		return eventHidden
+	case !viewer.Open && slices.Contains(personalEventTypes, event.Type):
+		return seenIf(markOf(viewer.Person, event))
+	}
+	if contracts.DispatchSecondIssueField(event.Type) == "" {
+		return eventSeen
+	}
+	decoded, _ := decodedEvent(event)
+	key, _ := model.SecondIssue(decoded)
+	second, named := contracts.IssueProject(key)
+	if !named {
+		return eventAsked
+	}
+	return seenIf(viewer.Reads(second))
+}
+
+func seenIf(sees bool) eventSight {
+	if sees {
+		return eventSeen
+	}
+	return eventHidden
+}
+
+func markOf(person string, event model.Event) bool {
+	var login string
+	decoded, _ := decodedEvent(event)
+	switch mark := model.DecodedEventPayload(decoded).(type) {
+	case model.UserStateEventPayload:
+		login = mark.Login
+	case model.UserThreadStateEventPayload:
+		login = mark.Login
+	case model.UserAgentStateEventPayload:
+		login = mark.Login
+	case model.UndecodedEventPayload:
+		login = model.StoredPayloadString(mark, "login")
+	}
+	return person != "" && model.CanonicalLogin(login) == person
+}
+
+func storedPayload[T any](declared model.EventPayload[T], event model.Event) (T, error) {
+	decoded, err := decodedEvent(event)
+	if err != nil {
+		var none T
+		return none, err
+	}
+	return declared.Payload(decoded)
+}
+
+func decodedEvent(event model.Event) (model.Event, error) {
+	stored, raw := event.Payload.(json.RawMessage)
+	if !raw {
+		return event, nil
+	}
+	payload, err := model.DecodeEventPayload(event.Type, stored)
+	if err != nil {
+		payload = model.UndecodedEventPayload(stored)
+	}
+	event.Payload = payload
+	return event, err
+}
+
+func (d *socketEventDelivery) eventProjection() (model.Viewer, func() bool, error) {
+	viewer := d.viewer
+	if caller, _ := model.SocketReader(d.ctx); caller.Credential != nil && !viewer.All {
+		var err error
+		if viewer, err = d.server.ViewerOf(d.ctx, caller); err != nil {
+			return model.Viewer{}, nil, err
+		}
+	}
+	if access.SeesEveryRow(viewer) {
+		return viewer, nil, nil
+	}
+	return viewer, d.server.EventSeesUnknownReplySource(d.ctx, viewer), nil
+}
+
+func (d *socketEventDelivery) refresh(ctx context.Context) bool {
+	for {
+		select {
+		case <-d.epoch:
+		default:
+			return true
+		}
+		progress, ok := flushEventWrites(ctx, d.stream)
+		if !ok {
+			return false
+		}
+		after := max(progress.Written, d.start)
+		select {
+		case <-d.ended:
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "the event relay ended before the access-change catch-up"})
+			return false
+		default:
+		}
+		var err error
+		d.ctx, d.epoch, err = (&Server{Server: d.server}).socketViewContext(ctx, d.stream)
+		if err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
+			return false
+		}
+		if !d.follow(ctx, after, nil) {
+			return false
+		}
+		if len(progress.Dropped) == 0 {
+			continue
+		}
+		if err := d.rereadDiscarded(after, progress.Dropped); err != nil {
+			endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not recover events discarded on access change", err: err})
+			return false
+		}
+		for _, frame := range progress.Dropped {
+			if frame.Wire.Event == nil {
+				continue
+			}
+			frame.Epoch = d.epoch
+			if d.stream.SendWait(ctx, frame) != nil {
+				return false
+			}
+		}
+	}
+}
+
+func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedLiveEvent) error {
+	last := frames[len(frames)-1]
+	ids := make([]int64, len(frames))
+	for i, frame := range frames {
+		ids[i] = frame.Position
+	}
+	rows, err := d.server.ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+		where e.id > $1 and e.id <= $2
+		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
+		  and e.id = any($4)
+		order by e.id asc
+	`, after, last.Position, last.CreatedAt, ids)
+	if err != nil {
+		return err
+	}
+	if len(rows) != len(frames) {
+		return errSocketEventLogChanged
+	}
+	page := make([]events.RelayedEvent, len(rows))
+	for i, event := range rows {
+		if event.ID != frames[i].Position || !event.CreatedAt.Equal(frames[i].CreatedAt) {
+			return errSocketEventLogChanged
+		}
+		page[i].Event = event
+	}
+	hidden, err := d.hiddenEvents(page)
+	if err != nil {
+		return err
+	}
+	var viewer model.Viewer
+	var seesUnknownReplySource func() bool
+	var resolved bool
+	for i, event := range rows {
+		if _, skip := slices.BinarySearch(hidden, event.ID); skip {
+			frames[i].Wire.Event = nil
+			continue
+		}
+		if contracts.ProjectableDispatchRelationships(event.Type).Needed() {
+			if !resolved {
+				viewer, seesUnknownReplySource, err = d.eventProjection()
+				if err != nil {
+					return err
+				}
+				resolved = true
+			}
+			if seesUnknownReplySource != nil {
+				if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
+					return err
+				}
+			}
+		}
+		if page[i].Encoded, err = core.EncodeLiveEvent(event); err != nil {
+			return err
+		}
+		frames[i].Wire.Event = page[i].Encoded
+	}
+	hides, err := d.hiddenAgentsOf(page, hidden)
+	if err != nil || hides == nil {
+		return err
+	}
+	for i := range frames {
+		if frames[i].Wire.Event == nil {
+			continue
+		}
+		if frames[i].Wire.Event, err = withoutHiddenOrigins(frames[i].Wire.Event, hides); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var errSocketEventLogChanged = errors.New("the event log changed while recovering socket frames")
+
+type eventReplay struct {
+	events   []events.RelayedEvent
+	complete bool
+	start    int64
+	after    int64
+	lag      replayLag
+}
+
+type replayLag struct {
+	events, bytes lagCount
+}
+
+func (lag replayLag) LogValue() slog.Value {
+	var buffer [4]slog.Attr
+	attrs := buffer[:0]
+	if lag.events.measure != lagUnknown {
+		attrs = append(attrs, slog.Int("events", lag.events.n))
+	}
+	attrs = append(attrs, slog.String("events_measure", lag.events.measure.String()))
+	if lag.bytes.measure != lagUnknown {
+		attrs = append(attrs, slog.Int("bytes", lag.bytes.n))
+	}
+	attrs = append(attrs, slog.String("bytes_measure", lag.bytes.measure.String()))
+	return slog.GroupValue(attrs...)
+}
+
+type lagCount struct {
+	n       int
+	measure lagMeasure
+}
+
+func lagExactly(n int) lagCount { return lagCount{n: n, measure: lagExact} }
+func lagAtLeast(n int) lagCount { return lagCount{n: n, measure: lagLowerBound} }
+
+type lagMeasure uint8
+
+const (
+	lagUnknown lagMeasure = iota
+	lagExact
+	lagLowerBound
+)
+
+func (m lagMeasure) String() string {
+	switch m {
+	case lagExact:
+		return "exact"
+	case lagLowerBound:
+		return "at_least"
+	}
+	return "unknown"
+}
+
+func (s *Server) resolveEventReplay(ctx context.Context, since *int64, subscription events.RelaySubscription, resumeHeld bool, replacedFrom int64, behind int) (eventReplay, error) {
+	published := subscription.Head
+	if since == nil {
+		if replacedFrom < 0 {
+			return eventReplay{start: published, after: published}, nil
+		}
+		return s.replayThrough(ctx, min(replacedFrom, published), published, subscription.HeadAt, false, -1)
+	}
+	if !resumeHeld {
+		return eventReplay{start: published, after: published}, nil
+	}
+	resume := *since
+	if resume > published {
+		return eventReplay{complete: true, start: resume, after: resume, lag: replayLag{events: lagExactly(0), bytes: lagExactly(0)}}, nil
+	}
+	return s.replayThrough(ctx, resume, published, subscription.HeadAt, true, behind)
+}
+
+func (s *Server) replayThrough(ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (eventReplay, error) {
+	if behind < 0 {
+		if err := s.Deps.Store.Pool.QueryRow(ctx, `
+			select count(*) from (select 1 from events where id > $1 and id <= $2 order by id limit $3) as behind
+		`, from, published, maxLiveReplay+1).Scan(&behind); err != nil {
+			return eventReplay{}, err
+		}
+	}
+	if behind > maxLiveReplay {
+		return eventReplay{start: published, after: published, lag: replayLag{events: lagAtLeast(behind)}}, nil
+	}
+	lag := replayLag{events: lagExactly(behind)}
+	missed, err := s.ReadEventRows(core.WithHeldViewer(ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+		where e.id > $1 and e.id <= $2
+		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
+		order by e.id asc limit $4
+	`, from, published, publishedAt, maxLiveReplay)
+	if err != nil {
+		return eventReplay{lag: lag}, err
+	}
+	if len(missed) != behind {
+		return eventReplay{lag: lag}, errSocketEventLogChanged
+	}
+	replayed := make([]events.RelayedEvent, 0, len(missed))
+	size := 0
+	for _, event := range missed {
+		encoded, err := core.EncodeLiveEvent(event)
+		if err != nil {
+			return eventReplay{lag: lag}, err
+		}
+		size += len(encoded)
+		if size > maxLiveReplayBytes {
+			lag.bytes = lagAtLeast(size)
+			return eventReplay{start: published, after: published, lag: lag}, nil
+		}
+		replayed = append(replayed, events.RelayedEvent{Event: event, Encoded: encoded})
+	}
+	lag.bytes = lagExactly(size)
+	return eventReplay{events: replayed, complete: complete, start: from, after: published, lag: lag}, nil
+}
+
+func (s *Server) resumeEvents(ctx context.Context, previous <-chan struct{}, after int64) (events.RelaySubscription, eventReplay, eventsEnd) {
+	next, err := s.EventRelay.Subscribe(ctx, liveEventsBuffer)
+	if err != nil {
+		return events.RelaySubscription{}, eventReplay{}, eventsEnd{reason: "could not subscribe to the event stream relay", err: err}
+	}
+	if next.Ended != previous {
+		next.Cancel()
+		return events.RelaySubscription{}, eventReplay{}, eventsEnd{reason: "the event relay ended during catch-up"}
+	}
+	head, cursorAt, behind, resumeHeld, err := eventSubscriptionCheck(ctx, s.Deps.Store.Pool, next.Head, &after)
+	var end eventsEnd
+	switch {
+	case err != nil:
+		end = eventsEnd{reason: "could not read the event log's head", err: err}
+	case events.EventLogWasReset(next.Head, next.HeadAt, head, cursorAt):
+		end = eventsEnd{reason: "the event log was reset"}
+	default:
+		caughtUp, err := s.resolveEventReplay(ctx, &after, next, resumeHeld, -1, behind)
+		end = eventsEnd{err: err, lag: caughtUp.lag}
+		switch {
+		case err != nil:
+			end.reason = "could not read the event log"
+		case caughtUp.lag.events.measure == lagLowerBound:
+			end.reason = "past the replay's event bound"
+		case caughtUp.lag.bytes.measure == lagLowerBound:
+			end.reason = "past the replay's byte bound"
+		case !caughtUp.complete:
+			end.reason = "the event log was reset"
+		default:
+			return next, caughtUp, eventsEnd{}
+		}
+	}
+	through := next.Head
+	end.through = &through
+	next.Cancel()
+	return events.RelaySubscription{}, eventReplay{}, end
+}
+
+func eventSubscriptionCheck(ctx context.Context, q core.Queryer, cursor int64, since *int64) (maxID int64, cursorAt *time.Time, behind int, resumeHeld bool, err error) {
+	if err := q.QueryRow(ctx, `
+		select coalesce((select max(id) from events), 0), (select created_at from events where id = $1),
+			case when $2::bigint is null or $2::bigint > $1 then -1
+			else (select count(*) from (select 1 from events where id > $2::bigint and id <= $1 order by id limit $3) as b)::int end,
+			coalesce($2::bigint, 0) = 0 or exists (select 1 from events where id = $2::bigint)
+	`, cursor, since, maxLiveReplay+1).Scan(&maxID, &cursorAt, &behind, &resumeHeld); err != nil {
+		return 0, nil, 0, false, err
+	}
+	return maxID, cursorAt, behind, resumeHeld, nil
+}
+
+func (s *Server) endEventsAfterFailure(ctx context.Context, stream core.LiveStreamer, sub string, since *int64, end eventsEnd) {
+	if ctx.Err() != nil {
+		return
+	}
+	s.Log().Warn("dispatch: an events subscription "+end.reason+"; it ends, and its page subscribes again", "error", end.err)
+	if s.Clock().Sleep(ctx, events.EventRelayRetry) != nil {
+		return
+	}
+	after := int64(-1)
+	if since != nil {
+		after = *since
+	}
+	endEventsBehind(ctx, stream, sub, after, end)
+}
+
+type eventsEnd struct {
+	reason  string
+	err     error
+	through *int64
+	lag     replayLag
+}
+
+func endEventsBehind(ctx context.Context, stream core.LiveStreamer, sub string, after int64, end eventsEnd) {
+	queued := stream.SendWait(ctx, liveEnded(sub, liveEndedBehind)) == nil
+	attrs := []any{"sub", sub, "reason", end.reason}
+	if after >= 0 {
+		attrs = append(attrs, "after", after)
+	}
+	if end.through != nil {
+		attrs = append(attrs, "through", *end.through)
+	}
+	attrs = append(attrs, "lag", end.lag, "queued", queued)
+	if end.err != nil {
+		slog.Warn("dispatch: an events subscription ended as behind", append(attrs, "error", end.err)...)
+		return
+	}
+	slog.Info("dispatch: an events subscription ended as behind", attrs...)
+}
+
+func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsStart {
+	return LiveEventsStart{Type: "events_start", Sub: sub, Since: strconv.FormatInt(since, 10), ReplayComplete: replayComplete}
+}
+
+func liveEventFrame(sub string, event events.RelayedEvent) core.LiveEventFrame {
+	return core.LiveEventFrame{
+		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,
+	}
+}
+
+func liveEventFrameAt(sub string, event events.RelayedEvent, epoch <-chan struct{}) core.QueuedLiveEvent {
+	return core.QueuedLiveEvent{
+		Wire:      liveEventFrame(sub, event),
+		Epoch:     epoch,
+		Position:  event.Event.ID,
+		CreatedAt: event.Event.CreatedAt,
+	}
+}

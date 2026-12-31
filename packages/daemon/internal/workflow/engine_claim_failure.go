@@ -37,14 +37,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		restarted := rootRestartSentence(*issue, restart)
-		died.Reason += restarted
-		if err := e.notice(ctx, tx, issue.Key, died); err != nil {
-			return intake.Result{}, err
-		}
-		failure := noticeFailure(fact)
-		died.Failure, died.Reason = failure, strings.TrimPrefix(deathReason(fact, failure != nil)+restarted, " ")
-		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
+		died.Reason += rootRestartSentence(*issue, restart)
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -91,6 +92,18 @@ func (capture *writeEventCapture) markPartial() {
 	capture.mu.Lock()
 	defer capture.mu.Unlock()
 	capture.complete = false
+}
+
+func WithholdWriteRecipients(ctx context.Context) {
+	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
+		capture.withhold()
+	}
+}
+
+func (capture *writeEventCapture) withhold() {
+	capture.mu.Lock()
+	defer capture.mu.Unlock()
+	capture.ids, capture.closed, capture.complete = nil, true, false
 }
 
 func ReportsWriteRecipients(route ApiRoute) bool {
@@ -566,7 +579,7 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *Server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
+func (s *Server) RefreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := TopLevelMember(body, "write_recipients")
 	if !found {
 		return body
@@ -727,3 +740,5 @@ func mergeWriteRecipientAttempts(existing, incoming []model.WriteRecipientAttemp
 	}
 	return existing
 }
+
+var _ routing.JSONWriter = (*WriteRecipientWriter)(nil)

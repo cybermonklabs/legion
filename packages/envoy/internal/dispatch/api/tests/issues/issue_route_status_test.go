@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -373,11 +374,11 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 func TestRouteStatusFilterTakesHolderUnresponsive(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"live", "holder_unresponsive", "no_holder", "unknown", ""} {
-		if got, err := api.ParseRouteStatusFilterForTest(value); err != nil || got != value {
+		if got, err := issues.ParseRouteStatusFilterForTest(value); err != nil || got != value {
 			t.Errorf("route_status=%q: %q, %v; want it accepted", value, got, err)
 		}
 	}
-	_, err := api.ParseRouteStatusFilterForTest("unresponsive")
+	_, err := issues.ParseRouteStatusFilterForTest("unresponsive")
 	if err == nil || !strings.Contains(err.Error(), "holder_unresponsive") {
 		t.Fatalf("route_status=unresponsive: %v, want a refusal naming holder_unresponsive", err)
 	}
@@ -706,7 +707,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	requireReach(t, handler, key, "unknown", "", "refilling")
 	testwait.Returns(t, "the storage of the listener's refill to end", served.ReadWorkers.Wait)
 	requireReach(t, other, key, "unknown", "", "refilling")
-	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), "/api/v1/agents", apitest.DispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
+	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), "/api/v2/agents", apitest.DispatchRequest(t, other, http.MethodGet, "/api/v2/agents", nil, "alice"), "7")
 }
 
 // A listener answer is stored only over an older one, by when its call was sent: a fetch that was

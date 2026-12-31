@@ -233,7 +233,7 @@ direct="$(jq -r .id "$work/body")"
 sender_party "$direct"
 node_names_parties "$section" message "$direct" "$answer" "session:$agent"
 
-send_as_person POST /api/v1/broadcasts "$(jq -cn --arg s "$agent" --arg b "Broadcast $stamp." \
+send_as_person POST /api/v2/broadcasts "$(jq -cn --arg s "$agent" --arg b "Broadcast $stamp." \
   '{body: $b, delivery: "btw", session_ids: [$s]}')"
 want_status 201 "$section" "$person broadcasts to $agent"
 query "$section" "read the broadcast's copy" \

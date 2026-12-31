@@ -65,7 +65,7 @@ test("createChannelDelivery (envoy-channel-server.ts enqueue: renderInbound, the
     {
       event_id: withoutRole.event_id,
       at: "2026-11-18T09:00:00Z",
-      from: "ses_sender",
+      from: "ses_sender (Planner)",
       summary: "Review the plan",
     },
   ])
@@ -159,6 +159,8 @@ const toolSession: ChannelSession = {
   follow: async () => ({ added: [], warnings: [] }),
   unfollow: async () => ({ removed: [] }),
   rememberRole: async () => undefined,
+  ensureRegistered: async () => undefined,
+  whileClaiming: (_role, claim) => claim(),
   stopping: () => false,
   onRoleRegained: () => undefined,
   capabilitiesChanged: () => undefined,

@@ -120,6 +120,8 @@ func TestSearchUpkeepGate(t *testing.T) {
 		issue := f.create(t, "Last title before activation", "")
 		olderGone(t, f, older)
 		w, _ := f.worker(t)
+		var output logtest.Buffer
+		w.Logger = slog.New(slog.NewTextHandler(&output, nil))
 
 		foreign, err := pgx.Connect(t.Context(), storetest.Empty(t))
 		must(t, err)
@@ -138,10 +140,8 @@ func TestSearchUpkeepGate(t *testing.T) {
 		}
 
 		activation := async(func() error { return w.Activate(t.Context()) })
-		testwait.Eventually(t, "activation to reach the transaction wait", func() bool {
-			return number(t, f, `select count(*) from pg_stat_activity
-				where datname = current_database() and pid <> pg_backend_pid()
-				  and query like '%virtualxid = any($1)%'`) == 1
+		testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
+			return strings.Contains(line, "activation waits for")
 		})
 		const title = "Written with the pre-activation snapshot"
 		exec(t, local, `update issues set title = $1 where key = $2`, title, issue.Key)
@@ -260,27 +260,50 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	w, _ := f.worker(t)
 	var output logtest.Buffer
 	w.Logger = slog.New(slog.NewTextHandler(&output, nil))
-	client, autovacuum := begin(t, f, pgx.ReadCommitted), begin(t, f, pgx.ReadCommitted)
-	exec(t, client, `select 1`)
-	exec(t, autovacuum, `select 1`)
-	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid,
-			case when pid = %[2]d then 'autovacuum worker' else backend_type end as backend_type
-		from pg_catalog.pg_stat_activity where pid in (%[1]d, %[2]d))`, txPID(t, client), txPID(t, autovacuum)))
+	open := func(application string, locks ...func(pgx.Tx)) pgx.Tx {
+		t.Helper()
+		tx := begin(t, f, pgx.ReadCommitted)
+		exec(t, tx, `select set_config('application_name', $1, true)`, application)
+		for _, lock := range locks {
+			lock(tx)
+		}
+		return tx
+	}
+	graphBuildsKey := func(tx pgx.Tx) {
+		exec(t, tx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
+	}
+	stepLease := func(tx pgx.Tx) {
+		if took, err := duty.TryTransactionLease(t.Context(), tx, "search-index-compaction"); err != nil || !took {
+			t.Fatalf("take the lease of the compaction steps: %t, %v", took, err)
+		}
+	}
+	clients := []pgx.Tx{
+		open("a client"),
+		open(store.MaintenanceIndexBuildApplication),
+		open("a client with the graph builds' key", graphBuildsKey),
+		open(store.SearchIndexStepApplicationName),
+	}
+	autovacuum := open("an autovacuum worker")
+	open(store.MaintenanceIndexBuildApplication, graphBuildsKey)
+	open(store.SearchIndexStepApplicationName, stepLease)
+	treatAsAutovacuum(t, w, autovacuum)
 
 	activation := async(func() error { return w.Activate(t.Context()) })
 	waits := testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
 		return strings.Contains(line, "activation waits for")
 	})
-	if !strings.HasSuffix(waits, " transactions=1") {
-		t.Fatalf("the activation logged %q, want a wait for the client transaction alone", waits)
+	if !strings.HasSuffix(waits, fmt.Sprintf(" transactions=%d", len(clients))) {
+		t.Fatalf("the activation logged %q, want a wait for the %d client transactions that may write a row alone", waits, len(clients))
 	}
-	must(t, client.Commit(t.Context()))
-	must(t, testwait.Receive(t, "the activation to finish beside the autovacuum worker's open transaction", activation))
+	for _, client := range clients {
+		must(t, client.Commit(t.Context()))
+	}
+	must(t, testwait.Receive(t, "the activation to finish beside the open transactions of an autovacuum worker, a graph build and a compaction step", activation))
 	waited := testwait.Next(t, "the activation to log its wait's end", output.Stream(), func(line string) bool {
 		return strings.Contains(line, "activation waited for")
 	})
-	if !strings.Contains(waited, " transactions=1 waited=") {
-		t.Fatalf("the activation logged %q, want the end of a wait for one transaction and its span", waited)
+	if !strings.Contains(waited, fmt.Sprintf(" transactions=%d waited=", len(clients))) {
+		t.Fatalf("the activation logged %q, want the end of a wait for %d transactions and its span", waited, len(clients))
 	}
 	gate(t, f, true, true)
 }

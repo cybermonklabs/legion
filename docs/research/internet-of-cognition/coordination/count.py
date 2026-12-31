@@ -101,7 +101,7 @@ carries a `diff` only for a named version, and cuts it at about 4 KB.
 
 Handoff bodies are not in the feed (a `handoff.recorded` row carries only `handoff_id`,
 `phase` and `version`), so `handoffs` reads the handoff of every such row of the window
-whole, through GET /api/v1/handoffs/<id>, matches it against the same three patterns and
+whole, through GET /api/v2/handoffs/<id>, matches it against the same three patterns and
 classes it as above, its actor the row's `actor`, the session that recorded it.  Its
 denominator is every `handoff.recorded` row: a read that fails ends the run, naming it.
 
@@ -143,7 +143,7 @@ not by its id, because the feed's ids are not in `created_at` order.
     move a cited author.
 
 What still reads live, each read by id: the handoffs (each `handoff.recorded` row's
-`handoff_id`, read whole through GET /api/v1/handoffs/<id>; a handoff the deployment no
+`handoff_id`, read whole through GET /api/v2/handoffs/<id>; a handoff the deployment no
 longer holds is a read that fails, which ends the run), and the document versions (each
 through GET /api/v1/artifacts/<id>/versions/<n>; a version the deployment no longer holds is
 counted in `reads.version_unreadable` and not read).  So is a version the route answers as a
@@ -587,7 +587,7 @@ def main():
         # handoff and its row, so no handoff of the window leaves the denominator.
         event_id, hid = handoff[:2]
         try:
-            body = fetch("/api/v1/handoffs/" + hid, token, base).get("body")
+            body = fetch("/api/v2/handoffs/" + hid, token, base).get("body")
         except Exception as err:
             raise RuntimeError("the read of handoff %s, of event %s, failed: %s" % (hid, event_id, err)) from err
         return handoff_text(body)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -65,7 +66,7 @@ func newPublicRig(t *testing.T, tracer pgx.QueryTracer, noticeLost bool) *privac
 	for _, login := range []string{bob, carol, dave} {
 		testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), login, "full", "OPEN")
 	}
-	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", carol}} {
+	for agent, placed := range map[string][2]string{vaultAgent: {"VAULT", bob}, openAgent: {"OPEN", bob}} {
 		apitest.SeedSession(t, rig.Database, agent, placed[0])
 		apitest.SeedExec(t, rig.Database, "tie the agent to "+placed[1], `insert into session_owners (session_id, login) values ($1, $2)`, agent, placed[1])
 		rig.source.SetReplay(agent, agentstream.Frame(vaultFrame))
@@ -128,10 +129,10 @@ func (rig *privacyRig) awaitQueued(t *testing.T, frames int) {
 func (rig *privacyRig) openAgentView(t *testing.T, client *testserver.SocketClient, agent string) {
 	t.Helper()
 	client.SubscribeAgent(t, "agent", agent)
-	if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != responding {
+	if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != responding {
 		t.Fatalf("the view opened with %s, want %s", got, responding)
 	}
-	client.AgentFrame(t, "agent", api.AgentEventReplayForTest)
+	client.AgentFrame(t, "agent", apiMoveAccess.AgentEventReplayForTest)
 }
 
 func (rig *privacyRig) passQuietCheck(t *testing.T) {
@@ -154,6 +155,17 @@ func readsRestriction(query pgx.TraceQueryStartData) bool {
 
 func readsReader(sql string) bool { return strings.Contains(sql, "VisibleProjectsSQL") }
 
+type brokenDatabase struct{ broken atomic.Bool }
+
+func (database *brokenDatabase) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if database.broken.Load() && (readsRestriction(query) || readsReader(query.SQL)) {
+		_ = conn.Close(ctx)
+	}
+	return ctx
+}
+
+func (*brokenDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 type silentDatabase struct{ silent atomic.Bool }
 
 func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
@@ -164,6 +176,23 @@ func (database *silentDatabase) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 }
 
 func (*silentDatabase) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type sightQuestions struct{ answered atomic.Int32 }
+
+type sightQuestion struct{}
+
+func (*sightQuestions) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(query.SQL, "SessionContentClause") {
+		return context.WithValue(ctx, sightQuestion{}, true)
+	}
+	return ctx
+}
+
+func (questions *sightQuestions) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(sightQuestion{}) != nil {
+		questions.answered.Add(1)
+	}
+}
 
 func issueMark(login string) model.Event {
 	project := "OPEN"
@@ -207,6 +236,7 @@ func (rig *privacyRig) everyKind() []writtenEvent {
 		{"a child event that names no child", model.Event{IssueKey: open, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{To: vaultWords}}, false, false},
 		{"a result of a public check on a hidden issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *vault, CheckIssue: *open, Role: vaultWords}}, false, false},
 		{"a result of a public check on a public issue", model.Event{IssueKey: open, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: *open, CheckIssue: *open}}, true, true},
+		{"a result of a public check that another one supersedes", model.Event{IssueKey: open, Type: model.ResultSuperseded.Type(), Payload: model.CheckResultSupersededEventPayload{ResultID: id, CommitSHA: vaultWords}}, false, false},
 		{"an event of a public issue that reached no session", model.Event{IssueKey: open, Type: model.RoleUndeliveredEventType, Payload: model.RoleUndeliveredEventPayload{EventID: 1, EventType: contracts.DispatchChildStatus, Role: vaultWords}}, false, false},
 		{"a conversation with a hidden agent", directMessage(vaultAgent, vaultWords), false, false},
 		{"a conversation with a public agent", directMessage(openAgent, "hello"), true, false},
@@ -358,6 +388,78 @@ func TestTheFeedKeepsBackWhatTheRowRuleKeepsForReadersOfEveryProject(t *testing.
 	}
 }
 
+func TestAnEventThatDoesNotDecodeReachesOnlyTheReadersOfWhatItNames(t *testing.T) {
+	t.Parallel()
+	rig := newPrivacyRig(t, nil, false)
+	child := func(key string) model.Event {
+		return model.Event{IssueKey: &rig.public, Type: contracts.DispatchChildStatus, Payload: model.ChildStatusEventPayload{ChildKey: key}}
+	}
+	result := func(key string) model.Event {
+		return model.Event{IssueKey: &rig.public, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: key, CheckIssue: rig.public}}
+	}
+	agentMark := func(login string) model.Event {
+		return model.Event{Type: model.UserAgentStateUpdatedEventType, Payload: model.UserAgentStateEventPayload{Login: login, SessionID: vaultAgent}}
+	}
+	const agentMarkPayload = `{"login":%q,"session_id":%q,"SESSION_ID":7}`
+	readers := map[string][]*feedPage{}
+	for _, login := range []string{bob, carol, dave} {
+		readers[login] = []*feedPage{rig.open(t, login), rig.open(t, login)}
+	}
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
+	since := apitest.EventHead(t, rig.Database)
+	for _, pages := range readers {
+		pages[0].subscribe(t, nil)
+	}
+	stored := map[int64]writtenEvent{}
+	for _, broken := range []struct {
+		writtenEvent
+		payload string
+	}{
+		{writtenEvent{"a hidden child", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":%q,"to":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result on a hidden issue", result(rig.vault), false, false}, fmt.Sprintf(`{"issue":%q,"role":[%q]}`, rig.vault, vaultWords)},
+		{writtenEvent{"a child whose key is no text", child(rig.vault), false, false}, fmt.Sprintf(`{"child_key":[%q],"to":%q}`, rig.vault, vaultWords)},
+		{writtenEvent{"a result that names no issue", result(rig.vault), false, false}, fmt.Sprintf(`{"role":[%q]}`, vaultWords)},
+		{writtenEvent{"a public child", child(rig.public), true, true}, fmt.Sprintf(`{"child_key":%q,"to":[]}`, rig.public)},
+		{writtenEvent{"a result on a public issue", result(rig.public), true, true}, fmt.Sprintf(`{"issue":%q,"role":[]}`, rig.public)},
+		{writtenEvent{"a limited member's own mark", issueMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"changed":7}`, dave)},
+		{writtenEvent{"another person's mark", issueMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"changed":7}`, carol)},
+		{writtenEvent{"a limited member's own read of a thread", threadMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, dave)},
+		{writtenEvent{"another person's read of a thread", threadMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, carol)},
+		{writtenEvent{"a limited member's own mark on a hidden agent", agentMark(dave), false, true}, fmt.Sprintf(agentMarkPayload, dave, vaultAgent)},
+		{writtenEvent{"a full member's own mark on a hidden agent", agentMark(carol), true, false}, fmt.Sprintf(agentMarkPayload, carol, vaultAgent)},
+	} {
+		if _, err := model.DecodeEventPayload(broken.event.Type, []byte(broken.payload)); err == nil {
+			t.Fatalf("%s decodes: %s", broken.name, broken.payload)
+		}
+		rig.write(t, "store "+broken.name, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+			broken.event.Actor = by
+			event, err := broker.Append(t.Context(), tx, broken.event)
+			if err != nil {
+				return err
+			}
+			stored[event.ID] = broken.writtenEvent
+			_, err = tx.Exec(t.Context(), `update events set payload = $2 where id = $1`, event.ID, broken.payload)
+			return err
+		})
+	}
+	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+	for login, pages := range readers {
+		pages[1].subscribe(t, &since)
+		for at, page := range pages {
+			got := page.through(t, last)
+			for id, broken := range stored {
+				may := map[string]bool{bob: true, carol: broken.full, dave: broken.limited}[login]
+				if gets := slices.Contains(got, id); gets != may {
+					t.Errorf("%s, replayed %t, got %s that does not decode: %t, want %t", login, at == 1, broken.name, gets, may)
+				}
+			}
+			if page.names(vaultWords) != (login == bob) {
+				t.Errorf("%s, replayed %t, got VAULT's words: %t, want them for bob alone", login, at == 1, page.names(vaultWords))
+			}
+		}
+	}
+}
+
 func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 	t.Parallel()
 	comment := func(rig *privacyRig) model.Event {
@@ -405,6 +507,68 @@ func TestQueuedEventsAreReadAgainAsTheReaderNowSeesThem(t *testing.T) {
 	}
 }
 
+func TestAnEventKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
+	t.Parallel()
+	const vaultTitle, openTitle, sourceTitle = "quarry survey", "lighthouse repair", "granary repaint"
+	comment := func(rig *privacyRig, agent, title string, project *string) model.Event {
+		payload := commentPayload("The quay is dry.")
+		payload.Comment.Author = model.Actor{Kind: "session", ID: agent, Project: project, Origin: &model.ActorOrigin{SessionTitle: title}}
+		return model.Event{IssueKey: &rig.public, Type: "comment.created", Payload: payload}
+	}
+	source := func(agent, title string) model.Event {
+		return model.Event{ProjectKey: new("OPEN"), Type: model.SpecSourceUpdated.Type(), Payload: model.SpecSourceEventPayload{Source: model.SpecSource{
+			Project: "OPEN", Repo: "acme/quay", Branch: "main", CreatedBy: model.Actor{Kind: "session", ID: agent, Origin: &model.ActorOrigin{SessionTitle: title}},
+		}}}
+	}
+	t.Run("as it is written", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivacyRig(t, nil, false)
+		token := apitest.MintListingToken(t, rig.Handler, bob, "lists OPEN", []string{"OPEN"})
+		pages := map[string]*feedPage{
+			bob: rig.open(t, bob), carol: rig.open(t, carol),
+			"bob's token that lists OPEN": {client: rig.DialBuild(t, "dev", apitest.WithBearer(token)), rig: rig.lostProjectRig},
+		}
+		for _, page := range pages {
+			page.subscribe(t, nil)
+		}
+		want := []int64{
+			rig.append(t, comment(rig, vaultAgent, vaultTitle, nil)),
+			rig.append(t, comment(rig, vaultAgent, vaultTitle, new("VAULT"))),
+			rig.append(t, comment(rig, vaultAgent, vaultTitle, new("OPEN"))),
+			rig.append(t, comment(rig, openAgent, openTitle, nil)),
+			rig.append(t, source(vaultAgent, sourceTitle)),
+		}
+		for login, page := range pages {
+			if got := page.through(t, want[len(want)-1]); !slices.Equal(got, want) || !page.names(vaultAgent) {
+				t.Errorf("%s got the events %v, by the agent of VAULT: %t, want %v with its id", login, got, page.names(vaultAgent), want)
+			}
+			if page.names(vaultTitle) != (login == bob) || !page.names(openTitle) {
+				t.Errorf("%s got the title of the agent of VAULT: %t, and of the agent of OPEN: %t, want the first for bob alone, and the second",
+					login, page.names(vaultTitle), page.names(openTitle))
+			}
+			if page.names(sourceTitle) != (login == bob) {
+				t.Errorf("%s got the title of the agent that named a spec source: %t, want it for bob alone", login, page.names(sourceTitle))
+			}
+		}
+	})
+	t.Run("queued while its agent begins to work on a hidden project", func(t *testing.T) {
+		t.Parallel()
+		rig := newPrivacyRig(t, nil, false)
+		page := rig.open(t, carol)
+		page.subscribe(t, nil)
+		page.forget()
+		rig.held.Hold(t)
+		want := []int64{apitest.SeedEvents(t, rig.Database, rig.public, 1, 0), rig.append(t, comment(rig, openAgent, openTitle, nil))}
+		rig.awaitQueued(t, 1)
+		rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.hideOpenAgent(t) })
+		rig.held.Release()
+		want = append(want, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
+		if got := page.through(t, want[len(want)-1]); !slices.Equal(got, want) || !page.names(openAgent) || page.names(openTitle) {
+			t.Errorf("carol got the events %v, the agent's id: %t, and its title: %t, want %v with the id alone", got, page.names(openAgent), page.names(openTitle), want)
+		}
+	})
+}
+
 func TestAPageGetsAPublicProjectMadeAfterItsSocketOpened(t *testing.T) {
 	t.Parallel()
 	rig := newLostProjectRig(t, true)
@@ -426,13 +590,13 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 		t.Helper()
 		client := rig.DialBuild(t, "dev", apitest.AsUser(login))
 		client.SubscribeAgent(t, "agent", agent)
-		got := []string{client.AgentFrame(t, "agent", api.AgentEventResponderForTest)}
+		got := []string{client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest)}
 		if got[0] == responding {
-			got = append(got, client.AgentFrame(t, "agent", api.AgentEventReplayForTest))
+			got = append(got, client.AgentFrame(t, "agent", apiMoveAccess.AgentEventReplayForTest))
 		}
 		rig.source.Publish(agent, agentstream.Frame(vaultFrame))
 		if got[0] == responding {
-			got = append(got, client.AgentFrame(t, "agent", api.AgentEventFrameForTest))
+			got = append(got, client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest))
 		}
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			for _, read := range [][]string{{"cursor"}, {"probe"}, {"probe", "true"}} {
@@ -441,7 +605,7 @@ func TestAHiddenAgentAnswersAsOneThatDoesNotExist(t *testing.T) {
 			}
 		}
 		client.SubscribeAgent(t, "next", absentAgent)
-		return append(got, client.AgentFrame(t, "next", api.AgentEventResponderForTest))
+		return append(got, client.AgentFrame(t, "next", apiMoveAccess.AgentEventResponderForTest))
 	}
 
 	hidden, absent := answers(carol, vaultAgent), answers(carol, absentAgent)
@@ -465,14 +629,15 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 		opens    bool
 	}{
 		{"lists VAULT", []string{"VAULT"}, true},
+		{"lists OPEN", []string{"OPEN"}, false},
 		{"lists no project", []string{}, false},
 	} {
 		token := apitest.MintListingToken(t, rig.Handler, bob, tc.name, tc.projects)
-		client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
 		answers := map[string][]string{}
-		for _, agent := range []string{absentAgent, vaultAgent} {
+		for _, agent := range []string{absentAgent, vaultAgent, openAgent} {
+			client := rig.DialBuild(t, "dev", apitest.WithBearer(token))
 			client.SubscribeAgent(t, agent, agent)
-			got := []string{client.AgentFrame(t, agent, api.AgentEventResponderForTest)}
+			got := []string{client.AgentFrame(t, agent, apiMoveAccess.AgentEventResponderForTest)}
 			for _, version := range []string{"/api/v1", "/api/v2"} {
 				for _, before := range []string{"cursor", "probe"} {
 					response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, version+"/agents/"+agent+"/stream/history?before="+before, nil, token)
@@ -482,8 +647,11 @@ func TestAPersonalTokenReadsItsPersonsAgentOnlyWhereItListsTheProject(t *testing
 			answers[agent] = got
 		}
 		seen, absent := answers[vaultAgent], answers[absentAgent]
-		if opens := seen[0] == responding && strings.Count(strings.Join(seen, "\n"), vaultWords) == 2; opens != tc.opens {
-			t.Errorf("bob's agent opened for his token that %s: %t, want %t:\n%s", tc.name, opens, tc.opens, strings.Join(seen, "\n"))
+		for agent, want := range map[string]bool{vaultAgent: tc.opens, openAgent: true} {
+			got := answers[agent]
+			if opens := got[0] == responding && strings.Count(strings.Join(got, "\n"), vaultWords) == 2; opens != want {
+				t.Errorf("bob's agent %s opened for his token that %s: %t, want %t:\n%s", agent, tc.name, opens, want, strings.Join(got, "\n"))
+			}
 		}
 		if !tc.opens && !slices.Equal(seen, absent) {
 			t.Errorf("bob's token that %s got\n%s\nwant what an absent agent answers\n%s", tc.name, strings.Join(seen, "\n"), strings.Join(absent, "\n"))
@@ -496,7 +664,7 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 	for _, tc := range []struct {
 		name, login, agent string
 		change             func(*testing.T, *privacyRig)
-		keeps              bool
+		public, keeps      bool
 	}{
 		{name: "the reader is taken off the project", login: bob, agent: vaultAgent,
 			change: func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) }},
@@ -504,11 +672,20 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			change: func(t *testing.T, rig *privacyRig) { rig.hideOpenAgent(t) }},
 		{name: "the agent begins to work on a project of the reader", login: bob, agent: openAgent, keeps: true,
 			change: func(t *testing.T, rig *privacyRig) { rig.hideOpenAgent(t) }},
+		{name: "the agent's project becomes private", login: carol, agent: vaultAgent, public: true,
+			change: func(t *testing.T, rig *privacyRig) { rig.hideVault(t) }},
+		{name: "the agent's project becomes private and lists the reader", login: bob, agent: vaultAgent, public: true, keeps: true,
+			change: func(t *testing.T, rig *privacyRig) { rig.hideVault(t) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const first = `{"kind":"status","n":1}`
-			rig := newPrivacyRig(t, nil, false)
+			const first, last = `{"kind":"status","n":1}`, `{"kind":"status","n":2}`
+			questions := &sightQuestions{}
+			rig := newPublicRig(t, questions, false)
+			rig.list(t, access.PrincipalPerson, bob)
+			if !tc.public {
+				rig.hideVault(t)
+			}
 			client := rig.DialBuild(t, "dev", apitest.AsUser(tc.login))
 			rig.openAgentView(t, client, tc.agent)
 			if response := rig.history(t, tc.login, "/api/v2", tc.agent, "cursor"); response.Code != http.StatusOK {
@@ -518,26 +695,33 @@ func TestAnOpenAgentViewEndsWhenItsReaderLosesTheAgent(t *testing.T) {
 			rig.source.Publish(tc.agent, agentstream.Frame(first))
 			rig.source.Publish(tc.agent, agentstream.Frame(vaultFrame))
 			rig.awaitQueued(t, 1)
+			answered := questions.answered.Load()
 			rig.changeAccess(t, tc.change)
-			if !tc.keeps {
+			if tc.keeps {
+				apitest.WaitUntil(t, "the view to ask again whether its reader sees the agent", func() bool { return questions.answered.Load() > answered })
+				rig.source.Publish(tc.agent, agentstream.Frame(last))
+				rig.awaitQueued(t, 2)
+			} else {
 				apitest.WaitUntil(t, "the view to leave the agent's frames", func() bool { return rig.source.Viewers(tc.agent) == 0 })
 			}
 			asked, watches := rig.asked.Load(), rig.source.Watches(tc.agent)
 			rig.held.Release()
-			if got := client.AgentFrame(t, "agent", api.AgentEventFrameForTest); got != first {
+			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != first {
 				t.Fatalf("the frame that was being written = %s, want %s", got, first)
 			}
 			if tc.keeps {
-				if got := client.AgentFrame(t, "agent", api.AgentEventFrameForTest); got != vaultFrame {
-					t.Fatalf("the queued frame = %s, want %s", got, vaultFrame)
+				for _, want := range []string{vaultFrame, last} {
+					if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != want {
+						t.Fatalf("the next frame = %s, want %s", got, want)
+					}
 				}
 				return
 			}
-			if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedBehindForTest {
-				t.Fatalf("the view ended as %q, want %q", reason, api.LiveEndedBehindForTest)
+			if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+				t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
 			}
 			client.SubscribeAgent(t, "agent", tc.agent)
-			if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != noResponder {
+			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != noResponder {
 				t.Errorf("the view opened again with %s, want %s", got, noResponder)
 			}
 			if response := rig.history(t, tc.login, "/api/v2", tc.agent, "cursor"); response.Code != http.StatusConflict {
@@ -562,15 +746,15 @@ func TestAnAgentViewThatEndsByItselfKeepsItsQueuedFramesBack(t *testing.T) {
 		rig.source.Publish(vaultAgent, agentstream.Frame(vaultFrame))
 	}
 	rig.awaitQueued(t, queued)
-	rig.source.Publish(vaultAgent, paddedFrame(0, api.AgentStreamBufferBytesForTest+1))
+	rig.source.Publish(vaultAgent, paddedFrame(0, apiMoveAccess.AgentStreamBufferBytesForTest+1))
 	rig.awaitQueued(t, queued+1)
 	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.unlist(t, access.PrincipalPerson, bob) })
 	rig.held.Release()
-	if got := client.AgentFrame(t, "agent", api.AgentEventFrameForTest); got != first {
+	if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); got != first {
 		t.Fatalf("the frame that was being written = %s, want %s", got, first)
 	}
-	if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedBehindForTest {
-		t.Errorf("the view ended as %q, want %q", reason, api.LiveEndedBehindForTest)
+	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+		t.Errorf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
 	}
 }
 
@@ -594,15 +778,15 @@ func TestAHiddenAgentOpensOnceItsReaderMaySeeIt(t *testing.T) {
 			rig.source.SetReplay(tc.agent, agentstream.Frame(vaultFrame))
 			client := rig.DialBuild(t, "dev", apitest.AsUser(carol))
 			client.SubscribeAgent(t, "agent", tc.agent)
-			if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != noResponder {
+			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != noResponder {
 				t.Fatalf("the view opened with %s, want %s", got, noResponder)
 			}
 			tc.change(t, rig)
-			if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedBehindForTest {
-				t.Fatalf("the view ended as %q, want %q", reason, api.LiveEndedBehindForTest)
+			if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+				t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
 			}
 			client.SubscribeAgent(t, "agent", tc.agent)
-			if got := client.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != responding {
+			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != responding {
 				t.Errorf("the view opened again with %s, want %s", got, responding)
 			}
 		})
@@ -626,16 +810,38 @@ func TestAnAgentViewEndsWhenItsQuestionGetsNoAnswer(t *testing.T) {
 	}{
 		{"the check of open sockets' access", api.SocketAccessRefreshIntervalForTest},
 		{"the limit of that check", 2 * api.SocketAccessRefreshIntervalForTest},
-		{"the limit of the view's question", 2*api.SocketAccessRefreshIntervalForTest + api.AgentStreamSightTimeoutForTest},
+		{"the limit of the view's question", 2*api.SocketAccessRefreshIntervalForTest + apiMoveAccess.AgentStreamSightTimeoutForTest},
 	} {
 		due := lost.Add(step.after)
 		rig.fake.AwaitArmedAt(t, step.what, due)
 		client.SentNothingUnread(t, "before "+step.what)
 		rig.fake.Set(due)
 	}
-	if reason := client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
-		t.Errorf("the view ended as %q, want %q", reason, api.LiveEndedDroppedForTest)
+	if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
+		t.Errorf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedDroppedForTest)
 	}
+}
+
+func TestAnAgentViewComesBackAfterAnOutageOfTheDatabase(t *testing.T) {
+	t.Parallel()
+	database := &brokenDatabase{}
+	rig := newPrivacyRig(t, database, true)
+	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
+	rig.Sockets(t, 1)
+	rig.passAccessRefresh(t)
+	rig.openAgentView(t, client, vaultAgent)
+	database.broken.Store(true)
+	rig.passAccessRefresh(t)
+	for again, view := range []string{"the open view", "the view that the page opened again"} {
+		if again > 0 {
+			client.SubscribeAgent(t, "agent", vaultAgent)
+		}
+		if reason := client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
+			t.Fatalf("%s ended as %q, want %q", view, reason, apiMoveAccess.LiveEndedDroppedForTest)
+		}
+	}
+	database.broken.Store(false)
+	rig.openAgentView(t, client, vaultAgent)
 }
 
 func TestAnAgentViewEndsInTimeWhileAnotherViewReadsTheirReader(t *testing.T) {
@@ -654,11 +860,11 @@ func TestAnAgentViewEndsInTimeWhileAnotherViewReadsTheirReader(t *testing.T) {
 	rig.list(t, access.PrincipalPerson, carol)
 	testwait.Receive(t, "the events view's read of its reader", reading)
 	rig.passAccessRefresh(t)
-	limit := rig.fake.Now().Add(api.AgentStreamSightTimeoutForTest)
+	limit := rig.fake.Now().Add(apiMoveAccess.AgentStreamSightTimeoutForTest)
 	rig.fake.AwaitArmedAt(t, "the limit of the agent view's question", limit)
 	rig.fake.Set(limit)
-	if reason := page.client.EndedAs(t, "agent"); reason != api.LiveEndedDroppedForTest {
-		t.Errorf("the view ended as %q, want %q", reason, api.LiveEndedDroppedForTest)
+	if reason := page.client.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedDroppedForTest {
+		t.Errorf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedDroppedForTest)
 	}
 	apitest.WaitUntil(t, "the view to leave the agent's frames", func() bool { return rig.source.Viewers(vaultAgent) == 0 })
 }
@@ -696,13 +902,13 @@ func TestOpenPagesHearThatTheLastRestrictionEnded(t *testing.T) {
 				page.subscribe(t, nil)
 				page.forget()
 				watcher.SubscribeAgent(t, "agent", vaultAgent)
-				if got := watcher.AgentFrame(t, "agent", api.AgentEventResponderForTest); got != noResponder {
+				if got := watcher.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != noResponder {
 					t.Fatalf("the view opened with %s, want %s", got, noResponder)
 				}
 				tc.free(t, rig)
 				rig.passAccessRefresh(t)
-				if reason := watcher.EndedAs(t, "agent"); reason != api.LiveEndedBehindForTest {
-					t.Fatalf("the view ended as %q, want %q", reason, api.LiveEndedBehindForTest)
+				if reason := watcher.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+					t.Fatalf("the view ended as %q, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
 				}
 				rig.openAgentView(t, watcher, vaultAgent)
 				want := apitest.SeedEvents(t, rig.Database, rig.vault, 1, 0)

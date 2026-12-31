@@ -379,7 +379,7 @@ func TestAnIssuesLegionRead(t *testing.T) {
 	observe("NODAEMON", legion.AdmissionKey, legion.FieldAdmission,
 		`{"cap": 2, "active": ["NODAEMON-1"], "waiting": ["NODAEMON-2"], "blocked": []}`, hour(1))
 	apitest.SeedLegionRead(t, database, "NODAEMON", hour(1), "")
-	if removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/NODAEMON/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/projects/NODAEMON/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove NODAEMON's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	apitest.PutStepOK(t, handler, "NODAEMON-1", uuid.NewString(), apitest.ImplementerStart(apitest.DaemonSessionOf("NODAEMON")))

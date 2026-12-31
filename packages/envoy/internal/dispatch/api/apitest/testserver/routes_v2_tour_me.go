@@ -138,6 +138,13 @@ func meTourSteps() []TourStep {
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/reviews", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				apitest.ReviewDocument(t, tour.Handler, tour.Document(t), "alice", "approved", "")
+				return TourRequest{As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/me/capability-checks", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Body: map[string]any{

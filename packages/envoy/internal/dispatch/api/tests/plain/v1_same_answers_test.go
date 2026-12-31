@@ -21,7 +21,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -188,7 +190,9 @@ func openV1AnswersDB(t *testing.T, dsn string) *store.Store {
 func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	t.Helper()
 	state := v1AnswerState{Keys: apitest.NewDriveKeys(t)}
-	world := testserver.NewDriveRigOn(t, openV1AnswersDB(t, dsn), state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
+	database := openV1AnswersDB(t, dsn)
+	facts.LoadHandWrittenRows(t, database.Pool)
+	world := testserver.NewDriveRigOn(t, database, state.Keys, apitest.V1SampleSize, false, apptest.RegisterModules)
 	apitest.SeedPeople(t, world.Raw, apitest.DrivePerson)
 	state.Machine = world.MintTokensUntil(t, time.Now().Add(30*24*time.Hour))
 	for i := range apitest.V1SampleSize {
@@ -280,7 +284,7 @@ func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
 		count = apitest.V1SampleSize
 	}
 	for j := range count {
-		w.As(t, "alice", http.MethodPost, "/api/v1/deploys", map[string]string{
+		w.As(t, "alice", http.MethodPost, "/api/v2/deploys", map[string]string{
 			"repo": name, "program": fmt.Sprintf("program-%02d", j), "commit": commit,
 		}, http.StatusCreated)
 	}
@@ -338,8 +342,9 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 	personal := &apitest.DismissedScaleShape{Database: w.Raw, Issue: values["issue"]}
 	apitest.DismissedScaleCommentPairs(t, personal, "Comparison personal", v1CorpusSize, 2)
 	apitest.DismissedScaleMessagePairs(t, personal, "Comparison direct", v1CorpusSize, 2)
+	facts.ExecItems(t, w.Raw.Pool, `update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where issue_key = $2 and body like 'Comparison personal root %'`,
+		apitest.DrivePerson, values["issue"])
 	for _, statement := range []string{
-		`update comments set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where issue_key = $2 and body like 'Comparison personal root %'`,
 		`update user_threads set login = $1 where thread_id in (select id from comments where issue_key = $2 and body like 'Comparison personal root %')`,
 		`update messages set author = jsonb_set(author, '{id}', to_jsonb($1::text)) where body like 'Comparison direct ask %'`,
 	} {
@@ -404,15 +409,12 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {"wait": "test hook wait"},
 	"/api/v1/agents/pods":                                    {"id": "the drive session whose pod is read"},
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
-	"/api/v1/projects/{key}/legion/observations":             {"from": "window start", "to": "window end"},
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
 	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
-	"/api/v1/ci-verification":                                {"number": "pull request of the stamp", "sha": "head the stamp names"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
 }
 
 var v1AnswerLeftOut = map[string]string{
-	"/api/v1/me/push":                     "a browser row: its drive's status is the browser gate's refusal of tokens, and the dump does not model what the gate answers a header identity, or a token that sends as_of",
 	"/api/v1/request-keys/{key}/received": "its {key} is an Idempotency-Key, not a seeded object, so the dump cannot select it; the drive names a literal key",
 }
 
@@ -482,8 +484,7 @@ func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerS
 			}
 		}
 	}
-	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
-		pattern == "/api/v1/definitions/{id}/stream" ||
+	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" ||
 		query.Get("approver") == "me" || query.Get("assignee") == "me"
 	if caller {
 		selectors = append(selectors, "person")
@@ -594,7 +595,7 @@ func dumpV1Row(t *testing.T, world *testserver.DriveWorld, state v1AnswerState, 
 						response := world.Rig.Serve(request)
 						checkV1AnswerStatus(t, route, drive, credential, path, cut, response)
 						if route.Pattern == "/api/v1/deploys" && !cut && !trees && response.Code == http.StatusOK {
-							got := apitest.DecodeBody[api.DeploysResponseForTest](t, response)
+							got := apitest.DecodeBody[delivery.DeploysResponseForTest](t, response)
 							if got.Repo != request.URL.Query().Get("repo") || len(got.Deploys) == 0 {
 								t.Errorf("%s %s: answer has repo %q and %d deploys", row, path, got.Repo, len(got.Deploys))
 							}

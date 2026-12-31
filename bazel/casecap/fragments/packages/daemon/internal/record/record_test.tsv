@@ -457,7 +457,6 @@
 ["TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn"]	300
 ["TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry"]	300
 ["TestStateEventsTakeTheirSequenceInCommitOrder"]	300
-["TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect"]	300
 ["TestStepStandsReadsTheJoinedStepsStandingAndReport"]	300
 ["TestStepWorkerOfRunningKeepsItsOwnRowsClaim"]	300
 ["TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows"]	300

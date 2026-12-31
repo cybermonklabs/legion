@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -139,9 +140,7 @@ func (f *AnswersFixture) Direct(t *testing.T, session string, body map[string]an
 
 func (f *AnswersFixture) Route(t *testing.T, route string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{"route": route}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("route %s to %s: status=%d body=%s", f.Issue, route, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, f.Handler, f.Issue, map[string]any{"route": route}, "alice")
 }
 
 func (f *AnswersFixture) Follow(t *testing.T, method, askID, session string) {
@@ -289,7 +288,7 @@ func (f *AnswersFixture) ListInBoth(t *testing.T, session string) displaymodel.S
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s answers on /api/v2: status=%d body=%s", session, response.Code, response.Body.String())
 	}
-	paged := apitest.DecodeBody[api.SessionAnswersV2ForTest](t, response)
+	paged := apitest.DecodeBody[conversations.SessionAnswersV2ForTest](t, response)
 	v1Items, err := json.Marshal(listed.Items)
 	if err != nil {
 		t.Fatalf("encode %s's /api/v1 items: %v", session, err)
