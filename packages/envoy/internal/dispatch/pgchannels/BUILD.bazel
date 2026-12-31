@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "pgchannels_test",
+    size = "small",
     srcs = [
         "calls_test.go",
         "channels_test.go",
