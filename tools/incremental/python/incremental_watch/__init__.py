@@ -108,6 +108,7 @@ from __future__ import annotations
 
 from incremental_watch._explain import explain
 from incremental_watch._hooks import quiet
+from incremental_watch._abilities import ABILITIES
 from incremental_watch._library import NO_LIBRARY, NOT_STARTED
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
@@ -132,6 +133,7 @@ from incremental_watch._stage import (
 )
 
 __all__ = [
+    "ABILITIES",
     "NO_LIBRARY",
     "NOT_STARTED",
     "Record",

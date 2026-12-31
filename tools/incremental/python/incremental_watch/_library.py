@@ -35,6 +35,10 @@ NO_LIBRARY = "there is no library here that could hear it"
 DEAF = "nobody hears what C code and programs use here: {}"
 """In the text of each stage of a process that has no library, though the host gave one."""
 NOT_CONNECTED = "the calls of this Python to the C library cannot be led to another library"
+BY_NAME = (
+    "nobody hears a function of the C library here that is asked for by its name, as `ctypes` does:"
+    " it can have read files"
+)
 NOT_STARTED = "it did not start, and nobody knows what that depends on"
 """In the text about a program that did not start for another cause than what is at its path, who may
 run that and what it names to run it. What the stage makes of that counts for no other run."""
@@ -69,7 +73,11 @@ class Library:
         self._told: Places | None = None
         self._looks = held.watch_looks
         self._looks.argtypes, self._looks.restype = [], ctypes.c_uint64
+        self._is_ours = held.watch_is_ours
+        self._is_ours.argtypes, self._is_ours.restype = [ctypes.c_void_p], ctypes.c_int
         self._is_connected = False
+        self.hears_names = False
+        """Whether who asks for a function of the C library by its name gets one that is heard."""
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
         self._look = told_look(held)
@@ -90,11 +98,14 @@ class Library:
             again = self._begin(os.fsencode(notes))
             if not again:
                 told.is_listening, told.look = True, self._look[0]
+                if place not in _knows_mapped:  # this process has them mapped now, and nobody else
+                    _knows_mapped[place] = _has_no_lease(notes) is True
                 if not self._is_connected and not self._hears_python():
                     self.end()
                     os.unlink(notes)
                     raise OSError(NOT_CONNECTED)
-                self._is_connected = True
+                if not self._is_connected:
+                    self._is_connected, self.hears_names = True, self._hears_a_name()
                 return notes
             error = error or again
         raise OSError(error, os.strerror(error), directory)
@@ -105,6 +116,12 @@ class Library:
         before = self._looks()
         there(_LINKS)
         return self._looks() != before
+
+    def _hears_a_name(self) -> bool:
+        import ctypes
+
+        found = ctypes.cast(ctypes.CDLL(None)["open"], ctypes.c_void_p)
+        return bool(self._is_ours(found))
 
     def end(self) -> None:
         self._end()
@@ -199,7 +216,7 @@ class Notes:
         is_shared = _is_shared(self.path)
         end = 0 if is_shared is False else _next_turn(self.path)
         found, torn, lost = _read(self.path, self._at)
-        self._has_others |= any(kind in "PXSC" for kind, _ in found)
+        self._has_others |= any(kind in "PXSCk" for kind, _ in found)
         self.goes_on = self._has_others if is_shared is None else is_shared
         said = lost - self._lost + len(torn)
         # One that is not whole yet comes with the next ones, unless its writer was killed.
@@ -211,9 +228,23 @@ class Notes:
         return found, said
 
 
+_knows_mapped = dict[str, bool]()
+"""By directory, whether the kernel says there that somebody has a file mapped who closed it. On an
+overlay it does not: what is mapped there is the file below."""
+
+
 def _is_shared(notes: str) -> bool | None:
     """Whether another process has them mapped, one that was only forked too. None: not known."""
-    file = os.open(notes, os.O_RDONLY | os.O_CLOEXEC)
+    answer = _has_no_lease(notes)
+    return answer if answer or _knows_mapped.get(os.path.dirname(notes)) else None
+
+
+def _has_no_lease(notes: str) -> bool | None:
+    """Whether the kernel refuses a lease because somebody has the file. None: it gives none here."""
+    try:
+        file = os.open(notes, os.O_RDONLY | os.O_CLOEXEC)
+    except OSError:
+        return None
     try:
         # The kernel gives this lease only where nobody has the file open or mapped to write. Who
         # opens it before the lease is given back makes a signal, and the usual one ends a process.

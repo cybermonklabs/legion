@@ -650,6 +650,43 @@ def test_a_python_whose_calls_cannot_be_led_to_the_library_says_so(
     assert list(scratch.iterdir()) == []
 
 
+LOADED = {
+    "ctypes, of the process": "import ctypes; os.close(ctypes.CDLL(None).open(b'words.txt', 0))",
+    "ctypes, of the C library": "import ctypes; os.close(ctypes.CDLL('libc.so.6').open(b'words.txt', 0))",
+    "ctypes, a library of one's own": "import ctypes; ctypes.CDLL('./mine.so').reads(b'words.txt')",
+    "one that was there before": "earlier.reads(b'words.txt')",
+}
+MINE = """
+import pathlib, subprocess
+pathlib.Path("mine.c").write_text('''
+#include <fcntl.h>
+#include <unistd.h>
+void reads(const char *name) { close(open(name, O_RDONLY)); }
+''')
+subprocess.run(["cc", "-shared", "-fPIC", "-o", "mine.so", "mine.c"], check=True)
+subprocess.run(["cp", "mine.so", "earlier.so"], check=True)
+"""
+
+
+@pytest.mark.parametrize("way", LOADED)
+def test_a_file_that_a_loaded_library_reads_is_in_the_record(
+    way: str, root: pathlib.Path, library: str
+) -> None:
+    imports = "import ctypes; earlier = ctypes.CDLL('./earlier.so')"
+    record = record_of(Case("", LOADED[way], [], MINE, imports), root, library)
+    assert "words.txt" in record["files"]
+    assert record["unheard"] == []
+
+
+@pytest.mark.parametrize("hears", [True, False])
+def test_where_a_function_that_is_asked_for_by_its_name_is_not_heard_each_stage_says_so(
+    hears: bool, root: pathlib.Path, library: str
+) -> None:
+    says = "from incremental_watch import _library; _library.Library._is_ours = property(lambda self: lambda function: 0, lambda *_: None)"
+    record = record_of(Case("", "1", [], imports="" if hears else says), root, library)
+    assert record["unheard"] == ([] if hears else [_library.BY_NAME])
+
+
 def _places_of(root: pathlib.Path) -> object:
     from incremental_watch import _places
 

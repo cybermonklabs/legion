@@ -173,7 +173,7 @@ struct notes {
     int64_t began;
     _Atomic uint64_t turn;
 };
-static const char MAGIC[8] = "WATCH\0\0\1";
+static const char MAGIC[8] = {'W', 'A', 'T', 'C', 'H', 0, 0, 1};
 static const char WATCH[] = "INCREMENTAL_WATCH=";
 static const char PRELOAD[] = "LD_PRELOAD=";
 
@@ -3095,21 +3095,13 @@ static struct {
 OUT void watch_note(char kind, const char *text);
 static void (*others_note)(char, const char *);  // of a library like this one that the process had before, or its own
 
-__attribute__((constructor)) static void start(void) {
-    int before = errno;
-    Dl_info info;
-    if (dladdr((void *)start, &info) && info.dli_fname && strlen(info.dli_fname) < sizeof self)
-        self_size = strlen(info.dli_fname), memcpy(self, info.dli_fname, self_size + 1);
-    find_python();
-    others_note = (__typeof__(others_note))dlsym(RTLD_DEFAULT, "watch_note");
-    if (others_note == watch_note && dl_iterate_phdr(comes_first, NULL) == 2) came_late = 1;
-    for (struct real *real = __start_reals; real < __stop_reals; real++) next_of(real);
-    has_asked = 1;
+// Takes from the environment what tells of this library, and connects the notes of the stage that the program belongs to.
+static void connect_notes(void) {
     char **env = environ, **watch = NULL, **preload = NULL;
     for (size_t i = 0; env && env[i]; i++)
         if (!strncmp(env[i], WATCH, sizeof WATCH - 1)) watch = &env[i];
         else if (!strncmp(env[i], PRELOAD, sizeof PRELOAD - 1)) preload = &env[i];
-    if (!watch) return (void)(errno = before);
+    if (!watch) return;
     const char *notes = *watch + sizeof WATCH - 1;
     char *value = preload ? *preload + sizeof PRELOAD - 1 : NULL;
     int ours = value && self_size && !strncmp(value, self, self_size) && (value[self_size] == ':' || !value[self_size]);
@@ -3119,22 +3111,30 @@ __attribute__((constructor)) static void start(void) {
     for (size_t i = 0; env[i]; i++)
         if (&env[i] != gone[0] && &env[i] != gone[1]) env[to++] = env[i];
     env[to] = NULL;
-    if (*notes && attach(notes, &handed.place, sizeof handed.room)) {
-        if (memcmp(handed.place.notes->magic, MAGIC, 8)) {
-            K2(SYS_munmap, handed.place.notes, handed.place.length);
-        } else {
-            atomic_store(&here, &handed.place);
-            char line[48];
-            size_t n = decimal(line, K0(SYS_getpid));
-            line[n++] = ' ';
-            n += decimal(line + n, K0(SYS_getppid));
-            put('P', &(struct part){line, n}, 1);
-            const char *program = (const char *)getauxval(AT_EXECFN);
-            if (program) note_at('r', 0, AT_FDCWD, program, NULL);
-            look_at_libraries(IF_NEW);
-            hook_python(0);
-        }
-    }
+    if (!*notes || !attach(notes, &handed.place, sizeof handed.room)) return;
+    if (memcmp(handed.place.notes->magic, MAGIC, 8)) return (void)K2(SYS_munmap, handed.place.notes, handed.place.length);
+    atomic_store(&here, &handed.place);
+    char line[48];
+    size_t n = decimal(line, K0(SYS_getpid));
+    line[n++] = ' ';
+    n += decimal(line + n, K0(SYS_getppid));
+    put('P', &(struct part){line, n}, 1);
+    const char *program = (const char *)getauxval(AT_EXECFN);
+    if (program) note_at('r', 0, AT_FDCWD, program, NULL);
+}
+
+__attribute__((constructor)) static void start(void) {
+    int before = errno;
+    Dl_info info;
+    if (dladdr((void *)start, &info) && info.dli_fname && strlen(info.dli_fname) < sizeof self)
+        self_size = strlen(info.dli_fname), memcpy(self, info.dli_fname, self_size + 1);
+    connect_notes();  // first: a dlsym of another library can read a file as it is asked
+    find_python();
+    others_note = (__typeof__(others_note))dlsym(RTLD_DEFAULT, "watch_note");
+    if (others_note == watch_note && dl_iterate_phdr(comes_first, NULL) == 2) came_late = 1;
+    for (struct real *real = __start_reals; real < __stop_reals; real++) next_of(real);
+    has_asked = 1;
+    if (atomic_load(&here)) look_at_libraries(IF_NEW), hook_python(0);
     errno = before;
 }
 
@@ -3439,6 +3439,13 @@ static const struct stand_in *stand_in_named(const char *name) {
     return NULL;
 }
 
+/// Whether this is a function of this library: else nobody hears who asked for it by its name.
+OUT int watch_is_ours(const void *function) {
+    for (int i = 0; i < STAND_INS; i++)
+        if (stand_ins[i].ours == function) return 1;
+    return 0;
+}
+
 // Whoever loaded a library by its name alone asks for its functions next.
 __attribute__((used)) void *stand_in_for(const char *name) {
     if (atomic_load_explicit(&is_due, memory_order_relaxed)) look_at_libraries(IF_NEW);
@@ -3560,11 +3567,15 @@ static int put_in_tables(const struct dl_phdr_info *info, struct library *librar
         const ElfW(Rela) *r = (const void *)parts[part].table, *end = (const void *)(parts[part].table + parts[part].size);
         for (r += parts[part].skip; r < end; r++) {
             unsigned type = ELF64_R_TYPE(r->r_info), symbol = ELF64_R_SYM(r->r_info);
-            if (!symbol || (type != R_X86_64_JUMP_SLOT && type != R_X86_64_GLOB_DAT && type != R_X86_64_64) || r->r_addend) continue;
+            if (!symbol) continue;
             const ElfW(Sym) *s = (const ElfW(Sym) *)symtab + symbol;
             if (s->st_shndx != SHN_UNDEF) continue;
             const struct stand_in *one = stand_in_named((const char *)strtab + s->st_name);
             if (!one) continue;
+            if ((type != R_X86_64_JUMP_SLOT && type != R_X86_64_GLOB_DAT && type != R_X86_64_64) || r->r_addend) {
+                is_deaf = 1;  // it gets there in another way than by the address in one place
+                continue;
+            }
             uintptr_t slot = info->dlpi_addr + r->r_offset;
             void *ours = ours_for(one, version_needed(strtab, versym, verneed, symbol));
             if (*(void **)slot != ours && !writable(info, r->r_offset, relro, relro_end)) {

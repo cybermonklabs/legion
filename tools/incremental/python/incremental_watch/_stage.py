@@ -1069,6 +1069,9 @@ def _settle() -> Seen | None:
             for unheard in filter(None, (deaf, _c_code.unheard())):
                 seen.unheard[unheard] = None
                 seen.of_process.add(unheard)
+        elif _held is not None and not _held.hears_names:
+            seen.unheard[_library.BY_NAME] = None
+            seen.of_process.add(_library.BY_NAME)
     _notes = None
     return seen
 

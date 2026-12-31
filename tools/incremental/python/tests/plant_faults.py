@@ -668,6 +668,31 @@ FAULTS = {
         '    int is_other = dlsym(RTLD_DEFAULT, "watch_note") && others_note != watch_note;\n',
         "comes_after_the_first_look",
     ),
+    "the notes are connected after the look-ups": (
+        "    connect_notes();  // first: a dlsym of another library can read a file as it is asked\n"
+        "    find_python();\n"
+        '    others_note = (__typeof__(others_note))dlsym(RTLD_DEFAULT, "watch_note");\n'
+        "    if (others_note == watch_note && dl_iterate_phdr(comes_first, NULL) == 2) came_late = 1;\n"
+        "    for (struct real *real = __start_reals; real < __stop_reals; real++) next_of(real);\n"
+        "    has_asked = 1;\n",
+        "    find_python();\n"
+        '    others_note = (__typeof__(others_note))dlsym(RTLD_DEFAULT, "watch_note");\n'
+        "    if (others_note == watch_note && dl_iterate_phdr(comes_first, NULL) == 2) came_late = 1;\n"
+        "    for (struct real *real = __start_reals; real < __stop_reals; real++) next_of(real);\n"
+        "    has_asked = 1;\n"
+        "    connect_notes();\n",
+        "dlsym_opens",
+    ),
+    "what gets to a function in another way is passed over": (
+        "                is_deaf = 1;  // it gets there in another way than by the address in one place\n",
+        "",
+        "in_another_way",
+    ),
+    "what is asked for by its name is the C library's": (
+        '{"dlsym", (void *)watch_dlsym}, ',
+        "",
+        "asked_for_by_its_name or loaded_library_reads",
+    ),
     "a library that came late goes past who stands before the C library": (
         "came_late = 1;",
         "came_late = 0;",
@@ -681,7 +706,7 @@ FAULTS = {
     "the entry of a program that leads to a library counts as the function": (
         "ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_shndx != SHN_UNDEF &&",
         "ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_value &&",
-        "waits_for_who_loads",
+        "has_an_entry_of_the_program",
     ),
     "the compiler leaves gaps between the real functions": (
         ", aligned(__alignof__(struct real))",

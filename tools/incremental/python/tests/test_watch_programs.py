@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -17,7 +18,7 @@ import textwrap
 import threading
 import time
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any, cast
 
 import pytest
@@ -73,13 +74,19 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 def do(
-    root: pathlib.Path, library: str, *stages: str, before: str = "", **variables: str
+    root: pathlib.Path,
+    library: str,
+    *stages: str,
+    before: str = "",
+    inside: Sequence[str] = (),
+    **variables: str,
 ) -> tuple[list[watch.Record], list[list[str]]]:
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
     given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"} | variables
     texts = json.dumps([textwrap.dedent(stage) for stage in stages])
     done = subprocess.run(
         [
+            *inside,
             sys.executable,
             "-c",
             WORKER,
@@ -1239,18 +1246,37 @@ HELPERS = {
 def tool(root: pathlib.Path) -> Callable[..., list[watch.Record]]:
     for name in ("words.txt", "notes/one.txt"):
         (root / name).write_text(name + "\n")
-    return lambda library, *texts, before="": do(
+    return lambda library, *texts, before="", inside=(): do(
         root,
         library,
         *texts,
+        inside=inside,
         before=f"import types; sys.modules['tool'] = tool = types.ModuleType('tool'); exec({TOOL!r}, vars(tool))\n"
         + textwrap.dedent(before),
     )[0]
 
 
+OVERLAY = """
+mkdir layers scratch && mount -t tmpfs none layers && mkdir layers/lower layers/upper layers/work &&
+mount -t overlay none -o lowerdir=layers/lower,upperdir=layers/upper,workdir=layers/work scratch && cd "$0" && exec "$@"
+"""
+
+
+@pytest.fixture(params=["this disk", "an overlay"])
+def scratch_on(request: pytest.FixtureRequest, root: pathlib.Path) -> list[str]:
+    """The words before a command that give it the scratch directory there."""
+    if request.param == "this disk":
+        return []
+    words = ["unshare", "-Urm", "sh", "-c", f"cd {shlex.quote(str(root.parent))} && {OVERLAY}", str(root)]
+    if subprocess.run([*words, "true"], capture_output=True).returncode:
+        pytest.skip("no user namespace here to mount an overlay in")
+    shutil.rmtree(root.parent / "layers"), shutil.rmtree(root.parent / "scratch")
+    return words
+
+
 @pytest.mark.parametrize("line", HELPERS.values(), ids=HELPERS)
 def test_what_a_process_that_an_earlier_stage_left_reads_counts_for_the_stage_that_asks_it(
-    library: str, line: str, tool: Callable[..., list[watch.Record]]
+    library: str, line: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
 ) -> None:
     ask = "import tool; assert tool.ask({0!r}) == {0!r}"
     first, second, third, last = tool(
@@ -1260,6 +1286,7 @@ def test_what_a_process_that_an_earlier_stage_left_reads_counts_for_the_stage_th
         ask.format("words.txt"),
         ask.format("notes/one.txt"),
         "1",
+        inside=scratch_on,
     )
     assert (first["files"], second["files"]) == (["notes/one.txt"], ["words.txt"])
     assert "notes/one.txt" in third["files"], (
@@ -1292,7 +1319,7 @@ def test_what_a_process_reads_between_two_stages_counts_for_the_next_one(
 
 @pytest.mark.parametrize("way", ["as a child", "left behind"])
 def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
-    library: str, way: str, tool: Callable[..., list[watch.Record]]
+    library: str, way: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
 ) -> None:
     forks = f"""
     import os, tool
@@ -1308,7 +1335,7 @@ def test_what_a_forked_process_reads_after_its_stage_counts_for_the_next_one(
     tool.helper = ask, answered
     """
     asks = "import os, tool; os.write(tool.helper[0], b'x'); assert os.read(tool.helper[1], 99) == b'words.txt\\n'"
-    first, second = tool(library, forks, asks)
+    first, second = tool(library, forks, asks, inside=scratch_on)
     assert (first["files"], second["files"]) == ([], ["words.txt"])
     assert second["missed"] == []
 

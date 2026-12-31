@@ -93,6 +93,20 @@ def test_where_the_kernel_does_not_say_who_has_the_notes_they_stay_for_a_stage_w
     assert (kept.goes_on, path.exists()) == (stays, stays)
 
 
+@pytest.mark.parametrize(("line", "stays"), [("r/a", False), ("P7 8", True), ("k1", True)])
+def test_a_kernel_that_knew_of_nobody_as_this_process_had_them_is_not_believed(
+    line: str, stays: bool, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On an overlay it gives the lease to whoever asks."""
+    monkeypatch.setattr(_library.fcntl, "fcntl", lambda *given: 0)
+    monkeypatch.setitem(_library._knows_mapped, str(tmp_path), False)
+    path = tmp_path / "notes"
+    path.write_bytes(whole_file([line]))
+    kept = _library.Notes(str(path))
+    kept.read()
+    assert (kept.goes_on, path.exists()) == (stays, stays)
+
+
 def test_a_note_whose_writer_was_killed_before_it_counted_is_lost(tmp_path: pathlib.Path) -> None:
     """A writer takes the place of its note first, and then says that there is one more."""
     whole, half = notes(["r/a"]), notes(["r/a", None])

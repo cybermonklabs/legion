@@ -1876,6 +1876,17 @@ lib.watch_end()
 
 
 @uses("watch_begin", "dlopen")
+def test_a_library_that_gets_to_a_function_in_another_way_is_said(library: str, tmp_path: pathlib.Path):
+    """Not by the address in one place that the loader fills: here by one a little further on."""
+    source = tmp_path / "own.c"
+    source.write_text("#include <fcntl.h>\nchar *volatile near = (char *)open + 4;\n")
+    compile_c(tmp_path / "own.so", "-shared", "-fPIC", source)
+    (notes, _), _ = host(library, tmp_path, "ctypes.CDLL('./own.so')", itself=True)
+    said = [text.replace("/./", "/") for kind, text in notes if kind == "U"]
+    assert said == [f"{tmp_path}/own.so: its table of functions can't be changed"]
+
+
+@uses("watch_begin", "dlopen")
 def test_a_library_whose_table_cannot_be_opened_to_a_change_is_said(
     library: str, tmp_path: pathlib.Path
 ):
@@ -1915,7 +1926,7 @@ void may_wait(void) {
 }
 /* As the C library loads the libraries that it needs itself: nobody hears that. */
 void begins_unheard(const char *name, int how) {
-    void *(*real)(const char *, int) = dlvsym(dlopen("libc.so.6", RTLD_LAZY), "dlopen", "GLIBC_2.34");
+    void *(*real)(const char *, int) = dlvsym(RTLD_DEFAULT, "dlopen", "GLIBC_2.34");
     loaded = real(name, how);
 }
 static int asks(struct dl_phdr_info *info, size_t size, void *state) {
@@ -2164,7 +2175,13 @@ int early(void) __attribute__((ifunc("chosen")));
 """
 WAITS = {
     "before": ("int reads(const char *n) { return early() ? open(n, O_RDONLY) : 0; }", "now"),
-    "after": ("int reads(const char *n) { int fd = open(n, O_RDONLY); return fd * early(); }", "now"),
+    "after": (
+        """
+        int open(const char *, int, ...) __attribute__((noplt));
+        int reads(const char *n) { int fd = open(n, O_RDONLY); return fd * early(); }
+        """,
+        "now",
+    ),
     "later": (
         """
         int (*volatile kept)(void) = early;
@@ -2240,8 +2257,7 @@ def test_the_end_of_a_stage_waits_for_no_library_that_does_not_end(
 @pytest.mark.parametrize(
     "when, begins, writes",
     [
-        *((when, "begins", True) for when in WAITS),
-        ("before", "begins_unheard", True),
+        *((when, begins, True) for when in WAITS for begins in ("begins", "begins_unheard")),
         *((when, "begins", False) for when in ("before", "after")),
     ],
 )
@@ -2249,8 +2265,11 @@ def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
     when: str, begins: str, writes: bool, library: str, loads: str, tmp_path: pathlib.Path
 ):
     """A stage ends while the loader fills its table, and one begins that uses it. `ctypes` asks the loader where a function
-    is at its first use, and the loader is busy then."""
+    is at its first use, and the loader is busy then. Unheard, it is the first library that the process gets."""
     library_of_a_thread(tmp_path, *WAITS[when])
+    first_ones = {}
+    if begins == "begins_unheard":
+        loads, first_ones = "loads = ctypes.CDLL(None)", {"LD_PRELOAD": str(tmp_path / "loads.so")}
     if not writes:
         (tmp_path / "refuses.py").write_text(NO_WRITES.format(number=WRITES))
     stage = f"""
@@ -2269,7 +2288,8 @@ def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
         thread.join()
         print(loads.uses(b"of-half"))
         """
-    (first, _), said = host(library, tmp_path, stage, itself=True, LD_LIBRARY_PATH=str(tmp_path))
+    variables = first_ones | {"LD_LIBRARY_PATH": str(tmp_path)}
+    (first, _), said = host(library, tmp_path, stage, itself=True, **variables)
     assert said == "True\n-1\n"
     assert f"{tmp_path}/libhalf.so" in " ".join(text for kind, text in first if kind == "U")
     notes, lost = read(tmp_path / "second.notes")
@@ -2421,6 +2441,35 @@ def test_an_import_of_a_started_python_waits_for_nobody_who_loads_a_library(
     code = WHILE_ONE_LOADS.format(first="", then="import own_module")
     found = stage.run(sys.executable, "-c", code, cwd=tmp_path, env=never)
     assert found.stdout == "there\nTrue\n"
+
+
+BY_ITS_ENTRY = """
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdio.h>
+int main(int n, char **given) {
+    int (*volatile opens)(const char *, int, ...) = open;
+    void *watch = dlopen(given[1], RTLD_NOW);
+    int (*begins)(const char *) = (int (*)(const char *))dlsym(watch, "watch_begin");
+    int failed = begins("host.notes"), file = opens("words.txt", O_RDONLY);
+    ((void (*)(void))dlsym(watch, "watch_end"))();
+    return printf("%d %d\\n", failed, file > 2) < 0;
+}
+"""
+
+
+@pytest.mark.skipif(platform.machine() != "x86_64", reason="its linker makes no such entry")
+def test_a_program_in_which_a_function_has_an_entry_of_the_program_gets_the_function(
+    library: str, tmp_path: pathlib.Path
+):
+    """The linker makes one where the program takes the address, and it leads to what is in the table: to ours."""
+    source = tmp_path / "entry.c"
+    source.write_text(BY_ITS_ENTRY)
+    compile_c(tmp_path / "entry", "-fno-pie", "-no-pie", source, "-ldl")
+    (tmp_path / "words.txt").write_text("words")
+    ran = subprocess.run([tmp_path / "entry", library], cwd=tmp_path, capture_output=True, text=True)
+    assert (ran.returncode, ran.stdout) == (0, "0 1\n")
+    assert ("r", str(tmp_path / "words.txt")) in read(str(tmp_path / "host.notes"))[0]
 
 
 IN_FRONT = """
