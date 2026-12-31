@@ -3,12 +3,12 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/no-call
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -106,8 +106,6 @@
+@@ -85,8 +85,6 @@
  	for _, c := range in.CatchupStorageCalls {
  		target, ok := targets[c.Target]
  		switch {
 -		case c.Call == "":
 -			return fmt.Errorf("natslayout: a catch-up storage row of %s names no call", c.Target)
  		case !ok:
- 			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores and durables", c.Call, c.Target)
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s targets %q, which is none of catch-up's stores", c.Call, c.Target)
  		case c.Response != topology.ResponseSingleton && c.Response != topology.ResponseStream:

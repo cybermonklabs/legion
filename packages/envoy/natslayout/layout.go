@@ -206,9 +206,8 @@ type ContextService struct {
 	Response       Response
 }
 
-// CatchupStorageCall is one call of catch-up's storage grant: Call, the subject of a request or a
-// stored publish; Target, the store it names (a bucket by its stream, KV_<bucket>) or the durable
-// it names, by its name; and the Response its answer takes.
+// CatchupStorageCall names the store for one request or stored publish. Target is its stream name,
+// including KV_<bucket> for a bucket; Response specifies how its answer crosses accounts.
 type CatchupStorageCall struct {
 	Call, Target string
 	Response     topology.ResponseType

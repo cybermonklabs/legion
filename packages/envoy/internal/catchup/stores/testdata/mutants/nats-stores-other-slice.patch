@@ -1,0 +1,9 @@
+# nats-stores-other-slice: the session's row is read from the next slice.
+# package: ./internal/catchup/stores/
+# must fail: TestFanoutReadsUseTheirCanonicalKeysAndKeepBothPositions/newest_4_a
+--- a/packages/envoy/internal/catchup/stores/fanout.go
++++ b/packages/envoy/internal/catchup/stores/fanout.go
+@@ -29,2 +29,2 @@
+-	key, err := native.FanoutRowKey(topology.FanoutSliceOf(session), session)
++	key, err := native.FanoutRowKey((topology.FanoutSliceOf(session)+1)%native.FanoutSlices, session)
+ 	return readFanoutValue(ctx, s, key, err, native.DecodeFanoutRow)
