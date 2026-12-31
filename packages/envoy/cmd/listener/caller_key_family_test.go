@@ -85,7 +85,7 @@ func TestCallerKeyAndTheDaemonsKeyFamily(t *testing.T) {
 				role, holder := callerKeyName(), callerKeyName()
 				claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, role, nil)
 				frame := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "envoy.role.forward."+key)
-				frame.PayloadSummary = "daemon notice"
+				frame.Payload = ""
 				base := frame.DedupeKey
 				if strings.HasPrefix(key, "legion-outbox:") {
 					sum := sha256.Sum256([]byte(strconv.Itoa(len(frame.PayloadSummary)) + ":" + frame.PayloadSummary + frame.Payload))
