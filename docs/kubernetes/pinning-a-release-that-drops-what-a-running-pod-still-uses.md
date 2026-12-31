@@ -364,7 +364,7 @@ every row it finds takes the default, false, which the sweep derives again.
 The same mark keeps a root that the answer's own admission pass promoted past `admitted` in the sweep's reach until its architect's claim is given that entry, so a start of the resume that reaches no claim is written again.
 The release that adds the contract entry 20261125181104 replaces that mark with `phases.entry_awaiting`, the wait the resume answered, from which the sweep renders the entry's task again when it sends it, and drops `phases.entry_verbatim` (store migration 20261118073048_phase_entry_awaiting, under contract entry 20261125181104 below).
 
-To roll a release at contract 146 back to contract 87, run the ways back that [The ways back a rollback runs](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) prints, in that order, with every daemon of the database stopped.
+To roll a release at contract 146 back to contract 87, run the ways back, with every daemon of the database stopped.
 Before them, take the non-SQL steps of every release the rollback crosses, including removing keys an earlier loader refuses and draining work that requires a running daemon.
 Contract 144, cybermonklabs/legion#4021, is the release just before this one, and its own section, rolling back below the release that guards an issue pod's memory, gives its way back: take `runtime.kubernetes.memory_guard` out of `legion.yaml` before the earlier image is pinned, since a release before it refuses the key by name, and run no SQL.
 It adds no store migration, and the note its guard sends is a `role_message` outbox row, a kind a release before it already decodes.
@@ -605,7 +605,7 @@ First, while this release still runs, take the steps each crossed release asks f
 Where the rollback crosses the release that keeps no saved workspace, drain its outbox before the four reads below, and read that drain count inside their loop too.
 Then run the four reads of the first item below until none returns a row, which leaves this release's daemon stopped.
 Each restart in that loop can queue rows again, so no way back runs before the loop ends.
-Stop every other daemon of the database, then run the ways back [the command prints](the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs), in that order, including this release's own ways back.
+Stop every other daemon of the database, then run the ways back, including this release's own ways back.
 Take the supplemental steps of each crossed release's rollback page too, such as deleting hook prompts whose move the earlier release refuses and clearing controller publication's binding.
 Make `legion.yaml` one the earlier image takes, as the keys below say, and re-pin that image last for every daemon of the database.
 A rollback past the controller memory guard also takes `controller_pod` out of `legion.yaml`; a microVM controller pod returns to gVisor at that image's first launch that replaces it ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).
