@@ -362,11 +362,10 @@ class CheckinRead {
       dispatchOrigin: this.input.dispatchOrigin,
       credits: merges && current,
       prerequisites: current,
-      searched:
-        current &&
-        pulls.state === "current" &&
-        pulls.completeFrom === null &&
-        this.selection.receipt.scope.kind !== "experiments",
+      // Whether every source of the open pull requests is ready. It no longer follows the open pull
+      // request claim, which is "partial" on every read while no record proves the Dispatch rows
+      // complete. An experiment scope never gets here: its merged figure is unknown, so it stops above.
+      searched: current && pulls.state === "current" && pulls.completeFrom === null,
       production: merges,
       buildObservation: this.input.buildObservation,
     });
