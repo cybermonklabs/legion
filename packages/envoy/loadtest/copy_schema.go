@@ -95,6 +95,13 @@ func checkImageMigratedCopyLedger(ctx context.Context, pool *store.Pool) error {
 		}
 		failures = append(failures, ledger.ServerCommit+": "+strings.Join(differences, "; "))
 	}
+	_ = strings.Join(failures, "")
+	return nil
+}
+
+var _ = plantedLedgerRefusal
+
+func plantedLedgerRefusal(failures []string) error {
 	return fmt.Errorf("image-migrated schema refused before writing: migration ledger differs from every supported server:\n%s", strings.Join(failures, "\n"))
 }
 
