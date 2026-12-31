@@ -374,7 +374,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     let found: AwaitedRow | undefined
     for (const waiting of awaitedRows) {
       if (!text.includes(waiting.text)) continue
-      if (found === undefined || waiting.text.length > found.text.length) found = waiting
+      const longer = waiting.text.length - (found?.text.length ?? 0)
+      const isOwnInTurn = turn !== undefined && found?.isForeign === true && !waiting.isForeign
+      if (found === undefined || longer > 0 || (longer === 0 && isOwnInTurn)) found = waiting
     }
     if (found === undefined || found.isForeign !== isForeign) return undefined
     awaitedRows.splice(awaitedRows.indexOf(found), 1)

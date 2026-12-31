@@ -62,6 +62,19 @@ const WITHOUT_RECORD: Start = {
   before: ["a message comes", "a turn begins"],
 }
 
+const AFTER_ANSWER: Start = {
+  ...NEWEST,
+  name: "a typed turn, a card after its first answer",
+  mail: ["card", "person's message"],
+  before: [
+    "a person presses Enter",
+    "a turn begins",
+    "a step begins",
+    "the model answers",
+    "a message comes",
+  ],
+}
+
 const STARTS: readonly Start[] = [
   IDLE,
   BEHIND_ENTER,
@@ -71,18 +84,7 @@ const STARTS: readonly Start[] = [
     mail: ["card", "person's message", "card"],
   },
   TYPED,
-  {
-    ...NEWEST,
-    name: "a typed turn, a card after its first answer",
-    mail: ["card", "person's message"],
-    before: [
-      "a person presses Enter",
-      "a turn begins",
-      "a step begins",
-      "the model answers",
-      "a message comes",
-    ],
-  },
+  AFTER_ANSWER,
   BY_DIRECT,
   BY_PERSON,
   TAKEN_BACK,
@@ -108,6 +110,22 @@ test.each(STARTS.map((start) => [start.name, start] as const))(
     const { runs, found } = await searchOrders(start, DEPTH, createMessageWriter)
     expect(found).toEqual([])
     expect(runs).toBeGreaterThan(100)
+  },
+)
+
+test.each(["a /clear", "a /resume"] as const)(
+  "a person's message whose old prompt waits over %s and a /resume back has an end",
+  async (leaves) => {
+    const before: Start["before"] = [
+      ...AFTER_ANSWER.before,
+      "a message comes",
+      "the turn ends",
+      leaves,
+      "a /resume back",
+      "a person presses Enter",
+    ]
+    const { found } = await searchOrders({ ...AFTER_ANSWER, before }, 0, createMessageWriter)
+    expect(found).toEqual([])
   },
 )
 

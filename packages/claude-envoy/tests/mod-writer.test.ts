@@ -1036,6 +1036,27 @@ test("a new message that holds the words of one for an ended session keeps its o
   expect(writer.claimForeignRow(words("yes"))).toBe(true)
 })
 
+test("a message that comes again in its own session is read though its old prompt still waits", async () => {
+  const { events, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  const words = [{ type: "text", text: "Ship it." }] as const
+  writer.turnStarted("first")
+  await person("m1", "Ship it.")
+  await writer.turnEnded("first", "answer")
+  writer.sessionEnded()
+  writer.sessionEnded()
+  writer.turnStarted("typed")
+  await person("m1", "Ship it.")
+
+  expect(writer.claimForeignRow(words)).toBe(false)
+  writer.claimRow(words, "row-of-m1")
+  submits[1]?.answer({ text: "Ship it." })
+  await settled()
+  expect(writer.claimForeignRow(words)).toBe(true)
+  writer.stepRequested()
+  writer.stepRequested()
+  expect(readRows(events)).toEqual(["row-of-m1"])
+})
+
 const readRows = (events: readonly ModEvent[]): readonly string[] =>
   events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
 
