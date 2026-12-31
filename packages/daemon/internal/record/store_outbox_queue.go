@@ -236,14 +236,14 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 }
 
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) error {
-	if err := s.dropStatusRows(ctx, tx, dropStatusRowsSQL, issue); err != nil {
+	if err := s.dropStatusRows(ctx, tx, statusRowsSQL, issue); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
 	return nil
 }
 
 func (s *Postgres) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
-	if err := s.dropStatusRows(ctx, tx, dropStatusRowsSQL+" and payload->>'kind' is distinct from $3", issue, string(CloseStatusRow)); err != nil {
+	if err := s.dropStatusRows(ctx, tx, statusRowsSQL+" and payload->>'kind' is distinct from $3", issue, string(CloseStatusRow)); err != nil {
 		return fmt.Errorf("drop the queued status writes of %s beside its close request: %w", issue, err)
 	}
 	return nil
@@ -254,18 +254,19 @@ func (s *Postgres) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue
 	for _, kind := range kinds {
 		named = append(named, string(kind))
 	}
-	if err := s.dropStatusRows(ctx, tx, dropStatusRowsSQL+" and payload->>'kind' = any($3)", issue, named); err != nil {
+	if err := s.dropStatusRows(ctx, tx, statusRowsSQL+" and payload->>'kind' = any($3)", issue, named); err != nil {
 		return fmt.Errorf("drop the queued %v status writes of %s: %w", named, issue, err)
 	}
 	return nil
 }
 
-const dropStatusRowsSQL = "delete from outbox where kind = $1 and issue = $2 and (" + onlyLooksSQL + ") is not true"
+const statusRowsSQL = "kind = $1 and issue = $2 and (" + onlyLooksSQL + ") is not true"
 
-func (s *Postgres) dropStatusRows(ctx context.Context, tx pgx.Tx, statement, issue string, which ...any) error {
-	rows, err := tx.Query(ctx, statement+` returning id, coalesce(payload->>'kind', ''), coalesce(payload->>'reason', ''),
+func (s *Postgres) dropStatusRows(ctx context.Context, tx pgx.Tx, which, issue string, args ...any) error {
+	rows, err := tx.Query(ctx, `with dropped as (select id from outbox where `+which+` order by id for update)
+		delete from outbox where id in (select id from dropped) returning id, coalesce(payload->>'kind', ''), coalesce(payload->>'reason', ''),
 		coalesce((payload->>'closeGeneration')::bigint, 0), next_at, created_at`,
-		append([]any{string(OutboxKindDispatchStatus), issue}, which...)...)
+		append([]any{string(OutboxKindDispatchStatus), issue}, args...)...)
 	if err != nil {
 		return err
 	}

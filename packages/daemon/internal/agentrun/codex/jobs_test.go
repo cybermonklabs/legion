@@ -243,35 +243,65 @@ func TestACommandThatEndsInALaterTurnGivesItsResult(t *testing.T) {
 }
 
 // Before each request, Codex 0.180.0 writes into the conversation what it tells the model of the commands that
-// run on after their first answer, where that changed, and the end of each command when it comes.
+// run on after their first answer, where that changed, and the end of each command when it comes. It names 16 at the
+// most, also ended ones whose output the model did not collect, and counts those that it leaves out.
 func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t *testing.T) {
 	t.Parallel()
 	const (
-		end    = `{"timestamp":"2026-12-30T22:30:40.639Z","ordinal":46,"type":"event_msg","payload":{"type":"item_completed","thread_id":"` + root + `","item":{"type":"CommandExecution","id":"call_1","process_id":"45447","source":"unified_exec_startup","status":"completed","aggregated_output":"MARK42e1\n","exit_code":0}}}`
+		// The command began at 22:30:36.
+		end    = `{"timestamp":"2026-12-30T22:30:40.639Z","ordinal":46,"type":"event_msg","payload":{"type":"item_completed","thread_id":"` + root + `","item":{"type":"CommandExecution","id":"call_1","process_id":"45447","source":"unified_exec_startup","status":"completed","aggregated_output":"MARK42e1\n","exit_code":0},"started_at_ms":1798669836000,"completed_at_ms":1798669840639}}`
+		poll   = `{"timestamp":"2026-12-30T22:30:38.000Z","type":"response_item","payload":{"type":"function_call","name":"write_stdin","arguments":"{\"session_id\":45447,\"chars\":\"\"}","call_id":"call_2"}}`
+		script = `{"timestamp":"2026-12-30T22:30:38.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"const r = await tools.write_stdin({session_id: 45447}); text(r.output);","call_id":"call_2"}}`
 		runsOn = `{"45447":{"session_id":45447,"status":"Running","in_use":false}}`
 		exited = `{"45447":{"status":"Exited"}}`
 	)
 	told := func(full bool, sessions string) string {
 		return `{"timestamp":"2026-12-30T22:30:37.500Z","ordinal":45,"type":"world_state","payload":{"full":` + strconv.FormatBool(full) + `,"state":{"command_sessions":{"sessions":` + sessions + `}}}}`
 	}
+	left := func(count int, sessions string) string {
+		return strings.Replace(told(false, sessions), `"sessions"`, `"omitted":`+strconv.Itoa(count)+`,"sessions"`, 1)
+	}
+	// All tools of a request had their answers at this time.
+	answered := func(at string) string {
+		return `{"timestamp":"2026-12-30T22:30:` + at + `Z","type":"event_msg","payload":{"type":"token_count"}}`
+	}
+	polled := func(kind, at string) string {
+		return `{"timestamp":"2026-12-30T22:30:` + at + `Z","type":"response_item","payload":{"type":"` + kind + `_output","call_id":"call_2","output":""}}`
+	}
+	other := strings.Replace(strings.Replace(poll, "write_stdin", "exec_command", 1), `\"chars\":\"\"`, `\"cmd\":\"ls\"`, 1)
+	runsOnSays := `{"timestamp":"2026-12-30T22:30:41.000Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"Wall time: 1.0 seconds\nProcess running with session ID 45447\n"}}`
 	over := []string{status("idle")}
 	for name, tc := range map[string]struct {
 		rows []string
 		over []string
 		said bool
 	}{
-		"nobody can read the conversation":             {[]string{}, over, true},
-		"during the last request":                      {[]string{told(false, runsOn), end}, over, true},
-		"before a further request":                     {[]string{told(false, runsOn), end, told(false, exited)}, over, false},
-		"the model heard of it before its row":         {[]string{told(false, runsOn), told(false, exited), end}, over, false},
-		"the model collected the output":               {[]string{told(false, runsOn), end, told(false, `{"45447":null}`)}, over, false},
-		"the model waited for it":                      {[]string{end}, over, false},
-		"another one ended before a further request":   {[]string{told(false, runsOn), end, told(false, `{"8032":{"status":"Exited"}}`)}, over, true},
-		"only its use changed before the last request": {[]string{told(false, runsOn), told(false, `{"45447":{"in_use":true}}`), end}, over, true},
-		"during the last request, after a compaction":  {[]string{told(true, runsOn), end}, over, true},
-		"before a compaction":                          {[]string{told(false, runsOn), end, told(true, `{}`)}, over, false},
-		"during the last request, in which Codex died": {[]string{told(false, runsOn), end}, nil, true},
-		"a conversation without a file":                {nil, over, true},
+		"left out, and another call names it":                          {[]string{left(3, `{}`), answered("37.000"), other, end, polled("function_call", "40.700")}, over, true},
+		"left out, and it ended beside a longer call":                  {[]string{left(3, `{}`), end, runsOnSays, answered("41.100")}, over, true},
+		"left out, and an answer that says it runs came after its end": {[]string{left(3, `{}`), answered("37.000"), poll, end, strings.Replace(runsOnSays, "call_1", "call_2", 1)}, over, true},
+		"left out":                              {[]string{left(3, `{}`), answered("37.000"), end, answered("41.000")}, over, true},
+		"left out, and the model waited for it": {[]string{left(3, `{}`), end, answered("40.700")}, over, false},
+		"left out, and so short that the model waited for it":              {[]string{left(3, `{}`), answered("36.200"), end}, over, false},
+		"left out, and the model collected the output":                     {[]string{left(3, `{}`), answered("37.000"), poll, end, polled("function_call", "40.700")}, over, false},
+		"left out, and a script of the model collected the output":         {[]string{left(3, `{}`), answered("37.000"), script, end, polled("custom_tool_call", "40.700")}, over, false},
+		"left out, and the model looked for it before its end":             {[]string{left(3, `{}`), answered("37.000"), poll, polled("function_call", "39.000"), end}, over, true},
+		"first named, then left out":                                       {[]string{told(false, runsOn), left(1, `{"45447":null}`), answered("37.000"), end}, over, true},
+		"named as ended, with others left out":                             {[]string{left(3, runsOn), answered("37.000"), end, told(false, exited)}, over, false},
+		"none is left out any more":                                        {[]string{left(3, `{}`), answered("37.000"), end, left(0, `{}`)}, over, false},
+		"others were left out before a compaction":                         {[]string{left(3, `{}`), answered("37.000"), end, told(true, `{}`)}, over, false},
+		"a script of the model that ran on after its answer waited for it": {[]string{answered("37.000"), end}, over, false},
+		"nobody can read the conversation":                                 {[]string{}, over, true},
+		"during the last request":                                          {[]string{told(false, runsOn), end}, over, true},
+		"before a further request":                                         {[]string{told(false, runsOn), end, told(false, exited)}, over, false},
+		"the model heard of it before its row":                             {[]string{told(false, runsOn), told(false, exited), end}, over, false},
+		"the model collected the output":                                   {[]string{told(false, runsOn), end, told(false, `{"45447":null}`)}, over, false},
+		"the model waited for it":                                          {[]string{end}, over, false},
+		"another one ended before a further request":                       {[]string{told(false, runsOn), end, told(false, `{"8032":{"status":"Exited"}}`)}, over, true},
+		"only its use changed before the last request":                     {[]string{told(false, runsOn), told(false, `{"45447":{"in_use":true}}`), end}, over, true},
+		"during the last request, after a compaction":                      {[]string{told(true, runsOn), end}, over, true},
+		"before a compaction":                                              {[]string{told(false, runsOn), end, told(true, `{}`)}, over, false},
+		"during the last request, in which Codex died":                     {[]string{told(false, runsOn), end}, nil, true},
+		"a conversation without a file":                                    {nil, over, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
