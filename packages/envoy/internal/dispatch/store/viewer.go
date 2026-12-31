@@ -14,10 +14,6 @@ import (
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
 
-// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while the database
-// holds nothing that a reader may not see (public.dispatch_role_for_build).
-const OpenRole = "dispatch_open"
-
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
 

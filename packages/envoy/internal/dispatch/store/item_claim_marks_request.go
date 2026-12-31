@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -71,9 +72,16 @@ func settleCommittedItemClaimMarks(ctx context.Context, system *Pool, writer str
 	if err == nil && hides {
 		err = (&Store{Pool: system}).SettleItemClaimMarks(settle, writer)
 	}
-	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+	if err != nil && !endedAlone(err) {
 		slog.Error("dispatch: committed pull request item marks remain for the immediate worker", "error", err)
 	}
+}
+
+func endedAlone(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(one error) bool { return !endedAlone(one) })
+	}
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (p *Pool) sendBatchThenSettle(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {

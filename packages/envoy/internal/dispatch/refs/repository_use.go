@@ -3,7 +3,6 @@ package refs
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,12 +28,6 @@ select repository from valid where repository > $1 collate "C" order by reposito
 func RepositoryNames(ctx context.Context, q store.Queryer, after string, limit int) ([]string, error) {
 	if limit < 1 || limit > RepositoryNamesPageLimit {
 		return nil, fmt.Errorf("repository name page limit must be between 1 and %d", RepositoryNamesPageLimit)
-	}
-	if after != "" {
-		_, _, err := SplitGitHubRepo(after)
-		if err != nil || after != strings.ToLower(after) {
-			return nil, fmt.Errorf("repository name cursor must be a normalized owner/name")
-		}
 	}
 	rows, err := q.Query(ctx, repositoryNamesQuery, after, limit)
 	if err != nil {

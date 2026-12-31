@@ -96,15 +96,19 @@ func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) err
 	return tx.Commit(ctx)
 }
 
-// SettleItemClaimMarks drains committed marks without fill pacing or a completion prerequisite. An item that cannot be
-// settled keeps its marks and holds up no other; the errors of all of them come back together.
+// SettleItemClaimMarks drains the marks that stand when it begins, without fill pacing or a completion prerequisite. An
+// item that cannot be settled keeps its marks and holds up no other; the errors of all of them come back together.
 func (s *Store) SettleItemClaimMarks(ctx context.Context, writer string) error {
 	installed, err := s.ItemClaimMarksInstalled(ctx)
 	if err != nil || !installed {
 		return err
 	}
+	var newest int64
+	if err := s.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from public.pull_request_item_claim_marks`).Scan(&newest); err != nil {
+		return fmt.Errorf("read the newest pull request item mark: %w", err)
+	}
 	var failed []error
-	for after := int64(0); ; {
+	for after := int64(0); after < newest; {
 		items, err := s.markedPullRequests(ctx, writer, after, ItemClaimMarksBatch)
 		if err != nil {
 			return errors.Join(append(failed, err)...)
@@ -113,8 +117,9 @@ func (s *Store) SettleItemClaimMarks(ctx context.Context, writer string) error {
 			failed = append(failed, err)
 		}
 		if len(items) < ItemClaimMarksBatch || ctx.Err() != nil {
-			return errors.Join(failed...)
+			break
 		}
 		after = items[len(items)-1].oldest
 	}
+	return errors.Join(failed...)
 }

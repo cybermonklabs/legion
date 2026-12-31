@@ -161,15 +161,15 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
 ), claim_words as materialized (
     select * from words
     union all
-    -- A merged pull request without a head row has its title here alone, and until every word was read once, no later write takes
-    -- back a key that the row stored. They add claims, and leave the words unread.
+    -- A merged pull request without a head row has its title here alone, and until the head that stands was read whole, no later
+    -- write takes back a key that the row stored. They add claims, and leave the words unread.
     select false, d.url, coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys, '{}'::text[]),
         d.attribution_cited_issues, d.attribution_branch_keys, d.attribution_commit_keys, d.attribution_body_trailer_keys,
         d.attribution_commit_trailer_keys, d.attribution_title_only_keys, d.attribution_head_repo
     from deliveries d
     cross join decision dec
     cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
-    where d.unread and not (dec.has_heads and dec.words_read)` + incomplete + `
+    where d.unread and not (dec.has_heads and dec.words_present)` + incomplete + `
 ), raw_own (issue_key) as (
     select k.key
     from claim_words w
@@ -208,7 +208,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     select lk.issue_key from linked lk
     union
     select c.issue_key from cited c cross join decision dec
-    where not dec.own_decided and not (c.late and dec.has_heads and dec.words_read)
+    where not dec.own_decided and not (c.late and dec.has_heads and dec.words_present)
     union
     select issue_key from own_named
 )
