@@ -98,6 +98,7 @@ func composedReaders(t *testing.T) {
 	board.binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	board.dir = filepath.Join(root, "packages", "envoy")
 	board.webDist = filepath.Join(root, "packages", "dispatch", "web", "dist")
+	board.env = append(board.env, createsStaged...)
 	board.start()
 	currentServer := composedReaderProcessDigest(t, board.command)
 	currentDatabase := composedReaderDatabase(t, board.database)
