@@ -349,11 +349,7 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 
 	world := newStoredTextWorld(t)
 	cut := world.Cut(t)
-	documents := map[core.ApiVersionForTest]map[string]any{}
-	for _, version := range testserver.OpenAPIVersions {
-		tree, _ := testserver.ReadOpenAPITreeOf(t, version)
-		documents[version], _ = tree.(map[string]any)
-	}
+	documents := readOpenAPIDocuments(t)
 
 	routes, reads := 0, 0
 	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {

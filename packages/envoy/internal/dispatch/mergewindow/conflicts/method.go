@@ -801,7 +801,6 @@ func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oid
 		return hashes, nil
 	}
 	var stdin bytes.Buffer
-	stdin.Grow(len(missing) * 41)
 	for _, oid := range missing {
 		stdin.WriteString(oid)
 		stdin.WriteByte('\n')
