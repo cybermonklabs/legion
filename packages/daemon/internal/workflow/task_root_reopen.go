@@ -30,8 +30,10 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 	read := fact.TaskRootHistory
 	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
 		fact.Status != record.DoneStatus && !fact.HandedOver
+	// A complete history read also covers the remaining events if delivery advanced the
+	// record within that interval while the listing was held.
 	return admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
-		(read == nil || read.After != issue.LastDispatchSeq || read.Through != fact.Seq)
+		(read == nil || read.After > issue.LastDispatchSeq || read.Through != fact.Seq)
 }
 
 type Request struct {
