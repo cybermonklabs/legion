@@ -845,57 +845,57 @@ function MessageThreadBody({
   const replies = read?.replies ?? NO_REPLIES;
   const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
   return (
-      <QuotableReplyThread
-        composer={
-          root === undefined ? null : postDeletion(root) !== null ? (
-            <KeptReplyToDeleted
-              actor={root.author}
-              landing={PANE_SCROLLER_SELECTOR}
+    <QuotableReplyThread
+      composer={
+        root === undefined ? null : postDeletion(root) !== null ? (
+          <KeptReplyToDeleted
+            actor={root.author}
+            landing={PANE_SCROLLER_SELECTOR}
+            mutationKey={threadSendKey(thread.thread_id)}
+            parentKind="message"
+          />
+        ) : (
+          <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
+            <MentionComposer
+              box="inbox-thread-reply"
+              closed={issue.data !== undefined && issue.data.closed_at !== null}
+              frame="mt-2"
+              inline
               mutationKey={threadSendKey(thread.thread_id)}
-              parentKind="message"
+              onClose={noReturn}
+              onSent={noReturn}
+              owner={{ issueKey, kind: "issue" }}
+              replyParent={root}
+              replyTo={{
+                actor: root.author,
+                excerpt: "",
+                id: root.id,
+                parentKind: "message",
+                questionDocument: root.question_document,
+                ...(root.target === null
+                  ? {}
+                  : {
+                      thread: {
+                        delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
+                        target: root.target,
+                      },
+                    }),
+              }}
+              standing
             />
-          ) : (
-            <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
-              <MentionComposer
-                box="inbox-thread-reply"
-                closed={issue.data !== undefined && issue.data.closed_at !== null}
-                frame="mt-2"
-                inline
-                mutationKey={threadSendKey(thread.thread_id)}
-                onClose={noReturn}
-                onSent={noReturn}
-                owner={{ issueKey, kind: "issue" }}
-                replyParent={root}
-                replyTo={{
-                  actor: root.author,
-                  excerpt: "",
-                  id: root.id,
-                  parentKind: "message",
-                  questionDocument: root.question_document,
-                  ...(root.target === null
-                    ? {}
-                    : {
-                        thread: {
-                          delivery: deliveryMode(last?.delivery ?? "") ?? "steer",
-                          target: root.target,
-                        },
-                      }),
-                }}
-                standing
-              />
-            </StoredReplies>
-          )
-        }
-        opening={opening}
-        openAtFirstUnread={openAtFirstUnread}
-        owner={{ issueKey, kind: "issue" }}
-        replies={replies.map((message) => messageTurn(message))}
-        root={root === undefined ? undefined : messageTurn(root)}
-        sending={sending}
-        stale={{ reads: [shown], what: "this thread" }}
-        thread={thread}
-        turnActions={turnActions}
-      />
+          </StoredReplies>
+        )
+      }
+      opening={opening}
+      openAtFirstUnread={openAtFirstUnread}
+      owner={{ issueKey, kind: "issue" }}
+      replies={replies.map((message) => messageTurn(message))}
+      root={root === undefined ? undefined : messageTurn(root)}
+      sending={sending}
+      stale={{ reads: [shown], what: "this thread" }}
+      thread={thread}
+      turnActions={turnActions}
+    />
   );
 }
 
