@@ -225,6 +225,8 @@ func (b *bridge) fromShim(frame shimwire.Frame) error {
 		return b.startTurn(f)
 	case shimwire.Handoff:
 		id = f.ID
+	case shimwire.WorkspaceWork:
+		id = f.ID
 	case shimwire.AgentSecretsEnrollment:
 		id = f.ID
 	case shimwire.AgentSecretsToken:
