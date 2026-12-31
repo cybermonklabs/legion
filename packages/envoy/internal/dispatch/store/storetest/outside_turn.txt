@@ -122,4 +122,3 @@ internal/dispatch/refs.markStaleExcerptsBatch
 internal/dispatch/refs.replaceInTx
 internal/dispatch/startup.(*Announcer).announce
 internal/dispatch/store/projectowners.EnsureProjectOwners
-internal/dispatch/usecases/asking.(*Asks).Snooze

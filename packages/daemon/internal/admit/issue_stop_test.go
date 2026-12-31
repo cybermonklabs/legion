@@ -775,10 +775,11 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 			rig := seedStopTree(t, nil)
 			rig.personMove(ownerRoot, "backlog", true)
 			before := issue(t, rig.pool, ownerChild)
+			todo := rig.nextSeq(ownerChild)
 			rig.moveBy(ownerChild, "todo", false, by)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
-			rig.rereadAsTheIssueReconcile(ownerChild)
+			rig.rereadAsTheIssueReconcile(ownerChild, todo)
 			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 {
 				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d; want it re-entered at generation %d",
 					ownerChild, by, got.Phase, got.Generation, before.Generation+1)

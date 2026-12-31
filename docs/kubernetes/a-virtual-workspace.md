@@ -26,6 +26,7 @@ A launch that keeps a live pod reads that label for the workspace the pod was ma
 
 - The first init container is `vws`, a native sidecar (`restartPolicy: Always`) running `/opt/lattice/bin/vwsd pod --device /dev/vws-disk --run /vws/run --owner 1000:1000` with the repository's address on the git cache, the git cache's CA and the pod's GitHub lease ([The cache](#the-cache)), privileged as root.
   Its startup probe is `vwsd status --run /vws/run`, so the next container starts once vwsd answers, ready or not.
+  The daemon's boot probe runs as user ID 1000, so `/opt/lattice/bin/vwsd` must also be executable by that user.
 
 - `workspace-init` runs `provision --virtual`, with `--listing lazy` where the block's `listing` is `lazy`.
 
@@ -35,7 +36,11 @@ A launch that keeps a live pod reads that label for the workspace the pod was ma
 
 The image of a virtual-mode pod must hold vwsd at `/opt/lattice/bin/vwsd` and lattice's `jj`, whose `jj workspace add` takes `--working-copy`, first on `PATH`.
 Legion's own worker image holds neither; a deployment's worker image copies both in.
-The daemon's boot probe of a deployment that names the block runs `legion probe-image --virtual-workspace`, which refuses an image whose `jj workspace add --help` lists no `--working-copy`, so such an image fails the boot rather than every virtual pod's `workspace-init`.
+The daemon's boot probe passes `--virtual-workspace` to this image's `legion probe-image`.
+It requires `/opt/lattice/bin/vwsd` to be a regular executable file that runs successfully, `jj workspace add --help` to list `--working-copy`, and Oh My Pi to accept `--session-id`.
+The daemon requires one success record in the probe container's log stream returned by Kubernetes.
+The same record must contain the ordered check results, `vwsd=runnable` and the trailing numeric daemon contract.
+The daemon retries when vwsd uses up the command's budget or when it cannot finish reading the returned stream within 1 MiB.
 
 ## Paths
 
