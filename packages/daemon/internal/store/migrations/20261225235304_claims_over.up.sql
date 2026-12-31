@@ -52,8 +52,8 @@
 -- statistics from the first sweep.
 --
 -- Run the way back with every daemon sharing the database stopped, in its place among the ways back
--- the store's recorded application order determines ("The ways back a rollback runs" in
--- docs/kubernetes.md). It makes retired again each claim this migration queued from retired that is
+-- the store's recorded application order determines.
+-- It makes retired again each claim this migration queued from retired that is
 -- still queued (claims_queued_from_retired records their tokens), and each over claim, the claims
 -- the release before reads as over, and puts back the generated column retired. A column cannot
 -- take a generation expression back, so the way back drops over and adds retired again, which
