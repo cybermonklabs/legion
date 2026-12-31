@@ -237,6 +237,61 @@ func TestLagReportsPartlyReadIndex(t *testing.T) {
 	}
 }
 
+// TestLagWithholdsIndexText fails if lag prints on stdout, or returns in the error that main
+// prints on stderr, text that the store copies from an index it read only partly (ruling 145):
+// here a planted private path and line in two member names that differ only in case, at the top
+// of central's index or in one of its entries. Lag must still print the typed line for that
+// index, a line for central, an error that names central, and west's figure without the
+// generation that central withdraws.
+func TestLagWithholdsIndexText(t *testing.T) {
+	const plantedPath = "src/private/lag-handler.ts"
+	const plantedLine = "codegraph: parsed 3 symbols in " + plantedPath
+	planted := strconv.Quote(plantedLine) + ":1," + strconv.Quote(strings.ToUpper(plantedLine[:1])+plantedLine[1:]) + ":2,"
+	other := `"generation":"` + lagWithdrawalOther + `"`
+	for _, kind := range []string{"index_members", "entry_members"} {
+		t.Run(kind, func(t *testing.T) {
+			store := newLagWithdrawalStore(t)
+			store.index(t, "central", []string{lagWithdrawalNewest}, lagWithdrawalOlder, lagWithdrawalOther)
+			switch kind {
+			case "index_members":
+				store.replace(t, "central", `"entries":`, planted+`"entries":`)
+			case "entry_members":
+				store.replace(t, "central", other, planted+other)
+			}
+			store.index(t, "west", nil, lagWithdrawalOlder, lagWithdrawalNewest)
+			lines, err := store.sample(t)
+			typed := "index-partial: gs://" + lagWithdrawalBuckets["central"] + "/" + lagWithdrawalIndexName(t)
+			if !slices.Contains(lines, typed) {
+				t.Errorf("lag printed no line %q:\n%s", typed, strings.Join(lines, "\n"))
+			}
+			if !slices.ContainsFunc(lines, func(line string) bool {
+				fields := strings.Fields(line)
+				return len(fields) > 3 && fields[3] == "central"
+			}) {
+				t.Errorf("lag printed no line for central:\n%s", strings.Join(lines, "\n"))
+			}
+			if err == nil || !strings.Contains(err.Error(), "central") {
+				t.Errorf("lag error = %v, want a failure that names central", err)
+			}
+			if got := lagWithdrawalGeneration(t, lines, "west"); got != lagWithdrawalOlder {
+				t.Errorf("lag in west measured generation %s, want %s because central's partly read index withdraws %s:\n%s",
+					got, lagWithdrawalOlder, lagWithdrawalNewest, strings.Join(lines, "\n"))
+			}
+			outputs := map[string]string{"lag's stdout": strings.Join(lines, "\n")}
+			if err != nil {
+				outputs["lag's error"] = err.Error()
+			}
+			for name, text := range outputs {
+				for _, private := range []string{plantedPath, plantedLine} {
+					if strings.Contains(text, private) {
+						t.Errorf("%s holds the planted text %q:\n%s", name, private, text)
+					}
+				}
+			}
+		})
+	}
+}
+
 // TestLagHonoursOnlyParsedWithdrawals fails if lag skips a generation that no parsed
 // withdrawal lists (for example every generation another index lists, or an element
 // of a withdrawal list that does not parse on its own), or if it prints a partial-read
