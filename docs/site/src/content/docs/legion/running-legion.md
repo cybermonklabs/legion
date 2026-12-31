@@ -1193,6 +1193,16 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+- **`role_service`** (optional) is which side serves the roles of the daemon's stack: `true` for the
+  Envoy role service, `false` (the default) for the Envoy listener. That side takes each message of
+  the daemon to a role and answers who holds a role. The daemon never tries the other side after a
+  failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file` or
+  `NATS_DAEMON_SERVICE_TOKEN_FILE`, `scoped_nats_intake: true`, a `daemon/-/-` entry of the broker,
+  and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon
+  image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the
+  image's daemon was tested against the role service itself. The daemon asks one question at its start:
+  a missing row ends the start with an error that names that setting, and no answer keeps the daemon
+  waiting and not ready.
 - **`consumer_names`** (optional) is how the daemon names its durable consumers,
   `legion-go-<project>-dispatch`, `-wake`, `-kept`, the four more that `scoped_nats_intake` opens
   (`-project`, `-project-access`, `-private-dispatch` and `-private-project`)

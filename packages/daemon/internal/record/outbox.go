@@ -134,6 +134,12 @@ func (k OutboxKind) WaitsForRole() bool {
 	return slices.Contains(roleWaitKinds, k)
 }
 
+// KeptForRole reports whether a row of kind k is a message about the work of one role that waits an hour for a session
+// to hold it.
+func (k OutboxKind) KeptForRole() bool {
+	return k == OutboxKindHookPrompt || k == OutboxKindPhaseEnded || k == OutboxKindCapPrompt
+}
+
 type LaneKey struct {
 	Issue string
 	Lane  OutboxLane
@@ -331,10 +337,7 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		}
 		payload = value
 	case OutboxKindNotice:
-		value := struct {
-			Notice
-			Proof *ClosedChildNoticeProof `json:"closed_child,omitempty"`
-		}{}
+		value := StoredNotice{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

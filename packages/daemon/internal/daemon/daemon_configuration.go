@@ -183,7 +183,7 @@ type plan struct {
 	stateToken              string
 	secrets                 map[string]string
 	listener                listenerCredential
-	roleSide                notify.Roles
+	roleService             *notify.RoleServiceClient
 	nats                    natsConnection
 	instructions            string
 	instructionsCopies      *instructionsCopies
