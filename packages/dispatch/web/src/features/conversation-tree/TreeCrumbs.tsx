@@ -55,7 +55,7 @@ export function TreeCrumbs({
     <PaletteScope name="page">
       <nav
         aria-label={TREE_WORDS.crumbs}
-        className={`mb-1 flex min-w-0 items-baseline gap-x-1 text-xs text-page-quiet ${opened ? "flex-wrap any-pointer-coarse:gap-y-4" : "overflow-hidden whitespace-nowrap"}`}
+        className={`flex min-w-0 items-baseline gap-x-1 text-xs text-page-quiet ${opened ? "mb-1 flex-wrap any-pointer-coarse:gap-y-4" : "-mt-1 overflow-hidden py-1 whitespace-nowrap"}`}
         data-tree-crumbs=""
         ref={nav}
       >
