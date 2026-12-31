@@ -669,7 +669,7 @@ func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 		{"a keep another user owns", func(_ *testing.T, _ string, keep *ghHelpKeep) { keep.uid = os.Getuid() + 1 }, false},
 		{"a copy alone another user owns", func(t *testing.T, dir string, _ *ghHelpKeep) {
 			if os.Geteuid() != 0 {
-				t.Skip("only root gives a file to another user")
+				t.Skip("the machine lacks root: only root gives a file to another user")
 			}
 			for _, name := range copyNames(t, dir) {
 				if err := os.Lchown(filepath.Join(dir, name), os.Getuid()+1, -1); err != nil {
