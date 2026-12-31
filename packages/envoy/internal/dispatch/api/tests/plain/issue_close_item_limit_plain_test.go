@@ -3,8 +3,10 @@
 package plain_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -272,21 +275,74 @@ func storedItems(t *testing.T, database *store.Store, document string) int {
 	return loaded.Doc.StructCount()
 }
 
+func TestItemLimitFillWritesTheSameUpdateAsTheLiveTransaction(t *testing.T) {
+	t.Parallel()
+
+	doc := crdt.New(crdt.WithClientID(300))
+	text := doc.GetText("previous")
+	doc.Transact(func(tx *crdt.Transaction) { text.Insert(tx, 0, "kept", nil) })
+	doc.Transact(func(tx *crdt.Transaction) { text.Delete(tx, 0, 1) })
+
+	const items = 129
+	before := doc.StateVector()
+	got := itemLimitFillUpdate(doc, items)
+	doc.Transact(func(tx *crdt.Transaction) { docs.FillItemsForTest(tx, "stored", items) })
+	want := crdt.EncodeStateAsUpdateV1(doc, before)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("fixture update is %d bytes and differs from the live transaction's %d bytes", len(got), len(want))
+	}
+}
+
 func fillToItemLimit(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	full := docs.MaxUpdateItems()
 	fill := full - storedItems(t, database, document)
-	if err := docs.AppendStoredChangeForTest(t.Context(), database, document, func(transaction *crdt.Transaction, _ *crdt.YXmlFragment) error {
-		docs.FillItemsForTest(transaction, "stored", fill)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
+	versioned := docs.NewPgVersioned(database)
+	loaded, err := versioned.Load(t.Context(), document)
+	if err != nil {
+		t.Fatalf("load document before the filler update: %v", err)
 	}
-	if folded, err := docs.NewPgVersioned(database).Compact(t.Context(), document, 1); err != nil || folded == 0 {
+	doc := crdt.New()
+	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
+		t.Fatalf("decode document before the filler update: %v", err)
+	}
+	if _, err := versioned.AppendUpdate(t.Context(), document, itemLimitFillUpdate(doc, fill)); err != nil {
+		t.Fatalf("append the filler update: %v", err)
+	}
+	if folded, err := versioned.Compact(t.Context(), document, 1); err != nil || folded == 0 {
 		t.Fatalf("fold the stored history into one update: %d updates folded, error %v", folded, err)
 	}
 	if count := storedItems(t, database, document); count != full {
 		t.Fatalf("the stored document holds %d items, want %d", count, full)
 	}
 	return full
+}
+
+func itemLimitFillUpdate(doc *crdt.Doc, items int) []byte {
+	before := doc.StateVector()
+	withoutNewItems := crdt.EncodeStateAsUpdateV1(doc, before)
+	if items <= 0 || withoutNewItems[0] != 0 {
+		doc.Transact(func(tx *crdt.Transaction) { docs.FillItemsForTest(tx, "stored", items) })
+		return crdt.EncodeStateAsUpdateV1(doc, before)
+	}
+	const (
+		hasParentSub = 0x20
+		contentAny   = 8
+		namedRoot    = 1
+	)
+	return encoding.EncodeBytes(func(enc *encoding.Encoder) {
+		enc.WriteVarUint(1)
+		enc.WriteVarUint(uint64(items))
+		enc.WriteVarUint(uint64(doc.ClientID()))
+		enc.WriteVarUint(before.Clock(doc.ClientID()))
+		for entry := range items {
+			enc.WriteUint8(hasParentSub | contentAny)
+			enc.WriteUint8(namedRoot)
+			enc.WriteVarString("item-limit-filler")
+			enc.WriteVarString("stored" + strconv.Itoa(entry))
+			enc.WriteVarUint(1)
+			enc.WriteAny(true)
+		}
+		enc.WriteRaw(withoutNewItems[1:])
+	})
 }
