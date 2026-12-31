@@ -73,15 +73,6 @@ const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
 func DeliveryTargetTitleForTest(v *deliveryTarget) string { return v.title }
 
-func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.Server)
-}
-
 type HandoffRedirectFieldsForTest struct {
 	KeepForRole    string
 	ListenerAnswer ResolvedMention
