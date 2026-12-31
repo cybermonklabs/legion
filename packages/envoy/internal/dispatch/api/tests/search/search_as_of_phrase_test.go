@@ -167,7 +167,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenFilled(t, phraseFilled(t))
-	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+	if os.Getenv("TEST_SRCDIR") != "" || os.Getenv("DISPATCH_TEST_BAZEL_FILLED") == "1" {
 		if err := searchcorpus.FromArchive(ctx, database); err != nil {
 			t.Fatal(err)
 		}
