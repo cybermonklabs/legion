@@ -263,7 +263,6 @@ type daemonWrite struct {
 	Labels           []string `json:"labels,omitempty"`
 	LabelsAdd        []string `json:"labels_add,omitempty"`
 	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
-	Body             string   `json:"body,omitempty"`
 	Actor            actor    `json:"actor"`
 }
 

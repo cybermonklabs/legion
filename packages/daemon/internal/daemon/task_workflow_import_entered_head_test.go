@@ -37,15 +37,17 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 	completed := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 	pushed, entered := completed.Add(-time.Hour), completed.Add(time.Hour)
 	for _, tc := range []struct {
-		name    string
-		edit    func(*legacyTaskWorkflow)
-		attests bool
+		name     string
+		edit     func(*legacyTaskWorkflow)
+		attests  bool
+		revision string
 	}{
 		{name: "the pull request stood at the handoff commit before the review entered", attests: true},
 		{name: "a head pushed after the review entered gives no attested input",
 			edit: func(s *legacyTaskWorkflow) { s.PullRequests[0].HeadUpdatedAt = new(entered.Add(time.Minute)) }},
-		{name: "a pull request at another head gives no attested input",
-			edit: func(s *legacyTaskWorkflow) { s.PullRequests[0].HeadSHA = "ea11ed0000000000000000000000000000000000" }},
+		{name: "a pull request at another head binds the review there without giving it the handoff as input",
+			revision: "ea11ed0000000000000000000000000000000000",
+			edit:     func(s *legacyTaskWorkflow) { s.PullRequests[0].HeadSHA = "ea11ed0000000000000000000000000000000000" }},
 		{name: "a closed pull request gives no attested input",
 			edit: func(s *legacyTaskWorkflow) { s.PullRequests[0].State = "closed" }},
 		{name: "two open pull requests of the branch give no attested input",
@@ -58,6 +60,14 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 				sibling.Number, sibling.Branch = 8, "legion/LEGION-72.b"
 				s.PullRequests = append(s.PullRequests, sibling)
 			}},
+		{name: "the issue's pull request beside an open one of another repository gives the attested input", attests: true,
+			edit: func(s *legacyTaskWorkflow) {
+				foreign := s.PullRequests[0]
+				foreign.Repo, foreign.HeadSHA = "other/widgets", "ea11ed0000000000000000000000000000000000"
+				s.PullRequests = append(s.PullRequests, foreign)
+			}},
+		{name: "the same branch in another repository alone gives no attested input",
+			edit: func(s *legacyTaskWorkflow) { s.PullRequests[0].Repo = "other/widgets" }},
 		{name: "a review that names another pull request gives no attested input",
 			edit: func(s *legacyTaskWorkflow) { s.Runs[0].PRRepo, s.Runs[0].PRNumber = "acme/widgets", 9 }},
 		{name: "a review that names its pull request gives the attested input", attests: true,
@@ -82,12 +92,14 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 			t.Parallel()
 			var source legacyTaskWorkflow
 			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"issue":{"repo":"acme/widgets","github_repo":"ACME/Widgets"},
 				"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":2}],
 				"runs":[{"task":"a","kind":"step","place":2,"starts":0,"generation":1,"run":"open","role":"reviewer","claim":%q,
 					"entry":1,"started_at":%q,"record":{"id":%q},"uncounted":true}],
+				"claims":[{"token":%q,"role":"reviewer","state":"registered","session":"ses-reviewer","generation":1,"serving_generation":1,"served_entry":1}],
 				"phases":[{"step_task":"a","step_place":1,"role":"implementer","claim":%q,"handoff_commit":%q,"completed_at":%q}],
 				"pull_requests":[{"repo":"acme/widgets","number":7,"branch":"legion/LEGION-72","head_sha":%q,"head_updated_at":%q,"state":"open"}]
-			}`, reviewer, entered.Format(time.RFC3339Nano), review, builder, head, completed.Format(time.RFC3339Nano),
+			}`, reviewer, entered.Format(time.RFC3339Nano), review, reviewer, builder, head, completed.Format(time.RFC3339Nano),
 				head, pushed.Format(time.RFC3339Nano))), &source); err != nil {
 				t.Fatal(err)
 			}
@@ -118,6 +130,17 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 			}
 			if !slices.Equal(reviewing.Inputs, want) {
 				t.Fatalf("the review's inputs are %+v, want %+v", reviewing.Inputs, want)
+			}
+			if source.Runs[0].Role != "reviewer" {
+				return
+			}
+			revision := tc.revision
+			if tc.attests {
+				revision = head
+			}
+			if len(reviewing.Launches) != 1 || reviewing.Launches[0].Placement == nil ||
+				reviewing.Launches[0].Placement.Revision != revision {
+				t.Fatalf("the review's launches are %+v, want one launch bound to revision %q", reviewing.Launches, revision)
 			}
 		})
 	}

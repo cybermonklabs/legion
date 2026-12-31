@@ -53,8 +53,11 @@ func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 		{name: "an ended counted run of the step keeps the pass of its phase row", edit: counted, walked: done, passed: true},
 		{name: "a step with no completed phase row keeps no result", walked: uncounted,
 			edit: func(s *legacyTaskWorkflow) { s.Phases = nil }},
-		{name: "a phase row with no handoff commit keeps no result", walked: uncounted,
-			edit: func(s *legacyTaskWorkflow) { s.Phases[0].Commit = "" }},
+		{name: "a counted run's phase row with no handoff commit keeps no result", walked: done,
+			edit: func(s *legacyTaskWorkflow) {
+				counted(s)
+				s.Phases[0].Commit = ""
+			}},
 		{name: "two completed phase rows keep no result", walked: uncounted,
 			edit: func(s *legacyTaskWorkflow) { s.Phases = append(s.Phases, s.Phases[0]) }},
 		{name: "another role's phase row keeps no result", walked: uncounted,
@@ -88,7 +91,17 @@ func TestTheImportKeepsThePassOfAStepTheReleaseBeforeWalkedPast(t *testing.T) {
 				tc.edit(&source)
 			}
 			kept := slices.Clone(source.Runs)
-			imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			staged := stage
+			var err error
+			staged.Legacy, err = json.Marshal(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := decodeTaskImportSource(issue, staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, staged, stage.ID, decoded, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,7 +182,17 @@ func TestTheImportKeepsTheInputBetweenTwoStepsTheReleaseBeforeWalkedPast(t *test
 				checker, checked, testedAt.Format(time.RFC3339Nano), tc.entered)), &source); err != nil {
 				t.Fatal(err)
 			}
-			imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+			staged := stage
+			var err error
+			staged.Legacy, err = json.Marshal(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := decodeTaskImportSource(issue, staged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported, err := convertTaskWorkflow(issue, staged, stage.ID, decoded, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -181,5 +204,64 @@ func TestTheImportKeepsTheInputBetweenTwoStepsTheReleaseBeforeWalkedPast(t *test
 				t.Fatalf("the second walked step's inputs are %+v, want %+v", second.Inputs, tc.want)
 			}
 		})
+	}
+}
+
+func TestTheImportDoesNotPassARejectedOrReenteredEarlierStep(t *testing.T) {
+	t.Parallel()
+	const (
+		issue = "LEGION-72"
+		run   = "a2c1d9e8-3b47-4f6a-8e5d-2c9b7f1a6e33"
+		ended = `{"task":"a","kind":"step","place":1,"generation":1,"starts":1,"run":"ended",
+			"role":"implementer","claim":"builder","started_at":"2026-12-30T08:00:00Z"},`
+		review = `{"task":"a","kind":"step","place":2,"generation":1,"starts":1,"run":"open",
+			"role":"tester","claim":"checker","started_at":"2026-12-30T12:00:00Z","record":{"id":"` + run + `"}}`
+	)
+	for _, test := range []struct {
+		name, phaseEvidence string
+		stopped             bool
+	}{
+		{name: "failed", phaseEvidence: `,"verdict":"fail"`},
+		{name: "changes requested", phaseEvidence: `,"decision":{"state":"changes_requested"}`},
+		{name: "entered again", phaseEvidence: `,"entry_raised_at":"2026-12-30T11:00:00Z"`},
+		{name: "stopped", stopped: true},
+	} {
+		for _, history := range []struct{ name, earlier string }{
+			{name: "no counted start"},
+			{name: "counted start", earlier: ended},
+		} {
+			t.Run(test.name+"/"+history.name, func(t *testing.T) {
+				t.Parallel()
+				stage := store.TaskWorkflowImportStage{
+					ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+					Tasks: json.RawMessage(fmt.Sprintf(`[
+						{"id":"a.1","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1,"stopped":%t},
+						{"id":"a.2","role":"tester","generation":1,"legacy_task":"a","legacy_place":2,"needs":["a.1"]}
+					]`, test.stopped)),
+					Legacy: json.RawMessage(fmt.Sprintf(`{
+						"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":2}],
+						"runs":[%s%s],
+						"phases":[{"step_task":"a","step_place":1,"role":"implementer","claim":"builder",
+							"handoff_commit":"e322e40000000000000000000000000000000000","completed_at":"2026-12-30T10:00:00Z"%s}]
+					}`, history.earlier, review, test.phaseEvidence)),
+				}
+				source, err := decodeTaskImportSource(issue, stage)
+				if err != nil {
+					t.Fatal(err)
+				}
+				imported, err := convertTaskWorkflow(issue, stage, stage.ID, source, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, attempt := range imported.Attempts {
+					if attempt.Task == "a.1" && attempt.Decision == "pass" {
+						t.Fatalf("the import passed the earlier step despite %s: %+v", test.name, attempt)
+					}
+				}
+				if next := findImportAttempt(imported.Attempts, run); next == nil || len(next.Inputs) != 0 {
+					t.Fatalf("the next step received work from the earlier step despite %s: %+v", test.name, next)
+				}
+			})
+		}
 	}
 }

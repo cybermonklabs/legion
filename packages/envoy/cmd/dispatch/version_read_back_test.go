@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -217,6 +218,9 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 	if builds == acrossBuilds && problemOfARefusal(read.route, base, other) {
 		otherHeader.Set("Content-Type", base.header.Get("Content-Type"))
 	}
+	if values := otherHeader.Values("Vary"); builds == acrossBuilds && len(values) != 0 {
+		otherHeader["Vary"] = withoutGainedVary(read.route, baseHeader.Values("Vary"), values)
+	}
 	_, baseNames := baseHeader[addedCallerHeader]
 	_, otherNames := otherHeader[addedCallerHeader]
 	if builds == acrossBuilds && !baseNames && (otherNames || other.status >= http.StatusBadRequest) {
@@ -267,7 +271,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 		case !carried:
 			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
 		case !slices.Equal(values, baseHeader[name]):
-			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(read.route, baseHeader[name], values) {
+			if builds == acrossBuilds && name == "Link" && namesTheSpecFormSuccessor(read.route, baseHeader[name], values) {
 				continue
 			}
 			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
@@ -278,7 +282,7 @@ func answerDifference(read versionRead, base, other versionAnswer, builds readin
 			return fmt.Sprintf("it carries the header %s %q, which the manifest's answer does not", name, otherHeader[name]), nil
 		}
 	}
-	if !strings.HasPrefix(base.header.Get("Content-Type"), "application/json") {
+	if contentType := base.header.Get("Content-Type"); !strings.HasPrefix(contentType, "application/json") && contentType != problemContentType {
 		if !bytes.Equal(base.body, other.body) {
 			return fmt.Sprintf("its %d bytes %s are not the manifest's %d bytes %s",
 				len(other.body), abbreviatedBody(other.body), len(base.body), abbreviatedBody(base.body)), nil
@@ -395,7 +399,10 @@ func removeNodeBlockIDs(path string, base any, node map[string]any, ids map[stri
 	return ""
 }
 
-const queryKeyUnknownCode = "QUERY_KEY_UNKNOWN"
+const (
+	queryKeyUnknownCode = "QUERY_KEY_UNKNOWN"
+	problemContentType  = "application/problem+json"
+)
 
 func declaredKeysAdded(base, other any) (string, []string) {
 	baseRefusal, baseKeys, baseRefused := queryKeyRefusal(base)
@@ -415,8 +422,10 @@ func declaredKeysAdded(base, other any) (string, []string) {
 		return fmt.Sprintf("/declared holds %s of the keys the manifest's answer declares, %s",
 			abbreviatedValue(kept), abbreviatedValue(baseKeys)), nil
 	}
-	if message, isText := otherRefusal["error"].(string); isText {
-		otherRefusal["error"] = strings.Replace(message, strings.Join(otherKeys, ", "), strings.Join(baseKeys, ", "), 1)
+	for _, member := range []string{"error", "detail"} {
+		if message, isText := otherRefusal[member].(string); isText {
+			otherRefusal[member] = strings.Replace(message, strings.Join(otherKeys, ", "), strings.Join(baseKeys, ", "), 1)
+		}
 	}
 	otherRefusal["declared"] = baseRefusal["declared"]
 	return "", additions
@@ -518,7 +527,57 @@ func TestPreviousComparisonPassesOverAQueryKeyThatOnlyThisBuildServes(t *testing
 func problemOfARefusal(route string, base, other versionAnswer) bool {
 	return strings.Contains(route, " /api/v2/") && base.status >= http.StatusBadRequest &&
 		strings.HasPrefix(base.header.Get("Content-Type"), "application/json") &&
-		other.header.Get("Content-Type") == "application/problem+json"
+		other.header.Get("Content-Type") == problemContentType
+}
+
+func TestPreviousComparisonPassesOverAQueryKeyThatAProblemDeclaresBesideThePreviousReleases(t *testing.T) {
+	t.Parallel()
+	read := versionRead{subject: "the issue's checks at the cut", route: "GET /api/v2/issues/{key}/checks", target: "/api/v2/issues/RBK-1/checks?as_of=2026-12-04T05%3A00%3A00Z"}
+	problem := func(words string, declared ...string) versionManifest {
+		message := words + strings.Join(declared, ", ")
+		body, err := json.Marshal(map[string]any{
+			"type": "https://example.com/problems/#query_key_unknown", "title": "Bad Request", "status": http.StatusBadRequest,
+			"detail": message, "error": message, "code": queryKeyUnknownCode, "key": "as_of", "declared": declared,
+		})
+		if err != nil {
+			t.Fatalf("encode the problem: %v", err)
+		}
+		return readEvery([]versionRead{read}, func(versionRead) versionAnswer {
+			return versionAnswer{status: http.StatusBadRequest, header: http.Header{"Content-Type": {problemContentType}, "Vary": slices.Clone(callerVaryFields)}, body: body}
+		})
+	}
+	const words = `this route does not declare the query key "as_of"; it declares `
+	previous := problem(words, "at", "limit", "session")
+	for _, row := range []struct {
+		name      string
+		builds    readingBuilds
+		current   versionManifest
+		want      string
+		additions []string
+	}{
+		{name: "this build declares two more", builds: acrossBuilds, current: problem(words, "at", "check", "limit", "offset", "session"), additions: []string{"/declared/1", "/declared/3"}},
+		{name: "this build declares the same", builds: acrossBuilds, current: previous},
+		{name: "this build declares one fewer", builds: acrossBuilds, current: problem(words, "at", "session"), want: "/declared holds"},
+		{name: "this build says it in other words", builds: acrossBuilds, current: problem("no such key; the route declares ", "at", "check", "limit", "session"), want: "/detail"},
+		{name: "one build declares one more later", builds: oneBuild, current: problem(words, "at", "check", "limit", "session"), want: "/declared"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			line, additions := previous.difference(read, row.current, row.builds)
+			if (line == "") != (row.want == "") || !strings.Contains(line, row.want) {
+				t.Errorf("the comparison fails with %q; want %q", line, row.want)
+			}
+			if row.want != "" {
+				return
+			}
+			var want []string
+			for _, pointer := range row.additions {
+				want = append(want, read.subject+", "+read.String()+", member "+pointer)
+			}
+			if !slices.Equal(additions, want) {
+				t.Errorf("the comparison names the additions %q; want %q", additions, want)
+			}
+		})
+	}
 }
 
 func decodeVersionJSON(body []byte) (any, error) {
@@ -967,25 +1026,28 @@ func TestPastVersionTreesDifferAcrossBuildsOnlyByTheOrdinaryBlocksIDsAndTheCompr
 	}
 }
 
-func addsCheckApplicabilityVary(route string, previous, current []string) bool {
-	const member = "Dispatch-Check-Applicability"
-	switch route {
-	case "GET /api/v1/issues/{key}/results", "GET /api/v2/issues/{key}/checks":
-		// The opt-in changes the comparison inventory. Keep the previous
-		// cache keys and require one new member on this representation.
-		return !slices.Contains(previous, member) &&
-			len(current) == len(previous)+1 &&
-			current[len(previous)] == member &&
-			slices.Equal(current[:len(previous)], previous)
-	default:
-		return false
-	}
+// Each route's answers vary on a request header that the previous release does not name.
+var gainedVary = map[string]string{
+	"GET /api/v1/issues/{key}/results": "Dispatch-Check-Applicability",
+	"GET /api/v2/issues/{key}/checks":  "Dispatch-Check-Applicability",
+	"GET /api/v1/reference-reads":      "Dispatch-Asks",
+	"GET /api/v2/reference-reads":      "Dispatch-Asks",
 }
 
-func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
+func withoutGainedVary(route string, previous, current []string) []string {
+	member, listed := gainedVary[route]
+	at := slices.Index(current, member)
+	if !listed || at < 0 || slices.Contains(previous, member) {
+		return current
+	}
+	return slices.Delete(slices.Clone(current), at, at+1)
+}
+
+func TestPreviousComparisonAllowsOnlyTheVaryMemberThatARouteGained(t *testing.T) {
 	const v1 = "GET /api/v1/issues/{key}/results"
 	const v2 = "GET /api/v2/issues/{key}/checks"
 	const member = "Dispatch-Check-Applicability"
+	const reads, asks = "GET /api/v2/reference-reads", "Dispatch-Asks"
 	const body = `{"checks":[{"block_id":"build"}]}`
 	base := versionAnswer{status: http.StatusOK, body: []byte(body), header: http.Header{
 		"Content-Type": {"application/json"},
@@ -1001,6 +1063,8 @@ func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
 	}{
 		{"v1 gains one member", v1, acrossBuilds, more, body, true},
 		{"v2 gains one member", v2, acrossBuilds, more, body, true},
+		{"the read of several records gains the asks", reads, acrossBuilds, []string{"Accept-Encoding", "Dispatch-Trees", asks}, body, true},
+		{"the read of several records gains another route's member", reads, acrossBuilds, more, body, false},
 		{"same build changes", v2, oneBuild, more, body, false},
 		{"different route", "GET /api/v2/issues/{key}", acrossBuilds, more, body, false},
 		{"known member missing", v1, acrossBuilds, []string{"Accept-Encoding", member}, body, false},
@@ -1012,6 +1076,45 @@ func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			current := versionAnswer{status: base.status, header: base.header.Clone(), body: []byte(row.body)}
 			current.header["Vary"] = row.vary
+			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
+			}
+		})
+	}
+}
+
+var specFormSuccessorLink = regexp.MustCompile(`^</api/v2/artifacts/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/spec-form>; rel="successor-version"$`)
+
+func namesTheSpecFormSuccessor(route string, previous, current []string) bool {
+	return route == "GET /api/v1/artifacts/{id}/spec-form" &&
+		slices.Equal(previous, []string{`</api/v2>; rel="successor-version"`}) &&
+		len(current) == 1 && specFormSuccessorLink.MatchString(current[0])
+}
+
+func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
+	t.Parallel()
+	const route = "GET /api/v1/artifacts/{id}/spec-form"
+	const index = `</api/v2>; rel="successor-version"`
+	const successor = `</api/v2/artifacts/0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b/spec-form>; rel="successor-version"`
+	for _, row := range []struct {
+		name, route string
+		builds      readingBuilds
+		previous    string
+		current     []string
+		body        string
+		equal       bool
+	}{
+		{"the route gains its successor", route, acrossBuilds, index, []string{successor}, `{"version":1}`, true},
+		{"same build changes", route, oneBuild, index, []string{successor}, `{"version":1}`, false},
+		{"different route", "GET /api/v1/artifacts/{id}/text", acrossBuilds, index, []string{successor}, `{"version":1}`, false},
+		{"another successor", route, acrossBuilds, index, []string{strings.Replace(successor, "/spec-form", "/versions", 1)}, `{"version":1}`, false},
+		{"a second link", route, acrossBuilds, index, []string{successor, index}, `{"version":1}`, false},
+		{"the successor lost", route, acrossBuilds, successor, []string{index}, `{"version":1}`, false},
+		{"body changed", route, acrossBuilds, index, []string{successor}, `{"version":2}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := versionAnswer{status: http.StatusOK, body: []byte(`{"version":1}`), header: http.Header{"Content-Type": {"application/json"}, "Link": {row.previous}}}
+			current := versionAnswer{status: base.status, body: []byte(row.body), header: http.Header{"Content-Type": {"application/json"}, "Link": row.current}}
 			if difference, _ := answerDifference(versionRead{route: row.route}, base, current, row.builds); (difference == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}

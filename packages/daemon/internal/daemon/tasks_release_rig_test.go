@@ -37,6 +37,8 @@ const releaseBeforeMigration = "_merged_new_work.up.sql"
 
 const releaseBeforeEntry = 20261130235917
 
+const leftIssueWait = 40 * time.Second
+
 const releaseTitle = "Task left mid-walk at the upgrade"
 
 type leftIssue struct {
@@ -46,6 +48,8 @@ type leftIssue struct {
 	place  int
 	held   bool
 	child  bool
+	// failed leaves the working step at its launch limit without a kept session.
+	failed bool
 }
 
 var stepPhases = map[string]phase.Phase{"implementer": phase.Implementing, "tester": phase.Testing, "reviewer": phase.Reviewing}
@@ -82,7 +86,7 @@ func seedLeftIssueRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		t.Fatal(err)
 	}
 	tr.ownerStepsRig = &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: dispatch,
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), waitBound: leftIssueWait}, specs: map[string]string{}}
 	r := &leftIssueRig{tasksRig: tr, left: left, sessions: map[claim.Role]string{}}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
@@ -263,18 +267,40 @@ func (r *leftIssueRig) seedLeft(created, parent createdIssue, spec string) {
 			failed := time.Now().UTC().Add(-30 * time.Minute)
 			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try",
 				supervise.CauseLaunchRefused, &failed
+		} else if role == working && left.failed {
+			failed := time.Now().UTC().Add(-30 * time.Minute)
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out",
+				supervise.CauseNeverRegistered, &failed
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
+		file := sessionFile(session)
+		if role == working && left.failed {
+			session, file = "", ""
+		}
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
 			tree_epoch, plugin_contract, failure, failure_cause, failed_at) values ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9, 0, 0, 0, $10, 1, 1, $11, $12, $13, $14)`,
-			string(token), r.project, tree, key, string(role), session, sessionFile(session), string(state), failures,
+			string(token), r.project, tree, key, string(role), session, file, string(state), failures,
 			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt)
 		writePrompt(t, r.cfg, token)
-		r.keepSessionFile(key, session)
+		if session != "" {
+			r.keepSessionFile(key, session)
+		}
 	}
+}
+
+// token is the claim the release before recorded for a role. It shadows the task rig's token for every
+// caller of this rig: the release before named the worker of each step these fixtures seed by its role
+// (record.StepRunClaim gives the role's token for a step that names no agent of its own).
+func (r *leftIssueRig) token(role claim.Role) claim.Token {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, r.key, role)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return token
 }
 
 func (r *leftIssueRig) releaseBeforeTask() string {
@@ -299,8 +325,14 @@ func (r *leftIssueRig) releaseBeforeTask() string {
 // A positional brief from the predecessor carries no Dispatch attempt or launch identity.
 func (r *leftIssueRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
+	bound := testwait.Bounded(r.t, r.stepWait(), testwait.Margin())
+	end := time.Now().Add(bound)
 	for {
-		c, prompt := r.nextPrompt(what)
+		left := time.Until(end)
+		if left <= 0 {
+			r.t.Fatalf("no agent of %s was given %s within %s; the prompts before it: %v", r.key, what, bound, r.prompts)
+		}
+		c, prompt := r.nextPromptWithin(what, left)
 		if _, ok := taskStepOf(prompt); ok {
 			// The import carried the issue's running step over to Dispatch; the task engine briefs it.
 			r.t.Fatalf("the resumed agent of %s took the release before's positional brief, want the task engine's: %q", r.key, prompt.Message)
@@ -446,12 +478,12 @@ func (r *leftIssueRig) queued() []string {
 func (r *leftIssueRig) meet(role claim.Role) *stepClaimant {
 	r.t.Helper()
 	token := r.token(role)
-	wait := testwait.Bounded(r.t, stepRecordsWait, testwait.Margin())
-	if !testwait.Holds(wait, 50*time.Millisecond, func() bool {
+	bound := testwait.Bounded(r.t, r.stepWait(), testwait.Margin())
+	if !testwait.Holds(bound, 50*time.Millisecond, func() bool {
 		r.attach()
 		return r.claims[token] != nil
 	}) {
-		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, wait.Round(time.Millisecond))
+		r.t.Fatalf("the rig met no pane of %s's launch within %s", token, bound.Round(time.Millisecond))
 	}
 	return r.claims[token]
 }
