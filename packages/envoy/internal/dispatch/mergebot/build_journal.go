@@ -134,6 +134,7 @@ type BuildEvent struct {
 	MainBase            string            `json:"main_base,omitempty"`
 	MainTree            string            `json:"main_tree,omitempty"`
 	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
+	MissingTestOutputs  []string          `json:"missing_test_outputs,omitempty"`
 	Named               []string          `json:"named,omitempty"`
 	Commit              string            `json:"commit,omitempty"`
 	At                  time.Time

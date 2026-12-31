@@ -19,9 +19,9 @@ import (
 // Failed is each target the run shows failed or blocked, where its tester can run a named list of
 // tests (the build service); a failed run's failed targets then run once more at the same commit,
 // less the failures that the group's base already has (R5). SecondRun marks a run at or after
-// that second run: its failures are judged, and no test runs a third time. MissingOutput names a
-// test of the run with missing output; outside the second run's targets, it runs the group again
-// in full instead.
+// that second run, or a run whose result does not list its missing outputs: its failures are
+// judged, and no test runs a third time. MissingOutput is each test of the run with missing
+// output; one outside the second run's targets runs the group again in full instead.
 type GroupResult struct {
 	Push          StagingPush
 	Attempt       int
@@ -37,7 +37,7 @@ type GroupResult struct {
 	PriorUnknown  int
 	Failed        []string
 	SecondRun     bool
-	MissingOutput string
+	MissingOutput []string
 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
@@ -104,7 +104,7 @@ func DecideGroupOutcome(s Staging, r GroupResult) GroupOutcome {
 	}
 	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: run, Attempt: max(r.Attempt, 1), GroupSHA: s.SHA, At: r.At}, r.Cause)
 	if tests := secondRunOf(s, r); len(tests) > 0 {
-		if r.MissingOutput != "" && !slices.Contains(tests, r.MissingOutput) {
+		if slices.ContainsFunc(r.MissingOutput, func(label string) bool { return !slices.Contains(tests, label) }) {
 			return runAgain(GroupOutcome{}, r.RunAgain)
 		}
 		return GroupOutcome{SecondRun: tests}

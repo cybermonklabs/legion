@@ -47,8 +47,8 @@ type RemovalEvent struct {
 
 // FailedJob is one failed job of a run. Failed is each target that a build-service part's BEP
 // shows failed, and Blocked each target that Bazel aborted there before it built or ran; Tests is
-// each test among them, unknown (empty) for a result recorded before results named them. A
-// GitHub job leaves the three empty.
+// each test among them that failed a test attempt, unknown (empty) for a result recorded before
+// results named them. A GitHub job leaves the three empty.
 type FailedJob struct {
 	CheckRunID int64
 	Name       string

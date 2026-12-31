@@ -249,6 +249,9 @@ func mergeBotStagingDay(ctx context.Context, q store.Queryer, reads core.MergeBo
 					return mergeBotStagingsV2{}, err
 				}
 				build := mergeBotBuildRunOf(events, nil)
+				if why := mergebot.ForeignBuildPlan(events, staging, push); why != "" && build.Result != nil && build.Result.Outcome != "none" {
+					build.Result.Outcome, build.Result.Reason, build.Result.BaseRuns = "none", why, nil
+				}
 				p.Build = &build
 			}
 			row.Pushes[j] = p

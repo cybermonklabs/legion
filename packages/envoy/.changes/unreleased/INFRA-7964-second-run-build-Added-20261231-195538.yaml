@@ -1,10 +1,11 @@
 kind: Added
 body: |-
   When a build-service group fails, the merge bot runs the failed and blocked targets once more at the same staging commit before it judges a cause, except a failure that the group's base already has.
-  If a test outside those targets has missing output, the group runs again in full instead.
-  The second run is a named-test run: its plan Job's journal intent holds the targets and the commit, each Job tests only those targets, and the push takes a result only from that plan.
-  A test that fails on the first run and passes on the second run is flaky: the group goes on, and the test goes on the document of `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` with the second run, the staging commit, the link to the first run's evidence object and an owner. A blocked target and a target that is not a test are never flaky.
-  The bot judges a target that fails again by the cause rules, and no target runs a third time.
+  If the base's runs stay unreadable for 30 minutes after the result, the bot judges the failures without them.
+  The result journals each test with missing output. If any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead.
+  The second run is a named-test run: its plan Job's journal intent holds the targets and the commit, each Job tests only those targets, and the push takes a result only from that plan. A second run with no result runs again with the same targets.
+  A test that fails on the first run and passes on the second run is flaky: it does not hold the group back, and it goes on the document of `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` with the second run, the staging commit, the link to the first run's evidence object and an owner. Another target that fails again still decides the group. A blocked target, a test that failed to build and a target that is not a test are never flaky.
+  The bot judges a target that fails again by the cause rules, and no third run decides the group.
   The target reports of the whole commit leave out a second run's reports, which cover only its targets.
   `merge_bot_staging_pushes` gains `named` and `named_of`.
 time: 2026-12-31T19:55:38Z

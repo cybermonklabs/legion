@@ -106,7 +106,11 @@ func acceptedParts(events []BuildEvent) map[string]BuildEvent {
 	return parts
 }
 
-func flakyTestEvidence(ctx context.Context, tester *BuildTester, named []string, first, second []BuildEvent) (map[string]string, error) {
+func flakyTestEvidence(ctx context.Context, tester *BuildTester, s Staging, push StagingPush, first, second []BuildEvent) (map[string]string, error) {
+	if foreignPlan(second, s, push, true) != "" {
+		return nil, nil
+	}
+	named := push.Named
 	again, ok := replayResult(second)
 	if !ok || again.State != BuildPassed && again.State != BuildFailed {
 		return nil, errors.New("the second run has no accepted result")
@@ -275,7 +279,8 @@ func (b *Bot) writeFlakyTestBatch(ctx context.Context, store mainFailureRecords,
 	if err != nil {
 		return err
 	}
-	flaky, err := flakyTestEvidence(ctx, b.BuildTester, batch.Named, first, second)
+	flaky, err := flakyTestEvidence(ctx, b.BuildTester, Staging{Repo: repo, ID: batch.Run.Staging, SHA: batch.Commit},
+		StagingPush{N: batch.Run.Push, Named: batch.Named}, first, second)
 	if err != nil {
 		return err
 	}

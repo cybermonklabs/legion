@@ -872,6 +872,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 type buildPartOutcome struct {
 	failed     []string
 	blocked    []string
+	attempted  []string
 	evidence   FailedTargetEvidence
 	reports    []BuildTargetReport
 	setupClass string
@@ -955,8 +956,11 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			return buildPartOutcome{}, fmt.Sprintf("target %s of part %d has no result", label, part.Part)
 		case buildTargetFailed, buildTargetBlocked:
 			out.failed = append(out.failed, label)
-			if target.result(tests[label]) == buildTargetBlocked {
+			switch {
+			case target.result(tests[label]) == buildTargetBlocked:
 				out.blocked = append(out.blocked, label)
+			case tests[label] && !target.buildFailed && len(target.positions) > 0:
+				out.attempted = append(out.attempted, label)
 			}
 			if setupOnly {
 				switch {
