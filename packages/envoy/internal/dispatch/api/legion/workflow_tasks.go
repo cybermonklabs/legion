@@ -108,14 +108,14 @@ type taskTeam struct {
 }
 
 func (s *Server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	s.mutateTaskGraph(w, r, personAllowed, false, run)
+	s.mutateTaskGraph(w, r, personAllowed, nil, run)
 }
 
-func (s *Server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	s.mutateTeamTask(w, r, &taskTeam{}, personAllowed, graphWrite, run)
+func (s *Server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	s.mutateTeamTask(w, r, &taskTeam{}, personAllowed, lock, run)
 }
 
-func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)
@@ -129,6 +129,9 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 	if access.HidesIssue(ctx, key) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
+	}
+	if lock != nil {
+		core.MarkDependencyWrite(ctx)
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
@@ -160,13 +163,11 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	lock := store.LockDeliveryEvidence
-	if graphWrite {
-		lock = core.LockDeploymentIssueDependencies
-	}
-	if err := lock(ctx, tx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if lock != nil {
+		if err := lock(ctx, tx, writer, project); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -226,7 +227,7 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[report.TaskTake](r)
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
 	team := taskTeam{issue: input.TeamIssue}
-	s.mutateTeamTask(w, r, &team, false, false, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	s.mutateTeamTask(w, r, &team, false, nil, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var err error
 		if input.TeamRun, err = core.RunReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err

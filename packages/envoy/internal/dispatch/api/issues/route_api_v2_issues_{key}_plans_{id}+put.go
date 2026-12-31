@@ -43,6 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and archives for removed work. Only the proven daemon of the issue's project can select this form. " +
 			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
 			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
+			DependencyConflictText +
 			"For a positional record, the actor " +
 			"must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of another " +
 			"project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). Before " +
@@ -68,7 +69,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:                    &core.IdRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, stepWriterRefusal,
-			core.RunReportForbiddenRefusal, core.RunReportConflictRefusal,
+			core.RunReportForbiddenRefusal, core.RunReportConflictRefusal, core.GraphMovedRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 		},

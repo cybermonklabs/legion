@@ -1038,7 +1038,7 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 		rig.Issue.Key).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.LockProjectIssueDependenciesForTest(t.Context(), held, project); err != nil {
+	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), held); err != nil {
 		t.Fatal(err)
 	}
 	waiters := func(backend int) int {
@@ -1072,7 +1072,7 @@ func TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits(t *testing.T) {
 	case response := <-bAnswer:
 		apitest.WantStatus(t, "the second issue's take while the first is locked", response, http.StatusOK)
 	case <-time.After(3 * time.Second):
-		t.Fatal("the second issue could not take while the first issue and project dependency lock were held")
+		t.Fatal("the second issue could not take while the first issue and the dependency lock were held")
 	}
 	if err := held.Rollback(t.Context()); err != nil {
 		t.Fatal(err)

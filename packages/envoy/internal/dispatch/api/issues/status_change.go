@@ -103,6 +103,7 @@ func (plan StatusChangePlan) DryRunAnswer() core.StatusChangeAnswer {
 func (s *Server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (StatusChangePlan, error) {
+	core.MarkDependencyWrite(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return StatusChangePlan{}, err

@@ -13,7 +13,7 @@ import (
 // (workflowstore.NewDependencyGraph) that no issue link holds. pmdoc.CanIntroduceQualifiedPlanNeed
 // decides whether this build may write such a need. packages/envoy/ARCHITECTURE.md adds the fleet:
 // every replica must read those needs, and its plan writer and relationship writer must check the
-// same graph under the same dependency lock. Block schema 25 is the first whose relationship writer
+// same graph under the same locks. Block schema 25 is the first whose relationship writer
 // (assertNoWaitPath) walks plan needs beside issue links; a process below it accepts a blocked_by or
 // parent link that closes a cycle through such a need. So this build adds a need into another issue,
 // and grants a task that needs another issue's work, only while no process below 25 serves.

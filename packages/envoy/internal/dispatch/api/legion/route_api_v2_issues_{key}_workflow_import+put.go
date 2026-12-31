@@ -3,6 +3,7 @@ package legion
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -29,17 +30,30 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import",
 		Refusals: core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.RunReportInputRefusal, core.RunReportForbiddenRefusal,
-			core.RunReportConflictRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
+			core.RunReportConflictRefusal, core.GraphMovedRefusal, apicode.Refusal{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput}),
 	}
 })
 
 func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[workflowstore.TaskWorkflowImport](r)
-	graphWrite := slices.ContainsFunc(input.Plan.Tasks, func(task report.PlanTask) bool {
-		return task.ChildIssue != "" || len(task.QualifiedNeeds) != 0 || len(task.DependencyInputs) != 0 ||
-			task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
-	})
-	s.mutateTaskGraph(w, r, false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+	var dependencies core.PlanDependencies
+	var lock func(context.Context, pgx.Tx, core.IssueWriter, string) error
+	if len(input.Plan.Tasks) != 0 {
+		lock = func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, project string) error {
+			if !writer.ProvesProjectDaemon(project) {
+				return nil
+			}
+			imported, err := workflowstore.HasTaskImport(ctx, tx, r.PathValue("key"))
+			if err != nil || imported {
+				return err
+			}
+			dependencies, err = s.LockPlanDependencies(ctx, tx, core.PlanLock{
+				Caller: writer.CallerProject, Plan: workflowstore.ImportedPlan(r.PathValue("key"), input.Plan),
+			})
+			return err
+		}
+	}
+	s.mutateTaskGraph(w, r, false, lock, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.ProvesProjectDaemon(workflow.Project) {
 			return nil, false, core.ErrReportDaemon
 		}
@@ -68,8 +82,11 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return answer, changed, err
 		}
-		if graphWrite {
-			if err := checkImportedTaskPlanDependencies(ctx, tx, writer.CallerProject, workflow); err != nil {
+		if lock != nil {
+			if dependencies.Trees == nil {
+				return nil, false, fmt.Errorf("the workflow import of %s writes a plan, and its write holds no issue tree", workflow.Issue)
+			}
+			if err := checkImportedTaskPlanDependencies(ctx, tx, writer.CallerProject, workflow, dependencies); err != nil {
 				return nil, false, err
 			}
 		}
@@ -82,10 +99,13 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow) error {
+func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow, dependencies core.PlanDependencies) error {
 	written, err := workflowstore.NewestPlan(ctx, tx, workflow.Issue)
 	if err != nil || written == nil {
 		return err
+	}
+	if dependencies.Refusal != nil {
+		return dependencies.Refusal
 	}
 	candidate := *written
 	candidate.Tasks = slices.Clone(written.Tasks)
@@ -116,7 +136,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 			return core.Errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
 	}
-	return core.AssertPlanDependencyGraph(ctx, tx, &candidate)
+	return core.AssertPlanDependencyGraph(ctx, tx, dependencies.Trees, &candidate)
 }
 
 func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {
