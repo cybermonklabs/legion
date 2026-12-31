@@ -26,6 +26,10 @@ const evictedPodEnd = "Evicted: " + evictionMessage
 
 const budgetRanOut = "deaths with work outstanding ran out"
 
+// rootStartsAgain is the sentence a worker-died of LEGION-208's architect ends with when its claim failed for a cause
+// no failure budget counts: the daemon starts the root's architect again wherever the root stands.
+const rootStartsAgain = " The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park LEGION-208."
+
 const roleLogTail = "   Compiling widgets v0.4.1 (/legion/workspaces/acme/widgets/legion-208)\n" +
 	"error: failed to write /legion/scratch/target/debug/deps/libwidgets-3f2a9c.rlib: No space left on device (os error 28)\n" +
 	"error: could not compile `widgets` (lib) due to 1 previous error\n" +
@@ -205,18 +209,19 @@ func TestAWorkerDiedKeepsOtherDeathsOutOfItsReason(t *testing.T) {
 	t.Parallel()
 	const sentence = "a provider error that cannot clear ended this claim's turn: 400 bad request"
 	type row struct {
-		name  string
-		role  claim.Role
-		phase phase.Phase
-		cause supervise.FailureCause
+		name    string
+		role    claim.Role
+		phase   phase.Phase
+		cause   supervise.FailureCause
+		restart string
 	}
 	rows := []row{
-		{"the tree architect's, its fact naming no cause", claim.RoleArchitect, phase.Planning, ""},
-		{"a held phase's, its fact naming no cause", claim.RoleImplementer, phase.Implementing, ""},
+		{"the tree architect's, its fact naming no cause", claim.RoleArchitect, phase.Planning, "", rootStartsAgain},
+		{"a held phase's, its fact naming no cause", claim.RoleImplementer, phase.Implementing, "", ""},
 	}
 	for _, cause := range supervise.FailureCauses {
 		if cause != supervise.CauseDied {
-			rows = append(rows, row{"the tree architect's, failed with cause " + string(cause), claim.RoleArchitect, phase.Planning, cause})
+			rows = append(rows, row{"the tree architect's, failed with cause " + string(cause), claim.RoleArchitect, phase.Planning, cause, rootStartsAgain})
 		}
 	}
 	for _, tc := range rows {
@@ -233,15 +238,18 @@ func TestAWorkerDiedKeepsOtherDeathsOutOfItsReason(t *testing.T) {
 			}
 			notice := requireWorkerDeathNotice(t, pool, "LEGION-208", tc.role, tc.phase)
 			if tc.cause != "" {
-				requireWorkerDeathFault(t, notice, record.NoticeFailure{
-					Cause: string(tc.cause), Detail: sentence, Death: death,
-				})
+				if want := (record.NoticeFailure{Cause: string(tc.cause), Detail: sentence, Death: death}); notice.Failure == nil || *notice.Failure != want {
+					t.Errorf("worker-died failure = %+v, want %+v", notice.Failure, want)
+				}
+				if want := strings.TrimPrefix(tc.restart, " "); notice.Reason != want {
+					t.Errorf("worker-died reads %q, want %q alone: its structured fault is not duplicated in the reason", notice.Reason, want)
+				}
 				return
 			}
 			if notice.Failure != nil {
 				t.Fatalf("the worker-died without a cause carries the failure record %+v", notice.Failure)
 			}
-			if reason, want := notice.Reason, strconv.Quote(sentence); reason != want {
+			if reason, want := notice.Reason, strconv.Quote(sentence)+tc.restart; reason != want {
 				t.Errorf("the worker-died reads %q, want the sentence of the failure alone, quoted, %q", reason, want)
 			}
 		})
@@ -282,7 +290,7 @@ func TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 		cause      supervise.FailureCause
 		wantReason string
 	}{
-		{"the tree architect's", claim.RoleArchitect, phase.Planning, "", carried},
+		{"the tree architect's", claim.RoleArchitect, phase.Planning, "", carried + rootStartsAgain},
 		{"a held phase's whose fact names no cause", claim.RoleImplementer, phase.Implementing, "", carried},
 		{"a held phase's whose fact names a cause", claim.RoleImplementer, phase.Implementing, supervise.CauseProviderError, ""},
 	} {
@@ -308,7 +316,7 @@ func TestAWorkerDiedsReasonCarriesTheSentenceOnOneBoundedLine(t *testing.T) {
 				t.Errorf("the worker-died reads %.200q, want %.200q", reason, tc.wantReason)
 			}
 			if tc.wantReason != "" {
-				quoted, marked := strings.CutSuffix(reason, deathReasonCut)
+				quoted, marked := strings.CutSuffix(strings.TrimSuffix(reason, rootStartsAgain), deathReasonCut)
 				text, err := strconv.Unquote(quoted)
 				switch {
 				case !marked || err != nil:
@@ -343,11 +351,11 @@ func TestAWorkerDiedsReasonCutsTheSentenceBetweenCharacters(t *testing.T) {
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices, want one", len(notices))
 			}
-			reason := notices[0].Reason
+			reason, restarted := strings.CutSuffix(notices[0].Reason, rootStartsAgain)
 			quoted, marked := strings.CutSuffix(reason, deathReasonCut)
 			text, err := strconv.Unquote(quoted)
-			if !utf8.ValidString(reason) || !marked || err != nil {
-				t.Fatalf("the worker-died reads %.200q, want valid UTF-8: the cut sentence quoted and %q after its closing quote", reason, deathReasonCut)
+			if !utf8.ValidString(reason) || !restarted || !marked || err != nil {
+				t.Fatalf("the worker-died reads %.200q, want valid UTF-8: the cut sentence quoted, %q after its closing quote, and %q", notices[0].Reason, deathReasonCut, rootStartsAgain)
 			}
 			if !utf8.ValidString(text) {
 				t.Errorf("the worker-died's quotes hold %.200q, which ends in part of a character: the cut fell inside one", text)
@@ -371,9 +379,9 @@ func TestAWorkerDiedsReasonQuotesTheSentenceSoNothingInItReadsAsTheDaemons(t *te
 		podEnd     string
 		wantReason string
 	}{
-		{"the tree architect's, with no pod end", claim.RoleArchitect, phase.Planning, "", strconv.Quote(sentence)},
+		{"the tree architect's, with no pod end", claim.RoleArchitect, phase.Planning, "", strconv.Quote(sentence) + rootStartsAgain},
 		{"the tree architect's, with a pod end", claim.RoleArchitect, phase.Planning, evictedPodEnd,
-			strconv.Quote(sentence) + "; the pod ended: " + evictedPodEnd},
+			strconv.Quote(sentence) + "; the pod ended: " + evictedPodEnd + rootStartsAgain},
 		{"a held phase's whose fact names no cause", claim.RoleImplementer, phase.Implementing, "", strconv.Quote(sentence)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

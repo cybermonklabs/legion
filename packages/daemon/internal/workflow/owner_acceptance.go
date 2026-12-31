@@ -172,9 +172,15 @@ const (
 	ownerElsewhere
 	ownerRestarted
 	ownerStartQueued
+	rootRestarted
+	rootStartQueued
 )
 
-func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
+// restartFailedOwner starts again the failed architect that owns issue's acceptance while issue waits in its
+// acceptance with no hold. With anywhere, the architect is issue's root architect and failed for a cause no failure
+// budget counts: nothing else starts it again, so it starts again wherever the root stands. With fresh, it starts in
+// a fresh session, as a claim whose recorded session is not its own must.
+func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, anywhere, fresh bool) (ownerRestart, error) {
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
@@ -188,8 +194,12 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(s) {
 		return ownerStopped, nil
 	}
+	at, restarted, queued := phase.Accepting, ownerRestarted, ownerStartQueued
 	if _, ok := ownersAcceptance(s); !ok {
-		return ownerElsewhere, nil
+		if !anywhere {
+			return ownerElsewhere, nil
+		}
+		at, restarted, queued = s.standsAt(), rootRestarted, rootStartQueued
 	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -199,18 +209,24 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
-	if architectStartQueued(run, phase.Accepting) {
-		return ownerStartQueued, nil
+	if architectStartQueued(run, at) {
+		return queued, nil
 	}
 	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
 		return ownerLeft, err
 	}
+	start.FreshSession = fresh
 	if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 		return ownerLeft, err
 	}
+	if restarted == rootRestarted {
+		e.logOnCommit(ctx, "workflow: a root architect whose claim failed for a cause no failure budget counts starts again",
+			"issue", issue.Key, "phase", at)
+		return restarted, nil
+	}
 	e.logOnCommit(ctx, "workflow: the owner of an acceptance whose claim failed starts again", "issue", issue.Key, "tree", issue.Tree)
-	return ownerRestarted, nil
+	return restarted, nil
 }
 
 func childRestartReason(issue record.Issue, restart ownerRestart) string {
@@ -232,6 +248,10 @@ func rootRestartSentence(issue record.Issue, restart ownerRestart) string {
 	case ownerRestarted:
 	case ownerStartQueued:
 		start = "and a start of it is queued already"
+	case rootRestarted:
+		return fmt.Sprintf(" The daemon starts it again now. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
+	case rootStartQueued:
+		return fmt.Sprintf(" A start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park %s.", issue.Key)
 	default:
 		return ""
 	}
@@ -291,7 +311,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 		if run.Claim == nil || run.Claim.State != supervise.StateFailed {
 			continue
 		}
-		if restart, err := e.restartFailedOwner(ctx, tx, issue); err != nil || restart != ownerRestarted {
+		if restart, err := e.restartFailedOwner(ctx, tx, issue, false, false); err != nil || restart != ownerRestarted {
 			if err != nil {
 				return err
 			}
