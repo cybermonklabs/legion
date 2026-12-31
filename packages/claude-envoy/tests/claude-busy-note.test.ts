@@ -44,7 +44,7 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { A_SECOND_MS, heldClock, holdsRequest, startMod } from "./started-mod"
+import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -1789,17 +1789,12 @@ test.each([
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    const comes = (what: string, isThere: () => boolean): Promise<true> =>
-      until(what, () => {
-        passes(A_SECOND_MS)
-        return isThere()
-      })
-    await comes("the end of the first sending", () => isOver(sent))
+    await untilItComes(passes, () => isOver(sent))
     const last = sent.state.failed ? running.send(FIRST) : sent
-    await comes("the message in the second terminal", () => isShown || isOver(last))
+    await untilItComes(passes, () => isShown || isOver(last))
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
-    await comes("the end of the message", () => isOver(last))
+    await untilItComes(passes, () => isOver(last))
     const rows = await at.showing(WORDS)
     expect({ isDone: last.state.done, repeats: rows.map(saysRepeat) }).toEqual({
       isDone: true,
