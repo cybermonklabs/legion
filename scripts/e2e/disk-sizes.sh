@@ -103,7 +103,7 @@ self_test >/dev/null || unknown "the judge does not see its own faults"
 trap - EXIT
 
 runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$dir" "${@:2}"; }
-pod() { "$DISK_SIZES_POD" "$1" "$issue"; }
+pod() { env "$DISK_SIZES_POD" "$1" "$issue"; }
 # within SECONDS WHAT COMMAND...: repeats the command until it succeeds.
 within() {
   local until=$((SECONDS + $1)) what=$2
