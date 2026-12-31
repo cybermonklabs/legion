@@ -192,7 +192,7 @@ func handedToNoSession(subject string) bool {
 
 func routeSourceRefusal(client *bus.Client, source, sourceSession, subject string) (refusal, field string) {
 	switch {
-	case !client.SourceCheckEnabled():
+	case !client.SourceCheckEnabled() || strings.HasPrefix(subject, native.ProgramTopicPrefix):
 		return "", ""
 	case strings.TrimSpace(source) == "envoy":
 		return "source envoy is refused: only Envoy writes it; name source agent, or none", "source"

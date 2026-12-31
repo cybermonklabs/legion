@@ -291,7 +291,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The send route judges the subject it would store on; the publish route judges its requested topic, including Dispatch's messages to a role.
   So it also refuses a Dispatch message that the role service hands to a listener (`rolePass.publish`), since `dispatch` may not publish on a role's topic.
   Turn the switch on for a stack only once that hand-over carries its send subject as the origin.
-  A delivery exception and a `notifications.legion.` topic other than a project's controller notice lane keep the route's existing source restriction, and source `envoy` is refused on every topic.
+  A delivery exception and a `notifications.legion.` topic other than a project's controller notice lane keep the route's existing source restriction, and source `envoy` is refused there too.
+  The rule adds no refusal on a topic under `notifications.team.program.`: the publish route takes no publish there, so an answer that advises another source would help no caller.
   The first judgment reads the exact `source` field and calls `native.PublisherSourceAllowed`.
   Dispatch and the Legion daemon each have a row for `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Repeated or case-variant `source` keys count as `forged_source`; repeated or case-variant `topic` keys count as `topic_mismatch` where the topic is checked.
@@ -1722,8 +1723,8 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   A follow of the receipt counts there only where it was made before the reference was stored.
   The reference is also stored under a repository's former name, but the receipt only under its current one, so a follow of the former name's whole CI lane takes no receipt.
   The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): where the receipt stands, it withholds the reference, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
-  With the source rule on, a stored copy that the rule refuses ends there, and no session gets it without its body.
   That message has the copy's own source, event id and dedupe key, so a host that has handled the whole copy knows it as the same message.
+  With the source rule on, a stored copy that the rule refuses ends there, and no session gets it without its body.
 
 The session relay also uses this bus proof for a CI-copy reference whose exact GET on `ENVOY_CI_COPIES` answers not-found.
 The proof names that copy stream and the epoch recorded in the reference.
