@@ -63,6 +63,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
   getIssue: (client) => client.getIssue("DSP-1", AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
+  closeIssue: (client) => client.closeIssue("DSP-1", { reason: "Shipped.", actor }),
   changeIssueStatus: (client) =>
     client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
   dryRunStatusChange: (client) =>

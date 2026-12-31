@@ -290,6 +290,20 @@ export const WRITE_ROWS = {
       }),
     })
   ),
+  closeIssue: /* @__PURE__ */ lazySchema("WRITE_ROWS.closeIssue", () =>
+    writeObject({
+      issue: updatedIssue,
+      changed: z.array(
+        z.looseObject({
+          key: issueFields.key,
+          status: issueFields.status,
+          parent: z.string().nullable(),
+        })
+      ),
+      reason_message_id: z.string().min(1),
+      advice: caughtAdvice,
+    })
+  ),
   dryRunStatusChange: storesNothing(
     /* @__PURE__ */ lazySchema("WRITE_ROWS.dryRunStatusChange", () => z.looseObject({}))
   ),

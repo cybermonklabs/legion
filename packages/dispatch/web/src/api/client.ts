@@ -577,6 +577,18 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
+export function issueClosureRequest(key: string, reason: string | undefined) {
+  return {
+    ...writeRequest(
+      "put",
+      "/api/v2/issues/{key}/closure",
+      { key },
+      reason === undefined ? {} : { reason }
+    ),
+    underKey: true as const,
+  };
+}
+
 const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
 
 export function agentMessageRequest(

@@ -7,6 +7,7 @@ import type {
 } from "@legion/contracts";
 import {
   type DispatchClient,
+  type CloseIssueAnswer,
   DispatchServiceError,
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
@@ -19,13 +20,7 @@ import {
   optionalNumber,
   stringArg,
 } from "./context";
-import {
-  type ClosingNote,
-  closeAccount,
-  dispatchAnswered,
-  refusalWithCode,
-  withAccount,
-} from "./failures";
+import { closingReasonLine, refuseClose, refusalWithCode, withAccount } from "./failures";
 import { notSubscribed, withWriteRecipients } from "./results";
 
 type IssueStatusOption = (typeof ISSUE_STATUS_OPTIONS)[number];
@@ -72,31 +67,12 @@ function statusChangeInput(
   };
 }
 
-export async function checkStatusChange(
-  context: CommandContext,
-  options: readonly IssueStatusOption[],
-  basis: Pick<StatusChangeInput, "external_links" | "repo" | "parent">
-): Promise<void> {
-  try {
-    await context.client.dryRunStatusChange(context.issue(), {
-      ...statusChangeInput(context, options),
-      ...basis,
-    });
-  } catch (error) {
-    if (dispatchAnswered(error, 409) && error.code === "PARENT_STATUS_CONFLICT") return;
-    const told =
-      "the status change's dry run did not pass, so the reason was not posted and the close was not sent";
-    if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
-    throw withAccount(error, told);
-  }
-}
-
 export async function statusChangeCommand(
   context: CommandContext,
   before: IssueDetails,
   options: readonly IssueStatusOption[],
   issuesBefore: ReadonlyMap<string, IssueBefore>,
-  closingNote: ClosingNote | undefined
+  reason: string | undefined
 ): Promise<DispatchToolResult> {
   const { client, input, issue } = context;
   const change = (entry: StatusChangeEntry): string => {
@@ -109,10 +85,24 @@ export async function statusChangeCommand(
       : `status ${was.status} -> ${entry.status}`;
   };
   let answer: StatusChangeAnswer;
+  let reasonMessage: string | undefined;
   try {
-    answer = await client.changeIssueStatus(issue(), statusChangeInput(context, options));
+    const request = statusChangeInput(context, options);
+    if (reason === undefined) {
+      answer = await client.changeIssueStatus(issue(), request);
+    } else {
+      const { status: _status, ...change } = request;
+      const closed: CloseIssueAnswer = await client.closeIssue(issue(), {
+        ...change,
+        reason,
+        actor: context.actor,
+      });
+      answer = closed;
+      reasonMessage = closed.reason_message_id;
+    }
   } catch (error) {
     if (error instanceof DispatchWriteLandedError) throw error;
+    if (reason !== undefined) throw refuseClose(error);
     // The write commits steps before Dispatch decides the named issue's close, so a 503 close
     // refusal keeps its attempts under one login and can end it unsettled. Dispatch's last answer
     // still names the steps it committed.
@@ -122,21 +112,15 @@ export async function statusChangeCommand(
       committed.length === 0
         ? ""
         : `the steps before the refusal changed ${committed.map((entry) => `${entry.key} (${change(entry)})`).join(", ")}`;
-    const landed =
-      closingNote === undefined ? "" : closeAccount(error, closingNote, { stepsFirst: true });
     if (error instanceof DispatchWriteUnsettledError && changed !== "") {
-      throw withAccount(error, [changed, landed].filter((clause) => clause !== "").join("; "));
+      throw withAccount(error, changed);
     }
-    if (closingNote === undefined) throw refusalWithCode(error, changed);
-    if (error instanceof DispatchServiceError) throw refusalWithCode(error, changed, landed);
-    throw withAccount(error, landed);
+    throw refusalWithCode(error, changed);
   }
   const suffix = await notSubscribed(issueTopic(before.key), input.subscriptions);
   const namedLine = (after: string): string =>
     `${before.key}: ${[
-      ...(closingNote === undefined
-        ? []
-        : [`reason posted as message ${closingNote.id} (${closingNote.ref})`]),
+      ...(reasonMessage === undefined ? [] : [closingReasonLine(before.key, reasonMessage)]),
       `status ${before.status} -> ${after}`,
     ].join("; ")}${suffix}`;
   const changed = answer.changed ?? [];
@@ -153,10 +137,9 @@ export async function statusChangeCommand(
         status: answer.issue.status,
         external_links: (answer.issue.external_links ?? []).map((link) => link.url),
         changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
-        ...(closingNote === undefined ? {} : { message: closingNote.id }),
+        ...defined("message", reasonMessage),
       },
     },
-    answer,
-    { additional: closingNote === undefined ? [] : [closingNote.answer] }
+    answer
   );
 }

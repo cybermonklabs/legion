@@ -3,13 +3,17 @@ package core
 import (
 	"encoding/json"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type IssueStateRecovery struct {
-	Finished bool               `json:"finished"`
-	Answer   StatusChangeAnswer `json:"answer"`
-	Sweeps   []IssueStateSweep  `json:"sweeps"`
+	Finished        bool                      `json:"finished"`
+	Answer          StatusChangeAnswer        `json:"answer"`
+	Sweeps          []IssueStateSweep         `json:"sweeps"`
+	ReasonMessageID string                    `json:"reason_message_id,omitempty"`
+	Advice          *displaymodel.WriteAdvice `json:"advice,omitempty"`
+	EventIDs        []int64                   `json:"event_ids,omitempty"`
 }
 
 type IssueStateSweep struct {

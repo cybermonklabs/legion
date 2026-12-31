@@ -19,6 +19,11 @@ func (s *Server) WriteStatusChangeAnswer(w http.ResponseWriter, r *http.Request,
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
+func (s *Server) WriteIssueStateAnswer(w http.ResponseWriter, r *http.Request, answer core.IssueStateAnswer) {
+	answer.Changed = s.projectStatusChange(r.Context(), answer.Issue.Key, &answer.Issue, answer.Changed)
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
 func (s *Server) projectStatusChange(ctx context.Context, named string, issue *model.Issue, changed []core.StatusChangeEntry) []core.StatusChangeEntry {
 	if core.ContextAPIVersion(ctx) == core.ApiV1 {
 		if issue != nil {

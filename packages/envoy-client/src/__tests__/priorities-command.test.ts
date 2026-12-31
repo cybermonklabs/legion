@@ -196,14 +196,14 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/status-change" && request.method === "POST") {
-      if (body?.status !== "done" || body?.dry_run !== true) {
-        throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
-      }
-      return Response.json({ issue: { ...issueBody(), status: "done" }, changed: [] });
-    }
-    if (pathname === "/api/v1/issues/DSP-1/messages" && request.method === "POST") {
-      return Response.json({ id: "message-1", issue_key: "DSP-1" });
+    if (pathname === "/api/v2/issues/DSP-1/closure" && request.method === "PUT") {
+      if (patchRefusal !== undefined) return Response.json(patchRefusal, { status: 409 });
+      if (body.fields?.advances !== undefined) ownAdvances = body.fields.advances as string[];
+      return Response.json({
+        issue: { ...issueBody(), status: "done" },
+        changed: [],
+        reason_message_id: "message-1",
+      });
     }
     if (pathname === "/api/v1/issues/DSP-1" && request.method === "PATCH") {
       if (patchRefusal !== undefined) return Response.json(patchRefusal, { status: 409 });
@@ -328,7 +328,7 @@ describe("the priorities an issue advances", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a refused set after the closing reason names the reason's message too", async () => {
+  test("a refused set of advances on a close leaves the reason unsaved", async () => {
     patchRefusal = { code: "ADVANCES_REVISION", error: SET_WITH_NO_REVISION_REFUSED };
 
     const { code, stdout } = await run([
@@ -347,13 +347,11 @@ describe("the priorities an issue advances", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
+      `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason was not posted`
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/issues/DSP-1",
-      "POST /api/v1/issues/DSP-1/status-change",
-      "POST /api/v1/issues/DSP-1/messages",
-      "PATCH /api/v1/issues/DSP-1",
+      "PUT /api/v2/issues/DSP-1/closure",
     ]);
   });
 

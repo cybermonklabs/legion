@@ -992,7 +992,7 @@ describe("the dispatch CLI", () => {
   );
 
   test.each(["resolve-comment", "issue-update"] as const)(
-    "%s completes its remaining requests after collecting a write past the default minute",
+    "%s completes after collecting a write past the default minute",
     async (command) => {
       jest.useFakeTimers();
       try {
@@ -1001,7 +1001,7 @@ describe("the dispatch CLI", () => {
         const slowPath =
           command === "resolve-comment"
             ? `/api/v1/comments/${commentId}/resolve`
-            : "/api/v1/issues/DSP-1/messages";
+            : "/api/v2/issues/DSP-1/closure";
         const keys: string[] = [];
         const following: string[] = [];
         let firstWriteAt: number | undefined;
@@ -1010,7 +1010,8 @@ describe("the dispatch CLI", () => {
           init?.signal?.throwIfAborted();
           const request = new Request(input, init);
           const path = new URL(request.url).pathname;
-          if (request.method === "POST" && path === slowPath) {
+          if (path === slowPath) {
+            expect(request.method).toBe(command === "resolve-comment" ? "POST" : "PUT");
             firstWriteAt ??= performance.now();
             keys.push(request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "");
             if (performance.now() - firstWriteAt < 70_000) return keyInFlight();
@@ -1018,14 +1019,14 @@ describe("the dispatch CLI", () => {
             return Response.json(
               command === "resolve-comment"
                 ? { id: commentId, issue_key: null, artifact_id: artifactId }
-                : { id: "message-1", issue_key: "DSP-1", body: "Completed." }
+                : {
+                    issue: { ...issue, status: "done" },
+                    changed: [],
+                    reason_message_id: "message-1",
+                  }
             );
           }
           if (collected) following.push(`${request.method} ${path}`);
-          if (path === "/api/v1/issues/DSP-1/status-change" && request.method === "POST") {
-            expect(await request.json()).toMatchObject({ status: "done", dry_run: true });
-            return Response.json({ issue, changed: [] });
-          }
           if (path === `/api/v1/artifacts/${artifactId}`) {
             return Response.json({
               id: artifactId,
@@ -1065,11 +1066,9 @@ describe("the dispatch CLI", () => {
         expect(result?.code, JSON.stringify(result)).toBe(0);
         expect(collected).toBe(true);
         expect(new Set(keys)).toEqual(new Set([keys[0] as string]));
-        expect(following).toEqual([
-          command === "resolve-comment"
-            ? `GET /api/v1/artifacts/${artifactId}`
-            : "PATCH /api/v1/issues/DSP-1",
-        ]);
+        expect(following).toEqual(
+          command === "resolve-comment" ? [`GET /api/v1/artifacts/${artifactId}`] : []
+        );
       } finally {
         jest.useRealTimers();
       }

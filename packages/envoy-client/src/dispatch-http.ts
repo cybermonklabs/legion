@@ -759,6 +759,36 @@ function statusChangeNoRouteRefusal(baseUrl: string, route: string): DispatchSer
   );
 }
 
+export interface CloseIssueInput {
+  readonly reason: string;
+  readonly fields?: Pick<
+    UpdateIssueInput,
+    | "title"
+    | "rank"
+    | "labels"
+    | "labels_add"
+    | "priority"
+    | "route"
+    | "external_links"
+    | "assignee"
+    | "parent"
+    | "advances"
+    | "advances_revision"
+    | "components"
+    | "repo"
+    | "due_date"
+  >;
+  readonly include_children?: boolean;
+  readonly unlink_children?: boolean;
+  readonly expected_sequence?: number;
+  readonly actor: Actor;
+}
+
+export interface CloseIssueAnswer extends StatusChangeAnswer {
+  readonly reason_message_id: string;
+  readonly advice?: Advised<Issue>["advice"];
+}
+
 export interface ListIssuesOptions {
   readonly order?: "rank";
   readonly project?: string;
@@ -1893,6 +1923,25 @@ export class DispatchClient {
       input.components === undefined ? WRITE_ROWS.updateIssue : WRITE_ROWS.updateIssueComponents,
       input
     );
+  }
+
+  async closeIssue(
+    issue: string,
+    input: CloseIssueInput
+  ): Promise<WithWriteRecipients<CloseIssueAnswer>> {
+    const path = ["api", "v2", "issues", await this.#resolveIssue(issue), "closure"];
+    try {
+      return await this.#write("PUT", path, WRITE_ROWS.closeIssue, input);
+    } catch (error) {
+      const absent = error instanceof DispatchNoRouteError || isNoRoute(error);
+      const method = error instanceof DispatchServiceError && error.status === 405;
+      if (!absent && !method) throw error;
+      throw new DispatchServiceError(
+        method ? "METHOD_NOT_ALLOWED" : "NOT_FOUND",
+        method ? 405 : 404,
+        `Closing an issue with its reason requires a Dispatch server that serves PUT /api/v2/issues/{key}/closure. Upgrade Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)} and retry.`
+      );
+    }
   }
 
   async changeIssueStatus(

@@ -220,7 +220,7 @@ function expectNotAProjectKey(schema: z.ZodType, inputs: readonly Record<string,
 }
 
 const ISSUE_UPDATE_DONE_RULE =
-  "status done requires a nonblank reason. An ordinary close posts it before closing; a fold records it on the event.";
+  "status done requires a nonblank reason. The close saves the reason in the same write, as a message on an ordinary close or on the close event for a fold.";
 const reasonOnlyWithDone = (status: string): string =>
   `reason goes only with status done: it is the note posted on the issue as it closes, and ${status} closes nothing. Drop reason, or set status done to close the issue.`;
 
@@ -866,7 +866,10 @@ describe("dispatchToolSpecs", () => {
       for (let place = "/api/v2".length; place <= spelling.length; place++) {
         for (const character of printable) {
           const other = spelling.slice(0, place) + character + spelling.slice(place);
-          if (servedAsSessionMove(other) && schema.safeParse({ path: other, method: "POST" }).success)
+          if (
+            servedAsSessionMove(other) &&
+            schema.safeParse({ path: other, method: "POST" }).success
+          )
             sent.push(other);
         }
       }

@@ -90,6 +90,11 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.updateIssue("ACME-1", { status: "todo", actor }),
   },
   {
+    method: "closeIssue",
+    route: "PUT /api/v2/issues/{key}/closure",
+    call: (client) => client.closeIssue("ACME-1", { reason: "Shipped.", actor }),
+  },
+  {
     method: "updateIssueComponents",
     route: "PATCH /api/v1/issues/{key}",
     variant: "writing components",
@@ -743,7 +748,14 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const generated = instance(answer.schema, extent);
+          const answered =
+            row.method === "closeIssue"
+              ? {
+                  ...(generated as Record<string, unknown>),
+                  reason_message_id: "a44b1fe0-4d01-4bfd-a8ff-9de67f5d64fb",
+                }
+              : generated;
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");

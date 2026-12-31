@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Dispatch saves an issue close and its reason together. If Dispatch refuses the close,
+  the issue and the reason stay as they were before the request.
+time: 2026-12-31T15:06:09Z
+custom:
+  Issue: INFRA-4843

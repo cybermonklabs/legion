@@ -39,7 +39,7 @@ import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
-import { closeAccount } from "../dispatch-commands/failures";
+import { refuseClose } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
@@ -6445,7 +6445,7 @@ describe("executeDispatchTool", () => {
           fetchImpl,
         })
       ).rejects.toThrow(
-        /status done requires a nonblank reason\. An ordinary close posts it before closing; a fold records it on the event/
+        /status done requires a nonblank reason\. The close saves the reason in the same write/
       );
     }
   });
@@ -6475,12 +6475,10 @@ describe("executeDispatchTool", () => {
   });
 
   const closeRead = "GET /api/v1/issues/ACME-175";
-  const closePreview = "POST /api/v1/issues/ACME-175/status-change";
-  const closeNote = "POST /api/v1/issues/ACME-175/messages";
-  const closePatch = "PATCH /api/v1/issues/ACME-175";
+  const closeWrite = "PUT /api/v2/issues/ACME-175/closure";
 
   function closingServer(
-    answers: { message: () => Response; patch: () => Response },
+    answers: { close?: () => Response; patch?: () => Response },
     closedAt: string | null = null
   ) {
     const requests: Array<{ method: string; pathname: string; body?: unknown }> = [];
@@ -6493,13 +6491,7 @@ describe("executeDispatchTool", () => {
         pathname,
         ...(body === undefined ? {} : { body }),
       });
-      if (`${method} ${pathname}` === closePreview) {
-        if (body?.status !== "done" || body?.dry_run !== true) {
-          throw new Error(`expected a dry-run close, got ${JSON.stringify(body)}`);
-        }
-        return response({ issue: { key: "ACME-175", status: "done" }, changed: [] });
-      }
-      if (pathname === "/api/v1/issues/ACME-175/messages") return answers.message();
+      if (`${method} ${pathname}` === closeWrite && answers.close) return answers.close();
       if (pathname !== "/api/v1/issues/ACME-175") {
         throw new Error(`unexpected request: ${method} ${pathname}`);
       }
@@ -6515,7 +6507,8 @@ describe("executeDispatchTool", () => {
           external_links: [],
         });
       }
-      return answers.patch();
+      if (method === "PATCH" && answers.patch) return answers.patch();
+      throw new Error(`unexpected request: ${method} ${pathname}`);
     };
     const judged = (given: Response) =>
       (given.headers.get("Content-Type") ?? "").includes("application/json");
@@ -6559,9 +6552,6 @@ describe("executeDispatchTool", () => {
   test("a fold retry sends the original sequence with the target and reason in one PATCH", async () => {
     const server = closingServer(
       {
-        message: () => {
-          throw new Error("a fold posted a separate reason message");
-        },
         patch: () =>
           response({ key: "ACME-175", title: "x", status: "done", labels: [], route: null }),
       },
@@ -6580,9 +6570,6 @@ describe("executeDispatchTool", () => {
 
   test("a fold with no definitive reply tells the caller to retry with the original sequence", async () => {
     const server = closingServer({
-      message: () => {
-        throw new Error("a fold posted a separate reason message");
-      },
       patch: () => {
         throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
       },
@@ -6593,34 +6580,30 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  test("dispatch_issue_update posts the reason as a message, then closes the issue", async () => {
+  test("dispatch_issue_update saves and names the reason in the close response", async () => {
     const server = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-      patch: () =>
+      close: () =>
         response({
-          key: "ACME-175",
-          title: "x",
-          status: "done",
-          labels: [],
-          route: null,
-          external_links: [],
+          issue: {
+            key: "ACME-175",
+            title: "x",
+            status: "done",
+            labels: [],
+            route: null,
+            external_links: [],
+          },
+          changed: [],
+          reason_message_id: "message-7",
         }),
     });
 
     const result = await closeCall(server.fetchImpl);
 
-    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
-    expect(server.requests[1]?.body).toMatchObject({
-      status: "done",
-      dry_run: true,
-      actor: { kind: "session", id: "session-42" },
+    expect(server.requestOrder()).toEqual([closeRead, closeWrite]);
+    expect(server.requests[1]?.body).toEqual({
+      reason: "Shipped in owner/repo#7.",
+      actor: expect.objectContaining({ kind: "session", id: "session-42" }),
     });
-    expect(server.requests[2]?.body).toMatchObject({
-      body: "Shipped in owner/repo#7.",
-      actor: { kind: "session", id: "session-42" },
-    });
-    expect(server.requests[3]?.body).toMatchObject({ status: "done" });
-    expect(server.requests[3]?.body).not.toHaveProperty("reason");
     expect(result.text).toStartWith(
       "ACME-175: reason posted as message message-7 (dispatch://ACME-175/message/message-7); status retro -> done"
     );
@@ -6631,33 +6614,24 @@ describe("executeDispatchTool", () => {
     });
   });
 
-  test("dispatch_issue_update leaves the issue open when the reason cannot be posted", async () => {
-    const server = closingServer({
-      message: () => errorAnswer(403, "FORBIDDEN", "token may not write to ACME"),
-      patch: () => {
-        throw new Error("the close must not be sent");
-      },
-    });
+  test.each([
+    [403, "FORBIDDEN", "token may not write to ACME"],
+    [409, "ISSUE_CLAIMED", "claimed by session other"],
+  ] as const)(
+    "a refused close (%i %s) reports that no reason was posted",
+    async (status, code, message) => {
+      const server = closingServer({ close: () => errorAnswer(status, code, message) });
 
-    await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "FORBIDDEN: token may not write to ACME; the reason was not posted, so the close was not sent"
-    );
-    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote]);
-  });
+      await expect(closeCall(server.fetchImpl)).rejects.toThrow(
+        `${code}: ${message}; the reason was not posted`
+      );
+      expect(server.requestOrder()).toEqual([closeRead, closeWrite]);
+    }
+  );
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update refuses to close an issue already closed, posting nothing", async () => {
-    const server = closingServer(
-      {
-        message: () => {
-          throw new Error("the reason must not be posted");
-        },
-        patch: () => {
-          throw new Error("the close must not be sent");
-        },
-      },
-      "2026-10-20T12:00:00Z"
-    );
+    const server = closingServer({}, "2026-10-20T12:00:00Z");
 
     const refused = await closeCall(server.fetchImpl).catch((error: unknown) => error);
 
@@ -6679,318 +6653,92 @@ describe("executeDispatchTool", () => {
       headers: { "Content-Type": "text/html" },
     });
 
-  const unanswered = [
+  test.each([
+    [404, "Not Found", 1],
+    [429, "Too Many Requests", 5],
+  ] as const)(
+    "a gateway %i that did not reach Dispatch reports no reason",
+    async (status, title, attempts) => {
+      const server = closingServer({ close: () => gatewayPage(status, title) });
+
+      await expect(closeCall(server.fetchImpl)).rejects.toThrow("the reason was not posted");
+      expect(server.requestOrder()).toEqual([
+        closeRead,
+        ...Array<string>(attempts).fill(closeWrite),
+      ]);
+    }
+  );
+
+  test.each([
     [
-      (): Response => {
+      "deadline",
+      () => {
         throw new DOMException("The operation timed out.", "TimeoutError");
       },
-      (request: string, clause: string, _sentence: string) =>
-        `${request} had no definitive answer when its deadline ended it${clause}`,
       1,
     ],
     [
-      (): Response => {
+      "connection refused",
+      () => {
         throw Object.assign(new TypeError("fetch failed"), { code: "ECONNREFUSED" });
       },
-      (_request: string, _clause: string, sentence: string) =>
-        "Dispatch at http://dispatch.test is unreachable: ECONNREFUSED. If the Dispatch URL " +
-        `changed, restart this agent process so it picks up the new configuration.${sentence}`,
       5,
     ],
     [
-      (): Response => {
+      "connection reset",
+      () => {
         throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
       },
-      (request: string, clause: string, _sentence: string) =>
-        `${request} failed on its last attempt (Dispatch at http://dispatch.test is unreachable: ` +
-        "ECONNRESET. If the Dispatch URL changed, restart this agent process so it picks up the " +
-        `new configuration.)${clause}`,
       5,
     ],
-  ] as const;
+    ["Dispatch 502", () => errorAnswer(502, "HTTP_502", "Bad Gateway"), 5],
+    ["Dispatch 500", () => errorAnswer(500, "INTERNAL", "internal server error"), 5],
+    ["gateway 502", () => gatewayPage(502, "Bad Gateway"), 5],
+    ["gateway 408", () => gatewayPage(408, "Request Timeout"), 5],
+  ] as const)(
+    "reports an unconfirmed close and reason together after %s",
+    async (_case, send, attempts) => {
+      const server = closingServer({ close: send });
 
-  // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says whether a failed post of the reason leaves it posted", async () => {
-    const page = (status: string, text: string) =>
-      `POST http://dispatch.test/api/v1/issues/ACME-175/messages answered ${status} with a body ` +
-      `that is not Dispatch's error JSON ("${text}"), which looks like a proxy or gateway page ` +
-      "rather than Dispatch's own answer";
-    const answered = (status: string, text: string) =>
-      `HTTP_${status.slice(0, 3)}: ${page(status, text)}`;
-    const unknown =
-      "; the reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
-    const unknownSentence =
-      " The reason may or may not have been posted, and the close was not sent: read the " +
-      "issue's messages before retrying, since retrying this call posts its reason again";
-    const notPosted = "; the reason was not posted, so the close was not sent";
-    const retry = ", so the write did not reach Dispatch, and a retry may succeed";
-    const post = "POST http://dispatch.test/api/v1/issues/ACME-175/messages";
-    const refused = "Unable to connect. Is the computer able to access the url?";
-    const reset =
-      "The socket connection was closed unexpectedly. For more information, pass `verbose: true` " +
-      "in the second argument to fetch()";
-    for (const [message, expected, attempts] of [
-      [
-        () => gatewayPage(408, "Request Timeout"),
-        `${page("408 Request Timeout", "408 Request Timeout")}${unknown}`,
-        5,
-      ],
-      [
-        () => gatewayPage(502, "Bad Gateway"),
-        `${page("502 Bad Gateway", "502 Bad Gateway")}${unknown}`,
-        5,
-      ],
-      [
-        () => errorAnswer(500, "INTERNAL", "internal server error"),
-        `INTERNAL: internal server error${unknown}`,
-        5,
-      ],
-      ...unanswered.map(
-        ([fail, told, tries]) => [fail, told(post, unknown, unknownSentence), tries] as const
-      ),
-      [
-        (): Response => {
-          throw new Error(refused);
-        },
-        `${post} failed on its last attempt (${refused})${unknown}`,
-        5,
-      ],
-      [
-        (): Response => {
-          throw new Error(reset);
-        },
-        `${post} failed on its last attempt (${reset})${unknown}`,
-        5,
-      ],
-      [
-        () => gatewayPage(429, "Too Many Requests"),
-        `${answered("429 Too Many Requests", "429 Too Many Requests")}${retry}${notPosted}`,
-        5,
-      ],
-      [
-        () => gatewayPage(404, "Not Found"),
-        `${answered("404 Not Found", "404 Not Found")}, so a retry gets the same answer until the ` +
-          `Dispatch URL, or whatever answers in its place, is fixed${notPosted}`,
-        1,
-      ],
-    ] as const) {
-      const server = closingServer({
-        message,
-        patch: () => {
-          throw new Error("the close must not be sent");
-        },
-      });
-
-      const failure = await closeCall(server.fetchImpl).then(
-        () => "",
-        (error: Error) => error.message
+      await expect(closeCall(server.fetchImpl)).rejects.toThrow(
+        /close and its reason may have been saved together\. Read the issue and its messages before retrying/i
       );
-
-      expect(failure).toBe(expected);
       expect(server.requestOrder()).toEqual([
         closeRead,
-        closePreview,
-        ...Array<string>(attempts).fill(closeNote),
+        ...Array<string>(attempts).fill(closeWrite),
       ]);
     }
-  });
+  );
 
-  // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update names the posted reason when the close fails after it", async () => {
+  test("reads KEY_COMMITTED as a landing of the close and reason", async () => {
     const server = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-      patch: () => errorAnswer(409, "ISSUE_CLAIMED", "claimed by session other"),
+      close: () => errorAnswer(409, "KEY_COMMITTED", "the write landed and its answer was lost"),
     });
-
-    await expect(closeCall(server.fetchImpl)).rejects.toThrow(
-      "ISSUE_CLAIMED: claimed by session other; the reason already landed as message message-7 " +
-        "(dispatch://ACME-175/message/message-7) but the issue did not close. Retrying this call " +
-        "posts its reason again, so fix what refused the close, then retry with a reason that " +
-        "points at message message-7"
-    );
-    expect(server.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
-
-    const gateway = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-      patch: () => gatewayPage(404, "Not Found"),
-    });
-    await expect(closeCall(gateway.fetchImpl)).rejects.toThrow(
-      "HTTP_404: PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 404 Not Found with a " +
-        'body that is not Dispatch\'s error JSON ("404 Not Found"), which looks like a proxy or ' +
-        "gateway page rather than Dispatch's own answer, so a retry gets the same answer until the " +
-        "Dispatch URL, or whatever answers in its place, is fixed; the reason already landed as " +
-        "message message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
-        "Retrying this call posts its reason again, so fix what refused the close, then retry with " +
-        "a reason that points at message message-7"
-    );
-    expect(gateway.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
+    await expect(closeCall(server.fetchImpl)).rejects.toBeInstanceOf(DispatchWriteLandedError);
+    expect(server.requestOrder()).toEqual([closeRead, closeWrite]);
   });
 
-  // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says a gateway's 429 on the close left the issue open", async () => {
-    for (const [status, statusText] of [[429, "Too Many Requests"]] as const) {
+  test.each([
+    ["gateway rate limit", () => gatewayPage(429, "Too Many Requests"), 5],
+    ["request still running", keyInFlight, 20],
+  ] as const)(
+    "a later %s cannot settle an earlier ambiguous close",
+    async (_case, later, minimumAttempts) => {
+      let attempts = 0;
       const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-        patch: () => gatewayPage(status, statusText),
+        close: () => (++attempts === 1 ? gatewayPage(502, "Bad Gateway") : later()),
       });
 
-      const failure = await closeCall(server.fetchImpl).then(
-        () => "",
-        (error: Error) => error.message
+      await expect(closeCall(server.fetchImpl)).rejects.toThrow(
+        /close and its reason may have been saved together/i
       );
-
-      expect(failure).toBe(
-        `HTTP_${status}: PATCH http://dispatch.test/api/v1/issues/ACME-175 answered ${status} ` +
-          `${statusText} with a body that is not Dispatch's error JSON ("${status} ${statusText}"), ` +
-          "which looks like a proxy or gateway page rather than Dispatch's own answer, so the write " +
-          "did not reach Dispatch, and a retry may succeed; the reason already landed as message " +
-          "message-7 (dispatch://ACME-175/message/message-7) but the issue did not close. " +
-          "Retrying this call posts its reason again, so retry with a reason that points at " +
-          "message message-7"
-      );
+      expect(attempts).toBeGreaterThanOrEqual(minimumAttempts);
       expect(server.requestOrder()).toEqual([
         closeRead,
-        closePreview,
-        closeNote,
-        ...Array<string>(5).fill(closePatch),
+        ...Array<string>(attempts).fill(closeWrite),
       ]);
     }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says the close is unknown when the PATCH times out, 5xxes or 408s after the post", async () => {
-    const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
-      "since retrying this call posts its reason again";
-    const unknownSentence =
-      " The reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
-      "since retrying this call posts its reason again";
-    for (const [patch, expected, attempts] of [
-      ...unanswered.map(
-        ([fail, told, tries]) =>
-          [
-            fail,
-            told("PATCH http://dispatch.test/api/v1/issues/ACME-175", unknown, unknownSentence),
-            tries,
-          ] as const
-      ),
-      [() => errorAnswer(502, "HTTP_502", "Bad Gateway"), `HTTP_502: Bad Gateway${unknown}`, 5],
-      [
-        () => gatewayPage(502, "Bad Gateway"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 502 Bad Gateway " +
-          'with a body that is not Dispatch\'s error JSON ("502 Bad Gateway"), which looks like a ' +
-          `proxy or gateway page rather than Dispatch's own answer${unknown}`,
-        5,
-      ],
-      [
-        () => gatewayPage(408, "Request Timeout"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 408 Request Timeout " +
-          'with a body that is not Dispatch\'s error JSON ("408 Request Timeout"), which looks like ' +
-          `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
-        5,
-      ],
-    ] as const) {
-      const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-        patch,
-      });
-
-      const failure = await closeCall(server.fetchImpl).catch((error: unknown) => error);
-
-      if (!(failure instanceof Error)) throw new Error(`expected an Error, got ${String(failure)}`);
-      expect(failure.message).toBe(expected);
-      expect(failure.message).not.toContain("did not close");
-      expect(failure.message).not.toContain("a retry may succeed");
-      expect(server.requestOrder()).toEqual([
-        closeRead,
-        closePreview,
-        closeNote,
-        ...Array<string>(attempts).fill(closePatch),
-      ]);
-    }
-  });
-
-  test("dispatch_issue_update reads KEY_COMMITTED as a landing on the close, and a failure on the reason", async () => {
-    const committed = () =>
-      errorAnswer(409, "KEY_COMMITTED", "the write landed and its answer was lost");
-    const closed = closingServer({
-      message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-      patch: committed,
-    });
-    const landing = await closeCall(closed.fetchImpl).catch((error: unknown) => error);
-    expect(landing).toBeInstanceOf(DispatchWriteLandedError);
-    expect(closed.requestOrder()).toEqual([closeRead, closePreview, closeNote, closePatch]);
-
-    const reasoned = closingServer({
-      message: committed,
-      patch: () => {
-        throw new Error("the close must not be sent");
-      },
-    });
-    const failure = await closeCall(reasoned.fetchImpl).catch((error: unknown) => error);
-    expect(failure).not.toBeInstanceOf(DispatchWriteLandedError);
-    expect((failure as Error).message).toBe(
-      "POST http://dispatch.test/api/v1/issues/ACME-175/messages was made, but its answer was " +
-        "lost on the way back (KEY_COMMITTED), so this command cannot print what it made: read it " +
-        "back with `dispatch read`, or with the matching list for something it created. That was " +
-        "the closing reason, so the close was not sent: read the issue's messages for it, then " +
-        "close with a reason that points at it, since retrying this call posts its reason again."
-    );
-    expect(reasoned.requestOrder()).toEqual([closeRead, closePreview, closeNote]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("dispatch_issue_update says the close is unknown when an earlier attempt may have reached Dispatch", async () => {
-    const unknown =
-      "; the reason already landed as message message-7 (dispatch://ACME-175/message/message-7), " +
-      "and the close may or may not have taken effect. Read the issue's status before retrying: " +
-      "done means it closed; otherwise retry with a reason that points at message message-7, " +
-      "since retrying this call posts its reason again";
-    for (const [first, then, expected, asked] of [
-      [
-        () => gatewayPage(502, "Bad Gateway"),
-        () => gatewayPage(429, "Too Many Requests"),
-        "PATCH http://dispatch.test/api/v1/issues/ACME-175 answered 429 Too Many Requests with " +
-          'a body that is not Dispatch\'s error JSON ("429 Too Many Requests"), which looks like ' +
-          `a proxy or gateway page rather than Dispatch's own answer${unknown}`,
-        (patches: number) => expect(patches).toBe(5),
-      ],
-      [
-        (): Response => {
-          throw new TypeError("fetch failed");
-        },
-        keyInFlight,
-        `KEY_IN_FLIGHT${unknown}`,
-        (patches: number) => expect(patches).toBeGreaterThan(20),
-      ],
-    ] as const) {
-      let patches = 0;
-      const server = closingServer({
-        message: () => response({ id: "message-7", issue_key: "ACME-175" }),
-        patch: () => (++patches === 1 ? first() : then()),
-      });
-
-      const failure = await closeCall(server.fetchImpl).then(
-        () => "",
-        (error: Error) => error.message
-      );
-
-      expect(failure).toBe(expected);
-      expect(failure).not.toContain("did not close");
-      asked(patches);
-      expect(server.requestOrder()).toEqual([
-        closeRead,
-        closePreview,
-        closeNote,
-        ...Array<string>(patches).fill(closePatch),
-      ]);
-    }
-  });
+  );
 
   test("dispatch_issue_update sets the parent and reports the move", async () => {
     const patches: unknown[] = [];
@@ -24842,31 +24590,13 @@ describe("write recipients", () => {
     expect(result.text).not.toContain("attempt 1: sent");
   });
 
-  test("a failed close keeps the closing reason's known recipients", () => {
-    const text = closeAccount(new Error("connection lost"), {
-      id: "closing-reason",
-      ref: "dispatch://DSP-1/message/closing-reason",
-      answer: {
-        write_recipients: {
-          known: true,
-          event_ids: [30],
-          items: [{ kind: "session", id: "receiver-before-close", state: "routed" }],
-        },
-      },
-    });
-    expect(text).toContain("the reason already landed");
-    expect(text).toContain("session:receiver-before-close (routed)");
-    expect(text).toContain("Recipients: unknown");
-  });
-
-  test("an uncertain close never reports nobody from its empty closing reason", () => {
-    const text = closeAccount(new Error("connection lost"), {
-      id: "closing-reason",
-      ref: "dispatch://DSP-1/message/closing-reason",
-      answer: { write_recipients: { known: true, event_ids: [30], items: [] } },
-    });
-    expect(text).toContain("Recipients: unknown.");
-    expect(text).not.toContain("Recipients: nobody.");
+  test("an uncertain close reports no guessed delivery audience", () => {
+    const refusal = refuseClose(new Error("connection lost"));
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toContain(
+      "the close and its reason may have been saved together"
+    );
+    expect((refusal as Error).message).not.toContain("Recipients: nobody.");
   });
 
   test("a missing audience of one compound write never means nobody", () => {

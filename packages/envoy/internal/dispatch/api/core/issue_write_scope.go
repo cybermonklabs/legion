@@ -121,6 +121,17 @@ func (*loneIssueWrite) explain(*model.IssueEventPayload) {}
 
 func (*loneIssueWrite) commits() bool { return true }
 
+type atomicIssuePatch struct {
+	loneIssueWrite
+	reason *string
+}
+
+func (*atomicIssuePatch) commits() bool { return false }
+
+func (patch *atomicIssuePatch) explain(payload *model.IssueEventPayload) {
+	payload.Reason = patch.reason
+}
+
 type IssueWriteTransaction struct {
 	Server         *Server             `json:"-" dispatch:"private"`
 	Named          string              `json:"-" dispatch:"private"`

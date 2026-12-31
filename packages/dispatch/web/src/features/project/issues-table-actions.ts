@@ -6,6 +6,7 @@ import {
   ApiError,
   api,
   apiErrorMessage,
+  issueClosureRequest,
   issuePatchRequest,
   statusChangeRequest,
   type WriteRequest,
@@ -111,7 +112,7 @@ function afreshSteps(record: TableAction): readonly string[] {
 
 function resendsStep(record: TableAction): (step: string) => boolean {
   const afresh = afreshSteps(record);
-  return (step) => !afresh.includes(step);
+  return (step) => step !== "reason" && !afresh.includes(step);
 }
 
 function sourceClosed(current: readonly IssueSummary[], source: string): boolean {
@@ -640,31 +641,46 @@ export function useIssueTableActions({
     const into = record.target;
     if (!from || !into || !recovery.active(record.id)) return;
     await refuseHeldClose(from, current);
-    const posted = recovery.current.current?.reasonBody;
-    const prefix = `Merged into ${into} (`;
+    const priorReason = record.reasonBody;
+    const legacyReason =
+      resumed && (priorReason !== undefined || record.writes.reason !== undefined);
     const alreadySaid =
-      resumed &&
+      legacyReason &&
       (await api.listIssueMessages(from)).some(({ message }) =>
-        posted === undefined ? message.body.startsWith(prefix) : message.body === posted
+        priorReason === undefined
+          ? message.body.startsWith(`Merged into ${into} (`)
+          : message.body === priorReason
       );
     if (!recovery.active(record.id)) return;
-    if (!alreadySaid) {
-      const reason = newSendKey();
-      const body = mergeReason(into, titleOf(into));
-      recovery.record({ reason }, record.id, { reasonBody: body });
-      await request(
-        {
-          method: "POST",
-          path: `/api/v1/issues/${encodeURIComponent(from)}/messages`,
-          body: { body },
-        },
-        `Record the merge reason on ${from}`,
+    if (legacyReason) recovery.discard(record.id, ["reason"]);
+    const write = newSendKey();
+    recovery.record({ [from]: write }, record.id);
+    const reason = alreadySaid ? undefined : mergeReason(into, titleOf(into));
+    try {
+      const answer = await request(
+        issueClosureRequest(from, reason),
+        `Close ${from} with the merge reason`,
         from,
-        reason
+        write
       );
+      if (answer !== null) mergeIssue(client, answer.issue);
+    } catch (error) {
+      release(from);
+      if (error instanceof SendStoppedError) {
+        throw new Error(
+          `${stoppedWriteNote(`the close of ${from} with its reason`, "saved", { method: "PUT", stopped: error })} Retry it in Pending changes.`,
+          { cause: error }
+        );
+      }
+      if (error instanceof ApiError && (error.code === "NOT_FOUND" || error.status === 405)) {
+        throw mergeCloseRefusal(
+          from,
+          error,
+          "Closing with a merge reason requires a Dispatch server that serves PUT /api/v2/issues/{key}/closure. "
+        );
+      }
+      throw mergeCloseRefusal(from, error);
     }
-    if (recovery.active(record.id))
-      await apply([{ key: from, input: { status: "done" } }], record.id);
   };
   const mergeLead = (from: string, into: string, moving: number) =>
     `${moving} open ${moving === 1 ? "issue moves" : "issues move"} from ${from} “${titleOf(from)}” to ${into} “${titleOf(into)}”, and ${from} closes as done.`;
@@ -739,7 +755,7 @@ export function useIssueTableActions({
     const into = record.target ?? "";
     const left = sourceClosed(current, source) ? [] : mergeMembers(current, source);
     const resends = resendsStep(record);
-    const resent = recovery.refused(record.id).filter((step) => step !== "reason" && resends(step));
+    const resent = recovery.refused(record.id).filter(resends);
     const wanted = new Set([...left, ...resent]);
     const moving = current.filter((issue) => issue.status !== "done" && wanted.has(issue.key));
     const target = current.find((issue) => issue.key === into);
@@ -792,7 +808,7 @@ export function useIssueTableActions({
       resume: async (record, current) => {
         const source = record.source ?? "";
         if (sourceClosed(current, source)) {
-          recovery.discard(record.id, afreshSteps(record));
+          recovery.discard(record.id, [...afreshSteps(record), "reason"]);
           return true;
         }
         if (!mergeGuard(record, current)) return false;

@@ -1906,6 +1906,7 @@ test("reload mid merge moves current open descendants then records one reason an
     let mode: "hold" | "refuse" | "through" = "hold";
     const sourcePath = `/api/v1/issues/${source.key}`;
     const closePreview = `${sourcePath}/status-change`;
+    const closure = `/api/v2/issues/${source.key}/closure`;
     const unreadableMessage = "Dispatch could not read the release check. Retry the close.";
     let checksUnreadable = false;
     await page.route(`**${closePreview}`, async (route) => {
@@ -1963,6 +1964,7 @@ test("reload mid merge moves current open descendants then records one reason an
     checksUnreadable = true;
     const attempts = watchWritesUnder(page, [
       sourcePath,
+      closure,
       `/api/v1/issues/${target.key}`,
       ...[pendingChild, completedChild, added].map(({ key }) => `/api/v1/issues/${key}`),
     ]);
@@ -2000,6 +2002,10 @@ test("reload mid merge moves current open descendants then records one reason an
       expect.stringContaining(`Merged into ${target.key}`),
     ]);
     expect(distinctKeys(completed)).toEqual([expect.any(String)]);
+    expect(attempts.filter(({ path }) => path === closure)).toEqual([
+      { method: "PUT", path: closure, key: expect.any(String) },
+    ]);
+    expect(attempts.filter(({ path }) => path === `${sourcePath}/messages`)).toEqual([]);
     await expect(
       page
         .getByRole("region", { name: "Project issues", exact: true })

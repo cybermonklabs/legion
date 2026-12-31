@@ -2410,6 +2410,10 @@ test("a resumed merge posts no second reason when the source already holds it", 
   const paths: string[] = [];
   const send = spyOn(api, "send").mockImplementation(async (request) => {
     paths.push(request.path);
+    if (request.method === "PUT") {
+      expect(request.body).toEqual({});
+      return { issue: savedIssue("CORE-1") } as never;
+    }
     return savedIssue("CORE-1") as never;
   });
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
@@ -2429,6 +2433,7 @@ test("a resumed merge posts no second reason when the source already holds it", 
         keys: [],
         source: "CORE-1",
         target: "CORE-2",
+        reasonBody: "Merged into CORE-2 (“Target”) from the issues table.",
         writes: {},
       },
     })
@@ -2440,19 +2445,22 @@ test("a resumed merge posts no second reason when the source already holds it", 
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() =>
-    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v1/issues/CORE-1"])
+    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v2/issues/CORE-1/closure"])
   );
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
 
-test("a resumed merge whose discarded reason never landed posts it before closing", async () => {
+test("a resumed merge whose refused close was discarded sends its reason with the new close", async () => {
   const user = userEvent.setup();
   const paths: string[] = [];
-  let refuseReason = true;
+  let refuseClose = true;
   const send = spyOn(api, "send").mockImplementation(async (request) => {
     paths.push(request.path);
-    if (refuseReason && request.path.endsWith("/messages"))
-      throw new ApiError(403, { error: "Message refused", code: "FORBIDDEN" });
+    if (request.method === "PUT") {
+      expect(request.body).toEqual({ reason: mergeCloseBody.reason });
+      if (refuseClose) throw new ApiError(403, { error: "Close refused", code: "FORBIDDEN" });
+      return { issue: savedIssue("CORE-1") } as never;
+    }
     return savedIssue("CORE-1") as never;
   });
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([]);
@@ -2482,14 +2490,16 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   const refused = writesOf(client)
     .rows()
     .find((write) => write.status === "refused");
-  if (!refused) throw new Error("The merge reason was not refused");
+  if (!refused) throw new Error("The merge close was not refused");
   act(() => {
     writesOf(client).discard(refused.id);
   });
-  refuseReason = false;
+  refuseClose = false;
   await waitFor(() =>
     expect(
-      JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action?.writes.reason
+      JSON.parse(localStorage.getItem("dispatch.project-table.CORE") ?? "{}").action?.writes[
+        "CORE-1"
+      ]
     ).toBeUndefined()
   );
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
@@ -2497,10 +2507,9 @@ test("a resumed merge whose discarded reason never landed posts it before closin
   await waitFor(() =>
     expect(paths).toEqual([
       "/api/v1/issues/CORE-1/status-change",
-      "/api/v1/issues/CORE-1/messages",
+      "/api/v2/issues/CORE-1/closure",
       "/api/v1/issues/CORE-1/status-change",
-      "/api/v1/issues/CORE-1/messages",
-      "/api/v1/issues/CORE-1",
+      "/api/v2/issues/CORE-1/closure",
     ])
   );
 });
@@ -3112,6 +3121,10 @@ test.each([
   const paths: string[] = [];
   const send = spyOn(api, "send").mockImplementation(async (request) => {
     paths.push(request.path);
+    if (request.method === "PUT") {
+      expect(request.body).toEqual({});
+      return { issue: savedIssue("CORE-1") } as never;
+    }
     return savedIssue("CORE-1") as never;
   });
   const messages = spyOn(api, "listIssueMessages").mockResolvedValue([
@@ -3143,7 +3156,7 @@ test.each([
   const recovery = await screen.findByRole("region", { name: "Interrupted table action" });
   await user.click(within(recovery).getByRole("button", { name: "Finish" }));
   await waitFor(() =>
-    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v1/issues/CORE-1"])
+    expect(paths).toEqual(["/api/v1/issues/CORE-1/status-change", "/api/v2/issues/CORE-1/closure"])
   );
   expect(paths.some((path) => path.endsWith("/messages"))).toBe(false);
 });
@@ -3664,10 +3677,21 @@ function epicIssue(key: string, title: string, status: string): Issue {
 }
 
 type EpicWrite = readonly [
-  route: "create" | "message" | "PATCH" | "status-change",
+  route: "create" | "message" | "PATCH" | "status-change" | "close",
   key: string,
   body: unknown,
 ];
+
+const mergeCloseBody = {
+  reason: "Merged into CORE-2 (“Target”) from the issues table.",
+};
+
+function answerEpicCloses() {
+  return answerRoute<(key: string, body: unknown) => Promise<{ issue: Issue }>>(
+    "PUT",
+    "/api/v2/issues/*/closure"
+  );
+}
 
 function answerMergeReasons(sent: EpicWrite[]) {
   answerRoute<(key: string, body: unknown) => Promise<unknown>>(
@@ -3695,7 +3719,10 @@ function answerEpicWrites(epics: readonly Issue[]): EpicWrite[] {
     sent.push(["PATCH", key, input]);
     return savedIssue(key);
   });
-  answerMergeReasons(sent);
+  answerEpicCloses().mockImplementation(async (key, body) => {
+    sent.push(["close", key, body]);
+    return { issue: { ...held(key), status: "done" } };
+  });
   const create = spyOn(api, "createIssue").mockImplementation(async (input) => {
     sent.push(["create", "CORE-10", input]);
     return held("CORE-10");
@@ -3795,8 +3822,7 @@ const quietActions: (EpicActionCase & { readonly said: string })[] = [
     sent: [
       ["status-change", "CORE-1", sourceDoneDryRun],
       ["PATCH", "CORE-3", { parent: "CORE-2" }],
-      ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-      ["PATCH", "CORE-1", { status: "done" }],
+      ["close", "CORE-1", mergeCloseBody],
     ],
   },
 ];
@@ -4034,8 +4060,7 @@ test("Finish of a merge whose target is on the backlog finishes it with no quest
   expect(sent).toEqual([
     ["status-change", "CORE-1", sourceDoneDryRun],
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
+    ["close", "CORE-1", mergeCloseBody],
   ]);
 });
 
@@ -4063,8 +4088,7 @@ test("Finish of a merge whose issue's move was refused, its target on the backlo
   expect(sent.slice(before)).toEqual([
     ["status-change", "CORE-1", sourceDoneDryRun],
     ["PATCH", "CORE-3", { parent: "CORE-2" }],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
+    ["close", "CORE-1", mergeCloseBody],
   ]);
   expect(refusedWrites(client)).toEqual([]);
 });
@@ -4103,6 +4127,12 @@ function answerOnRows(rows: IssueSummary[], refusedOnce: readonly string[] = [])
     });
     return savedIssue(key);
   });
+  answerEpicCloses().mockImplementation(async (key, body) => {
+    sent.push(["close", key, body]);
+    refuse(`close ${key}`);
+    rewrite(rows, key, { status: "done" });
+    return { issue: { ...savedIssue(key), status: "done" } };
+  });
   const create = spyOn(api, "createIssue").mockImplementation(async (input) => {
     sent.push(["create", "CORE-10", input]);
     refuse("create CORE-10");
@@ -4130,7 +4160,7 @@ function refusedWrites(client: QueryClient): string[] {
 test("Finish of a merge whose close of its source was refused closes the source only once an issue added under it since has moved", async () => {
   const user = userEvent.setup();
   const rows = mergeRows("in_progress");
-  const sent = answerOnRows(rows, ["PATCH CORE-1"]);
+  const sent = answerOnRows(rows, ["close CORE-1"]);
   const { client } = table(rows, "?group=epic");
   await mergeInto(user, "CORE-1", "Target");
   await user.click(
@@ -4139,7 +4169,7 @@ test("Finish of a merge whose close of its source was refused closes the source 
     })
   );
   await screen.findByRole("alert");
-  expect(refusedWrites(client)).toEqual(["Update CORE-1 from the issues table"]);
+  expect(refusedWrites(client)).toEqual(["Close CORE-1 with the merge reason"]);
   rows.push(issue("CORE-4", { parent: "CORE-1", status: "in_progress" }));
   const before = sent.length;
   await pressFinish(user);
@@ -4147,7 +4177,7 @@ test("Finish of a merge whose close of its source was refused closes the source 
   expect(sent.slice(before)).toEqual([
     ["status-change", "CORE-1", { status: "done", dry_run: true }],
     ["PATCH", "CORE-4", { parent: "CORE-2" }],
-    ["PATCH", "CORE-1", { status: "done" }],
+    ["close", "CORE-1", mergeCloseBody],
   ]);
   expect(refusedWrites(client)).toEqual([]);
 });
@@ -4278,14 +4308,11 @@ async function mergeDrawnBeforeClose(
   ];
   const sent = answerOnRows(rows);
   const closing = Promise.withResolvers<void>();
-  answerIssuePatches().mockImplementation(async (key, input) => {
-    sent.push(["PATCH", key, input]);
-    if (input.status === "done") await closing.promise;
-    rewrite(rows, key, {
-      ...(input.parent === undefined ? {} : { parent: input.parent }),
-      ...(typeof input.status === "string" ? { status: input.status } : {}),
-    });
-    return savedIssue(key);
+  answerEpicCloses().mockImplementation(async (key, body) => {
+    sent.push(["close", key, body]);
+    await closing.promise;
+    rewrite(rows, key, { status: "done" });
+    return { issue: { ...savedIssue(key), status: "done" } };
   });
   const { client } = table(rows, "?group=epic", { inMain: true });
   await mergeInto(user, sourceKey, "Target");
@@ -4376,7 +4403,7 @@ test("a merge whose final close fails its checks leaves the source without a rea
     rewrite(rows, key, { parent: input.parent ?? null });
     return savedIssue(key);
   });
-  answerRoute<() => Promise<unknown>>("PUT", "/api/v2/issues/*/state").mockRejectedValue(refusal);
+  answerRoute<() => Promise<unknown>>("PUT", "/api/v2/issues/*/closure").mockRejectedValue(refusal);
   table(rows, "?group=epic");
   await mergeInto(user, "CORE-1", "Target");
   await user.click(
@@ -4474,8 +4501,7 @@ test("a merge whose source holds an open child in another project names the chil
   await noticeOnceDone("Finished the interrupted action.");
   expect(sent.slice(before)).toEqual([
     ["status-change", "CORE-1", sourceDoneDryRun],
-    ["message", "CORE-1", { body: "Merged into CORE-2 (“Target”) from the issues table." }],
-    ["PATCH", "CORE-1", { status: "done" }],
+    ["close", "CORE-1", mergeCloseBody],
   ]);
 });
 

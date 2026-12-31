@@ -5,12 +5,11 @@ import {
   DispatchGatewayError,
   DispatchNoRouteError,
   DispatchServiceError,
-  type DispatchWriteUnsettledError,
+  DispatchWriteUnsettledError,
 } from "../dispatch-http";
-import type { Owner } from "../dispatch-owner";
+import { dispatchChildRef, dispatchIssueRef, type Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { optionalString } from "./context";
-import { withWriteRecipients } from "./results";
 
 export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
   const suffix = clauses.filter((clause) => clause !== "").join("; ");
@@ -198,45 +197,26 @@ export function writeMayHaveLanded(error: unknown): boolean {
   return !(error instanceof DispatchServiceError) || mayHaveReachedServer(error.status);
 }
 
-export interface ClosingNote {
-  readonly id: string;
-  readonly ref: string;
-  readonly answer?: unknown;
+export function closingReasonLine(issue: string, message: string): string {
+  const ref = dispatchChildRef(dispatchIssueRef(issue), "message", message);
+  return `reason posted as message ${message} (${ref})`;
 }
 
-/**
- * The account of a close whose reason landed and whose write failed. `stepsFirst`: the write
- * commits steps on other issues before Dispatch decides the named issue's close (a status change
- * with include_children or unlink_children), so it can fail after issues it reached changed, and
- * Dispatch's `changed` leaves out the issues the caller cannot see: whom it reached is not known.
- */
-export function closeAccount(
-  error: unknown,
-  closingNote: ClosingNote,
-  { stepsFirst = false }: { readonly stepsFirst?: boolean } = {}
-): string {
-  const refusedClose =
-    error instanceof DispatchServiceError &&
-    error.fromDispatch &&
-    isIssueCloseRefusal(error.status, error.code);
-  const posted = `the reason already landed as message ${closingNote.id} (${closingNote.ref})`;
-  const fix =
-    error instanceof DispatchGatewayError && error.transient
-      ? ""
-      : "fix what refused the close, then ";
-  const uncertain = !refusedClose && writeMayHaveLanded(error);
-  let account: string;
-  if (refusedClose) {
-    const remedy = error.status === 409 ? "fix what refused the close, then " : "";
-    account = `the reason was posted; the issue stayed open. Retrying this call posts its reason again, so ${remedy}retry with a reason that points at message ${closingNote.id} (${closingNote.ref})`;
-  } else if (uncertain) {
-    account = `${posted}, and the close may or may not have taken effect. Read the issue's status before retrying: done means it closed; otherwise retry with a reason that points at message ${closingNote.id}, since retrying this call posts its reason again`;
-  } else {
-    account = `${posted} but the issue did not close. Retrying this call posts its reason again, so ${fix}retry with a reason that points at message ${closingNote.id}`;
+export function refuseClose(error: unknown, ...clauses: string[]): unknown {
+  if (error instanceof DispatchServiceError && error.fromDispatch) {
+    if (!writeMayHaveLanded(error) || isIssueCloseRefusal(error.status, error.code)) {
+      return refusalWithCode(error, ...clauses, "the reason was not posted");
+    }
   }
-  return withWriteRecipients({ text: account, details: {} }, closingNote.answer, {
-    additional: uncertain || stepsFirst ? [undefined] : [],
-  }).text;
+  if (error instanceof DispatchWriteUnsettledError || writeMayHaveLanded(error)) {
+    const account =
+      "the close and its reason may have been saved together. Read the issue and its messages before retrying";
+    if (error instanceof DispatchWriteUnsettledError) {
+      return unsettledWithAccount(error, ...clauses, account);
+    }
+    return withAccount(error, [...clauses, account].filter(Boolean).join("; "));
+  }
+  return refusalWithCode(error, ...clauses, "the reason was not posted");
 }
 
 export function unsettledWithAccount(

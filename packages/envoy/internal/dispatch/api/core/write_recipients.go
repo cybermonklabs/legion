@@ -82,6 +82,17 @@ func (capture *writeEventCapture) finish() []int64 {
 
 type writeCaptureKey struct{}
 
+// RecordRecoveredWriteEvents restores the events named by a committed write's recovery point.
+func RecordRecoveredWriteEvents(ctx context.Context, ids []int64) {
+	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
+		for _, id := range ids {
+			if id != 0 {
+				capture.observe(id)
+			}
+		}
+	}
+}
+
 func PartialWriteRecipients(ctx context.Context) {
 	if capture, ok := ctx.Value(writeCaptureKey{}).(*writeEventCapture); ok {
 		capture.markPartial()

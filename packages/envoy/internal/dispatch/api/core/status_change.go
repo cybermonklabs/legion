@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -40,6 +41,12 @@ type StatusChangeInput struct {
 type StatusChangeAnswer struct {
 	Issue   model.Issue         `json:"issue"`
 	Changed []StatusChangeEntry `json:"changed"`
+}
+
+type IssueStateAnswer struct {
+	StatusChangeAnswer
+	ReasonMessageID string                    `json:"reason_message_id,omitempty"`
+	Advice          *displaymodel.WriteAdvice `json:"advice,omitempty"`
 }
 
 type StatusChangeEntry struct {

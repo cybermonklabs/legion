@@ -211,6 +211,7 @@ type IssueWriteResult struct {
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
 	Displays        map[string]string         `json:"-" dispatch:"private"`
 	AdmissionReply  json.RawMessage           `json:"-" dispatch:"private"`
+	AfterCommit     func()                    `json:"-" dispatch:"private"`
 }
 
 type PreparedIssueWrite func() (IssueWriteResult, error)
@@ -221,6 +222,7 @@ type OpenedIssueWrite struct {
 	DocumentCtx  context.Context `json:"-" dispatch:"private"`
 	verified     *verifiedCloseCheckRead
 	ownersLocked func() error
+	closeCheck   func(model.Issue, *CloseBasisEdit) (*CloseCheckRead, error)
 }
 
 // parkPlansStop answers whether a status write to status, from the status prior its issue stood in
@@ -883,6 +885,15 @@ func (s *Server) PrepareIssueWrite(
 	}
 	var recheckCloseBasis bool
 	if closing && call.Close == nil && read.ordinaryClose() {
+		if opened.closeCheck != nil {
+			edit, err := newCloseBasisEdit(input.ExternalLinks, repo, repoProvided, parent, parentProvided)
+			if err != nil {
+				return IssueWriteResult{}, err
+			}
+			if call.CloseRead, err = opened.closeCheck(before, edit); err != nil {
+				return IssueWriteResult{}, err
+			}
+		}
 		recheckCloseBasis, err = s.ConfirmCloseCheckRead(ctx, tx, key, call.CloseRead)
 		if err != nil {
 			return IssueWriteResult{}, err
@@ -1504,10 +1515,14 @@ func (s *Server) PrepareIssueWrite(
 			if call.Comment != nil {
 				displays[key] = commentBody
 			}
+			var afterCommit func()
+			if len(changedLinks) != 0 {
+				afterCommit = func() { s.leaveRelinkedHeadsUnread(call.Outliving, changedLinks) }
+			}
 			return IssueWriteResult{
 				Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
 				NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
-				ReopenedAbove: movedAbove, Displays: displays,
+				ReopenedAbove: movedAbove, Displays: displays, AfterCommit: afterCommit,
 			}, nil
 		}
 		if call.Close != nil {

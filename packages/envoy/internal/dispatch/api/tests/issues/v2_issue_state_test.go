@@ -160,17 +160,18 @@ func TestIssueStateReasonCommitsOnceAndReplays(t *testing.T) {
 	})
 }
 
-func TestIssueStateCloseCommitsFieldsAndNamesItsReason(t *testing.T) {
+func TestIssueClosureCommitsFieldsAndNamesItsReason(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
 	named := rig.File(t, "An open title", "in_progress", "")
-	reason := "The release check passed."
+	reason := issueReasonAtTheEventLimit(t) + "a"
 	body := map[string]any{
-		"state": "done", "reason": reason,
+		"reason": reason,
 		"fields": map[string]any{"title": "A closed title", "labels": []string{"shipped"}},
 	}
 	requestKey := "close-with-fields-and-reason"
-	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), body, "alice", requestKey)
+	path := "/api/v2/issues/" + named + "/closure"
+	first := apitest.KeyedRequest(t, rig.Handler, http.MethodPut, path, body, "alice", requestKey)
 	apitest.RequireTaken(t, "close with fields and a reason", first, http.StatusOK)
 	type closeAnswer struct {
 		Issue           model.Issue `json:"issue"`
@@ -187,14 +188,54 @@ func TestIssueStateCloseCommitsFieldsAndNamesItsReason(t *testing.T) {
 	if answer.ReasonMessageID != storedID {
 		t.Fatalf("reason_message_id = %q, want stored message %q", answer.ReasonMessageID, storedID)
 	}
+	var messageEvent int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), "select id from events where issue_key = $1 and type = 'message.created'", named).Scan(&messageEvent); err != nil {
+		t.Fatal(err)
+	}
 	apitest.LoseAnswer(t, rig.Database, requestKey)
 	testserver.LapseRequestKeyLease(t, &testserver.KeyedRig{Database: rig.Database}, requestKey)
-	replayed := apitest.KeyedRequest(t, rig.Handler, http.MethodPut, apitest.IssueStatePath(named), body, "alice", requestKey)
+	replayed := apitest.KeyedRequest(t, rig.Handler, http.MethodPut, path, body, "alice", requestKey)
 	recovered := apitest.DecodeBody[closeAnswer](t, replayed)
 	if replayed.Code != http.StatusOK || !apitest.Replayed(replayed) || !reflect.DeepEqual(recovered, answer) {
 		t.Fatalf("recovered close = %d %s, want the original close %s", replayed.Code, replayed.Body.String(), first.Body.String())
 	}
+	for _, response := range []*httptest.ResponseRecorder{first, replayed} {
+		audience := apitest.DecodeBody[struct {
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}](t, response)
+		if !slices.Contains(audience.Recipients.EventIDs, messageEvent) {
+			t.Fatalf("closure recipients = %+v, want them to include message event %d", audience.Recipients, messageEvent)
+		}
+	}
 	requireIssueStateReason(t, rig.Database, named, reason, "alice")
+}
+
+func TestIssueClosureRefusesFieldsAndReasonTogether(t *testing.T) {
+	t.Parallel()
+	rig := newStatusChangeRig(t, true)
+	named := rig.File(t, "An open title", "in_progress", "")
+	child := rig.File(t, "An open child", "todo", named)
+	path := "/api/v2/issues/" + named + "/closure"
+	for _, row := range []struct {
+		name, code string
+		status     int
+		fields     map[string]any
+	}{
+		{"open child", "PARENT_STATUS_CONFLICT", http.StatusConflict, map[string]any{"title": "Must not change"}},
+		{"unknown field", "INVALID_JSON", http.StatusBadRequest, map[string]any{"titel": "Must not change"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := rig.Quiet(t)
+			body := map[string]any{"fields": row.fields, "reason": "Must not be posted."}
+			reply := apitest.DispatchRequest(t, rig.Handler, http.MethodPut, path, body, "alice")
+			if code, _ := testserver.RefusalOf(t, reply); reply.Code != row.status || code != row.code {
+				t.Fatalf("closure = %d %s, want %d %s", reply.Code, reply.Body.String(), row.status, row.code)
+			}
+			apitest.AssertUnchanged(t, row.name, before, apitest.DatabaseFingerprint(t, rig.Database))
+			rig.RequireIssue(t, named, "in_progress", "")
+			rig.RequireIssue(t, child, "todo", named)
+		})
+	}
 }
 
 func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {

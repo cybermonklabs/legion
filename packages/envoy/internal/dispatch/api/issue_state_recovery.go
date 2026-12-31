@@ -9,6 +9,18 @@ import (
 )
 
 func (s *server) replayIssueState(w http.ResponseWriter, r *http.Request, point core.IssueStateRecovery, _ []byte) {
+	s.recoverIssueState(r, point)
+	(&apiissues.Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, point.Answer)
+}
+
+func (s *server) replayIssueClosure(w http.ResponseWriter, r *http.Request, point core.IssueStateRecovery, _ []byte) {
+	s.recoverIssueState(r, point)
+	(&apiissues.Server{Server: s.Server}).WriteIssueStateAnswer(w, r, core.IssueStateAnswer{
+		StatusChangeAnswer: point.Answer, ReasonMessageID: point.ReasonMessageID, Advice: point.Advice,
+	})
+}
+
+func (s *server) recoverIssueState(r *http.Request, point core.IssueStateRecovery) {
 	for _, sweep := range point.Sweeps {
 		withdrawn := make([]asks.Ask, 0, len(sweep.Withdrawn))
 		for _, id := range sweep.Withdrawn {
@@ -16,5 +28,5 @@ func (s *server) replayIssueState(w http.ResponseWriter, r *http.Request, point 
 		}
 		s.SweepClosedIssueAsks(core.OutlivingTheClient(r), sweep.Issue, withdrawn, sweep.Actor)
 	}
-	(&apiissues.Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, point.Answer)
+	core.RecordRecoveredWriteEvents(r.Context(), point.EventIDs)
 }
