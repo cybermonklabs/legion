@@ -329,10 +329,10 @@ func (r *outbox) runGranted(ctx context.Context, lane *outboxLane, kinds []recor
 		case ok:
 			later = true
 			wake := func() { r.wakeLaneTimer(lane) }
-			if lane.key.Lane != record.LaneCorePoint {
-				*next = clock.At(at, wake)
-			} else if held, test := r.coreClock.(supervise.KindClock); test {
+			if held, test := r.coreClock.(supervise.KindClock); test && lane.key.Lane == record.LaneCorePoint {
 				*next = held.AtKind(corePointLaneTimer, at, wake)
+			} else if lane.key.Lane == record.LaneDocuments {
+				*next = clock.At(at, wake)
 			} else {
 				*next = clock.AfterFunc(at.Sub(now), wake)
 			}
