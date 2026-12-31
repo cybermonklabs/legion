@@ -2,7 +2,7 @@
 
 Run `bazel test //scripts:nats_callout_sessions_test` for the plugin proof.
 It uses the real NATS callout stack and client code with stand-in hosts.
-Bazel supplies the nine server and client programs, the Bun install and PostgreSQL.
+Bazel supplies the server and client programs, the Bun install and PostgreSQL.
 The optional `--real-hosts` run below needs live model credentials.
 
 ```sh
@@ -16,7 +16,9 @@ The live proof of the NATS auth service's `r-kinds` and `r-refusal` with session
 An Oh My Pi session, a Claude Code session and two Codex CLI sessions, each connecting to the hub with its own broker token, are admitted to their own channels and receive a direct message, again after a restart of the listener, again after a restart of the hub's server on the same store, and one sent while the session had no connection;
 and a probe run in one session's own environment is refused another session's channel by name.
 
-The stack is `packages/envoy/scripts/dev-stack.sh --callout`: the brokers, the listener, Dispatch and `nats-server` behind the NATS auth service, each the process production runs, built from this checkout.
+The stack is `packages/envoy/scripts/dev-stack.sh --callout`: the brokers, the listener, and `nats-server` behind the NATS auth service, each the process production runs, built from this checkout.
+The Bazel test passes `--without-dispatch` because the sessions register with the broker and send and receive through the listener and hub.
+Manual commands above start Dispatch as part of the full dev stack.
 dev-stack.sh restarts natsd (SIGUSR1) and the listener (SIGUSR2) in place, on the address and port each served, and natsd on the same JetStream store and callout keys.
 It runs its sessions two ways.
 
@@ -83,7 +85,7 @@ A failed MCP handshake still refuses startup.
 
 | input | default | meaning |
 | :--- | :--- | :--- |
-| `--database-url`, else `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the loopback Postgres server `dev-stack.sh` creates and drops its two databases on; the final forwarded `--database-url` option wins when nonempty, otherwise selection falls back to the environment. The effective value is checked with `require_loopback_env --reject-sslpassword` after clearing `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, before host setup or starting `dev-stack.sh`. Prefer an environment variable when the URL holds a password. |
+| `--database-url`, else `LEGION_TEST_PG_DSN`, else `DATABASE_URL` | none: refused | the loopback Postgres server `dev-stack.sh` creates and drops its fixture databases on; the final forwarded `--database-url` option wins when nonempty, otherwise selection falls back to the environment. The effective value is checked with `require_loopback_env --reject-sslpassword` after clearing `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`, before host setup or starting `dev-stack.sh`. Prefer an environment variable when the URL holds a password. |
 | `NATS_CALLOUT_SESSIONS_CONTROL` | unset | `seedless`, `untrusted-hub`, `withhold-ack`, `withhold-ack-codex` or `manifest-drops-nats-auth`, the negative controls |
 | `NATS_CALLOUT_SESSIONS_EVIDENCE_DIR` | a fresh directory under `TMPDIR` | kept and printed: `dev-stack.log`, `stack-logs/` (every server's log, each restarted one's earlier log beside it), `client-logs/` (each client's stdout and stderr, the channel server's stderr, the build, pack and install logs, and the Codex stand-ins' transcripts and hook logs), `answers/` (each send's answer, each acking consumer's state and the probe's output) and, with `--real-hosts`, `sessions/` (each host's transcript and logs); under `bazel test` the logs are in the test's outputs instead, as below |
 

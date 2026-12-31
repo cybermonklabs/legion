@@ -263,7 +263,10 @@ tool_harness_test(
 with_tools_test(
     name = "nats_callout_sessions_test",
     size = "medium",
-    args = ["scripts/e2e/nats-callout-sessions.sh"],
+    args = [
+        "scripts/e2e/nats-callout-sessions.sh",
+        "--without-dispatch",
+    ],
     data = [
         "e2e/nats-callout-sessions.sh",
         "//:bazel_pins",
