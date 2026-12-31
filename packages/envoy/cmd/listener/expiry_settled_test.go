@@ -361,6 +361,8 @@ func TestAMessageAnsweredOnceItHasLeftTheStreamIsNoLoss(t *testing.T) {
 		name string
 		run  func(t *testing.T)
 	}{
+		{"zz two messages, answered in the minute in which they left", func(t *testing.T) { answeredBothOnceGone(t, false) }},
+		{"zz two messages, answered after a cycle saw them gone", func(t *testing.T) { answeredBothOnceGone(t, true) }},
 		{"before a judgement reads", func(t *testing.T) { answeredOnceGone(t, nothingFirst) }},
 		{"between a judgement's reads and its write", func(t *testing.T) { answeredOnceGone(t, writeLateJudgement) }},
 		{"before its relay ends", func(t *testing.T) { answeredOnceGone(t, endRelayFirst) }},
@@ -1453,4 +1455,36 @@ func TestAMissingRecordBucketLetsNoAnswerGo(t *testing.T) {
 	if taken := record.done[streamID].taken; !taken.contains(answered) {
 		t.Errorf("once the consumer passed the message the relay holds the taken messages %v, want the one at %d", taken, answered)
 	}
+}
+
+func answeredBothOnceGone(t *testing.T, cycleFirst bool) {
+	t.Helper()
+	rig := newExpiryRig(t)
+	first := rig.store(t, rig.inbox())
+	rig.storeBeside(t)
+	second := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	standIn := rig.attach(t, answerReceived)
+	frames := standIn.receive(t, 2)
+	rig.awaitStartJudged(t)
+	rig.ageOut(t, second)
+	if cycleFirst {
+		if err := rig.relays.judgeExpiry(testwait.Context(t), rig.sessionID); err != nil {
+			t.Fatalf("UNKNOWN: judge the record as the next cycle does: %v", err)
+		}
+	}
+	for _, frame := range frames {
+		standIn.reply(frame, bus.RelayReplyDone)
+	}
+	testwait.Eventually(t, "the record to owe neither message", func() bool {
+		return len(expirySequences(rig.readExpiry(t, rig.sessionID).Owed)) == 0
+	})
+	testwait.Eventually(t, "the relay to have both answers", func() bool {
+		answered := rig.relays.answeredExpiry(rig.sessionID, rig.streamID(t))
+		return answered(session.ExpiryCandidate{Sequence: first}) && answered(session.ExpiryCandidate{Sequence: second})
+	})
+	rig.awaitAnswersJudged(t)
+	expiry := rig.readExpiry(t, rig.sessionID)
+	t.Logf("zz after both answers the record has lost %+v and open sets %+v", expiry.Lost, expiry.Open)
+	rig.requireNoLoss(t, "after the session answered both messages, which had left the stream", expiryReturn{})
 }
