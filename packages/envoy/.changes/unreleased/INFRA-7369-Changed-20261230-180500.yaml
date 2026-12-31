@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  The release of Dispatch that runs both search fills only in the `worker` role needs steps of its
+  own.
+  Before you deploy it, take `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases` in an entry of
+  `gcp:Dispatch`'s `roles`, out of every entry. That release refuses to start with it above 0 in a
+  process without `worker`, and below 52 in a process with it. `config check`, `migrate` and
+  `gcp:Dispatch` refuse it too.
+  Where you set a connection budget (`DISPATCH_CONNECTION_BUDGET` with
+  `DISPATCH_CONNECTION_PROCESSES`), give each process the larger of what that release and the one
+  before it open, both before the deploy and before a rollback. At the default pool sizes that is 81
+  for a process with `api` and without `worker`, 142 for one with `worker` and without `api`, and at
+  most 145 for one with both. The budget is that number times `DISPATCH_CONNECTION_PROCESSES`.
+  Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and
+  `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`, and keep them on those with
+  `api` until you no longer plan a rollback.
+  Where you deploy each process by hand, start a new `worker` before you stop the last old `api`. For
+  a rollback, start an earlier `api` before you stop the last new `worker`, and leave
+  `DISPATCH_POOL_SIZE_LEASES` out. With `gcp:Dispatch`'s `roles`, roll back the Deployments that run
+  `api` first, by hand, and then the others.
+  At the default pool sizes, a process with all roles opens up to 144 Postgres connections in that
+  release, and 52 of them are lease connections.
+time: 2026-12-30T18:05:00Z
+custom:
+  Issue: INFRA-7369
