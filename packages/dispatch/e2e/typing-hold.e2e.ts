@@ -312,10 +312,10 @@ async function fallBehind(page: Page, transport: DocumentTransport): Promise<voi
 }
 
 async function reloadByTheLine(page: Page): Promise<void> {
-  await sql(`delete from server_processes where instance = '${olderProcess}'`);
   await page.unroute("**/api/v2/dashboard-builds");
   const loaded = page.waitForEvent("load");
   await heldLine(page).getByRole("button", { name: "Reload" }).click();
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
   await loaded;
 }
 
