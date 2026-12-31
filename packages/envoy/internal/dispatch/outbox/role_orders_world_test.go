@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -126,7 +128,6 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	deps.Intents, deps.Undelivered, deps.RoleSender = relaysAtService.RelayIntent, relaysAtService.Undelivered, w
 	w.serves = map[bool]http.Handler{false: w.handler, true: atService}
 	w.atWay[true] = deps
-	w.root = createdID(t, "the thread's first comment", dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments", map[string]any{"body": "The thread."}))
 	return w
 }
 
@@ -535,6 +536,10 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	w.exec(t, `update events set published_at = now() where published_at is null`)
 	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
 	w.exec(t, `delete from comment_thread_follows`)
+	// A comment also goes to each session that has written in its thread, so orders that shared one would each
+	// send to the sessions of all orders before them.
+	w.root = uuid.NewString()
+	w.exec(t, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, w.root, relayIssue)
 	w.exec(t, `insert into comment_thread_follows (comment_id, session_id, follows) select $1, unnest($2::text[]), true`, w.root, func() []string {
 		if o.reader == aFollows {
 			return []string{w.a, w.f}
