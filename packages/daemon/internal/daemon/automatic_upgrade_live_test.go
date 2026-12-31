@@ -415,6 +415,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 	ctx := context.Background()
 	artifact := "spec-" + r.issue
 	r.board.show(r.issue, workflow.PhaseStatus(phase.Implementing))
+	r.board.feed(r.issue, 1)
 	r.board.approve(artifact, 1, 1)
 	records := record.NewStore()
 	engine := workflow.New(records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
@@ -532,11 +533,13 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 }
 
 func (r *upgradeRun) publishAsk(s *upgradeStep) {
-	person := map[string]any{"kind": "user", "id": "automatic-upgrade-person"}
-	event, id := r.board.storeNext(map[string]any{
-		"issue_key": r.issue, "project": r.project, "seq": int64(2), "type": "ask.opened", "actor": person,
-		"notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{"id": r.ask, "kind": record.AskQuestion, "author": person},
+	person := map[string]any{"kind": "user", "id": "automatic-upgrade-person", "proven": true}
+	seq, event, id := r.board.storeNextOf(r.issue, func(seq int64) map[string]any {
+		return map[string]any{
+			"issue_key": r.issue, "project": r.project, "seq": seq, "type": "ask.opened", "actor": person,
+			"notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"payload": map[string]any{"id": r.ask, "kind": record.AskQuestion, "author": person, "state": "open"},
+		}
 	})
 	subject := "notifications.dispatch.issue." + r.issue + ".ask.opened"
 	envelope, err := json.Marshal(map[string]any{
@@ -551,7 +554,7 @@ func (r *upgradeRun) publishAsk(s *upgradeStep) {
 	if _, err := workflowJetStream(r.t, r.natsURL).Publish(ctx, subject, envelope); err != nil {
 		s.fail("publish %s: %v", subject, err)
 	}
-	s.note("published Dispatch's %s: a person's question %s on %s, on the person's turn", subject, r.ask, r.issue)
+	s.note("published Dispatch's %s at issue revision %d: a person's question %s on %s, on the person's turn", subject, seq, r.ask, r.issue)
 }
 
 func (r *upgradeRun) awaitControllerMinute(s *upgradeStep) {
