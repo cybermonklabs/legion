@@ -203,8 +203,7 @@ type Daemon interface {
 //
 // Shows looks in the conversation, as the program keeps it on the disk, for the message that the runner sent
 // under these IDs, a new one for each try (legionacp.KeyMessageID). It gives the zero Shown when none of them
-// is there. Size says how many blocks of such a row a message is. Both count only what a load of the
-// conversation sends.
+// is there. Size says how many blocks of such a row a message is.
 //
 // Place says where the model can see a message there, whoever put it there, and gives the zero Place when it
 // cannot. Shows and Place can come at any time, also several at once.
@@ -282,8 +281,9 @@ const StoppedNote = "The stop ended your background "
 
 // Shown is a message of the runner that a conversation shows. ID is the one under which the runner sent it, and
 // Message the one that the program gives it when it sends the conversation again. A program can write several
-// messages into one row. Blocks is how many blocks the row has, and After the IDs of the messages that follow
-// this one in it, in their order. Read says that a request to the model came after it, so the model had it.
+// messages into one row. Blocks is how many blocks of the row the program then sends, or 0 when nobody can tell
+// which of them are whose, and After the IDs of the messages that follow this one in it, in their order. Read says
+// that a request to the model came after it, so the model had it.
 type Shown struct {
 	ID      string
 	Message string

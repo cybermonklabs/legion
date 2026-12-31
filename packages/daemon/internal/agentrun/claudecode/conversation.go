@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -83,12 +84,8 @@ func (c *Claude) Shows(id string, sent []string) (agentrun.Shown, error) {
 			return true
 		}
 		ids := append(slices.Clone(line.Merged), last)
-		loaded := slices.DeleteFunc(line.content(), func(block any) bool {
-			fields, _ := block.(map[string]any)
-			return fields["type"] == "document"
-		})
 		for i, prompt := range ids {
-			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: len(loaded), After: ids[i+1:]}
+			c.kept.prompts[prompt] = agentrun.Shown{ID: prompt, Message: last, Blocks: line.loads(), After: ids[i+1:]}
 		}
 		c.kept.unread = append(c.kept.unread, ids...)
 		return true
@@ -114,9 +111,31 @@ func (r row) seen() bool {
 	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>" || r.Stopped
 }
 
-// Size counts the blocks of a message that a load of the conversation sends. The adapter makes two of a file, a link
-// and its content, but a load leaves out the content of a PDF. A picture that has neither its data nor an address on
-// the web never gets into the conversation.
+// loads counts the blocks of the row that a load of the conversation sends: all but the content of a PDF. A load also
+// leaves out some texts. When one can be such a text, nobody can tell where each of several messages in the row
+// begins, and loads gives 0.
+func (r row) loads() int {
+	count := 0
+	for _, block := range r.content() {
+		fields, _ := block.(map[string]any)
+		text, _ := fields["text"].(string)
+		switch {
+		case fields["type"] == "document":
+		case fields["type"] == "text" && len(r.Merged) > 0 && unspoken.MatchString(text):
+			return 0
+		default:
+			count++
+		}
+	}
+	return count
+}
+
+// unspoken finds a text that a load can leave out: a blank one, or one that begins with a tag of Claude Code's own.
+var unspoken = regexp.MustCompile(`^[\s\v\p{Z}\x{feff}]*($|<(command-|local-command-|system-reminder>|task-notification>))`)
+
+// Size counts the blocks of a message as loads does. The adapter makes two of a file, a link and its content, and a
+// load leaves out the content of a PDF. A picture that has neither its data nor an address on the web never gets into
+// the conversation.
 func (*Claude) Size(blocks []acp.ContentBlock) int {
 	size := 0
 	for _, block := range blocks {
