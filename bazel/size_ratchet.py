@@ -88,6 +88,10 @@ def check_deadlines(graph, caps, problems):
             problems.append(f"{name}: its deadline of {deadline} s is longer than the {runner} s deadline.sh runs it "
                             "under (its first arg), so deadline.sh ends it before its deadline: give deadline.sh the deadline "
                             "as its first arg, or a shorter deadline")
+        elif runner is not None and deadline < runner:
+            problems.append(f"{name}: its deadline of {deadline} s is shorter than the {runner} s deadline.sh runs it "
+                            "under (its first arg), so it may run past the deadline its tag gives, the limit the ratchet "
+                            "compares: give deadline.sh the deadline as its first arg")
     skipped = f"; {cut} cut fixture(s) not read" if cut else ""
     if not checked:
         problems.append(f"UNKNOWN: no test of the {len(graph.rules)} rules in the answer "
