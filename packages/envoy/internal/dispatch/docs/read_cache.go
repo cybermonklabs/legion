@@ -191,9 +191,6 @@ func (r *documentReads) put(read *documentRead) {
 	}
 	r.entries[read.artifactID] = r.order.PushFront(read)
 	r.bytes += read.weight
-	for r.bytes > r.budget {
-		r.removeLocked(r.order.Back())
-	}
 }
 
 func (r *documentReads) removeLocked(element *list.Element) {
