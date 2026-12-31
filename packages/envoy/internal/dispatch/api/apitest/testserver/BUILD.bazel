@@ -420,7 +420,10 @@ go_library(
         "writing_rig.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver",
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",

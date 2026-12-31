@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const firstNeed = 90000
@@ -322,85 +323,6 @@ func TestRepositoriesThatTheAppDoesNotCoverTakeNoPlaceOfANeed(t *testing.T) {
 	}
 }
 
-const firstSilentRun = 80000
-
-func (w *world) silentRun(id int64, at time.Time) {
-	w.t.Helper()
-	w.openHead("acme/app", int(id), headSHA(int(id)))
-	w.run(runRow{ID: id, Repo: "acme/app", HeadSHA: headSHA(int(id)), runState: runState{AppID: otherApp, AppSlug: "app", CheckSuiteID: id,
-		Status: "in_progress", StartedAt: &at}, FirstDeliveryAt: &at, LastDeliveryAt: &at})
-}
-
-// The question about a silent run goes last. Such a run has not ended, no message proves that it should
-// have, and its head has been quiet for Waits.W. 60 of them, each at a commit of its own, are due before
-// every other need, and more lost objects are owed than a pass can read. With 45 unresolved runs owed the
-// needs' 40 requests of a pass go to these. With 20 others owed the pass sends these and then 10 for
-// silent runs. One of the 20 is silent too, and by that need it was due before its suite's completion made
-// it due by the other: it goes with the others. With nothing else owed the pass sends 10. Controls:
-// silent runs go in the order of the other needs; an object goes by the need that was due first.
-func TestAQuestionAboutASilentRunGoesLast(t *testing.T) {
-	t.Parallel()
-	const silent, both, lost = 60, firstSilentRun + 1000, 200
-	for _, row := range []struct {
-		name                             string
-		others, lost                     int
-		alsoSilent                       bool
-		wantOthers, wantSilent, wantLost int
-	}{
-		{"with 45 others", 45, lost, false, 40, 0, 60},
-		{"with 20 others, one of them silent too", 19, lost, true, 20, 10, 70},
-		{"with nothing else owed", 0, 1, false, 0, 10, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			acme := &budgetAccount{name: "acme", id: 101, objects: row.lost, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
-			rig := newBudgetRig(t, budgetSetup{}, acme)
-			rig.step.ReadPace = time.Millisecond
-			w := rig.seedNeeds(0, row.others)
-			ago := func(minutes int) time.Time {
-				return time.Now().UTC().Truncate(time.Second).Add(-time.Duration(minutes) * time.Minute)
-			}
-			for n := range silent {
-				w.silentRun(int64(firstSilentRun+n), ago(300-n))
-			}
-			if row.alsoSilent {
-				w.silentRun(both, ago(200))
-				w.doneSuite(both, headSHA(both), 1, 1, ago(150))
-			}
-			if row.lost == 1 {
-				w.exec(`update ci_receipt_debts set recovery_checked = true`)
-			}
-			rig.seen(acme)
-			var others, quiet, lost int
-			var ofSilent []string
-			for _, id := range rig.pass(t.Context()) {
-				switch number, _ := strconv.Atoi(id); {
-				case number >= firstNeed || number == both:
-					others++
-				case number >= firstSilentRun:
-					quiet++
-					ofSilent = append(ofSilent, id)
-				default:
-					lost++
-				}
-			}
-			if others != row.wantOthers || quiet != row.wantSilent || lost != row.wantLost {
-				t.Errorf("the pass read %d other needs, %d silent runs and %d lost objects, want %d, %d and %d\n%s",
-					others, quiet, lost, row.wantOthers, row.wantSilent, row.wantLost, rig.logs)
-			}
-			for n, id := range ofSilent {
-				if id != strconv.Itoa(firstSilentRun+n) {
-					t.Errorf("the pass read the silent runs %v, want those that were due first", ofSilent)
-					break
-				}
-			}
-			if row.alsoSilent && rig.github.reads()[strconv.Itoa(both)] != 1 {
-				t.Errorf("the run that is due by two needs was not read")
-			}
-		})
-	}
-}
-
 func (rig *needsRig) loseCopies(n int) {
 	rig.t.Helper()
 	for range n + 1 {
@@ -457,6 +379,8 @@ func (rig *needsRig) applyWithReceipts() {
 			rig.t.Fatal(err)
 		}
 	}
+	rig.exec(`insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_' || kind from ci_repair_outbox
+		where published_at is not null on conflict do nothing`)
 }
 
 func (w *world) unsettledRun(id, suite int64, sha string, at time.Time) {
@@ -616,10 +540,16 @@ func TestAReceiptThatTheRecoveryNeverReadsHoldsNoNeedBack(t *testing.T) {
 // Waits.W has passed since the read began and the intake has taken every answer of that time. Another run
 // of the head is unresolved. The second pass reads nothing: while the answer is in the table of the stored
 // answers, which that pass publishes itself; while the intake has not fetched it; while a fetched answer
-// is still open; and inside Waits.W. With all answers taken the next pass reads the unresolved run.
-// Mutants: the pass decides after it published the stored answers, or the table does not count (the first
-// row); the intake's place does not count (the second and third); Waits.W does not count (the last); an
-// empty queue does not count as taken (every row, in the third pass).
+// is not acknowledged, delivered twice or not; while the hub has lost the durable that held it; while an
+// answer is acknowledged and not applied; and inside Waits.W. With all answers applied the next pass reads
+// the unresolved run, though the intake's place still names the last answer as open, as the intake leaves
+// it. The release before deleted each answer from the table once it was published: only the first row and
+// the sixth keep one there. Mutants: the pass decides after it published the stored answers, or the table
+// does not count (the first row); the intake's place does not count (the second to the fifth); an answer
+// that is delivered and not acknowledged counts as taken (the third and fourth); a durable that is gone
+// counts as empty (the fifth); an answer leaves the table once it is published (the sixth); Waits.W does
+// not count (the last); an open answer in the intake's place holds the needs without a backlog (every row
+// with a third pass).
 func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 	t.Parallel()
 	const wait = 10
@@ -629,10 +559,16 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 		taken         bool
 		second        int
 		fetched, open int
+		delivered     int
+		durableLost   bool
+		stored        bool
 	}{
 		{name: "in the table of the stored answers", refused: true, second: wait + 5, fetched: wait + 4},
 		{name: "not fetched", second: wait + 5, fetched: -1},
-		{name: "fetched and open", taken: true, second: wait + 5, fetched: wait + 4, open: 1},
+		{name: "fetched and open", second: wait + 5, fetched: wait + 4, open: 1, delivered: 1},
+		{name: "handed back and fetched again", second: wait + 5, fetched: wait + 4, open: 1, delivered: 2},
+		{name: "open in a durable that is gone", second: wait + 5, fetched: wait + 4, open: 1, durableLost: true},
+		{name: "acknowledged and not applied", stored: true, taken: true, second: wait + 5, fetched: wait + 4},
 		{name: "inside the wait", taken: true, second: wait - 5, fetched: wait - 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -664,6 +600,9 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 			}
 			pass("the recovery's pass", 0, runRead(2))
 			rig.step.publishRefused = nil
+			if !row.refused && !row.stored {
+				rig.exec(`delete from ci_repair_outbox`)
+			}
 			if row.taken {
 				ackAnswers(t, rig.js)
 			}
@@ -672,9 +611,24 @@ func TestANeedWaitsUntilTheIntakeHasTheRecoverysAnswer(t *testing.T) {
 				open = new(at(row.open))
 			}
 			loop(row.fetched, open)
+			var delivered []*natsgo.Msg
+			for range row.delivered {
+				settle(t, delivered, (*natsgo.Msg).Nak)
+				delivered = fetchOpen(t, rig.js, testnatsstream.NotificationsStream, cievidence.NotificationsDurable)
+			}
+			if row.durableLost {
+				if err := rig.js.DeleteConsumer(testnatsstream.NotificationsStream, cievidence.NotificationsDurable); err != nil {
+					t.Fatal(err)
+				}
+			}
 			pass("the pass before the intake has the answer", row.second)
+			if row.durableLost {
+				return
+			}
+			settle(t, delivered, (*natsgo.Msg).AckSync)
 			ackAnswers(t, rig.js)
-			loop(row.fetched, nil)
+			rig.exec(`insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_check_run' from ci_repair_outbox`)
+			loop(row.fetched, new(at(1)))
 			pass("the pass after it", wait+10, runRead(1))
 		})
 	}

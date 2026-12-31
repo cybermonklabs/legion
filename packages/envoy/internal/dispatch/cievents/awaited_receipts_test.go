@@ -90,6 +90,17 @@ func (r awaitedRig) park(guid string, reason string) {
 		values ($1, 50, 'check_run', 'test', $2, $3, '{}', now())`, awaitedStream, guid, reason)
 }
 
+func (r awaitedRig) activateAgain(age time.Duration, complete bool) {
+	r.t.Helper()
+	r.exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
+		values (2, 'activate', 'again', 'test', now() - $1::interval, $2, 0, 'lane-control:2:again', '{}', true, case when $3 then now() end)`, age, awaitedStream, complete)
+	r.exec(`insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery) values (2, 'octo-org/octo-repo', $1, now(), 'test')`, readerSHA)
+	if !complete {
+		r.exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
+			values (3, 'activate', 'third', 'test', now(), $1, 0, 'lane-control:3:third', '{}', true, now())`, awaitedStream)
+	}
+}
+
 // Each uncovered receipt is either in the oldest unread head's age or in the count of those set
 // aside, and one set aside hides no newer one that waits. Each one that the repair lists
 // (receiptPage) and claims (claimExpiredReceipt) is in the age, and it takes none of those in the
@@ -100,6 +111,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 	rig := newAwaitedRig(t)
 	step := &RepairStep{Pool: rig.pool, Publisher: &lanerepair.Publisher{RawStream: cievidence.CopiesStream}}
 	const guid = "receipt"
+	var covered bool
 	copyAt := func(epoch, seq int64, age time.Duration) {
 		rig.store(guid, 91, epoch, seq, cievidence.CopiesStream, age)
 	}
@@ -211,6 +223,32 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Fatalf("the intake made %+v of a message that does not decode, want it parked", results[0])
 			}
 		}, awaitedStream, 50, false, false},
+		{"from an older stream, before the full backfill is complete", func() {
+			copyAt(awaitedStream-1, 150, 2*time.Hour)
+			rig.activateAgain(time.Hour, false)
+		}, awaitedStream - 1, 150, false, false},
+		{"from an older stream, after the full backfill", func() {
+			copyAt(awaitedStream-1, 150, 2*time.Hour)
+			rig.activateAgain(time.Hour, true)
+			covered = true
+		}, awaitedStream - 1, 150, false, false},
+		{"answered with 404, before the full backfill is complete", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			rig.lose("ready", "")
+			rig.exec(`update ci_receipt_debts set claimed_through = 1000`)
+			rig.activateAgain(time.Hour, false)
+		}, awaitedStream, 50, false, false},
+		{"answered with 404, after the full backfill", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			rig.lose("ready", "")
+			rig.exec(`update ci_receipt_debts set claimed_through = 1000`)
+			rig.activateAgain(time.Hour, true)
+			covered = true
+		}, awaitedStream, 50, false, false},
+		{"from an older stream, stored after the activation of the full backfill", func() {
+			copyAt(awaitedStream-1, 150, 50*time.Minute)
+			rig.activateAgain(time.Hour, true)
+		}, awaitedStream - 1, 150, false, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := rig
@@ -218,6 +256,9 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			rig.exec(`delete from ci_receipt_debts`)
 			rig.exec(`delete from ci_loss_recovery`)
 			rig.exec(`delete from ci_event_parked`)
+			rig.exec(`delete from ci_lane_covers`)
+			rig.exec(`delete from ci_lane_controls where generation > 1`)
+			covered = false
 			row.setUp()
 			rig.store("newer", 99, awaitedStream, 160, cievidence.CopiesStream, 10*time.Minute)
 			read, err := ReadCIReceipts(t.Context(), rig.pool)
@@ -228,7 +269,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Fatalf("the read is serving %t with the oldest receipt %v, want the newer one at least", read.Serving, read.Oldest)
 			}
 			setAside := int64(1)
-			if row.awaited {
+			if row.awaited || covered {
 				setAside = 0
 			}
 			if age := read.ReadAt.Sub(*read.Oldest); age > 30*time.Minute != row.awaited || read.SetAside != setAside {

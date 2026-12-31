@@ -104,8 +104,8 @@ func TestAHeldHeadWaitingOnAnEndAsksDispatchToReadItOnABackoff(t *testing.T) {
 		t.Fatal("forty minutes after the second ask: no read request")
 	}
 	r.pass(bound + 140*minute)
-	if still, held := readRequestOf(t, r.store, h); !held || still.Revision() != pending.Revision() {
-		t.Fatalf("a request still pending at the fourth ask is at revision %v, want it left at %d", still, pending.Revision())
+	if again, held := readRequestOf(t, r.store, h); !held || again.Revision() <= pending.Revision() {
+		t.Fatalf("a request still pending at the fourth ask is at revision %v, want it written again after %d", again, pending.Revision())
 	}
 	if lines := warnings(r.logs, readLine); len(lines) != 4 || lines[3]["pending"] != true || lines[0]["asks"] != float64(1) || lines[3]["asks"] != float64(4) {
 		t.Fatalf("the loop logged %d read lines, want four, the last pending:\n%s", len(lines), r.logs.String())
@@ -187,8 +187,8 @@ func TestATerminalIncompleteRunCensusAsksDispatchOnTheHeldReadBackoff(t *testing
 				t.Fatal("the next incomplete-census read was not requested after forty more minutes")
 			}
 			r.pass(bound + (140 * time.Minute).Milliseconds())
-			if again, held := readRequestOf(t, r.store, h); !held || again.Revision() != pending.Revision() {
-				t.Fatalf("a pending incomplete-census read was replaced: got %v, want revision %d", again, pending.Revision())
+			if again, held := readRequestOf(t, r.store, h); !held || again.Revision() <= pending.Revision() {
+				t.Fatalf("a pending incomplete-census read was not written again: got %v, want a revision after %d", again, pending.Revision())
 			}
 			answer("the still-pending read")
 			published := 1
@@ -1192,9 +1192,9 @@ func TestAHeadHeldForASuitesMembershipAsksForItOnTheHeldReadBackoff(t *testing.T
 			if got := r.settle(h); got != 1 || !reflect.DeepEqual(r.settled().RunCounts, &RunCounts{Passed: 1, Failed: 1}) {
 				t.Fatalf("once the suite is whole the head published %d settlements, the last with %+v; want 1 with its lost run failed", got, r.settled().RunCounts)
 			}
-			request, _ := readRequestOf(t, r.store, h)
-			if err := writer.DoneReading(t.Context(), askedRead(listed, request)); err != nil {
-				t.Fatal(err)
+			cachedAsStored(t, r.store, h)
+			if tick() {
+				t.Fatal("the read request of a settled head stays")
 			}
 			r.fake.Advance(readAskMax)
 			if tick() || r.pub.count() != 1 {
@@ -1213,11 +1213,12 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 	h := head{"example-org", "example-repo", "54", "5e1d000000000000000000000000000000000054"}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	ctx := context.Background()
-	if written, err := s.requestRead(ctx, ciHead); err != nil || !written {
-		t.Fatalf("write the read request: %t, %v", written, err)
+	first, pending, err := s.requestRead(ctx, ciHead, 0)
+	if err != nil || pending {
+		t.Fatalf("write the read request: pending %t, %v", pending, err)
 	}
-	if written, err := s.requestRead(ctx, ciHead); err != nil || written {
-		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
+	if second, pending, err := s.requestRead(ctx, ciHead, 0); err != nil || !pending || second <= first {
+		t.Fatalf("a second request while the first is pending wrote revision %d, pending %t (%v), want one after %d", second, pending, err, first)
 	}
 	writer := &Writer{store: s, requests: newVerifyWatch(t)}
 	verify, err := writer.VerifyRequests(ctx)

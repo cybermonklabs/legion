@@ -125,11 +125,20 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Store.requestRead", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			requireLost(t, "a read request whose create the drop lost", r.lose(t, ciWrites+readKeyPrefix+".", func() error {
-				_, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head())
+				_, _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 0)
 				return err
 			}))
-			if wrote, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); wrote || err != nil {
-				t.Fatalf("the read request made again once the connection was back wrote %v (%v), want the conflict of the create that landed", wrote, err)
+			landed, pending, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 0)
+			if !pending || err != nil {
+				t.Fatalf("the read request made again once the connection was back found one pending: %v (%v), want the create that landed", pending, err)
+			}
+			again := func() error {
+				_, _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), landed)
+				return err
+			}
+			requireLost(t, "a pending read request whose update the drop lost", r.lose(t, ciWrites+readKeyPrefix+".", again))
+			if err := again(); err != nil {
+				t.Fatalf("the pending read request written again once the connection was back: %v", err)
 			}
 			if requests, err := w.ReadRequests(r.ctx); err != nil || len(requests) != 1 {
 				t.Fatalf("the bucket lists the read requests %+v (%v), want the one that landed", requests, err)
@@ -171,6 +180,24 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				t.Fatalf("a read of the verify request after its deletes answered %v, want nats.ErrKeyNotFound", err)
 			}
 		}},
+		{"Store.dropReadRequest", func(t *testing.T, r *ciLossRig) {
+			w := dispatchWriter(t, r.conn)
+			revision, _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 0)
+			if err != nil {
+				t.Fatalf("write the read request: %v", err)
+			}
+			logs := &logtest.Buffer{}
+			w.store.logger = logging.NewWithWriter("test", logs)
+			if err := r.lose(t, ciWrites+readKeyPrefix+".", func() error {
+				w.store.dropReadRequest(r.ctx, h.key(), revision)
+				return nil
+			}); err != nil {
+				t.Fatalf("dropReadRequest answered %v", err)
+			}
+			if lines := logs.Lines("checks read request not deleted"); !strings.Contains(lines, `"level":"WARN"`) || !strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
+				t.Fatalf("a read request delete the drop lost logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
+			}
+		}},
 		{"Writer.CarriesHead", func(t *testing.T, r *ciLossRig) {
 			recorded(t, r.store)
 			w := dispatchWriter(t, r.conn)
@@ -185,7 +212,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Writer.DoneReading", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-			if _, err := w.store.requestRead(r.ctx, head); err != nil {
+			if _, _, err := w.store.requestRead(r.ctx, head, 0); err != nil {
 				t.Fatalf("write the read request: %v", err)
 			}
 			requests, err := w.ReadRequests(r.ctx)
@@ -294,7 +321,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		}},
 		{"Writer.ReadRequests' read of the newest revision", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
-			if _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); err != nil {
+			if _, _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 0); err != nil {
 				t.Fatalf("write the read request: %v", err)
 			}
 			listed := func(what string) {

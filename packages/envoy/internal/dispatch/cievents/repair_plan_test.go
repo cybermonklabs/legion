@@ -18,11 +18,8 @@ import (
 // head, 4 merge_group workflow runs. 400 open heads of 20 other repositories stand beside them: the
 // statement takes its heads from an array, so the planner knows only what an average head holds, and
 // in a table of a few rows it reads them all. Postgres moves the head filter into a DISTINCT ON subquery
-// only where its keys name the head, and never into a set operation that holds EXCEPT, so a key
-// without the head reads B's rows, and quiet_heads' former-head exclusion as an EXCEPT reads every
-// open head, every merge-group run and every former head.
-// Mutants: need 7's newest attempt keyed by run alone (a scan of ci_workflow_runs reads B's;
-// fails); quiet_heads' exclusion as an EXCEPT (a scan of pull_request_heads reads B's; fails); no
+// only where its keys name the head, so a key without the head reads B's rows.
+// Mutants: need 7's newest attempt keyed by run alone (a scan of ci_workflow_runs reads B's; fails); no
 // pull_request_former_heads_repo_head (a scan of pull_request_former_heads walks its primary key,
 // (repo, number, head_sha), by head_sha; fails).
 func TestTheReadOfOneHeadsGiveUpsReadsOnlyThatHeadsRows(t *testing.T) {

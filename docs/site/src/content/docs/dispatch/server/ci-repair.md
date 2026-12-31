@@ -37,6 +37,10 @@ Six things start a read:
   A newer status may have been lost in the gap, so the record counts the old one for nothing until something newer than the gap proves it.
   The repair reads each such status by its context, with the number `12` as its `need`; the recovery's own reads carry `11`.
   These reads wait while the gap can still grow and until the receipts of its range are matched.
+  A gap can no longer grow once the intake has applied a copy that was published after the loss was last seen (`gap_to`), or once a fetch of the intake found nothing: the pass closes the gap in the first case, the intake in the second.
+  Where every copy that nothing had read has expired and none comes, a gap ends with the next copy, since an empty stream alone does not end it.
+  A loss after that is a gap of its own, and each status older than it is read again.
+  While one copy stays open for longer than the stream keeps copies, the intake can record that loss again after each pass, with a row and an ERROR line of its own; no status is read again for it.
   A status whose own receipt nothing has answered is left to the recovery.
   Their 24 hours count from the first pass that finds such a status after the gap.
   A status at a merge group's head is not read: only a newer status of its context ends that hold.
@@ -244,6 +248,14 @@ The pass leaves the receipts of a full limit out, and does not count them agains
 The range's cursor stays before the first of them, so once the limit has room they are read first, and none waits for the range to start again.
 A range that holds only such receipts is not finished, however old it is.
 
+### Known limits
+
+- The repair is made for up to 3,900 repositories in one installation.
+  Above that, the lookups of uncovered repositories can take more than 40 places of a pass, and from about 9,700 repositories on the App's own list takes the whole hundred in every pass.
+- An account whose installation is not known yet sends nothing in a pass in which another installation has already sent its hundred.
+- After the App was installed again, the new installation can get one request more than a hundred in a pass.
+- After a start, two owner names of one installation can send their first requests less than 100 ms apart.
+
 ### Lost commit statuses
 
 A pass asks GitHub for the lost commit statuses of an installation 20 to a GraphQL query, over all of its repositories.
@@ -298,7 +310,7 @@ Each object keeps its own receipt, claim and answer, and the answer is the one o
   The next list still goes out.
 
 The loop mints a repository's token, when it must, before its first read there.
-A read of one object may send up to 11 requests, more than the GitHub client's redirect limit lets one read send, and each of them takes its own place of the hundred.
+A read of one object may send up to 10 requests, where Go's HTTP client stops following redirects, and each of them takes its own place of the hundred.
 Each request of the read, a redirect's follow-up included, waits its turn and passes its own checks, so the pass's deadline, the check against the ceiling just before it goes out, or a recorded rate-limit hold can refuse a follow-up.
 A query for several statuses takes one of the pass's requests, and so does a page of a list.
 A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.
@@ -493,7 +505,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - A proven prefix with incomplete receipt coverage writes the ERROR line of a gap, `dispatch ci intake: messages left the stream before Dispatch read them`, with reason `receipt_window_incomplete`.
   The durable cursor records that outcome before Dispatch writes the line.
 
-- `dispatch ci repair: the reads after a gap started`: a recorded gap is closed and holds a commit status at the head of an open pull request; `heads` counts those heads.
+- `dispatch ci repair: the reads after a gap started`: a recorded gap can no longer grow and holds a commit status at the head of an open pull request; `heads` counts those heads.
   While the gap can still grow the repair reads nothing for it and writes no line, so only the gap's own ERROR line shows that time.
 
 - `dispatch ci repair: the reads after a gap ended`: no such status is owed a read any more; `heads` counts the heads of open pull requests that the gap still holds, and the line is an ERROR where any is left.

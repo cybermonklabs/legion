@@ -51,7 +51,8 @@ var ErrServingRefused = errors.New("CI serving mode refused")
 // (ci_lane_copy_first), and the receipt ledger can prove a loss range's receipt coverage: the receipt
 // durable that receipts reads is the one the topology declares, and the receipt intake's position on
 // that stream incarnation and durable has no unproved floor and a ledger that starts before the
-// stream's first retained receipt. Legacy evidence reads none of it, and receipts may be nil.
+// stream's first retained receipt. No gap in the lane may be open, and no head of an open pull request may
+// still owe its comparison with GitHub after one. Legacy evidence reads none of it, and receipts may be nil.
 func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, generation int64, event bool, wakes ...string) error {
 	if event && receipts == nil {
 		return errors.New("cievents: event serving needs a reader of the receipt stream")
@@ -120,6 +121,9 @@ func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 			return fmt.Errorf("%w: a listener that stores copies before their receipts wrote under activation %d, so no lane gap under it clears: "+
 				"suspend the lane and activate it again more than 5 minutes after every such listener has gone", ErrServingRefused, generation)
 		}
+		if err := comparisonRefusal(ctx, tx); err != nil {
+			return err
+		}
 	}
 	if serving != event {
 		if _, err := tx.Exec(ctx, `update ci_lane_controls set serving = $2 where generation = $1`, current, event); err != nil {
@@ -133,4 +137,20 @@ func SetServing(ctx context.Context, pool *store.Pool, receipts ReceiptStreams, 
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+func comparisonRefusal(ctx context.Context, tx pgx.Tx) error {
+	var gapOpen bool
+	var owed int64
+	if err := tx.QueryRow(ctx, `select `+gapCanGrow+`, `+comparisonsOwed).Scan(&gapOpen, &owed); err != nil {
+		return fmt.Errorf("UNKNOWN: read what a lane gap still owes: %w", err)
+	}
+	switch {
+	case gapOpen:
+		return fmt.Errorf("%w: a gap in the lane is still open. Retry after the CI intake has passed it", ErrServingRefused)
+	case owed > 0:
+		return fmt.Errorf("%w: %d heads of open pull requests still wait for their comparison with GitHub after a gap in the lane. "+
+			"The repair compares them by itself, each within 24 hours: ci-lane status shows how many are left", ErrServingRefused, owed)
+	}
+	return nil
 }

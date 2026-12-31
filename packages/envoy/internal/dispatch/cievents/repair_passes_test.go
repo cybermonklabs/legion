@@ -543,7 +543,7 @@ func limitStopsOnlyItsOwnReads(t *testing.T, stopped string, stop func(*budgetRi
 // receipt left is finished, and GraphQL is at 55%. A pass learns that at the first range, so it asks
 // for the second one's receipts without the statuses and gets none. Two passes leave both ranges
 // ready, each with its place before its first status. Control: once GraphQL has room a pass reads the
-// ten, and the next pass finishes both ranges.
+// ten, and once the intake applied their answers the next pass finishes both ranges.
 func TestARangeOfAFullLimitIsNotFinished(t *testing.T) {
 	t.Parallel()
 	acme := &budgetAccount{name: "acme", id: 101, statuses: 10, used: 100, graphQLUsed: gitHubGraphQLCeiling,
@@ -572,6 +572,9 @@ func TestARangeOfAFullLimitIsNotFinished(t *testing.T) {
 	rig.step.ReadPace = time.Millisecond
 	if read := rig.pass(t.Context()); len(read) != acme.statuses {
 		t.Fatalf("once GraphQL had room the pass read %v, want all %d", read, acme.statuses)
+	}
+	if _, err := rig.pool.Exec(t.Context(), `insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_' || kind from ci_repair_outbox on conflict do nothing`); err != nil {
+		t.Fatal(err)
 	}
 	rig.pass(t.Context())
 	if at := places(); at[0].phase != "finished" || at[1].phase != "finished" {

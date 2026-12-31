@@ -89,10 +89,12 @@ ci_receipt_debts server repositories
 ci_receipt_settlements server repositories
 ci_receipt_uncovered open repositories
 ci_reconcile_passes server repositories
+ci_repair_looks server repositories
 ci_repair_needs open repositories
 ci_repair_outbox server repositories
 ci_repair_passes server repositories
 ci_repair_turns server repositories
+ci_silent_commits server repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
 comment_block_refs link repositories
