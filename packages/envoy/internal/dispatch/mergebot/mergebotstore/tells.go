@@ -105,9 +105,10 @@ var untoldLeftQuery = `with departures as materialized(
  left join merge_bot_tell_attempts a on a.repo=l.repo and a.staging=l.staging and a.number=l.number and a.head=l.head
  where l.repo=$1 and l.told_at is null and a.refused_at is null
  order by a.failed_at nulls first,l.staging,l.number limit $2
+), fresh_units as materialized(` + untoldUnits("a.failed_at is null") + `
+), failed_units as materialized(` + untoldUnits("a.failed_at is not null and a.refused_at is null") + `
 ), units as materialized(
- select * from merge_bot_stagings where repo=$1 and verdict in ('unknown','stalled')
- and cardinality(told_members)<case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end
+ select * from merge_bot_stagings where repo=$1 and id in (select id from fresh_units union select id from failed_units)
 ), unit_members as materialized(
  select s.id as unit,m,a.failed_at from units s cross join lateral jsonb_array_elements(s.members) m
  left join merge_bot_tell_attempts a on a.repo=s.repo and a.staging=s.id and a.number=(m->>'number')::int and a.head=m->>'head'
@@ -132,6 +133,16 @@ from(
  array(select (other->>'number')::int from jsonb_array_elements(s.members) other where other->>'number'<>m->>'number') end,s.tester,u.failed_at
  from unit_members u join units s on s.id=u.unit
 ) l order by l.failed_at nulls first,l.staging,l.number limit $2`
+
+func untoldUnits(member string) string {
+	return `
+ select s.id from merge_bot_stagings s where s.repo=$1 and s.verdict in ('unknown','stalled')
+ and cardinality(s.told_members)<case when jsonb_typeof(s.members)='array' then jsonb_array_length(s.members) else 0 end
+ and exists(select from jsonb_array_elements(s.members) m
+  left join merge_bot_tell_attempts a on a.repo=s.repo and a.staging=s.id and a.number=(m->>'number')::int and a.head=m->>'head'
+  where not (m->>'number')::int=any(s.told_members) and ` + member + `)
+ order by s.id limit $2`
+}
 
 func (s *Store) UntoldLeft(ctx context.Context, repo string, limit int) ([]mergebot.StagingLeft, error) {
 	rows, err := s.pool.Query(ctx, untoldLeftQuery, repo, limit)
