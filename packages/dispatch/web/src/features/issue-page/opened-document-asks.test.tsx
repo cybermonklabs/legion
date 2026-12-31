@@ -38,14 +38,14 @@ function opened(path: string, answer: () => Promise<IssueDetails>) {
       <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
     </QueryClientProvider>
   );
-  renderHook(
+  const { result } = renderHook(
     () => {
       useOpenedDocumentAsks();
-      useQuery({ ...issueQuery("CORE-1"), enabled: path.startsWith("/issues/") });
+      return useQuery({ ...issueQuery("CORE-1"), enabled: path.startsWith("/issues/") });
     },
     { wrapper }
   );
-  return { client, getIssue, listIssueAsks, wrapper };
+  return { getIssue, listIssueAsks, result, wrapper };
 }
 
 const withDocuments = () => Promise.resolve({ ...issue, artifacts: [specArtifact, notes] });
@@ -68,7 +68,7 @@ test("a document named in the address has its questions read, not the spec's", a
   expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all", notes.id, true]);
 });
 
-test("no questions read goes out early for an issue without the opened document, one the reader cannot see, or a page that opens no document", async () => {
+test("no questions read goes out early for an issue without the opened document, one the reader cannot see, a page that opens no document, or the outline page", async () => {
   const cases: [string, () => Promise<IssueDetails>][] = [
     ["/issues/CORE-1", () => Promise.resolve({ ...issue, artifacts: [], primary_artifact_id: "" })],
     ["/issues/CORE-1/artifacts/missing", withDocuments],
@@ -78,12 +78,16 @@ test("no questions read goes out early for an issue without the opened document,
     ],
     ["/issues/CORE-1/conversation", withDocuments],
     ["/issues/CORE-1/threads", withDocuments],
+    ["/issues/CORE-1?issue_page=new", withDocuments],
     ["/projects/CORE", withDocuments],
   ];
   for (const [path, answer] of cases) {
-    const { client, listIssueAsks } = opened(path, answer);
-    await waitFor(() => expect(client.isFetching()).toBe(0));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { listIssueAsks, result } = opened(path, answer);
+    if (path.startsWith("/issues/")) {
+      await waitFor(() =>
+        expect({ fetched: result.current?.isFetched, path }).toEqual({ fetched: true, path })
+      );
+    }
     expect({ asks: listIssueAsks.mock.calls.length, path }).toEqual({ asks: 0, path });
     cleanup();
     for (const spy of spies.splice(0)) spy.mockRestore();
