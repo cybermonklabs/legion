@@ -4,8 +4,10 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -80,6 +82,11 @@ const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
+
+func GoingUndoRefusalsForTest(route core.ApiRoute) []apicode.Code {
+	p, facts := mountedPolicy(route), routeFactsOf(route)
+	return slices.Concat(handlerOnlyRefusalCodes(p, facts), operationCodes(p, facts), slowWriteLayerCodes(), []apicode.Code{apicode.DatabaseUnavailable})
+}
 
 var KeptGoingFieldForTest = keptGoingField
 

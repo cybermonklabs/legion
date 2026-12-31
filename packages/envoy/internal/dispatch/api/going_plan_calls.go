@@ -9,6 +9,7 @@ import (
 
 	"strings"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -74,7 +75,7 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 			call.IfMatch = tag
 		}
 	}
-	answer, code, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
+	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
 	if err != nil {
 		return line, false, err
 	}
@@ -83,7 +84,7 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		for _, field := range effect.Fields {
 			line.Fields = append(line.Fields, undoneGoingField(field))
 		}
-	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == apicode.KeyInFlight || core.GoingPassingCodes[code]:
+	case httpoutage.Is(answer.Status) || answer.Status >= 500 || answer.Cut || code == apicode.KeyInFlight:
 		return line, false, fmt.Errorf("the write route did not reverse row %d (HTTP %d %s)", l.Row, answer.Status, goingCodeWords(code))
 	case call.IfMatch != "" && code == apicode.PreconditionFailed:
 		for _, field := range effect.Fields {
@@ -91,6 +92,8 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		}
 	case goingUndoRefusalPasses(answer.Status, code):
 		return line, false, core.Errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
+	case passes:
+		return s.refusedGoingCall(ctx, id, login, signIn, reader, l, line, answer)
 	default:
 		lasting := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
 		for _, field := range effect.Fields {
@@ -98,6 +101,27 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		}
 	}
 	return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+}
+
+func (s *server) refusedGoingCall(ctx context.Context, id, login string, signIn core.GoingGrant, reader *core.PlanBackend, l goingplan.Landing, line goingplan.UndoLine, answer agentwire.CallAnswer) (goingplan.UndoLine, bool, error) {
+	stands, _, err := goingplan.UndoStands(ctx, reader.Lookups, l.Effect)
+	var hidden goingplan.Refusal
+	switch {
+	case errors.As(err, &hidden):
+		return line, false, nil
+	case err != nil:
+		return line, false, err
+	case !stands:
+		for _, field := range l.Effect.Fields {
+			line.Fields = append(line.Fields, keptGoingField(field, nil))
+		}
+		return line, true, s.keepCallReversal(ctx, id, login, signIn, l, line)
+	}
+	refused := core.GoingKeptRefusedWords + ": " + core.GoingAnswerMessage(answer)
+	for _, field := range l.Effect.Fields {
+		line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: refused})
+	}
+	return line, true, nil
 }
 
 func (s *server) keepCallReversal(ctx context.Context, id, login string, signIn core.GoingGrant, l goingplan.Landing, line goingplan.UndoLine) error {
