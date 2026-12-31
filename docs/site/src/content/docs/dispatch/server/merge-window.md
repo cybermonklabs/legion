@@ -129,7 +129,7 @@ A pass reads up to `windowHeadReads` of each repository's attributions already o
 An issue link's change and the read it owes commit together, so neither a late head nor a process that stops after the commit loses the read.
 That owed-read statement must not lock a head row: an issue write holds the issue's owner, and a head write locks its row before its owners, so each could wait for the other.
 A link read ends only the generation it selected, so a concurrent link change keeps its own read owed.
-Before the pass parks a pull request's pending link read, it takes the advisory lock that a head write takes (`store.PullRequestHeadsLock`), so it cannot park a read that the head write has just made due.
+Before the pass parks a pull request's pending link read, it takes the advisory lock that a head write takes (`store.PullRequestHeadLockOf`), so it cannot park a read that the head write has just made due.
 
 `ReadWindow` can run outside a transaction, where its head statement and its review statement see different snapshots.
 So the review statement itself marks an opinion that no writers-only read has returned, or an approval replaced between the two would count unconfirmed.
