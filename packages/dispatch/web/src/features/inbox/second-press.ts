@@ -33,6 +33,7 @@ interface Presses {
     | {
         readonly action?: PressAction | undefined;
         at: number;
+        heldFrom?: Act | undefined;
         readonly item: string;
         left?: Act | undefined;
       }
@@ -135,8 +136,10 @@ function useItemPresses(item: string, held = false) {
     return {
       came: () => {
         const { sent } = presses;
-        came.current = seen(sent?.left);
-        if (sent?.item === item) sent.left = undefined;
+        came.current = seen(sent?.heldFrom ?? sent?.left);
+        if (sent?.item !== item) return;
+        sent.heldFrom = undefined;
+        sent.left = undefined;
       },
       cancel: (fn: () => void) => {
         if (isSecond()) return;
@@ -155,7 +158,8 @@ function useItemPresses(item: string, held = false) {
         const { run, sent } = presses;
         if (sent?.item !== item) return;
         sent.at = performance.now();
-        sent.left = heldBefore.current ? heldFrom.current : run?.acts[0];
+        sent.left = run?.acts[0];
+        if (heldBefore.current) sent.heldFrom = heldFrom.current;
       },
       press: (action: PressAction, fn: () => void) => {
         if (isSecond(action)) return;

@@ -2492,6 +2492,47 @@ test("the Retry of a question back that Dispatch refused while the document was 
   }
 });
 
+test("a click on Approve while an edited request's new document is read waits its second after the request left and came back with it read", async () => {
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(
+      new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" })
+    )
+    .mockResolvedValue({} as Ask);
+  const verification = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation(async (id) =>
+    id === "artifact-v" ? verification.promise : phoneSpec("awaiting")
+  );
+  const { close, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+  const edited: InboxRow = { ...twoDocumentApproval(EARLIER_APPROVAL), ...APPROVAL_OPTIONS };
+  try {
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    rerender(edited);
+    await tick(FRAME_WAIT_MS);
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await tick(300);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    rerender(issueAsk({ id: "ask-z" }));
+    await tick(FRAME_WAIT_MS);
+    await act(async () => verification.resolve(verificationDocument()));
+    await tick(FRAME_WAIT_MS);
+    rerender(edited);
+    await tick(FRAME_WAIT_MS);
+    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    await tick(1_000);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
+
 test("Approve sends the note typed in the card's foot", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();

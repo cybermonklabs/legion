@@ -89,7 +89,7 @@ afterEach(() => {
   realClock();
 });
 
-function onePlace() {
+function onePlace(free?: "after" | "before") {
   const { landing, sent } = outbox();
   let show: (askId: string | undefined) => void = () => {};
   let hold: (held: boolean) => void = () => {};
@@ -98,9 +98,11 @@ function onePlace() {
     const [held, setHeld] = useState(false);
     show = setAskId;
     hold = setHeld;
-    return askId === undefined ? null : (
-      <Card askId={askId} held={held} key={askId} landing={landing} sent={sent} />
-    );
+    if (askId === undefined) return null;
+    const card = <Card askId={askId} held={held} key={askId} landing={landing} sent={sent} />;
+    if (free === undefined) return card;
+    const other = <SecondControl askId={askId} key={`free ${askId}`} />;
+    return free === "before" ? [other, card] : [card, other];
   }
   renderIn(<Place />);
   return {
@@ -208,12 +210,27 @@ test("a Retry after a press at its spot while the question was held waits a seco
 });
 
 test.each([
-  ["after a press at its spot", true, ["first"]],
-  ["with no press", false, ["first", "first"]],
+  ["after a press at its spot", "", true, undefined, ["first"]],
+  [
+    "after a press at its spot",
+    " beside a free control of it drawn later",
+    true,
+    "after",
+    ["first"],
+  ],
+  [
+    "after a press at its spot",
+    " beside a free control of it drawn earlier",
+    true,
+    "before",
+    ["first"],
+  ],
+  ["with no press", "", false, undefined, ["first", "first"]],
+  ["with no press", " beside a free control of it drawn later", false, "after", ["first", "first"]],
 ] as const)(
-  "a Retry %s while the question was held, then left held and came back free, waits its second only after the press",
-  async (_, pressed, atOnce) => {
-    const { hold, landing, sent, show } = onePlace();
+  "a Retry %s while the question was held%s, then left held and came back free, waits its second only after the press",
+  async (_, _beside, pressed, free, atOnce) => {
+    const { hold, landing, sent, show } = onePlace(free);
     await press("Answer first");
     act(() => landing.get("first")?.());
     hold(true);
@@ -234,6 +251,26 @@ test.each([
     expect(sent).toEqual([...atOnce, "first"]);
   }
 );
+
+test("a Retry works at once after its question left held with no press, came back free, and left again after a click at its spot", async () => {
+  const { hold, landing, sent, show } = onePlace();
+  await press("Answer first");
+  act(() => landing.get("first")?.());
+  hold(true);
+  await tick(300);
+  show(undefined);
+  hold(false);
+  await tick(10);
+  show("first");
+  await tick(300);
+  await pressBeside(SPOT.clientX);
+  show(undefined);
+  await tick(10);
+  show("first");
+  await tick(300);
+  await press("Retry first");
+  expect(sent).toEqual(["first", "first"]);
+});
 
 test("a Retry after a press beside it before its question was held works at once as the hold ends", async () => {
   const { hold, landing, sent } = onePlace();
