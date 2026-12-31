@@ -60,8 +60,31 @@ type roleAttempt struct {
 	expiryEnvelope string
 }
 
+// keptEndedFailure is the error of an attempt whose copy the listener kept for keptFor, which
+// spells the keep time as the error names it ("one hour", "two hours", "90 minutes"), and which no
+// session took in that time.
+func keptEndedFailure(role, keptFor string) string {
+	return "The listener deferred the message for " + keptFor + ", and no live session was the holder of role:" + role + " in that time."
+}
+
 func hourEndedFailure(role string) string {
-	return "The listener deferred the message for one hour, and no live session was the holder of role:" + role + " in that time."
+	return keptEndedFailure(role, "one hour")
+}
+
+// unknownKeepEndedFailure is the error of such an attempt whose copy's keep time Dispatch does not
+// know: its notice names one no read takes, or its end was recorded before Dispatch recorded keep
+// times. The error names no keep time.
+func unknownKeepEndedFailure(role string) string {
+	return "The listener deferred the message. No live session was the holder of role:" + role + " before the message expired."
+}
+
+// keptFailure is keptEndedFailure for the keep time keptFor spells, or unknownKeepEndedFailure
+// for "".
+func keptFailure(role, keptFor string) string {
+	if keptFor == "" {
+		return unknownKeepEndedFailure(role)
+	}
+	return keptEndedFailure(role, keptFor)
 }
 
 func expiredAttempt(attempt roleAttempt, role string) roleAttempt {
