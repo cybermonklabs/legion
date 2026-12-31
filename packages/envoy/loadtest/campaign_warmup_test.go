@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,16 +15,15 @@ import (
 
 type ruleWarmupCluster struct {
 	*fakeCampaignCluster
-	look    campaignWarmupLook
-	touches int
+	look  campaignWarmupLook
+	words int
 }
 
 func (k *ruleWarmupCluster) Warmup(context.Context, string) (campaignWarmupLook, error) {
 	return k.look, nil
 }
 func (k *ruleWarmupCluster) EndWarmup(context.Context, string) error {
-	k.touches++
-	k.look.EndFile = true
+	k.words++
 	return nil
 }
 
@@ -93,7 +91,7 @@ func TestWarmupUsesReadDecayAndStableCPUForEveryShape(t *testing.T) {
 					t.Fatal(err)
 				}
 				if control != "stored" {
-					if k.touches != 0 {
+					if k.words != 0 {
 						t.Fatalf("%s ended warm-up: %+v", control, j.Warmup)
 					}
 					k.look.EndedAt, k.look.EndedBy = start.Add(2*time.Hour), warmupEndedByBound
@@ -106,8 +104,8 @@ func TestWarmupUsesReadDecayAndStableCPUForEveryShape(t *testing.T) {
 					}
 					return
 				}
-				if k.touches != 1 || j.Warmup == nil || j.Warmup.SettledAt == nil || !j.Warmup.SettledAt.Before(start.Add(42*time.Minute)) || j.Warmup.SettledAt.Before(start.Add(30*time.Minute)) {
-					t.Fatalf("stored warm-up: touches %d, %+v; want its first settled minute before 10:20Z", k.touches, j.Warmup)
+				if k.words != 1 || j.Warmup == nil || j.Warmup.SettledAt == nil || !j.Warmup.SettledAt.Before(start.Add(42*time.Minute)) || j.Warmup.SettledAt.Before(start.Add(30*time.Minute)) {
+					t.Fatalf("stored warm-up: %d words, %+v; want its first settled minute before 10:20Z", k.words, j.Warmup)
 				}
 				b, _ := json.Marshal(j.Warmup)
 				for _, key := range []string{"read_mean", "read_peak", "cpu_mean", "cpu_previous_mean", "minutes", "read_minutes"} {
@@ -115,8 +113,15 @@ func TestWarmupUsesReadDecayAndStableCPUForEveryShape(t *testing.T) {
 						t.Errorf("warm-up keeps no %s: %s", key, b)
 					}
 				}
-				if _, err := c.followWarmup(t.Context(), j); err != nil || k.touches != 1 {
-					t.Fatalf("second look: %d touches, %v", k.touches, err)
+				settled := *j.Warmup.SettledAt
+				now = now.Add(time.Minute)
+				if _, err := c.followWarmup(t.Context(), j); err != nil || k.words != 2 || !j.Warmup.SettledAt.Equal(settled) {
+					t.Fatalf("a look before the run ended its warm-up: %d words, %v, settled at %s, want the word sent again for the minute %s", k.words, err, j.Warmup.SettledAt, settled)
+				}
+				k.look.EndedAt, k.look.EndedBy = now, endedByFile
+				now = now.Add(time.Minute)
+				if _, err := c.followWarmup(t.Context(), j); err != nil || k.words != 2 || j.Warmup.EndedAt == nil || !j.Warmup.EndedAt.Equal(k.look.EndedAt) || j.Warmup.EndedBy != warmupSettled {
+					t.Fatalf("a look after the warm-up's end: %d words, %v, %+v, want its end recorded and no word more", k.words, err, j.Warmup)
 				}
 			})
 		}
@@ -146,39 +151,5 @@ func TestWarmupFileGivesReplayAndNeighbourOneEnd(t *testing.T) {
 	control := newWarmupGate(start, 30*time.Minute, 30*time.Minute, "", 10*time.Second, true)
 	if end, _ := control.ended(); !end.Equal(time.Date(2026, 12, 29, 10, 9, 0, 0, time.UTC)) {
 		t.Fatalf("1.2-times drive reused measured warm-up end: %s", end)
-	}
-}
-
-func TestWarmupRunnerEndFileIsNotRetouched(t *testing.T) {
-	root := t.TempDir()
-	script := filepath.Join(root, "kubectl")
-	body := fmt.Sprintf(`#!/usr/bin/env bash
-shift 2
-if [ "$1" = get ]; then echo runner-pod; exit; fi
-exec sh -c "${8//\/work\//%s/work/}"
-`, root)
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
-	path := filepath.Join(root, "work", "steps", "shape")
-	if err := os.MkdirAll(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	k := kubeCampaignCluster{cfg: campaignConfig{Namespace: "example"}}
-	if err := k.EndWarmup(t.Context(), "example-run"); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(path, "warmup-done")
-	old := time.Date(2026, 12, 29, 10, 8, 0, 0, time.UTC)
-	if err := os.Chtimes(file, old, old); err != nil {
-		t.Fatal(err)
-	}
-	if err := k.EndWarmup(t.Context(), "example-run"); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(file)
-	if err != nil || !info.ModTime().Equal(old) {
-		t.Fatalf("end file moved: %v, %v", info, err)
 	}
 }

@@ -154,6 +154,7 @@ code='eval "with_$(declare -f replay_mix_run)"
 replay_mix_run() { if [ "$1" = shape ]; then mkdir -p "$RUN_DIR/steps/shape"; else with_replay_mix_run "$@"; fi; }
 shape_idle_readings() { :; }'
 long_steps=(stop restart restart-2)
+own_words ''
 shape_long_run "$EPOCHSECONDS" 3 2 "$code"
 ((RC == 0)) || fail "shape with the steps ${long_steps[*]} and no measured replay exited $RC: $(cat "$tmp/out")"
 [ "$(paste -sd' ' "$fake/steps-current")" = "prewarm-stop prewarm-restart prewarm-restart-2" ] &&
@@ -232,8 +233,7 @@ FAKE_KILL_REPLACES=dispatch-5d9c-r2 run_cluster shape "${up_args[@]}" --dispatch
   --prewarm stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank,DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SESSIONS=3,restart:DISPATCH_MEANING_PREWARM_SCOPE=graphs,DISPATCH_MEANING_PREWARM_SESSIONS=3 --prewarm-duration 1m --prewarm-at 30s --prewarm-past-60 stop --prewarm-scope-bytes 10000000000 \
   --swap-index swap --swap-index-bytes 1073741824 --hub-claim-bytes 64424509440
 ((RC == 0)) || fail "shape with a load by agents exited $RC after the steps $(paste -sd' ' "$fake/steps-current"); loadgen refused: $(cat "$fake"/graph-jobs/*.refusal); $(tail -n 5 "$tmp/out")"
-# The swap writes its step's name twice: as it asks the campaign, and as its replay starts.
-[ "$(paste -sd' ' "$fake/steps-current")" = "${order[*]} swap-index" ] || fail "the run's steps are not ${order[*]}: $(paste -sd' ' "$fake/steps-current")"
+[ "$(paste -sd' ' "$fake/steps-current")" = "${order[*]}" ] || fail "the run's steps are not ${order[*]}: $(paste -sd' ' "$fake/steps-current")"
 [ "$(scratch_verbs | cut -d' ' -f1 | grep -vx set | paste -sd' ')" = "clone stop start restart restart delete" ] ||
   fail "the run did not make its instance, stop and start it, restart it twice and delete it: $(scratch_verbs)"
 for step in "${order[@]}"; do

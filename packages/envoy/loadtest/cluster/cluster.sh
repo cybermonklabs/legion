@@ -2430,6 +2430,7 @@ SHAPE_WARMUP_MIN_SECONDS=1800
 SHAPE_CACHE_WARMUP_SECONDS=7200
 SHAPE_NETWORK_SECONDS=300
 SHAPE_WARMUP_END_FILE=/work/steps/shape/warmup-done
+RUN_STATE_KEY=dispatch-loadtest/state
 NEIGHBOUR_CONNS_DEFAULT=64
 NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '
 NEIGHBOUR_START_SECONDS=600
@@ -5924,6 +5925,7 @@ runner_wait() {
       note "job $name: no exit status was read from the runner pod within $RUNNER_STOP_GRACE_SECONDS s of the SIGKILL; the wait ends and gives no exit status"
       return 1
     fi
+    [[ $name != replay-mix-* ]] || run_warmup
     sleep 15
   done
   kube_read exec "$RUNNER_POD" -c runner -- cat "/work/logs/$name.log" >"$log_dir/$name.log" 2>/dev/null || true
@@ -9640,8 +9642,7 @@ replay_mix_run() {
   apply_manifest dispatch-pods.yaml
 
   runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
-  # shellcheck disable=SC2016
-  runner_exec sh -c 'printf "%s\n" "$1" >/work/steps/current' sh "$name" || die "replay-mix $name: writing /work/steps/current in the runner failed"
+  run_step "$name" || die "replay-mix $name: recording the step on the run's Job failed, so no campaign could end it"
   runner_put "$mix" "/work/steps/$name/$base"
   if [ -n "${OPT[phase-mix]:-}" ]; then
     phase_mix=/work/steps/$name/phase-mix/${OPT[phase-mix]##*/}
@@ -10378,7 +10379,8 @@ cmd_run_job() {
                 {name: "LOADTEST_IMAGE", value: $image},
                 {name: "LOADTEST_IMAGE_REF", value: $image},
                 {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
-                {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
+                {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}},
+                {name: "JOB_UID", valueFrom: {fieldRef: {fieldPath: "metadata.labels['"'batch.kubernetes.io/controller-uid'"']"}}}
               ] + (if $own == "" then [] else [{name: "LOADTEST_RUN_NAME", value: $name}] end)
                 + (if $session == "" then [] else [{name: "DISPATCH_SESSION_ID", value: $session}] end)
                 + (if $billinglabel == "" then [] else [{name: "LOADTEST_BILLING_LABEL_KEY", value: $billinglabel}] end)),
@@ -10677,6 +10679,9 @@ source "$here/shapes.sh"
 
 # shellcheck source=packages/envoy/loadtest/cluster/failover.sh disable=SC1091
 source "$here/failover.sh"
+
+# shellcheck source=packages/envoy/loadtest/cluster/run-state.sh disable=SC1091
+source "$here/run-state.sh"
 
 scratch_delete_exit() {
   local rc=$?

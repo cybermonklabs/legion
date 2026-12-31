@@ -299,8 +299,10 @@ It takes each run's verdict as it comes, once the run's measured step and its co
 The base control reads `ghcr.io/cybermonklabs/legion/envoy:<base-commit>` first and reads `envoy:test-<base-commit>` only if the bare tag is not found.
 Other registry failures refuse the campaign.
 `checks.json`, the campaign state and the result record the selected tag and digest; the control serves that digest.
-The dry run (`campaign -dry-run -seed-manifest FILE -seed-issue KEY`) fetches the replay manifest's seed, whose parts are Dispatch file artifacts of KEY, into its state through Dispatch's API with the issue pod's own credential, so no scratch identity reads a production bucket.
-It carries the parts into each copy's restore pod (`cluster.sh seed-carry`, each part copied whole before the restore's `/work/seed/ready`), and the restore, which waits for them up to prepare's `--seed-wait`, checks each part and the joined dump against the manifest's `seed.dump_sha256` again before it loads them; the seed is copied at multiple 1, no copy of it is void for its snapshot, and each run's window from its copy's ready time holds as on a dump.
+The dry run (`campaign -dry-run -seed-files-image REF -seed-manifest FILE -seed-issue KEY`) restores the replay manifest's seed, whose parts are file artifacts of KEY, from an image that holds the manifest and the parts in `/seed-image/seed`, so no scratch identity reads a production bucket.
+The restore pod's init container copies them, and the restore checks each part and the joined dump against the manifest's `seed.dump_sha256` before it loads them; the seed is copied at multiple 1, no copy of it is void for its snapshot, and each run's window from its copy's ready time holds as on a dump.
+A seed's copy takes `mark.sql` and `guard.sql` from the namespace's ConfigMap `dispatch-scratch-campaign-sql`, and the campaign refuses a copy whose two files are not its own `-mark-sql` and `-guard-sql`.
+`state.json` names each pod that took the seed's image, and its node (`seed_pods`).
 A campaign whose `-up-args` gives `--github-fake` starts only with `--github-fake-graphql-costs` there too, a cost table the fake can read: without it, every run would leave GitHub's GraphQL budgets unmeasured.
 A run on a seed's copy stages stored pull requests for delivery reconcile's attribution pass (`replay-mix` on a copy of source kind `seed`), so the dry run on a seed starts only with `--github-fake` in `-up-args` and `--merges-per-day` in `-replay-args`, and each run's shape.json names the fake's latency and image (`github_fake`) and the rate (`merges_per_day`), each null on a run without them.
 The campaign reads `-schedule FILE`, `loadgen mix-fetch -schedule-hours`'s schedule of the hour, once at its start and keeps it under its own name. Every run's measured step replays it from one start minute, which also starts a shared run's neighbour load: the minute that makes the busiest minute the window's eighth, or its last in a shorter window, with the window kept inside the hour. That gives minutes 39 to 53 for a 15-minute window whose busiest minute is 46, and minute 0 for the whole hour. The result posts the schedule's counts beside `-schedule-full-count`, where the hour's full count is posted.
@@ -649,15 +651,11 @@ No write makes the claim again: a missing claim is lost records, and an error.
 
 These parts of `-state` are never stored, and a resume does without them:
 
-- `seed-parts/`: fetched again from the seed's issue, each part's hash checked.
-
 - `recall-private/` and `recall-local/`: an attempt's private files and its local recovery, taken again from its own evidence claim.
 
 - `recall-stages/`: the prepared check's source tree and binary, built again; an attempt recorded and not yet made goes on only where the new binary has the recorded SHA-256.
 
 - `inputs/catalog-snapshots/`: read again by name and SHA-256 from the campaign's own source, only where the neighbour schema is not made yet.
-
-- the seed carriers' logs.
 
 `-rules-seed-dsn-file` under `-state` is refused.
 The files `-up-args`, `-replay-args` and `-prepare-args` name for the Jobs to carry are kept under `inputs/<flag>/`, each under its own name, and a stand-in's sample there holds only the fields the stand-in reads (`loadgen sample-filter`).

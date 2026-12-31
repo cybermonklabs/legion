@@ -5,10 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -20,10 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const (
-	seedWaitingFile = "waiting"
-	seedReadyFile   = "ready"
-)
+const ()
 
 type seedManifest struct {
 	Schema *int `json:"schema"`
@@ -83,8 +78,6 @@ type restoreSeedOptions struct {
 	Manifest  string
 	Issue     string
 	Dir       string
-	Wait      time.Duration
-	Poll      time.Duration
 	Start     time.Time
 	Jobs      int
 	OutputDir string
@@ -93,9 +86,6 @@ type restoreSeedOptions struct {
 func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logger *log.Logger) (copySource, error) {
 	m, raw, err := readSeedManifest(opts.Manifest)
 	if err != nil {
-		return copySource{}, err
-	}
-	if err := waitSeedParts(ctx, opts, logger); err != nil {
 		return copySource{}, err
 	}
 	dir, err := os.MkdirTemp(opts.Dir, "loadgen-seed-")
@@ -164,34 +154,6 @@ func restoreSeed(ctx context.Context, dsn string, opts restoreSeedOptions, logge
 		return copySource{}, err
 	}
 	return src, nil
-}
-
-func waitSeedParts(ctx context.Context, opts restoreSeedOptions, logger *log.Logger) error {
-	if err := os.MkdirAll(opts.Dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(opts.Dir, seedWaitingFile), nil, 0o644); err != nil {
-		return err
-	}
-	ready := filepath.Join(opts.Dir, seedReadyFile)
-	logger.Printf("waiting at most %s for the seed's parts in %s, until %s is there", opts.Wait, opts.Dir, ready)
-	deadline := time.Now().Add(opts.Wait)
-	for {
-		_, err := os.Stat(ready)
-		switch {
-		case err == nil:
-			return nil
-		case !errors.Is(err, fs.ErrNotExist):
-			return err
-		case !time.Now().Before(deadline):
-			return fmt.Errorf("no carrier finished the seed's parts: %s was not there within the restore's -seed-wait %s", ready, opts.Wait)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(min(opts.Poll, time.Until(deadline))):
-		}
-	}
 }
 
 func joinSeedDump(dir string, m *seedManifest, out string, logger *log.Logger) error {

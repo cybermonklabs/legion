@@ -464,7 +464,12 @@ func (f *fakeCampaignCluster) cloning(j *fakeCampaignJob) bool {
 	return !j.ended && argAfter(j.args, "--prepared") != "" && f.clock.now().Before(j.createdAt.Add(f.cloneTakes))
 }
 
-func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJobStatus, error) {
+func (f *fakeCampaignCluster) Status(_ context.Context, name string) (s campaignJobStatus, _ error) {
+	defer func() {
+		if j := f.jobs[name]; j != nil && argAfter(j.args, "--seed-files-image") != "" {
+			s.SeedPods = []campaignSeedPod{{Pod: name + "-restore-q8x4m", Node: "node-3"}}
+		}
+	}()
 	if run, ok := f.jobs[strings.TrimSuffix(name, campaignRunnerJob)]; ok && strings.HasSuffix(name, campaignRunnerJob) {
 		if f.cloning(run) {
 			return campaignJobStatus{State: jobAbsent}, nil
@@ -695,6 +700,12 @@ func (f *fakeCampaignCluster) Fetch(_ context.Context, name string, _, _ time.Ti
 			"frozen_at": frozenAt, "steps": []any{map[string]any{"step": "restore", "started_at": j.createdAt, "ended_at": f.clock.now()}},
 			"search_items_search": testHeadSearchIndex, "search_items_search_next": false, "search_items_search_old": false,
 			"search_index_build": map[string]any{"outcome": "built", "line": testSearchBuiltLine}}
+		if argAfter(a, "--seed-files-image") != "" {
+			prepared["mark"], prepared["guard_sha256"] = map[string]any{"sha256": sha256Hex([]byte(testMarkSQL)), "instance": inst}, sha256Hex([]byte(testGuardSQL))
+			if j.outcome == "other-guard" {
+				prepared["guard_sha256"] = strings.Repeat("c", 64)
+			}
+		}
 		switch j.outcome {
 		case "search-build-failed":
 			prepared["search_index_build"] = map[string]any{"outcome": "failed", "line": testSearchFailedLine}
@@ -1096,10 +1107,6 @@ type fakeCampaignTools struct {
 	migrations  map[string]string
 	judged      map[string]time.Time
 	searchLines map[string][]measure
-	seedFetches []fakeSeedFetch
-	carryMu     sync.Mutex
-	carries     []string
-	carryErr    map[string]string
 	schemas     [][]string
 	timesFail   bool
 	loadFails   bool
@@ -1119,40 +1126,6 @@ type fakeHoursReading struct {
 type fakeCampaignImage struct {
 	digest string
 	err    error
-}
-
-func (f *fakeCampaignTools) SeedFetch(_ context.Context, clusterSh, namespace, manifest, issue, dir string) error {
-	prepared := 0
-	for _, j := range f.cluster.jobs {
-		if j.role == campaignRolePrepare {
-			prepared++
-		}
-	}
-	f.seedFetches = append(f.seedFetches, fakeSeedFetch{manifest: manifest, issue: issue, dir: dir, prepared: prepared})
-	return os.MkdirAll(dir, 0o755)
-}
-
-func (f *fakeCampaignTools) SeedCarry(_ context.Context, clusterSh, namespace, job, manifest, dir, log string) error {
-	if r := f.cluster.records; r != nil && jobOfName(r.state(f.cluster.t), job).State == "" {
-		f.cluster.t.Errorf("the seed's carrier for the Job %s started before the records off the pod held it", job)
-	}
-	f.carryMu.Lock()
-	defer f.carryMu.Unlock()
-	f.carries = append(f.carries, job)
-	if why := cmp.Or(f.carryErr[job], f.carryErr["*"]); why != "" {
-		return errors.New(why)
-	}
-	return nil
-}
-
-func (f *fakeCampaignTools) carried() map[string]int {
-	f.carryMu.Lock()
-	defer f.carryMu.Unlock()
-	out := map[string]int{}
-	for _, j := range f.carries {
-		out[j]++
-	}
-	return out
 }
 
 func (f *fakeCampaignTools) StoreMigrations(_ context.Context, repo, commit string) (map[string]string, error) {
@@ -1445,12 +1418,10 @@ func (f *fakeCampaignTools) Catalog(_ context.Context, _, namespace, image, out 
 	return os.WriteFile(out, b, 0o644)
 }
 
-type fakeSeedFetch struct {
-	manifest, issue, dir string
-	prepared             int
-}
-
 const (
+	testMarkSQL         = "select 'mark';\n"
+	testGuardSQL        = "select 'guard';\n"
+	testSeedImage       = "registry.example.com/example/seed@sha256:4d0c5a7e2f1b3c6d8e9fa0b1c2d3e4f5061728394a5b6c7d8e9f0a1b2c3d4e5f"
 	testBaseCommit      = "5b1f0c2a9d3e4f6a7b8c9d0e1f2a3b4c5d6e7f80"
 	testOlderMainCommit = "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
 )
@@ -1898,8 +1869,8 @@ func newTestCampaign(t *testing.T, outcomes map[string][]string) *testCampaign {
 		"-recall-launcher", "-recall-goarch", "amd64", "-recall-build-lock", filepath.Join(root, "build.lock"),
 		"-recall-root-issue", "EXAMPLE-1", "-issue", "EXAMPLE-2",
 		"-recall-source", "dispatch://example/artifact/meaning-recall-check-sh@v1", "-recall-commit", testRecallCommit, "-recall-time", "20m",
-		"-neighbour-prefix", "example_neighbour_", "-mark-sql", file("mark-0a.sql", []byte("select 'mark';\n")), "-mark-source", "dispatch://example/artifact/mark@v1",
-		"-guard-sql", file("guard-g1.sql", []byte("select 'guard';\n")), "-guard-source", "dispatch://example/artifact/guard@v1",
+		"-neighbour-prefix", "example_neighbour_", "-mark-sql", file("mark-0a.sql", []byte(testMarkSQL)), "-mark-source", "dispatch://example/artifact/mark@v1",
+		"-guard-sql", file("guard-g1.sql", []byte(testGuardSQL)), "-guard-source", "dispatch://example/artifact/guard@v1",
 		"-sql-proxy-image", "registry.example.com/cloud-sql-proxy:" + testSQLProxyVersion + "-alpine" + testDigest, "-sql-proxy-service-account", "example-proxy",
 		"-sql-proxy-admin-address", "192.0.2.8", "-sql-proxy-version", testSQLProxyVersion,
 		"-poll", "10m", "-hub-growth", file("hub-growth.json", testHubStreams(testHubGrowth)), "-after-hour-collection", "5m", "-after-hour-restart", "3m",

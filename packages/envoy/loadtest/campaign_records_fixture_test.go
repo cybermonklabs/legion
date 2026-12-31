@@ -192,7 +192,7 @@ func (f *fakeCampaignRecords) lacks(t *testing.T, dir string) []string {
 		if name == "inputs/"+campaignPublicProjectsFile && file.SHA256 == renewed {
 			continue
 		}
-		if stored, ok := f.reader.held.Files[name]; !strings.Contains(name, "/carriers/") && (!ok || stored.SHA256 != file.SHA256) {
+		if stored, ok := f.reader.held.Files[name]; !ok || stored.SHA256 != file.SHA256 {
 			out = append(out, name)
 		}
 	}
