@@ -671,32 +671,36 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 
 func TestATagOfAnAnswerWithAReasonEndsWhenItsAgentIsHidden(t *testing.T) {
 	t.Parallel()
-	read := func(w *reasonWorld, reader reasonReader, tag string) *httptest.ResponseRecorder {
+	read := func(w *reasonWorld, reader reasonReader, path, tag string) *httptest.ResponseRecorder {
 		t.Helper()
-		request := w.request(t, reader, http.MethodGet, "/api/v2/artifacts/"+w.Seen.Document+"/comments", nil, "")
+		request := w.request(t, reader, http.MethodGet, path, nil, "")
 		if tag != "" {
 			request.Header.Set("If-None-Match", tag)
 		}
 		return w.Rig.Serve(request)
 	}
+	var list string
 	var open *httptest.ResponseRecorder
 	w := newReasonWorld(t, nil, func(w *reasonWorld) {
 		w.plantOnComment(t, testserver.SeededID(t, w.Rig, "comment", "/api/v1/artifacts/"+w.Seen.Document+"/comments", map[string]any{"body": "On the document."}))
-		open = read(w, w.outsider, "")
+		list = "/api/v2/artifacts/" + w.Seen.Document + "/comments"
+		open = read(w, w.outsider, list, "")
 		requireReasons(t, "the list while its agent is public", open, reasonsOnComment(true))
 	})
-	hidden := read(w, w.outsider, open.Header().Get("ETag"))
+	hidden := read(w, w.outsider, list, open.Header().Get("ETag"))
 	if open.Header().Get("ETag") == "" || hidden.Code != http.StatusOK {
 		t.Fatalf("the list by the tag %q of the reason it showed: %d %s, want 200", open.Header().Get("ETag"), hidden.Code, hidden.Body)
 	}
 	requireReasons(t, "the list once its agent is hidden", hidden, reasonsOnComment(false))
-	if again := read(w, w.outsider, hidden.Header().Get("ETag")); again.Code != http.StatusNotModified {
+	if again := read(w, w.outsider, list, hidden.Header().Get("ETag")); again.Code != http.StatusNotModified {
 		t.Errorf("the list by its own tag %q: %d %s, want 304", hidden.Header().Get("ETag"), again.Code, again.Body)
 	}
-	if present := read(w, w.outsider, "*"); present.Code != http.StatusNotModified {
-		t.Errorf("the list by any tag: %d %s, want 304", present.Code, present.Body)
+	for what, path := range map[string]string{"the list": list, "a list without a failed delivery": "/api/v2/issues/" + w.SeenWaiting + "/comments"} {
+		if present := read(w, w.outsider, path, "*"); present.Code != http.StatusNotModified {
+			t.Errorf("%s by any tag: %d %s, want 304", what, present.Code, present.Body)
+		}
 	}
-	if told := read(w, w.member, hidden.Header().Get("ETag")); told.Code != http.StatusOK {
+	if told := read(w, w.member, list, hidden.Header().Get("ETag")); told.Code != http.StatusOK {
 		t.Errorf("a member's list by the outsider's tag: %d %s, want 200", told.Code, told.Body)
 	}
 }
