@@ -1682,6 +1682,52 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
       "the status move between the uploads is not drawn on the first page"
     ).toHaveCount(1);
     const showMore = historyNextPage(page);
+    await page.evaluate(() => {
+      const w = window as unknown as { __log: string[] };
+      w.__log = [];
+      const history = document.querySelector<HTMLElement>('[data-testid="issue-history"]');
+      let box: HTMLElement | null = history;
+      while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+      if (history === null || box === null) throw new Error("no history box");
+      const port = box;
+      const t0 = performance.now();
+      const name = (e: Element | null) =>
+        e === null ? "none" : `${e.tagName}:${(e.getAttribute("aria-label") ?? e.textContent ?? "").slice(0, 28)}|${e.closest("[data-event-seq]")?.getAttribute("data-event-seq") ?? ""}`;
+      const say = (tag: string) => {
+        const a = document.activeElement;
+        const run = history.querySelector<HTMLElement>("[data-history-uploads]");
+        w.__log.push(
+          `${(performance.now() - t0).toFixed(1)} ${tag} top=${Math.round(port.scrollTop)} high=${port.scrollHeight} run=${run?.getAttribute("data-history-uploads")}/${Math.round(run?.getBoundingClientRect().height ?? 0)} rows=${history.querySelectorAll("[data-event-seq]").length} at=${Math.round(a?.getBoundingClientRect().top ?? 0)} on=${name(a)}`
+        );
+      };
+      const real = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      if (real?.get === undefined || real.set === undefined) throw new Error("no scrollTop");
+      const read = real.get;
+      const write = real.set;
+      Object.defineProperty(port, "scrollTop", {
+        configurable: true,
+        get() { return read.call(port); },
+        set(value: number) { const from = read.call(port); write.call(port, value); say(`SET ${Math.round(from)}->${Math.round(value)}`); },
+      });
+      const by = port.scrollBy.bind(port);
+      port.scrollBy = ((...a: [ScrollToOptions]) => { by(...a); say(`BY ${JSON.stringify(a)}`); }) as typeof port.scrollBy;
+      const to = port.scrollTo.bind(port);
+      port.scrollTo = ((...a: [ScrollToOptions]) => { to(...a); say(`TO ${JSON.stringify(a)}`); }) as typeof port.scrollTo;
+      port.addEventListener("scroll", () => say("scroll"));
+      document.addEventListener("focusin", () => say("focusin"), true);
+      document.addEventListener("focusout", (e) => say(`focusout ${name(e.relatedTarget as Element | null)}`), true);
+      document.addEventListener("keydown", () => say("keydown"), true);
+      new MutationObserver((all) => say(`dom ${all.length}`)).observe(history, { attributes: true, childList: true, subtree: true });
+      new ResizeObserver(() => say("size")).observe(history);
+      let last = "";
+      const frame = () => {
+        const now = `${port.scrollTop}/${port.scrollHeight}/${document.activeElement?.getBoundingClientRect().top}`;
+        if (now !== last) say("frame");
+        last = now;
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
     await showMore.focus();
     await nextFrames(page);
     await page.keyboard.press("Enter");
@@ -1701,6 +1747,9 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
       const box = document.activeElement?.getBoundingClientRect();
       return box === undefined ? null : { bottom: box.bottom, top: box.top };
     });
+    const seen = await page.evaluate(() => (window as unknown as { __log: string[] }).__log);
+    const out = (focused?.top ?? -1) < clip.top - 1 || (focused?.bottom ?? 0) > clip.bottom + 1;
+    console.log([`PROBE ${out ? "BAD" : "good"}`, ...seen].map((line) => `P| ${line}`).join("\n"));
     expect(focused, "Show more left the focus nowhere").not.toBeNull();
     expect(
       (focused?.top ?? -1) >= clip.top - 1 && (focused?.bottom ?? 0) <= clip.bottom + 1,
