@@ -101,7 +101,9 @@ if [[ -n "$archives" ]]; then
   command -v gzip >/dev/null || refuse_input 'gzip is required for staged archives'
 fi
 tools=(bun git jj jq tar awk python3)
-[[ -n "${LEGION_E2E_COMPOSED_BUILD:-}" && -z "$writer" ]] || tools+=(go)
+prebuilt=${LEGION_E2E_COMPOSED_BUILD:-}
+[[ -z "$upgrade_case" ]] || prebuilt=${LEGION_E2E_UPGRADE_CLIENT:-}
+[[ -n "$prebuilt" && -z "$writer" ]] || tools+=(go)
 for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse_input "$tool is required"; done
 if [[ -n "$writer" ]]; then command -v pg_dump >/dev/null || refuse_input 'pg_dump is required for writer captures'; fi
 [[ -d "$root/node_modules" ]] || refuse_input 'run bun install at the checkout root first'
@@ -129,10 +131,65 @@ evidence=$(cd "$evidence" && pwd -P)
   refuse_input "evidence directory already holds a run: $evidence"
 export LEGION_E2E_COMPOSED_EVIDENCE="$evidence"
 
+upgrade_runfile() {
+  case $1 in
+    /*) printf '%s\n' "$1" ;;
+    *) printf '%s\n' "$TEST_SRCDIR/$1" ;;
+  esac
+}
+
+upgrade_built_client() {
+  local built identity client_root files commit tree
+  built=$(dirname "$(upgrade_runfile "$LEGION_E2E_UPGRADE_CLIENT")")
+  identity=$built/identity.json
+  client_root=$scratch/client
+  git clone -q "$built/client.bundle" "$client_root"
+  commit=$(jq -er .commit "$identity")
+  tree=$(jq -er .tree "$identity")
+  export TWO_TREE_EXPECT_CLIENT_COMMIT=$commit TWO_TREE_EXPECT_CLIENT_TREE=$tree
+  two_tree_expect "$client_root" client "$(git -C "$client_root" rev-parse HEAD)" "$commit" "$tree"
+  files=$scratch/client-files
+  mkdir -p "$files"
+  git -C "$client_root" ls-tree -r --name-only HEAD packages/daemon/internal/api >"$files/source-api-paths.txt"
+  printf 'null\n' >"$files/seed-sources.json"
+  client_stamp=$(jq -er .stamp "$identity")
+  two_tree_identity HEAD "$commit" "$tree" "$client_stamp" "$(jq -er .mainBasis "$identity")" \
+    "$(bash "$client_root/scripts/daemon-contract.sh")" "$built/legion" "$files" >&2
+  export LEGION_TEST_CHAIN_PLUGINS=$LEGION_E2E_UPGRADE_PLUGINS
+  two_tree_record HEAD "$commit" "$tree" "$client_stamp" "$client_root" "$built/legion" '' '' "$files" \
+    "$evidence/build-identities/client" "$(upgrade_runfile "$LEGION_TEST_CHAIN_PLUGINS")"
+  client_json=$evidence/build-identities/client/build.json
+  printf 'null\n' >"$scratch/old.json"
+}
+
+upgrade_built_writer() {
+  local release=$1 proof_evidence=$2 path writer='' built
+  for path in $LEGION_E2E_UPGRADE_WRITERS; do
+    path=$(upgrade_runfile "$path")
+    [[ "$(jq -er .ref "$path/writer.json")" != "$release" ]] || writer=$path
+  done
+  [[ -n "$writer" ]] || refuse_input "LEGION_E2E_UPGRADE_WRITERS names no build of $release"
+  built=$writer/writer.json
+  [[ "$(jq -er .commit "$built")" == "$TWO_TREE_EXPECT_SERVER_COMMIT" && "$(jq -er .tree "$built")" == "$TWO_TREE_EXPECT_SERVER_TREE" ]] ||
+    refuse_input "the build of $release is $(jq -c '{commit,tree}' "$built"), not the pinned writer"
+  two_tree_record "$release" "$TWO_TREE_EXPECT_SERVER_COMMIT" "$TWO_TREE_EXPECT_SERVER_TREE" "$(jq -er .stamp "$built")" \
+    "$writer/root" "$writer/legion" "$writer/seed" "$(jq -er .seedSource "$built")" "$writer" \
+    "$proof_evidence/build-identities/server" "$writer/plugins"
+  two_tree_input "$proof_evidence/build-identities/server/build.json" "$client_json" "$scratch/old.json" \
+    "server-ref:$release:omp" omp false "$proof_evidence"
+  export LEGION_E2E_TWO_TREE_INPUT=$proof_evidence/two-tree-input.json
+  export LEGION_E2E_PREBUILT_ENVOY=$writer
+  LEGION_E2E_TASK_UPGRADE_DISPATCH=$(upgrade_runfile "$LEGION_TEST_BUILD_DISPATCH")
+  export LEGION_E2E_TASK_UPGRADE_DISPATCH LEGION_OMP_PATH=${LEGION_OMP_PATH:-${LEGION_TEST_OMP:-}}
+  unset LEGION_TEST_BUILD_BAZEL LEGION_TEST_BUILD_DISPATCH
+  sha256sum "$writer/dispatch" "$LEGION_E2E_TASK_UPGRADE_DISPATCH" >"$proof_evidence/dispatch-binaries.sha256"
+}
+
 if [[ -n "$upgrade_case" ]]; then
   # shellcheck source-path=SCRIPTDIR source=lib/two-tree-completion.sh
   . "$root/scripts/e2e/lib/two-tree-completion.sh"
   upgrade_status=0
+  [[ -z "${LEGION_E2E_UPGRADE_CLIENT:-}" ]] || upgrade_built_client
   set +e
   for release in legion-v34.1.0 legion-v35.2.2; do
     (
@@ -148,17 +205,22 @@ if [[ -n "$upgrade_case" ]]; then
       proof_evidence=$evidence/$release
       mkdir -p "$proof_evidence"
       export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_TASK_UPGRADE=1
-      LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
-      export LEGION_E2E_TWO_TREE_INPUT
-      stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
-      writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
-      writer_bin=$scratch/$release-writer
-      candidate_bin=$scratch/$release-candidate
-      mkdir -p "$writer_bin" "$candidate_bin"
-      go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" ./cmd/dispatch
-      go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
-      sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
-      export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
+      if [[ -n "${LEGION_E2E_UPGRADE_CLIENT:-}" ]]; then
+        upgrade_built_writer "$release" "$proof_evidence"
+        stamp=$client_stamp
+      else
+        LEGION_E2E_TWO_TREE_INPUT=$(two_tree_prepare "$root" "$release" '' omp "$proof_evidence")
+        export LEGION_E2E_TWO_TREE_INPUT
+        stamp=$(jq -er '.client.stamp' "$LEGION_E2E_TWO_TREE_INPUT")
+        writer_root=$(jq -er '.server.root' "$LEGION_E2E_TWO_TREE_INPUT")
+        writer_bin=$scratch/$release-writer
+        candidate_bin=$scratch/$release-candidate
+        mkdir -p "$writer_bin" "$candidate_bin"
+        go -C "$writer_root/packages/envoy" build -tags testhooks -o "$writer_bin/dispatch" ./cmd/dispatch
+        go -C "$root/packages/envoy" build -tags testhooks -o "$candidate_bin/dispatch" ./cmd/dispatch
+        sha256sum "$writer_bin/dispatch" "$candidate_bin/dispatch" >"$proof_evidence/dispatch-binaries.sha256"
+        export LEGION_E2E_PREBUILT_ENVOY="$writer_bin" LEGION_E2E_TASK_UPGRADE_DISPATCH="$candidate_bin/dispatch"
+      fi
       # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
       . "$root/scripts/e2e/lib/live-daemon-proof.sh"
       live_daemon_proof "$release task workflow upgrade" upgrade \

@@ -622,6 +622,15 @@ filegroup(
 )
 
 filegroup(
+    name = "reads_composed_upgrade",
+    srcs = glob(["two-tree-seed*.go.txt"]) + [
+        "two-tree-completion.sh",
+        ":target_go",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_live_daemon_proof",
     srcs = [
         "go-tests-passed.sh",
@@ -727,6 +736,7 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

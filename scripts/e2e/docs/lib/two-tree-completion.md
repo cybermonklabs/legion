@@ -35,6 +35,16 @@ The artifact binds that map to the source commit, tree, contract number and main
 `main-basis.txt` records the main ref used to calculate the stamps, and `server-api-paths.txt` lists the selected server's actual API sources.
 These are source rebuild identities, not published archive digests.
 
+`two_tree_prepare` builds each tree with steps that a build without Git history also uses:
+
+- `two_tree_compile COMMIT STAMP SOURCE DEST` builds `legion` and `legiond` from `SOURCE` with that commit and stamp linked in.
+- `two_tree_identity REF COMMIT TREE STAMP MAIN_BASIS SOURCE_CONTRACT LEGION DEST` writes `version.txt`, `entries.txt` and `source-contracts.json` from that `legion`, and refuses a commit, contract or map that disagrees with the source.
+- `two_tree_seed_prepare ROOT COMMIT SOURCE DEST [CONTRACT]` and `two_tree_seed_build REF SOURCE SEED` prepare and build the tree's two-tree seed.
+- `two_tree_record REF COMMIT TREE STAMP ROOT LEGION SEED SEED_SOURCE FILES IDENTITY [PLUGINS]` writes `IDENTITY/build.json` from the files in `FILES`; `PLUGINS` names a directory of that tree's own `pi-envoy.tgz` and `pi-legion.tgz`, which the server profile installs in place of `LEGION_TEST_CHAIN_PLUGINS`.
+- `two_tree_input SERVER CLIENT OLD ROW BACKEND VIA_SUPPORT EVIDENCE` writes `EVIDENCE/two-tree-input.json` from the three `build.json` files.
+
+The Bazel build of [composed-workflows.sh](../composed-workflows.md#task-workflow-import)'s writers calls the same steps on each release's pinned source.
+
 `prepareProfile` uses the normal pack/install helpers and verifies the package paths that `omp plugin list --json` reports.
 Each build installs in a fresh staging HOME, then moves only its uniquely named profile into the runtime HOME, whose native module links already exist.
 The runtime HOME's own `omp plugin list --json` must still resolve both enabled packages to that build's canonical package paths.
