@@ -2,16 +2,89 @@ package api
 
 import (
 	"encoding/json"
-
+	"errors"
 	"io"
 
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
+
+func (s *server) relayBrokerResponse(w http.ResponseWriter, r *http.Request, body json.RawMessage, err error) {
+	if err != nil {
+		var brokerErr *cipher.Error
+		if errors.As(err, &brokerErr) {
+			if brokerErr.Status == http.StatusServiceUnavailable && brokerErr.RetryAfter != "" {
+				w.Header().Set("Retry-After", brokerErr.RetryAfter)
+			}
+			code, refusal := brokerRefusalOnV1(brokerErr)
+			s.Log().WarnContext(r.Context(), "dispatch: converted the secrets broker's refusal",
+				core.RefusalConversionFields(r, err, code.RelayedName(), brokerErr.Status)...)
+			apirefusal.WriteBody(w, r, apirefusal.V1, code, 0, func(string) any { return refusal })
+			return
+		}
+		s.WriteBrokerUnanswered(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(body)
+}
+
+func brokerRefusalOnV1(brokerErr *cipher.Error) (apicode.Code, brokerRefusalV1) {
+	name := brokerErr.Code
+	message := brokerUnreadableMessage
+	if !apicode.IsValidCodeShape(name) {
+		name = apicode.AgentSecretsUnavailable.V1Name()
+	} else {
+		var declared bool
+		message, declared = brokerMessageOnWire(brokerErr.Status, name)
+		if !declared {
+			message = core.BrokerUndeclaredMessage(brokerErr.Status, name)
+		}
+	}
+	kept := core.KeptBrokerMembers(brokerErr.Body)
+	return apicode.Relayed(name, brokerErr.Status), brokerRefusalV1{
+		refusal: kept.Refusal(name, message), order: brokerMemberNames(brokerErr.Body),
+	}
+}
+
+type brokerRefusalV1 struct {
+	refusal core.BrokerRefusalV2
+	order   []string
+}
+
+func (body brokerRefusalV1) MarshalJSON() ([]byte, error) {
+	encoded, err := json.Marshal(body.refusal)
+	if err != nil {
+		return nil, err
+	}
+	members, err := apirefusal.ObjectMembers(encoded)
+	if err != nil {
+		return nil, err
+	}
+	ordered := make([]apirefusal.Member, 0, len(members))
+	for _, name := range body.order {
+		if at := slices.IndexFunc(members, func(member apirefusal.Member) bool { return member.Name == name }); at >= 0 {
+			ordered = append(ordered, members[at])
+			members = slices.Delete(members, at, at+1)
+		}
+	}
+	return apirefusal.JoinMembers(append(ordered, members...)), nil
+}
+
+func brokerMemberNames(body []byte) []string {
+	members, _ := apirefusal.ObjectMembers(body)
+	names := make([]string, len(members))
+	for i, member := range members {
+		names[i] = member.Name
+	}
+	return names
+}
 
 func resolveApproverMe(w http.ResponseWriter, r *http.Request, actor model.Actor) (string, bool) {
 	if approver := r.URL.Query().Get("approver"); approver != "me" {
@@ -72,7 +145,7 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := s.Deps.AgentSecrets.Pending(r.Context(), login)
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +158,7 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	body, err := client.Approve(r.Context(), r.PathValue("id"), decision, core.BrokerApproverAtBrowser(r))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +171,7 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.Deny(r.Context(), r.PathValue("id"), decision, core.BrokerApproverAtBrowser(r))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +184,7 @@ func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	body, err := client.MachineLookup(r.Context(), relayBody, core.BrokerApproverAtBrowser(r))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +193,7 @@ func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	body, err := client.Dismiss(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +206,7 @@ func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.Grants(r.Context(), login)
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +215,7 @@ func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.RevokeByApprover(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +224,7 @@ func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.MachineLogins(r.Context(), model.CanonicalLogin(actor.ID))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
@@ -160,7 +233,7 @@ func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) listSignIns(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +242,7 @@ func (s *server) listSignIns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.SignIns(r.Context(), model.CanonicalLogin(actor.ID))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
 
 func (s *server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
@@ -178,5 +251,5 @@ func (s *server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	core.RelayBrokerResponse(w, r, body, err)
+	s.relayBrokerResponse(w, r, body, err)
 }
