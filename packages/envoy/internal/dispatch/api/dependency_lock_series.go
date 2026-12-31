@@ -19,13 +19,3 @@ func registerTreeLockSeries(registry *metrics.Registry) core.TreeLockSeries {
 			[]float64{0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024}),
 	}
 }
-
-func registerLockBackOffSeries(registry *metrics.Registry) core.LockBackOffSeries {
-	if registry == nil {
-		return core.LockBackOffSeries{}
-	}
-	return core.LockBackOffSeries{
-		Refusals: registry.NewFixedCounter("envoy_dispatch_lock_back_off_refusals_total",
-			"Creates and issue writes refused with WRITE_CONFLICT because they let go of their locks too many times to wait for a lock that they had only tried."),
-	}
-}

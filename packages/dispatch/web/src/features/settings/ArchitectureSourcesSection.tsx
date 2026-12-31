@@ -59,9 +59,7 @@ function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
     isError: failed.length > 0,
     isFetching: failed.some((read) => read.isFetching),
     isPending: reads.some((read) => read.isPending),
-    refetch: () => {
-      for (const read of failed) void read.refetch();
-    },
+    refetch: () => Promise.all(failed.map((read) => read.refetch())),
     rows: reads.flatMap((read) => read.data ?? []),
   };
 }
