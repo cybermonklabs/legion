@@ -145,6 +145,18 @@ async function fixtureArm(
       2 * count,
       3 * count,
     ]);
+    if (label === "indexed") {
+      await db.query("set session_replication_role = replica");
+      const changed = await db.query(`
+          update comment_list_marks m set seq = w.seq + 1
+          from comments c, comment_watermarks w
+          where (m.comment_id, m.issue_key) = (c.id, c.issue_key) and w.issue_key = c.issue_key
+            and c.issue_key = 'CORE-1' and c.body = 'Mirror root 1'
+          returning m.seq
+        `);
+      expect(changed.split("\n")[0]).toBe(String(3 * count + 1));
+      await db.query("reset session_replication_role");
+    }
     const rows = await readFixtureSnapshot(db, stamp, xid, count);
     console.log(
       `Dismissed fixture ${label} equivalence setup ${(performance.now() - started).toFixed(0)} ms`
