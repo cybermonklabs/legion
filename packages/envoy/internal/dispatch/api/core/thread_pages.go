@@ -31,8 +31,8 @@ var commentThreadsWith = `
   group by coalesce(reply_to, id)
   having bool_or(reply_to is null)
    and ($2 = '' or bool_or(` + threadpage.AuthorMatches("author") + `))
-   and ($6 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $6))
-   and ($7 = '' or bool_or(author->>'kind' = 'user' or
+   and ($9 = '' or bool_or(reply_to is null and anchor->>'artifact_id' = $9))
+   and ($10 = '' or bool_or(author->>'kind' = 'user' or
     (reply_to is null and anchor is not null) or replies_to_quote is not null))
  )`
 

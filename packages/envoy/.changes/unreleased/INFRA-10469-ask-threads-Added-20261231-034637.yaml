@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}/ask-threads` lists an issue's asks by the newest activity in their
+  threads, newest first, each with `last_activity_at`. `before` and `after` take a position
+  `<last_activity_at>,<id>`, `author` keeps the threads that a person or a session wrote in,
+  `state` keeps the open, answered or resolved asks, and `include=thread` adds each thread.
+  `total` is the exact count of what the filters and the positions keep. It takes the place of
+  `GET /api/v1/issues/{key}/asks?order=activity`.
+time: 2026-12-31T03:46:37Z
+custom:
+  Issue: INFRA-10469

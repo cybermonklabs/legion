@@ -26,7 +26,7 @@ var messageThreadPageQuery = `
   select id, author, created_at, target
   from messages
   where issue_key = $1 and in_reply_to is null
-   and ($6 = '' or not (author->>'kind' = 'session' and author->>'id' = $7))
+   and ($9 = '' or not (author->>'kind' = 'session' and author->>'id' = $10))
  ), entries as (
   select id as root_id, id, author, created_at from roots
   union all
@@ -38,9 +38,9 @@ var messageThreadPageQuery = `
   having $2 = '' or bool_or(` + threadpage.AuthorMatches("author") + `)
  ), threads as (
   select a.id, a.last_activity_at from activity a join roots r on r.id = a.id
-  where $6 = ''
-   or ($6 = 'in' and (a.has_person or r.target is null))
-   or ($6 = 'none' and not a.has_person and r.target is not null)
+  where $9 = ''
+   or ($9 = 'in' and (a.has_person or r.target is null))
+   or ($9 = 'none' and not a.has_person and r.target is not null)
  )` + threadpage.Select
 
 func (s *Server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadpage.Page, trees bool) (messageThreadPage, error) {

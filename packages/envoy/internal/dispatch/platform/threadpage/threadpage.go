@@ -23,10 +23,10 @@ import (
 const ActivityTime = "2006-01-02T15:04:05.000000Z"
 
 type Page struct {
-	Limit  int
-	Before *Position
-	Author string
-	Person string
+	Limit, Offset int
+	Before, After *Position
+	Author        string
+	Person        string
 }
 
 type Position struct {
@@ -37,6 +37,18 @@ type Position struct {
 func (p Position) Activity() string { return p.at.UTC().Format(ActivityTime) }
 
 func (p Position) Cursor() string { return p.Activity() + "," + p.ID }
+
+func (p Position) newerThan(other Position) bool {
+	return p.at.After(other.at) || (p.at.Equal(other.at) && p.ID > other.ID)
+}
+
+func parsePosition(raw string) (*Position, bool) {
+	at, id, _ := strings.Cut(raw, ",")
+	stamp, timeErr := time.Parse(ActivityTime, at)
+	parsed, idErr := uuid.Parse(id)
+	pos := Position{at: stamp, ID: parsed.String()}
+	return &pos, timeErr == nil && idErr == nil && pos.Cursor() == raw
+}
 
 func Parse(query url.Values, people ...string) (*Page, error) {
 	invalid := func(key string) error {
@@ -70,15 +82,11 @@ func Parse(query url.Values, people ...string) (*Page, error) {
 		p.Limit = limit
 	}
 	if query.Has("before") {
-		before := query.Get("before")
-		at, id, _ := strings.Cut(before, ",")
-		stamp, timeErr := time.Parse(ActivityTime, at)
-		parsed, idErr := uuid.Parse(id)
-		pos := Position{at: stamp, ID: parsed.String()}
-		if timeErr != nil || idErr != nil || pos.Cursor() != before {
+		before, ok := parsePosition(query.Get("before"))
+		if !ok {
 			return nil, invalid("before")
 		}
-		p.Before = &pos
+		p.Before = before
 	}
 	if query.Has("author") && p.Author == "" {
 		return nil, invalid("author")
@@ -107,20 +115,35 @@ func valuesOf(key string, people []string) string {
 }
 
 // Select is the end of a statement whose CTE threads holds the id and last_activity_at of each
-// thread. Args are its parameters, the first of which the CTE reads.
+// thread. Args are its first eight parameters, of which the CTE reads the key at $1 and the author at
+// $2, and the parameters of the CTE's own filters follow them. A page with no thread is one row of
+// nulls, which still holds the total.
 const Select = `
- select id::text, last_activity_at, count(*) over ()
- from threads
- where $3::timestamptz is null or (last_activity_at, id) < ($3, $4::uuid)
- order by last_activity_at desc, id desc
- limit $5`
+ , bounded as (
+  select id, last_activity_at from threads
+  where ($3::timestamptz is null or (last_activity_at, id) < ($3, $4::uuid))
+   and ($6::timestamptz is null or (last_activity_at, id) > ($6, $7::uuid))
+ )
+ select page.id::text, page.last_activity_at, kept.total
+ from (select count(*) as total from bounded) kept
+ left join lateral (
+  select id, last_activity_at from bounded
+  order by last_activity_at desc, id desc
+  limit $5 offset $8
+ ) page on true
+ order by page.last_activity_at desc, page.id desc`
 
 func (p Page) Args(key string) []any {
-	var at, id any
-	if p.Before != nil {
-		at, id = p.Before.at, p.Before.ID
+	before, beforeID := p.Before.args()
+	after, afterID := p.After.args()
+	return []any{key, p.Author, before, beforeID, p.Limit, after, afterID, p.Offset}
+}
+
+func (p *Position) args() (at, id any) {
+	if p == nil {
+		return nil, nil
 	}
-	return []any{key, p.Author, at, id, p.Limit}
+	return p.at, p.ID
 }
 
 func (p Page) CommentArgs(key, artifact string) []any {
@@ -131,6 +154,7 @@ type Selected struct {
 	Positions []Position
 	Before    *string
 	Remaining int
+	Total     int
 }
 
 func (s Selected) IDs() []string {
@@ -148,19 +172,21 @@ func Read(ctx context.Context, q store.Queryer, statement string, args ...any) (
 	}
 	defer rows.Close()
 	var result Selected
-	var total int
 	for rows.Next() {
-		var pos Position
-		if err := rows.Scan(&pos.ID, &pos.at, &total); err != nil {
+		var id *string
+		var at *time.Time
+		if err := rows.Scan(&id, &at, &result.Total); err != nil {
 			return Selected{}, err
 		}
-		result.Positions = append(result.Positions, pos)
+		if id != nil {
+			result.Positions = append(result.Positions, Position{at: *at, ID: *id})
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return Selected{}, err
 	}
-	result.Remaining = total - len(result.Positions)
-	if result.Remaining > 0 {
+	result.Remaining = result.Total - len(result.Positions)
+	if result.Remaining > 0 && len(result.Positions) > 0 {
 		result.Before = new(result.Positions[len(result.Positions)-1].Cursor())
 	}
 	return result, nil
