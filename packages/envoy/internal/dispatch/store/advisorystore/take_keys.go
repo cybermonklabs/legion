@@ -367,9 +367,6 @@ func (a *KeyAnswer) Granted() []int { return a.granted }
 // lists and was granted nothing: one behind an earlier failure of the server's in its batch, whose
 // error pgx hands on to its read, or one that its batch did not read.
 func (a *KeyAnswer) Err() error {
-	if !a.ran {
-		return ErrNotRun
-	}
 	return a.err
 }
 

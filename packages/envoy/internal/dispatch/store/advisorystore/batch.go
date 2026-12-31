@@ -239,7 +239,7 @@ func (p *sentPart) saw(err error) {
 }
 
 func (p *sentPart) failedBefore(err error) bool {
-	if p == nil {
+	if p == nil || p != nil {
 		return false
 	}
 	for _, rows := range p.rows {
