@@ -3,6 +3,7 @@ import {
   issueTimelineVisibilitySource,
   observationUtcCoverageSource,
   type Receipt,
+  withheldReason,
 } from "../../../shared/contract";
 import type { IssueHours, Summary, WorkStateDuration } from "../../../shared/timeline";
 import {
@@ -18,6 +19,7 @@ import {
   issueTimelineMarkerTable,
   issueTimelineProjects,
   issueTimelineVisibility,
+  withheldSessionSql,
 } from "../../model/issue-timeline";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
@@ -443,6 +445,19 @@ export class TimelineRead {
         activityThrough: activityThrough === null ? null : iso(activityThrough),
       });
     }
+    // A session that links to an issue a hold withdraws stays in the row's counts, which say how
+    // many of them are withheld.
+    const withheld = withheldSessionSql(this.db, "p.host", "p.session_id");
+    if (withheld !== "0")
+      for (const { rowKey, count } of this.all<{ rowKey: string; count: number }>(
+        `${base} SELECT rowKey, count(*) AS count
+        FROM (SELECT DISTINCT rowKey, host, session_id FROM population WHERE ${inWindow}) p
+        WHERE ${withheld} GROUP BY rowKey`,
+        values
+      )) {
+        const row = result.get(rowKey);
+        if (row) row.withheldSessions = { count, reason: withheldReason };
+      }
     const asRow = <T extends { rowKey: string }>(row: T) =>
       target?.rowKey === undefined ? row : { ...row, rowKey: target.rowKey };
     if (density) {

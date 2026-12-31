@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { experimentIdSchema, issueKeySchema, pageSize } from "../../../shared/contract";
+import {
+  experimentIdSchema,
+  issueKeySchema,
+  pageSize,
+  withheldReason,
+} from "../../../shared/contract";
 import {
   sessionSkillsSchema,
   skillOfferInventoryUnknownSource,
@@ -25,11 +30,20 @@ import {
   timelinePageSchema,
   transcriptSchema,
 } from "../../../shared/timeline";
-import { accessDenied, accessUnavailable, timelineMarkersPath } from "../../access";
+import {
+  accessDenied,
+  accessUnavailable,
+  timelineMarkersPath,
+  transcriptWithheld,
+} from "../../access";
 import type { Parameter, Route, RouteContext } from "../../http";
 import { defineRoute, HttpError } from "../../http";
 import { readSessionCutCoverage } from "../../model";
-import { issueTimelineRequestVisibility } from "../../model/issue-timeline";
+import {
+  issueTimelineRequestVisibility,
+  sessionKey,
+  withheldSessions,
+} from "../../model/issue-timeline";
 import { cursorParameter, identifier, param, withPage } from "../../pages";
 import {
   iso,
@@ -140,6 +154,15 @@ function mappedSessionRole(read: TimelineRead, issue: string, host: string, sess
   }
 }
 
+/**
+ * Refuses a read of the transcript, or of anything read from it, of a session that links to an
+ * issue a recorded hold withdraws.
+ */
+function refuseWithheld(model: SurfaceDependencies["model"], host: string, session: string) {
+  if (withheldSessions(model.db, [{ host, sessionId: session }]).size > 0)
+    throw transcriptWithheld();
+}
+
 const hostLoadInProgress = "Host load in progress.";
 const childReplacement = "Later records may have replaced committed child links.";
 const workflowReplacement =
@@ -196,6 +219,7 @@ function skillsRoute(
     ],
     async handle(context) {
       const target = sessionTarget(context);
+      refuseWithheld(model, target.host, target.session);
       const period = subagents
         ? undefined
         : param(context.url, "period", z.enum(["window", "before"]), false);
@@ -635,6 +659,7 @@ export function routes({
 }: Omit<SurfaceDependencies, "store"> & Partial<Pick<SurfaceDependencies, "store">>): Route[] {
   function transcriptRequest(context: RouteContext) {
     const target = sessionTarget(context);
+    refuseWithheld(model, target.host, target.session);
     const { issue, host, session } = target;
     return withPage(
       model,
@@ -828,6 +853,9 @@ export function routes({
                 "The role is not in this issue and window."
               );
             const measures = read.sessionMeasures(issue, sessions.slice(0, pageSize));
+            // A session that links to an issue a hold withdraws stays in the list, without its
+            // title, and says that it is withheld.
+            const withheld = withheldSessions(model.db, sessions.slice(0, pageSize));
             return {
               receipt: read.coverage({ issue, role }),
               sessions: page.page(
@@ -845,8 +873,13 @@ export function routes({
                     row.host,
                     row.sessionId
                   );
+                  const held = withheld.has(sessionKey(row.host, row.sessionId));
                   return {
                     ...row,
+                    ...(held && {
+                      title: null,
+                      withheldSessions: { count: 1, reason: withheldReason },
+                    }),
                     ...(cutCoverage && { cutCoverage }),
                     startedAt: iso(row.startedAt),
                     endedAt: iso(row.endedAt),
@@ -974,6 +1007,8 @@ export function routes({
             observedAt
           );
           await sources.proveReplica?.(signal);
+          // A hold recorded during the read withholds what it read.
+          refuseWithheld(model, host, session);
           if (model.current()?.id !== receipt.generation) throw staleGeneration();
           const coverage = replicaStatusCoverage();
           return {

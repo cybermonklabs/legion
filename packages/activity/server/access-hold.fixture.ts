@@ -15,13 +15,21 @@ import { fixtureCut, overviewFixture, workSnapshot } from "./surfaces/overview/c
 export const caller = "reader@example.com";
 const { to } = fixtureCut;
 
+/** The title of the session linked to both OTHER-1 and DEMO-2. */
+export const sharedTitle = "Shared run title";
+
 function withOtherProjectAndExperiments(fixture: Sources): Sources {
-  const member = (issueKey: string, host: string, sessionId: string): MembershipRecord => ({
+  const member = (
+    issueKey: string,
+    host: string,
+    sessionId: string,
+    title: string | null = null
+  ): MembershipRecord => ({
     issueKey,
     host,
     sessionId,
-    title: null,
-    role: null,
+    title,
+    role: title === null ? null : "reviewer",
     startedAt: to - 10 * 3_600_000,
     endedAt: null,
     evidence: ["title"],
@@ -38,6 +46,10 @@ function withOtherProjectAndExperiments(fixture: Sources): Sources {
       yield member("OTHER-1", "gamma", "session-three");
       yield member("DEMO-2", "trial", "held-run");
       yield member("OTHER-1", "trial", "free-run");
+      // One session linked to both projects: a hold of DEMO withholds its title and transcript
+      // in every scope.
+      yield member("OTHER-1", "gamma", "shared-run", sharedTitle);
+      yield member("DEMO-2", "gamma", "shared-run", sharedTitle);
     },
     experimentHosts: { modern: "trial", legacy: null },
     async *experiments() {
@@ -60,6 +72,7 @@ function withOtherProjectAndExperiments(fixture: Sources): Sources {
       yield* fixture.activity(cut, signal);
       for (const [host, sessionId] of [
         ["gamma", "session-three"],
+        ["gamma", "shared-run"],
         ["trial", "held-run"],
         ["trial", "free-run"],
       ] as const)
@@ -70,6 +83,7 @@ function withOtherProjectAndExperiments(fixture: Sources): Sources {
         ["alpha", "session-one"],
         ["beta", "session-two"],
         ["gamma", "session-three"],
+        ["gamma", "shared-run"],
         ["trial", "held-run"],
         ["trial", "free-run"],
       ] as const)

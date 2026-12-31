@@ -105,6 +105,67 @@ export function withdrawnIssues(db: Database, keys: readonly string[]): Set<stri
   );
 }
 
+/**
+ * SQL that is true for a session, named by the `host` and `session` expressions, that links in
+ * `memberships` to an issue that a recorded hold withdraws, as `withdrawnIssues` decides: its
+ * title and transcript are withheld in every scope. It is `0` while no hold is recorded.
+ */
+export function withheldSessionSql(db: Database, host: string, session: string): string {
+  if (!issueTimelineVisibility(db).held) return "0";
+  const legacy = hasModelObject(db, "issue_timeline_visibility_hold")
+    ? db
+        .query<{ active: number }, []>(
+          `SELECT g.id IS NOT NULL AS active
+           FROM issue_timeline_visibility_hold h LEFT JOIN generation g ON g.id = h.generation_id`
+        )
+        .get()?.active === 1
+    : false;
+  const projects = hasModelObject(db, "issue_timeline_project_holds")
+    ? db
+        .query<{ project: string }, []>(
+          "SELECT DISTINCT project FROM issue_timeline_project_holds WHERE active = 1"
+        )
+        .all()
+        .map(({ project }) => project)
+    : [];
+  const heldProject = legacy
+    ? "1"
+    : `held_issue.project IN (SELECT value FROM json_each('${JSON.stringify(projects).replaceAll("'", "''")}'))`;
+  return `EXISTS (SELECT 1 FROM memberships held_link
+    LEFT JOIN issues held_issue ON held_issue.issue_key = held_link.issue_key
+    WHERE held_link.host = ${host} AND held_link.session_id = ${session}
+      AND (held_issue.project IS NULL OR ${heldProject}))`;
+}
+
+/** The `title` of the session rows aliased `alias`, null for a session whose title is withheld. */
+export function sessionTitleSql(db: Database, alias: string): string {
+  const held = withheldSessionSql(db, `${alias}.host`, `${alias}.session_id`);
+  return held === "0" ? `${alias}.title` : `CASE WHEN ${held} THEN NULL ELSE ${alias}.title END`;
+}
+
+/** The sessions among `sessions` whose title and transcript a recorded hold withholds. */
+export function withheldSessions(
+  db: Database,
+  sessions: readonly { host: string; sessionId: string }[]
+): Set<string> {
+  const held = withheldSessionSql(db, "s.host", "s.session_id");
+  if (held === "0" || sessions.length === 0) return new Set();
+  return new Set(
+    db
+      .query<{ host: string; sessionId: string }, [string]>(
+        `WITH s AS (SELECT value ->> '$[0]' AS host, value ->> '$[1]' AS session_id FROM json_each(?))
+         SELECT host, session_id AS sessionId FROM s WHERE ${held}`
+      )
+      .all(JSON.stringify(sessions.map(({ host, sessionId }) => [host, sessionId])))
+      .map(({ host, sessionId }) => sessionKey(host, sessionId))
+  );
+}
+
+/** The key of a session in the set `withheldSessions` returns. */
+export function sessionKey(host: string, sessionId: string): string {
+  return JSON.stringify([host, sessionId]);
+}
+
 export type WholeIssueScope = Extract<Scope, { kind: "all" | "project" }>;
 type SavedWholeIssueScope =
   | Extract<WholeIssueScope, { kind: "project" }>

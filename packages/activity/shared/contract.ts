@@ -61,6 +61,11 @@ export const withheldSchema = z.strictObject({
   reason: z.literal(withheldReason),
 });
 export type Withheld = z.infer<typeof withheldSchema>;
+/**
+ * The error code of a refused transcript whose session links to a withdrawn issue. The rest of the
+ * scope is still served, so clients do not treat it as a refusal of the scope.
+ */
+export const transcriptWithheldCode = "transcript_withheld";
 
 const sessionTranscriptTables = [
   "transcripts.loads",

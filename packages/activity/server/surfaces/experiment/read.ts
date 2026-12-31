@@ -15,6 +15,7 @@ import {
   unknownSessionsSource,
 } from "../../model";
 import { experimentRefusals } from "../../model/experiment-refusals";
+import { sessionTitleSql } from "../../model/issue-timeline";
 import { sessionSpans } from "../../model/session-spans";
 import {
   readWork,
@@ -398,7 +399,7 @@ export function readExperimentWithCost(
       WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
       GROUP BY host, session_id
     )
-    SELECT e.host, e.session_id, e.from_at, e.to_at, e.title,
+    SELECT e.host, e.session_id, e.from_at, e.to_at, ${sessionTitleSql(db, "e")} AS title,
       coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
     FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
   ).run(bindings);

@@ -444,6 +444,7 @@ export function createQuery({
     const results = result.results;
     const ctx: StoreContext = {
       read,
+      db: run.deps.model.db,
       store: run.store,
       sources: run.sources,
       traces: run.traces,
@@ -604,7 +605,11 @@ export function createQuery({
         `Session ${sessions[0]} does not belong to the selected experiments during the window.`
       );
     const session = experimentTranscriptRow.parse(row);
-    const part = await transcriptEvidence({ ...run, read }, session, hostCoverage(run, read));
+    const part = await transcriptEvidence(
+      { ...run, read, db: run.deps.model.db },
+      session,
+      hostCoverage(run, read)
+    );
     if (!part) throw new Error("The experiment transcript read returned no evidence.");
     const statement = snapshot.built[1];
     if (!statement) throw new Error("The experiment transcript built no statement.");
@@ -686,6 +691,7 @@ export function createQuery({
       const { read } = answer;
       const ctx: StoreContext = {
         read,
+        db: run.deps.model.db,
         store: run.store,
         sources: run.sources,
         traces: run.traces,

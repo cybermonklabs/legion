@@ -1,10 +1,19 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { AskResult } from "../../../shared/ask";
-import { issueKeySchema, type Receipt, selectionParams } from "../../../shared/contract";
+import {
+  issueKeySchema,
+  type Receipt,
+  selectionParams,
+  withheldWords,
+} from "../../../shared/contract";
 import { type TimeParts, type WorkStateDuration, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import { issueTimelineMarkerTable } from "../../model/issue-timeline";
+import {
+  issueTimelineMarkerTable,
+  sessionTitleSql,
+  withheldSessions,
+} from "../../model/issue-timeline";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "../../model/session-spans";
 import { readWork, type Work, workHourRows } from "../../model/work-sums";
 import { experimentScopeSql, iso, readHostCoverage, type SelectionRead } from "../../selection";
@@ -124,7 +133,7 @@ export function experimentSession(
   return {
     name: "sessions",
     sql: `${cte}
-SELECT m.experiment_id AS experimentId, m.host, m.session_id AS sessionId, m.title
+SELECT m.experiment_id AS experimentId, m.host, m.session_id AS sessionId, ${sessionTitleSql(db, "m")} AS title
 FROM ${table} m
 WHERE lower(m.session_id) IN (SELECT value FROM json_each($sessions))
   AND ($sessionHost IS NULL OR m.host = $sessionHost)
@@ -145,6 +154,8 @@ export type Evidence = { query?: Query; text: string; links?: Link[]; coverage?:
 export type StoreTrace = { sql: string; params: Params; queryId: string };
 export type StoreContext = {
   read: SelectionRead;
+  /** The read model, for the holds that withhold a session's transcript. */
+  db: Database;
   store: StoreReader;
   sources: Sources;
   traces: StoreTrace[];
@@ -232,7 +243,7 @@ ORDER BY i.issue_key`,
     get sessions() {
       sessionStatement ??= statement(
         "sessions",
-        `SELECT m.issue_key AS issueKey, m.host, m.session_id AS sessionId, m.title, m.role,
+        `SELECT m.issue_key AS issueKey, m.host, m.session_id AS sessionId, ${sessionTitleSql(db, "m")} AS title, m.role,
   m.from_at AS belongingFrom, m.to_at AS belongingTo, m.evidence, count(*) OVER () AS total
 FROM ${linksInWindow(db, read.receipt.generation, "selected")} m
 WHERE (json_array_length($sessions) = 0 OR lower(m.session_id) IN (SELECT value FROM json_each($sessions)))
@@ -612,6 +623,13 @@ export async function transcriptEvidence(
   if (!session) return;
   const { read, sources, signal } = ctx;
   const { host, sessionId, title } = session;
+  // A session that links to an issue a hold withdraws keeps its transcript unread and its title
+  // unnamed.
+  if (withheldSessions(ctx.db, [{ host, sessionId }]).size > 0)
+    return {
+      coverage: [],
+      text: `The transcript of session ${sessionId} on ${host} is withheld because ${withheldWords}.`,
+    };
   const issueKey = "issueKey" in session ? session.issueKey : null;
   const group = "experimentId" in session ? session.experimentId : session.issueKey;
   const first = ctx.traces.length;
@@ -712,7 +730,7 @@ export function exploreTables(
         tables: [
           {
             name: "experiment_sessions",
-            sql: `${cte}\nSELECT m.experiment_id, m.host, m.session_id, m.title, m.role,
+            sql: `${cte}\nSELECT m.experiment_id, m.host, m.session_id, ${sessionTitleSql(db, "m")} AS title, m.role,
   ${isoTime("m.from_at")} AS started_at, ${isoTime("m.to_at")} AS ended_at, m.evidence
 FROM ${table} m`,
             params,
@@ -778,7 +796,7 @@ WHERE a.ancestor IN (SELECT issue_key FROM selected)`,
     ...periodTable(
       "session_links",
       ["issue_key", "host", "session_id", "title", "role", "started_at", "ended_at", "evidence"],
-      () => `${cte}\nSELECT m.issue_key, m.host, m.session_id, m.title, m.role,
+      () => `${cte}\nSELECT m.issue_key, m.host, m.session_id, ${sessionTitleSql(db, "m")} AS title, m.role,
   ${isoTime("m.from_at")} AS started_at, ${isoTime("m.to_at")} AS ended_at, m.evidence
 FROM ${linksInWindow(db, generation, "selected")} m`
     ),

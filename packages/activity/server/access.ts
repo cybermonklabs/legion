@@ -1,4 +1,10 @@
-import { accessMessage, accessUnverified, type Scope } from "../shared/contract";
+import {
+  accessMessage,
+  accessUnverified,
+  type Scope,
+  transcriptWithheldCode,
+  withheldWords,
+} from "../shared/contract";
 import { HttpError } from "./http-error";
 
 export type GrantTarget = { caller: string; scope: Scope; issue?: string };
@@ -20,6 +26,15 @@ export function accessDenied() {
 
 export function accessUnavailable() {
   return new HttpError(503, accessUnverified, accessMessage);
+}
+
+/** The refusal of a transcript whose session links to an issue that a recorded hold withdraws. */
+export function transcriptWithheld() {
+  return new HttpError(
+    403,
+    transcriptWithheldCode,
+    `This session's title and transcript are withheld because ${withheldWords}.`
+  );
 }
 
 export async function grantRevision(

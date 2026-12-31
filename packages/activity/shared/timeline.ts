@@ -6,6 +6,7 @@ import {
   receiptSchema,
   sessionCutCoverageSchema,
   timestampSchema,
+  withheldSchema,
 } from "./contract";
 
 export const activityResolutionMs = 60_000;
@@ -110,6 +111,11 @@ const measures = {
   timeByPart: timePartsSchema.nullable(),
   partialWorkSessions: count,
   activityThrough: timestampSchema.nullable(),
+  /**
+   * Of the sessions the row measures, those that link to an issue a recorded hold withdraws:
+   * their titles and transcripts are withheld. Absent when there are none.
+   */
+  withheldSessions: withheldSchema.optional(),
 };
 // `other` is a link kind the store gave that this version does not name. A link always has at
 // least one word, so a new kind never leaves the list empty.

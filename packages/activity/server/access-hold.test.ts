@@ -8,7 +8,13 @@ import {
 import { z } from "zod";
 import { accessMessage, type Scope } from "../shared/contract";
 import { accessUnavailable } from "./access";
-import { caller, type HoldService, heldText, holdService } from "./access-hold.fixture";
+import {
+  caller,
+  type HoldService,
+  heldText,
+  holdService,
+  sharedTitle,
+} from "./access-hold.fixture";
 import { createHandler, defineRoute } from "./http";
 import { accessOptions } from "./index";
 import {
@@ -521,6 +527,105 @@ test("Check-in of another project withholds a held project's issue as an open pr
     service.db.run(`DELETE FROM pulls_credit WHERE ${pull} AND issue_key = 'OTHER-2'`);
   }
 });
+
+type Answer = { status: number; text: string };
+const body = ({ text }: Answer) => JSON.parse(text);
+const byKey = <T extends Record<string, unknown>>(rows: T[], field: keyof T, value: unknown) =>
+  rows.find((row) => row[field] === value);
+
+// Fails if a session linked to a held project and to another project keeps its title or its
+// transcript in a scope of the other project, or if a count that includes it does not say that
+// it is withheld and why.
+for (const [name, query] of [
+  ["project OTHER", { project: "OTHER" }],
+  ["root OTHER-1", { root: "OTHER-1" }],
+] as const)
+  test(`a session linked to a held project has its title and transcript withheld in the scope ${name}, and its counts say so`, async () => {
+    const scope = { ...window, ...query };
+    const generation = service.generation();
+    const shared = { issue: "OTHER-1", host: "gamma", session: "shared-run" };
+    const read = async () => {
+      const answers = await Promise.all([
+        call("/api/timeline", scope),
+        call("/api/timeline/roles", { ...scope, issue: "OTHER-1", generation }),
+        call("/api/timeline/sessions", {
+          ...scope,
+          issue: "OTHER-1",
+          role: "reviewer",
+          generation,
+        }),
+        call("/api/timeline/summary", scope),
+        call("/api/timeline/transcript", { ...scope, ...shared, generation }),
+        call("/api/ask/transcript", { ...scope, host: shared.host, session: shared.session }),
+      ]);
+      const [timeline, roles, sessions, summary, transcript, askTranscript] = answers as [
+        Answer,
+        Answer,
+        Answer,
+        Answer,
+        Answer,
+        Answer,
+      ];
+      const row = byKey(body(timeline).issues.rows, "key", "OTHER-1");
+      const role = byKey(body(roles).roles.rows, "role", "reviewer");
+      const session = byKey(body(sessions).sessions.rows, "sessionId", "shared-run");
+      return {
+        status: [timeline, roles, sessions, summary].map(({ status }) => status),
+        // How many sessions each count includes, and how many of them it says are withheld.
+        sessions: { issue: row?.sessions, total: body(summary).totals.sessions },
+        counts: {
+          issue: row?.withheldSessions ?? null,
+          role: role?.withheldSessions ?? null,
+          total: body(summary).totals.withheldSessions ?? null,
+        },
+        session: { title: session?.title, withheld: session?.withheldSessions ?? null },
+        transcripts: [transcript, askTranscript].map((answer) => ({
+          status: answer.status,
+          code: answer.status === 200 ? null : body(answer).error.code,
+        })),
+        named: answers.some(({ text }) => text.includes(sharedTitle)),
+      };
+    };
+    const before = await read();
+    holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+    try {
+      const after = await read();
+      // A count that includes the shared session says that one session is withheld. In this
+      // model the issue rows of OTHER, read from the prepared ties, include none of OTHER-1's
+      // sessions, and so does the total of the scope project OTHER; the total of the scope
+      // root OTHER-1 includes all three, the shared one among them.
+      const includes = (sessions: unknown) =>
+        typeof sessions === "number" && sessions > 0 ? withheld : null;
+      expect(before).toEqual({
+        status: [200, 200, 200, 200],
+        sessions: before.sessions,
+        counts: { issue: null, role: null, total: null },
+        session: { title: sharedTitle, withheld: null },
+        transcripts: [
+          { status: 200, code: null },
+          { status: 200, code: null },
+        ],
+        named: true,
+      });
+      expect(after).toEqual({
+        status: [200, 200, 200, 200],
+        sessions: before.sessions,
+        counts: {
+          issue: includes(before.sessions.issue),
+          role: withheld,
+          total: includes(before.sessions.total),
+        },
+        session: { title: null, withheld },
+        transcripts: [
+          { status: 403, code: "transcript_withheld" },
+          { status: 403, code: "transcript_withheld" },
+        ],
+        named: false,
+      });
+    } finally {
+      restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    }
+  });
 
 // Fails if the OpenAPI document leaves out the 403 of a route that a hold refuses, or lists it for
 // a route that serves no project rows.

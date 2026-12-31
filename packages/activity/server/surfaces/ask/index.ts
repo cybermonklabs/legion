@@ -9,8 +9,9 @@ import {
   askTranscriptSchema,
 } from "../../../shared/ask";
 import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
-import { accessDenied, accessUnavailable, grantRevision } from "../../access";
+import { accessDenied, accessUnavailable, grantRevision, transcriptWithheld } from "../../access";
 import { defineRoute, HttpError } from "../../http";
+import { withheldSessions } from "../../model/issue-timeline";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import { StoreUnavailableError } from "../../sources/store";
@@ -638,6 +639,11 @@ export function routes(deps: SurfaceDependencies) {
           })
         );
         const { read } = linked;
+        // A session that links to an issue a hold withdraws has its transcript withheld, also
+        // when a hold lands while the store reads it.
+        const withheld = () =>
+          withheldSessions(deps.model.db, [{ host: host.data, sessionId: session.data }]).size > 0;
+        if (withheld()) throw transcriptWithheld();
         const queryId = `activity-ask-transcript-${crypto.randomUUID()}`;
         const entries = await createSources({}, (sql, params, decode, querySignal, seconds) =>
           deps.store(sql, params, decode, querySignal, seconds, queryId)
@@ -663,6 +669,7 @@ export function routes(deps: SurfaceDependencies) {
               "The transcript read failed. The result is unknown."
             );
           });
+        if (withheld()) throw transcriptWithheld();
         return {
           receipt: { ...read.receipt, coverage: [...read.receipt.coverage, ...linked.coverage] },
           ...linked.subject,
