@@ -1,7 +1,9 @@
 package telemetry_test
 
 import (
+	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +36,34 @@ func TestCIViewsKeepEveryRowAfterThePlanningMigration(t *testing.T) {
 		t.Fatalf("fixture run, job, delivery and attribution counts = %q", got)
 	}
 
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("set TEST_UNDECLARED_OUTPUTS_DIR to save the one-time migration proof")
+	}
+	evidence, err := os.Create(filepath.Join(output, "ci-views-parity.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := evidence.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	encode := json.NewEncoder(evidence)
+	record := func(stage string, data any) {
+		t.Helper()
+		if err := encode.Encode(map[string]any{"stage": stage, "data": data}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	reads := ciViewReads()
+	strict := ciViewRead{
+		source:     "repository_ci_r5_counts(repository = 'GEN/ONE', since = '2026-12-01 00:00:00', until = '2026-12-11 00:00:00') SETTINGS join_use_nulls = 1",
+		projection: "figure, items",
+		login:      telemetrytest.Admin,
+	}
+	reads = append(reads, strict)
 	before := make([][]string, len(reads))
 	for i, read := range reads {
 		before[i] = ciViewRows(t, store, read)
@@ -60,12 +89,21 @@ func TestCIViewsKeepEveryRowAfterThePlanningMigration(t *testing.T) {
 			t.Fatalf("apply interrupted migration prefix: %v", err)
 		}
 	}
-	if applied := store.MigrateSchema(t); !slices.Contains(applied, ciViewsPlanVersion) {
+	applied := store.MigrateSchema(t)
+	record("replay", map[string]any{"prefix_statements": len(prefix), "migration_statements": len(statements), "applied": applied})
+	if !slices.Contains(applied, ciViewsPlanVersion) {
 		t.Fatalf("retry applied %v, want version %d", applied, ciViewsPlanVersion)
 	}
 
 	for i, read := range reads {
 		after := ciViewRows(t, store, read)
+		record("read", map[string]any{
+			"source": read.source, "projection": read.projection, "user": read.login.User,
+			"before": before[i], "after": after,
+		})
+		if i == len(reads)-1 && after[1] != "String\tUInt64" {
+			t.Errorf("R5 count types with join_use_nulls = 1: %q, want String and UInt64", after[1])
+		}
 		if !slices.Equal(before[i], after) {
 			first := 0
 			for first < min(len(before[i]), len(after)) && before[i][first] == after[first] {
@@ -76,8 +114,10 @@ func TestCIViewsKeepEveryRowAfterThePlanningMigration(t *testing.T) {
 		}
 		t.Logf("%s as %s: compared %d rows and their column types", read.source, read.login.User, len(after)-2)
 	}
-	if after := ciViewReaderGrants(t, store); after != grantsBefore {
-		t.Errorf("reader grants changed after replay:\nbefore %s\nafter %s", grantsBefore, after)
+	afterGrants := ciViewReaderGrants(t, store)
+	record("grants", map[string]string{"before": grantsBefore, "after": afterGrants})
+	if afterGrants != grantsBefore {
+		t.Errorf("reader grants changed after replay:\nbefore %s\nafter %s", grantsBefore, afterGrants)
 	}
 }
 

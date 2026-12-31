@@ -113,7 +113,7 @@ CREATE OR REPLACE VIEW events.repository_ci_r5_counts
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 WITH
     (SELECT argMax(default_branch, received_at) FROM events.ci_jobs WHERE repository = lower({repository:String}) AND steps_read = 1) AS branch
-SELECT lower({repository:String}) AS repository, f.1 AS figure, f.2 AS items, ifNull(f.3, toUInt64(0)) AS runner_minutes
+SELECT lower({repository:String}) AS repository, f.1 AS figure, ifNull(f.2, toUInt64(0)) AS items, ifNull(f.3, toUInt64(0)) AS runner_minutes
 FROM (
     SELECT
         sum(m.doubles) AS double_items, sum(m.double_minutes) AS double_minutes,
