@@ -185,6 +185,42 @@ func (caller capabilityCaller) permits(statement storetest.SentStatement) bool {
 	}
 }
 
+func (caller capabilityCaller) markSessionUse(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
+	begin := apitest.NormalizedStatement(core.SessionUseBeginForTest)
+	first := apitest.CheckBegins(statements)
+	if caller.session == "" || first < 0 || apitest.NormalizedStatement(statements[first].Sql) != begin {
+		return
+	}
+	limit, known, record := store.SessionUseStatementsForTest()
+	recorded, previous := false, ""
+	for i := first; i < len(statements); i++ {
+		sql := apitest.NormalizedStatement(statements[i].Sql)
+		completesTheSameText := sql == previous
+		if statements[i].Connection != statements[first].Connection || statements[i].Failed || !statements[i].Traced && !completesTheSameText {
+			return
+		}
+		previous = sql
+		switch sql {
+		case begin, apitest.NormalizedStatement(limit):
+		case apitest.NormalizedStatement(known), apitest.NormalizedStatement(record):
+			if session, ok := sent[i].Text(0); !ok || session != caller.session {
+				return
+			}
+			recorded = recorded || sql == apitest.NormalizedStatement(record)
+		case "commit":
+			if !recorded {
+				return
+			}
+			for j := first; j <= i; j++ {
+				statements[j].CallerResolution, statements[j].CallerTransaction, statements[j].Traced = true, true, true
+			}
+			return
+		default:
+			return
+		}
+	}
+}
+
 func (caller capabilityCaller) markSessionTie(statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
 	if !caller.tieSession || caller.session == "" || caller.person == "" {
 		return

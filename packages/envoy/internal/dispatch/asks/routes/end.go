@@ -183,7 +183,10 @@ func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.
 			return h.personWithAgent(w, r, supplied)
 		}
 	}
-	h.Kit.ChargeWriter(r, session, supplied)
+	if err := h.Kit.ChargeWriter(r, session, supplied); err != nil {
+		h.Kit.Refuse(w, r, err)
+		return model.Actor{}, false
+	}
 	return writer, true
 }
 
