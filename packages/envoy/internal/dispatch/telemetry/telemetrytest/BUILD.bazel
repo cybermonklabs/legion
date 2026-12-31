@@ -12,6 +12,7 @@ go_library(
         "pdeathsig_linux.go",
         "pdeathsig_other.go",
         "reader.go",
+        "statementproxy.go",
         "store.go",
         "storeservice.go",
     ],

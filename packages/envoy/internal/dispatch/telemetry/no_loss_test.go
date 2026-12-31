@@ -65,16 +65,26 @@ func newPhase(t *testing.T, name string, budget time.Duration) phase {
 	return p
 }
 
-// twoReplicaStore starts the store on its two replicas and applies the migrations. With ownDDLWait
-// the store waits for the other replica itself (telemetrytest.Options.OwnDDLWait); without it each
-// statement keeps ClickHouse's own distributed DDL wait, as production's telemetry.Migrate has it.
-// TestNoLoss, TestNoLossControls and TestTwoReplicaRig keep ClickHouse's wait, so the shipped
+// ddlWait is the wait a two-replica store's migrations keep for the other replica.
+type ddlWait bool
+
+const (
+	// clickHouseDDLWait keeps ClickHouse's own distributed DDL wait on each statement, as
+	// production's telemetry.Migrate has it.
+	clickHouseDDLWait ddlWait = false
+	// storeDDLWait makes the store wait for the other replica itself
+	// (telemetrytest.Options.OwnDDLWait).
+	storeDDLWait ddlWait = true
+)
+
+// twoReplicaStore starts the store on its two replicas and applies the migrations with wait.
+// TestNoLoss, TestNoLossControls and TestTwoReplicaRig keep clickHouseDDLWait, so the shipped
 // migration path still runs on two replicas.
-func twoReplicaStore(t *testing.T, ownDDLWait bool) *telemetrytest.Store {
+func twoReplicaStore(t *testing.T, wait ddlWait) *telemetrytest.Store {
 	t.Helper()
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
-	options.OwnDDLWait = ownDDLWait
+	options.OwnDDLWait = wait == storeDDLWait
 	store := telemetrytest.Start(t, options)
 	store.Migrate(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
@@ -456,7 +466,7 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 }
 
 func TestNoLoss(t *testing.T) {
-	store := twoReplicaStore(t, false)
+	store := twoReplicaStore(t, clickHouseDDLWait)
 	servers := store.Servers()
 	killed := newBatch("k-no-loss kills", killedBatch)
 	kills := newPhase(t, "k-no-loss kills", killsBudget)
@@ -559,7 +569,7 @@ func TestNoLoss(t *testing.T) {
 }
 
 func TestNoLossControls(t *testing.T) {
-	store := twoReplicaStore(t, false)
+	store := twoReplicaStore(t, clickHouseDDLWait)
 	servers := store.Servers()
 	down, up := servers[1], servers[0]
 	store.StopReader(t)
@@ -735,7 +745,7 @@ func marshalReaderConfig(t *testing.T, config map[string]any) []byte {
 }
 
 func TestTwoReplicaRig(t *testing.T) {
-	store := twoReplicaStore(t, false)
+	store := twoReplicaStore(t, clickHouseDDLWait)
 	servers := store.Servers()
 	first := newPhase(t, "rig: one message on two replicas", rigBudget)
 	message := newBatch("rig one message", 1)
@@ -783,7 +793,7 @@ func (m ciMessage) row() string {
 }
 
 func TestNoLossCICases(t *testing.T) {
-	store := twoReplicaStore(t, true)
+	store := twoReplicaStore(t, storeDDLWait)
 	servers := store.Servers()
 	p := newPhase(t, "k-no-loss CI cases", ciBudget)
 	stream, err := store.JS.StreamInfo(testnatsstream.CIStream)

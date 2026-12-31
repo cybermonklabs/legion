@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -40,8 +38,6 @@ func serviceReplicas(t testing.TB, options Options) []Server {
 
 var onCluster = regexp.MustCompile(`\bON CLUSTER\b`)
 
-var literal = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
-
 var parsed sync.Map
 
 // ddlQueue is the Keeper node of ClickHouse's distributed DDL queue, distributed_ddl.path in
@@ -64,13 +60,10 @@ const (
 	awaitedOnHosts
 )
 
-type answer struct {
-	status  int
-	header  http.Header
-	trailer http.Header
-	body    []byte
-}
-
+// replicatedDDL serves the proxy MigrateSchema sends the statements through when the store has its
+// own wait. Before the first statement it checks that each other replica holds an events database
+// at the first replica's path in Keeper, so that each one is a replica of the database the
+// statements go to.
 func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 	t.Helper()
 	var initiator Server
@@ -85,7 +78,9 @@ func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 	if initiator.Name == "" || len(others) == 0 {
 		t.Fatalf("apply the migrations on the store's replicas %v: no running server to send them to, or no other replica to wait for", s.Servers())
 	}
-	setting, err := ask(t.Context(), initiator, Schema, "SELECT getSetting('distributed_ddl_task_timeout') FORMAT TSVRaw", nil)
+	ctx := testwait.Context(t)
+	schema := telemetry.NewClient(initiator.URL, Schema)
+	setting, err := schema.Query(ctx, "SELECT getSetting('distributed_ddl_task_timeout') FORMAT TSVRaw")
 	if err != nil {
 		t.Fatalf("read the schema login's distributed_ddl_task_timeout: %v", err)
 	}
@@ -94,80 +89,68 @@ func (s *Store) replicatedDDL(t testing.TB) *telemetry.Client {
 		t.Fatalf("the schema login's distributed_ddl_task_timeout is %q, and a two-replica store waits for the other replica only for a positive number of seconds (%v)", setting, err)
 	}
 	wait := time.Duration(seconds) * time.Second
-	base, err := databaseState(t.Context(), initiator)
+	admin := telemetry.NewClient(initiator.URL, Admin)
+	path, err := eventsPath(ctx, admin)
 	if err != nil {
 		t.Fatalf("read where the events database of %s is in Keeper: %v", initiator.Name, err)
 	}
-	latest, err := ask(t.Context(), initiator, Admin, "SELECT max(name) FROM system.zookeeper WHERE path = '"+ddlQueue+"' FORMAT TSVRaw", nil)
+	replicas := make([]*telemetry.Client, len(others))
+	for i, other := range others {
+		replicas[i] = telemetry.NewClient(other.URL, Admin)
+		got, err := eventsPath(ctx, replicas[i])
+		if err != nil {
+			t.Fatalf("read where the events database of %s is in Keeper: %v", other.Name, err)
+		}
+		if got != path {
+			t.Fatalf("the events database of %s is %s in Keeper, and the statements go to the events database of %s, %s", other.Name, got, initiator.Name, path)
+		}
+	}
+	latest, err := admin.Query(ctx, "SELECT max(name) FROM system.zookeeper WHERE path = "+quote(ddlQueue)+" FORMAT TSVRaw")
 	if err != nil {
 		t.Fatalf("read the last entry of the distributed DDL queue %s: %v", ddlQueue, err)
 	}
 	queue := &ddlEntries{after: strings.TrimSpace(latest)}
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		statement, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("read the statement: %v", err), http.StatusBadGateway)
-			return
-		}
-		way := routeOf(r.Context(), initiator, string(statement))
-		params := r.URL.Query()
-		if way != sentUnchanged {
+	front, stop, err := ProxyStatements(initiator.URL, func(ctx context.Context, statement string, params url.Values) (string, Settle) {
+		switch routeOf(ctx, schema, statement) {
+		case awaitedInDatabase:
 			params.Set("distributed_ddl_task_timeout", "0")
-		}
-		request, err := http.NewRequestWithContext(r.Context(), r.Method, strings.TrimRight(initiator.URL, "/")+r.URL.Path+"?"+params.Encode(), strings.NewReader(string(statement)))
-		if err != nil {
-			http.Error(w, fmt.Sprintf("send the statement to %s: %v", initiator.Name, err), http.StatusBadGateway)
-			return
-		}
-		copyHeader(request.Header, r.Header)
-		got, err := send(request)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("send the statement to %s: %v", initiator.Name, err), http.StatusBadGateway)
-			return
-		}
-		code, failed := exception(got)
-		if failed && got.status == http.StatusOK {
-			copyHeader(w.Header(), got.header)
-			w.Header().Set("X-ClickHouse-Exception-Code", strconv.Itoa(code))
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write(got.body)
-			return
-		}
-		if !failed && got.status == http.StatusOK {
-			switch way {
-			case awaitedInDatabase:
-				for _, other := range others {
-					if err := awaitEntry(r.Context(), other, base.path, wait); err != nil {
-						refuse(w, err, fmt.Sprintf("%s applied the statement, and %s did not confirm it: %v", initiator.Name, other.Name, err))
-						return
+			return statement, func(ctx context.Context, _ http.Header) error {
+				for i, replica := range replicas {
+					if err := syncReplica(ctx, replica, wait); err != nil {
+						return fmt.Errorf("%s applied the statement, and %s did not confirm it: %w", initiator.Name, others[i].Name, err)
 					}
 				}
-			case awaitedOnHosts:
-				if err := queue.await(r.Context(), initiator, got.header.Get("X-ClickHouse-Query-Id"), wait); err != nil {
-					refuse(w, err, fmt.Sprintf("%s queued the statement for its cluster, and its hosts did not confirm it: %v", initiator.Name, err))
-					return
+				return nil
+			}
+		case awaitedOnHosts:
+			params.Set("distributed_ddl_task_timeout", "0")
+			return statement, func(ctx context.Context, answer http.Header) error {
+				if err := queue.await(ctx, admin, answer.Get("X-ClickHouse-Query-Id"), wait); err != nil {
+					return fmt.Errorf("%s queued the statement for its cluster, and its hosts did not confirm it: %w", initiator.Name, err)
 				}
+				return nil
 			}
 		}
-		copyHeader(w.Header(), got.header)
-		w.WriteHeader(got.status)
-		_, _ = w.Write(got.body)
-	}))
-	t.Cleanup(front.Close)
-	return telemetry.NewClient(front.URL, Schema)
+		return statement, nil
+	})
+	if err != nil {
+		t.Fatalf("serve the proxy to %s: %v", initiator.Name, err)
+	}
+	t.Cleanup(stop)
+	return telemetry.NewClient(front, Schema)
 }
 
 // routeOf finds the way statement takes. A statement in which the word CLUSTER does not appear,
 // in any case, holds no ON CLUSTER clause, so it is awaited in the database without a parse.
 // Otherwise ClickHouse's own parser, through formatQuerySingleLine, decides whether it holds one.
-func routeOf(ctx context.Context, initiator Server, statement string) route {
+func routeOf(ctx context.Context, schema *telemetry.Client, statement string) route {
 	if !strings.Contains(strings.ToLower(statement), "cluster") {
 		return awaitedInDatabase
 	}
 	if known, ok := parsed.Load(statement); ok {
 		return known.(route)
 	}
-	formatted, err := ask(ctx, initiator, Schema, "SELECT formatQuerySingleLine('"+literal.Replace(statement)+"') FORMAT TSVRaw", nil)
+	formatted, err := schema.Query(ctx, "SELECT formatQuerySingleLine("+quote(statement)+") FORMAT TSVRaw")
 	if err != nil {
 		return sentUnchanged
 	}
@@ -179,114 +162,31 @@ func routeOf(ctx context.Context, initiator Server, statement string) route {
 	return way
 }
 
-var errNoDatabase = errors.New("it has no events database")
-
-// databaseReplica is what a replica reports of its own events database: the database's path in
-// Keeper, the replica's own name in that database (shard|replica), the last entry of the log it
-// has applied, and the log's last entry; and, read in the same answer, what the replica wrote for
-// that last entry in the node ClickHouse's own wait reads, <database>/log/query-<entry>/finished/
-// <shard>|<replica>: whether the node is there, the status in it and its whole text.
-type databaseReplica struct {
-	path     string
-	replica  string
-	applied  int
-	last     int
-	recorded int
-	status   string
-	text     string
-}
-
-// stateQuery reads the replica's events database once, as the scalar state, and the finished
-// node of that state's last entry in the same answer.
-const stateQuery = `WITH (SELECT tuple(zookeeper_path, concat(shard_name, '|', replica_name), log_ptr, max_log_ptr, is_session_expired, empty(zookeeper_exception)) FROM system.database_replicas WHERE database = 'events') AS state ` +
-	`SELECT state.1, state.2, state.3, state.4, state.5, state.6, count(), any(splitByChar('\n', value)[1]), any(replaceRegexpAll(value, '[\n\t]+', ' ')) ` +
-	`FROM system.zookeeper WHERE path IN (SELECT concat(state.1, '/log/query-', leftPad(toString(state.4), 10, '0'), '/finished')) AND name = state.2 FORMAT TSV`
-
-// databaseState reads what server reports of its events database. It takes the state only when
-// ClickHouse read it from Keeper in this answer: exactly one row, a live session and a Keeper read
-// without an error.
-func databaseState(ctx context.Context, server Server) (databaseReplica, error) {
-	row, err := ask(ctx, server, Admin, stateQuery, nil)
+// eventsPath reads the path in Keeper of the server's events database, which it reports only when
+// the database is attached and Replicated.
+func eventsPath(ctx context.Context, admin *telemetry.Client) (string, error) {
+	answer, err := admin.Query(ctx, "SELECT zookeeper_path FROM system.database_replicas WHERE database = 'events' FORMAT TSVRaw")
 	if err != nil {
-		return databaseReplica{}, fmt.Errorf("the state of its events database could not be read: %w", err)
+		return "", err
 	}
-	line := strings.TrimSuffix(row, "\n")
-	fields := strings.Split(line, "\t")
-	if len(fields) != 9 || strings.Contains(line, "\n") {
-		return databaseReplica{}, fmt.Errorf("the state of its events database read %q", row)
+	path := strings.TrimSuffix(answer, "\n")
+	if path == "" || strings.Contains(path, "\n") {
+		return "", fmt.Errorf("system.database_replicas holds %q for the database events, which is no one Replicated database", answer)
 	}
-	if fields[0] == `\N` {
-		return databaseReplica{}, errNoDatabase
-	}
-	state := databaseReplica{path: fields[0], replica: fields[1], status: fields[7], text: fields[8]}
-	var expired, read int
-	for i, into := range []*int{&state.applied, &state.last, &expired, &read, &state.recorded} {
-		number, err := strconv.Atoi(fields[i+2])
-		if err != nil {
-			return databaseReplica{}, fmt.Errorf("the state of its events database read %q", row)
-		}
-		*into = number
-	}
-	if expired != 0 || read != 1 || state.path == "" {
-		return databaseReplica{}, fmt.Errorf("the state of its events database read %q, which is no state ClickHouse read from Keeper in that answer", row)
-	}
-	return state, nil
+	return path, nil
 }
 
-// awaitEntry waits until server's events database has applied the log's last entry, which is the
-// entry the initiator made for the statement, and has recorded that entry as applied, within wait.
-// It runs SYSTEM SYNC DATABASE REPLICA events, which returns at once when the replica is level and
-// otherwise wakes when its log pointer moves, and then reads the replica's own state. The replica
-// holds the database the statement went to only when it reports path, the initiator's database in
-// Keeper, as its own.
-func awaitEntry(ctx context.Context, server Server, path string, wait time.Duration) error {
-	deadline := time.Now().Add(wait)
-	bounded, cancel := context.WithDeadline(ctx, deadline.Add(5*time.Second))
+// syncReplica waits until the replica's events database has applied the last entry of the
+// database's log, within wait, the schema login's distributed_ddl_task_timeout, as ClickHouse's own
+// wait does. The first replica made that entry for the statement before it answered, and SYSTEM
+// SYNC DATABASE REPLICA returns once the replica's log pointer reaches it. A replica that fails an
+// entry does not move its pointer past it: a Replicated database records no failed status for the
+// entry and tries the entry again. So SYNC does not return, and the statement fails when wait ends.
+func syncReplica(ctx context.Context, replica *telemetry.Client, wait time.Duration) error {
+	bounded, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	state := "the state of its events database was not read"
-	for {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return fmt.Errorf("%s after %s, the schema login's distributed_ddl_task_timeout", state, wait)
-		}
-		if _, err := ask(bounded, server, Admin, "SYSTEM SYNC DATABASE REPLICA events", url.Values{"receive_timeout": {strconv.Itoa(int(math.Ceil(remaining.Seconds())))}}); err != nil {
-			return fmt.Errorf("SYSTEM SYNC DATABASE REPLICA events, with %s left of the schema login's distributed_ddl_task_timeout (%s): %w", remaining.Round(time.Millisecond), wait, err)
-		}
-		got, err := databaseState(bounded, server)
-		if errors.Is(err, errNoDatabase) {
-			return err
-		} else if err != nil {
-			return fmt.Errorf("whether it applied the statement is unknown: %w", err)
-		}
-		if got.path != path {
-			return fmt.Errorf("its events database is %s in Keeper, and the statement went to the database %s", got.path, path)
-		}
-		if got.last <= 0 {
-			return fmt.Errorf("whether it applied the statement is unknown: the log of the events database %s has no entry", path)
-		}
-		state = fmt.Sprintf("its events database was at entry %d of %d", got.applied, got.last)
-		if got.applied >= got.last {
-			if time.Now().After(deadline) {
-				return fmt.Errorf("its events database reached entry %d of %d only after %s, the schema login's distributed_ddl_task_timeout", got.applied, got.last, wait)
-			}
-			return got.confirmed()
-		}
-		select {
-		case <-bounded.Done():
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
-// confirmed reports what the replica wrote for the log's last entry, in the state's own answer. A
-// status of 0 is the one a replica writes for a statement it applied.
-func (state databaseReplica) confirmed() error {
-	node := fmt.Sprintf("%s/log/query-%010d/finished", state.path, state.last)
-	switch {
-	case state.recorded != 1:
-		return fmt.Errorf("it did not record the statement as applied: %s/%s is not in Keeper", node, state.replica)
-	case state.status != "0":
-		return fmt.Errorf("it recorded the statement as failed, with the status %s it wrote in %s/%s: %s", state.status, node, state.replica, state.text)
+	if err := replica.Exec(bounded, "SYSTEM SYNC DATABASE REPLICA events"); err != nil {
+		return fmt.Errorf("SYSTEM SYNC DATABASE REPLICA events, within %s, the schema login's distributed_ddl_task_timeout: %w", wait, err)
 	}
 	return nil
 }
@@ -315,7 +215,7 @@ type hostsRecord struct {
 // one, newer than the last seen, whose initial_query_id is queryID; ClickHouse makes it before it
 // answers, so a statement it answered with no entry fails. A host that wrote a status other than
 // 0 failed the statement.
-func (entries *ddlEntries) await(ctx context.Context, server Server, queryID string, wait time.Duration) error {
+func (entries *ddlEntries) await(ctx context.Context, admin *telemetry.Client, queryID string, wait time.Duration) error {
 	if queryID == "" {
 		return errors.New("its answer names no query id, so its entry in the distributed DDL queue is unknown")
 	}
@@ -325,13 +225,13 @@ func (entries *ddlEntries) await(ctx context.Context, server Server, queryID str
 	bounded, cancel := context.WithDeadline(ctx, deadline.Add(5*time.Second))
 	defer cancel()
 	finished := `groupArray(name) AS done, groupArray(splitByChar('\n', value)[1]) AS status, groupArray(replaceRegexpAll(value, '[\n\t]+', ' ')) AS text FROM system.zookeeper WHERE path `
-	read := `WITH (SELECT tuple(name, CAST(extract(value, '\nhosts: ([^\n]*)\n'), 'Array(String)')) FROM system.zookeeper WHERE path = '` + ddlQueue + `' AND name > '` + literal.Replace(entries.after) +
-		`' AND extract(value, '\ninitial_query_id: ([^\n]*)') = '` + literal.Replace(queryID) + `') AS task SELECT task.1 AS entry, task.2 AS hosts, ` +
-		finished + `IN (SELECT concat('` + ddlQueue + `/', task.1, '/finished')) FORMAT JSONEachRow`
+	read := `WITH (SELECT tuple(name, CAST(extract(value, '\nhosts: ([^\n]*)\n'), 'Array(String)')) FROM system.zookeeper WHERE path = ` + quote(ddlQueue) + ` AND name > ` + quote(entries.after) +
+		` AND extract(value, '\ninitial_query_id: ([^\n]*)') = ` + quote(queryID) + `) AS task SELECT task.1 AS entry, task.2 AS hosts, ` +
+		finished + `IN (SELECT concat(` + quote(ddlQueue+"/") + `, task.1, '/finished')) FORMAT JSONEachRow`
 	var entry string
 	var hosts []string
 	for {
-		row, err := ask(bounded, server, Admin, read, nil)
+		row, err := admin.Query(bounded, read)
 		if err != nil {
 			return fmt.Errorf("whether its hosts applied the statement is unknown: %w", err)
 		}
@@ -344,7 +244,7 @@ func (entries *ddlEntries) await(ctx context.Context, server Server, queryID str
 				return fmt.Errorf("whether its hosts applied the statement is unknown: no entry of %s newer than %q has the initial_query_id %s and names its hosts", ddlQueue, entries.after, queryID)
 			}
 			entry, hosts = got.Entry, got.Hosts
-			read = `SELECT ` + finished + `= '` + literal.Replace(ddlQueue+"/"+entry+"/finished") + `' FORMAT JSONEachRow`
+			read = `SELECT ` + finished + `= ` + quote(ddlQueue+"/"+entry+"/finished") + ` FORMAT JSONEachRow`
 		}
 		if len(got.Status) != len(got.Done) || len(got.Text) != len(got.Done) {
 			return fmt.Errorf("whether its hosts applied the statement is unknown: %s/%s/finished read %q", ddlQueue, entry, row)
@@ -371,87 +271,6 @@ func (entries *ddlEntries) await(ctx context.Context, server Server, queryID str
 		select {
 		case <-bounded.Done():
 		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
-func ask(ctx context.Context, server Server, login telemetry.Login, statement string, params url.Values) (string, error) {
-	if params == nil {
-		params = url.Values{}
-	}
-	params.Set("wait_end_of_query", "1")
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(server.URL, "/")+"/?"+params.Encode(), strings.NewReader(statement))
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("X-ClickHouse-User", login.User)
-	if login.Password != "" {
-		request.Header.Set("X-ClickHouse-Key", login.Password)
-	}
-	got, err := send(request)
-	if err != nil {
-		return "", err
-	}
-	if code, failed := exception(got); failed || got.status != http.StatusOK {
-		return "", &telemetry.Error{Status: got.status, Code: code, Detail: strings.TrimSpace(string(got.body))}
-	}
-	return string(got.body), nil
-}
-
-func send(request *http.Request) (answer, error) {
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return answer{}, err
-	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(response.Body)
-	if err != nil {
-		return answer{}, fmt.Errorf("read the answer: %w", err)
-	}
-	return answer{status: response.StatusCode, header: response.Header, trailer: response.Trailer, body: body}, nil
-}
-
-// exception reports the code of the ClickHouse exception an answer carries, in its header or,
-// for an answer ClickHouse did not buffer, in its trailer.
-func exception(got answer) (int, bool) {
-	text := got.header.Get("X-ClickHouse-Exception-Code")
-	if text == "" {
-		text = got.trailer.Get("X-ClickHouse-Exception-Code")
-	}
-	if text == "" {
-		return 0, false
-	}
-	code, _ := strconv.Atoi(text)
-	return code, true
-}
-
-func refuse(w http.ResponseWriter, err error, message string) {
-	var refused *telemetry.Error
-	if errors.As(err, &refused) {
-		w.Header().Set("X-ClickHouse-Exception-Code", strconv.Itoa(refused.Code))
-	}
-	http.Error(w, message, http.StatusInternalServerError)
-}
-
-// copyHeader copies every header of a message that is the message's own, which are all but the
-// hop-by-hop headers: the ones RFC 9110 names, the ones the message's own Connection header
-// names, and the ones that describe this connection's body.
-func copyHeader(to, from http.Header) {
-	drop := map[string]bool{
-		"Connection": true, "Keep-Alive": true, "Proxy-Authenticate": true,
-		"Proxy-Authorization": true, "Proxy-Connection": true, "Te": true, "Trailer": true,
-		"Transfer-Encoding": true, "Upgrade": true, "Content-Length": true, "Accept-Encoding": true,
-	}
-	for _, value := range from.Values("Connection") {
-		for _, named := range strings.Split(value, ",") {
-			if named = strings.TrimSpace(named); named != "" {
-				drop[http.CanonicalHeaderKey(named)] = true
-			}
-		}
-	}
-	for key, values := range from {
-		if !drop[http.CanonicalHeaderKey(key)] {
-			to[key] = values
 		}
 	}
 }
