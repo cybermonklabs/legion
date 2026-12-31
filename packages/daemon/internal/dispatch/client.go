@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -509,7 +510,8 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 func (c *HTTPClient) EachEventBetween(ctx context.Context, key string, after, upTo int64, visit func(seq int64, event json.RawMessage) (bool, error)) error {
 	for read := 0; upTo < 1 || after < upTo; {
 		query := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(eventPageLimit)}}
-		if upTo > 0 {
+		// Dispatch keeps a sequence in a 32-bit column and refuses a before past it; no event is past that.
+		if upTo > 0 && upTo < math.MaxInt32 {
 			query.Set("before", strconv.FormatInt(upTo+1, 10))
 		}
 		events, err := issueEvents[json.RawMessage](ctx, c, c.httpClient, key, query)
