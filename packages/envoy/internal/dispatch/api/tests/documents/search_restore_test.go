@@ -63,7 +63,7 @@ func openWithout(lacks []int) func(*testing.T) *store.Store {
 				later = append(later, migration.Version)
 			}
 		}
-		if _, err := earlier.MigrateVersions(t.Context(), nil, later); err != nil {
+		if _, err := storetest.MigrateVersions(t.Context(), earlier, later); err != nil {
 			t.Fatalf("apply every migration above %d but %v: %v", lacks[0], lacks, err)
 		}
 		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
