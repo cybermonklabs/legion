@@ -59,6 +59,9 @@ func (a *NatsTopologyArgs) validate(args *NatsServiceArgs, storeGb int) error {
 	if a.SeedSecretArn != nil && args.Authorization.Callout != nil && args.Authorization.StreamsOperatorMade {
 		return core.InputErrorf("topology.seedSecretArn", "topology.seedSecretArn signs the job in as a static user, and beside authorization.callout with authorization.streamsOperatorMade a static user creates no stream: use topology.natsAudience with topology.taskRoleArn, which sign it in through the auth service as the topology service")
 	}
+	if a.SeedSecretArn != nil && args.Authorization.HeldRender {
+		return core.InputErrorf("topology.seedSecretArn", "authorization.heldRender removes the static topology user's JetStream access. Use topology.natsAudience with topology.taskRoleArn to sign the job in through the authorization callout")
+	}
 	if a.NatsAudience == "" && a.TaskRoleArn != nil {
 		return core.InputErrorf("topology.taskRoleArn", "topology.taskRoleArn is used only with topology.natsAudience")
 	}

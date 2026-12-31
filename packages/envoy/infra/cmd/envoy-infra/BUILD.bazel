@@ -20,10 +20,10 @@ go_library(
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
         "//packages/envoy/infra/waitingmetrics",
+        "//packages/envoy/internal/redact",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_config//:config",
         "@com_github_aws_aws_sdk_go_v2_service_sts//:sts",
-        "@com_github_aws_aws_sdk_go_v2_service_sts//types",
         "@com_github_aws_smithy_go//:smithy-go",
     ],
 )

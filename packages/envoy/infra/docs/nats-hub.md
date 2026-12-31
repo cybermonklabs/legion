@@ -313,6 +313,8 @@ for it. On a hub with no auth callout it is a `permissions` user whose rules are
 `natsgrant.Topology()`, from a seed only the provisioning Job holds: the grant makes and updates
 the declared streams and their declared consumers by name, and a create or update carries a
 configuration of its holder's choosing.
+On AWS, `authorization.heldRender` removes a static topology user's JetStream access.
+For a topology job on a held hub, configure `authorization.callout` and use `topology.natsAudience` with `topology.taskRoleArn`.
 
 `ListenerPermissions`, and through it `ListenerHostPermissions`, `WebhookListenerHostPermissions`,
 `EdgePermissions`, `HostPermissions` and `DispatchPermissions`, holds the notification stream's

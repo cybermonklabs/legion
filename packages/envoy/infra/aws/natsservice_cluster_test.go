@@ -386,3 +386,45 @@ func TestNatsServiceRefusesAStaticTopologySeedBesideOperatorMadeStreams(t *testi
 	require.NoError(t, withCallout(true, role).Validate(), "the remedy the refusal names")
 	require.NoError(t, withCallout(false, seed).Validate(), "a static seed beside a callout that leaves stream creation to static users")
 }
+
+func TestNatsServiceRefusesAStaticTopologySeedOnHeldRender(t *testing.T) {
+	store, size := boundedTopologyStore(t)
+	withStaticSeed := func(held bool) *envoyaws.NatsServiceArgs {
+		args := topologyNatsArgs(store, (2*size)>>30+1, envoyaws.NatsTopologyArgs{
+			SeedSecretArn: pulumi.String(topologySeedArn),
+		})
+		args.Authorization = &envoyaws.AuthorizationArgs{
+			HeldRender: held,
+			Users: []envoyaws.UserArgs{{
+				Name:      "example-topology",
+				NKey:      "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG",
+				HasSeed:   true,
+				Publish:   &envoynats.RulesArgs{Allow: []string{"$JS.API.STREAM.CREATE." + store}},
+				Subscribe: &envoynats.RulesArgs{Allow: []string{"_INBOX_envoy._topology.>"}},
+			}},
+		}
+		return args
+	}
+	t.Run("release_static_seed", func(t *testing.T) {
+		require.NoError(t, withStaticSeed(false).Validate())
+	})
+	t.Run("held_static_seed", func(t *testing.T) {
+		err := withStaticSeed(true).Validate()
+		requireInputError(t, err, "topology.seedSecretArn")
+		require.ErrorContains(t, err, "authorization.heldRender")
+		require.ErrorContains(t, err, "topology.natsAudience with topology.taskRoleArn")
+	})
+	t.Run("held_role_token", func(t *testing.T) {
+		args := topologyNatsArgs(store, (2*size)>>30+1, envoyaws.NatsTopologyArgs{
+			NatsAudience: "fixture-topology",
+			TaskRoleArn:  pulumi.String("arn:aws:iam::000000000000:role/example-topology"),
+		})
+		args.Authorization = &envoyaws.AuthorizationArgs{
+			Users:               []envoyaws.UserArgs{authServiceUser()},
+			Callout:             &envoynats.AuthCalloutArgs{Issuer: calloutIssuer, XKey: calloutXKey, ServiceUser: "example-auth"},
+			HeldRender:          true,
+			StreamsOperatorMade: true,
+		}
+		require.NoError(t, args.Validate())
+	})
+}

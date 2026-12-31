@@ -8,10 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/aws/rendering"
+	envoynats "github.com/sjawhar/envoy/infra/nats"
 )
 
 // keyTypes lists the keys of the struct type t as the struct tag named tag spells them, and the
@@ -122,6 +124,178 @@ func TestTheAuthorizationFileTakesTheKeysOfAwsAuthorization(t *testing.T) {
 			"users.machineID: in the file, not in the schema",
 		}, keyDifferences("users.", reflect.TypeFor[envoyaws.UserArgs](), reflect.TypeFor[user]()))
 	})
+}
+
+func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testing.T) {
+	t.Parallel()
+	const (
+		configHeader = "Authorization rendering fixture."
+		configPath   = "/tmp/nats-server.conf"
+		member       = `{"name":"example-bus","primary":true}`
+		authUser     = `{"name":"fixture-auth","nkey":"UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4",
+			"hasSeed":true,"publish":{"allow":["$SYS._INBOX.>"]},"subscribe":{"allow":["$SYS.REQ.USER.AUTH"]}}`
+		callout = `"callout":{"issuer":"AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
+			"xkey":"XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL","serviceUser":"fixture-auth"}`
+		protected = `"protectedConsumers":{"projects":["INFRA"],"listenerMachineIds":["fixture-hooks-machine","fixture-dispatch-machine"]}`
+	)
+	authService := envoyaws.UserArgs{
+		Name: "fixture-auth", NKey: "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", HasSeed: true,
+		Publish:   &envoynats.RulesArgs{Allow: []string{"$SYS._INBOX.>"}},
+		Subscribe: &envoynats.RulesArgs{Allow: []string{"$SYS.REQ.USER.AUTH"}},
+	}
+	calloutArgs := &envoynats.AuthCalloutArgs{
+		Issuer:      "AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
+		XKey:        "XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL",
+		ServiceUser: "fixture-auth",
+	}
+	protectedArgs := &envoyaws.ProtectedConsumersArgs{
+		Projects:           []string{"INFRA"},
+		ListenerMachineIDs: []string{"fixture-hooks-machine", "fixture-dispatch-machine"},
+	}
+	type renderedField struct {
+		input, fragment string
+	}
+	for _, row := range []struct {
+		name, file    string
+		authorization envoyaws.AuthorizationArgs
+		contains      []renderedField
+		excludes      []string
+	}{
+		{
+			name: "static-grants",
+			file: `{
+				"users":[
+					` + authUser + `,
+					{"name":"fixture-fallback","nkey":"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD",
+						"publish":{"allow":["envoy.fixture.request.>","$JS.API.STREAM.CREATE.FIXTURE"],"deny":["envoy.fixture.request.private"]},
+						"subscribe":{"allow":["envoy.fixture.reply.>"],"deny":["envoy.fixture.reply.private"]}},
+					{"name":"fixture-host","nkey":"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO","machineId":"fixture-host-machine"},
+					{"name":"fixture-hooks","nkey":"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG","listenerMachineId":"fixture-hooks-machine","githubWebhook":true},
+					{"name":"fixture-dispatch","nkey":"UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ","dispatchMachineId":"fixture-dispatch-machine"},
+					{"name":"fixture-clickhouse","nkey":"UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV","clickHouse":true},
+					{"name":"fixture-pending","hasSeed":true}
+				],
+				"noAuthUser":"fixture-fallback",
+				"streamsOperatorMade":true,
+				"staticPublishDeny":["envoy.fixture.request.paused"],
+				` + callout + `,
+				` + protected + `
+			}`,
+			authorization: envoyaws.AuthorizationArgs{
+				Users: []envoyaws.UserArgs{
+					authService,
+					{
+						Name: "fixture-fallback", NKey: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD",
+						Publish: &envoynats.RulesArgs{
+							Allow: []string{"envoy.fixture.request.>", "$JS.API.STREAM.CREATE.FIXTURE"},
+							Deny:  []string{"envoy.fixture.request.private"},
+						},
+						Subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.fixture.reply.>"}, Deny: []string{"envoy.fixture.reply.private"}},
+					},
+					{Name: "fixture-host", NKey: "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", MachineID: pulumi.StringRef("fixture-host-machine")},
+					{Name: "fixture-hooks", NKey: "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG", ListenerMachineID: pulumi.StringRef("fixture-hooks-machine"), GitHubWebhook: true},
+					{Name: "fixture-dispatch", NKey: "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", DispatchMachineID: pulumi.StringRef("fixture-dispatch-machine")},
+					{Name: "fixture-clickhouse", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", ClickHouse: true},
+					{Name: "fixture-pending", HasSeed: true},
+				},
+				NoAuthUser:          "fixture-fallback",
+				Callout:             calloutArgs,
+				ProtectedConsumers:  protectedArgs,
+				StreamsOperatorMade: true,
+				StaticPublishDeny:   []string{"envoy.fixture.request.paused"},
+			},
+			contains: []renderedField{
+				{"noAuthUser", `no_auth_user: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD"`},
+				{"staticPublishDeny", `"publish": {"allow": ["envoy.fixture.request.>"], "deny": ["envoy.fixture.request.private", "envoy.fixture.request.paused"]}`},
+				{"users[].subscribe", `"subscribe": {"allow": ["envoy.fixture.reply.>"], "deny": ["envoy.fixture.reply.private"]}`},
+				{"users[].githubWebhook", `"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"`},
+			},
+			excludes: []string{`$JS.API.STREAM.CREATE.FIXTURE`, "fixture-pending", "envoy-login-level"},
+		},
+		{
+			name: "private-held-render",
+			file: `{
+				"users":[` + authUser + `,
+					{"name":"fixture-daemon","nkey":"UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF","daemon":true}],
+				"privateProjects":true,
+				"privateProjectsDaemon":"fixture-daemon",
+				"heldRender":true,
+				"loginLevel":0,
+				` + callout + `,
+				` + protected + `
+			}`,
+			authorization: envoyaws.AuthorizationArgs{
+				Users: []envoyaws.UserArgs{
+					authService,
+					{Name: "fixture-daemon", NKey: "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF", Daemon: true},
+				},
+				Callout:               calloutArgs,
+				PrivateProjects:       true,
+				PrivateProjectsDaemon: "fixture-daemon",
+				ProtectedConsumers:    protectedArgs,
+				HeldRender:            true,
+				LoginLevel:            pulumi.IntRef(0),
+			},
+			contains: []renderedField{
+				{"privateProjects", `"envoy-private-projects"`},
+				{"heldRender", `"_ENVOY_HELD.none"`},
+				{"loginLevel", `"envoy-login-level": "0"`},
+			},
+		},
+		{
+			name: "account-layout",
+			file: `{
+				"users":[` + authUser + `],
+				"privateProjects":true,
+				"accountLayout":"first-hold",
+				"accountLayoutEdgeMachines":["fixture-edge"],
+				"loginLevel":1,
+				` + callout + `
+			}`,
+			authorization: envoyaws.AuthorizationArgs{
+				Users:                     []envoyaws.UserArgs{authService},
+				Callout:                   calloutArgs,
+				PrivateProjects:           true,
+				AccountLayout:             "first-hold",
+				AccountLayoutEdgeMachines: []string{"fixture-edge"},
+				LoginLevel:                pulumi.IntRef(1),
+			},
+			contains: []renderedField{
+				{"accountLayout", `"envoy-layout-first-hold"`},
+				{"accountLayoutEdgeMachines", `"_INBOX_envoy_edge_fixture-edge.>"`},
+				{"loginLevel", `"envoy-login-level": "1"`},
+			},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			want, stderr, code := run("nats-start-script", "--authorization-file", writeFile(t, row.file),
+				"--config-header", configHeader, "--config-path", configPath, "--member-config", writeFile(t, member))
+			require.Equal(t, 0, code, "standalone renderer rejected the fixture: %s", stderr)
+			require.Empty(t, stderr)
+
+			in := natsArgs()
+			in.Authorization = &row.authorization
+			in.ConfigHeader, in.ServerArgs, in.ConfigPath = []string{configHeader}, nil, pulumi.StringRef(configPath)
+			m := registered(t, func(ctx *pulumi.Context, opts pulumi.ResourceOption) error {
+				_, err := envoyaws.NewNatsService(ctx, "example-nats", in, opts)
+				return err
+			})
+			command, ok := container(t, m, "nats")["command"].([]any)
+			require.True(t, ok, "the task definition carries a command array")
+			require.Len(t, command, 1)
+			got, ok := command[0].(string)
+			require.True(t, ok, "the task definition carries a startup script")
+			for _, field := range row.contains {
+				require.True(t, strings.Contains(want, field.fragment), "%s: standalone script is missing %q", field.input, field.fragment)
+				require.True(t, strings.Contains(got, field.fragment), "%s: Pulumi script is missing %q", field.input, field.fragment)
+			}
+			for _, mark := range row.excludes {
+				require.False(t, strings.Contains(want, mark), "authorization file script includes %q", mark)
+				require.False(t, strings.Contains(got, mark), "Pulumi script includes %q", mark)
+			}
+			require.Equal(t, want, got, "Pulumi registered a different NATS startup script from the standalone renderer")
+		})
+	}
 }
 
 func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
