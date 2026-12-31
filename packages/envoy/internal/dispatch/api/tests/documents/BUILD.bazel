@@ -124,6 +124,8 @@ go_test(
         "edit_read_back_test.go",
         "edit_refusals_both_versions_test.go",
         "edit_schema_install_test.go",
+        "edit_time_control_hooks_test.go",
+        "edit_time_hooks_test.go",
         "edit_time_measure_hooks_test.go",
         "edit_time_rig_hooks_test.go",
         "edit_time_rows_hooks_test.go",
