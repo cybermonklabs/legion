@@ -107,6 +107,7 @@ Its old tree's cleanup does not wait on a claim of it that runs nothing;
 each of its claims is re-pointed to its new tree before its first start there, and binds that tree's epoch;
 and its root launch takes over the Sandbox its old tree left, or the one the cleanup or the sweep already relabelled for it:
 when no claim of the issue still runs outside the new tree, the launch relabels the Sandbox and keeps its pod and the work on its disk (`ensureSandbox`, `internal/runtime/sandbox/relaunch.go`), and the roles resume from the session table; a launch that finds no Sandbox makes one, with a new pod and a disk of its own.
+While such a claim still runs, the launch is refused with `ErrPreviousTreeInUse` at its read of the issue's home (`sandboxHome`), before it touches the Sandbox, so a claim that stops while the launch runs cannot make the launch suspend the pod.
 A launch that still names the old tree does not take the Sandbox, whatever tree the Sandbox's label names, and takes no warm pod: before it adopts a warm pod or reuses, makes or relabels the Sandbox, it reads the issue's home, and a home other than the tree it names refuses it (`refuseLeftTree` and `launchOfLeftTree`, `relaunch.go`, and `adoptGuest`, `warmpool.go`).
 The relabel reads the home again in its one snapshot and refuses the same way, so a move that commits while the launch reads the Sandbox does not let it relabel the Sandbox for the tree the issue left; a move that commits after that read gives the same end as a move just after the launch.
 A move that commits after the launch adopted a warm pod refuses it at the launch's next read of the home, and the launch, which still holds the warm pod's turn, labels the pod with the tree the issue is in, where the issue's next launch takes it and that tree's cleanup or the orphan sweep ends it, or deletes the pod where the issue is in no tree or the label is refused (`settleRefusedAdoption`, `warmpool.go`), so no warm pod keeps an issue label without a tree label.
@@ -128,14 +129,14 @@ a turn that ends within the linger ends on its own, and one still running at the
 Once the old root no longer lingers (it was reopened, say), there is no close left to wait for, and the stop falls back to the stop timeout (`worker_stop_timeout_seconds`) from then (`carriedStopDeadline`):
 a role still in a turn is stopped that long after, losing only the tool call in flight.
 Either way the claim keeps the issue's branch and its session, which the new tree's start resumes: a phase worker's with its phase's resume task, and the issue's own architect's, now its root's, with the task the start of a carried root gives it;
-the workspace is provisioned again from that branch in the new pod.
+where the launch keeps the Sandbox (above), the workspace and its unpushed work stay in the same pod; only a launch that finds no Sandbox provisions the workspace again from that branch, in a new pod.
 A turn that hangs inside the linger is the operator's to stop sooner:
 `legion claims stop` ends it at once, losing that turn, with the claim already re-pointed to the new tree, and `legion claims retry` relaunches its session there.
-A Sandbox the old tree left `Running`, none of whose claims runs any more, is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out;
+A Sandbox the old tree left `Running` whose home is the launch's tree, none of whose claims runs any more, is relabelled and keeps its pod (above); one whose issue has no home is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out;
 while a claim of the old tree still runs, the launch is refused, naming it.
 A worker of a Dispatch task then waits, charging nothing, and the daemon tries it again at its next paced read of the issue (`deferBehindPreviousTree`, `internal/daemon/task_launch.go`).
 That holds whether the new tree's start or the old tree's cleanup comes first:
-a cleanup that reaches the issue first deletes its Sandbox, and the new tree's first launch makes one (above), while the orphan sweep keeps a Sandbox whose home is the tree it is labelled with.
+a cleanup that reaches the issue first relabels its Sandbox for the issue's tree and keeps its pod, or leaves it as it is while a claim of the issue still runs outside that tree (above), and the orphan sweep keeps a Sandbox whose home is the tree it is labelled with.
 A Sandbox labelled with its issue's own key while no tree of that key is live has no old tree to wait for.
 An earlier release labelled the Sandbox of a child that way when it started the child's worker for a Dispatch task.
 A launch of the tree that is the Sandbox's home then changes the label alone, and so does the orphan sweep where that tree is live, so the pod, the turns in it and its unpushed work stay.

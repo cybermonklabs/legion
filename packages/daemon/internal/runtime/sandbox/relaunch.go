@@ -1278,7 +1278,14 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if home != "" && home != l.spec.Tree {
 				return nil, r.launchOfLeftTree(ctx, l, home)
 			}
-			endsPod := s.mode() != modeSuspended && (home != l.spec.Tree || held != "")
+			// A role of the issue that still runs in the tree on the label holds the Sandbox: the launch waits, and
+			// a later read relabels it and keeps its pod once that role has stopped. Only a Sandbox with no home
+			// ends its pod here.
+			if home == l.spec.Tree && held != "" && s.mode() != modeSuspended {
+				return nil, fmt.Errorf("%w: sandbox %s, made for tree %s, does not fit this launch of tree %s and still runs roles (%s); it is relabelled once they stop",
+					runtime.ErrPreviousTreeInUse, l.name, s.Labels[labelTree], tree, held)
+			}
+			endsPod := s.mode() != modeSuspended && home != l.spec.Tree
 			if endsPod {
 				if l.spec.WaitForPodRound {
 					pod, err := r.pinnedIssuePod(ctx, s)
