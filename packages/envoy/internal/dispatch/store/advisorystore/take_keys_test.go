@@ -362,7 +362,6 @@ func TestTwoKeysThatShareANumberAreBothAnswered(t *testing.T) {
 // lock comes first. Once the hold ends, each wait lists and is granted its keys in that order.
 func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 	t.Parallel()
-	pool := testPool(t, false)
 	for _, c := range []struct {
 		name  string
 		keys  func(r timerTest, holder pgx.Tx) ([]TakeKey, []Mode, []waiterLock)
@@ -400,7 +399,7 @@ func TestAKeyWaitLocksInTheOrderOfItsNumbers(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			r := timerTest{t: t, ctx: testwait.Context(t), pool: pool}
+			r := timerTest{t: t, ctx: testwait.Context(t), pool: testPool(t, false)}
 			holder, waiter := r.tx(), r.tx()
 			keys, modes, waiting := c.keys(r, holder)
 			answer := make(chan *KeyAnswer, 1)
