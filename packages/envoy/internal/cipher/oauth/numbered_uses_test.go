@@ -39,6 +39,7 @@ type usesHTTP struct {
 	arrived chan struct{}
 	server  *httptest.Server
 	account string
+	held    *ciphertoken.AccountToken
 }
 
 func newUsesHTTP(t *testing.T) *usesHTTP {
@@ -119,9 +120,8 @@ func (h *usesHTTP) settings(t *testing.T) *oauth.UseSettings {
 	if err := os.WriteFile(h.account, []byte("test-account\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", h.account)
-	account.TTL = 0
-	return &oauth.UseSettings{URL: h.server.URL, Account: account, HTTP: h.server.Client(), Metrics: metrics.New()}
+	h.held = ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", h.account)
+	return &oauth.UseSettings{URL: h.server.URL, Account: h.held, HTTP: h.server.Client(), Metrics: metrics.New()}
 }
 
 func usesFixture(t *testing.T, h *usesHTTP) *exchangeFixture {
@@ -231,6 +231,7 @@ func TestADispatchThatRefusesTheBrokersAccountIsAMissingYes(t *testing.T) {
 			if err := os.Remove(h.account); err != nil {
 				t.Fatal(err)
 			}
+			h.held.Forget()
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
