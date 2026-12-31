@@ -709,6 +709,18 @@ send_to() {
     printf unreachable
 }
 
+trace_clock() {
+  printf 'callout-clock %s %s\n' "$EPOCHREALTIME" "$*"
+}
+trace_ack() {
+  local label=$1 session=$2 step=$3 listed
+  trace_clock "ack-observed $step $label"
+  if listed=$(hub_connections "$session"); then
+    printf 'callout-connection %s %s %s\n' "$step" "$label" \
+      "$(jq -c 'map({cid, start})' <<<"$listed")"
+  fi
+}
+
 message_each() {
   local step=$1 label session marker code floor sequence acked
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
@@ -717,9 +729,15 @@ message_each() {
     marker="nats-callout-sessions $step $label $run"
     floor=$(delivered_through "$session")
     code=$(send_to "$session" "$marker" "$step-$label-send")
+    if [ "$step" = receives-after-hub-restart ]; then
+      trace_clock "send-returned $step $label $code"
+    fi
     acked=false
     if [[ $code == 2* ]] && wait_for 45 acked_past "$session" "$floor" >/dev/null; then
       acked=true
+      if [ "$step" = receives-after-hub-restart ]; then
+        trace_ack "$label" "$session" "$step"
+      fi
     fi
     look_at_dial "$label" "$session" "$step"
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
@@ -749,13 +767,16 @@ restart() {
   before=$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)
   reconnects=$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)
   # shellcheck disable=SC2153 # DEV_STACK_PID is the banner's, read above by name
+  trace_clock "restart-signal $what $before"
   kill "-$signal" "$DEV_STACK_PID"
   restarted() { [ "$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)" -gt "$before" ]; }
   wait_for 60 restarted || refuse "dev-stack.sh did not restart $what on SIG$signal; see $stack_log"
+  trace_clock "restart-observed $what $before"
   echo "   $(grep "^dev-stack: $what restarted " "$stack_log" | tail -n 1)"
   if [ "$what" = natsd ]; then
     reconnected() { [ "$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
     wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $stack_logs/listener.log"
+    trace_clock "listener-reconnect-observed $before"
   fi
 }
 
@@ -788,7 +809,9 @@ message_each_while_away() {
     codes[$label]=$(send_to "$session" "nats-callout-sessions $step $label $run" "$step-$label-send")
     away[$label]=$(hub_connections "$session") || away[$label]=unread
   done
+  trace_clock clients-resume-start
   signal_clients CONT || refuse "the children of a client's process could not be read, so a plugin may still stand"
+  trace_clock clients-resume-end
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     marker="nats-callout-sessions $step $label $run"
@@ -802,6 +825,7 @@ message_each_while_away() {
     elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
       failed "$step ($label)" "s-$session acked nothing past stream sequence ${floors[$label]} within 60 s of the session's return"
     else
+      trace_ack "$label" "$session" "$step"
       look_at_dial "$label" "$session" "$step"
       times_received "$label" "$marker"
       if [ "$times" = 1 ]; then

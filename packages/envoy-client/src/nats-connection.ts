@@ -163,6 +163,10 @@ export function brokerRedialDelays(
   let admissions = credential.admissions().count;
   return () => {
     const at = now();
+    const trace = (event: string, answer: number): number => {
+      console.error(`callout-redial ${JSON.stringify({ event, at, dialedAt, dueAt, waits, admissions, answer })}`);
+      return answer;
+    };
     if (at - lastCall > BROKER_REDIAL_OUTAGE_GAP_MS) {
       dueAt = Number.NEGATIVE_INFINITY;
       waits = 0;
@@ -184,16 +188,16 @@ export function brokerRedialDelays(
       dueAt = dialedAt + brokerRedialWaitMs(waits, random);
     }
     if (at < dueAt - DUE_SLACK_MS) {
-      if (trade === undefined) return dueAt - dialedAt;
+      if (trade === undefined) return trace("file-wait", dueAt - dialedAt);
       const renewal = session === dialedSession;
       if (unpresented === undefined || unpresented === rushed || (rushedInWait && renewal)) {
-        return Math.min(dueAt, at + pollMs) - dialedAt;
+        return trace("broker-wait", Math.min(dueAt, at + pollMs) - dialedAt);
       }
       rushed = unpresented;
       rushedInWait = true;
       dialedSession = session;
       dialedAt = at;
-      return 0;
+      return trace("new-token-dial", 0);
     }
     if (unpresented !== undefined) rushed = unpresented;
     dialedSession = session;
@@ -201,7 +205,7 @@ export function brokerRedialDelays(
     waits = nextBrokerRedialWait(waits, credential.listDiffers() !== undefined);
     dialedAt = at;
     dueAt = at + brokerRedialWaitMs(waits, random);
-    return 0;
+    return trace("scheduled-dial", 0);
   };
 }
 
