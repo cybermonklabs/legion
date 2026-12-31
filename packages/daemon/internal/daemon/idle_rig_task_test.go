@@ -487,7 +487,7 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 }
 
 func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
-	result, cancel := req.URL.Query().Get("result"), req.URL.Query().Get("cancel") == "true"
+	result := req.URL.Query().Get("result")
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	rows := w.launches[issue+"/"+attempt]
@@ -515,7 +515,7 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 		w.answer(rw, req, report.Retirement{Result: row.EndResult})
 		return
 	}
-	if receipt, standing := w.rig.board.standingReport(issue, attempt); standing && !cancel && receipt.Launch == number {
+	if receipt, standing := w.rig.board.standingReport(issue, attempt); standing && receipt.Launch == number {
 		w.answer(rw, req, report.Retirement{Receipt: &receipt})
 		return
 	}
