@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  On the Inbox and on an issue's Threads tab, the letters typed at once after `Enter` on an open
+  question, or after the digit that picks **Other**, go into that question's answer box, also while
+  the box is not drawn yet: while the question's read or its decision's document is still loading.
+  Before, they were the page's keys. Now the letters wait as they do after `r`, nothing is sent,
+  and the letters go into no other question's box. If the reader moves away or presses `Escape` before the box is
+  drawn, the box does not take the caret later; letters the waiting field already showed stay in
+  that question's answer draft.
+time: 2026-12-31T22:35:17Z
+custom:
+  Issue: INFRA-9221
