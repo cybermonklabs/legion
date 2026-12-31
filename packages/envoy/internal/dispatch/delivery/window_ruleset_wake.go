@@ -73,6 +73,14 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 		source.wakes, mergewindow.RulesetWakeFenceID); err != nil {
 		return err
 	}
+	// The wake is an event of the window's decision journal: one entry for each repository it wakes,
+	// keyed by the delivery's GUID. writeWindowEvent writes no second entry of a GUID, so a
+	// redelivery that runs the wake again, its applied_deliveries row gone, journals nothing more.
+	for _, repo := range source.wakes {
+		if err := writeWindowEvent(ctx, tx, repo, windowEvent{kind: "ruleset_changed", id: source.delivery}); err != nil {
+			return err
+		}
+	}
 	_, err := tx.Exec(ctx, `update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
 		source.wakes)
 	return err
