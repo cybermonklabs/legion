@@ -899,7 +899,8 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
-			exec(deliveredPosts, other, added, from, "another-agent", true)
+			apitest.RunCutBulk(t, database, "write the posts of another agent", unindexedWrites([]string{"comments", "messages"},
+				apitest.CutBulkStatement{Text: deliveredPosts, Arguments: []any{other, added, from, "another-agent", true}}))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
@@ -973,9 +974,10 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	targets := slices.Sorted(maps.Keys(want))
 	apitest.RequireNoMoreWork(t, targets, group/2, func(target string) apitest.RowsRead { return read(target, "events") }, func() {
 		t.Helper()
-		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
-		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
+		apitest.RunCutBulk(t, database, "write the asks of another agent", unindexedWrites([]string{"asks"},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["BUSY"], group, since.Add(time.Hour), "another-agent", true}},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["OTHER"], group, since.Add(time.Hour), "another-agent", true}},
+			apitest.CutBulkStatement{Text: askedQuestions, Arguments: []any{issues["OTHER"], group, since.Add(time.Hour), "another-agent", false}}))
 		analyze("asks, events, issues, projects, people")
 	})
 	newest := 1
@@ -1024,6 +1026,43 @@ const askedOnEachIssue = `
 		jsonb_build_object('id', id, 'issue_key', key, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at, 'state', 'open'),
 		false, at, at
 	from ask`
+
+// unindexedWriteTriggers are the AFTER triggers of asks, comments and messages that only queue a
+// new row for search (search_items_queue, search_term_queue), name it as an owner of meaning
+// vectors (meaning_vectors_owner_changed) or add it to its readers' threads (user_threads). No
+// read of the tests that lengthen through unindexedWrites scans any of those tables, nor what the
+// search and meaning workers build from the queues: the relations of their read plans are
+// access_group_members, artifacts, asks, comments, events, issues, people, project_access, projects
+// and session_projects_filled (the open asks); artifact_deletions, artifact_retirements,
+// artifact_version_forms, artifact_versions, artifacts, asks, document_block_texts,
+// document_indexed_versions, events, issues and people (a document's text); and artifacts, asks,
+// comment_deliveries, comment_mentions, comments, events, graph_nodes, issues,
+// message_deliveries, messages, people, post_body_history, projects and schema_migrations (comments
+// and answers). The rows these reads scan are so the same with these triggers off. Every other
+// trigger stays on: the BEFORE triggers, the owed refs and item blocks, the scope marks and the
+// watermarks keep what a read does scan.
+var unindexedWriteTriggers = map[string][]string{
+	"asks":     {"asks_search_items_queue", "asks_search_term_queue", "meaning_vectors_ask_insert", "user_threads_ask"},
+	"comments": {"comments_search_items_queue", "comments_search_term_queue", "meaning_vectors_comment_insert", "user_threads_comment"},
+	"messages": {"messages_search_items_queue", "messages_search_term_queue", "meaning_vectors_message_insert", "user_threads_message"},
+}
+
+// unindexedWrites runs writes, a lengthen's rows that no read is built from, between turning
+// unindexedWriteTriggers off for tables and on again, in RunCutBulk's one transaction.
+func unindexedWrites(tables []string, writes ...apitest.CutBulkStatement) []apitest.CutBulkStatement {
+	toggle := func(how string) []apitest.CutBulkStatement {
+		var statements []apitest.CutBulkStatement
+		for _, table := range tables {
+			var clauses []string
+			for _, trigger := range unindexedWriteTriggers[table] {
+				clauses = append(clauses, how+" trigger "+trigger)
+			}
+			statements = append(statements, apitest.CutBulkStatement{Text: "alter table " + table + " " + strings.Join(clauses, ", ")})
+		}
+		return statements
+	}
+	return slices.Concat(toggle("disable"), writes, toggle("enable"))
+}
 
 // TestACopiedAskAtACutNamesItsSource: the text at a cut of a document that copies an ask block from
 // another document of its issue, or of its project where neither is on an issue, names the ask it
@@ -1111,8 +1150,8 @@ func TestADocumentsTextAtACutBuildsNoAskOfAnotherIssue(t *testing.T) {
 				[]apitest.CutBulkStatement{
 					{Text: `alter table artifacts enable always trigger artifacts_scope_marks`, Arguments: nil},
 					{Text: `select issue_resolved_recompute(` + keys + `, false)`, Arguments: nil},
-					{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}},
-				}))
+				},
+				unindexedWrites([]string{"asks"}, apitest.CutBulkStatement{Text: askedOnEachIssue, Arguments: []any{"OTHER", from}})))
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
