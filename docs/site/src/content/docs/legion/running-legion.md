@@ -1233,9 +1233,13 @@ What each part is for:
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
-  Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
+  Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, with an `expirationSeconds` of 3600, and list
   the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
   `daemon/-/-` with `scoped_nats_intake: true`.
+  The kubelet replaces a token when 80 percent of its life is over, so a token that lives
+  less than 50 minutes is replaced with less than 10 minutes left, and the daemon waits for the later one.
+  The shorter a token lives, the longer that wait, and a hub that draws the length of each login
+  can then end one before the later token comes.
   A scoped daemon reads public Dispatch events, the shared wake and the notices Envoy stores for it.
   It reads private intake only for its account's exchange projects.
   The scoped grant lets the daemon delete neither reader of its own project's wakes,
