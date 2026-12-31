@@ -603,6 +603,9 @@ func currentOfName(suites map[string]actionsSuite, runs []projectedRun) (current
 	}
 	replaced := make([]bool, len(runs))
 	for oldID, old := range groups {
+		if !starts[oldID].told {
+			continue
+		}
 		for nextID := range groups {
 			if oldID == nextID || !starts[nextID].after(starts[oldID]) || !replaces(suites[nextID], suites[oldID]) {
 				continue
