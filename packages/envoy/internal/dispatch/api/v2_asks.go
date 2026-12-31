@@ -38,6 +38,10 @@ var (
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
+const followOfAnotherSession = "a credential holding the person scope for any session, though a token, unlike a browser's sign-in, " +
+	"is refused one a secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds " +
+	"no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN"
+
 func missingAskV2(id string) error { return askroutes.NoAsk(id) }
 
 func v2AskIDs() *core.IdRoute { return &core.IdRoute{Kind: "ask", NotFound: apicode.AskNotFound} }

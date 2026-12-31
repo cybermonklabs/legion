@@ -14,10 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Description: "Follow the comment thread a comment is in, so a person's later replies there reach the session: rejoin " +
 			"a thread it left, or hear one it never wrote in. {id} is any comment of the thread, its first or a reply. A " +
-			"session's own credential follows for itself, and a credential holding the person scope for any session, though a " +
-			"token, unlike a browser's sign-in, is refused one a secrets-broker token proved last for another person (403 " +
-			"ACTOR_SESSION_MISMATCH); a bearer that holds no person scope names its session in actor, and acting on another " +
-			"session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower as GET /api/v2/comments/{id}/followers lists it: a " +
+			"session's own credential follows for itself, and " + followOfAnotherSession + ". Answers 200 the follower as GET /api/v2/comments/{id}/followers lists it: a " +
 			"session that wrote in the thread and has not left it since follows it already, and its how stays writer. Following " +
 			"a thread the session already follows answers the same and writes nothing. 404 COMMENT_NOT_FOUND, once the " +
 			"follower rule admits the caller, for an id no comment has, or a comment of a project the caller cannot read, " +
