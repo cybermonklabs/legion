@@ -665,6 +665,14 @@ test("a turn that lost its stop path, and then its watch, is not said to end", a
   expect(heard()).toEqual([TURN_ENDED]);
 });
 
+test("the end of a turn that cannot be stopped is said when the session says that it is idle", async () => {
+  const unstoppable = { reason: "this session has no stop path", stoppable: false };
+  await liveView([said("Ready.", 1_000, 1), { ...running(2), ...unstoppable }]);
+  const heard = listen();
+  live({ ...outOfSight(3), ...unstoppable, idle: true });
+  expect(heard()).toEqual([TURN_ENDED]);
+});
+
 test("a turn that the view never saw end is said to have ended once another turn runs", async () => {
   await liveView([said("Ready.", 1_000, 1), running(2)]);
   const heard = listen();
