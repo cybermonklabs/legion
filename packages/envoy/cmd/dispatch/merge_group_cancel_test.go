@@ -311,7 +311,7 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	}).read
 	for _, name := range holdNames[1:] {
 		if slices.Contains(held, name) {
-			t.Errorf("the process holds %s without the primary App key, want neither delivery intake's hold: it holds %v", name, held)
+			t.Errorf("the process holds %s without the primary App key, want no delivery intake's hold: it holds %v", name, held)
 		}
 	}
 	var owner string
