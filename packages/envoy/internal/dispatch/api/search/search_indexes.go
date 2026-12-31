@@ -38,7 +38,6 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, log *slog.Logger,
 		switch {
 		case err == nil:
 			log.Info(searchIndexesBuiltLine, "built", len(results), "took", time.Since(started).String())
-			ClearSearchIndexFirstTries(ctx, log, database)
 			return
 		case ctx.Err() != nil:
 			return
@@ -62,7 +61,6 @@ func runSearchIndexBuildOn(ctx context.Context, c clock.Clock, log *slog.Logger,
 			log.Error(searchIndexReadyFailedLine, "error", err)
 		case ready:
 			log.Info(searchIndexesBuiltElsewhereLine, "took", time.Since(started).String())
-			ClearSearchIndexFirstTries(ctx, log, database)
 			return
 		}
 	}
