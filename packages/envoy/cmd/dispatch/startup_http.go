@@ -65,6 +65,7 @@ func (state *startupState) listenWhileStarting() {
 func processServer(handler http.Handler, observer *accesslog.Observer) *http.Server {
 	server := newHTTPServer(handler, time.Now, observer)
 	server.Handler = recordRequestStarts(server.Handler)
+	server.WriteTimeout = 20 * time.Second
 	return server
 }
 
