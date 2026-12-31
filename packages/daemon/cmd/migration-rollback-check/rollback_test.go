@@ -2351,6 +2351,9 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 		return
 	}
 	gitRepository(t, claimsReader, map[string]string{recordedProbe: probeSQL})
+	t.Setenv("TEST_TOTAL_SHARDS", "1000")
+	t.Setenv("TEST_SHARD_INDEX", "999")
+	t.Setenv("TEST_SHARD_STATUS_FILE", filepath.Join(t.TempDir(), "shard-status"))
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
