@@ -386,9 +386,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 
 // Refresh first applies each force push owed, when it starts, to one of its repositories
 // (markOwedBaseMoves), which needs no GitHub read, so the branch's saved file lists stop counting at
-// the next wake and no failed read keeps them in use. It waits at most two seconds for each such
-// repository's base lock, so a lock another session holds keeps no other repository from its
-// reads; a failure is logged and leaves the push owed. It then repairs stale mergeability across
+// the next wake and no failed read keeps them in use. It skips an owed branch whose row another
+// session holds, which stays owed, and waits at most two seconds for each such repository's base
+// lock, so a lock another session holds delays the other repositories by at most two seconds for
+// each wait; a failure is logged and leaves the push owed. It then repairs stale mergeability across
 // its repositories: at most windowMergeableReads candidates, the stalest of their last read and
 // last repair attempt first (readStaleMergeability). It then reads what events and issue links left
 // due between complete passes, in this order:
