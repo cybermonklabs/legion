@@ -630,12 +630,10 @@ def rc_switches(tree):
 
 
 class Tree:
-    """The working tree, or with a commit, the files git holds at it. A file of the working tree is
-    read once, so each check that one Tree serves judges the same text."""
+    """The working tree, or with a commit, the files git holds at it."""
 
     def __init__(self, commit=None):
         self.commit, self.name = commit, commit or "the tree"
-        self.texts = {}
         if commit and self.git("rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}") is None:
             raise ValueError(f"git holds no commit {commit}, the change base")
 
@@ -646,9 +644,7 @@ class Tree:
     def read(self, path):
         if self.commit:
             return self.git("show", f"{self.commit}:{path}")
-        if path not in self.texts:
-            self.texts[path] = Path(path).read_text() if Path(path).is_file() else None
-        return self.texts[path]
+        return Path(path).read_text() if Path(path).is_file() else None
 
     def paths(self):
         listing = (self.git("ls-tree", "-r", "--name-only", self.commit, "--", ".github/workflows")

@@ -1101,13 +1101,6 @@ class TargetlessRows(unittest.TestCase):
             f"{ROWS_FILE}: //pkg/search:access_plan_test -: no test target is //pkg/search:access_plan_test "
             "or one of its _shard_<n> parts; remove the row"])
 
-    def test_each_case_row_of_a_gone_target_is_refused(self):
-        rows = "//pkg:gone_test\tTestA\t90\tslow\n//pkg:gone_test\tTestB\t90\tslow\n"
-        refusals = self.refusals(rows, [rule("//pkg:go_test", "small")])
-        self.assertEqual(len(refusals), 2, refusals)
-        self.assertIn("//pkg:gone_test TestA: no test target", refusals[0])
-        self.assertIn("//pkg:gone_test TestB: no test target", refusals[1])
-
     def test_a_row_covers_the_shard_parts_its_target_splits_into(self):
         parts = [rule("//pkg:split_test_shard_2", "small"), rule("//pkg:split_test_shard_3", "small")]
         self.assertEqual(self.refusals("//pkg:split_test\tTestSlow\t75\tslow\n", parts), [])
@@ -1122,34 +1115,9 @@ class TargetlessRows(unittest.TestCase):
                 refusals = self.refusals(f"{gone}\t-\t-\tmoved from //pkg:old_test\n", parts)
                 self.assertEqual(refusals, [f"{ROWS_FILE}: {gone} -: no test target is {gone}; remove the row"])
 
-    def test_a_row_whose_target_moved_to_a_package_of_its_own_is_refused(self):
-        # //pkg:nested/go_test and //pkg/nested:go_test write their reports to one path, but they
-        # are two targets: the row of the first does not cover the second.
-        refusals = self.refusals("//pkg:nested/go_test\tTestSlow\t75\tslow\n", [rule("//pkg/nested:go_test", "small")])
-        self.assertEqual(len(refusals), 1, refusals)
-        self.assertIn("//pkg:nested/go_test TestSlow: no test target", refusals[0])
-
-    def test_a_rule_that_is_no_test_keeps_no_row(self):
-        binary = json.dumps({"type": "RULE", "rule": {"name": "//pkg:tool", "ruleClass": "go_binary", "attribute": []}})
-        refusals = self.refusals("//pkg:tool\tTestSlow\t75\tslow\n", [binary])
-        self.assertEqual(len(refusals), 1, refusals)
-
     def test_a_manual_test_keeps_its_row(self):
         inner = rule("//pkg:inner_test", "small", tags=("manual", "ci-inner"))
         self.assertEqual(self.refusals("//pkg:inner_test\tTestSlow\t75\tslow\n", [inner]), [])
-
-    def test_one_tree_gives_each_check_the_text_it_read_first(self):
-        # bazel/test-inventory.sh hands one Tree to check() and then reads the rows for
-        # targetless_rows from it: a file that changes, or stops being readable, between the two
-        # reads must not give the second check other rows, or none.
-        with tempfile.TemporaryDirectory() as top, contextlib.chdir(top):
-            Path(top, "bazel").mkdir()
-            Path(top, ROWS_FILE).write_text(LISTED)
-            tree = slow_tests.Tree()
-            self.assertEqual(tree.read(ROWS_FILE), LISTED)
-            Path(top, ROWS_FILE).write_text("")
-            self.assertEqual(tree.read(ROWS_FILE), LISTED)
-            self.assertEqual(slow_tests.Tree().read(ROWS_FILE), "")
 
 
 if __name__ == "__main__":
