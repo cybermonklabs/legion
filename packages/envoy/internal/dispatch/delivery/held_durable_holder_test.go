@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -93,6 +94,57 @@ func TestATokenWriteOfAnEarlierHoldLeavesTheStartALaterHoldOfTheSameDurableRecor
 				}
 			})
 		}
+	}
+}
+
+func TestATakeOverBindsWithOnlyOneLeaseConnectionAvailable(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	config := pool.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = 3, 0, 0
+	leases, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatalf("open a three-connection lease pool: %v", err)
+	}
+	t.Cleanup(leases.Close)
+	for range 2 {
+		spare, err := leases.Acquire(ctx)
+		if err != nil {
+			t.Fatalf("occupy a lease connection: %v", err)
+		}
+		defer spare.Release()
+	}
+	last, err := leases.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("open the remaining lease connection: %v", err)
+	}
+	last.Release()
+
+	logs := captureIntakeLogs(t)
+	client := intakeTestClient(t)
+	d := newHeldDurable(tuningFor(t), client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
+	d.fencedHold = true
+	t.Cleanup(func() { d.stop(testwait.Context(t)) })
+
+	attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	d.attempt(attempt)
+	if d.subject == "" {
+		t.Fatalf("takeover did not bind with two of three lease connections still occupied: %v", logs())
+	}
+	info := awaitPushBound(t, client, "", "the takeover's subscription never bound to the NATS push consumer")
+	if info.Config.DeliverSubject != d.subject {
+		t.Fatalf("NATS delivers on %q, want the takeover's subject %q", info.Config.DeliverSubject, d.subject)
+	}
+
+	hold := intakeHoldName(d.name)
+	var generation int64
+	if err := pool.QueryRow(ctx, `select generation from duty_lease_generations where name = $1`, hold).Scan(&generation); err != nil || generation != 1 {
+		t.Fatalf("read the first hold generation: got %d, %v; want 1", generation, err)
+	}
+	want := info.Config.DeliverSubject + " start=1"
+	if token, _, err := duty.HoldToken(ctx, pool, hold); err != nil || token != want {
+		t.Fatalf("read the bound hold token: got %q, %v; want %q", token, err, want)
 	}
 }
 
