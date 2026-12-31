@@ -1,10 +1,10 @@
 alter table codegraph_chains
     add column replacement_hold_until timestamptz,
-    add constraint codegraph_chains_test_replacement_hold check (test or replacement_hold_until is null);
+    add constraint codegraph_chains_test_replacement_hold check (test or replacement_hold_until is null) not valid;
 
 alter table codegraph_engines
     add column retirement_hold_until timestamptz,
-    add constraint codegraph_engines_test_retirement_hold check (test or retirement_hold_until is null);
+    add constraint codegraph_engines_test_retirement_hold check (test or retirement_hold_until is null) not valid;
 
 alter table codegraph_attempts add column job_create_started_at timestamptz;
 

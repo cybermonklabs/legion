@@ -76,6 +76,8 @@ create unique index codegraph_runs_open_work on codegraph_runs (test, work_key) 
 
 create table codegraph_attempts (
     run_id uuid not null references codegraph_runs (run_id),
+    -- attempt_number counts the Job attempts of one run, a handful at most.
+    -- squawk-ignore prefer-bigint-over-int
     attempt_number integer not null check (attempt_number > 0),
     job_name text not null unique,
     request jsonb not null,
