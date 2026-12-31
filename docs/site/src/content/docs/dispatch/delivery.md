@@ -56,6 +56,15 @@ works at: its own, or the one it inherits from the nearest issue above it that h
 own window and query. `pipeline` takes an optional `at` (RFC 3339), which names the day its seven
 days end on and the moment its failing jobs look back from; left out, it is now.
 
+While a project is private, and for a limited member at any time, a view leaves out what its reader
+may not see: a pull request that an issue of such a project holds or links, or that names one in its
+title or branch, with everything counted from it, and an unowned P0 of such a project. A priority that
+comes from such an issue stays without the issue's key. A session that the reader may not see is
+shown by its id, and a session group that holds one is left out; its other sessions stand under their
+own titles. The last error of the reconcile, which can name any issue, is given as
+`The last delivery reconcile failed.` to a reader who does not see every project. When a reader's
+access changes, the next answer of an open view follows it.
+
 A pull request's Parent agent is the first agent session that wrote it, shown by the session's
 title. A stored session group gives its sessions one Parent agent, `group:<id>`, and the timeline's
 `session_groups` lists every group with its name and sessions. No route writes a group.
