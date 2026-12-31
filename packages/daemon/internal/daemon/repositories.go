@@ -2115,9 +2115,20 @@ func (w *workflowRuntime) readUnrecordedRootApproval(ctx context.Context, issue 
 	if err != nil {
 		return issue, fmt.Errorf("read the stop history of %s before its admission: %w", issue.Key, err)
 	}
-	stop, resumedAt, err := intake.LastHandoverStop(history, issue.Seq)
+	historyThrough := issue.Seq
+	if len(history) > 0 {
+		latest, err := dispatch.EventSequence(history[len(history)-1])
+		if err != nil {
+			return issue, fmt.Errorf("read the latest issue event of %s before its admission: %w", issue.Key, err)
+		}
+		historyThrough = max(historyThrough, latest)
+	}
+	stop, resumedAt, err := intake.LastHandoverStop(history, historyThrough)
 	if err != nil {
 		return issue, fmt.Errorf("find the last stop of %s before its admission: %w", issue.Key, err)
+	}
+	if resumedAt > issue.Seq {
+		return issue, fmt.Errorf("Dispatch shows a Todo of %s at %d, after its admission read at %d", issue.Key, resumedAt, issue.Seq)
 	}
 	if resumedAt == 0 {
 		issue.UnrecordedStopSeq = stop
@@ -2143,9 +2154,12 @@ func (w *workflowRuntime) readUnrecordedRootApproval(ctx context.Context, issue 
 	}
 	through := current.Seq
 	if through == 0 {
-		through = resumedAt - 1
+		through = historyThrough
 	}
-	if through <= stop || through >= resumedAt {
+	if through > historyThrough {
+		return issue, fmt.Errorf("the current approval of %s is at %d, after its event log read through %d", issue.Key, through, historyThrough)
+	}
+	if through <= stop {
 		return issue, nil
 	}
 	review, _, err := intake.LatestArtifactReviewThrough(w.dispatchProject, issue.Key, issue.PrimaryArtifactID, history, through)

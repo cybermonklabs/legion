@@ -268,11 +268,13 @@ func TestFreshSpecApprovalLeavesTheRootParkedUntilThePersonsTodo(t *testing.T) {
 func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name        string
-		newerReview bool
-		newerStop   bool
+		name              string
+		newerReview       bool
+		newerStop         bool
+		approvalAfterTodo bool
 	}{
 		{name: "the approval while stopped"},
+		{name: "the approval follows Todo before first admission", approvalAfterTodo: true},
 		{name: "a newer approved version", newerReview: true},
 		{name: "a newer stop", newerStop: true},
 	} {
@@ -281,6 +283,10 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 			root := r.create(asSession, "Approval before Legion records the root", map[string]any{"labels": []string{dispatch.LegionLabel}})
 			r.setStatus(root.Key, "todo")
 			parked := r.setStatus(root.Key, "backlog")
+			var todo scratchIssue
+			if tc.approvalAfterTodo {
+				todo = r.setStatus(root.Key, "todo")
+			}
 			review := r.approve(root.PrimaryArtifactID)
 			if tc.newerReview {
 				version := r.editDocument(root.PrimaryArtifactID, insertAtEnd("Use the revised plan."))
@@ -312,22 +318,26 @@ func TestAHistoryStoppedRootKeepsItsCurrentApprovalForThePersonsTodo(t *testing.
 				}
 			}
 			r.boot()
-			r.applied(approved)
-			r.notQueued(root.Key, parked.Status, 0)
-			var recorded bool
-			if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
-				t.Fatalf("the history-stopped root has a local row before the person's Todo: recorded=%t err=%v", recorded, err)
+			if !tc.approvalAfterTodo {
+				r.applied(approved)
+				r.notQueued(root.Key, parked.Status, 0)
+				var recorded bool
+				if err := r.pool.QueryRow(t.Context(), `select exists (select from issues where key = $1)`, root.Key).Scan(&recorded); err != nil || recorded {
+					t.Fatalf("the history-stopped root has a local row before the person's Todo: recorded=%t err=%v", recorded, err)
+				}
+				select {
+				case start := <-starts:
+					t.Fatalf("the approval started an architect before the person's Todo: %+v", start)
+				default:
+				}
+				todo = r.setStatus(root.Key, "todo")
 			}
-			select {
-			case start := <-starts:
-				t.Fatalf("the approval started an architect before the person's Todo: %+v", start)
-			default:
-			}
-
-			todo := r.setStatus(root.Key, "todo")
 			resume := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == todo.LastSeq })
 			if resume.Seq <= parked.LastSeq || resume.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || resume.status() != "todo" {
 				t.Fatalf("expected the person's direct Todo after the last stop: %+v", resume)
+			}
+			if tc.approvalAfterTodo && approved.Seq <= resume.Seq {
+				t.Fatalf("premise: approval %d should follow the person's Todo %d", approved.Seq, resume.Seq)
 			}
 			r.applied(resume)
 			var start record.SuperviseRequest

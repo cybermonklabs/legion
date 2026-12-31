@@ -993,6 +993,10 @@ func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
 
 func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intake.DispatchIssue, logOrphan bool) error {
 	if observation.UnrecordedStopSeq != 0 {
+		pg.OnCommit(ctx, func() {
+			a.log.Info("admission: the root is stopped in Dispatch history and awaits a person's Todo",
+				"issue", observation.Key, "stop_seq", observation.UnrecordedStopSeq, "dispatch_seq", observation.Seq)
+		})
 		return nil
 	}
 	resolution, err := a.engine.ResolveIssueRepository(observation)
