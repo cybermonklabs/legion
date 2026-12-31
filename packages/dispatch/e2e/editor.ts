@@ -613,8 +613,7 @@ export async function documentTransport(
       socket.server = server;
       live.push(socket);
       server.onClose((code, reason) => {
-        // Even a page-initiated close needs the server's close to complete the routed handshake.
-        closedBy("server", code, reason);
+        if (!closedBy("server", code, reason)) return;
         void route.close({
           ...(code === undefined ? {} : { code }),
           ...(reason === undefined ? {} : { reason }),
