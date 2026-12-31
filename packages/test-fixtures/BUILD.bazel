@@ -1,10 +1,24 @@
-load("//bazel/bun:defs.bzl", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    srcs = ["src/deadline.test.ts"],
+    bun_args = ["src/deadline.test.ts"],
+    data = [
+        "src/deadline.ts",
+        "src/environment.ts",
+    ],
+    install = False,
+    script = None,
+)
 
 bun_script_test(
     name = "typecheck",
     size = "small",
     data = [
+        "src/deadline.test.ts",
         ":srcs",
         "//packages/test-fixtures/sleep-rule:check-package.ts",
         "//packages/test-fixtures/sleep-rule:check-policy.ts",

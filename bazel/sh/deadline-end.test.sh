@@ -42,13 +42,20 @@ fi
 cat > "$scratch/date" <<'EOF'
 #!/usr/bin/env bash
 [[ $# = 1 && $1 = +%s ]] || exit 2
-printf '%s\n' "$DEADLINE_TEST_NOW"
+printf x >> "$0.reads"
+echo $((DEADLINE_TEST_NOW + $(wc -c < "$0.reads") - 1))
 EOF
 chmod +x "$scratch/date"
 start=$(date +%s)
 start=$((start + 3600))
 read -r end budget timeout <<<"$(env -u TEST_TIMEOUT PATH="$scratch:$PATH" DEADLINE_TEST_NOW="$start" \
   bash "$deadline" 1860 "$scratch/env-cmd")"
+reads=0
+if [ -f "$scratch/date.reads" ]; then
+  reads=$(wc -c < "$scratch/date.reads")
+fi
+((reads == 1)) ||
+  fail "deadline.sh 1860 with no stamp read date +%s $reads times, expected 1"
 expected_end=$((start + 1855))
 [ "$end $budget $timeout" = "$expected_end 1855 1855" ] ||
   fail "with no LEGION_ACTION_DEADLINE_MS and date +%s returning $start, deadline.sh 1860 exported end, budget and timeout '$end $budget $timeout', expected '$expected_end 1855 1855'"
