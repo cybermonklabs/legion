@@ -1861,8 +1861,13 @@ async function pressedToFoot(heldFromStart = true): Promise<{
 }
 
 test("a keyboard press of Show more brings the entry it focuses into Details' view when the history was drawn before Details held it", async () => {
-  const { restore } = await pressedToFoot(false);
-  restore();
+  const { focused, restore } = await pressedToFoot(false);
+
+  try {
+    expect(focused.getBoundingClientRect().bottom).toBe(VIEW_HEIGHT);
+  } finally {
+    restore();
+  }
 });
 
 // If this test fails because it is brittle, delete it.

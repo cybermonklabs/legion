@@ -1672,6 +1672,7 @@ async function expectShowMoreKeepsTheFocusInView(
     betweenLine,
     "the status move between the uploads is not drawn on the first page"
   ).toHaveCount(1);
+  const lastBefore = await historyEntries(page).last().getAttribute("data-event-seq");
   const showMore = historyNextPage(page);
   await showMore.focus();
   await nextFrames(page);
@@ -1687,6 +1688,10 @@ async function expectShowMoreKeepsTheFocusInView(
   );
   await expect(historyEntries(page).filter({ hasText: "created the issue" })).toHaveCount(1);
   await nextFrames(page);
+  await expect(
+    historyPanel(page).locator(`[data-event-seq="${lastBefore}"] + [data-event-seq] :focus`),
+    "Show more did not hand the focus to the first entry it added"
+  ).toHaveCount(1);
   const clip = await historyViewport(page);
   const focused = await page.evaluate(() => {
     const box = document.activeElement?.getBoundingClientRect();
@@ -1714,6 +1719,7 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
   }
 });
 
+// SLOW(>=2s): writes 200 events and reads the history down to its older page.
 test("Show more by keyboard keeps the focus in view on an issue the reader comes back to", async ({
   browser,
 }) => {
@@ -1724,11 +1730,14 @@ test("Show more by keyboard keeps the focus in view on an issue the reader comes
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     await newestHistoryEntry(page);
+    await closeDetails(page);
     await iconRail(page)
       .getByRole("link", { name: /^Inbox/u })
       .click();
     await expect(historyPanel(page)).toHaveCount(0);
     await page.goBack();
+    await expect(historyEntries(page).first()).toBeAttached();
+    await openDetails(page);
     await expectShowMoreKeepsTheFocusInView(page, seeded);
   } finally {
     await context.close();
