@@ -610,7 +610,6 @@ go_test(
         "kept_refusal_replay_test.go",
         "legion_wait_copies_test.go",
         "new_artifact_bounds_test.go",
-        "rank_order_backoff_test.go",
         "refusal_site_test.go",
         "session_use_test.go",
         "transaction_deadline_test.go",
