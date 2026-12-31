@@ -43,10 +43,6 @@ type MeInboxPriorityRankForTest = meInboxPriorityRank
 
 var MountedPolicyForTest = mountedPolicy
 
-var OwnedPodSessionsSelectForTest = ownedPodSessionsSelect
-
-var OwnedPodSessionsStatementForTest = ownedPodSessionsStatement
-
 var PointerEndForTest = pointerEnd
 
 type PremortemCheckForTest = premortemCheck

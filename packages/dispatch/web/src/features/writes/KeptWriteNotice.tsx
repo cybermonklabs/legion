@@ -32,19 +32,17 @@ export function KeptWriteNotice({
   );
 }
 
-export interface KeptNote<Retry extends (() => void) | undefined = () => void> {
+export interface KeptNote {
   readonly alert: boolean;
   readonly discard: () => void;
   readonly note: string;
-  readonly retry: Retry;
+  readonly retry: () => void;
 }
 
 export function KeptNoteNotice({
   kept,
   ...line
-}: Omit<ComponentPropsWithoutRef<"div">, "children"> & {
-  readonly kept: KeptNote<(() => void) | undefined>;
-}): ReactNode {
+}: Omit<ComponentPropsWithoutRef<"div">, "children"> & { readonly kept: KeptNote }): ReactNode {
   return (
     <KeptWriteNotice
       alert={kept.alert}

@@ -43,8 +43,6 @@ type releasePassEnv struct {
 const (
 	issueLastEventReleasePass = iota
 	versionCountsReleasePass
-	agentProjectionReleasePass
-	userAgentUnreadReleasePass
 	personAnswersReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
@@ -79,32 +77,6 @@ var releasePasses = [...]releasePass{
 				slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
 			}
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassVersionCountsFill, env.Build)
-		},
-	},
-	agentProjectionReleasePass: {
-		Name: readiness.PassAgentProjectionFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillAgentProjection(ctx)
-			if err != nil {
-				return err
-			}
-			if filled > 0 {
-				slog.Info("dispatch: filled agent_activity for the sessions stored before this release", "sessions", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassAgentProjectionFill, env.Build)
-		},
-	},
-	userAgentUnreadReleasePass: {
-		Name: readiness.PassUserAgentUnreadFill,
-		Run: func(ctx context.Context, env releasePassEnv) error {
-			filled, err := env.Database.FillUserAgentUnread(ctx)
-			if err != nil {
-				return err
-			}
-			if filled > 0 {
-				slog.Info("dispatch: filled user_agent_unread for the direct conversations stored before this release", "pairs", filled)
-			}
-			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassUserAgentUnreadFill, env.Build)
 		},
 	},
 	personAnswersReleasePass: {
