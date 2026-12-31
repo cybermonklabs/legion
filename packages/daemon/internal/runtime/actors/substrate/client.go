@@ -110,9 +110,22 @@ type FormEntry struct{ Key, Value string }
 // ErrGone, ErrChanged and ErrNoUID where those apply, and the gRPC status of a refused call.
 //
 // CreateActor creates a suspended actor from a template in the same atespace; a second create of
-// the name is ErrExists. DeleteActor, SuspendActor, ResumeActor, RevertActor, UpdateActor and
-// PutEgressPolicy need ref's atespace, name and UID, and are ErrNoUID without them. The lifecycle
-// calls send the UID, so Agent Substrate refuses a call for an actor that now has another UID.
+// the name is ErrExists. The client sends each call once. After an answer that does not say
+// whether the actor was made, such as UNAVAILABLE or DEADLINE_EXCEEDED, the caller may create
+// again, and must then read ErrExists as an actor that may be its own.
+//
+// CreateActor sends the gRPC metadata header Ate-Preview-Allowed: true. At the pinned fork, a
+// create from a template with an external volume needs it (cmd/ateapi/internal/controlapi/actor.go:117-132
+// and internal/preview/request.go:67-96), and each Legion actor keeps its files on such a volume.
+// The header is the fork's guard against a client that uses a preview feature by accident, not an
+// access control (request.go:31-34), and the server's own ExternalVolumes gate still decides. So
+// the client sends it on each create, and callers do not choose it. The calls on an actor that
+// exists need no header (docs/reference/preview-gates.md:27), and the client sends it on no other
+// call.
+//
+// DeleteActor, SuspendActor, ResumeActor, RevertActor, UpdateActor and PutEgressPolicy need ref's
+// atespace, name and UID, and are ErrNoUID without them. The lifecycle calls send the UID, so
+// Agent Substrate refuses a call for an actor that now has another UID.
 //
 // The six calls that change an actor (CreateActor, DeleteActor, SuspendActor, ResumeActor,
 // RevertActor and UpdateActor) each run under a context of their own that ends after 20 minutes

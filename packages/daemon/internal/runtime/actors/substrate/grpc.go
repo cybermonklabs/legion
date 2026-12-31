@@ -18,10 +18,13 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/oauth"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
 const policyName = "default"
+
+const previewHeader = "Ate-Preview-Allowed"
 
 const lifecycleTimeout = 20 * time.Minute
 
@@ -93,6 +96,7 @@ func needUID(call string, ref Ref) error {
 func (c *grpcClient) CreateActor(ctx context.Context, atespace, name, template string) (Actor, error) {
 	ctx, cancel := lifecycleContext(ctx)
 	defer cancel()
+	ctx = metadata.AppendToOutgoingContext(ctx, previewHeader, "true")
 	a, err := c.control.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
 		ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: template},

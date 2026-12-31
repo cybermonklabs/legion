@@ -50,8 +50,8 @@ type rig struct {
 func serve(t *testing.T, opts ...grpc.ServerOption) (*atefake.Server, string) {
 	t.Helper()
 	s, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
-		issue: {Command: []string{"sleep", "60"}},
-		next:  {Command: []string{"sleep", "60"}},
+		issue: {Command: []string{"sleep", "60"}, ExternalVolume: true},
+		next:  {Command: []string{"sleep", "60"}, ExternalVolume: true},
 	}})
 	must(t, err)
 	t.Cleanup(func() { must(t, s.Close()) })
@@ -168,6 +168,44 @@ func TestEachCallThroughAtefake(t *testing.T) {
 	must(t, err)
 	if len(listed) != 0 {
 		t.Fatalf("list after delete = %+v", listed)
+	}
+}
+
+func TestOnlyCreateActorSendsThePreviewHeader(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	sent := map[string][]string{}
+	r := fake(t, grpc.UnaryInterceptor(func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		md, _ := metadata.FromIncomingContext(ctx)
+		mu.Lock()
+		sent[method(info)] = append(sent[method(info)], md.Get("ate-preview-allowed")...)
+		mu.Unlock()
+		return handler(ctx, req)
+	}))
+	ctx := t.Context()
+	created := create(t, r.c, "infra-30-abcdefgh")
+	running, err := r.c.ResumeActor(ctx, created.Ref)
+	must(t, err)
+	if len(running.Volumes) != 1 {
+		t.Fatalf("an actor from a template with an external volume resumed with volumes %q, want one", running.Volumes)
+	}
+	must(t, r.c.PutEgressPolicy(ctx, created.Ref, []Rule{exchangeRule()}))
+	_, _, err = r.c.EgressPolicy(ctx, created.Ref)
+	must(t, err)
+	_, err = r.c.ListActors(ctx, space)
+	must(t, err)
+	_, err = r.c.SuspendActor(ctx, created.Ref)
+	must(t, err)
+	must(t, r.c.DeleteActor(ctx, created.Ref))
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(sent["CreateActor"], []string{"true"}) {
+		t.Errorf("CreateActor sent %s %q, want %q", previewHeader, sent["CreateActor"], []string{"true"})
+	}
+	for call, values := range sent {
+		if call != "CreateActor" && len(values) != 0 {
+			t.Errorf("%s sent %s %q, want no header", call, previewHeader, values)
+		}
 	}
 }
 
