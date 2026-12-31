@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -54,7 +55,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An invisible node answers as missing.",
 		Handler:  (&server{Server: s}).getIssueTreeV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query: issueTreeQuery{},
+		Query: apiissues.IssueTreeQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueTreeRead{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal,
@@ -63,5 +64,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.TreeNodeTooLargeForPage, Code: apicode.TreeNodeTooLarge},
 			{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

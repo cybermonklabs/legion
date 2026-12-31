@@ -11,10 +11,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -36,10 +38,10 @@ func documentProcessOf(t *testing.T, documents docs.API) string {
 
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	process := documentProcessOf(t, rig.Deps.Docs)
 
 	for _, token := range tokens {
@@ -75,7 +77,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			if name == apitest.IntrospectionDocument && response.Code != http.StatusOK {
 				t.Errorf("%s: %s answered %d %s, want 200", token.Name, name, response.Code, response.Body.String())
 			}
-			if name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
+			if name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
 				wantCut := "null"
 				if token.Cut != "" {
 					wantCut = `"` + token.Cut + `"`

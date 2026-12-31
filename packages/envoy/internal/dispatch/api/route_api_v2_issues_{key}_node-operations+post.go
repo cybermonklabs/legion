@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -26,7 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"without after stands after every node under under made before it, and after each node an earlier op of the same write " +
 			"placed under under, so creates keep the order of their ops; a move without after stands after every node under " +
 			"under; a move to the parent the node already has, without after, changes nothing. An after that names no such node is " +
-			"400 UNDER_INPUT. fields are a " +
+			"400 UNDER_INPUT. In serves and under of a create, op:N names the node that op N of the same write made, N counting " +
+			"from 1, so one write proposes a requirement and the check that serves it. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). informed_by is a " +
 			"requirement's alone: the asks, comments, messages and constraints of this issue that informed it beside its " +
@@ -151,7 +153,7 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	written, changed, err := s.applyNodeOperations(ctx, tx, writer, key, input.Ops)
+	written, changed, err := (&apiissues.Server{Server: s.Server}).ApplyNodeOperations(ctx, tx, writer, key, input.Ops)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -37,7 +37,9 @@ func TestRewriteIssueKeyCensusPreservesDeclaredExistingKeys(t *testing.T) {
 	writeCensusFixture(t, root, "github/existing.go", "package github\ntype privateBody struct{}\n")
 	writeCensusFixture(t, root, "../../../dispatchwire/report/report.go", "package report\ntype Binding struct{}\ntype Submission struct{}\n")
 	writeCensusFixture(t, root, "../../cipher/wire/wire.go", "package wire\ntype MachineLookupRequest struct{}\n")
-	const existing = "core.AlreadyMoved field none\ngithub.privateBody key issue\nreport.Binding key issue\nreport.Submission binding none\nwire.MachineLookupRequest field none\n"
+	writeCensusFixture(t, root, "../asks/routes/routes.go", "package routes\ntype AnswerAgreementInput struct{}\n")
+	writeCensusFixture(t, root, "../../../dispatchwire/issues/state.go", "package issues\ntype StateInput struct{}\n")
+	const existing = "core.AlreadyMoved field none\ngithub.privateBody key issue\nreport.Binding key issue\nreport.Submission binding none\nwire.MachineLookupRequest field none\nroutes.AnswerAgreementInput key none\nissues.StateInput actor.act.agent none\n"
 	path := writeCensusFixture(t, root, "testdata/issue_key_census.txt", existing+"api.request key issue\n")
 
 	out, err := rw.prepare(root)
@@ -77,6 +79,8 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 		{"test-only declaration", "core.OnlyTest field none", "core.OnlyTest"},
 		{"excluded declaration", "core.OnlyIgnored field none", "core.OnlyIgnored"},
 		{"unknown external key", "report.PlantedUnknown field none", "report.PlantedUnknown"},
+		{"unknown asks routes key", "routes.PlantedUnknown field none", "routes.PlantedUnknown"},
+		{"unknown subject wire key", "issues.PlantedUnknown field none", "issues.PlantedUnknown"},
 		{"malformed classification", "api.retained field maybe", "issue|none"},
 		{"duplicate row", "api.request key none", "core.Request key"},
 	} {
@@ -88,6 +92,7 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 			writeCensusFixture(t, root, "core/ignored.go", "//go:build ignore\n\npackage core\ntype OnlyIgnored struct{}\n")
 			writeCensusFixture(t, root, "other/other.go", "package other\ntype Body struct{}\n")
 			writeCensusFixture(t, root, "../../../dispatchwire/report/report.go", "package report\ntype Binding struct{}\n")
+			writeCensusFixture(t, root, "../../../dispatchwire/issues/state.go", "package issues\ntype StateInput struct{}\n")
 			writeCensusFixture(t, root, "testdata/issue_key_census.txt", "api.request key issue\n"+tc.row+"\n")
 
 			out, err := rw.prepare(root)
@@ -98,6 +103,71 @@ func TestRewriteIssueKeyCensusRefusesInvalidRows(t *testing.T) {
 				t.Errorf("prepare returned %d changes after refusing the census", len(out))
 			}
 		})
+	}
+}
+
+func TestRewriteIssueKeyCensusRewritesEachFileOfTheFolder(t *testing.T) {
+	t.Parallel()
+	rw := censusFixtureRewriter(t)
+	root := censusFixtureRoot(t)
+	issues := writeCensusFixture(t, root, "testdata/issue_key_census/issues.txt", "api.request key issue\n")
+	github := writeCensusFixture(t, root, "testdata/issue_key_census/github.txt", "api.privateRequest name none\n")
+	kept := writeCensusFixture(t, root, "testdata/issue_key_census/kept.txt", "api.retained field none\n")
+
+	out, err := rw.prepare(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{issues: "core.Request key issue\n", github: "github.privateRequest name none\n"} {
+		if got := string(out[path]); got != want {
+			t.Errorf("staged %s = %q, want %q", filepath.Base(path), got, want)
+		}
+	}
+	if _, changed := out[kept]; changed {
+		t.Errorf("staged kept.txt, whose row names a type that stays")
+	}
+
+	writeCensusFixture(t, root, "testdata/issue_key_census.txt", "api.request key issue\n")
+	if _, err := censusFixtureRewriter(t).prepare(root); err == nil || !strings.Contains(err.Error(), "issues.txt:1: core.Request key is recorded twice") {
+		t.Fatalf("prepare error = %v, want the row of issues.txt refused as a repeat of the single census file's row", err)
+	}
+}
+
+func TestRewriteIssueKeyCensusRefusesASubjectAndWireTypeOfOneName(t *testing.T) {
+	t.Parallel()
+	rw := censusFixtureRewriter(t)
+	root := censusFixtureRoot(t)
+	writeCensusFixture(t, root, "issues/state.go", "package issues\ntype StateInput struct{}\n")
+	writeCensusFixture(t, root, "../../../dispatchwire/issues/state.go", "package issues\ntype StateInput struct{}\n")
+	writeCensusFixture(t, root, "testdata/issue_key_census.txt", "api.request key issue\nissues.StateInput field none\n")
+
+	out, err := rw.prepare(root)
+	if err == nil || !strings.Contains(err.Error(), "issue_key_census.txt:2:") || !strings.Contains(err.Error(), "issues.StateInput has multiple declarations") {
+		t.Fatalf("prepare error = %v, want census line 2 and the two declarations of issues.StateInput", err)
+	}
+	if out != nil {
+		t.Errorf("prepare returned %d changes after refusing the census", len(out))
+	}
+}
+
+// After the repair of INFRA-7486's implementer-3 (eb540c05): #16226's census rows name request
+// types of internal/dispatch/issues and internal/dispatch/workflowstore, beside the API.
+func TestRewriteIssueKeyCensusKnowsThePackagesBesideTheAPI(t *testing.T) {
+	t.Parallel()
+	rw := censusFixtureRewriter(t)
+	root := censusFixtureRoot(t)
+	writeCensusFixture(t, root, "../issues/fold.go", "package issues\ntype FoldInput struct{}\ntype Shared struct{}\n")
+	writeCensusFixture(t, root, "issues/shared.go", "package issues\ntype Shared struct{}\n")
+	writeCensusFixture(t, root, "../workflowstore/attempt.go", "package workflowstore\ntype AttemptInput struct{}\n")
+	const census = "issues.FoldInput key issue\nworkflowstore.AttemptInput issue issue\n"
+	path := writeCensusFixture(t, root, "testdata/issue_key_census.txt", census)
+
+	out, err := rw.prepare(root)
+	if err != nil {
+		t.Fatalf("prepare: %v (issues.Shared is declared twice, but no row names it)", err)
+	}
+	if staged, changed := out[path]; changed {
+		t.Errorf("staged census = %q, want the rows of types that stay where they are left alone", staged)
 	}
 }
 

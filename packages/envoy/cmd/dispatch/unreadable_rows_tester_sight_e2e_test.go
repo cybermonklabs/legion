@@ -247,11 +247,16 @@ func unreadableCheckRouteInventory(actual, required map[string][]unreadableRoute
 	return nil
 }
 
+// unreadableRouteFolders are the folders under api whose route files api's routes are declared in
+// beside api's own.
+var unreadableRouteFolders = []string{"github", "platform", "access", "search", "graph", "inbox", "issues",
+	"conversations", "documents", "legion", "checks", "delivery", "going", "usecases"}
+
 func unreadableReadDeclarations(dir string) (map[string]unreadableDeclaration, error) {
 	files := token.NewFileSet()
 	var names []string
-	for _, pattern := range []string{filepath.Join(dir, "*.go"), filepath.Join(dir, "github", "*.go")} {
-		matches, err := filepath.Glob(pattern)
+	for _, folder := range append([]string{""}, unreadableRouteFolders...) {
+		matches, err := filepath.Glob(filepath.Join(dir, folder, "*.go"))
 		if err != nil {
 			return nil, err
 		}

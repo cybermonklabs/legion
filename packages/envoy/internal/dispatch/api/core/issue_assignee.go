@@ -92,6 +92,7 @@ func AllowedProjectLogin(ctx context.Context, q Queryer, login string, targetPro
 	if !restricted {
 		return AllowedLogin(ctx, q, login)
 	}
+	defer AuthTimeOf(ctx).Span()()
 	canonical := model.CanonicalLogin(login)
 	if canonical != "" {
 		project, err := targetProject()
@@ -118,4 +119,9 @@ func signedIn(ctx context.Context, q Queryer, canonical string) (bool, error) {
 		return false, fmt.Errorf("read whether a person has signed in: %w", err)
 	}
 	return known, nil
+}
+
+type DirectoryPerson struct {
+	Name  *string `json:"name"`
+	Email string  `json:"email"`
 }

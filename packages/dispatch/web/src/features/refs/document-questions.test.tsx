@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
@@ -380,3 +380,92 @@ test("a source whose text belongs to no document leaves its `#id` as plain text"
     view.unmount();
   }
 });
+
+for (const refresh of [
+  {
+    linkAfter: [],
+    name: "a no-document answer removes the map it held",
+    refusal: () =>
+      new ApiError(404, {
+        code: "NOT_FOUND",
+        error: "the text of comment c belongs to no document",
+      }),
+    textAfter: "Holding on #q2 for now.",
+  },
+  {
+    linkAfter: ["dispatch://CORE-1/ask/ask-design"],
+    name: "an unavailable read keeps the map it held",
+    refusal: () => new ApiError(503, { code: "UNAVAILABLE", error: "try again" }),
+    textAfter: "Holding on Which way round? for now.",
+  },
+  {
+    linkAfter: ["dispatch://CORE-1/ask/ask-design"],
+    name: "a failed transport keeps the map it held",
+    refusal: () => new TypeError("Failed to fetch"),
+    textAfter: "Holding on Which way round? for now.",
+  },
+]) {
+  test(`a source map's refreshed read: ${refresh.name}, and a later answer links again`, async () => {
+    let refused = false;
+    const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockImplementation(
+      async (kind, id) => {
+        if (kind === "artifact") return structuredClone(id === "design-1" ? DESIGN_MAP : SPEC_MAP);
+        if (refused) throw refresh.refusal();
+        return structuredClone(DESIGN_MAP);
+      }
+    );
+    restore = () => getReferenceQuestions.mockRestore();
+    const source: TextSource = {
+      document: undefined,
+      id: "comment-1",
+      issue: "CORE-1",
+      kind: "comment",
+    };
+    const sourceKey = ["references", "questions", "comment", "comment-1"];
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      withQueries(
+        <MarkdownBody
+          taskComments={WHOLE_TEXT}
+          markdown="Holding on #q2 for now."
+          source={source}
+        />,
+        queryClient
+      )
+    );
+    const sourceReads = () =>
+      getReferenceQuestions.mock.calls.filter(([kind]) => kind === "comment");
+    const documentReads = () =>
+      getReferenceQuestions.mock.calls.filter(([kind]) => kind === "artifact");
+
+    try {
+      await act(async () => {});
+      await waitFor(() =>
+        expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
+      );
+      expect(sourceReads()).toHaveLength(1);
+      expect(documentReads()).toEqual([["artifact", "design-1"]]);
+
+      refused = true;
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: sourceKey });
+      });
+      await waitFor(() => expect(queryClient.getQueryState(sourceKey)?.status).toBe("error"));
+      await waitFor(() => expect(linked(view.container)).toEqual(refresh.linkAfter));
+      expect(view.container).toHaveTextContent(refresh.textAfter);
+      expect(sourceReads()).toHaveLength(2);
+      expect(documentReads()).toEqual([["artifact", "design-1"]]);
+
+      refused = false;
+      await act(async () => {
+        await queryClient.invalidateQueries({ queryKey: sourceKey });
+      });
+      await waitFor(() =>
+        expect(linked(view.container)).toEqual(["dispatch://CORE-1/ask/ask-design"])
+      );
+      expect(sourceReads()).toHaveLength(3);
+    } finally {
+      view.unmount();
+    }
+  });
+}

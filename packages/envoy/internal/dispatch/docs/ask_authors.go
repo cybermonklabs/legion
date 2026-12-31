@@ -39,7 +39,12 @@ type stampedAsk struct {
 	copied           bool
 }
 
-func stampAskBlockIDs(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
+func stampAskBlockIDs(tree *pmdoc.Node) []stampedAsk {
+	_, stamped := stampAskBlockIDsWith(tree, nil)
+	return stamped
+}
+
+func stampAskBlockIDsWith(tree *pmdoc.Node, mint func() string) (int, []stampedAsk) {
 	blocks := pmdoc.CreditedBlocks(tree)
 	before := make([]string, len(blocks))
 	for index, block := range blocks {
@@ -167,6 +172,15 @@ func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.
 	}
 	state.askBlocks = ids
 	return attributed
+}
+
+func (state *roomState) observeMoreAskBlocks(ids map[string]struct{}, author *model.Actor) map[string]model.Actor {
+	if state.askBlocks == nil {
+		return nil
+	}
+	known := maps.Clone(state.askBlocks)
+	maps.Copy(known, ids)
+	return state.observeAskBlocks(known, author)
 }
 
 type askBlockSources struct {

@@ -117,7 +117,7 @@ func (r *correctionRig) listing(seq int64, resolved string) {
 	r.t.Helper()
 	reconcileAdmission(r.t, r.pool, r.admission, []dispatch.IssueSummary{
 		{Key: correctionKey, Title: "root", Status: "in_progress", Rank: "A", HandedOver: true, LastSeq: seq, ResolvedRepo: resolved},
-	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 }
 
 func (r *correctionRig) listedTodo(seq int64, resolved string) {
@@ -127,7 +127,7 @@ func (r *correctionRig) listedTodo(seq int64, resolved string) {
 	listed.TodoMoveSeq = seq
 	if err := store.TransactScoped(context.Background(), r.pool, "the boot's reconcile", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, r.admission)
-		if _, err := r.admission.Reconcile(ctx, tx, []intake.DispatchIssue{listed}, 0, intake.DispatchConsumerPosition{Idle: true}); err != nil {
+		if _, err := r.admission.Reconcile(ctx, tx, []intake.DispatchIssue{listed}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true}); err != nil {
 			return err
 		}
 		return settle(ctx, tx)

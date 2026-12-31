@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -17,9 +18,9 @@ import (
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheObservationsLockWaitsPastTheRolesDefault(t *testing.T) {
 	observations := func(ctx context.Context, tx pgx.Tx) error {
-		batch := &pgx.Batch{}
+		batch := &store.LockBatch{}
 		QueueLockObservations(batch)
-		return tx.SendBatch(ctx, batch).Close()
+		return store.SendBatch(ctx, tx, batch)
 	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
 		{Name: "the Legion observations (QueueLockObservations)", Hold: observations, Wait: observations},

@@ -41,7 +41,7 @@ func RefreshAnchors(ctx context.Context, u *Unsent, lock store.OwnerLock, anchor
 		u.change(next)
 		u.keepAnchor(anchor.ID, refreshed)
 		ask := next.whole()
-		handed[index] = u.handOut(ask, "ask.anchor_refreshed", who, model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, next.scope), Event{})
+		handed[index] = handOut(u, ask, model.AskAnchorRefreshed, who, model.NewAskEventPayload(ask.Wire(), model.ReferenceChanges{}, next.scope), Event{})
 	}
 	return handed, u.queue(ctx, func(b *store.WriteBatch) error {
 		b.Queue("refresh the quotes of asks", `

@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,7 +32,7 @@ func publicSessionRig(t *testing.T) *privateRig {
 	t.Helper()
 	rig := newPrivateRig(t)
 	if err := rig.deps.sessions.Put(payloadSession, session.SessionEntry{
-		MachineID: "test-machine", Projects: []string{"PUB"}, BrokerToken: true,
+		MachineID: "test-machine", Projects: []string{"PUB"}, BrokerToken: true, ProjectsCheckedAt: time.Now().UnixMilli(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +59,11 @@ func edgeFrames(projects ...string) frameJudge {
 
 func outboxFrame(t *testing.T, event model.Event, payload, subject string) []byte {
 	t.Helper()
-	fields := map[string]any{}
-	if err := json.Unmarshal([]byte(payload), &fields); err != nil {
-		t.Fatal(err)
+	stored, err := model.DecodeEventPayload(event.Type, []byte(payload))
+	if err != nil {
+		stored = model.UndecodedEventPayload(payload)
 	}
-	event.Payload = fields
+	event.Payload = stored
 	item, _, err := outbox.Envelope(event, "")
 	if err != nil {
 		t.Fatal(err)

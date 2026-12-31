@@ -82,12 +82,13 @@ const ArtifactUploadPreconditionText = "To replace a document, precondition {doc
 const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
 	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
 
+const DocumentLiveRefusalText = "A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE."
+
 func ArtifactUploadRefusals(moreInput string) string {
 	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
 		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
 		"document's name" + moreInput + "), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no " +
-		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. " +
-		"A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE."
+		"file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
 }
 
 func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -98,8 +99,13 @@ func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
 		{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition},
 		FileStoreDownRefusal,
-		DocumentLiveRefusal,
+		{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
 	}, more...)
+}
+
+func DocumentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return DocumentContentRefusals(UploadBodyRefusals(append(more, DocumentLiveRefusal,
+		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
 }
 
 var V2ArtifactList = ListBoundsForAPI{}
@@ -365,4 +371,8 @@ func formUploadInput(body JsonArtifactUpload, file *UploadFile) (artifactUploadI
 		Supplied:     body.Actor,
 		file:         true,
 	}, nil
+}
+
+func V2DocumentIDs() *IdRoute {
+	return &IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
 }

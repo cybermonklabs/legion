@@ -12,10 +12,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -204,6 +204,10 @@ func issuesTourSteps() []TourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
 			Setup: onIssue(url.Values{"limit": {"2"}, "offset": {"0"}}, nil), Missing: issueMissing,
 		},
@@ -320,6 +324,18 @@ func issuesTourSteps() []TourStep {
 				}
 			},
 			Missing: append([]TourMissing{{Param: "block_id", Value: "b-nope-404", Code: apicode.BlockNotFound}}, issueMissing...),
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				project := tour.ProjectOf(t, issue)
+				request := OutageByItsDaemon(t, tour, project, map[string]any{
+					"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": apitest.DaemonSessionOf(project),
+				})
+				request.Path = map[string]string{"key": issue.Key}
+				return request
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
@@ -488,7 +504,7 @@ func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, s
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
 	}
-	decisions := apitest.DecodeBody[api.IssueDecisionsForTest](t, read).Decisions
+	decisions := apitest.DecodeBody[issues.IssueDecisionsForTest](t, read).Decisions
 	if len(decisions) != 1 {
 		t.Fatalf("the decisions of %s are %+v, want the one the tour wrote", issue.Key, decisions)
 	}
