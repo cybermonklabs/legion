@@ -408,17 +408,15 @@ func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 		tree.order.row, tree.child, tree.order.moves, tree.order.shown, closes[1].Expected, tree.root)
 }
 
-// TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive runs rows 1 to 3 of the order table in
+// TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive runs rows 1 and 2 of the order table in
 // scripts/e2e/docs/parent-waits.md on the current task wire, each in a tree of its own in one daemon,
 // beside a parent whose plan binds no task to its open child. An earlier release's own testing write
 // of the child sits in the child's log before the close, as a historical input: the daemon writes no
 // testing now. The stand-in holds the child's events until the close is recorded with both held. The
 // daemon's own verified close of the child then reaches it after that echo (row 1) or before it (row
-// 2), or a person takes the child back to todo as Dispatch closes it (row 3); the case checks which
-// held events the stand-in sent, in which order. The person's move leaves the child's passed task
-// standing, so the daemon asks Dispatch to close the child again. Each parent keeps its slot and its
-// preceding attempt, Dispatch refuses each premature close, only the task that declares the child's
-// result waits, and it starts once after the child's last close.
+// 2); the case checks which held events the stand-in sent, in which order. Each parent keeps its slot
+// and its preceding attempt, Dispatch refuses each premature close, only the task that declares the
+// child's result waits, and it starts once after the child's close.
 //
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, whose stream ENVOY_NOTIFICATIONS it creates.
 func TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive(t *testing.T) {
@@ -426,7 +424,6 @@ func TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive(t *testing.T) 
 	control, trees := p.treesFor([]closeOrder{
 		{row: 1, route: echoThenClose},
 		{row: 2, route: closeThenEcho},
-		{row: 3, route: echoThenClose, moves: []string{"todo"}},
 	})
 	p.boot()
 	p.step("step1-each-child-runs-and-each-premature-close-is-refused", func() { p.childRunning(trees, control) })

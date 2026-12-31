@@ -27,7 +27,7 @@ The script compares `PARENT_WAITS_DECLARED_PARTS` from Bazel with its matrix and
 | `no-child-input` | `TestParentWaitsWithoutAChildInputLive` | A default plan and an owner plan that bind no task to their open child start their work beside it and keep their slots, with no wait on the child. Dispatch refuses each parent's own close while the child is open, and the child's close starts a new close decision at a later revision. The stand-in's final ledger holds the takes and close requests the case advertises and no other. |
 | `older-wire` | `TestParentWaitsOnTheOlderWireLive` | Dispatch serves a plan whose tasks name no role (`PositionalPlan`). The release of a child that no task binds leaves the implementing root in its slot with its implementer working, and a root that already waited on its open child before the conversion keeps that wait (R20, R31). |
 | `held-boot` | `TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive` | An already-applied `todo` at the same sequence in the boot listing cannot replace the child's recorded close or disturb the parent's work. |
-| `stream-orders` | `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` | Order rows 1 to 3, below. |
+| `stream-orders` | `TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive` | Order rows 1 and 2, below. |
 | `restart-orders` | `TestTheParentsWorkThroughARestartAroundItsChildsCloseLive` | Order rows 4 to 7, below. |
 | `listing-orders` | `TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive` | Order rows 8 to 12, below. |
 
@@ -41,7 +41,7 @@ The stand-in records an accepted close only after it has published the close's e
 The row then checks that the stand-in holds the echo, the close and any move of a person, in that order.
 After the row's delivery it checks which of those events the stand-in sent, in which order, and which it discarded, and that it holds none.
 Each row checks that Dispatch refuses the parent's close while the child is open, that the parent keeps its slot and preceding attempt, that only the task that declares the child's result waits, that it is taken once and only while ready, that the child's task is taken and closed once, that the parent is closed once, and that no effect happens twice for one input.
-A row where a person moves the child after the close (rows 3, 6, 7, 10 and 11) adds no task, so the child's passed task still stands and the daemon asks Dispatch to close the child again at the person's revision.
+A row where a person moves the child to `in_progress` after the close (rows 6, 7, 10 and 11) adds no task: a bare `in_progress` requests no next change, so the child's passed task still stands and the daemon asks Dispatch to close the child again at the person's revision.
 In rows 7, 10 and 11 the child's own architect then moves it to `testing`, a display stage no person writes (R47 in INFRA-3570); the display stage is no condition of the close.
 Each of these rows checks the second close, that the declared consumer is taken only after it, and that the child's task is taken once.
 After a restart the daemon relaunches the child's claim, so a restarted row counts the child's task takes, not its process starts.
@@ -50,14 +50,13 @@ The parent with no child input starts its work, keeps its slot, and has its own 
 An effect here is something the daemon did, as the receiver saw it: a process the fake runtime started, a take or close the Dispatch stand-in accepted, or a notice the daemon published (its `outbox notice published` line).
 Each case counts those effects; a notice row published twice, or a notice whose text matches one already published for the same issue and input, fails the case.
 `TestParentWaitsLive` and `TestParentWaitsWithoutAChildInputLive` end by comparing the stand-in's final ledger with the takes and close requests they advertise, over 2 seconds: any take beyond them, a refused or not-ready attempt included, and any close request beyond them, fails the case.
-A person's move of the child after its close is a new input: the notices the daemon writes after that move are counted apart from the ones before it, so the child's admission notice after the person's `todo` is not a repeat.
+A person's move of the child after its close is a new input: the notices the daemon writes after that move are counted apart from the ones before it.
 A notice row the outbox writes but never publishes is not an effect and is listed, not counted: for example, a catch-up that a newer catch-up for the same architect replaced before it was sent.
 
 | Row | Part | Order on the task wire | Held events the row sends |
 | :--- | :--- | :--- | :--- |
 | 1 | `stream-orders` | The earlier echo, then the close, reach the stream after the daemon asked the close. | The echo, then the close. |
 | 2 | `stream-orders` | The close reaches the stream before the earlier echo. | The close, then the echo. |
-| 3 | `stream-orders` | A person moves the child to `todo` as Dispatch closes it; the close and the move reach the stream after. | The echo, the close, then the move. |
 | 4 | `restart-orders` | The daemon stops before the echo and the close reach it; they reach the stream while it is down. | The child's and the parent's, while the daemon is down. |
 | 5 | `restart-orders` | The echo and the close never reach the stream; the boot's listing and the child's history carry them. | The parent's alone; the child's are discarded. |
 | 6 | `restart-orders` | As row 5, with a person's move to `in_progress` after the close. | As row 5. |
@@ -67,6 +66,9 @@ A notice row the outbox writes but never publishes is not an effect and is liste
 | 10 | `listing-orders` | The boot lists a person's move to `in_progress` after the close, then the child's own architect's move to `testing`; their events reach the stream after the boot. | As row 9. |
 | 11 | `listing-orders` | As row 10, with events that never reach the stream: the boot's listing and the child's history alone carry them. | As row 5. |
 | 12 | `listing-orders` | The boot lists the close over the earlier echo; the events reach the stream after the boot. | As row 9. |
+
+The table has no row 3, a person's move of the child to `todo` as Dispatch closes it.
+That move requests new work (R22 in INFRA-3570), which the daemon does not record yet, so no live case asserts what follows it.
 
 No live case holds a listing row behind an unrelated delivery stalled at the boot.
 No live case answers the boot's history read with HTTP 503 and lets the refresher's retry read it again; `boot_listing_write_test.go` covers that retry.
@@ -137,4 +139,5 @@ A control must reach its named assertion and exit nonzero there.
 `packages/daemon/internal/daemon/boot_listing_write_test.go` covers selecting the author of a child's newest status change, reading history across an event page boundary, and retrying a listing after a server error.
 Its boot and retry edit cases also check that a newer title edit cannot replay a person's already-applied move.
 `packages/daemon/internal/workflow/linger_closed_member_test.go` covers a child whose own done close already closed its claims: the root's done close writes no second `issue_close` for them, also when a restart left them queued.
-`packages/daemon/internal/daemon/task_launch_placed_tree_test.go` covers a child's own task, whose worker the launch places in the tree the child's issue is placed in, so that no start for the child ends it as carried from another tree.
+`packages/daemon/internal/daemon/task_launch_placed_tree_test.go` covers a child's own task, whose worker the launch places in the tree the child's issue is placed in, whether the launch creates the worker's claim or takes up a queued claim an earlier run left in another tree, so that no start for the child ends it as carried from another tree.
+`packages/daemon/internal/daemon/task_launch_placement_wait_test.go` covers a launch that starts nothing until the child's tree is recorded.
