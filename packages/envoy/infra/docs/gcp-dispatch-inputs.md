@@ -701,16 +701,28 @@ The `serviceAccount` fields are `name` and `googleServiceAccount`. The component
 Use the scheduler entry's `env` to set its non-secret `DISPATCH_CODEGRAPH_*` values. Set `DISPATCH_CODEGRAPH_BROKER_URL` and `DISPATCH_CODEGRAPH_BROKER_PROFILE` for repository-scoped private source access. The API uses `codegraphOwnerProject` for its owner-project setting and `codegraphApiEnv` for its regional buckets, release-gate identity, and source authorization settings.
 
 The scheduler keeps the Cloud SQL Proxy sidecar and runs without the serving role's credential volumes, NATS credentials, or event-store settings.
-To read private sources through the broker's airlock proxy, set `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE`, `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE` and `DISPATCH_CODEGRAPH_PRIVATE_SOURCES` on the scheduler entry, and set `agentSecretsUrl`, `agentSecretsAudience`, `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap`.
-The scheduler pod then gets `DISPATCH_AGENT_SECRETS_URL`, `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL`, a token projected for its own ServiceAccount (`DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`) and the airlock's certificate (`DISPATCH_BROKER_CA_FILE`). It gets no GitHub App key.
+The scheduler reads GitHub only with a credential: the primary GitHub App, or broker read profiles selected by the owner of each repository.
+It never reads GitHub with no credential, and the component refuses a scheduler entry that has neither, unless `DISPATCH_CODEGRAPH_DISCOVERY_ONLY` is 1.
+With the primary GitHub App configured and no read profiles, the scheduler pod gets the App's settings and reads every repository with the App.
+With broker-backed serving (`githubReadBrokerProfile`), which leaves the App unset, the scheduler needs the read profiles.
+
+To read through the broker's airlock proxy, set `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES` and `DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE` on the scheduler entry, and set `agentSecretsUrl`, `agentSecretsAudience`, `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap`.
+`DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES` holds comma-separated `owner=PROFILE` entries, such as `example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ`: for each GitHub owner, the profile with which the scheduler reads that owner's repositories.
+Each owner is a GitHub login in lower case and is named once; several owners can name one profile.
+Each repository in `DISPATCH_CODEGRAPH_PRIVATE_SOURCES` must be a normalized `github.com/<owner>/<name>`, in lower case and with no `.git` suffix, and needs an entry for its owner.
+The component refuses, as Dispatch refuses at startup, a malformed entry, an owner in upper case or named twice, a reserved profile name, the builder's profile, a private source that is not normalized or whose owner no entry names, and a missing service.
+The scheduler pod then gets `DISPATCH_AGENT_SECRETS_URL`, `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL`, a token projected for its own ServiceAccount (`DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`) and the airlock's certificate (`DISPATCH_BROKER_CA_FILE`).
+It gets no GitHub App key.
 In `BROKER_SERVICE_LOGINS`, assign the service to the scheduler entry's Kubernetes ServiceAccount alone. Do not use `shared`, `person` or the API reader's service.
-Configure the profile with a proxy block, so that the airlock proxy puts the token in place of the grant's placeholder and the scheduler never holds the token.
-Give it Contents read and Metadata read on only the repositories in `DISPATCH_CODEGRAPH_PRIVATE_SOURCES`, and allow only the scheduler's reads of each one: `GET` under `/repos/<owner>/<name>` on `api.github.com`, and `GET /<owner>/<name>.git/info/refs?service=git-upload-pack` and `POST /<owner>/<name>.git/git-upload-pack` on `github.com`.
-Use a profile separate from the API reader's profiles and from `DISPATCH_CODEGRAPH_BROKER_PROFILE`, which the builder Jobs use.
-The scheduler reads a listed repository only through the airlock proxy, and a refused grant fails the read. It reads other repositories with no credential.
-With broker-backed serving (`githubReadBrokerProfile`), private sources need the scheduler's read profile.
-Both read-only scheduler modes, `DISPATCH_CODEGRAPH_TEST_ONLY` and `DISPATCH_CODEGRAPH_DISCOVERY_ONLY`, run without a scheduler broker token or GitHub App key.
-With the primary GitHub App configured and no scheduler read profile, the scheduler uses the App.
+Configure each profile with a proxy block, so that the airlock proxy puts the token in place of the grant's placeholder and the scheduler never holds the token.
+Give a profile Contents read and Metadata read on only the repositories it reads, and allow only the scheduler's reads of each one: `GET` under `/repos/<owner>/<name>` on `api.github.com`, and `GET /<owner>/<name>.git/info/refs?service=git-upload-pack` and `POST /<owner>/<name>.git/git-upload-pack` on `github.com`.
+Use profiles separate from the API reader's profiles and from `DISPATCH_CODEGRAPH_BROKER_PROFILE`, which the builder Jobs use.
+With the read profiles set, the scheduler reads every repository only through the airlock proxy, under the profile of the repository's owner, and a refused grant fails the read.
+A repository whose owner no entry names is source-unreadable, and the scheduler makes no call for it.
+
+With `DISPATCH_CODEGRAPH_TEST_ONLY`, the scheduler pod gets the same credential as the real scheduler: the App's settings, or the read profiles with the airlock settings.
+With `DISPATCH_CODEGRAPH_DISCOVERY_ONLY`, the scheduler reads no GitHub: its pod gets no GitHub App key, no broker token and no airlock settings, and the component refuses the read profiles and the service on the entry.
+
 The scheduler's startup and liveness probes use `/livez`. Its readiness probe uses `/readyz` and includes build manager admission. The scheduler rolls out independently of the API.
 Budget for the longer of the scheduler's wait and the worker and API waits in sequence.
 

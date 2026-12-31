@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 )
 
 const dispatchBrokerCADir = "/etc/dispatch/broker-ca"
@@ -213,28 +216,51 @@ func refuseDispatchGitHubProfile(input, profile string) error {
 	return nil
 }
 
-// refuseDispatchSchedulerGitHubRead holds a scheduler entry's read profile to what the scheduler
-// refuses at startup: its own broker service, a private source list, a login with its own
-// projected ServiceAccount token, and the airlock proxy it reads every listed repository through.
+// refuseDispatchSchedulerGitHubRead holds a scheduler entry's read profiles to what the scheduler
+// refuses at startup (refuseCodegraphGitHubRead in cmd/dispatch): owner=PROFILE entries as
+// readprofiles.Parse reads them, each profile an unreserved broker name apart from the serving and
+// builder profiles, each private source a normalized repository whose owner an entry names, its own
+// broker service, a login with its own projected ServiceAccount token, and the airlock proxy it
+// reads every repository through.
 func refuseDispatchSchedulerGitHubRead(s dispatchSettings, env map[string]string, refuse func(string, ...any) error) error {
-	const profileEnv, serviceEnv = dispatchCodegraphGitHubReadProfileEnv, dispatchCodegraphGitHubReadServiceEnv
-	profile, service := strings.TrimSpace(env[profileEnv]), strings.TrimSpace(env[serviceEnv])
+	const profilesEnv, serviceEnv, sourcesEnv = readprofiles.Setting, dispatchCodegraphGitHubReadServiceEnv, "DISPATCH_CODEGRAPH_PRIVATE_SOURCES"
+	raw, service := strings.TrimSpace(env[profilesEnv]), strings.TrimSpace(env[serviceEnv])
+	if raw == "" {
+		return refuse("%s is required with %s", profilesEnv, serviceEnv)
+	}
+	profiles, err := readprofiles.Parse(raw)
+	if err != nil {
+		return refuse("%s: %v", profilesEnv, err)
+	}
+	builder := strings.TrimSpace(env["DISPATCH_CODEGRAPH_BROKER_PROFILE"])
+	for _, owner := range slices.Sorted(maps.Keys(profiles)) {
+		profile := profiles[owner]
+		if refuseDispatchGitHubProfile(profilesEnv, profile) != nil || profile == s.githubRead.profile || profile == s.githubRead.contentsProfile || profile == builder {
+			return refuse("%s: the profile for %s must name an unreserved broker profile distinct from the serving and builder profiles", profilesEnv, owner)
+		}
+	}
 	switch {
-	case profile == "":
-		return refuse("%s is required with %s", profileEnv, serviceEnv)
 	case service == "":
-		return refuse("%s is required with %s", serviceEnv, profileEnv)
-	case strings.TrimSpace(env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"]) == "":
-		return refuse("%s requires DISPATCH_CODEGRAPH_PRIVATE_SOURCES: the profile reads only the repositories it lists", profileEnv)
-	case refuseDispatchGitHubProfile(profileEnv, profile) != nil || profile == s.githubRead.profile || profile == s.githubRead.contentsProfile ||
-		profile == strings.TrimSpace(env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]):
-		return refuse("%s must name an unreserved broker profile distinct from the serving and builder profiles", profileEnv)
+		return refuse("%s is required with %s", serviceEnv, profilesEnv)
 	case !record.ValidService(service) || service == policy.OwnerShared || service == "person" || service == s.githubRead.service:
 		return refuse("%s must name the scheduler's own broker service", serviceEnv)
+	}
+	for repo := range strings.SplitSeq(env[sourcesEnv], ",") {
+		if repo = strings.TrimSpace(repo); repo == "" {
+			continue
+		}
+		if !readprofiles.ValidSource(repo) {
+			return refuse("%s must name normalized GitHub repositories (github.com/owner/name) with %s: %s is not one", sourcesEnv, profilesEnv, repo)
+		}
+		if _, covered := profiles[readprofiles.Owner(repo)]; !covered {
+			return refuse("%s lists %s, whose owner no entry of %s names: the scheduler could not read it", sourcesEnv, repo, profilesEnv)
+		}
+	}
+	switch {
 	case s.agentSecretsURL == "":
-		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl and agentSecretsAudience are required for %s: the scheduler logs in to the broker with its own projected ServiceAccount token", profileEnv)
+		return core.InputErrorf("agentSecretsUrl", "agentSecretsUrl and agentSecretsAudience are required for %s: the scheduler logs in to the broker with its own projected ServiceAccount token", profilesEnv)
 	case s.broker.url == "":
-		return core.InputErrorf("brokerProxyUrl", "brokerUrl, brokerProxyUrl and brokerCaConfigMap are required for %s: the scheduler reads its private sources only through the airlock proxy", profileEnv)
+		return core.InputErrorf("brokerProxyUrl", "brokerUrl, brokerProxyUrl and brokerCaConfigMap are required for %s: the scheduler reads GitHub only through the airlock proxy", profilesEnv)
 	}
 	parsed, err := url.Parse(s.agentSecretsURL)
 	if err != nil {

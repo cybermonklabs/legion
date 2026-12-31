@@ -100,6 +100,10 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 				return connectionBudgetArgs(2, false, budget)
 			}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
 			{"role entries with every pool size", dispatchRoleArgsWithEveryPoolSize, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
+			{"scheduler airlock read", func() *gcp.DispatchArgs { return schedulerAirlockArgs(true) }, []string{
+				"DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES", "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE",
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", "DISPATCH_BROKER_PROXY_URL", "DISPATCH_BROKER_CA_FILE",
+			}},
 			{"Azure answerer of the legacy chat branch", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 				setAzureSignIn(a)
 				a.AzureChatEndpoint = pulumi.String("https://example.services.ai.azure.com/models")
@@ -151,6 +155,122 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		if _, emitted := rendered[name]; emitted && (class == "unknown" || class == "removed" || class == "refused") {
 			t.Errorf("envoy-dispatch config check classes %s %s, which the component renders in %s", name, class, rendered[name])
 		}
+	}
+}
+
+func TestDispatchAndItsStartupRefuseTheSameSchedulerGitHubReads(t *testing.T) {
+	t.Parallel()
+	const sources = "DISPATCH_CODEGRAPH_PRIVATE_SOURCES"
+	readSettings := []string{schedulerReadProfilesEnv, schedulerReadServiceEnv, sources, "DISPATCH_APP_PEM_B64"}
+	base := func() *gcp.DispatchArgs {
+		args := schedulerAirlockArgs(true)
+		args.AppClientId, args.AppId, args.AppPrivateKeySecretName, args.AppPrivateKeySecretKey = "", "", "", ""
+		return args
+	}
+	rendered := map[string]string{}
+	for name, value := range dispatchRoleEnv(t, renderDispatchRoles(t, base()), dispatchSchedulerName) {
+		if text, plain := value.(string); plain {
+			rendered[name] = text
+		}
+	}
+	require.Equal(t, "codegraph-bases", rendered["DISPATCH_ROLES"])
+	for _, row := range []struct {
+		name, refusedBy string
+		edit            func(env map[string]string)
+	}{
+		{"the complete read", "", func(map[string]string) {}},
+		{"spaces around each entry", "", func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = " example = EXAMPLE_SCHEDULER_GITHUB_READ , partner=EXAMPLE_PARTNER_GITHUB_READ "
+			env[sources] = " github.com/example/private , github.com/partner/widgets "
+		}},
+		{"an empty private source and a trailing comma", "", func(env map[string]string) {
+			env[sources] = "github.com/example/private,,github.com/partner/widgets,"
+		}},
+		{"two owners with one profile", "", func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
+		}},
+		{"no private sources", "", func(env map[string]string) { delete(env, sources) }},
+		{"test-only mode", "", func(env map[string]string) { env["DISPATCH_CODEGRAPH_TEST_ONLY"] = "1" }},
+		{"a private source whose owner no entry covers", sources, func(env map[string]string) {
+			env[sources] = "github.com/example/private,github.com/stranger/widgets"
+		}},
+		{"a private source whose owner is in upper case", sources, func(env map[string]string) {
+			env[sources] = "github.com/Example/private,github.com/partner/widgets"
+		}},
+		{"a private source whose name is in upper case", sources, func(env map[string]string) {
+			env[sources] = "github.com/example/Private,github.com/partner/widgets"
+		}},
+		{"a private source that ends in .git", sources, func(env map[string]string) {
+			env[sources] = "github.com/example/private.git,github.com/partner/widgets"
+		}},
+		{"a private source with a longer path", sources, func(env map[string]string) {
+			env[sources] = "github.com/example/private/extra,github.com/partner/widgets"
+		}},
+		{"a private source on another host", sources, func(env map[string]string) {
+			env[sources] = "gitlab.com/example/private,github.com/partner/widgets"
+		}},
+		{"a private source that names no owner", sources, func(env map[string]string) { env[sources] = "example/private" }},
+		{"an entry with no profile", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"an empty entry", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"a trailing comma in the profiles", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ,"
+		}},
+		{"an owner in upper case", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "Example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"an owner that is no GitHub login", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "-example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"an owner named twice", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"a profile that is no broker name", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=not a profile"
+		}},
+		{"a reserved profile", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=DISPATCH_RESULTS_TOKEN"
+		}},
+		{"the builder's profile", schedulerReadProfilesEnv, func(env map[string]string) {
+			env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=" + env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]
+		}},
+		{"the service with no profiles", schedulerReadProfilesEnv, func(env map[string]string) { delete(env, schedulerReadProfilesEnv) }},
+		{"no service", schedulerReadServiceEnv, func(env map[string]string) { delete(env, schedulerReadServiceEnv) }},
+		{"a reserved service", schedulerReadServiceEnv, func(env map[string]string) { env[schedulerReadServiceEnv] = "person" }},
+		{"a service that is no broker service", schedulerReadServiceEnv, func(env map[string]string) { env[schedulerReadServiceEnv] = "Not_A_Service" }},
+		{"the profiles in discovery-only mode", schedulerReadProfilesEnv, func(env map[string]string) { env["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"] = "1" }},
+		{"a GitHub API base over plain http", "DISPATCH_GITHUB_API_BASE", func(env map[string]string) {
+			env["DISPATCH_GITHUB_API_BASE"] = "http://github.example.test"
+		}},
+		{"no read profiles and no GitHub App", "DISPATCH_APP_PEM_B64", func(env map[string]string) {
+			delete(env, schedulerReadProfilesEnv)
+			delete(env, schedulerReadServiceEnv)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			args := base()
+			row.edit(args.Roles[2].Env)
+			env := maps.Clone(rendered)
+			for name := range base().Roles[2].Env {
+				delete(env, name)
+			}
+			maps.Copy(env, args.Roles[2].Env)
+			_, componentErr := gcp.ResolveDispatch(args)
+			startup := configCheckProblems(t, env)
+			if row.refusedBy == "" {
+				require.NoError(t, componentErr)
+				for _, name := range readSettings {
+					require.NotContains(t, startup, name, "envoy-dispatch config check refuses a scheduler read that the component accepts")
+				}
+				return
+			}
+			requireInputError(t, componentErr, "roles")
+			require.Contains(t, startup, row.refusedBy, "the component refuses this scheduler read (%v), and envoy-dispatch config check does not refuse %s", componentErr, row.refusedBy)
+		})
 	}
 }
 
@@ -218,13 +338,22 @@ func renderedDispatchVariables(m *pulumitest.Mocks) map[string]string {
 
 func configCheckClasses(t *testing.T, names []string) map[string]string {
 	t.Helper()
+	env := map[string]string{}
+	for _, name := range names {
+		env[name] = "rendered"
+	}
+	return configCheckProblems(t, env)
+}
+
+func configCheckProblems(t *testing.T, settings map[string]string) map[string]string {
+	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatch")})
 	home := t.TempDir()
 	cmd := exec.CommandContext(testwait.Context(t), binary, "config", "check")
 	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home}
-	for _, name := range names {
-		cmd.Env = append(cmd.Env, name+"=rendered")
+	for _, name := range slices.Sorted(maps.Keys(settings)) {
+		cmd.Env = append(cmd.Env, name+"="+settings[name])
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -49,6 +49,7 @@ const (
 )
 
 func withDispatchScheduler(args *gcp.DispatchArgs) {
+	setApp(args)
 	args.Roles = append(args.Roles, gcp.DispatchRoleArgs{
 		Name: dispatchSchedulerName, Roles: []string{"codegraph-bases"}, Replicas: pulumi.IntRef(1),
 		ServiceAccount: &gcp.DispatchRoleServiceAccountArgs{Name: dispatchSchedulerAccount, GoogleServiceAccount: dispatchSchedulerGoogleAccount},
@@ -161,37 +162,34 @@ func TestDispatchConstructIsolatesTheSchedulerPod(t *testing.T) {
 	}
 }
 
-func TestDispatchOmitsGitHubCredentialsFromReadOnlySchedulerModes(t *testing.T) {
+func TestDispatchGivesADiscoveryOnlySchedulerNoGitHubCredential(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, mode, value string
-	}{
-		{"DISPATCH_CODEGRAPH_TEST_ONLY", "DISPATCH_CODEGRAPH_TEST_ONLY", "1"},
-		{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY", "DISPATCH_CODEGRAPH_DISCOVERY_ONLY", "1"},
-		{"DISPATCH_CODEGRAPH_TEST_ONLY/padded", "DISPATCH_CODEGRAPH_TEST_ONLY", " 1 "},
-		{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY/padded", "DISPATCH_CODEGRAPH_DISCOVERY_ONLY", " 1 "},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			args := dispatchRoleArgs()
-			setApp(args)
-			withDispatchScheduler(args)
-			args.Roles[2].Env = map[string]string{row.mode: row.value}
+	for _, value := range []string{"1", " 1 "} {
+		t.Run(fmt.Sprintf("%q", value), func(t *testing.T) {
+			args := schedulerAirlockArgs(false)
+			args.Roles[2].Env = map[string]string{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY": value}
 			m := renderDispatchRoles(t, args)
 
 			api := dispatchRoleEnv(t, m, roleDispatchName)
 			require.Subset(t, api, dispatchAppEnv)
-			require.NotContains(t, api, row.mode)
+			require.Contains(t, api, "DISPATCH_APP_PEM_B64", "serving holds the primary App's key in this deployment")
+			require.Contains(t, api, "DISPATCH_BROKER_PROXY_URL", "serving holds the airlock settings in this deployment")
+			require.NotContains(t, api, "DISPATCH_CODEGRAPH_DISCOVERY_ONLY")
 
 			scheduler := dispatchRoleEnv(t, m, dispatchSchedulerName)
-			require.Equal(t, row.value, scheduler[row.mode])
-			require.NotContains(t, scheduler, "DISPATCH_CODEGRAPH_BROKER_PROFILE")
+			require.Equal(t, value, scheduler["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"])
 			require.Equal(t, map[string]any{"name": "dispatch-dispatch", "key": "DATABASE_URL"}, scheduler["DATABASE_URL"])
 			require.NotContains(t, scheduler, "NATS_URLS")
-			require.NotContains(t, scheduler, "DISPATCH_APP_PEM_B64")
+			for name := range scheduler {
+				for _, credential := range []string{"DISPATCH_APP_", "DISPATCH_AGENT_SECRETS_", "DISPATCH_BROKER_"} {
+					require.False(t, strings.HasPrefix(name, credential), "a discovery-only scheduler reads no GitHub, but it holds %s", name)
+				}
+			}
 			for name := range dispatchAppEnv {
 				require.NotContains(t, scheduler, name)
 			}
 			pod := deploymentPodTemplate(t, m, dispatchSchedulerName)
+			require.Empty(t, pod["spec"].(map[string]any)["volumes"])
 			proxyStartup := proxyContainer(t, pod)["startupProbe"].(map[string]any)["httpGet"].(map[string]any)
 			require.Equal(t, "/startup", proxyStartup["path"])
 			readiness := podContainer(t, pod, "envoy-dispatch")["readinessProbe"].(map[string]any)["exec"].(map[string]any)
@@ -200,16 +198,88 @@ func TestDispatchOmitsGitHubCredentialsFromReadOnlySchedulerModes(t *testing.T) 
 	}
 }
 
+func TestDispatchGivesATestOnlySchedulerTheCredentialOfTheRealScheduler(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, credential string
+		withProfiles     bool
+	}{
+		{"the primary App", "DISPATCH_APP_PEM_B64", false},
+		{"the read profiles", "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			scheduler := func(testOnly bool) (map[string]any, map[string]any) {
+				args := schedulerAirlockArgs(row.withProfiles)
+				if testOnly {
+					args.Roles[2].Env["DISPATCH_CODEGRAPH_TEST_ONLY"] = "1"
+				}
+				pod := deploymentPodTemplate(t, renderDispatchRoles(t, args), dispatchSchedulerName)
+				return pod, containerEnv(t, podContainer(t, pod, "envoy-dispatch"))
+			}
+			full, fullEnv := scheduler(false)
+			test, testEnv := scheduler(true)
+			require.Contains(t, fullEnv, row.credential, "the real scheduler reads GitHub with %s", row.name)
+			require.Equal(t, "1", testEnv["DISPATCH_CODEGRAPH_TEST_ONLY"])
+			delete(testEnv, "DISPATCH_CODEGRAPH_TEST_ONLY")
+			require.Equal(t, fullEnv, testEnv, "the test-only scheduler reads GitHub as the real one does")
+			require.Equal(t, full["spec"].(map[string]any)["volumes"], test["spec"].(map[string]any)["volumes"])
+			require.Equal(t, podContainer(t, full, "envoy-dispatch")["volumeMounts"], podContainer(t, test, "envoy-dispatch")["volumeMounts"])
+		})
+	}
+}
+
+func TestDispatchRefusesASchedulerThatWouldReadGitHubWithNoCredential(t *testing.T) {
+	t.Parallel()
+	withoutApp := func(args *gcp.DispatchArgs) *gcp.DispatchArgs {
+		args.AppClientId, args.AppId, args.AppPrivateKeySecretName, args.AppPrivateKeySecretKey = "", "", "", ""
+		return args
+	}
+	for _, row := range []struct {
+		name    string
+		args    func() *gcp.DispatchArgs
+		refused bool
+	}{
+		{"no credential", func() *gcp.DispatchArgs { return withoutApp(schedulerAirlockArgs(false)) }, true},
+		{"no credential in test-only mode", func() *gcp.DispatchArgs {
+			args := withoutApp(schedulerAirlockArgs(false))
+			args.Roles[2].Env["DISPATCH_CODEGRAPH_TEST_ONLY"] = "1"
+			return args
+		}, true},
+		{"no credential beside broker-backed serving", func() *gcp.DispatchArgs { return brokerBackedServing(schedulerAirlockArgs(false)) }, true},
+		{"the primary App", func() *gcp.DispatchArgs { return schedulerAirlockArgs(false) }, false},
+		{"the read profiles", func() *gcp.DispatchArgs { return withoutApp(schedulerAirlockArgs(true)) }, false},
+		{"no credential in discovery-only mode", func() *gcp.DispatchArgs {
+			args := withoutApp(schedulerAirlockArgs(false))
+			args.Roles[2].Env = map[string]string{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY": "1"}
+			return args
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := gcp.ResolveDispatch(row.args())
+			if !row.refused {
+				require.NoError(t, err)
+				return
+			}
+			requireInputError(t, err, "roles")
+			for _, naming := range []string{"reads GitHub only with a credential", "appClientId", schedulerReadProfilesEnv} {
+				require.ErrorContains(t, err, naming)
+			}
+		})
+	}
+}
+
 const (
-	schedulerReadProfileEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE"
-	schedulerReadServiceEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"
+	schedulerReadProfilesEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES"
+	schedulerReadServiceEnv  = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"
 )
 
 // schedulerAirlockArgs is a production-shaped deployment: serving holds the primary App's key, the
-// broker's pod-identity and airlock inputs are set, and the scheduler entry names its own read
-// profile and broker service. Without withProfile the scheduler entry is the same but reads with
-// the App, as before the read profile existed.
-func schedulerAirlockArgs(withProfile bool) *gcp.DispatchArgs {
+// broker's pod-identity and airlock inputs are set, and the scheduler entry maps the owner of each
+// of its private sources to a read profile and names its own broker service. Without withProfiles
+// the scheduler entry is the same but reads with the App.
+func schedulerAirlockArgs(withProfiles bool) *gcp.DispatchArgs {
 	args := dispatchRoleArgs()
 	setApp(args)
 	args.MigrateStep = true
@@ -219,12 +289,20 @@ func schedulerAirlockArgs(withProfile bool) *gcp.DispatchArgs {
 	withDispatchScheduler(args)
 	args.Roles[2].Env = map[string]string{
 		"DISPATCH_CODEGRAPH_BROKER_PROFILE":  "EXAMPLE_BUILDER_GITHUB_READ",
-		"DISPATCH_CODEGRAPH_PRIVATE_SOURCES": "github.com/example/private",
+		"DISPATCH_CODEGRAPH_PRIVATE_SOURCES": "github.com/example/private,github.com/partner/widgets",
 	}
-	if withProfile {
-		args.Roles[2].Env[schedulerReadProfileEnv] = "EXAMPLE_SCHEDULER_GITHUB_READ"
+	if withProfiles {
+		args.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
 		args.Roles[2].Env[schedulerReadServiceEnv] = "example-scheduler"
 	}
+	return args
+}
+
+func brokerBackedServing(args *gcp.DispatchArgs) *gcp.DispatchArgs {
+	args.AppClientId, args.AppId, args.AppPrivateKeySecretName, args.AppPrivateKeySecretKey = "", "", "", ""
+	args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
+	args.GitHubReadRepository = "example/widgets"
+	args.GitHubReadBrokerService = "example-results-reader"
 	return args
 }
 
@@ -270,7 +348,7 @@ func TestDispatchSchedulerReadsThroughTheAirlockWithItsOwnPodIdentity(t *testing
 	require.NotEmpty(t, tokenFile, "the scheduler pod needs its projected ServiceAccount token")
 	require.NotEmpty(t, caFile, "the scheduler pod needs the airlock's authority")
 	require.Subset(t, env, map[string]any{
-		schedulerReadProfileEnv:                     args.Roles[2].Env[schedulerReadProfileEnv],
+		schedulerReadProfilesEnv:                    args.Roles[2].Env[schedulerReadProfilesEnv],
 		schedulerReadServiceEnv:                     args.Roles[2].Env[schedulerReadServiceEnv],
 		"DISPATCH_CODEGRAPH_PRIVATE_SOURCES":        args.Roles[2].Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"],
 		"DISPATCH_AGENT_SECRETS_URL":                args.AgentSecretsUrl,
@@ -285,59 +363,130 @@ func TestDispatchSchedulerReadsThroughTheAirlockWithItsOwnPodIdentity(t *testing
 	for name := range serving {
 		if strings.HasPrefix(name, "DISPATCH_APP_") {
 			appSettings = append(appSettings, name)
-			require.NotContains(t, env, name, "the scheduler with a read profile must hold none of the primary App's settings")
+			require.NotContains(t, env, name, "the scheduler with read profiles must hold none of the primary App's settings")
 		}
 	}
 	require.NotEmpty(t, appSettings, "serving holds the primary App's settings in this deployment")
-	require.NotContains(t, serving, schedulerReadProfileEnv)
+	require.NotContains(t, serving, schedulerReadProfilesEnv)
 
 	without := renderDispatchRoles(t, schedulerAirlockArgs(false))
 	for _, name := range []string{roleDispatchName, roleDispatchWorker} {
-		require.Equal(t, deploymentPodTemplate(t, without, name), deploymentPodTemplate(t, m, name), "the read profile changed the %s pods", name)
+		require.Equal(t, deploymentPodTemplate(t, without, name), deploymentPodTemplate(t, m, name), "the read profiles changed the %s pods", name)
 	}
 	require.Equal(t, renderedPodTemplate(without.One(t, dispatchMigrateJobType)), renderedPodTemplate(m.One(t, dispatchMigrateJobType)))
 	legacy := dispatchRoleEnv(t, without, dispatchSchedulerName)
 	require.True(t, slices.ContainsFunc(appSettings, func(name string) bool { _, held := legacy[name]; return held }),
-		"a scheduler with no read profile still reads with the App")
+		"a scheduler with no read profiles reads with the App")
+}
+
+func TestDispatchAcceptsEachFormOfTheSchedulerReadProfiles(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(*gcp.DispatchArgs)
+	}{
+		{"one profile for each owner", func(*gcp.DispatchArgs) {}},
+		{"spaces around each entry", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = " example = EXAMPLE_SCHEDULER_GITHUB_READ , partner=EXAMPLE_PARTNER_GITHUB_READ "
+			a.Roles[2].Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"] = " github.com/example/private , github.com/partner/widgets "
+		}},
+		{"two owners with one profile", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_SCHEDULER_GITHUB_READ"
+		}},
+		{"an owner with no private source", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"] = "github.com/example/private"
+		}},
+		{"no private sources", func(a *gcp.DispatchArgs) { delete(a.Roles[2].Env, "DISPATCH_CODEGRAPH_PRIVATE_SOURCES") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			args := schedulerAirlockArgs(true)
+			row.edit(args)
+			m := renderDispatchRoles(t, args)
+			env := dispatchRoleEnv(t, m, dispatchSchedulerName)
+			require.Equal(t, args.Roles[2].Env[schedulerReadProfilesEnv], env[schedulerReadProfilesEnv])
+			require.Equal(t, args.BrokerProxyUrl, env["DISPATCH_BROKER_PROXY_URL"])
+			require.NotContains(t, env, "DISPATCH_APP_PEM_B64")
+		})
+	}
 }
 
 func TestDispatchRefusesAnIncompleteSchedulerAirlockRead(t *testing.T) {
 	t.Parallel()
+	const sources = "DISPATCH_CODEGRAPH_PRIVATE_SOURCES"
 	for _, row := range []struct {
 		name, input, naming string
 		edit                func(*gcp.DispatchArgs)
 	}{
-		{"no airlock proxy", "brokerProxyUrl", schedulerReadProfileEnv, func(a *gcp.DispatchArgs) {
+		{"no airlock proxy", "brokerProxyUrl", schedulerReadProfilesEnv, func(a *gcp.DispatchArgs) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = "", "", ""
 		}},
-		{"no pod identity", "agentSecretsUrl", schedulerReadProfileEnv, func(a *gcp.DispatchArgs) {
+		{"no pod identity", "agentSecretsUrl", schedulerReadProfilesEnv, func(a *gcp.DispatchArgs) {
 			a.AgentSecretsUrl, a.AgentSecretsAudience = "", ""
 		}},
 		{"an untrusted pod identity broker", "agentSecretsUrl", "https URL", func(a *gcp.DispatchArgs) {
 			a.AgentSecretsUrl = "http://secrets.example.test"
 		}},
-		{"no private sources", "roles", "DISPATCH_CODEGRAPH_PRIVATE_SOURCES", func(a *gcp.DispatchArgs) {
-			delete(a.Roles[2].Env, "DISPATCH_CODEGRAPH_PRIVATE_SOURCES")
+		{"only the service", "roles", schedulerReadProfilesEnv + " is required", func(a *gcp.DispatchArgs) {
+			delete(a.Roles[2].Env, schedulerReadProfilesEnv)
 		}},
-		{"only the service", "roles", schedulerReadProfileEnv + " is required", func(a *gcp.DispatchArgs) {
-			delete(a.Roles[2].Env, schedulerReadProfileEnv)
-		}},
-		{"only the profile", "roles", schedulerReadServiceEnv + " is required", func(a *gcp.DispatchArgs) {
+		{"only the profiles", "roles", schedulerReadServiceEnv + " is required", func(a *gcp.DispatchArgs) {
 			delete(a.Roles[2].Env, schedulerReadServiceEnv)
 		}},
-		{"no broker name", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadProfileEnv] = "not a profile" }},
-		{"a GitHub access word", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadProfileEnv] = "github.example.read" }},
-		{"the results token's reserved name", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) {
-			a.Roles[2].Env[schedulerReadProfileEnv] = "DISPATCH_RESULTS_TOKEN"
+		{"an entry with no owner", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "=EXAMPLE_SCHEDULER_GITHUB_READ"
 		}},
-		{"the builder's profile", "roles", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) {
-			a.Roles[2].Env[schedulerReadProfileEnv] = a.Roles[2].Env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]
+		{"an entry with no profile", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"an entry with no equals sign", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "EXAMPLE_SCHEDULER_GITHUB_READ"
+		}},
+		{"an empty entry", "roles", schedulerReadProfilesEnv + ": each entry must be owner=PROFILE", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"an owner in upper case", "roles", schedulerReadProfilesEnv + `: owner "Example" must be a GitHub login in lower case`, func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "Example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"an owner that is no GitHub login", "roles", schedulerReadProfilesEnv + `: owner "-example" must be a GitHub login`, func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "-example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"an owner named twice", "roles", schedulerReadProfilesEnv + `: owner "example" is named more than once`, func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=EXAMPLE_PARTNER_GITHUB_READ,example=EXAMPLE_PARTNER_GITHUB_READ"
+		}},
+		{"no broker name", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=not a profile"
+		}},
+		{"a GitHub access word", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=github.example.read"
+		}},
+		{"the results token's reserved name", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=DISPATCH_RESULTS_TOKEN"
+		}},
+		{"the builder's profile", "roles", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=" + a.Roles[2].Env["DISPATCH_CODEGRAPH_BROKER_PROFILE"]
+		}},
+		{"a private source whose owner no entry covers", "roles", sources + " lists github.com/stranger/widgets, whose owner no entry of " + schedulerReadProfilesEnv, func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[sources] = "github.com/example/private,github.com/stranger/widgets"
+		}},
+		{"a private source that names no owner", "roles", sources + " must name normalized GitHub repositories (github.com/owner/name) with " + schedulerReadProfilesEnv + ": example/private is not one", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[sources] = "example/private"
+		}},
+		{"a private source whose owner is in upper case", "roles", sources + " must name normalized GitHub repositories (github.com/owner/name) with " + schedulerReadProfilesEnv + ": github.com/Example/private is not one", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[sources] = "github.com/Example/private,github.com/partner/widgets"
 		}},
 		{"an invalid service", "roles", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = "Not_A_Service" }},
 		{"the person service", "roles", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = "person" }},
 		{"the shared service", "roles", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = "shared" }},
-		{"a read-only scheduler mode", "roles", "read-only scheduler modes", func(a *gcp.DispatchArgs) {
-			a.Roles[2].Env["DISPATCH_CODEGRAPH_TEST_ONLY"] = "1"
+		{"discovery-only mode", "roles", "cannot be set in discovery-only mode", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env = map[string]string{
+				"DISPATCH_CODEGRAPH_DISCOVERY_ONLY": "1",
+				schedulerReadProfilesEnv:            a.Roles[2].Env[schedulerReadProfilesEnv],
+				schedulerReadServiceEnv:             a.Roles[2].Env[schedulerReadServiceEnv],
+			}
+		}},
+		{"the service in discovery-only mode", "roles", "cannot be set in discovery-only mode", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env = map[string]string{"DISPATCH_CODEGRAPH_DISCOVERY_ONLY": "1", schedulerReadServiceEnv: a.Roles[2].Env[schedulerReadServiceEnv]}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -350,27 +499,18 @@ func TestDispatchRefusesAnIncompleteSchedulerAirlockRead(t *testing.T) {
 	}
 }
 
-func TestDispatchSchedulerReadProfileBesideBrokerBackedServing(t *testing.T) {
+func TestDispatchSchedulerReadProfilesBesideBrokerBackedServing(t *testing.T) {
 	t.Parallel()
-	serving := func() *gcp.DispatchArgs {
-		args := schedulerAirlockArgs(true)
-		args.AppClientId, args.AppId, args.AppPrivateKeySecretName, args.AppPrivateKeySecretKey = "", "", "", ""
-		args.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ"
-		args.GitHubReadRepository = "example/widgets"
-		args.GitHubReadBrokerService = "example-results-reader"
-		return args
-	}
+	serving := func() *gcp.DispatchArgs { return brokerBackedServing(schedulerAirlockArgs(true)) }
 	_, err := gcp.ResolveDispatch(serving())
 	require.NoError(t, err)
 	for _, row := range []struct {
 		name, naming string
 		edit         func(*gcp.DispatchArgs)
 	}{
-		{"private sources with no read profile", schedulerReadProfileEnv + " is required for private sources", func(a *gcp.DispatchArgs) {
-			delete(a.Roles[2].Env, schedulerReadProfileEnv)
-			delete(a.Roles[2].Env, schedulerReadServiceEnv)
+		{"the serving profile", schedulerReadProfilesEnv + ": the profile for partner must name", func(a *gcp.DispatchArgs) {
+			a.Roles[2].Env[schedulerReadProfilesEnv] = "example=EXAMPLE_SCHEDULER_GITHUB_READ,partner=" + a.GitHubReadBrokerProfile
 		}},
-		{"the serving profile", schedulerReadProfileEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadProfileEnv] = a.GitHubReadBrokerProfile }},
 		{"the serving service", schedulerReadServiceEnv + " must name", func(a *gcp.DispatchArgs) { a.Roles[2].Env[schedulerReadServiceEnv] = a.GitHubReadBrokerService }},
 	} {
 		t.Run(row.name, func(t *testing.T) {

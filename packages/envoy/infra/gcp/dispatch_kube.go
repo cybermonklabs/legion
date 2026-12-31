@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 )
 
 const dispatchSOCKS5Port = 1055
@@ -1004,8 +1005,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if entry.runsCodegraphBases() {
 			base, mounts = schedulerEnv, nil
 			switch {
-			case codegraphReadOnly(entry.env):
-			case strings.TrimSpace(entry.env[dispatchCodegraphGitHubReadProfileEnv]) != "":
+			case codegraphDiscoveryOnly(entry.env):
+			case strings.TrimSpace(entry.env[readprofiles.Setting]) != "":
 				base = append(append(base, agentSecretsEnv...), brokerEnv...)
 				mounts = append(corev1.VolumeMountArray{agentSecretsMount}, brokerMounts...)
 				schedulerVolumes = append(corev1.VolumeArray{agentSecretsVolume}, brokerVolumes...)

@@ -12,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/codegraphbases/readprofiles"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
@@ -35,7 +36,9 @@ func (r *DispatchRoleArgs) Annotate(a infer.Annotator) {
 		"An update that takes a running entry from replicas to an autoscaler drops it to 1 replica.")
 	a.Describe(&r.ServiceAccount, "A dedicated Kubernetes ServiceAccount for a non-API role. Required for codegraph-bases.")
 	a.Describe(&r.Env, "Non-secret DISPATCH_CODEGRAPH_* settings for the codegraph-bases role. "+
-		"DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE needs DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE, DISPATCH_CODEGRAPH_PRIVATE_SOURCES, "+
+		"Unless DISPATCH_CODEGRAPH_DISCOVERY_ONLY is 1, the scheduler reads GitHub with the primary GitHub App or with "+
+		"DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILES, owner=PROFILE entries, and never with no credential. "+
+		"The profiles need DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE, each repository in DISPATCH_CODEGRAPH_PRIVATE_SOURCES a normalized github.com/owner/name with an entry for its owner, "+
 		"agentSecretsUrl, agentSecretsAudience, brokerUrl, brokerProxyUrl and brokerCaConfigMap.")
 }
 
@@ -91,13 +94,11 @@ func (r dispatchRole) runsCodegraphBases() bool { return r.roles.Has(roles.Codeg
 
 const (
 	dispatchCodegraphOwnerProjectEnv      = "DISPATCH_CODEGRAPH_OWNER_PROJECT"
-	dispatchCodegraphGitHubReadProfileEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_PROFILE"
 	dispatchCodegraphGitHubReadServiceEnv = "DISPATCH_CODEGRAPH_GITHUB_READ_BROKER_SERVICE"
 )
 
-func codegraphReadOnly(env map[string]string) bool {
-	return strings.TrimSpace(env["DISPATCH_CODEGRAPH_TEST_ONLY"]) == "1" ||
-		strings.TrimSpace(env["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"]) == "1"
+func codegraphDiscoveryOnly(env map[string]string) bool {
+	return strings.TrimSpace(env["DISPATCH_CODEGRAPH_DISCOVERY_ONLY"]) == "1"
 }
 
 var dispatchCodegraphEnvName = regexp.MustCompile(`^DISPATCH_CODEGRAPH_[A-Z0-9_]+$`)
@@ -197,20 +198,19 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 			}
 		}
 		if r.runsCodegraphBases() {
-			profile := strings.TrimSpace(entry.Env[dispatchCodegraphGitHubReadProfileEnv])
+			profiles := strings.TrimSpace(entry.Env[readprofiles.Setting])
 			service := strings.TrimSpace(entry.Env[dispatchCodegraphGitHubReadServiceEnv])
-			privateSources := strings.TrimSpace(entry.Env["DISPATCH_CODEGRAPH_PRIVATE_SOURCES"])
-			readOnly := codegraphReadOnly(entry.Env)
+			discoveryOnly := codegraphDiscoveryOnly(entry.Env)
 			switch {
-			case readOnly && (profile != "" || service != ""):
-				return nil, refuse("%s and %s are unavailable in read-only scheduler modes", dispatchCodegraphGitHubReadProfileEnv, dispatchCodegraphGitHubReadServiceEnv)
-			case readOnly:
-			case s.githubRead.profile != "" && privateSources != "" && profile == "":
-				return nil, refuse("%s is required for private sources when serving uses broker-backed GitHub reads", dispatchCodegraphGitHubReadProfileEnv)
-			case profile != "" || service != "":
+			case discoveryOnly && (profiles != "" || service != ""):
+				return nil, refuse("%s and %s cannot be set in discovery-only mode: the scheduler reads no GitHub there", readprofiles.Setting, dispatchCodegraphGitHubReadServiceEnv)
+			case discoveryOnly:
+			case profiles != "" || service != "":
 				if err := refuseDispatchSchedulerGitHubRead(s, entry.Env, refuse); err != nil {
 					return nil, err
 				}
+			case s.appClientID == "":
+				return nil, refuse("codegraph-bases reads GitHub only with a credential: set the primary GitHub App (appClientId) or %s on the entry", readprofiles.Setting)
 			}
 		}
 		var limit string
