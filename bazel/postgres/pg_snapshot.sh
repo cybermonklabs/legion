@@ -59,4 +59,4 @@ LD_PRELOAD=$clock "$bin/pg_resetwal" -D "$data"
 (cd "$data" && find . -mindepth 1 ! -name postmaster.opts ! -name pgstat.stat ! -name pg_internal.init -print0) |
   LC_ALL=C sort -z |
   "$tar" --zstd -cf "$out" --null --no-recursion -T - --format=ustar --mtime=@0 \
-    --uid=0 --gid=0 --uname='' --gname='' -C "$data"
+    --uid=0 --gid=0 --uname='' --gname="${work##*/}" -C "$data"
