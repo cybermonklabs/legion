@@ -117,18 +117,25 @@ async function awaitBlockIndexSettled(artifactId: string, what: string): Promise
                ${queued("refs_grammar_owed", "'artifact', 'scope'")})::text
              from document_block_versions b where b.artifact_id = ${id}::uuid`
           );
-          if (seen === "") return false;
-          const { version, store_version, store_owed_at, ...queues } = JSON.parse(seen) as {
-            version: number | null;
-            store_version: number | null;
-            store_owed_at: string | null;
-          } & Record<string, unknown>;
-          return (
-            version !== null &&
-            store_version === version &&
-            store_owed_at === null &&
-            Object.values(queues).every((held) => held === false)
-          );
+          if (seen !== "") {
+            const { version, store_version, store_owed_at, ...queues } = JSON.parse(seen) as {
+              version: number | null;
+              store_version: number | null;
+              store_owed_at: string | null;
+            } & Record<string, unknown>;
+            if (
+              version !== null &&
+              store_version === version &&
+              store_owed_at === null &&
+              Object.values(queues).every((held) => held === false)
+            ) {
+              return true;
+            }
+          }
+          if (process.env.DISPATCH_TEST_BLOCK_INDEX_WAKE === "1") {
+            await sql("select pg_notify('dispatch_test_block_index', '')");
+          }
+          return false;
         },
         { timeout: 120_000 }
       )

@@ -276,7 +276,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			var planMarkdown, planID, planArtifact string
 			currentWorkflow := func() workflowstore.TaskWorkflow {
 				t.Helper()
-				return heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+				return f.HeldWorkflow(t, contract)
 			}
 			planWrite := f.RequireMounted(t, http.MethodPut, "/issues/{key}/plans/{id}")
 			launchConfirm := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
@@ -1309,7 +1309,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				wantForward := tc.headChange != "ordinary commit"
 				var relaunched *joinedRelaunch
 				if tc.relaunch != "" {
-					relaunched = takeJoinedRole(t, f, tc.relaunch, repo, joinPull, joinHead)
+					relaunched = takeJoinedRole(t, f, currentWorkflow, contract, launchConfirm, tc.relaunch, repo, joinPull, joinHead)
 				}
 				var next string
 				if wantForward {
@@ -1714,21 +1714,26 @@ func (read joinedGateCIReader) ReadHeads(ctx context.Context, refs []cievents.He
 }
 
 type joinedRelaunch struct {
-	f       testserver.TaskSettlementFixture
-	role    string
-	repo    string
-	slot    string
-	attempt string
+	f        testserver.TaskSettlementFixture
+	read     func() workflowstore.TaskWorkflow
+	contract *testserver.TourContract
+	confirm  core.ApiRouteForTest
+	role     string
+	repo     string
+	slot     string
+	attempt  string
 }
 
-func takeJoinedRole(t *testing.T, f testserver.TaskSettlementFixture, role, repo string, pull int, head string) *joinedRelaunch {
+func takeJoinedRole(t *testing.T, f testserver.TaskSettlementFixture, read func() workflowstore.TaskWorkflow,
+	contract *testserver.TourContract, confirm core.ApiRouteForTest, role, repo string, pull int, head string) *joinedRelaunch {
 	t.Helper()
-	slots := f.Workflow(t).Tasks
+	slots := read().Tasks
 	at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == role && slot.Ready })
 	if at < 0 {
 		t.Fatalf("the joined sink at %s has no ready %s: %+v", head, role, slots)
 	}
-	r := &joinedRelaunch{f: f, role: role, repo: repo, slot: slots[at].ID, attempt: testserver.TakeGeneratedRolesTask(t, f, slots[at])}
+	r := &joinedRelaunch{f: f, read: read, contract: contract, confirm: confirm, role: role, repo: repo, slot: slots[at].ID,
+		attempt: testserver.TakeGeneratedRolesTask(t, f, slots[at])}
 	r.launch(t, 1, pull, head, http.StatusOK)
 	return r
 }
@@ -1744,6 +1749,7 @@ func (r *joinedRelaunch) launch(t *testing.T, number, pull int, head string, wan
 	if want != http.StatusOK {
 		return
 	}
+	r.contract.Hold(t, r.confirm, response)
 	if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
 		confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
 		t.Fatalf("the %s's launch %d has placement %+v, want #%d at %s", r.role, number, confirmed.Placement, pull, head)
@@ -1753,13 +1759,13 @@ func (r *joinedRelaunch) launch(t *testing.T, number, pull int, head string, wan
 func (r *joinedRelaunch) againAfterHandoff(t *testing.T, settle func(string) bool, pull, otherPull int, before, next string) {
 	t.Helper()
 	settle("publish the checks of the forward merge for the " + r.role)
-	if !apitest.TaskSlotIn(t, r.f.Workflow(t), r.slot).LaunchReady {
+	if !apitest.TaskSlotIn(t, r.read(), r.slot).LaunchReady {
 		t.Fatalf("the %s cannot launch at the forward merge %s on the joined approval", r.role, next)
 	}
 	apitest.WantStatus(t, "the daemon retires the "+r.role+"'s launch 1 at a handoff", r.f.Call(t, http.MethodDelete,
 		"/runs/"+r.attempt+"/launches/1", r.f.Daemon, nil), http.StatusOK)
 	settle("retire the " + r.role + "'s launch 1")
-	if !apitest.TaskSlotIn(t, r.f.Workflow(t), r.slot).LaunchReady {
+	if !apitest.TaskSlotIn(t, r.read(), r.slot).LaunchReady {
 		t.Fatalf("the %s cannot launch at the forward merge %s after its launch 1 retired", r.role, next)
 	}
 	r.launch(t, 2, pull, before, http.StatusConflict)
