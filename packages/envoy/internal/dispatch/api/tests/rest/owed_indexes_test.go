@@ -18,9 +18,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -114,7 +114,7 @@ func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build ownedBuild, r
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunOwedIndexBuildOnForTest(ctx, fake, build, retry, serving)
+		platform.RunOwedIndexBuildOnForTest(ctx, fake, build, retry, serving)
 	}()
 	testcleanup.Add(t, func() {
 		stop()
@@ -128,7 +128,7 @@ func startOverdueCheck(t *testing.T, fake *clocktest.Fake, reads []func(context.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunIndexBuildOverdueCheckOnForTest(ctx, fake, reads, every, after)
+		platform.RunIndexBuildOverdueCheckOnForTest(ctx, fake, reads, every, after)
 	}()
 	stop = func() {
 		cancel()
@@ -255,7 +255,7 @@ func TestTheOwedIndexBuildWritesTheFailedLineOfARoundTheStopEnds(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunOwedIndexBuildOnForTest(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
+		platform.RunOwedIndexBuildOnForTest(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
 	}()
 	testwait.Receive(t, "the loop's first round", inRound)
 	stop()
@@ -345,7 +345,7 @@ func stoppableOwedIndexBuild(t *testing.T, build ownedBuild) (func(), <-chan str
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunOwedIndexBuildOnForTest(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
+		platform.RunOwedIndexBuildOnForTest(ctx, clocktest.New(time.Now()), build, time.Minute, serving)
 	}()
 	return stop, done
 }
@@ -376,7 +376,7 @@ func TestTheOwedIndexBuildStartsOnceTheProcessServes(t *testing.T) {
 		}
 		go func() {
 			defer close(done)
-			api.RunOwedIndexBuildOnForTest(ctx, clock.Real(), build, time.Minute, serving)
+			platform.RunOwedIndexBuildOnForTest(ctx, clock.Real(), build, time.Minute, serving)
 		}()
 		testwait.Idle(t, 24*time.Hour, "the loop's own retry is a minute, so a timer of its that could start it before the process serves fires within the day")
 		if builds != 0 {
@@ -422,7 +422,7 @@ func TestTheOwedIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	startOwedIndexBuild(t, fake, build, retry, serving)
 	testwait.Receive(t, "the first round", lasts)
 	fake.AwaitArmed(t, "the loop's wait after the round the held key turned away", 1)
-	waits := apitest.LinesOf(records, slog.LevelInfo, api.OwedIndexBuildWaitsLineForTest)
+	waits := apitest.LinesOf(records, slog.LevelInfo, platform.OwedIndexBuildWaitsLineForTest)
 	if len(waits) != 1 {
 		t.Fatalf("the loop wrote %d wait lines after the held round; want 1", len(waits))
 	}
@@ -518,7 +518,7 @@ func TestARetryableOwedBuildFailureIsLoggedAtWarnAndTriedAgain(t *testing.T) {
 			t.Fatalf("cancel the job's session %d: %v", wait.pid, err)
 		}
 		fake.AwaitArmed(t, fmt.Sprintf("the loop's wait after round %d", round+1), 1)
-		warned := apitest.LinesOf(records, slog.LevelWarn, api.OwedIndexBuildRetryLineForTest)
+		warned := apitest.LinesOf(records, slog.LevelWarn, platform.OwedIndexBuildRetryLineForTest)
 		if len(warned) != round+1 {
 			t.Fatalf("after round %d the loop wrote %d WARN lines; want %d", round+1, len(warned), round+1)
 		}
@@ -566,7 +566,7 @@ func errorOf(value slog.Value) error {
 
 func requireOverdueLines(t *testing.T, records *logtest.Recorder, index, table string, since time.Time, building bool, want int, when string) {
 	t.Helper()
-	lines := linesFor(apitest.LinesOf(records, slog.LevelError, api.IndexBuildOverdueLineForTest), index)
+	lines := linesFor(apitest.LinesOf(records, slog.LevelError, platform.IndexBuildOverdueLineForTest), index)
 	if len(lines) != want {
 		t.Fatalf("%s the check wrote %d overdue lines for %s; want %d", when, len(lines), index, want)
 	}
@@ -606,7 +606,7 @@ func TestTheOverdueCheckWritesTheOverdueLineAtEachRead(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, api.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", t1Since, false, 1, "at the first read")
 	requireOverdueLines(t, records, "public.t2_k", "public.t2", time.Time{}, false, 0, "at the first read")
@@ -644,7 +644,7 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	startOverdueCheck(t, fake, reads, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its failed read", 1)
-	failed := apitest.LinesOf(records, slog.LevelError, api.OwedIndexReadFailedLineForTest)
+	failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest)
 	if len(failed) != 1 {
 		t.Fatalf("the check wrote %d read failed lines after the failed read; want 1", len(failed))
 	}
@@ -655,7 +655,7 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	fake.Advance(time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its second read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 2, "after the second read")
-	if failed := apitest.LinesOf(records, slog.LevelError, api.OwedIndexReadFailedLineForTest); len(failed) != 1 {
+	if failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest); len(failed) != 1 {
 		t.Errorf("the check wrote %d read failed lines after the second read; want 1", len(failed))
 	}
 }
@@ -678,13 +678,13 @@ func TestTheOverdueCheckWithNoDeclarationsTableWritesItsOwnSetsLines(t *testing.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, api.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "at the first read")
 	fake.Advance(time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its second read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 2, "at the second read")
-	if failed := apitest.LinesOf(records, slog.LevelError, api.OwedIndexReadFailedLineForTest); len(failed) != 0 {
+	if failed := apitest.LinesOf(records, slog.LevelError, platform.OwedIndexReadFailedLineForTest); len(failed) != 0 {
 		t.Errorf("the check wrote %d read failed lines with no declarations table; want none: %v", len(failed), failed)
 	}
 }
@@ -705,7 +705,7 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	stop := startOverdueCheck(t, fake, api.OwedIndexBuildReadsForTest(earlier), time.Hour, 6*time.Hour)
+	stop := startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(earlier), time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the earlier build's check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "at the earlier build's first read")
 	fake.Advance(time.Hour)
@@ -713,7 +713,7 @@ func TestTheOverdueCheckReportsADeclarationItsSetLacks(t *testing.T) {
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 2, "at the earlier build's second read")
 	stop()
 	laterFake := clocktest.New(time.Now())
-	startOverdueCheck(t, laterFake, api.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, laterFake, platform.OwedIndexBuildReadsForTest(later), time.Hour, 6*time.Hour)
 	laterFake.AwaitArmed(t, "the later build's check's wait after its first read", 1)
 	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 3, "at the later build's first read")
 }
@@ -741,7 +741,7 @@ func TestTheOverdueCheckReportsNoDeclarationOfAnIndexItsBuildRetires(t *testing.
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, api.OwedIndexBuildReadsForTest(retiring), time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, platform.OwedIndexBuildReadsForTest(retiring), time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the retiring build's check's wait after its first read", 1)
 	fake.Advance(time.Hour)
 	fake.AwaitArmed(t, "the retiring build's check's wait after its second read", 1)
@@ -772,8 +772,8 @@ func TestTheOverdueCheckKeepsSchemaAndIndexIdentitySeparate(t *testing.T) {
 		OwableIndex: store.OwableIndex{Schema: first.Schema, Table: first.Table, Index: first.Index},
 		OwedSince:   since, Age: first.Age,
 	}
-	api.WriteOverdueLinesForTest([]store.OwedIndex{first, second, declared}, 6*time.Hour)
-	lines := apitest.LinesOf(records, slog.LevelError, api.IndexBuildOverdueLineForTest)
+	platform.WriteOverdueLinesForTest([]store.OwedIndex{first, second, declared}, 6*time.Hour)
+	lines := apitest.LinesOf(records, slog.LevelError, platform.IndexBuildOverdueLineForTest)
 	var tables []string
 	for _, line := range lines {
 		value, ok := attrOf(line, "table")

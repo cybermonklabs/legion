@@ -142,7 +142,7 @@ func TestShortCardWaitsForAFreeModelSlot(t *testing.T) {
 	}
 	startWindowCard(t, h, logins[32], "Does this card wait for a slot?")
 	testwait.Eventually(t, "the 33rd card to take its person's slot, the step before the model's", func() bool { return queueing.sent.Load() > 0 })
-	apitest.AwaitParked(t, "the 33rd card", queueing.card.Load(), "select", "api.takeShortCardSlot", func() string {
+	apitest.AwaitParked(t, "the 33rd card", queueing.card.Load(), "select", "going.takeShortCardSlot", func() string {
 		select {
 		case call := <-model.entered:
 			held = append(held, call)

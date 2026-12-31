@@ -14,14 +14,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func recordedMessages(recorder *logtest.Recorder, level slog.Level) []string {
-	own := []string{api.IndexesRetiredLineForTest, api.IndexRetirementHeldLineForTest, api.IndexRetirementDeferredLineForTest, api.IndexRetirementFailedLineForTest}
+	own := []string{platform.IndexesRetiredLineForTest, platform.IndexRetirementHeldLineForTest, platform.IndexRetirementDeferredLineForTest, platform.IndexRetirementFailedLineForTest}
 	var messages []string
 	for _, record := range recorder.Records() {
 		if record.Level == level && slices.Contains(own, record.Message) {
@@ -44,7 +45,7 @@ func TestTheIndexRetirementTriesNothingUntilTheProcessServes(t *testing.T) {
 		}
 		go func() {
 			defer close(done)
-			api.RunIndexRetirementOnForTest(context.Background(), clock.Real(), retire, time.Minute, serving)
+			platform.RunIndexRetirementOnForTest(context.Background(), clock.Real(), retire, time.Minute, serving)
 		}()
 		testwait.Idle(t, 24*time.Hour, "the task's own retry is a minute, so a timer of its that could start it before the process serves fires within the day")
 		if logged := len(records.Records()); tries != 0 || logged != 0 {
@@ -85,7 +86,7 @@ func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		api.RunIndexRetirementOnForTest(context.Background(), fake, retire, retry, serving)
+		platform.RunIndexRetirementOnForTest(context.Background(), fake, retire, retry, serving)
 	}()
 	for try := 1; try < len(answers); try++ {
 		fake.AwaitArmed(t, fmt.Sprintf("the retirement's wait after its try %d", try), 1)
@@ -95,11 +96,11 @@ func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T
 	if tries != len(answers) {
 		t.Fatalf("the task tried %d times; want %d", tries, len(answers))
 	}
-	if warned := recordedMessages(records, slog.LevelWarn); !slices.Equal(warned, []string{api.IndexRetirementDeferredLineForTest}) {
-		t.Fatalf("the task warned %q; want [%q]", warned, api.IndexRetirementDeferredLineForTest)
+	if warned := recordedMessages(records, slog.LevelWarn); !slices.Equal(warned, []string{platform.IndexRetirementDeferredLineForTest}) {
+		t.Fatalf("the task warned %q; want [%q]", warned, platform.IndexRetirementDeferredLineForTest)
 	}
-	if failed := recordedMessages(records, slog.LevelError); !slices.Equal(failed, []string{api.IndexRetirementFailedLineForTest}) {
-		t.Fatalf("the task logged errors %q; want [%q]", failed, api.IndexRetirementFailedLineForTest)
+	if failed := recordedMessages(records, slog.LevelError); !slices.Equal(failed, []string{platform.IndexRetirementFailedLineForTest}) {
+		t.Fatalf("the task logged errors %q; want [%q]", failed, platform.IndexRetirementFailedLineForTest)
 	}
 	if info := recordedMessages(records, slog.LevelInfo); len(info) != 0 {
 		t.Fatalf("the task logged %q at INFO; want nothing, since no try dropped an index", info)

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -54,7 +54,7 @@ func newRankWorld(t *testing.T) rankWorld {
 func (w rankWorld) announcer(commit string) *Announcer {
 	return New(Deps{
 		Pool: w.database.Pool, Commit: commit, TupleKinds: func() []string { return nil },
-		Agreed: api.DeliveryRankCutover(core.Deps{Store: w.database, Events: w.broker}, commit),
+		Agreed: issues.DeliveryRankCutover(core.Deps{Store: w.database, Events: w.broker}, commit),
 	})
 }
 

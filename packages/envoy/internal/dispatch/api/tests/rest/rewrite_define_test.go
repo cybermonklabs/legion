@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
@@ -1907,7 +1908,7 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	}, "agent-token"); other.Code != http.StatusForbidden {
 		t.Fatalf("another session's answer: %d %s, want 403", other.Code, other.Body.String())
 	}
-	reply := func(extra map[string]any) api.DefinitionAnswerReadForTest {
+	reply := func(extra map[string]any) conversations.DefinitionAnswerReadForTest {
 		t.Helper()
 		payload := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1}
 		for k, v := range extra {
@@ -1917,15 +1918,15 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 		if answered.Code != http.StatusAccepted {
 			t.Fatalf("the writer's reply %v: %d %s, want 202", extra, answered.Code, answered.Body.String())
 		}
-		return apitest.DecodeBody[api.DefinitionAnswerReadForTest](t, answered)
+		return apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, answered)
 	}
-	if got := reply(map[string]any{"error": "the host could not deliver"}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentWaitingForTest, Body: ""}) {
+	if got := reply(map[string]any{"error": "the host could not deliver"}); got != (conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentWaitingForTest, Body: ""}) {
 		t.Fatalf("the writer's error report = %+v, want waiting with an empty body", got)
 	}
-	if got := reply(map[string]any{"body": apitest.AgentAnswer}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
+	if got := reply(map[string]any{"body": apitest.AgentAnswer}); got != (conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
 		t.Fatalf("the writer's answer = %+v, want the definition answered with it", got)
 	}
-	if got := reply(map[string]any{"body": "A second answer."}); got != (api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
+	if got := reply(map[string]any{"body": "A second answer."}); got != (conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}) {
 		t.Fatalf("the writer's second answer = %+v, want the first answer the definition keeps", got)
 	}
 	read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+defined.ID, nil, "alice")
@@ -2410,7 +2411,7 @@ func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 		set  time.Duration
 		want time.Duration
 	}{
-		{name: "its own bound", want: api.DefineBound},
+		{name: "its own bound", want: core.DefineBound},
 		{name: "a test process's shorter bound", set: 10 * time.Second, want: 10 * time.Second},
 	} {
 		t.Run(limit.name, func(t *testing.T) {
@@ -2495,7 +2496,7 @@ func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
-	reply := func(key string, extra map[string]any, want api.DefinitionAnswerReadForTest, repeat bool) {
+	reply := func(key string, extra map[string]any, want conversations.DefinitionAnswerReadForTest, repeat bool) {
 		t.Helper()
 		payload := map[string]any{"actor": map[string]any{"kind": "session", "id": apitest.AskWriter}, "attempt": 1}
 		for name, value := range extra {
@@ -2506,12 +2507,12 @@ func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 			t.Fatalf("the writer's reply %v under %s: %d %s (replayed %v), want 202 (replayed %v)",
 				extra, key, response.Code, response.Body.String(), apitest.Replayed(response), repeat)
 		}
-		if got := apitest.DecodeBody[api.DefinitionAnswerReadForTest](t, response); got != want {
+		if got := apitest.DecodeBody[conversations.DefinitionAnswerReadForTest](t, response); got != want {
 			t.Fatalf("the writer's reply %v under %s = %+v, want %+v", extra, key, got, want)
 		}
 	}
-	waiting := api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentWaitingForTest}
-	answered := api.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}
+	waiting := conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentWaitingForTest}
+	answered := conversations.DefinitionAnswerReadForTest{ID: defined.ID, State: core.DefinitionAgentAnsweredForTest, Body: apitest.AgentAnswer}
 	errorReport := map[string]any{"error": "the host could not deliver"}
 	answer := map[string]any{"body": apitest.AgentAnswer}
 	reply("definition-error-report", errorReport, waiting, false)
@@ -2531,11 +2532,11 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	define := map[string]any{"ask_id": askID, "words": []string{"store"}}
 	answeredFirst, unanswered := rig.Define("alice", define), rig.Define("alice", define)
-	claims := make([]api.SideQuestionClaimForTest, 0, 2)
+	claims := make([]core.SideQuestionClaimForTest, 0, 2)
 	for _, id := range []string{answeredFirst.ID, unanswered.ID} {
 		rig.OweSideQuestion(id)
 		claim, err := api.ServerClaimSideQuestionForTest(rig.Served, t.Context(), id)
-		if err != nil || api.SideQuestionClaimAtForTest(&claim).IsZero() {
+		if err != nil || core.SideQuestionClaimAtForTest(&claim).IsZero() {
 			t.Fatalf("claim definition %s's side question: %v, %v", id, claim, err)
 		}
 		claims = append(claims, claim)
@@ -2547,7 +2548,7 @@ func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	}
 	for _, claim := range claims {
 		if err := api.ServerSettleSideQuestionForTest(rig.Served, claim, false); err != nil {
-			t.Fatalf("record definition %s's side question as not sent: %v", api.SideQuestionClaimIdForTest(&claim), err)
+			t.Fatalf("record definition %s's side question as not sent: %v", core.SideQuestionClaimIdForTest(&claim), err)
 		}
 	}
 	if agent := rig.AgentOf(answeredFirst.ID); agent.State != core.DefinitionAgentAnsweredForTest || agent.Answer != apitest.AgentAnswer ||
