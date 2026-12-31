@@ -1,5 +1,6 @@
 import type { JsonValue, SourceItem } from "../kinds/registry.ts";
 import type { ProxyFailure } from "./failure-report.ts";
+import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
 import { asObject } from "./json.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import { scopedRead, scopedSourceItems, sourceTime } from "./wake-source-inputs.ts";
@@ -26,7 +27,14 @@ export interface SourceObservation {
 }
 
 export function observationKey(kind: string, item: SourceItem): string {
-  return JSON.stringify([kind, item.item, item.project, stableRevision(item.revision)]);
+  return JSON.stringify([
+    kind,
+    item.item,
+    item.project,
+    stableRevision(item.revision),
+    requestMicros(item.revision_arrived)?.toString(),
+    item.request_seq,
+  ]);
 }
 
 export async function discoverObservations(state: WakeState, observations: SourceObservation[]) {
@@ -176,6 +184,7 @@ export class WakeSourceCheckpoints {
         recorded?.project === item.project &&
         recorded.revision !== undefined &&
         stableRevision(recorded.revision as JsonValue) === stableRevision(item.revision) &&
+        compareDispatchRequests(item, recorded) <= 0 &&
         (!item.ownerWait || recorded.owner_wait === true)
       )
         return false;

@@ -15,6 +15,8 @@ import { loadConfig, type ProxyConfig } from "../../../../skills/owner-proxy/scr
 export async function withReceiptConfig(check: (config: ProxyConfig) => Promise<void>) {
   const directory = mkdtempSync(join(tmpdir(), "owner-proxy-source-input-"));
   const path = join(directory, "owner-proxy.yaml");
+  const previousState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = directory;
   try {
     writeFileSync(
       path,
@@ -28,6 +30,8 @@ projects: {OTHER: {kinds: {questions: off}}}
     );
     await check(loadConfig(path));
   } finally {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME;
+    else process.env.XDG_STATE_HOME = previousState;
     rmSync(directory, { recursive: true, force: true });
   }
 }
@@ -52,21 +56,29 @@ function receiptPath(config: ProxyConfig, id: string) {
   return join(directory, `${id}.json`);
 }
 
-export function savedReceipt(config: ProxyConfig, kind: string, at: string, items: unknown[]) {
+export function savedReceipt(
+  config: ProxyConfig,
+  kind: string,
+  at: string,
+  items: unknown[],
+  wakeAt = at
+) {
   const id = randomUUID();
+  const path = receiptPath(config, id);
   writeFileSync(
-    receiptPath(config, id),
+    path,
     JSON.stringify({
       id,
       kind,
       path: "waiting_read",
-      wakeAt: at,
+      wakeAt,
       at,
       startedAt: at,
       result: { ok: true, count: items.length, items },
     }),
     { mode: 0o600 }
   );
+  return () => readFileSync(path, "utf8");
 }
 
 export function corruptReceipt(config: ProxyConfig, damage: "corrupt" | "unsafe", text: string) {
@@ -75,7 +87,7 @@ export function corruptReceipt(config: ProxyConfig, damage: "corrupt" | "unsafe"
     writeFileSync(path, text, { mode: 0o600 });
     return () => readFileSync(path, "utf8");
   }
-  const target = join(config.path, "..", text);
+  const target = join(config.path, "..", `${randomUUID()}.json`);
   writeFileSync(target, JSON.stringify({ marker: text }), { mode: 0o600 });
   symlinkSync(target, path);
   return () =>

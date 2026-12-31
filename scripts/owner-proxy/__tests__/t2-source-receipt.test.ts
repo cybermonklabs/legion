@@ -12,6 +12,7 @@ import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failu
 import {
   runWake,
   type WakeEntry,
+  type WakeResult,
   type WakeRuntime,
 } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 import { corruptReceipt, savedReceipt, withReceiptConfig } from "./fixtures/t2-source-inputs.ts";
@@ -26,7 +27,13 @@ const item = `dispatch://PROBE-1/ask/${id}`;
 const empty: SourceResult = { ok: true, count: 0, items: [], emptyConfirmed: true };
 const receipt = "dispatch://PROBE-2/comment/synthetic-receipt";
 
-function fixture(config?: ProxyConfig) {
+interface ReceiptWake {
+  records: WakeEntry[];
+  delivered: ProxyFailure[];
+  execute(now: string, overrides?: Partial<WakeRuntime>): Promise<WakeResult>;
+}
+
+function fixture(config?: ProxyConfig): ReceiptWake {
   const records: WakeEntry[] = [
     { type: "start", kind: "proxy", id: "start", at: start, event_cursor: 10 },
     { type: "cursor", kind: "proxy", id: "cursor", at: start, cursor: 10, verified: true },
@@ -275,10 +282,10 @@ const scopedSources: WakeRuntime["sources"] = [
 ];
 
 async function expectDurableSourceRecovery(
-  wake: ReturnType<typeof fixture>,
-  expectedKind?: string,
-  expected = valid
+  wake: ReceiptWake,
+  expectedKind?: string
 ) {
+  const inputCount = wake.records.length;
   let blocked: unknown;
   const resumed = await wake.execute(next, { sources: scopedSources }).catch((error: unknown) => {
     blocked = error;
@@ -287,7 +294,7 @@ async function expectDurableSourceRecovery(
   expect(
     resumed?.work.map(({ item }) => item),
     "durable source valid sibling was blocked"
-  ).toEqual([expected.item]);
+  ).toEqual([valid.item]);
   expect(blocked).toBeUndefined();
   let notices = wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable");
   expect(notices, "durable source diagnostic is missing").toHaveLength(1);
@@ -296,10 +303,10 @@ async function expectDurableSourceRecovery(
   expect(
     wake.records.filter(({ failure_type }) => failure_type === "source_checkpoint_unreadable")
   ).toMatchObject([{ failure_key: notices[0]?.key, owner_receipt: receipt }]);
-  const writes = wake.records.filter(({ type }) => type === "found" || type === "report");
+  const writes = wake.records.slice(inputCount);
   expect(JSON.stringify(writes)).not.toContain(privateText);
   expect(writes.filter(({ type }) => type === "found")).toMatchObject([
-    { item: expected.item, project: "PROBE", arrived: expected.arrived },
+    { item: valid.item, project: "PROBE", arrived: valid.arrived },
   ]);
   await wake.execute(later, { sources: scopedSources });
   notices = wake.delivered.filter(({ type }) => type === "source_checkpoint_unreadable");
@@ -339,3 +346,52 @@ test.each(["corrupt", "unsafe"] as const)(
     });
   }
 );
+
+test("preserves a durable source receipt containing a malformed row after recovering its sibling", async () => {
+  await withReceiptConfig(async (config) => {
+    const wake = fixture(config);
+    const contents = savedReceipt(config, "questions", at, [
+      { ...valid, item: privateText },
+      offProject,
+      valid,
+    ]);
+    const original = contents();
+    await expectDurableSourceRecovery(wake, "questions");
+    expect(contents()).toBe(original);
+  });
+});
+
+test("recovers a durable source observation when a deployment has no arrival time", async () => {
+  const wake = fixture();
+  const deployment = {
+    item: "https://github.com/example/project/actions/runs/5",
+    project: "PROBE",
+    revision: 5,
+    arrived: null,
+    observed_at: at,
+    observation_source: "/actions/runs/5/pending_deployments",
+  };
+  wake.records.push({
+    type: "source_read",
+    kind: "deployments",
+    id: "old-deployment-observation",
+    at,
+    observations: { path: "waiting_read", at, items: [deployment] },
+  });
+  const resumed = await wake.execute(next, {
+    sources: [{ kind: "deployments", mode: () => "shadow", waiting: async () => empty, full: async () => empty }],
+  });
+  expect(resumed.work).toMatchObject([deployment]);
+  expect(wake.delivered).toEqual([]);
+});
+
+test("recovers a usable durable source receipt before a malformed receipt of the same wake", async () => {
+  await withReceiptConfig(async (config) => {
+    const wake = fixture(config);
+    savedReceipt(config, "questions", at, [valid]);
+    const contents = savedReceipt(config, "questions", received, [{ ...valid, item: privateText }], at);
+    const original = contents();
+    await expectDurableSourceRecovery(wake, "questions");
+    expect(contents()).toBe(original);
+  });
+});

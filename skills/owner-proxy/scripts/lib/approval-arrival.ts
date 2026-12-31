@@ -4,6 +4,15 @@ import { requestMicros } from "./judge-request.ts";
 
 type DocumentVersions = readonly { artifact_id: string; version: number }[];
 
+export function isApprovalRequestEvent(type: unknown): boolean {
+  return (
+    type === "ask.opened" ||
+    type === "ask.handed_back" ||
+    type === "ask.edited" ||
+    type === "ask.asked_of"
+  );
+}
+
 function requestsDocuments(approval: unknown, documents: DocumentVersions): boolean {
   const listed = field(approval, "documents");
   const bindings = listed === undefined ? [approval] : listed;
@@ -37,14 +46,7 @@ export async function approvalArrival(
     if (!Array.isArray(events) || typeof total !== "number")
       throw new Error("The approval request event log is unreadable");
     for (const event of events) {
-      const type = field(event, "type");
-      if (
-        type !== "ask.opened" &&
-        type !== "ask.handed_back" &&
-        type !== "ask.edited" &&
-        type !== "ask.asked_of"
-      )
-        continue;
+      if (!isApprovalRequestEvent(field(event, "type"))) continue;
       const ask = field(event, "payload");
       if (field(ask, "id") !== id || field(ask, "kind") !== "approval") continue;
       if (!requestsDocuments(field(ask, "approval"), documents)) continue;

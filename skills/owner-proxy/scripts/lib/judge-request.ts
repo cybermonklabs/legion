@@ -31,3 +31,21 @@ export function sameRequestArrival(expected: unknown, actual: unknown): boolean 
   const arrival = requestMicros(expected);
   return arrival !== undefined && arrival === requestMicros(actual);
 }
+
+interface RequestPosition {
+  arrived?: unknown;
+  revision_arrived?: unknown;
+  request_seq?: unknown;
+}
+
+export function compareDispatchRequests(
+  candidate: RequestPosition,
+  previous: RequestPosition
+): number {
+  const next = requestMicros(candidate.revision_arrived);
+  const prior = requestMicros(previous.revision_arrived ?? previous.arrived);
+  if (next === undefined || prior === undefined) return 0;
+  if (typeof candidate.request_seq === "number" && typeof previous.request_seq === "number")
+    return Math.sign(candidate.request_seq - previous.request_seq);
+  return next > prior ? 1 : next < prior ? -1 : 0;
+}

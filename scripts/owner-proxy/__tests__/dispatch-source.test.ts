@@ -156,6 +156,7 @@ const questionItem = {
   project: "LIVE",
   arrived: createdAt,
   revision: editedAt,
+  revision_arrived: editedAt,
   keys: ["LIVE", spec, "export-md"],
 };
 

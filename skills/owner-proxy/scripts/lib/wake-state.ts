@@ -1,67 +1,13 @@
-import type {
-  EventIndexRow,
-  GitHubReviewDelivery,
-  JsonValue,
-  SourceEvent,
-  SourceItem,
-  SourceResult,
-} from "../kinds/registry.ts";
-import type { Mode, ProxyConfig } from "./config.ts";
-import type { ProxyFailure, ReportAttempt, ReportProgress } from "./failure-report.ts";
+import type { JsonValue, SourceItem } from "../kinds/registry.ts";
+import type { ProxyFailure } from "./failure-report.ts";
+import { compareDispatchRequests } from "./judge-request.ts";
 import { checkWakeDeadline } from "./wake-deadline.ts";
 import { sendWakeReport } from "./wake-reports.ts";
 import { SourceReadFailures } from "./wake-source-failures.ts";
 
-export type Discovery = "event" | "waiting_read" | "reconcile" | "gap";
+import type { Discovery, WakeEntry, WakeFields, WakeRuntime, WakeScope } from "./wake-state-types.ts";
 
-export interface WakeFields {
-  type: string;
-  kind: string;
-  [field: string]: unknown;
-}
-
-export interface WakeEntry extends WakeFields {
-  id: string;
-  at: string;
-}
-
-export interface WakeScope {
-  kind: string;
-  mode(project?: string): Mode;
-  waiting(): Promise<SourceResult>;
-  full(): Promise<SourceResult>;
-  fromEvent?(event: EventIndexRow): Promise<SourceEvent | null>;
-  readGitHubEvent?(delivery: GitHubReviewDelivery): Promise<SourceItem | null>;
-  allowsWork?(item: string, project: string): Promise<boolean>;
-  cap?: number;
-  verdictDueMs?: number;
-}
-
-export interface WakeRuntime {
-  now: Date;
-  clock?(): Date;
-  monotonicNow?(): number;
-  deadlineMs?: number;
-  records: readonly WakeEntry[];
-  sources: readonly WakeScope[];
-  dispatch?: {
-    pageSize?: number;
-    prefetch?: boolean;
-    head(): Promise<number>;
-    events(cursor: number): Promise<readonly EventIndexRow[]>;
-  };
-  append(fields: WakeFields): Promise<WakeEntry>;
-  config?: ProxyConfig;
-  githubDelivery?: GitHubReviewDelivery;
-  beforeWork?(state: WakeState): Promise<void>;
-  overdueWork?(state: WakeState): Promise<ReadonlySet<string>>;
-  reportActiveGrants?(state: WakeState): Promise<void>;
-  session?: string;
-  report(failure: ProxyFailure, previous?: ReportProgress): Promise<ReportAttempt>;
-  alwaysAsk: readonly string[];
-  judgeRunning?(session: string): boolean;
-  reconcile?: boolean;
-}
+export type { Discovery, WakeEntry, WakeFields, WakeRuntime, WakeScope } from "./wake-state-types.ts";
 
 export function stableRevision(value: JsonValue): string {
   if (Array.isArray(value)) return `[${value.map(stableRevision).join(",")}]`;
@@ -83,6 +29,7 @@ export function lastOf(records: readonly WakeEntry[], type: string): WakeEntry |
 const ITEM_STATES = new Set([
   "found",
   "judging",
+  "verdict_before",
   "retry",
   "verdict",
   "owner_wait",
@@ -146,7 +93,8 @@ export class WakeState {
         stableRevision(entry.revision as JsonValue) ||
         (typeof found.project === "string" &&
           typeof entry.project === "string" &&
-          found.project !== entry.project))
+          found.project !== entry.project) ||
+        compareDispatchRequests(entry, found) < 0)
     )
       return;
     this.latest.set(key, entry);
@@ -192,10 +140,17 @@ export class WakeState {
     if (mode === "off") return;
     const key = itemKey(scope.kind, item.item);
     const existing = this.latest.get(key);
+    const found = this.found.get(key);
+    const requestOrder = compareDispatchRequests(
+      item,
+      existing?.revision_arrived !== undefined ? existing : (found ?? existing ?? {})
+    );
+    if (requestOrder < 0) return;
     const alreadyFound =
       existing?.revision !== undefined &&
       (!scope.allowsWork || existing.project === item.project) &&
-      stableRevision(existing.revision as JsonValue) === stableRevision(item.revision);
+      stableRevision(existing.revision as JsonValue) === stableRevision(item.revision) &&
+      requestOrder === 0;
     if (alreadyFound && existing.type !== "found") return;
     const reason = existing ? "changed" : "new";
     const { arrived, observed_at, observation_source } = item;
@@ -211,7 +166,11 @@ export class WakeState {
     const prior = alreadyFound ? existing : undefined;
     const hadObservation =
       typeof prior?.found_at === "string" && typeof prior.found_by === "string";
-    const noticeKey = JSON.stringify([key, stableRevision(item.revision)]);
+    const noticeKey = JSON.stringify([
+      key,
+      stableRevision(item.revision),
+      ...(item.revision_arrived ? [item.revision_arrived, item.request_seq] : []),
+    ]);
     if (!alreadyFound && foundBy !== "event" && (scope.fromEvent || scope.readGitHubEvent)) {
       await this.report({
         type: "missed_event",
@@ -229,6 +188,8 @@ export class WakeState {
       revision: item.revision,
       mode,
       arrived,
+      revision_arrived: item.revision_arrived ?? (alreadyFound ? existing?.revision_arrived : undefined),
+      request_seq: item.request_seq ?? (alreadyFound ? existing?.request_seq : undefined),
       observed_at,
       observation_source,
       free_at: null,

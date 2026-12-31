@@ -72,7 +72,13 @@ function recoverReads(
   observations: SourceObservation[]
 ) {
   const wakes = new Map<string, Map<string, CompletedReads>>();
+  const scopes = new Map(state.runtime.sources.map((scope) => [scope.kind, scope]));
   for (const receipt of checkpoints.resumedReads.sort((a, b) => a.at.localeCompare(b.at))) {
+    const scope = scopes.get(receipt.kind);
+    if (scope && receipt.result.ok) {
+      const { path, at, startedAt } = receipt;
+      for (const item of receipt.result.items) observations.push({ scope, path, item, at, startedAt });
+    }
     const sources = wakes.get(receipt.wakeAt) ?? new Map<string, CompletedReads>();
     const reads = sources.get(receipt.kind) ?? {};
     reads[receipt.path] = receipt;
@@ -87,7 +93,7 @@ function recoverReads(
     for (const scope of state.runtime.sources) {
       const reads = recovered.get(scope.kind);
       if (!reads) continue;
-      const status = summarizeSource(scope, reads, previous, failures, observations);
+      const status = summarizeSource(scope, reads, previous, failures);
       if (status) sources[scope.kind] = status;
     }
     history.push({ at, sources });

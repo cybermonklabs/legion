@@ -394,6 +394,41 @@ describe("one owner-proxy wake", () => {
     ).toEqual([1, 2]);
   });
 
+  test.each([
+    {
+      kind: "questions",
+      previous: { revision_arrived: "2026-12-29T09:59:00.000001Z" },
+      renewed: { revision_arrived: "2026-12-29T09:59:00.000002Z" },
+    },
+    {
+      kind: "approvals",
+      previous: { revision_arrived: "2026-12-29T09:59:00.000001Z", request_seq: 41 },
+      renewed: { revision_arrived: "2026-12-29T09:59:00.000001Z", request_seq: 42 },
+    },
+  ])("one normal wake queues a renewed $kind request without changing its native revision", async ({
+    kind,
+    previous,
+    renewed,
+  }) => {
+    const original = { ...first, ...previous, kind };
+    const current = { ...first, ...renewed };
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { ...original, type: "found", id: "found-previous-request", at },
+        { ...original, type: "verdict", id: "verdict-previous-request", at },
+      ],
+      source: { kind },
+      waiting: [{ ok: true, count: 1, items: [current] }],
+    });
+    expect((await run.execute()).work).toMatchObject([
+      { ...renewed, kind, item: first.item, arrived: first.arrived, revision: first.revision, reason: "changed" },
+    ]);
+    expect(run.records.findLast(({ type }) => type === "found")).toMatchObject({
+      ...renewed, kind, arrived: first.arrived, revision: first.revision,
+    });
+  });
+
   test("leaves durable administrative questions with the owner while judging other questions", async () => {
     const run = fixture({
       records: [

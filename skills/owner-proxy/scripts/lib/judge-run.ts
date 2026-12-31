@@ -1,11 +1,7 @@
 import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
 import { stringField } from "./json.ts";
-import {
-  readLoggedJudgeArgument,
-  requireSavedQuestionFacts,
-  savedDispatchRequestMatches,
-} from "./judge-files.ts";
+import { readLoggedJudgeArgument } from "./judge-files.ts";
 import { cancelledJudgeEntry, finalJudgeEntry, firstJudgeEntry, recordJudgeRetry } from "./judge-records.ts";
 import { prepareJudgeInputs } from "./judge-inputs.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
@@ -17,6 +13,7 @@ import {
   verifyRevisionFact,
 } from "./judge-model.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
+import { firstVerdictForPacket } from "./judge-saved-facts.ts";
 import { judgeInStages, LateStageUnavailable, REVISION_PROMPT } from "./judge-stages.ts";
 import { readFirstJudgement, savedFirstVerdict } from "./judge-verdict.ts";
 import {
@@ -75,22 +72,8 @@ async function runJudge(job: JudgeJob) {
       timeout() > 0 && work.packetDir
         ? await prepareJudgeInputs(directory, job, config, records)
         : undefined;
-    const dispatch = inputs?.item.kind === "questions" || inputs?.item.kind === "approvals"
-      ? inputs.item
-      : undefined;
-    const first =
-      latest.type === "verdict_before" && (!dispatch || savedDispatchRequestMatches(latest, dispatch))
-        ? latest
-        : undefined;
-    if (dispatch) {
-      work.revision_arrived = dispatch.arrived;
-      work.request_seq = dispatch.request_seq;
-    }
+    const first = firstVerdictForPacket(latest, work, inputs?.item);
     let initialReads = stringField(first, "initial_reads");
-    if (first && work.kind === "questions") {
-      const arrival = dispatch?.arrived ?? work.revision_arrived;
-      requireSavedQuestionFacts(initialReads, work, arrival);
-    }
     const instructionsRevision = inputs?.instructionsRevision;
     const judgedRevision = first
       ? stringField(first, "instructions_revision")

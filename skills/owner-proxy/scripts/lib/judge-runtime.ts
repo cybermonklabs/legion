@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { effectiveMode, loadConfig, type ProxyConfig } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
 import { newEntry, type ProxyEntry } from "./entry.ts";
 import { prepareJudgePacket } from "./judge-files.ts";
+import { judgeDirectory, launchJudge, loadJudgeJob, type RunningJudge, storeJob } from "./judge-process.ts";
 import {
   JUDGE_TIMEOUT_MS,
   type JudgeJob,
@@ -22,35 +21,9 @@ import {
   withLedgerLocationLock,
 } from "./lifecycle-location.ts";
 
-export interface RunningJudge {
-  session: string;
-  pid: number;
-  completion: Promise<{ exitCode: number; finished: string }>;
-}
+export { judgeDirectory, loadJudgeJob, type RunningJudge } from "./judge-process.ts";
 
 type PreparePackets = () => Promise<string | undefined>;
-
-export function judgeDirectory(session: string): string {
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session)) {
-    throw new Error("A judge session must be a UUID");
-  }
-  const root = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  return join(root, "legion", "owner-proxy", "judges", session);
-}
-
-async function storeJob(job: JudgeJob): Promise<void> {
-  const directory = judgeDirectory(job.session);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await writeFile(join(directory, "job.json"), JSON.stringify(job), { mode: 0o600 });
-}
-
-export async function loadJudgeJob(session: string): Promise<JudgeJob> {
-  const job: JudgeJob = JSON.parse(
-    await readFile(join(judgeDirectory(session), "job.json"), "utf8")
-  );
-  if (job.session !== session) throw new Error("The judge's saved work has a different session");
-  return { ...job, work: readWork(job.work) };
-}
 
 export async function withJudgeLedger(session: string, run: (job: JudgeJob) => Promise<void>) {
   const job = await loadJudgeJob(session);
@@ -67,27 +40,6 @@ export function loadActiveJudgeConfig(job: JudgeJob): ProxyConfig {
   if (ledgerRef(config.ledger) !== configured)
     throw new LedgerConflictError("The saved job's ledger differs from the configured ledger");
   return config;
-}
-
-function launch(session: string, background = true): RunningJudge {
-  const child = Bun.spawn(
-    [
-      "flock",
-      "-n",
-      "-F",
-      join(judgeDirectory(session), "process.lock"),
-      process.execPath,
-      join(import.meta.dir, "judge-run.ts"),
-      session,
-    ],
-    { stdout: "ignore", stderr: "inherit", stdin: "ignore" }
-  );
-  const completion = child.exited.then((exitCode) => ({
-    exitCode,
-    finished: new Date().toISOString(),
-  }));
-  if (background) child.unref();
-  return { session, pid: child.pid, completion };
 }
 
 export async function startJudge(
@@ -153,7 +105,7 @@ export async function startJudge(
     }
   );
   try {
-    return launch(job.session, !standalone);
+    return launchJudge(job.session, !standalone);
   } catch (error) {
     await ledger.append(
       newEntry({
@@ -242,5 +194,5 @@ export async function resumeJudge(
     }
   }
   await storeJob(job);
-  return launch(session);
+  return launchJudge(session);
 }

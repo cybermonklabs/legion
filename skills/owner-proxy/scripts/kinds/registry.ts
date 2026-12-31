@@ -34,6 +34,8 @@ export interface SourceItem {
   project: string;
   revision: JsonValue;
   arrived: string | null;
+  revision_arrived?: string;
+  request_seq?: number;
   observed_at?: string;
   observation_source?: string;
   keys?: readonly string[];
@@ -93,6 +95,8 @@ export interface WorkItem {
   reason: WorkReason;
   revision: JsonValue;
   arrived: string | null;
+  revision_arrived?: string;
+  request_seq?: number;
   observed_at?: string;
   observation_source?: string;
   free_at: string | null;

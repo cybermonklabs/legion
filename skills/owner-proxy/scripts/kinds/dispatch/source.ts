@@ -1,3 +1,4 @@
+import { isApprovalRequestEvent } from "../../lib/approval-arrival.ts";
 import type { ProxyConfig } from "../../lib/config.ts";
 import { checkWakeDeadline } from "../../lib/wake-deadline.ts";
 import type { EventIndexRow, Source, SourceEvent, SourceScope } from "../registry.ts";
@@ -157,9 +158,15 @@ async function readEvent(
   );
   if (kind === "question" && (await scope.claimedGraphAsks?.())?.has(text(ask.id) ?? ""))
     return null;
+  const at = timestamp(detail.created_at, "event time");
+  if (kind === "approval" && isApprovalRequestEvent(detail.type)) {
+    item.revision_arrived = at;
+    if (typeof detail.seq === "number" && Number.isSafeInteger(detail.seq) && detail.seq > 0)
+      item.request_seq = detail.seq;
+  }
   const result: SourceEvent = {
     id: event.id,
-    at: timestamp(detail.created_at, "event time"),
+    at,
     item,
     state,
     ...(state === "closed" && shadow && { closureRead: shadow.receipt }),

@@ -30,7 +30,7 @@ function accept(
   { result, at, startedAt, invalidItems }: SourceRead,
   previousFailed: boolean,
   lastGood: Record<string, unknown> | undefined,
-  observations: SourceObservation[]
+  observations?: SourceObservation[]
 ): SourceStatus {
   if (!result.ok) return unavailable(failures, scope, path, result.error, previousFailed, at);
   const { items, ...metadata } = result;
@@ -50,8 +50,10 @@ function accept(
       at
     );
   }
-  for (const item of items) {
-    if (scope.mode(item.project) !== "off") observations.push({ scope, path, item, at, startedAt });
+  if (observations) {
+    for (const item of items) {
+      if (scope.mode(item.project) !== "off") observations.push({ scope, path, item, at, startedAt });
+    }
   }
   if (typeof result.partialError === "string") {
     const failure = unavailable(failures, scope, path, result.partialError, previousFailed, at);
@@ -67,7 +69,7 @@ export function summarizeSource(
   reads: CompletedReads,
   history: readonly SourceHistory[],
   failures: SourceReadFailures,
-  observations: SourceObservation[]
+  observations?: SourceObservation[]
 ) {
   const snapshots = history.map((entry) => asObject(asObject(entry.sources)?.[scope.kind]));
   const last = snapshots.findLast((result) => result !== null);
