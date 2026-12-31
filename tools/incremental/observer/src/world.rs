@@ -2099,6 +2099,7 @@ impl World {
     /// read.
     pub fn take(&self, call: &Call) {
         self.calls.fetch_add(1, Relaxed);
+        order::TAKEN.fetch_add(1, Relaxed);
         self.doings.takes();
         // A program in Go sets some sixty handlers at its start, and one call in four of its tests is such a one. It asks for nothing
         // and changes nothing that a record is about, so it does not wait for its turn beside the others. After a rename the call

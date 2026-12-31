@@ -257,17 +257,24 @@ impl Heard {
     fn until(&self, is_so: impl Fn() -> bool) -> bool {
         const SOON: Duration = Duration::from_micros(200);
         let (began, mut aside) = (Instant::now(), None);
+        let (mut tries, mut sleeps, mut soon) = (0_u64, 0_u64, Duration::ZERO);
         while !self.is_over() && !is_so() {
             let waited = began.elapsed();
             if waited >= mem::MADE_WITHIN {
                 return false;
             }
             if waited < SOON {
+                tries += 1;
+                soon = waited;
                 std::thread::yield_now();
             } else {
+                sleeps += 1;
                 aside.get_or_insert_with(notify::stands_aside);
                 std::thread::sleep((waited / 8).min(Duration::from_millis(1)));
             }
+        }
+        if tries + sleeps > 0 {
+            waited(tries, sleeps, began.elapsed(), soon);
         }
         true
     }
@@ -471,3 +478,29 @@ mod tests {
         assert_eq!(reads(call(one, SYS_stat, look)), [], "its thread has made another call since");
     }
 }
+
+fn waited(tries: u64, sleeps: u64, all: Duration, soon: Duration) {
+    use std::io::Write as _;
+    use std::sync::atomic::AtomicU64;
+    static SUMS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    let add = |at: usize, what: u64| SUMS[at].fetch_add(what, SeqCst) + what;
+    let micros = |one: Duration| one.as_micros() as u64;
+    let waits = add(0, 1);
+    let now = [
+        waits,
+        add(1, tries),
+        add(2, sleeps),
+        add(3, u64::from(sleeps > 0)),
+        add(4, micros(all)) / 1000,
+        add(5, micros(soon)) / 1000,
+    ];
+    if waits % 1024 == 0
+        && let Some(at) = std::env::var_os("OBSERVER_WAITS")
+    {
+        let mut to = std::fs::File::options().append(true).create(true).open(at).expect("the file for the waits");
+        let now = now.map(|one| one.to_string()).join(" ");
+        to.write_all(format!("{} {now}\n", TAKEN.load(SeqCst)).as_bytes()).expect("a line of the waits");
+    }
+}
+
+pub static TAKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
