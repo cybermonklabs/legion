@@ -276,33 +276,44 @@ across every project (below), and not by its priority.
 A P0 issue, one Dispatch resolves to P0 (its own priority, else the priority of the nearest issue
 above it on its Dispatch parent chain that has one), needs no free slot: it starts at the next
 admission pass outside the cap, and the cap counts only the issues holding a slot that are not P0.
-Every other hold on a start still holds it. `admission_p0_bound` can limit how many P0 issues hold a
-slot at once to a whole number from 1 to 2147483647; it has no value unless the configuration gives
-one, and a person can set or clear it while the daemon runs with `legion project set-p0-bound` and
-`clear-p0-bound`.
+Every other hold on a start still holds it. `admission_p0_bound` can gate new P0 grants at a whole
+number from 1 to 2147483647: at the bound no further P0 issue takes a slot, and a lower bound takes no
+slot back from the P0 issues that hold one. It has no value unless the configuration gives one, and a
+person can set or clear it while the daemon runs with `legion project set-p0-bound` and `clear-p0-bound`.
 At the bound, a P0 issue waits in delivery-rank order.
+The cap and the bound are gates on a grant: neither takes back a slot that an issue holds, and a slot
+that a declared wait released comes back without passing either (below).
 
 The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue with an
-unfinished `blocked_by` dependency, or whose own first phase waits on an open child, holds no
-admission slot.
+On a positional plan, a wait on another issue in a phase that keeps a slot is the exception: a started issue whose own first phase
+waits on an open child holds no admission slot, and neither does a started issue with an unfinished
+`blocked_by` dependency.
 The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
 When the daemon sees the wait end, the issue can take a free slot again.
 It waits behind earlier bands and ahead of the new starts in its own band.
+An issue on a task plan keeps its slot through a `blocked_by` wait: a slot reserves capacity for its issue
+during waits, and only a stop, a close or a refusal of a grant that Dispatch has not committed releases it.
+While Dispatch shows such an issue blocked, the daemon starts none of its blocked work.
+When the blocker's qualifying outcome comes, the issue goes on in the same slot, with no second grant.
+On a task plan, an open child alone starts no new wait of the whole issue.
+An issue that already waits in `awaiting_children` ends that wait as below, and a Dispatch without the v2 task routes keeps the older child waits.
 The daemon sees a blocker in the same project close as a live event.
 It sees a blocker in another project close only at its periodic turn's re-read:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
-A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
+On a positional plan, a phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
 The issue keeps its slot while another task has work, including a step whose start is not yet claimed.
 If such work appears after the issue released its slot, the issue takes a slot again.
 That task's start does not wait for another task's declared wait to end.
 A slot that declared waits released comes back without a free one, however the wait ends.
+An issue on a task plan keeps its slot through a declared wait, even once its other tasks have finished.
 
-A `blocked_by` link holds an issue until its blocker is `done`.
+Dispatch decides when a `blocked_by` link is met: when its blocker's outcome qualifies, which can take more than a `done` status.
+The daemon follows that answer; only for an issue Dispatch gave no answer about does it use the legacy rule, which holds the
+issue until its blocker is `done` by a close that the blocker's managing parent did not cancel.
 
 Three started issues keep their slot although a wait
 names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
@@ -319,6 +330,9 @@ waits in `awaiting_children` with no slot and in no line until no child under it
 
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
+An issue on a task plan is different: each start of a task that its own team runs waits until the issue holds a slot,
+`accepting`, `retro` and `merging` included, and only a `retro` task after the issue closed starts without one.
+A task that another issue's team takes waits for the slot of that team's issue instead.
 An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
 project stands at the cap. That includes a newly released child or an issue entering a slot-holding
 phase after an acceptance that held no slot.
@@ -328,7 +342,8 @@ questions until the issue closes, and giving a slot back for a wait stops nothin
 session ends, no phase moves, and no Dispatch status is written.
 The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
 a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
-a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
+a start of `retro` or `merging` for an issue without a live binding does not wait for a slot, unless the issue is on a
+task plan.
 `legion state` names such an issue under `admission.waiting` and under `admission.blocked` and
 never under `admission.active`, which is how you tell it from an issue a person parked, which is
 in none of the three.
