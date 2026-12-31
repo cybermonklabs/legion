@@ -29,9 +29,13 @@ type row struct {
 	ID        string    `json:"uuid"`
 	Timestamp time.Time `json:"timestamp"`
 	Hidden    bool      `json:"isMeta"`
+	Sidechain bool      `json:"isSidechain"`
+	Failed    bool      `json:"isApiErrorMessage"`
 	Origin    origin    `json:"origin"`
 	Cost      float64   `json:"totalCostUSD"`
 	Message   struct {
+		ID      string          `json:"id"`
+		Model   string          `json:"model"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 	Attachment json.RawMessage `json:"attachment"`
@@ -61,8 +65,20 @@ func (c *Claude) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, err
 			return nil, err
 		}
 	}
+	kinds := marks
+	if sought.Seen {
+		kinds = append(slices.Clone(marks), `"type":"assistant"`)
+	}
 	var places []agentrun.Place
-	_, err = rows.Read(path, 0, marks, func(line row) bool {
+	seen, answer := 0, ""
+	_, err = rows.Read(path, 0, kinds, func(line row) bool {
+		if line.answers() {
+			if line.Message.ID == "" || line.Message.ID != answer {
+				seen = len(places)
+			}
+			answer = line.Message.ID
+			return true
+		}
 		prompt := line.prompt()
 		if prompt == "" || sought.ID != "" && prompt != sought.ID {
 			return true
@@ -74,7 +90,17 @@ func (c *Claude) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, err
 		places = append(places, held...)
 		return true
 	})
+	if sought.Seen {
+		places = places[:seen]
+	}
 	return places, err
+}
+
+// answers says whether the row is an answer of the model, or a part of one: all parts have the same Message.ID. Claude
+// Code writes rows of an assistant by itself too, when a request failed and when it loads a conversation after a death,
+// with the model "<synthetic>".
+func (r row) answers() bool {
+	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>"
 }
 
 // Place looks for the newest such row after the last compaction, because the model sees no older one.

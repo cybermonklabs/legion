@@ -217,6 +217,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
 	work.Go(func() { r.insert(life) })
+	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
@@ -394,9 +395,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	if !r.owes() || !r.free() {
 		r.announce()
 	}
-	err = r.goOn()
-	r.watchUnread()
-	return err
+	return r.goOn()
 }
 
 func (r *runner) goOn() error {

@@ -170,9 +170,9 @@ type Ending struct {
 	NextTry time.Time              `json:"next_try,omitzero"`
 }
 
-// Holds says whether no turn starts by itself after this end: a person stopped the turn, the conversation is too
+// halts says whether no turn starts by itself after this end: a person stopped the turn, the conversation is too
 // long for the model, or the model refused to answer.
-func (e Ending) Holds() bool {
+func (e Ending) halts() bool {
 	return e.Reason == launcherwire.EndReasonStopped || e.Error.Code == CodeContextOverflow || e.Error.Code == CodeModelRefused
 }
 
@@ -290,8 +290,8 @@ const (
 // program first, and Actor is who sent it: a message whose turn completed keeps both, and its Window,
 // because the conversation can show it later than the end.
 //
-// The other fields are only of messages of clients. Unread says of a started message that it went into a
-// turn, and that nobody knows yet whether the model read it there. Alone says that a turn ended without a
+// Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
+// that had it. The other fields are only of messages of clients. Alone says that a turn ended without a
 // proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
 // its own the program or the launcher did not survive. Unsure says that another message with the same words
 // had no proof either when the launcher started, so nobody can tell which row is whose.
@@ -405,7 +405,11 @@ func (j *Journal) Conversation() (Conversation, bool) {
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held = nil
+			s.Held, s.Halted = nil, false
+			for id, m := range s.Messages {
+				m.Inside = false
+				s.Messages[id] = m
+			}
 		}
 		s.Conversation = conversation
 		return nil
@@ -554,8 +558,6 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // held back is owed again. actor is who sent the message, and words is a key of the words of a client's
 // message, and empty for each other one. An empty one keeps the actor or the words from before. The good
 // end of the turn proves a client's message, as Shown does.
-// A new turn reads each unread message. Only a compaction does not, so the message stays unread, unless no turn is
-// to start for it by itself.
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, error) {
@@ -571,10 +573,8 @@ func (j *Journal) BeginTurn(kind Kind, message, actor, words string) (Turn, erro
 		}
 		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
-		last, _ := s.lastEnd()
-		unread := kind == KindCompact && !last.Holds()
 		for id, m := range s.Messages {
-			m.Stopped, m.Inside = false, m.Inside && (m.Proof == "" || unread)
+			m.Stopped = false
 			if m.Window.Conversation != "" && m.Window.Until.IsZero() && !m.Inside {
 				m.Window.Until = now
 			}
@@ -608,19 +608,46 @@ func (j *Journal) Steer(message, actor, words string) error {
 	})
 }
 
-// Unread gives the messages of which Message says that they are unread.
-func (j *Journal) Unread() (messages []string) {
+// Within records that the conversation has a message of the launcher itself, which went into this turn. The message is
+// started then, and unread.
+func (j *Journal) Within(turn, message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if s.Messages[message].Proof == "" {
+			s.Messages[message] = entry{Turn: turn, Proof: launcherwire.ProofTurn, ProofTurn: turn, Inside: true, At: now}
+		}
+		return nil
+	})
+}
+
+// Unread gives the messages of which Message says that they are unread. Only Seen and another conversation change
+// that. due says whether a turn is to start by itself that points to them: one of them had no such turn yet, and
+// since the last person's stop, full context or refusal of the model a turn ended that was no compaction.
+func (j *Journal) Unread() (messages []string, due bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	for id, m := range j.state.Messages {
 		if m.Inside && m.Proof != "" {
-			messages = append(messages, id)
+			messages, due = append(messages, id), due || m.Pointed == ""
 		}
 	}
-	return messages
+	return messages, due && !j.state.Halted
 }
 
-// Seen records that the model read the message.
+// Pointed records that this turn points to each unread message. None of them gets another such turn, unless the
+// program or the launcher dies in this one.
+func (j *Journal) Pointed(turn string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		for id, m := range s.Messages {
+			if m.Inside && m.Proof != "" {
+				m.Pointed = turn
+				s.Messages[id] = m
+			}
+		}
+		return nil
+	})
+}
+
+// Seen records that the model answered a request that had the message.
 func (j *Journal) Seen(message string) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if m, known := s.Messages[message]; known {
@@ -794,6 +821,9 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 				m.Dropped = true
 				s.Messages[open.Message] = m
 			}
+		}
+		if open.Kind != KindCompact || ending.halts() {
+			s.Halted = ending.halts()
 		}
 		s.ended(*open, ending.Reason, now)
 		s.owe(open.Kind, end, calls)

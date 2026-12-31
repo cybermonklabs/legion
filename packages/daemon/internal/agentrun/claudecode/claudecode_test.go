@@ -513,6 +513,42 @@ func TestEachPlaceOfAPrompt(t *testing.T) {
 	}
 }
 
+func TestOnlyAnAnswerToARequestAfterItReadsAMessage(t *testing.T) {
+	t.Parallel()
+	const message = `{"type":"attachment","uuid":"d3a7c1f0-0000-4000-8000-000000000001","attachment":{"type":"queued_command","prompt":"Use main.","source_uuid":"b87bdde4-0c8a-4d45-bf5c-fef89b10a88b","origin":{"kind":"human"}}}`
+	answer := func(id, more string) string {
+		return `{"type":"assistant","message":{"id":"` + id + `","role":"assistant","content":[]}` + more + `}`
+	}
+	for name, tc := range map[string]struct {
+		rows []string
+		want bool
+	}{
+		"nothing after it":                        {[]string{answer("msg_1", ""), message}, false},
+		"an answer after it":                      {[]string{answer("msg_1", ""), message, answer("msg_2", "")}, true},
+		"the rest of an answer from before it":    {[]string{answer("msg_1", ""), message, answer("msg_1", "")}, false},
+		"that rest, and then an answer":           {[]string{answer("msg_1", ""), message, answer("msg_1", ""), answer("msg_2", "")}, true},
+		"the row of a failed request":             {[]string{message, answer("msg_2", `,"isApiErrorMessage":true`)}, false},
+		"a row that Claude Code wrote by itself":  {[]string{message, strings.Replace(answer("msg_2", ""), `"role"`, `"model":"<synthetic>","role"`, 1)}, false},
+		"an answer to a subagent":                 {[]string{message, answer("msg_2", `,"isSidechain":true`)}, false},
+		"a person stopped the request":            {[]string{message, `{"type":"user","uuid":"d3a7c1f0-0000-4000-8000-000000000002","interruptedByCancel":true,"message":{"role":"user","content":"[Request interrupted by user]"}}`}, false},
+		"another message with an answer, then it": {[]string{strings.ReplaceAll(message, "b87bdde4", "c87bdde4"), answer("msg_1", ""), message}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			claude, settings := prepare(t)
+			keep(t, settings, tc.rows...)
+			sought := agentrun.Sought{ID: "b87bdde4-0c8a-4d45-bf5c-fef89b10a88b", Seen: true}
+			if places, err := claude.Shows(conversation, sought); len(places) > 0 != tc.want || err != nil {
+				t.Errorf("read at %+v (%v), want %t", places, err, tc.want)
+			}
+			sought.Seen = false
+			if places, err := claude.Shows(conversation, sought); len(places) != 1 || err != nil {
+				t.Errorf("in the conversation at %+v (%v), want one place", places, err)
+			}
+		})
+	}
+}
+
 func TestPlaceOfAMessage(t *testing.T) {
 	t.Parallel()
 	row := func(id, content string) string {

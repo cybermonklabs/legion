@@ -2,11 +2,13 @@ package agentrun
 
 import (
 	"cmp"
+	"context"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
@@ -174,16 +176,84 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	delete(r.unshown, s.id)
 	if first {
 		r.hub.MessageState(s.id, legionacp.MessageSaved)
-		if r.journal.Message(s.id).Unread {
-			r.watchers.Go(func() { r.untilRead(s.id, s.conversation, place) })
-		}
 	}
 	r.notify()
 	return true
 }
 
-func (r *runner) isRead(conversation string, place Place) (bool, error) {
+// readUnread is the one place that decides on the unread messages: those that went into a turn that ran, and that are in
+// the conversation. Such a message stays unread until the model answers a request that had it. No start or end of a turn
+// changes that, no failure, no compaction and no new launcher. When a few looks after the last turn found no answer and
+// nothing else starts a turn, one turn points to all of them. It is the only one: when it fails for good, the next turn
+// has them.
+func (r *runner) readUnread(ctx context.Context) {
+	past, count := 0, 0
+	for wait, late := firstLook, 0; ; {
+		r.mu.Lock()
+		changed, ended := r.changed, r.past
+		r.mu.Unlock()
+		unread, read := r.unanswered()
+		if ended != past || unread != count {
+			past, count, wait, late = ended, unread, firstLook, 0
+		}
+		if read {
+			late++
+		}
+		if unread > 0 && late <= missedLooks {
+			if backoff.Sleep(ctx, wait) != nil {
+				return
+			}
+			wait = min(2*wait, slowestLook)
+			continue
+		}
+		if unread > 0 {
+			r.pointToUnread(ended)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+		}
+	}
+}
+
+// unanswered looks for an answer to each unread message, and gives how many still have none. read says whether each look
+// could read the conversation.
+func (r *runner) unanswered() (unread int, read bool) {
+	messages, _ := r.journal.Unread()
+	read = true
+	for _, id := range messages {
+		answered, err := r.isAnswered(id)
+		if answered {
+			err = r.failure(r.journal.Seen(id))
+		}
+		if err != nil {
+			r.log.Error("look whether the model read a message", "message", id, "error", err)
+			read = false
+		}
+		if !answered || err != nil {
+			unread++
+		}
+	}
+	return unread, read
+}
+
+func (r *runner) isAnswered(id string) (bool, error) {
+	r.mu.Lock()
+	var place Place
+	for _, lines := range r.claims {
+		for _, line := range lines {
+			if line.Delivery == id {
+				place = line.Place
+			}
+		}
+	}
+	conversation := r.conversation
+	r.mu.Unlock()
 	for _, id := range []string{place.Row, place.Message} {
+		if id == "" || conversation == "" {
+			continue
+		}
 		if places, err := r.shows(conversation, Sought{ID: id, Seen: true}); err != nil || len(places) > 0 {
 			return err == nil, err
 		}
@@ -191,59 +261,24 @@ func (r *runner) isRead(conversation string, place Place) (bool, error) {
 	return false, nil
 }
 
-func (r *runner) untilRead(id, conversation string, place Place) {
-	for wait, late := firstLook, 0; late < missedLooks || !r.readsNow(id, conversation); wait = min(2*wait, slowestLook) {
-		if !r.journal.Message(id).Unread {
-			return
-		}
-		_, runs := r.journal.OpenTurn()
-		read, err := r.isRead(conversation, place)
-		switch {
-		case err != nil:
-			r.log.Error("look whether the model read a message", "message", id, "error", err)
-		case read:
-			if err := r.failure(r.journal.Seen(id)); err != nil {
-				r.log.Error("the journal does not say that the model read a message", "message", id, "error", err)
-			}
-			return
-		case runs:
-			late = 0
-		default:
-			late++
-		}
-		if backoff.Sleep(r.life, wait) != nil {
-			return
-		}
-	}
-}
-
-func (r *runner) readsNow(id, conversation string) bool {
+// pointToUnread starts the turn that points to the unread messages, when one is due, no turn runs or waits, and no new
+// try is to come. It starts none when a turn ended since the look.
+func (r *runner) pointToUnread(past int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.turn != nil {
-		return false
+	_, due := r.journal.Unread()
+	if !due || r.session == nil || r.closing || r.past != past || !r.free() || r.owes() || r.triesAgain() {
+		return
 	}
-	end, _ := r.journal.LastEnd()
-	if end.Holds() || end.Conversation != conversation || !r.journal.Message(id).Unread || !r.free() || r.owes() || r.triesAgain() {
-		return true
+	err := r.begin(journal.KindWork, "", unreadPrompt())
+	if err == nil {
+		err = r.failure(r.journal.Pointed(r.turn.id))
 	}
-	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {
-		r.log.Error("the turn for a message that the model did not read did not start", "message", id, "error", err)
+	if err != nil {
+		r.log.Error("the turn for the unread messages", "error", err)
 	}
-	return true
 }
 
-func (r *runner) watchUnread() {
-	for _, id := range r.journal.Unread() {
-		var place Place
-		for _, lines := range r.claims {
-			for _, line := range lines {
-				if line.Delivery == id {
-					place = line.Place
-				}
-			}
-		}
-		conversation := r.conversation
-		r.watchers.Go(func() { r.untilRead(id, conversation, place) })
-	}
+func unreadPrompt() []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock("What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on.")}
 }

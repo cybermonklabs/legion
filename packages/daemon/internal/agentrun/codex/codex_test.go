@@ -228,6 +228,8 @@ const (
 	shownSteered = `{"timestamp":"2026-12-30T05:37:05.811Z","ordinal":39,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_3","client_id":"7a123c87","content":[{"type":"text","text":"Say also the word STEER.","text_elements":[]}]}}}`
 	noted        = `{"timestamp":"2026-12-30T05:37:06.810Z","ordinal":39,"type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."},{"type":"input_text","text":"Does it run?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}`
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
+	begun        = `{"timestamp":"2026-12-30T05:38:40.100Z","ordinal":18,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a2c54c-0001"}}`
+	aborted      = `{"timestamp":"2026-12-30T05:38:41.100Z","ordinal":19,"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}`
 	requested    = `{"timestamp":"2026-12-30T05:37:06.410Z","ordinal":38,"type":"token_usage_record","payload":{"thread_id":"` + conversation + `","usage":{}}}`
 )
 
@@ -308,6 +310,42 @@ func TestConversationShowsAMessage(t *testing.T) {
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
 		}
+	}
+}
+
+func TestOnlyAnAnswerToTheAgentReadsAMessage(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		rows []string
+		want bool
+	}{
+		"nothing after it":                          {[]string{begun, requested, question}, false},
+		"an answer after it":                        {[]string{begun, question, requested}, true},
+		"the next turn began":                       {[]string{begun, requested, question, begun}, false},
+		"a person stopped the request":              {[]string{begun, question, aborted}, false},
+		"a compaction asks once":                    {[]string{question, begun, requested, compacted}, false},
+		"it asks twice":                             {[]string{question, begun, requested, requested, compacted}, false},
+		"the turn after it reads the message":       {[]string{question, begun, requested, requested, compacted, begun, requested}, true},
+		"the model had the message before":          {[]string{begun, question, requested, begun, requested, requested, compacted}, true},
+		"inside a turn, before the next request":    {[]string{begun, question, requested, requested, compacted}, false},
+		"inside a turn, after the next request":     {[]string{begun, question, requested, requested, compacted, requested}, true},
+		"no row says that its turn began":           {[]string{question, requested, compacted}, false},
+		"no such row, the model had it before":      {[]string{question, requested, requested, compacted}, true},
+		"two compactions, and nothing between them": {[]string{question, begun, requested, compacted, begun, requested, compacted}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			keep(t, settings, first, tc.rows...)
+			sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}, Seen: true}
+			if places, err := program.Shows(conversation, sought); len(places) > 0 != tc.want || err != nil {
+				t.Errorf("read at %+v (%v), want %t", places, err, tc.want)
+			}
+			sought.Seen = false
+			if places, err := program.Shows(conversation, sought); len(places) != 1 || err != nil {
+				t.Errorf("in the conversation at %+v (%v), want one place", places, err)
+			}
+		})
 	}
 }
 

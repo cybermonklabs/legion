@@ -68,6 +68,7 @@ go_test(
         "start_test.go",
         "stop_test.go",
         "turn_test.go",
+        "unread_test.go",
         "writers_test.go",
     ],
     data = [

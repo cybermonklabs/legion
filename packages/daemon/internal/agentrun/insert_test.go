@@ -33,7 +33,7 @@ type jobs struct {
 // is set, nobody can read the conversation, and while unseen is set, no request to the model followed its last
 // message. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
 // jobs in took run instead of those that an update showed, as when Codex dies in the turn. With slow, a look for
-// the result that asks for no request after it lasts until slow is closed.
+// the result that asks for no request after it lasts until slow is closed. Each look for an answer ends with looked.
 type script struct {
 	slow   chan struct{}
 	took   []agentrun.Job
@@ -42,6 +42,7 @@ type script struct {
 	asked  atomic.Int64
 	unread atomic.Bool
 	unseen atomic.Bool
+	looked func()
 	silent bool
 }
 
@@ -138,15 +139,18 @@ func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Pla
 	if p.slow != nil && !sought.Seen && len(sought.Blocks) == 1 && sought.Blocks[0].Text.Text == result {
 		<-p.slow
 	}
-	return p.Program.Shows(conversation, sought)
+	places, err := p.Program.Shows(conversation, sought)
+	if sought.Seen && p.looked != nil {
+		p.looked()
+	}
+	return places, err
 }
 
 func (s *script) compacts(turn *agentruntest.Turn, takes time.Duration) agentruntest.Outcome {
-	unseen := s.unseen.Swap(false)
+	defer s.unseen.Store(s.unseen.Swap(false))
 	turn.Say("This is a summary.")
 	select {
 	case <-time.After(takes):
-		s.unseen.Store(unseen)
 		return agentruntest.Outcome{}
 	case <-turn.Done():
 		return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
@@ -752,7 +756,7 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				r.jobEnds("job:call_1", result)
 				pass(time.Minute)
 				wantShown(t, r, result, 1)
-				wantHeld(t, r, "job:call_1")
+				wantHeld(t, r)
 				close(finish)
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", tc.next)
@@ -772,7 +776,7 @@ func TestAResultThatMeetsACompactionGetsOneTurn(t *testing.T) {
 	}{
 		"it came before":                        {want: []string{"/compact", unread}},
 		"it came before, and one more follows":  {again: true, want: []string{"/compact", unread, "/compact"}},
-		"it came before, and the launcher dies": {dies: true, want: []string{"/compact", lost}},
+		"it came before, and the launcher dies": {dies: true, want: []string{"/compact", unread}},
 		"it came before, and a person stops it": {stops: true, want: []string{"/compact"}},
 		"it comes during it":                    {late: true, want: []string{"/compact", result}},
 		"it comes during it, one more follows":  {late: true, again: true, want: []string{"/compact", result, "/compact"}},
@@ -815,7 +819,11 @@ func TestAResultThatMeetsACompactionGetsOneTurn(t *testing.T) {
 					r.jobEnds("job:call_1", result)
 				}
 				pass(30 * time.Second)
-				wantHeld(t, r, "job:call_1")
+				if tc.late {
+					wantHeld(t, r, "job:call_1")
+				} else {
+					wantHeld(t, r)
+				}
 				switch {
 				case tc.dies:
 					r.dies()
