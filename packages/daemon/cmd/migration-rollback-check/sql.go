@@ -418,6 +418,9 @@ func checkedDefaultChange(stmt *pgquery.Node, checked map[column]string) string 
 			return fmt.Sprintf("changes the default of %s, and the rollback check read the CHECK that %s adds to that column against the default it was added with", c, origin)
 		case pgquery.AlterTableType_AT_AlterColumnType:
 			return fmt.Sprintf("changes the type of %s, and the rollback check read the CHECK that %s adds to that column for the type it was added with", c, origin)
+		case pgquery.AlterTableType_AT_AddIdentity, pgquery.AlterTableType_AT_SetIdentity, pgquery.AlterTableType_AT_DropIdentity,
+			pgquery.AlterTableType_AT_SetExpression, pgquery.AlterTableType_AT_DropExpression:
+			return fmt.Sprintf("changes how PostgreSQL fills %s in a row whose insert leaves it out, and the rollback check read the CHECK that %s adds to that column against the default it was added with", c, origin)
 		}
 	}
 	return ""
@@ -789,6 +792,7 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 	defaultExpr := def.GetRawDefault()
 	hasDefault, known := literalDefault(defaultExpr)
 	var checks []*pgquery.Constraint
+	filled := false
 	var changes []columnChange
 	for _, node := range def.GetConstraints() {
 		constraint := node.GetConstraint()
@@ -801,6 +805,10 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 			hasDefault = nonNull
 			known = known && classified
 		case pgquery.ConstrType_CONSTR_NULL:
+		case pgquery.ConstrType_CONSTR_IDENTITY, pgquery.ConstrType_CONSTR_GENERATED:
+			// PostgreSQL fills an identity or generated column itself, in place of a default.
+			filled = true
+			known = false
 		case pgquery.ConstrType_CONSTR_CHECK:
 			checks = append(checks, constraint)
 		default:
@@ -812,6 +820,9 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 	// A column constraint may come before the DEFAULT, so the checks wait for the whole definition.
 	for _, check := range checks {
 		problem, falseForDefault, undecided := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr())
+		if filled && (problem == "" || falseForDefault || undecided) {
+			problem, falseForDefault, undecided = "whose result for its default the rollback check cannot decide: the column is an identity or generated column, whose value on insert the rollback check does not read", false, true
+		}
 		if problem == "" {
 			continue
 		}

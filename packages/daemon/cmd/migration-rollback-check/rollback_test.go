@@ -2310,10 +2310,7 @@ func TestOnlyAnExplainThatRunsItsStatementShadowsATypeName(t *testing.T) {
 			if want := "cannot classify migration statement: " + tc.explain + " create temp table text"; err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("classifyMigration = %v, want the EXPLAIN's own refusal %q", err, want)
 			}
-			var diagnostics []string
-			if err != nil {
-				diagnostics = append(diagnostics, err.Error())
-			}
+			diagnostics := []string{err.Error()}
 			for _, change := range result.changes {
 				diagnostics = append(diagnostics, change.description())
 			}
