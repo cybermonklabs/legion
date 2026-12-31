@@ -212,6 +212,11 @@ var itemUnions = map[reflect.Type]itemUnion{
 	reflect.TypeOf(markItemV2{}): {Key: "kind", Arms: markArms},
 }
 
+func multipartFieldDeclared(name string) bool {
+	_, declared := MultipartSchema(false)["properties"].(map[string]any)[name]
+	return declared
+}
+
 var (
 	openAPITimestamp = map[string]any{
 		"type": "string", "format": "date-time",

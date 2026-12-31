@@ -3,8 +3,9 @@ package pmdoc
 import "fmt"
 
 type ValidDocument struct {
-	doc    *Node
-	layout *Layout
+	doc     *Node
+	layout  *Layout
+	inexact *inexactNodes
 }
 
 func ValidateDocument(doc *Node, operation string) (ValidDocument, error) {

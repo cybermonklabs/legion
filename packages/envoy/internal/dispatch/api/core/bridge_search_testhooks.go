@@ -338,8 +338,6 @@ const SearchCountWorkMemForTest = searchCountWorkMem
 
 const SearchCountWorkMemSizeForTest = searchCountWorkMemSize
 
-type SearchDisplayCaptureForTest = SearchDisplayCapture
-
 const SearchDocumentKindForTest = searchDocumentKind
 
 const SearchEmbedTimeoutForTest = searchEmbedTimeout
@@ -689,7 +687,6 @@ var (
 	FillRelatedItemsForTest                  = fillRelatedItems
 	NearCopyDecimalForTest                   = nearCopyDecimal
 	PresentSearchTxForTest                   = presentSearchTx
-	ProjectedSearchSnippetSQLForTest         = projectedSearchSnippetSQL
 	ReadRelatedTermCountsForTest             = readRelatedTermCounts
 	RelatedAskStatesForTest                  = relatedAskStates
 	RelatedKeywordMatchesQueryForTest        = relatedKeywordMatchesQuery

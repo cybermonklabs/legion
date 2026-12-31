@@ -39,7 +39,7 @@ func TestPartialReadbackUsesOnlyMeasuredChangedBlocks(t *testing.T) {
 			t.Fatalf("read untouched block %d", index)
 		}
 		return after.Children[index], nil
-	})
+	}, nil)
 	if !ok || !next.HoldsDocumentTotals() {
 		t.Fatalf("splice kept no totals: ok=%t cause=%q", ok, cause)
 	}
@@ -89,7 +89,7 @@ func TestPartialSpliceSubtractsOldBytesAndRerenderedMarkers(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			markdown, offsets, from := partialReadbackLayout(t, row.tree)
 			change := row.change(row.tree)
-			got, _, next, ok, _, _ := from.AgentSplice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+			got, _, next, ok, _, _ := from.AgentSplice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil }, nil)
 			if !ok || !next.HoldsDocumentTotals() {
 				t.Fatal("allowed splice dropped the totals")
 			}
@@ -177,7 +177,7 @@ func TestPartialStoredReadbackIncludesUnreadCarriedAttribute(t *testing.T) {
 			t.Fatalf("read kept attribute block %d", index)
 		}
 		return after.Children[index], nil
-	})
+	}, nil)
 	if !ok || !now.HoldsDocumentTotals() {
 		t.Fatalf("splice=%t cause=%q", ok, cause)
 	}
@@ -213,7 +213,7 @@ func TestPartialSpliceCarriesStampedUnreadMisreadIdentity(t *testing.T) {
 			t.Fatalf("read stamped kept block %d", index)
 		}
 		return after.Children[index], nil
-	})
+	}, nil)
 	if !ok || !now.HoldsDocumentTotals() {
 		t.Fatalf("splice=%t cause=%q", ok, cause)
 	}

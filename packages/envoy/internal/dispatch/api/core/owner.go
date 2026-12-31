@@ -36,11 +36,8 @@ func OwnerOf(issueKey, artifactID *string) Owner {
 	return Owner{IssueKey: issueKey, ArtifactID: artifactID}
 }
 
-func (o Owner) Event(eventType string, actor model.Actor, payload any) model.Event {
-	return model.Event{
-		IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey,
-		Type: eventType, Actor: actor, Payload: payload,
-	}
+func (o Owner) Event(actor model.Actor) model.Event {
+	return model.Event{IssueKey: o.IssueKey, ArtifactID: o.ArtifactID, ProjectKey: o.ProjectKey, Actor: actor}
 }
 
 func OwnerForArtifact(artifact model.Artifact) Owner {
@@ -213,8 +210,9 @@ func refuseMissingArtifact(err error) error {
 	return err
 }
 
-// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal the locked
-// is spooled (refuseUploadToAClosedIssue). The locked check still decides; this one only spares
+// refuseOwnerBeforeResolving answers, from the pool and locking nothing, the refusal that the locked
+// check would give, before a comment's mentions are resolved or an upload's file is stored. The
+// locked check still decides, since the owner can close in between.
 func (s *Server) refuseOwnerBeforeResolving(ctx context.Context, owner Owner, write closedWrite) error {
 	pool, err := s.ReadyPool()
 	if err != nil {

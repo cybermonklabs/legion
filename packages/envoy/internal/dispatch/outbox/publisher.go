@@ -1773,6 +1773,9 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 		}
 	}
 	if _, undecoded := event.Payload.(model.UndecodedEventPayload); undecoded {
+		if event.Notify && !model.DeclaresEventPayload(event.Type) {
+			return d, addRoute(d, item.routing.route)
+		}
 		return d, nil
 	}
 	message, _ := messageOf(event)
@@ -2406,7 +2409,7 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
 
-func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
 	for _, name := range unpublishedFields {
 		if _, held := fields[name]; !held {
 			continue
@@ -2420,12 +2423,6 @@ func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed 
 }
 
 func topicPayload(payload any) (any, error) {
-	if fields, object := payload.(map[string]any); object {
-		if kept, changed := withoutUnpublished(fields); changed {
-			return kept, nil
-		}
-		return payload, nil
-	}
 	raw, encoded := payload.(json.RawMessage)
 	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
 		raw, encoded = stored.StoredJSON(), true
@@ -2694,6 +2691,9 @@ func followerSession(event model.Event) string {
 	}
 }
 
+// changedNodeAuthors is the session that wrote each requirement and check a node.changed names,
+// each once. The author of a question or a post the write moved hears nothing of the move
+// (model.ChangedNode.MovesPost).
 func changedNodeAuthors(event model.Event) []string {
 	changed, err := model.NodeChanged.Payload(event)
 	if err != nil {
@@ -2701,6 +2701,9 @@ func changedNodeAuthors(event model.Event) []string {
 	}
 	var sessions []string
 	for _, node := range changed.Nodes {
+		if node.MovesPost() {
+			continue
+		}
 		if session := node.Author.ActingSession(); session != "" && !slices.Contains(sessions, session) {
 			sessions = append(sessions, session)
 		}

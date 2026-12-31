@@ -138,9 +138,9 @@ func compareSpeculativeReads(t *testing.T, at corpusRoom) int {
 	if rendering := write.pointRendering; rendering != nil && rendering.madeUnder(pmdoc.ServedSchema()) {
 		held = &rendering.markdown
 	}
-	if describeMarkdown(held) != describeMarkdown(read.markdown) {
+	if describeMarkdown(held) != describeMarkdown(markdownOf(read)) {
 		t.Fatalf("%s: the write's read point keeps %s, want the read point's %s",
-			at.stage, describeMarkdown(held), describeMarkdown(read.markdown))
+			at.stage, describeMarkdown(held), describeMarkdown(markdownOf(read)))
 	}
 	first := readInSpeculation(t, at.service, write, at.live)
 	wantMark := read.mark
@@ -205,6 +205,13 @@ func compareWriteState(t *testing.T, read []byte, updates [][]byte, want *crdt.D
 	if !maps.Equal(got.StateVector(), want.StateVector()) {
 		t.Fatalf("%s: the read point's state with the write's updates stands at %v, want the decoded state's %v", stage, got.StateVector(), want.StateVector())
 	}
+}
+
+func markdownOf(read pointRead) *string {
+	if read.rendering == nil {
+		return nil
+	}
+	return &read.rendering.markdown
 }
 
 func describeMarkdown(markdown *string) string {

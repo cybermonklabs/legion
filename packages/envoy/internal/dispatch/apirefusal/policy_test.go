@@ -170,6 +170,32 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 		}
 	})
 
+	t.Run("the undeclared code of a buffered answer is reported only where its caller sends it", func(t *testing.T) {
+		recordLogs(t)
+		var reported []apicode.Code
+		policy := &apirefusal.RoutePolicy{
+			Route:        "GET /api/v2/scratch",
+			HandlerCodes: handlerCodes,
+			Report:       func(v apirefusal.Violation) { reported = append(reported, v.Code) },
+		}
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
+		outer, reportOuter := apirefusal.HoldViolations(apirefusal.WithHandlerScope(apirefusal.WithRoutePolicy(request.Context(), policy)))
+		write := func(code apicode.Code) func() {
+			ctx, report := apirefusal.HoldViolations(outer)
+			apirefusal.Write(httptest.NewRecorder(), request.WithContext(ctx), apirefusal.V2, code, "m")
+			return report
+		}
+		write(apicode.OriginRefused)
+		write(apicode.IssueNotFound)()
+		if len(reported) != 0 {
+			t.Fatalf("reported %v while the answer was held, want nothing", reported)
+		}
+		reportOuter()
+		if want := []apicode.Code{apicode.IssueNotFound}; !slices.Equal(reported, want) {
+			t.Errorf("reported %v, want %v, the code of the answer that was sent", reported, want)
+		}
+	})
+
 	t.Run("a nil policy holds a request to none", func(t *testing.T) {
 		records := recordLogs(t)
 		var received []apirefusal.Violation

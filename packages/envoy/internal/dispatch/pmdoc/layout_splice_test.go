@@ -64,7 +64,7 @@ func TestSpliceTakesTheAllowedStructuralChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			change := row.change(row.doc)
-			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, row.doc, change.next, change.runs) {
 				t.Fatal("allowed change declined")
 			}
 		})
@@ -101,7 +101,7 @@ func TestSpliceTakesClosedFirstFrontMatterInsertionAndDeletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			change := row.change(doc)
-			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, change.next, change.runs) {
+			if !assertSpliceIsWhole(t, row.name, markdown, offsets, layout, doc, change.next, change.runs) {
 				t.Fatal("closed first front-matter change declined")
 			}
 		})
@@ -133,7 +133,7 @@ func TestSpliceDeclineKeepsTheCallersWholeRender(t *testing.T) {
 				return row.change.next.Children[index], nil
 			}
 			before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
-			if _, _, _, ok := layout.Splice(markdown, offsets, row.change.runs, read); ok {
+			if _, _, _, ok := layout.Splice(markdown, offsets, row.change.runs, read, nil); ok {
 				t.Error("browser splice accepted an unreadable block or unusable layout")
 			}
 			if !reflect.DeepEqual(layout, before) || !reflect.DeepEqual(offsets, offsetsBefore) {
@@ -191,7 +191,7 @@ func TestSpliceOfGeneratedNestedLiteralsEqualsTheWholeRender(t *testing.T) {
 				continue
 			}
 			name := fmt.Sprintf("generated %d block %d", generated, index)
-			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, replaceBlocks(doc, map[int]*Node{index: changed}), changedRuns(len(doc.Children), []int{index}))
+			ok := assertSpliceIsWhole(t, name, markdown, offsets, layout, doc, replaceBlocks(doc, map[int]*Node{index: changed}), changedRuns(len(doc.Children), []int{index}))
 			tally.count("changed", false, ok)
 			if !ok {
 				t.Errorf("%s: Splice declined", name)
@@ -279,7 +279,7 @@ func assertPredecessorFlag(t *testing.T, doc *Node, change blockChange, marked b
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _, next, ok := layout.Splice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+	got, _, next, ok := layout.Splice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil }, nil)
 	if !ok {
 		t.Fatal("room splice declined")
 	}

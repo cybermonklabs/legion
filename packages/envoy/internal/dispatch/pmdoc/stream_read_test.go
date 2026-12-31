@@ -96,7 +96,7 @@ func assertTransactionReadersAgree(t *testing.T, doc *crdt.Doc) {
 				return true
 			}
 			block, err := ReadBlockInTransaction(txn, element)
-			wholeBlock, wholeErr := readElement(element, newUnsharedTexts().read, 1, true)
+			wholeBlock, wholeErr := readElement(element, newUnsharedTexts().read, 1, true, nil)
 			assertReaderRefusal(t, err, wholeErr)
 			if err == nil && readerDump(block) != readerDump(wholeBlock) {
 				t.Fatalf("block %d differs from the whole reader:\n%s\nwant:\n%s", index, readerDump(block), readerDump(wholeBlock))
@@ -452,7 +452,7 @@ func TestStrictReaderAllocatesNoWalkPerText(t *testing.T) {
 		}
 		fragment := updatedDoc(t, tree).GetXmlFragment("prosemirror")
 		return testing.AllocsPerRun(5, func() {
-			if _, err := readDocumentTree(fragment, reader(), true); err != nil {
+			if _, err := readDocumentTree(fragment, reader(), true, nil); err != nil {
 				t.Fatal(err)
 			}
 		})

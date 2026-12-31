@@ -165,7 +165,7 @@ func TestLayoutSourceFactsShareUntouchedPointerValuesAcrossSplice(t *testing.T) 
 			t.Fatalf("splice read untouched block %d", index)
 		}
 		return paragraph("Changed lead."), nil
-	})
+	}, nil)
 	if !ok || reads != 1 || !strings.HasPrefix(nextText, "Changed lead.") {
 		t.Fatalf("splice = %t, reads %d, markdown %q", ok, reads, nextText)
 	}

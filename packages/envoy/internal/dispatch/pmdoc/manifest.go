@@ -215,8 +215,8 @@ func compileStoredManifest(value BlockSchema) (*compiledManifest, error) {
 // AsServed is value, the store's block schema, as this build serves it once Install has made it the
 // installed manifest: read at this build's version where value's is higher, with this build's own
 // nodes and marks, and with each typed block, attribute, enum choice and issue-tree reference
-// created from the later of value's version and the embedded manifest's. It changes nothing of
-// value.
+// created from the later of value's version and the embedded manifest's, but for the plan fields that
+// CreateHeldPlanFields opens, which are created from value's. It changes nothing of value.
 func AsServed(value BlockSchema) BlockSchema {
 	if built := embedded.schema.Version; value.Version > built {
 		value = asOfVersion(value, built)
@@ -233,7 +233,7 @@ func AsServed(value BlockSchema) BlockSchema {
 		typ.Attributes = slices.Clone(typ.Attributes)
 		for index := range typ.Attributes {
 			attribute := &typ.Attributes[index]
-			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared {
+			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared && !createsHeldPlanField(typ.Name, attribute.Name) {
 				holdBackAttribute(&attribute.BlockAttributeSchema, ownAttribute)
 			}
 		}
@@ -784,10 +784,20 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest).
+// one it stages while this test process creates what it stages (CreateStagedForTest), or a
+// picture's link alone (CreateImageLinksForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createsStaged()
+	return creatable(element) || createsStaged() || isImageLink(element) && createsImageLinks()
 }
+
+func isImageLink(element Element) bool {
+	return element == imageLinkElement || element == imageLinkTitleElement
+}
+
+var (
+	imageLinkElement      = Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}
+	imageLinkTitleElement = Element{Kind: NodeAttributeElement, Block: "image", Name: "linkTitle"}
+)
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
@@ -939,7 +949,7 @@ func unknownBeside(doc *Node, err error) error {
 
 // refuseUncreatable is the refusal of a write that makes nodes, the whole document it stores,
 // holding an element this build reads but may not create yet (creatable_since above
-// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
+// SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableIn
 // run in the validation of every tree a write produces: markdown parsed for a write, Update, and
 // the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
 // SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
@@ -958,16 +968,10 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, true, nil)
 }
 
-// refuseUncreatableFragment is refuseUncreatable of nodes, a fragment a write puts into held's
-// document beside the blocks it keeps: markdown parsed to be written into a document
-// (ParseFragmentHolding, ParseFragmentInto, ParseInline), Splice's `with`, InsertInto's blocks
-// and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
-func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
-	return refuseUncreatableIn(nodes, held, false, nil)
-}
-
 // refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole
-// is true, and refuseUncreatableFragment otherwise.
+// is true. Otherwise nodes are a fragment a write puts into held's document beside the blocks it
+// keeps, and its blocks have no place in held's order (heldMinutes). layout answers for the blocks
+// of held that are not read.
 func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool, layout *Layout) error {
 	if err := refuseSetMinutes(nodes, held, whole); err != nil {
 		return err
@@ -985,7 +989,7 @@ func refuseUncreatableElements(nodes []*Node, held func() *Node, layout *Layout)
 	manifest.eachElement(nodes, func(element Element) bool {
 		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
 		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) && !(isImageLink(element) && createsImageLinks()) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -1001,11 +1005,17 @@ func refuseUncreatableElements(nodes []*Node, held func() *Node, layout *Layout)
 				if seen[element] {
 					present[element] = true
 				}
+				if element == imageLinkElement {
+					present[imageLinkTitleElement] = true
+				}
 				return true
 			})
 			if len(present) < len(made) {
 				if err := layout.heldUncreatable(source, present); err != nil {
 					return err
+				}
+				if present[imageLinkElement] {
+					present[imageLinkTitleElement] = true
 				}
 			}
 		}

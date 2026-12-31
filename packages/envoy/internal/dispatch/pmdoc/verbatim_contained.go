@@ -34,7 +34,7 @@ func NarrowedMarkdownBlocks(markdown string) (blocks []int, folded bool, err err
 	if err != nil {
 		return nil, foldedLabels(sourceLabelsAt(markdown, true)), err
 	}
-	ensureBlockIDs(tree, mintBlockID)
+	ensureBlockIDs(tree, MintBlockID)
 	folded = foldedLabels(labels)
 	rendering, _, layout, err := RenderWithLayout(tree)
 	if err != nil {

@@ -287,6 +287,43 @@ func TestCarryStreamAllocatesNothingForUntouchedBlocks(t *testing.T) {
 // TestASpliceKeepsTheCarryCensusOfUntouchedBlocks edits one plain paragraph of a document whose
 // other blocks hold every kind of carry dependency. The splice reads only the edited block, shares
 // the census it keeps, and the spliced layout composes each carry as the whole render does.
+func carryAskDefiningFn1(t *testing.T) *Node {
+	t.Helper()
+	tree := carryParsed(t, ":::ask{#q-fn1 urgency=\"low\" state=\"open\"}\nKeep fn1?\n\n- Option\n:::\n\n[^fn1]: Note one.\n")
+	ask := tree.Children[0]
+	ask.Children[1].Children[0].Children = append(ask.Children[1].Children[0].Children, tree.Children[1])
+	return ask
+}
+
+func TestASplicedTableKeepsTheCarryEscapesOfItsUntouchedRows(t *testing.T) {
+	t.Parallel()
+	tree := carryParsed(t, "| Note |\n| --- |\n| Plain ref [^fn1]. |\n| Edited v0. |\n")
+	tree.Children = append(tree.Children, carryAskDefiningFn1(t))
+	text, offsets, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := cloneNode(tree)
+	edited.Children[0].Children[2].Children[0].Children[0].Children = []*Node{carryText("Edited v1.")}
+	runs := []BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: 1}}
+	splicedText, _, spliced, ok := layout.Splice(text, offsets, runs, blocksOf(edited), blocksOf(tree))
+	if !ok {
+		t.Fatal("the splice declined")
+	}
+	opts := CarryOptions{Mask: CarryAnswer, ApproverAnswered: map[string]bool{"q-fn1": true}}
+	wantTree, _ := wholeCarryOracle(edited, opts)
+	want, err := Render(wantTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(splicedText, `\[^fn1]`) || strings.Contains(want, `\[^fn1]`) {
+		t.Fatalf("the fixture must escape its reference only beside the definition: %q, then %q", splicedText, want)
+	}
+	if got, err := spliced.CarryStream(splicedText, opts); err != nil || got.String() != want {
+		t.Fatalf("the carry of the spliced table reads %q (%v), want %q", got.String(), err, want)
+	}
+}
+
 func TestASpliceKeepsTheCarryCensusOfUntouchedBlocks(t *testing.T) {
 	t.Parallel()
 	raw := strings.Join([]string{
@@ -299,10 +336,7 @@ func TestASpliceKeepsTheCarryCensusOfUntouchedBlocks(t *testing.T) {
 		"Plain ref [^fn1].",
 	}, "\n\n") + "\n"
 	tree := carryParsed(t, raw)
-	fn1Tree := carryParsed(t, ":::ask{#q-fn1 urgency=\"low\" state=\"open\"}\nKeep fn1?\n\n- Option\n:::\n\n[^fn1]: Note one.\n")
-	fn1Ask := fn1Tree.Children[0]
-	fn1Ask.Children[1].Children[0].Children = append(fn1Ask.Children[1].Children[0].Children, fn1Tree.Children[1])
-	tree.Children = append(tree.Children, fn1Ask)
+	tree.Children = append(tree.Children, carryAskDefiningFn1(t))
 	text, offsets, layout, err := RenderWithLayout(tree)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +349,7 @@ func TestASpliceKeepsTheCarryCensusOfUntouchedBlocks(t *testing.T) {
 			t.Fatalf("the splice read untouched block %d", index)
 		}
 		return edited.Children[0], nil
-	})
+	}, nil)
 	if !ok {
 		t.Fatal("the splice declined")
 	}
@@ -358,7 +392,7 @@ func TestASpliceKeepsTheCarryCensusOfUntouchedBlocks(t *testing.T) {
 			t.Fatalf("the insert read untouched block %d", index)
 		}
 		return movedTree.Children[1], nil
-	})
+	}, nil)
 	if !ok {
 		t.Fatal("the insert declined")
 	}
