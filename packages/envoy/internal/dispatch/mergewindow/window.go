@@ -671,8 +671,13 @@ func (w *window) headChecks() ([]string, ApprovalCheck) {
 	return checks, w.s.ApprovalCheck
 }
 
+// queueAlone is whether only the queue can land i, so the replay tries its unread queue place in
+// place of the merge bot's answer: a strict head check failed beside an unread queue place, its
+// queue place is the fact its readiness waits for, a fact it read excludes it, refuses it outside
+// the queue, or refuses it in an outcome that reads it outside the queue (refusedOnceUnqueued).
 func (w *window) queueAlone(i int) bool {
-	return w.strictQueueUnread[i] || w.readiness[i].Fact == UnreadQueue || w.priority[i] == rankExcluded || w.refusedOutsideQueue(i)
+	return w.strictQueueUnread[i] || w.readiness[i].Fact == UnreadQueue || w.priority[i] == rankExcluded || w.refusedOutsideQueue(i) ||
+		w.refusedOnceUnqueued(i)
 }
 
 func (w *window) botLeavesOut(i int) bool {
@@ -870,7 +875,7 @@ func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions 
 	index := w.completionIndex()
 	staged := w.stagedDecisionSubjects()
 	var groups []subjectQuestions
-	for _, i := range w.askOrder(staged) {
+	for _, i := range w.askOrder(staged, index) {
 		g := subjectQuestions{number: w.prs[i].Number, first: staged[i] || w.readiness[i].Ready && w.botTakes(i)}
 		own := seen
 		if own == nil {
@@ -893,10 +898,14 @@ func (w *window) bySubject(seen map[conflicts.Question]bool) []subjectQuestions 
 	return groups
 }
 
-func (w *window) askOrder(staged map[int]bool) []int {
+// askOrder is the order in which the window asks the conflict questions of index
+// (completionIndex): those of each subject, and of each draft whose state is unread that may take
+// a place under the queue cap (completionIndex gives it questions), staged decisions first, then
+// the ready.
+func (w *window) askOrder(staged map[int]bool, index completionIndex) []int {
 	var order []int
 	for i := range w.prs {
-		if w.subject(i) {
+		if w.subject(i) || index.questions[i] != nil {
 			order = append(order, i)
 		}
 	}

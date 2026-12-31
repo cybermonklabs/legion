@@ -4,8 +4,10 @@ body: |-
   Where the bot's answer cannot be tried instead, because only the queue can land that layer or it is already in flight, the replay now tries the layer's unread queue place.
   An outcome that puts such a layer in the queue takes a place of the default branch's queue only where its stack puts it on the default branch.
   Before, the replay tried neither, so a lower pull request could be judged free while an unread fact of that layer could still make a higher layer hold it.
-  The replay now also tries a pull request that was a draft when last read and whose state at its head is unread, where its change conflicts with a lower pull request's, and counts it among the pull requests that may take a place under the queue cap.
-  For a layer whose stack is unread, it tries the stack of the layers below it, and it tries no answer of the bot for a pull request that only the queue can land.
+  The replay now also tries a pull request that was a draft when last read and whose state at its head is unread, where its change conflicts with a lower pull request's, names it as a possible holder, and counts it among the pull requests that may take a place under the queue cap; where it may take such a place, the window asks the conflict questions of its own run too.
+  For a layer whose stack is unread, it tries the stack of the layers below it and the read stacks of the pull requests it reads, which a same-stack check tells apart.
+  It tries no answer of the bot for a pull request that only the queue can land, also where its state is unread but its approval as read refuses it outside the queue.
+  Where a pull request in the queue holds every pull request at a head, the replay of that head no longer tries the facts that decide only the places under the queue cap.
   The replay now also names a possible holder that one of its outcomes names.
   A verdict names a possible holder only by a fact it lists as unread.
   While a pull request's own Dispatch issue is unread, the window no longer asks about a pull request with no Dispatch issue, nor waits for its facts, unless that pull request is in the queue, its queue place is unread, it is in flight, or a layer above it lends it or may lend it a higher rank: at best the two ranks tie, and a tie holds nothing.
