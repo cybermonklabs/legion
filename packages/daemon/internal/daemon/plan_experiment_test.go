@@ -321,6 +321,7 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	var reads, missing int
 	var readTime time.Duration
 	deadline := started.Add(bound)
+	recordStored := r.allExperimentRows([]string{key}, `select count(*) from issues where key = any($1::text[])`)
 	readRecord := func() bool {
 		began := time.Now()
 		status, body = r.d.request(http.MethodGet, path, nil, true)
@@ -348,10 +349,16 @@ func (r *personHandoverRig) waitForExperimentRecord(key string) {
 	}
 	var recorded bool
 	for time.Now().Before(deadline) {
-		if recorded = readRecord(); recorded {
-			break
+		interval := 50 * time.Millisecond
+		if reads == 0 || recordStored() {
+			if recorded = readRecord(); recorded {
+				break
+			}
+			if reads > 1 {
+				interval = 200 * time.Millisecond
+			}
 		}
-		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
+		time.Sleep(min(interval, time.Until(deadline)))
 	}
 	if !recorded {
 		recorded = readRecord()
