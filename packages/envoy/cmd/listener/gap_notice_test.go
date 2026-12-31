@@ -748,9 +748,7 @@ func pausedEdgeRelay(t *testing.T, sessionID string) *probeMarkRig {
 	requireFrames(t, frames, item)
 	requireFrameGap(t, frames[0], false)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	return &probeMarkRig{outcomeRig: rig, sessionID: sessionID, standIn: standIn, frame: frames[0], backoff: backoff}
 }
 
