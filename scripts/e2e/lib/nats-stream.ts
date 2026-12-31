@@ -146,7 +146,7 @@ export async function writeMove(
   } as const;
   const text = encodeEnvoyTransfer(
     state === "open"
-      ? { ...known, state, step: "logins", step_since: now, path_link: "0".repeat(64) }
+      ? { ...known, state, step: "ask", step_since: now, path_link: "0".repeat(64) }
       : { ...known, state: "closed", kept: true }
   );
   return (await jetstream(nc).publish(transferKeySubject(sessionId), text)).seq;
