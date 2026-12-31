@@ -62,7 +62,7 @@ const EndChildRule = "The child's managing architect records a fold in Dispatch.
 	"Use your managing architect session to move an active child to backlog. " +
 	"To resume a child you parked, move it to todo in Dispatch when it can run. " +
 	"Say why in a dispatch comment. " +
-	"Write no status on a child that is already done, because a move out of done ends an open production check. " +
+	"Write no status on a child that is already done. " +
 	"After each move, read the child back (dispatch read --issue <KEY>)."
 
 const StatusNotTakenYet = "Check read_record before you rely on Legion having applied that status."

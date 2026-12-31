@@ -27,7 +27,7 @@ const (
 		"Use your managing architect session to move an active child to backlog. " +
 		"To resume a child you parked, move it to todo in Dispatch when it can run. " +
 		"Say why in a dispatch comment. " +
-		"Write no status on a child that is already done, because a move out of done ends an open production check. " +
+		"Write no status on a child that is already done. " +
 		"After each move, read the child back (dispatch read --issue <KEY>)."
 	endChildWords          = endChildRule + " " + statusNotTakenYet
 	StartChildWords        = "For a child you manage in triage or backlog that was never set to todo, register its plan with register_plan, then set it to todo in Dispatch."
