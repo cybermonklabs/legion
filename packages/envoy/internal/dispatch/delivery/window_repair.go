@@ -141,6 +141,7 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	defer cancel()
 	start := r.clock.Now()
 	cost := windowPassCost{lane: githubapp.GraphQLBulk}
+	r.markOwedBaseMoves(ctx)
 	var errs []error
 	var through *windowEventsThrough
 	var stream WindowStream
@@ -439,4 +440,23 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (r *WindowReconcile) markOwedBaseMoves(ctx context.Context) {
+	rows, err := r.pool.Query(ctx, `select distinct repo from merge_window_base_moves_owed where repo = any($1) order by repo`, r.repos)
+	var repos []string
+	if err == nil {
+		repos, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
+		r.logger.Warn("dispatch: merge window: owed base moves not read before the GitHub reads; they stay owed, and a later attempt applies them",
+			"error", err)
+		return
+	}
+	for _, full := range repos {
+		if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
+			r.logger.Warn("dispatch: merge window: owed base moves not applied before the GitHub reads; they stay owed, and a later attempt applies them",
+				"repo", full, "error", err)
+		}
+	}
 }
