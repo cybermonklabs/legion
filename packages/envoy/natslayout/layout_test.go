@@ -1385,7 +1385,7 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 	}
 	require.ElementsMatch(t, natsgrant.CatchupStore().Publish, publishes)
 	require.Equal(t, map[string][]string{
-		"ENVOY_NOTIFICATIONS": {"notifications.envoy.list.*", "notifications.envoy.deadletter.*.*", "notifications.envoy.notice.>"},
+		"ENVOY_NOTIFICATIONS": {"notifications.envoy.list.*", "notifications.envoy.deadletter.*.*"},
 	}, in.CatchupStreamSubjects)
 }
 
@@ -1438,6 +1438,7 @@ func TestEachCatchupPublishGoesToTheStreamWhoseCaptureHoldsIt(t *testing.T) {
 		{"a-buckets-key", "$KV.envoy_session_records.k1", "KV_envoy_session_records", map[string][]string{}},
 		{"the-control-store", "notifications.envoy.control.catchup.witness", "ENVOY_CONTROL", map[string][]string{}},
 		{"a-lane-the-log-declares", "notifications.agent.p1.s1", "ENVOY_NOTIFICATIONS", map[string][]string{}},
+		{"a-lane-the-log-can-take", "notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", map[string][]string{}},
 		{"no-capture", "notifications.envoy.catchup.visibility", "ENVOY_NOTIFICATIONS", map[string][]string{"ENVOY_NOTIFICATIONS": {"notifications.envoy.catchup.visibility"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
