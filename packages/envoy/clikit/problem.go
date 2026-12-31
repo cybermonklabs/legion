@@ -27,6 +27,9 @@ const (
 	CodeServerLacksOperation = problem.CodeServerLacksOperation
 	// CodeServerRefusedFlag identifies an option the server refused.
 	CodeServerRefusedFlag = problem.CodeServerRefusedFlag
+	// CodeCancelled identifies a call whose caller cancelled it, or whose deadline passed, before the
+	// server answered.
+	CodeCancelled = problem.CodeCancelled
 )
 
 // Applied records whether a write took effect.

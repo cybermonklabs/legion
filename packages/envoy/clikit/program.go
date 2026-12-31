@@ -2,6 +2,7 @@ package clikit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -267,9 +268,14 @@ func builtin(cmd *cobra.Command) bool {
 	return len(path) > 0 && (path[0] == "help" || path[0] == "completion")
 }
 
-// Run executes the tree and writes a single refusal to stderr on failure.
+// Run executes the tree and writes a single refusal to stderr on failure. NAME --version --json
+// prints the version object as one JSON line; --version with any other word, and --json at the root
+// without --version, are usage errors that name the right form.
 func (p *Program) Run(ctx context.Context, args []string) int {
 	p.Prepare()
+	if exit, handled := p.versionCall(args); handled {
+		return exit
+	}
 	if p.Before != nil {
 		cmd, err := p.Before(args)
 		if err != nil {
@@ -287,6 +293,57 @@ func (p *Program) Run(ctx context.Context, args []string) int {
 		return p.refuse(cmd, args, err)
 	}
 	p.Settings.endParsing()
+	return Done
+}
+
+func (p *Program) versionCall(args []string) (int, bool) {
+	if len(args) == 0 || !strings.HasPrefix(args[0], "-") {
+		return 0, false
+	}
+	version, machine, flagsOnly, others := false, false, true, 0
+	for i, arg := range args {
+		if arg == "--" {
+			others, flagsOnly = others+len(args)-i, false
+			break
+		}
+		switch arg {
+		case "--version", "-v":
+			version = true
+		case "--json":
+			machine = true
+		default:
+			others++
+			flagsOnly = flagsOnly && strings.HasPrefix(arg, "-")
+		}
+	}
+	name := p.Root.Name()
+	switch {
+	case version && others == 0 && machine:
+		return p.printVersionJSON(args), true
+	case version && others != 0:
+		return p.refuse(nil, args, Usage("--version takes no other flag or argument. Use "+name+" --version, or "+name+" --version --json.")), true
+	case machine && !version && flagsOnly:
+		return p.refuse(nil, args, Usage("--json at the root needs --version. Use "+name+" --version --json, or "+name+" help --json for the command catalogue.")), true
+	}
+	return 0, false
+}
+
+func (p *Program) printVersionJSON(args []string) int {
+	var value any = struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}{p.Root.Name(), p.Version}
+	if p.VersionJSON != nil {
+		value = p.VersionJSON()
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return p.refuse(nil, args, Failure(Problem{Code: "FAILED", Detail: "The version could not be encoded."}))
+	}
+	p.Settings.endParsing()
+	if _, err := p.Root.OutOrStdout().Write(append(data, '\n')); err != nil {
+		return Failed
+	}
 	return Done
 }
 

@@ -13,14 +13,16 @@ import (
 
 // Error describes a refused socket call or a local write with an unknown outcome. Retryable says
 // whether a second try of the same command can help: true for not_connected, the socket's 503 and
-// a socket that does not answer; false for every other refusal and for an unknown outcome. The
-// text says whether a second try can help for not_connected and for refused (403).
+// a socket that does not answer; false for every other refusal, for an unknown outcome and for
+// CANCELLED, a call whose context ended first. The text says whether a second try can help for
+// not_connected and for refused (403).
 type Error struct {
 	Code      string
 	Detail    string
 	Applied   string
 	Status    int
 	Retryable bool
+	cause     error
 }
 
 func (e *Error) Error() string {
@@ -33,6 +35,9 @@ func (e *Error) Error() string {
 	}
 	return text
 }
+
+// Unwrap gives the context's error of a CANCELLED call, and nil for any other code.
+func (e *Error) Unwrap() error { return e.cause }
 
 // ReplyAddress distinguishes an absent member, a JSON null and an explicit address.
 type ReplyAddress struct {
