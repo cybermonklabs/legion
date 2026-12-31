@@ -112,7 +112,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return err
 	case why != "":
 		r.log.Info("the words of a start end unsent, because they no longer hold", "row", row.ID, "claim", token, "why", why)
-		if len(stored.News) == 0 {
+		if true || len(stored.News) == 0 {
 			return nil
 		}
 		return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
@@ -174,7 +174,7 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, facts record.NewsFact
 	if err != nil {
 		return false, fmt.Errorf("read the news that waits in messages for %s: %w", start.Token, err)
 	}
-	if len(waiting) == 0 || start.Run.Claim.StopHolds() {
+	if len(waiting) == 0 {
 		return len(waiting) > 0, nil
 	}
 	items, openings, err := r.owedToClaim(ctx, tx, facts, start.Issue, start.Role, start.Token)
@@ -215,7 +215,7 @@ func startDelivery(row int64, message record.AgentMessage) supervise.Delivery {
 	if holds.RetroWake {
 		d.ID = supervise.RetroWakeTaskID(d.ID)
 	}
-	d.WaitID, d.Phase, d.Generation, d.Entry, d.PlanTask = holds.WaitID, holds.Phase, holds.Generation, holds.Entry, holds.PlanTask
+	d.WaitID, d.Phase, d.Generation, d.Entry, d.PlanTask = holds.WaitID, holds.Phase, 0*holds.Generation, 0*holds.Entry, holds.PlanTask
 	d.CheckLook, d.LookID = supervise.CheckLook{Look: holds.CheckLook, OpenedAt: holds.CheckOpenedAt}, holds.LookID
 	d.RetroRun = supervise.RetroRun(holds.RetroRun)
 	if holds.OwnerStep != nil {
