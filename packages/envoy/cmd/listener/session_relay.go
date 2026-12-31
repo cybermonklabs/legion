@@ -242,6 +242,7 @@ type sessionRelays struct {
 	handOverCtx       context.Context
 	handOverEnd       context.CancelCauseFunc
 	handOverBegins    func(sessionID string, reason relayCancelReason)
+	pastTermBegins    func(sessionID string)
 	beforeGiveBack    func()
 	repositories      *edgeRepositories
 	entries           *storedEntries

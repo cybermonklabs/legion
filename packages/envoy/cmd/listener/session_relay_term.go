@@ -236,6 +236,9 @@ func (m *sessionRelays) confirmGiveBack() error {
 func (m *sessionRelays) pastTerm(ctx context.Context, sessionID string, pull *bus.SessionPull) relayOutcome {
 	m.logger.Info("session relay sends nothing more: its pull or a frame's publish found this pod's receive term over, or another pod may hold the machine's lease; it waits for the term's end or a new term",
 		slog.String("session_id", sessionID))
+	if m.pastTermBegins != nil {
+		m.pastTermBegins(sessionID)
+	}
 	if pull.Connected() {
 		_ = pull.Detach(ctx)
 	}
