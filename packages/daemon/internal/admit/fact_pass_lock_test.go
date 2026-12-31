@@ -102,7 +102,7 @@ func TestAFactAndAPassOfAdmissionDoNotWaitForEachOther(t *testing.T) {
 				ended = tc.write(pool, admission)
 				testwait.Eventually(t, "the other transaction to wait for the pass", func() bool {
 					var blocked int
-					err := pool.QueryRow(t.Context(), "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
+					err := pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&blocked)
 					return err == nil && blocked == 1
 				})
 				return tc.pass(ctx, tx, admission)

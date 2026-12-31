@@ -77,6 +77,7 @@ const (
 )
 
 func main() {
+	setDefaultLogger(os.Stderr)
 	build := mustBuildSettings()
 	logOutsideTurns()
 	if len(os.Args) > 1 {
@@ -94,7 +95,6 @@ func serveDispatch(build buildOptions) {
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
 		startLines(marks)
 		defer eventline.Stop()

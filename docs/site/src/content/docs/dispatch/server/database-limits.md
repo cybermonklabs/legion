@@ -117,8 +117,8 @@ The time shows in two places:
 - The log line `dispatch: caller share` names each caller that held more than a tenth of the time charged in the minute that ended, the largest first.
   A minute with no such caller logs nothing.
 
-```text
-level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=person caller=alice@example.com db_ms=4210 share=0.412 process_db_ms=10218
+```json
+{"time":"2026-10-25T05:56:00.003Z","severity":"INFO","message":"dispatch: caller share","minute":"2026-10-25T05:55:00Z","caller_kind":"person","caller":"alice@example.com","db_ms":4210,"share":"0.412","process_db_ms":10218}
 ```
 
 `db_ms` is the time charged to the caller in that minute, and `process_db_ms` is the time charged to all callers.
@@ -155,6 +155,7 @@ A few locks keep a shorter bound of their own.
 For example, a request for some table locks, such as the one that attaches a partition, holds back every session that queues behind it while it waits, so the server gives up soon and tries again later.
 
 The server's code waits through the store's helpers, such as `store.ExecLockWait` and `store.QueueLockWait`.
+The move of the delivery changes waits for its lock without them: it sends its lock wait, the lock and the move together (`delivery.DrainPending`).
 Preparing a statement can itself wait for a table's lock, so the helpers lift the default before Postgres prepares a statement whose preparation can wait.
 
 ## Migration bounds and the lock watch
