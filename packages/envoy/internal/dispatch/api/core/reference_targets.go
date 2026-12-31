@@ -97,6 +97,13 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 		answer.Pin = nil
 	}
+	if ViewerHidesRows(ctx) {
+		for index := range answers {
+			answer := &answers[index]
+			answer.Author = visibleNodeActor(ctx, "", answer.Author)
+			answer.DeletedBy = visibleNodeActor(ctx, "", answer.DeletedBy)
+		}
+	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}

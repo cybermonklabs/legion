@@ -133,18 +133,8 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	caller, err := s.GraphReader(r.Context(), caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	query := core.V2Query[blockLinksV2Query](r)
-	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	links, err := refs.BlockLinks(r.Context(), s.Deps.Store.Pool, caller.Reader(), documents[0].ID, documents[1].ID)
+	documents, links, err := s.readBlockLinks(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

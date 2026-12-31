@@ -32,6 +32,11 @@ func seenReferences(ctx context.Context, read refs.References) refs.References {
 	noProject := func(link model.ReferenceLink) bool { return link.Node.Project == "" }
 	read.Links = slices.DeleteFunc(slices.Clone(read.Links), noProject)
 	read.LinkedFrom = slices.DeleteFunc(slices.Clone(read.LinkedFrom), noProject)
+	for _, links := range [][]model.ReferenceLink{read.Links, read.LinkedFrom} {
+		for index := range links {
+			links[index].Node = core.VisibleNodeActors(ctx, links[index].Node)
+		}
+	}
 	return read
 }
 

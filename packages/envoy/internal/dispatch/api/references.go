@@ -161,6 +161,7 @@ func (s *server) readReferences(
 func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (core.GraphNodeRead, []core.GraphEdgeRead, error) {
 	if core.ViewerHidesRows(ctx) {
 		projectStatusReference(&node, core.ProjectSeen(ctx))
+		node = core.VisibleNodeActors(ctx, node)
 	}
 	prefixes, err := s.ReadGraphPrefixes(ctx, node, trees)
 	if err != nil {
@@ -172,6 +173,14 @@ func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list
 	}
 	reader := s.ReadDisplayTrees(ctx, trees)
 	edges := graphEdgeReads(list.edges, trees, footnotes.Excerpts, s.graphExcerptsHidden(list, trees))
+	for index := range edges {
+		edge := &edges[index]
+		edge.Node = core.VisibleNodeActors(ctx, edge.Node)
+		if edge.Block != nil {
+			block := core.VisibleNodeActors(ctx, *edge.Block)
+			edge.Block = &block
+		}
+	}
 	read := core.GraphNodeRead{GraphNode: node}
 	read.Shape(reader, footnotes, prefixes)
 	reader.Resolve()

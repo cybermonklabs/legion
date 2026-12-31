@@ -184,7 +184,7 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		if refusal := ArtifactDeletedError(artifact); refusal != nil {
+		if refusal := ArtifactDeletedError(VisibleArtifactAttribution(ctx, artifact)); refusal != nil {
 			return model.GraphNode{}, refusal
 		}
 	}
