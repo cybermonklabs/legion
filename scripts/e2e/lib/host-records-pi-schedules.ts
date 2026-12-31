@@ -59,6 +59,7 @@ import { piOwnPictureReturnedCard, piOwnPictureStop } from "./host-records-pi-ow
 import { piLateCommandKilledAfterRefusal, piLateCommandKilledAfterHandOver } from "./host-records-pi-late-card-cut";
 import { receiptTime, reconnectLosses } from "./host-records-pi-receipt";
 import { piLegionRoleStays } from "./host-records-pi-legion-role";
+import { piRoleTaken } from "./host-records-pi-role-taken";
 import { piRoleClaimCut } from "./host-records-pi-role-cut";
 import {
   piRefusedStopAnswer,
@@ -279,6 +280,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "follows", name: "role-kept", placement: ["local", "pod"], run: roleKept },
   { case: "follows", name: "role-claim-cut", placement: ["local"], run: piRoleClaimCut },
   { case: "follows", name: "legion-role-stays", placement: ["local"], run: piLegionRoleStays },
+  { case: "follows", name: "role-taken", placement: ["local"], run: piRoleTaken },
   {
     case: "follows",
     name: "role-message",

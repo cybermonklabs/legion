@@ -14,7 +14,7 @@ const HEARTBEATS_MS = 300_000;
 const BETWEEN_HEARTBEATS_MS = 60_000;
 const QUIET_MS = 6_000;
 
-/** An open session of Claude Code or Codex. */
+/** An open session. */
 export type OpenSession = Pick<MovingSession, "session" | "takes" | "shown" | "rows" | "leave" | "comeBack">;
 
 export interface TwoSessions {
@@ -26,6 +26,8 @@ export interface TwoSessions {
   readonly second: OpenSession;
   /** What the model was sent by the session whose conversation holds `mark`. */
   requestsWith(mark: string): readonly unknown[];
+  /** On Oh My Pi, the notice waits in the session and wakes nobody: the agent reads it with the next mail. A loss while the session is closed stays untold there. */
+  readonly isReadWithTheNextMail?: boolean;
 }
 
 interface Notice {
@@ -116,6 +118,10 @@ class Side {
       Math.max(0, ...told.map(({ notices }) => notices.filter((each) => each.isQuoted === isQuoted).length));
     return { itself: count(false), quotes: count(true) };
   }
+  /** Whether the session's own conversation holds the notice, read or not. */
+  async holdsNotice(role: string, holder: string): Promise<boolean> {
+    return (await this.open.rows(`${role}: ${holder} holds it`)) > 0;
+  }
   /** Mail to the session itself, once it had its time to show. */
   async ownMail(name: string): Promise<{ words: string; rows: number }> {
     const words = `HOST-RECORDS-${name}-${randomUUID()}`;
@@ -167,8 +173,18 @@ async function takenWhileItRuns(two: TwoSessions, first: Side, second: Side, not
   const from = two.gate.roleCalls.length;
   const takenAt = await takesIt(first, second, role);
   const atOnce = await first.roles.post(role, "at-once");
-  const isTold = await soon(() => first.told(role).length > 0, TOLD_MS);
+  const isTold = await soon(
+    () => (two.isReadWithTheNextMail ? first.holdsNotice(role, second.open.session) : first.told(role).length > 0),
+    TOLD_MS
+  );
   const toldAfterMs = isTold ? Date.now() - takenAt : null;
+  let withTheNextMail: Json | null = null;
+  if (two.isReadWithTheNextMail) {
+    await Bun.sleep(QUIET_MS);
+    const isReadBefore = first.told(role).length > 0;
+    const next = await first.ownMail("that-wakes-the-agent");
+    withTheNextMail = { isReadBefore, rows: next.rows, ...first.most(role, next.words) };
+  }
   const posts: Json = { atOnce: await rowsOfBoth(first, second, atOnce) };
   posts.afterTheNotice = await rowsOfBoth(first, second, await first.roles.post(role, "after-the-notice"));
   const heartbeats = await heartbeatsOf(two.relay.rig.listener, first.open.session, 2);
@@ -183,6 +199,7 @@ async function takenWhileItRuns(two: TwoSessions, first: Side, second: Side, not
     role,
     sessions: { first: first.open.session, second: second.open.session },
     toldAfterMs,
+    withTheNextMail,
     notice: first.told(role)[0]?.notices[0] ?? null,
     notices: {
       afterTwoHeartbeats: first.most(role, later.words),
@@ -201,6 +218,12 @@ async function takenWhileItRuns(two: TwoSessions, first: Side, second: Side, not
   };
   note("while-it-runs", seen);
   judge(second, seen);
+  if (withTheNextMail !== null)
+    assert.deepEqual(
+      { rows: withTheNextMail.rows, itself: withTheNextMail.itself },
+      { rows: 1, itself: 1 },
+      `The agent does not read the notice once with its next mail: ${JSON.stringify(seen)}`
+    );
   if (heartbeats.length < 2 || heartbeatsOnceBack.length < 1)
     throw new Refusal(`The listener heard too few heartbeats after the notice: ${JSON.stringify(seen)}`);
   if (!seen.claims.some(({ status }) => status === 409))
@@ -251,12 +274,14 @@ export async function roleTaken(two: TwoSessions): Promise<void> {
   for (const [part, run] of [
     ["while-it-runs", takenWhileItRuns],
     ["while-it-is-closed", takenWhileItIsClosed],
-  ] as const)
+  ] as const) {
+    if (part === "while-it-is-closed" && two.isReadWithTheNextMail) continue;
     try {
       await run(two, first, second, note);
     } catch (error) {
       errors.push({ part, error });
     }
+  }
   const told = (each: typeof errors): string =>
     each.map(({ part, error }) => `${part}: ${error instanceof Error ? error.message : String(error)}`).join("\n");
   const failures = errors.filter(({ error }) => !(error instanceof Refusal));
