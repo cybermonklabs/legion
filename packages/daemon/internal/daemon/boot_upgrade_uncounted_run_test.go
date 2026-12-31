@@ -16,9 +16,9 @@ import (
 // which is the identity the boot of the release that counted starts gave it (workflow's
 // OpenUncountedRuns). The boot's first task roster pass imports it as the reviewer's current attempt,
 // keeps the recorded session as its launch, and writes its step_starts row. The reviewer resumes in the
-// recorded session, and no legacy start of the reviewer's claim is ever queued. The pass marks its end
-// in processed_events once each issue it offered has had its reconcile, so each of these rows stands at
-// the mark.
+// recorded session, and no legacy start of the reviewer's claim is ever queued. The test records
+// the run at the import's commit, before a relaunch on another role profile can split it. The
+// roster pass's processed event still marks when each issue the pass offered has had its reconcile.
 func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTask(t *testing.T) {
 	t.Parallel()
 	r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), leftInReviewing)
@@ -30,9 +30,18 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 			values (new.issue, new.kind, new.payload->>'op', new.payload->>'role', new.payload->>'claim', new.payload->>'news');
 			return new; end $$`,
 		`create trigger boot_upgrade_outbox_row after insert on outbox for each row execute function boot_upgrade_outbox_row()`,
+		`create table boot_upgrade_import_runs as table step_starts with no data`,
+		`create function boot_upgrade_capture_import_runs() returns trigger language plpgsql as $$
+			begin
+				insert into boot_upgrade_import_runs select * from step_starts where issue = new.issue;
+				return new;
+			end $$`,
+		`create constraint trigger boot_upgrade_capture_import_runs after update on task_workflow_imports
+			deferrable initially deferred for each row when (old.imported_at is null and new.imported_at is not null)
+			execute function boot_upgrade_capture_import_runs()`,
 	} {
 		if _, err := pool.Exec(context.Background(), statement); err != nil {
-			t.Fatalf("watch the outbox's supervise rows: %v", err)
+			t.Fatalf("install the boot's run and outbox observers: %v", err)
 		}
 	}
 	if runs := textRows(t, pool, `select concat_ws(' ', task, (attempt).starts::text, run) from step_starts where issue = $1`, r.key); len(runs) != 0 {
@@ -60,11 +69,11 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		where issue = $1 and claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded + " 1"}) {
 		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s at generation 1", mark, token, got, want, recorded)
 	}
-	if got := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, claim, record->>'id', entry::text) from step_starts
+	if got := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, claim, record->>'id', entry::text) from boot_upgrade_import_runs
 		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); !slices.Equal(got, []string{
 		"0 open " + string(token) + " " + want + " 1"}) {
-		t.Fatalf("at %s the runs of %s at task %s, step %d, are %q, want the one open run at the count 0 with record %s and entry 1",
-			mark, r.key, r.left.task, r.left.place, got, want)
+		t.Fatalf("when the boot imported %s, the runs at task %s, step %d, were %q, want the one open run at the count 0 with record %s and entry 1",
+			r.key, r.left.task, r.left.place, got, want)
 	}
 
 	r.meet(claim.RoleReviewer)
