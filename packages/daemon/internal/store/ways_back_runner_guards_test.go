@@ -1059,3 +1059,35 @@ func TestTheRunnersOutcomeSaysWhetherAProcedureOnlyRunCommitted(t *testing.T) {
 		})
 	}
 }
+
+// TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt names a transaction whose session has
+// not ended, a transaction ID the store has not handed out, and a text that is no transaction ID.
+func TestTheRunnersOutcomeStaysUnknownWhileTheStoreCannotSayIt(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	open := sideSession(t, st, "a transaction that stays open")
+	if _, err := open.Exec(ctx, `begin`); err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	var xid, future string
+	if err := open.QueryRow(ctx, `select pg_current_xact_id()::text, (pg_current_xact_id()::text::numeric + 1000000)::text`).Scan(&xid, &future); err != nil {
+		t.Fatalf("read the open transaction's ID: %v", err)
+	}
+	for _, tc := range []struct {
+		name, xid string
+		code      int
+		says      string
+	}{
+		{name: "a transaction whose session has not ended", xid: xid, code: waysback.ExitOutcomeUnknown,
+			says: "transaction " + xid + " is still in progress: run legiond ways-back --outcome " + xid + " again"},
+		{name: "a transaction ID the store has not handed out", xid: future, code: waysback.ExitOutcomeUnknown,
+			says: "read whether transaction " + future + " committed"},
+		{name: "a text that is no transaction ID", xid: "7; drop table outbox", code: waysback.ExitUsage, says: "is no transaction ID"},
+	} {
+		result, out := runTheRunner(t, st, waysback.Options{Outcome: tc.xid})
+		if result.Code != tc.code || !strings.Contains(out, tc.says) {
+			t.Errorf("%s: --outcome %q exited %d, want %d and %q", tc.name, tc.xid, result.Code, tc.code, tc.says)
+		}
+	}
+}
