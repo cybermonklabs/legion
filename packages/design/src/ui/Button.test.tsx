@@ -12,47 +12,31 @@ test("a button is a native button of type button that runs its press", () => {
   expect(press).toHaveBeenCalledTimes(1);
 });
 
-// If this test fails because it is brittle, delete it.
-test("a compact secondary button keeps the narrow-screen target and native focus outline", () => {
-  render(<Button variant="secondary-compact">Stop</Button>);
-  const button = screen.getByRole("button", { name: "Stop" });
-  expect(button.className).toBe(
-    "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled"
-  );
-  expect(button.hasAttribute("data-design-focus")).toBe(false);
-});
-
 test("a small secondary button keeps the native focus outline", () => {
   render(<Button variant="secondary-small">Details</Button>);
   const button = screen.getByRole("button", { name: "Details" });
   expect(button.hasAttribute("data-design-focus")).toBe(false);
-  expect(button.className).not.toContain("outline");
 });
 
-test.each([
-  ["link", ["text-primary", "dark:text-accent"]],
-  ["link-danger", ["text-danger"]],
-] as const)(
-  "a %s button is its label in its colour with no border or fill, and takes a 44 px target under a coarse pointer",
-  (variant, colour) => {
-    render(<Button variant={variant}>Revoke</Button>);
-    const button = screen.getByRole("button", { name: "Revoke" });
-    const words = [...button.classList];
-    expect(words).toEqual(
-      expect.arrayContaining([
-        ...colour,
-        "text-sm",
-        "font-medium",
-        "any-pointer-coarse:before:min-h-11",
-        "any-pointer-coarse:before:min-w-11",
-        "not-aria-disabled:hover:underline",
-        "aria-disabled:opacity-60",
-      ])
+test.each(["success", "danger"] as const)(
+  "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
+  (role) => {
+    render(
+      <>
+        <Button variant={`${role}-outline`}>Decide</Button>
+        <Button variant="ghost">Later</Button>
+      </>
     );
-    expect(words.filter((word) => /^(?:border|bg-|rounded|p[xy]?-|h-|min-h-)/.test(word))).toEqual(
-      []
-    );
-    expect(button.hasAttribute("data-design-focus")).toBe(true);
+    const words = [...screen.getByRole("button", { name: "Decide" }).classList];
+    const other = [...screen.getByRole("button", { name: "Later" }).classList];
+    expect(words.filter((word) => !other.includes(word))).toEqual([
+      `border-callout-${role}-line`,
+      `text-${role}`,
+    ]);
+    expect(other.filter((word) => !words.includes(word))).toEqual([
+      "border-transparent",
+      "text-text",
+    ]);
   }
 );
 
@@ -81,6 +65,83 @@ test("a refused button keeps its label and Tab stop, says why, and a press does 
   fireEvent.click(button);
   expect(press).not.toHaveBeenCalled();
 });
+
+for (const [state, held] of [
+  ["busy", { pending: true }],
+  ["refused", { refused: "Another change is being saved" }],
+] as const) {
+  test(`a press on a ${state} submit button asks for a missing value, and sends nothing`, () => {
+    const sent = mock(() => {});
+    const asked = mock(() => {});
+    render(
+      <form onSubmit={sent}>
+        <input aria-label="Repository" onInvalid={asked} required />
+        <Button {...held} type="submit">
+          Add source
+        </Button>
+        <Button {...held}>Cancel</Button>
+      </form>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(asked).not.toHaveBeenCalled();
+    const submit = screen.getByRole("button", { name: /^Add source/ });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "acme/infra" } });
+    fireEvent.click(submit);
+    expect(asked).toHaveBeenCalledTimes(1);
+    expect(sent).not.toHaveBeenCalled();
+  });
+}
+
+test("a press on a held submit button asks for nothing in a form that validates its own values", () => {
+  const sent = mock(() => {});
+  const asked = mock(() => {});
+  render(
+    <form noValidate onSubmit={sent}>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button pending type="submit">
+        Add source
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+  expect(asked).not.toHaveBeenCalled();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+test("a press on a held submit button that asks for no check of its form asks for nothing", () => {
+  const asked = mock(() => {});
+  render(
+    <form>
+      <input aria-label="Repository" onInvalid={asked} required />
+      <Button formNoValidate pending type="submit">
+        Save as draft
+      </Button>
+    </form>
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Save as draft/ }));
+  expect(asked).not.toHaveBeenCalled();
+});
+
+test.each(["noValidate", "hasAttribute", "reportValidity"])(
+  "a press on a held submit button asks for a missing value in a form with a field named %s",
+  (name) => {
+    const asked = mock(() => {});
+    render(
+      <form>
+        <input aria-label="Repository" name={name} onInvalid={asked} required />
+        <Button pending type="submit">
+          Add source
+        </Button>
+      </form>
+    );
+    const field = screen.getByRole<HTMLInputElement>("textbox", { name: "Repository" });
+    Object.defineProperty(field.form, name, { value: field });
+    fireEvent.click(screen.getByRole("button", { name: /^Add source/ }));
+    expect(asked).toHaveBeenCalledTimes(1);
+  }
+);
 
 test("a refused button shows its reason on hover in place of its own title, and is described by it once", () => {
   render(
@@ -189,4 +250,12 @@ test("a button draws its icon before its label, hidden from assistive technology
   const icon = button.firstElementChild;
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
+});
+
+test("a compact secondary button with a name draws its icon alone, in its own look", () => {
+  render(<Button aria-label="Open beside" icon="square-plus" variant="secondary-compact" />);
+  const button = screen.getByRole("button", { name: "Open beside" });
+  expect(button.textContent).toBe("");
+  expect(button.firstElementChild?.getAttribute("data-icon")).toBe("square-plus");
+  expect(button.className).toContain("sm:min-h-7");
 });

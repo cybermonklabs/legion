@@ -248,7 +248,7 @@ func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, nu
 	}
 	defer tx.Rollback(ctx)
 	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
-		rendered, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		rendered, blockOffsetsOf(blocks), nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)
 	}

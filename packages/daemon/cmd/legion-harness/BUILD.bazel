@@ -16,6 +16,7 @@ HARNESS_CLI_CONFIG_TESTS = [
 
 # keep
 HARNESS_CLI_RUNTIME_TESTS = [
+    "TestAnExecutorThatLosesItsRecordDirAnswersARequestInProgress",
     "TestAnExecutorThatLosesItsRecordDirExits",
     "TestHarnessClient",
     "TestHarnessClientStopsAnAgentThatOutlivesItsInput",

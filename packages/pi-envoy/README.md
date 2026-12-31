@@ -47,6 +47,15 @@ LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_T
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:omp-long
 ```
 
+`saved-lines-omp.test.ts` needs only `LEGION_TEST_OMP`. It uses a SQLite file in its temporary
+directory, holds a write lock, and checks that the pinned program does not report a missing line
+as saved. Once the lock is released, another call saves the same line once. Its second row checks
+that a plain-file save has no promise to wait for. It starts no PostgreSQL or NATS server:
+
+```sh
+LEGION_TEST_OMP=<pinned-omp> bun test --timeout 50000 ./extensions/saved-lines-omp.test.ts
+```
+
 Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for example
 `//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
 target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
@@ -54,9 +63,10 @@ starts a NATS server of its own (the `nats` service), and the tmux place target 
 (the `tmux` tool, which sets `LEGION_TEST_TMUX`). The targets are `small` with `--timeout 50000`.
 Every test file that no other target
 names runs in `bun_test`. `bun_test_lifecycle` and `bun_test_registration` name their files, because
-one 60 s target does not hold them all on a busy machine. `extensions/envoy.test.ts` runs in three
-targets, each a part of its rows by name:
-`bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
+one 60 s target does not hold them all on a busy machine. `extensions/envoy.test.ts` runs in four
+targets, each a part of its rows by name: `bun_test_envoy_host_switches`, `bun_test_envoy_a_rows`,
+`bun_test_envoy_a_rows_rest` and `bun_test_envoy`. `bun_test_envoy_a_rows_rest` sets no `--timeout`,
+so its rows have Bun's 5 s.
 
 ## Published package
 
@@ -72,12 +82,16 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and twelve skills staged from the repository's `skills/` at `dist/skills`.
+`dist/ask-form-question.js`, `dist/THIRD_PARTY_NOTICES`, and twelve skills staged from the
+repository's `skills/` at `dist/skills`. `dist/ask-form-question.js` reads an `ask` form's question
+with the HTML parser parse5; the plugin loads it, by a path it builds at run time, at the first
+`ask` call it shows in the agent stream, so a start neither loads the parser nor has Oh My Pi parse
+that file. Without it, an `ask` call goes out without its question.
 
 `scripts/pi-plugin-prepack.sh` at the repository root is the Oh My Pi plugins' `prepack`. This
 package ships the skills its list there names and each skill whose front matter names `pi-envoy`
 (`skills/AGENTS.md`). It builds this
-package's one entry, writes the notices, stages this package's skills into `dist/skills`,
+package's entry and its form reader, writes the notices, stages this package's skills into `dist/skills`,
 and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
@@ -107,7 +121,7 @@ HOST_EXPORTS_OUT=<file> HOME=<empty dir> <omp> --no-extensions -e scripts/host-e
 Replace the host's `modules` with the file's lists and its `recorded` with the
 binary they came from.
 
-The prepack and `bun run build` build `extensions/envoy.ts` with the same flags, its whitespace
-minified (`--minify-whitespace`) and no source map: every identifier, function name and literal
-stays, so a stack trace from the plugin still names each function, but its line and column point
-into the minified `dist/envoy.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
+The prepack and `bun run build` build `extensions/envoy.ts` and `src/ask-form-question.ts` with the
+same flags, their whitespace minified (`--minify-whitespace`) and no source map: every identifier,
+function name and literal stays, so a stack trace from the plugin still names each function, but
+its line and column point into the minified `dist/envoy.js` or `dist/ask-form-question.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.

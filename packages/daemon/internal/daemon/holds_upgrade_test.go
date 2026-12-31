@@ -157,7 +157,7 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	const work = "Implement the revised behavior."
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	token := mustClaimToken(t, key, role)
 	now := time.Now().UTC()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
@@ -187,8 +187,8 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: task,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Implementing}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
@@ -323,7 +323,7 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 	const generation, entry = 1, 2
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	implementer := mustClaimToken(t, key, claim.RoleImplementer)
 	tester := mustClaimToken(t, key, claim.RoleTester)
 	now := time.Now().UTC()
@@ -354,8 +354,8 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Implementing}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if err := putLegacyStepRun(ctx, tx, version, aBranch, legacyStepRun{
@@ -454,7 +454,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	const generation = 1
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "two-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{
@@ -478,8 +478,8 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true, OwnState: record.IssueAdmitted}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+			Status: "in_progress", HandedOver: true, OwnState: record.IssueAdmitted, Phase: phase.Admitted}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='stopped', stopped_reason='the owner stopped task a', hold_origin_unknown=$3
@@ -604,7 +604,7 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 	const generation = 1
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Make the change.",
@@ -620,8 +620,8 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "one task",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted, Phase: phase.Admitted}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
@@ -674,7 +674,7 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	const work = "Test the change."
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	token := mustClaimToken(t, key, role)
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
@@ -689,8 +689,8 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held agent wait",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted, Phase: phase.Admitted}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {

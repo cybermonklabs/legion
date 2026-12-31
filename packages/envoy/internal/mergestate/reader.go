@@ -12,7 +12,8 @@ import (
 )
 
 const (
-	// PassInterval is how old a listing of the records may be, and the longest wait between passes.
+	// PassInterval is how old a listing of the records may be, and the longest wait between passes,
+	// for a reader that no write wakes.
 	PassInterval = 5 * time.Second
 	// QuerySpacing is the least time between the starts of two queries of one installation: at most
 	// 901 in any hour.
@@ -39,6 +40,9 @@ type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error
 //
 // Installation answers the App installation that covers a repository, and ErrNoInstalledRepository
 // where none does.
+//
+// Wake answers a channel closed when the bucket has new work or a watch attaches. The reader
+// also wakes at the next deadline in its records. A nil Wake keeps PassInterval for direct callers.
 type Reader struct {
 	Bucket       func() (Bucket, error)
 	GitHub       GitHub
@@ -46,6 +50,7 @@ type Reader struct {
 	Log          *slog.Logger
 	NewResolver  func() RepositoryResolver
 	Installation func(ctx context.Context, owner, repo string) (int64, error)
+	Wake         func() <-chan struct{}
 
 	start    time.Time
 	until    func() time.Time
@@ -56,6 +61,7 @@ type Reader struct {
 	streak   map[int64]int
 	tried    map[PullRequest]try
 	failures failures
+	counts   readTally
 }
 
 type try struct {
@@ -67,7 +73,7 @@ type try struct {
 
 func (t try) failed() bool { return t.most > 0 || t.alone > 0 || !t.next.IsZero() }
 
-// Pass sends at most one query, and answers when to call it again.
+// Pass sends at most one query and returns the next deadline, or the zero time if it awaits a write.
 func (r *Reader) Pass(ctx context.Context) time.Time {
 	next, found := r.pass(ctx)
 	r.failures.count(found, r.now())
@@ -92,20 +98,20 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 			r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))
 			return soon, bucketLost
 		}
+		if r.Wake != nil && (r.listed.IsZero() || len(recs) == 0) {
+			r.logEnumeration("pull requests", recs, now)
+		}
 		r.recs, r.listed = recs, now
 		r.forget()
 		r.sort()
 		if !slices.ContainsFunc(r.recs, func(rec Record) bool { return readable(&rec, now) }) {
-			return soon, well
+			return r.idle(now, time.Time{}), well
 		}
 		found = r.findInstallations(ctx, b, now)
 		pulls, rested = r.pick(now)
 	}
 	if len(pulls) == 0 {
-		if rested.IsZero() || rested.After(soon) {
-			return soon, found
-		}
-		return rested, found
+		return r.idle(now, rested), found
 	}
 	if r.until != nil && r.now().Add(readTimeout).After(r.until()) {
 		return r.now().Add(time.Second), found
@@ -131,6 +137,50 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 		}
 	}
 	return r.now(), found
+}
+
+func (r *Reader) idle(now, rested time.Time) time.Time {
+	next := rested
+	if r.Wake == nil {
+		return earlierDeadline(next, now.Add(PassInterval))
+	}
+	for i := range r.recs {
+		rec := &r.recs[i]
+		at, ok := rec.dueAt(now)
+		if !validNumber(rec.Number) || !ok {
+			continue
+		}
+		at = later(at, r.tried[rec.PullRequest].next)
+		if in := r.of[rec.repository()]; in != 0 {
+			at = later(at, later(r.rest[in], r.start))
+		} else if !at.After(now) {
+			at = now.Add(PassInterval)
+		}
+		next = earlierDeadline(next, at)
+	}
+	return next
+}
+
+func earlierDeadline(a, b time.Time) time.Time {
+	if a.IsZero() || b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func (r *Reader) logEnumeration(kind string, recs []Record, now time.Time) {
+	due := 0
+	for i := range recs {
+		if readable(&recs[i], now) {
+			due++
+		}
+	}
+	result := "enumerated"
+	if len(recs) == 0 {
+		result = "UNKNOWN"
+	}
+	r.log().Info("merge state records enumerated", slog.String("kind", kind),
+		slog.Int("records", len(recs)), slog.Int("due", due), slog.String("result", result))
 }
 
 func (r *Reader) pick(now time.Time) (pulls []PullRequest, rested time.Time) {
@@ -328,6 +378,7 @@ func (r *Reader) ask(ctx context.Context, b Bucket, q *query) error {
 	q.read, q.err = r.GitHub.MergeStates(ctx, installation, q.pulls)
 	q.ended, q.result = r.now(), resultOf(q.read, q.err)
 	r.settle(installation, q)
+	r.counts.add(r.log(), q)
 
 	var unanswered, lost error
 	written := 0

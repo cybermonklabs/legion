@@ -16,6 +16,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+// RoleTopic is the topic that Dispatch sends to role on. Each sender takes it from here, so that the
+// form of the name changes for all of them at once.
+func RoleTopic(role string) string {
+	return contracts.RoleTopic(role)
+}
+
 // OldForm is the name subject's destination has in the old form, which a copy's publication id
 // and its order key are made of: for a session's agent subject, its legacy twin
 // (contracts.LegacyTwin) where it has one; for Dispatch's form of a session's copy, that session's
@@ -39,7 +45,7 @@ func OldForm(subject string) string {
 		return subject
 	}
 	if claim, ok := RoleClaim(subject); ok {
-		return contracts.RoleTopicPrefix + claim
+		return contracts.RoleTopic(claim)
 	}
 	return subject
 }

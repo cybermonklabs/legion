@@ -18,7 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
@@ -114,7 +114,7 @@ export function useMarginSheet(
     readerNavigation.current = false;
   });
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(pathname, newPage)
+  const issueRoute = marginlessThreads(pathname, newPage)
     ? undefined
     : parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
@@ -143,12 +143,6 @@ export function useMarginSheet(
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   const [sheetThreadKey, setSheetThreadKey] = useState<string>();
   const [showResolved, setShowResolved] = useState(false);
-  const [reachedIssue, setReachedIssue] = useState<string>();
-  const reach = useCallback(() => {
-    if (issueKey !== undefined && !newPage && reachedIssue !== issueKey) {
-      setReachedIssue(issueKey);
-    }
-  }, [issueKey, newPage, reachedIssue]);
   const readerClosed = useRef({ review: false, thread: false });
   const openReview = useCallback((ownerId: string) => {
     readerClosed.current.review = false;
@@ -195,9 +189,8 @@ export function useMarginSheet(
     () => ({
       everyAskAtOnce: newPage,
       issueRead: !issue.isPending,
-      reached: issueKey !== undefined && reachedIssue === issueKey,
     }),
-    [issue.isPending, issueKey, newPage, reachedIssue]
+    [issue.isPending, newPage]
   );
   const visibleArtifactId = visibleArtifact?.id;
   const documentCompose =
@@ -249,7 +242,7 @@ export function useMarginSheet(
     [issueArtifacts, primaryArtifactId, readIssueKey]
   );
   const {
-    actionFailure,
+    actionFailures,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -263,6 +256,7 @@ export function useMarginSheet(
     pendingActionIds,
     openAskCount,
     pinned,
+    pinnedAsksStatus,
     pinnedConversations,
     pinnedIds,
     resolvedThreads,
@@ -406,7 +400,6 @@ export function useMarginSheet(
     (expanded?: boolean) => {
       const nextExpanded = expanded ?? !sheetExpanded;
       readerClosed.current.review = !nextExpanded;
-      if (nextExpanded) reach();
       if (nextExpanded && !sheetExpanded && visibleArtifactId !== undefined) {
         grantComposeFocus(visibleArtifactId);
       }
@@ -415,7 +408,7 @@ export function useMarginSheet(
         closeThread();
       }
     },
-    [closeThread, grantComposeFocus, ownerId, reach, sheetExpanded, visibleArtifactId]
+    [closeThread, grantComposeFocus, ownerId, sheetExpanded, visibleArtifactId]
   );
   const closeComposer = useCallback(
     (composer: MarginComposer, returnToDocument = false) => {
@@ -687,7 +680,7 @@ export function useMarginSheet(
     },
     composer: shownComposer,
     items: {
-      actionFailure,
+      actionFailures,
       answeredAsksPending,
       arriving,
       commentsError,
@@ -707,6 +700,7 @@ export function useMarginSheet(
       openAskCount,
       pendingActionIds,
       pinned,
+      pinnedAsksStatus,
       pinnedConversations,
       pinnedIds,
       resolvedThreads,
@@ -738,7 +732,6 @@ export function useMarginSheet(
       closedByReader: (dialog) => readerClosed.current[dialog],
       closeThread,
       expanded: sheetExpanded,
-      reach,
       replySending: sheetReplySending,
       thread: sheetThreadKey === undefined ? undefined : threadsByKey.get(sheetThreadKey),
       toggle: toggleSheet,

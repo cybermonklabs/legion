@@ -19,12 +19,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	envoysession "github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/relaywire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type natsSessions struct {
@@ -53,7 +53,7 @@ func (st *step) subscribeSessions() (*natsSessions, error) {
 	ns.relay = newRelaySessions(len(st.ids), len(ns.conns), os.Getenv("LOADTEST_NO_RESUME") == "1")
 	for i, id := range st.ids {
 		nc := ns.conns[i%len(ns.conns)]
-		if _, err := nc.Subscribe(bus.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {
+		if _, err := nc.Subscribe(relaywire.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {
 			return ns, err
 		}
 		ns.subs++
@@ -126,6 +126,14 @@ func (e *envelopeSamples) write(dir string, lg *log.Logger) {
 	}
 }
 
+const listenerSessionsRoute = "/v1/sessions"
+
+const listenerAnswerLimit = 16 << 20
+
+func newListenerClient(url, token string, sender listenerclient.Doer) *listenerclient.Client {
+	return &listenerclient.Client{URL: url, Token: token, HTTP: sender, AnswerLimit: listenerAnswerLimit}
+}
+
 type registrar struct {
 	listener      *listenerclient.Client
 	bodies        []listenerwire.SubscribeRequest
@@ -147,7 +155,7 @@ func (r *registrar) register(ctx context.Context, i int) error {
 		return err
 	}
 	mode, streamID := "", ""
-	if ans != nil && ans.Delivery != nil {
+	if ans.Delivery != nil {
 		mode, streamID = ans.Delivery.Mode, ans.Delivery.StreamID
 	}
 	r.relay.answered(i, mode, streamID)
@@ -210,7 +218,7 @@ func registrationBody(id string, topics []string, mentions bool) []byte {
 }
 
 func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registrar {
-	reg := &registrar{listener: &listenerclient.Client{URL: st.cfg.ep.listener, Token: st.cfg.ep.listenerToken, HTTP: &http.Client{Timeout: 10 * time.Second}},
+	reg := &registrar{listener: newListenerClient(st.cfg.ep.listener, st.cfg.ep.listenerToken, &http.Client{Timeout: 10 * time.Second}),
 		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), registered: make([]bool, len(st.ids)), relay: ns.relay}
 	for i := range st.ids {
 		reg.bodies[i] = st.registrationFields(i)
@@ -356,7 +364,7 @@ func readListenerPopulation(path string, live int, duration time.Duration) (*lis
 	if live < max(r.LiveSessions.Min, 1) || live > r.LiveSessions.Max || listed < r.ListedRows.Min || listed > r.ListedRows.Max {
 		return nil, fmt.Errorf("%s: -sessions %d plus %d unresponsive sessions does not fit the live/listed ranges", path, live, p.unresponsive)
 	}
-	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= envoysession.GoneHorizon {
+	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= roleresolution.GoneHorizon {
 		return nil, fmt.Errorf("%s: the unresponsive sessions would be gone by the end of this window", path)
 	}
 	if !finite(census.EndsPerMinute) || census.EndsPerMinute < 0 || (census.EndsPerMinute == 0 && r.EndedRows.Min > 0) {
@@ -415,7 +423,7 @@ func (r *censusRegistrar) register(ctx context.Context, id string, topics []stri
 	if err != nil {
 		return fmt.Errorf("register census session %s: %w", id, err)
 	}
-	if ans == nil || ans.Delivery == nil || ans.Delivery.Mode != "consumer" {
+	if ans.Delivery == nil || ans.Delivery.Mode != "consumer" {
 		return fmt.Errorf("register census session %s: no consumer in the listener's answer", id)
 	}
 	return nil
@@ -441,7 +449,7 @@ func (r *censusRegistrar) start(ctx context.Context, stopped seedIssue) error {
 		go r.rotate(ctx, slots)
 	}
 	if p.stopped != 0 {
-		warmup = max(warmup, envoysession.GoneHorizon+6*time.Minute)
+		warmup = max(warmup, roleresolution.GoneHorizon+6*time.Minute)
 	}
 	stall := time.Duration(0)
 	if p.unresponsive != 0 {

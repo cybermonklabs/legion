@@ -8,8 +8,9 @@ import {
   type WriteMethod,
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
+import type { Comment } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { stoppedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
@@ -22,7 +23,10 @@ export interface CommentActionFailure {
   id: string;
   message: string;
   retryable: boolean;
+  decided?: true;
 }
+
+const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
 const permanentRefusals = new Set([
   "CAP_EXCEEDED",
@@ -32,9 +36,17 @@ const permanentRefusals = new Set([
 ]);
 
 function actionFailure(
-  id: string,
+  { id }: CommentActionInput,
   action: { readonly error: Error; readonly method: WriteMethod | undefined }
 ): CommentActionFailure {
+  if (apiErrorCodeIn(action.error, decidedRefusals)) {
+    return {
+      decided: true,
+      id,
+      message: "This suggestion was already decided.",
+      retryable: false,
+    };
+  }
   return {
     id,
     message:
@@ -44,12 +56,31 @@ function actionFailure(
   };
 }
 
+type ActedComment = Pick<Comment, "id" | "resolved" | "suggestion">;
+
+const decided = ({ suggestion }: ActedComment) => typeof suggestion?.accepted === "boolean";
+
+const SETTLED: Record<CommentAction, (comment: ActedComment) => boolean> = {
+  accept: decided,
+  reject: decided,
+  reopen: ({ resolved }) => !resolved,
+  resolve: ({ resolved }) => resolved,
+};
+
 interface CommentActionQueueOptions<TContext> {
+  comments: readonly ActedComment[] | undefined;
   issue?: string;
   holds?(input: CommentActionInput): ReadHold;
   onError?(error: Error, input: CommentActionInput, context: TContext | undefined): void;
   onMutate?(input: CommentActionInput): TContext | Promise<TContext>;
   onSuccess?(input: CommentActionInput): void | Promise<void>;
+}
+
+export const LOST_ACCEPT_WORDS =
+  "Accepted, but another edit removed the new text from the document.";
+
+function lostAccept(answer: unknown): boolean {
+  return typeof answer === "object" && answer !== null && "lost" in answer && answer.lost === true;
 }
 
 const ACTION_LABELS: Record<CommentAction, string> = {
@@ -67,6 +98,7 @@ function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBoun
 }
 
 export function useCommentActionQueue<TContext = undefined>({
+  comments,
   holds,
   issue,
   onError,
@@ -77,6 +109,7 @@ export function useCommentActionQueue<TContext = undefined>({
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
   const queued = useRef(new Map<string, CommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [lostIds, setLostIds] = useState<ReadonlySet<string>>(() => new Set());
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     inline: true,
@@ -87,7 +120,9 @@ export function useCommentActionQueue<TContext = undefined>({
     write: submitCommentAction,
     onError,
     onMutate,
-    onSettled: async (_data, error, input) => {
+    onSettled: async (answer, error, input) => {
+      if (error === null && input.kind === "accept" && lostAccept(answer))
+        setLostIds((ids) => new Set(ids).add(input.id));
       if (error !== null) {
         actionGuard.release();
         inFlight.current = undefined;
@@ -117,19 +152,29 @@ export function useCommentActionQueue<TContext = undefined>({
   const activeId = action.isPending ? action.variables?.id : undefined;
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
-  const failedId = action.isError ? action.variables?.id : undefined;
+  const stands = useRefusalOfSubject(action, ({ id, kind }) => {
+    if (apiErrorCodeIn(action.error, decidedRefusals)) return true;
+    const comment = comments?.find((one) => one.id === id);
+    return comment === undefined || !SETTLED[kind](comment);
+  });
+  const failedInput = stands ? action.variables : undefined;
   const { error, method } = action;
-  const failure = useMemo(
-    () =>
-      failedId === undefined || error === null
-        ? undefined
-        : actionFailure(failedId, { error, method }),
-    [error, failedId, method]
-  );
+  const actionFailures = useMemo(() => {
+    const failures = new Map<string, CommentActionFailure>();
+    for (const id of lostIds)
+      failures.set(id, { id, message: LOST_ACCEPT_WORDS, retryable: false });
+    if (failedInput !== undefined && error !== null)
+      failures.set(failedInput.id, actionFailure(failedInput, { error, method }));
+    return failures;
+  }, [error, failedInput, lostIds, method]);
+  const clearLost = () => {
+    if (lostIds.size > 0) setLostIds(new Set());
+  };
 
   return {
-    actionFailure: failure,
+    actionFailures,
     mutateItem: (input: CommentActionInput) => {
+      clearLost();
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
@@ -138,6 +183,7 @@ export function useCommentActionQueue<TContext = undefined>({
     },
     pendingActionIds,
     retryItem: () => {
+      clearLost();
       if (action.variables !== undefined) start(action.variables, action.retry);
     },
   };

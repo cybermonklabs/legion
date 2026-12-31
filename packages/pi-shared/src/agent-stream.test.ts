@@ -41,8 +41,10 @@ function harness(startAt = 1_000) {
   const publisher = new AgentStreamPublisher({
     now: () => clock,
     publish: (_subject, payload) => {
-      published.push(JSON.parse(payload) as LiveFrame);
+      const { transcriptSources: _sources, ...frame } = JSON.parse(payload);
+      published.push(frame);
     },
+    transcriptSources: () => ({ kind: "none" }),
   });
   return {
     advance: (ms: number) => {
@@ -59,8 +61,10 @@ function journalHarness() {
     journalOrder: true,
     now: () => 1_000,
     publish: (_subject, payload) => {
-      published.push(JSON.parse(payload) as LiveFrame);
+      const { transcriptSources: _sources, ...frame } = JSON.parse(payload);
+      published.push(frame);
     },
+    transcriptSources: () => ({ kind: "none" }),
   });
   return { published, publisher };
 }
@@ -221,7 +225,12 @@ describe("AgentStreamPublisher", () => {
     publisher.record(SUBJECT, { content: "hi", role: "user", timestamp: 10 }, false);
     publisher.record(SUBJECT, assistant(20, [{ text: "there", type: "text" }]), false);
     expect(published).toEqual([]);
-    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
+    expect(publisher.replay("s1")).toEqual({
+      frames: [],
+      session_id: "s1",
+      transcriptSources: { kind: "none" },
+      v: 1,
+    });
 
     publisher.noteViewer();
     const replay = publisher.replay("s1");
@@ -247,7 +256,12 @@ describe("AgentStreamPublisher", () => {
     publisher.record(SUBJECT, assistant(20, [{ text: "two", type: "text" }]), false);
     publisher.record(SUBJECT, assistant(25, [{ text: "also unwatched", type: "text" }]), false);
     expect(published).toHaveLength(2);
-    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
+    expect(publisher.replay("s1")).toEqual({
+      frames: [],
+      session_id: "s1",
+      transcriptSources: { kind: "none" },
+      v: 1,
+    });
 
     publisher.noteViewer();
     expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 6);
@@ -1216,7 +1230,9 @@ describe("the session this publisher serves", () => {
       expect(publisher.replay(next)).toEqual({
         earlier: null,
         frames: [],
+        seq: 1_000_003,
         session_id: next,
+        transcriptSources: { kind: "none" },
         unwatchedThrough: notice.seq,
         v: 1,
       });
@@ -1818,6 +1834,7 @@ describe("a card that delivers a Dispatch message", () => {
       at: 20,
       dispatchMessageId: DELIVERED_ID,
       id: "c20:dispatch-1",
+      imagesOmitted: 1,
       parts: [
         { text: "Envoy message from Architect · CORE-1:", type: "text" },
         { text: body, type: "text" },
@@ -2543,6 +2560,7 @@ test("journal event positions and displayed times survive an earlier history pag
     now: () => 1_000,
     journalOrder: true,
     publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.replaceConversation(SUBJECT);
   publisher.attachHistory("s1", {
@@ -2578,6 +2596,7 @@ test("a full journal walk after compaction places a row cut off from the rows be
     now: () => 1_000,
     journalOrder: true,
     publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
   });
   publisher.attachHistory("s1", { read: () => undefined }, () => true);
   publisher.restore([after], undefined, () => [before, after]);
@@ -2823,6 +2842,7 @@ describe("a row's place in the conversation", () => {
       journalOrder: true,
       now: () => clock,
       publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
     });
     const request = user(100, "A request.");
     publisher.attachHistory("s1", { read: () => undefined }, () => true);
@@ -3065,4 +3085,62 @@ describe("a row's place in the conversation", () => {
     publisher.backfill(SUBJECT, [{ event: dated, position: { at: 50 } }]);
     expect(placed(published)).toEqual([["e:dated", 50]]);
   });
+});
+
+test("an event's kind rides on its row live, in a replay, after a restore and on an earlier page, and an event with no kind carries none", async () => {
+  const rows = [
+    { content: "Ran the hook.", eventKind: "notice", id: "hook", origin: "Oh My Pi hook context" },
+    { content: "The summary.", eventKind: "compaction", id: "cut", origin: "Oh My Pi compaction" },
+    { content: "Hello.", id: "peer", origin: "Oh My Pi IRC message" },
+    { content: "Odd.", eventKind: "teammate", id: "odd", origin: "A newer runtime" },
+  ].map((row, index) => ({ ...row, role: "event", timestamp: 100 + index }));
+  const kinds = (frames: readonly LiveFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "message" ? [[frame.message.id, frame.message.eventKind ?? null]] : []
+    );
+  const expected = [
+    ["e:hook", "notice"],
+    ["e:cut", "compaction"],
+    ["e:peer", null],
+    ["e:odd", null],
+  ];
+
+  const { published, publisher } = harness();
+  publisher.noteViewer();
+  for (const row of rows) publisher.record(SUBJECT, row, false);
+  expect(kinds(published)).toEqual(expected);
+  expect(kinds(publisher.replay("s1").frames)).toEqual(expected);
+
+  const restored = harness().publisher;
+  restored.restore(rows);
+  restored.noteViewer();
+  expect(kinds(restored.replay("s1").frames)).toEqual(expected);
+
+  const older = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) => ({
+    content: `later ${index}`,
+    id: `later-${index}`,
+    origin: "Oh My Pi",
+    role: "event",
+    timestamp: 200 + index,
+  }));
+  const transcript = [...rows, ...older];
+  const paged = new AgentStreamPublisher({
+    journalOrder: true,
+    now: () => 1_000,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  });
+  paged.replaceConversation(SUBJECT);
+  paged.attachHistory("s1", {
+    read: () => ({
+      messages: transcript,
+      withMessageBodies: (use) => use(async (message) => message),
+    }),
+  });
+  paged.restore(transcript);
+  paged.noteViewer();
+  const replay = paged.replay("s1");
+  if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+  const earlier = await paged.history("s1", replay.earlier);
+  expect(kinds(earlier?.frames ?? [])).toEqual(expected);
 });

@@ -104,14 +104,14 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("read no test.xml", output)
 
-    def test_bep_reports_a_test_that_never_started_and_judges_a_cached_one(self):
-        result = {"id": {"testResult": {"label": "//pkg:go_test", "run": 1, "shard": 1, "attempt": 1}},
-                  "testResult": {"cachedLocally": True, "testActionOutput": [{"name": "test.xml"}]}}
-        never = {"id": {"testSummary": {"label": "//pkg:never_test"}}, "testSummary": {"overallStatus": "NO_STATUS"}}
-        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=[result, never])
+    def test_bep_reports_targets_without_results_and_judges_a_cached_one(self):
+        interrupted = {"id": {"testSummary": {"label": "//pkg:interrupted"}}, "aborted": {"reason": "USER_INTERRUPTED"}}
+        events = [result("//pkg:go_test", cachedLocally=True), summary("//pkg:unknown", "NO_STATUS"), interrupted]
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
         self.assertEqual(status, 1)
         self.assertIn("this job did not run it", output)
-        self.assertIn("never started, so none is judged: //pkg:never_test", output)
+        self.assertIn("2 target(s) without a test result, not judged: //pkg:interrupted, //pkg:unknown", output)
+        self.assertNotIn("never started", output)
 
     def test_a_build_event_file_cut_inside_an_event_is_unreadable(self):
         started = json.dumps({"id": {"started": {}}, "started": {"command": "test"}}) + "\n"
@@ -695,6 +695,40 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("go_test_shard_7 names one part of a split target", problems[0])
 
+    def test_an_existing_family_can_move_a_cut_allowance_to_an_added_shard(self):
+        family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:go_test_shard_3\t-\t-\tmoved from //pkg:donor_test\n"
+        base = [rule("//pkg:go_test"), rule("//pkg:go_test_shard_2"), rule("//pkg:donor_test")]
+        head = [*base[:2], rule("//pkg:go_test_shard_3")]
+        self.assertEqual(self.check(head, base, {ROWS_FILE: family + shard}, {ROWS_FILE: family}), [])
+
+    def test_a_new_slow_test_under_a_shard_name_is_refused(self):
+        family = "//pkg:new_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:new_test_shard_2\t-\t-\tmoved from //pkg:donor_test\n"
+        base = [rule("//pkg:former_test"), rule("//pkg:donor_test")]
+        head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2")]
+        problems = self.check(head, base, {ROWS_FILE: family + shard})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test_shard_2 has no whole-target allowance at the change base", problems[0])
+
+    def test_a_new_shard_cannot_keep_or_exceed_its_donors_allowance(self):
+        family = "//pkg:go_test\t-\t-\tmoved from //pkg:former_test\n"
+        shard = "//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:donor_test\n"
+        whole, donor = rule("//pkg:go_test"), rule("//pkg:donor_test")
+        for name, head, reason in (
+            ("donor kept", [whole, donor, rule("//pkg:go_test_shard_2")], "removes or cuts"),
+            ("larger allowance", [whole, rule("//pkg:go_test_shard_2", "medium", "long")],
+             "is above //pkg:donor_test"),
+            ("same donor twice", [whole, rule("//pkg:go_test_shard_2"), rule("//pkg:go_test_shard_3")],
+             "once per removed row"),
+        ):
+            with self.subTest(name=name):
+                second = shard.replace("_shard_2", "_shard_3") if name == "same donor twice" else ""
+                problems = self.check(head, [whole, donor], {ROWS_FILE: family + shard + second},
+                                      {ROWS_FILE: family})
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(reason, problems[0])
+
     def test_a_target_move_counts_its_timeout_not_a_deadline_tag(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
         problems = self.check([rule("//pkg:new_test", "medium", "long", tags=["deadline:70"])],
@@ -707,6 +741,63 @@ class Limits(unittest.TestCase):
         base = [rule("//pkg:old_test"), rule("//pkg:old_test_shard_2"), rule("//pkg:old_test_shard_3")]
         head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
         self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
+
+    def test_a_moved_target_keeps_the_shard_count_of_the_target_it_moves_from(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        self.assertEqual(self.check([rule("//pkg:new_test", shards=4)], base, {ROWS_FILE: rows}), [])
+        problems = self.check([rule("//pkg:new_test", shards=5)], base, {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 4 to 5", problems[0])
+        problems = self.check([rule("//pkg:new_test", shards=4)], base)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4; each shard gets the whole limit, so use no "
+                      "more shards than the change base", problems)
+
+    def test_a_historical_move_cannot_supply_shards_to_a_returning_target(self):
+        old_test = rule("//pkg:old_test", shards=4)
+        new_test = rule("//pkg:new_test", "small", shards=4)
+        replacement = rule("//pkg:replacement_test", shards=4)
+        historical_row = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        old_row = "//pkg:old_test\t-\t-\tmoved from //pkg:replacement_test\n"
+        replacement_row = "//pkg:replacement_test\t-\t-\tmoved from //pkg:other_test\n"
+        rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+
+        first_base = {**rc, ROWS_FILE: replacement_row}
+        first_move = {**rc, ROWS_FILE: historical_row + replacement_row}
+        self.assertEqual(self.check([new_test, replacement], [old_test, replacement], first_move, first_base), [])
+
+        second_move = {**rc, ROWS_FILE: historical_row + old_row}
+        self.assertEqual(self.check([old_test], [new_test, replacement], second_move, first_move), [])
+
+        fresh_test = rule("//pkg:fresh_test", shards=4)
+        fresh_row = "//pkg:fresh_test\t-\t-\tmoved from //pkg:old_test\n"
+        for source, head, files in (
+            ("kept", [old_test, new_test], second_move),
+            ("moved again", [new_test, fresh_test], {**rc, ROWS_FILE: historical_row + fresh_row}),
+        ):
+            with self.subTest(source=source):
+                problems = self.check(head, [old_test], files, second_move)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
+
+    def test_only_one_new_destination_can_keep_the_sources_shards(self):
+        rows = ("//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+                "//pkg:second_test\t-\t-\tmoved from //pkg:old_test\n")
+        head = [rule("//pkg:new_test", shards=4), rule("//pkg:second_test", shards=4)]
+        problems = self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("//pkg:second_test: shard_count rose from 1 to 4" in problem for problem in problems))
+        self.assertTrue(any("//pkg:second_test - is a row added after the change base" in problem for problem in problems))
+
+    def test_a_shortened_source_can_transfer_shards_only_after_dropping_its_own(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        new_test = rule("//pkg:new_test", shards=4)
+        files = {**RC, ".bazelrc": "test:ci --test_timeout=60,310,910,4300\n", ROWS_FILE: rows}
+        self.assertEqual(self.check([rule("//pkg:old_test", "small"), new_test], base, files, files | {ROWS_FILE: ""}), [])
+        problems = self.check([rule("//pkg:old_test", "small", shards=4), new_test], base, files, files | {ROWS_FILE: ""})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
 
     def test_a_moved_target_row_covers_no_shard_beyond_what_the_change_removes(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"

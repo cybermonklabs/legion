@@ -215,7 +215,7 @@ func TestConfiguredStorePreservesUnsetRolesAndServingLeaseCallers(t *testing.T) 
 				t.Fatal(err)
 			}
 			t.Cleanup(database.Pool.Close)
-			if got, want := database.Pool.Config().MaxConns, int32(*store.DefaultPoolSizes(roles.All).Shared); got != want {
+			if got, want := database.Pool.Config().MaxConns, int32(*store.DefaultPoolSizes(roles.All).Shared-store.IndexBuildConnections); got != want {
 				t.Errorf("unset roles shared ceiling = %d, want %d", got, want)
 			}
 			outbox, err := database.Pool.Outbox()
@@ -269,7 +269,7 @@ func TestMigrateWithConfiguredStorePoolsRunsReleaseAndWait(t *testing.T) {
 			dsn := storetest.Empty(t)
 			env := migrateEnv(t, dsn)
 			env["DISPATCH_ROLES"], env["DISPATCH_POOL_SIZE_SHARED"] = "api,rooms", strconv.Itoa(shared)
-			env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_POOL_IDLE"] = "1", "100ms"
+			env["DISPATCH_TEST_POOL_IDLE"] = "100ms"
 			if shared == 2 {
 				env["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(store.MinBudget())
 			}
@@ -304,7 +304,7 @@ func TestMigrateWaitRetiresConfiguredIdleConnections(t *testing.T) {
 	migration := startReleaseCommand(t, env, "migrate")
 	waitForReleaseLock(t, database, "advisory", "%pg_advisory_xact_lock_shared%", 1, migration)
 	env["DATABASE_URL"] = releaseDSN(t, dsn, "application_name", "configured-migrate-wait")
-	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_POOL_IDLE"] = "1", "100ms"
+	env["DISPATCH_TEST_POOL_IDLE"] = "100ms"
 	env["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(store.MinBudget())
 	wait := startReleaseCommand(t, env, "migrate", "wait", "--timeout", testwait.PastTheRun.String())
 	active := func() int {

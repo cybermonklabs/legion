@@ -8,6 +8,7 @@ import {
   relayWebSocket,
   requestBody,
   upstreamUrl,
+  withPolicyAt,
 } from "./http-relay";
 import { plainHttpOriginAt } from "./plain-http-origin";
 
@@ -38,7 +39,11 @@ const listener = Bun.serve<RelaySocket>({
       });
       return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
     }
-    return relayHttp(request, url, headers, await requestBody(request));
+    return withPolicyAt(
+      browserHost,
+      target.host,
+      await relayHttp(request, url, headers, await requestBody(request))
+    );
   },
   websocket: relayWebSocket(),
 });
