@@ -1,0 +1,15 @@
+# nats-session-path-client-number-below-zero: the Go client takes a number of changes below 0 from an answer or a token file.
+# package: ./internal/cipherclient/
+# must fail: TestAnAnswerWithAMalformedPathIsNoToken
+# must fail: TestATokenFileHandsOnThePathAndItsProblem/a_place_below_0
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -942,7 +942,7 @@
+ 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
+ }
+ 
+-func isPathPlace(place *int64) bool { return place == nil || *place >= 0 }
++func isPathPlace(place *int64) bool { return true }
+ 
+ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
+ 	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }

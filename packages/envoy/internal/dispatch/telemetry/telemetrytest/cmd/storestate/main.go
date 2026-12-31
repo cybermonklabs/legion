@@ -39,7 +39,7 @@ func run() error {
 	fixtureConfig := flag.String("fixture-config", "", "telemetrytest/clickhouse/legion.xml")
 	fixtureUsers := flag.String("fixture-users", "", "telemetrytest/clickhouse/users.xml")
 	before := flag.Int("before", 0, "apply the migrations older than this version; 0 applies all")
-	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetry.MigrateBase)")
+	baseState := flag.String("base-state", "", "the state file of a change_base (bazel/change_base.bzl): apply the migrations whose versions the -base-name files have (telemetrytest.MigrateBase)")
 	var base []string
 	flag.Func("base-name", "the name of a schema file that the change's base has; give it once for each", func(name string) error {
 		base = append(base, name)
@@ -142,11 +142,11 @@ func run() error {
 		schema := telemetry.NewClient(migrationURL, telemetrytest.Schema)
 		switch {
 		case *baseState != "":
-			_, err = telemetry.MigrateBase(ctx, schema, base)
+			_, err = telemetrytest.MigrateBase(ctx, schema, base)
 		case *before > 0:
-			_, err = telemetry.MigrateBefore(ctx, schema, *before)
+			_, err = telemetrytest.MigrateBefore(ctx, schema, *before)
 		default:
-			_, err = telemetry.Migrate(ctx, schema, telemetry.Unlocked)
+			_, err = telemetry.Migrate(ctx, schema, telemetrytest.Unlocked)
 		}
 		if err != nil {
 			return err
