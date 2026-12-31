@@ -1,17 +1,21 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 type plainDispatch struct{ dispatch.Client }
@@ -143,5 +147,71 @@ func TestARunOrderedWithAnAgentProgramTakesNoDelivery(t *testing.T) {
 				t.Fatalf("agentRunOrdered(%s, %d) = %t, want %t", tc.token, tc.generation, got, tc.want)
 			}
 		})
+	}
+}
+
+type readTextDispatch struct {
+	taskConfirmationTestClient
+	authority startTaskAuthority
+}
+
+func (d *readTextDispatch) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
+	return d.authority.TaskLaunchText(ctx, launch, session, proof)
+}
+
+func TestTheBootGivesTheNoticesWhatEachLauncherSays(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	rig := newIssueRig(t)
+	rig.sup.store, rig.sup.deps.Store = st, st
+	life, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, machine, _ := readyExecutionWorker(t, rig, life.Epoch, "waits")
+	c := machine.View().Claim
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, "build", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1},
+		take.TeamRun, worker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(st.BindTaskProcess(ctx, launch, c.Generation), st.RecordTaskSession(ctx, launch, c.Session)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.TaskProcessLaunches(ctx, worker, c.Generation)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("the store holds the launches %+v, error %v, want one", rows, err)
+	}
+	registry := taskway.NewRegistry()
+	registry.Ordered(worker, taskway.Run{Generation: c.Generation, PodUID: "pod-1"})
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), registry, rig.sup.post, st, time.Now, quietLogger())
+	runs.AgentStateTold(worker, "pod-1", 1, shimwire.LauncherChild{Generation: c.Generation, PID: 42,
+		Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session, WantsTask: true}})
+	sent := make(chan notify.Message, 10)
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: rig.project, releaseMark: &projectRelease{},
+		log: quietLogger(), dispatch: &readTextDispatch{authority: startTaskAuthority{eligible: true, textRead: true, current: rows}},
+		outbox: &outbox{supervisor: rig.sup, reportSender: func(_ context.Context, msg notify.Message) error {
+			sent <- msg
+			return nil
+		}}}
+	if err := decideAgentRuns(ctx, plan{agentRuns: runs}, rig.sup, w, st); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-sent:
+		if msg.Target != c.Session {
+			t.Fatalf("the message went to %s, want %s", msg.Target, c.Session)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the launcher says that its agent waits for a task it read, and after a minute no message went out")
 	}
 }

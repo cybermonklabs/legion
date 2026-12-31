@@ -389,16 +389,16 @@ func TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead(t *testing.T) {
 		})
 	}
 	for _, row := range []struct {
-		name  string
-		files func(*testing.T) map[string]string
+		name          string
+		count, listed int
 	}{
-		{name: "MaxFiles files", files: func(t *testing.T) map[string]string { return padded(t, notes.MaxFiles) }},
-		{name: "files summing MaxSetSize", files: func(t *testing.T) map[string]string { return summing(t, notes.MaxSetSize) }},
+		{name: "MaxFiles files", count: notes.MaxFiles},
+		{name: "files listed as MaxSetSize", count: notes.MaxSetSize / notes.MaxFileSize, listed: notes.MaxFileSize},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewSpecResultsRig(t)
-			rig.Github.Files[apitest.SpecResultsCommit] = row.files(t)
+			rig.Github.Files[apitest.SpecResultsCommit], rig.Github.ListedSize = padded(t, row.count), row.listed
 			apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
 		})
 	}
@@ -1138,5 +1138,54 @@ func TestTheReadIsRefusedToAResultsToken(t *testing.T) {
 	response := rig.Serve(rig.Caller.Presenting(t, http.MethodGet, "/api/v1/projects/"+apitest.SpecResultsProject+"/results?commit="+apitest.SpecResultsCommit, rig.Token(nil), nil))
 	if why := apitest.NotTheGatesRefusal(response, apicode.ResultsOnlyToken.Name(), ""); why != "" {
 		t.Fatalf("the read %s, want 403 %s", why, apicode.ResultsOnlyToken.Name())
+	}
+}
+
+// A result whose read of its check run, its spec files or its workflow file GitHub refuses or does
+// not answer is refused in Dispatch's own words, and its one log line names the code the answer
+// carries and the route, beside the error's fields; where GitHub's words reach the error, they
+// reach neither the refusal nor the log.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
+func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
+	logged := apitest.CaptureLog(t)
+	const canary = "canary-spec-results-github-words"
+	for _, row := range []struct {
+		name    string
+		setUp   func(*apitest.SpecGitHub)
+		status  int
+		code    string
+		reaches bool
+	}{
+		{name: "the check run, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.CheckRunStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "CHECK_RUN_UNREADABLE", reaches: true},
+		{name: "the check run, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.CheckRunStatus = http.StatusNotFound }, status: http.StatusForbidden, code: "CHECK_RUN_NOT_SHOWN"},
+		{name: "the files, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the workflow file, GitHub answering 500", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError }, status: http.StatusServiceUnavailable, code: "WORKFLOW_UNREADABLE", reaches: true},
+		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := testserver.NewSpecResultsRig(t)
+			rig.Github.GithubWords = " " + canary
+			row.setUp(rig.Github)
+			before := len(logged.String())
+			response := rig.Post(t, apitest.SpecResultsProject, rig.CheckRunNamed(61, "build (linux)"), apitest.PassOf(apitest.BuildCheck))
+			rig.RefusedWith(t, response, row.status, row.code)
+			if row.reaches && strings.Contains(response.Body.String(), canary) {
+				t.Errorf("the refusal holds GitHub's words: %s", response.Body.String())
+			}
+			var lines []string
+			for _, line := range strings.Split(logged.String()[before:], "\n") {
+				if strings.Contains(line, "a read that a result needs") {
+					lines = append(lines, line)
+				}
+			}
+			if len(lines) != 1 || !strings.Contains(lines[0], " code="+row.code+" ") ||
+				!strings.Contains(lines[0], `operation="POST /api/v1/projects/{key}/results"`) {
+				t.Errorf("want one read log line naming code=%s and the route, got %q", row.code, lines)
+			}
+		})
+	}
+	if logs := logged.String(); strings.Contains(logs, canary) {
+		t.Errorf("the log holds GitHub's words:\n%s", logs)
 	}
 }

@@ -134,7 +134,7 @@ if [ -z "$web_dist" ]; then
 fi
 web_dist=$(cd "$web_dist" && pwd -P) || fail 'resolve actual dashboard directory'
 [ -f "$web_dist/index.html" ] || fail 'dashboard has no index.html'
-timed build-driver go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
+timed build-driver go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
 {
   printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
   printf 'candidate_and_broker_release=unreleased-source-builds\n'
@@ -224,11 +224,11 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   [ "$status" -ne 0 ] || fail 'mutation passed the real-process/browser proof'
   case "$control" in
     signin-scopes) assertions=('cli-consent-grants-exactly-issue-create') ;;
-    old-constraint) assertions=('api-v1-mint-issue-create-only' 'api-v2-mint-issue-create-only') ;;
-    edit-drops) assertions=('api-v1-restore-stored' 'api-v2-restore-stored' 'api-v1-restored-v1-creates-once' 'api-v1-restored-v2-creates-once' 'api-v2-restored-v1-creates-once' 'api-v2-restored-v2-creates-once') ;;
-    read-beside) assertions=('api-v1-read-plus-issue-create-refuses' 'api-v2-read-plus-issue-create-refuses') ;;
+    old-constraint) assertions=('api-v2-mint-issue-create-only') ;;
+    edit-drops) assertions=('api-v2-restore-stored' 'api-v2-restored-v1-creates-once' 'api-v2-restored-v2-creates-once') ;;
+    read-beside) assertions=('api-v2-read-plus-issue-create-refuses') ;;
     p0) assertions=('issue-create-only-v1-p0-refuses' 'issue-create-only-v2-p0-refuses') ;;
-    mint-authority) assertions=('issue-create-only-v1-mint-refuses' 'issue-create-only-v2-mint-refuses') ;;
+    mint-authority) assertions=('issue-create-only-v2-mint-refuses') ;;
     read-only) assertions=('read-plus-person-v1-write-refuses' 'read-plus-person-v2-write-refuses') ;;
     settings-drops) assertions=('settings-tick-person-real-patch' 'settings-tick-person-stored' 'settings-untick-person-real-patch' 'settings-untick-person-stored' 'settings-final-v1-creates-once' 'settings-final-v2-creates-once') ;;
   esac

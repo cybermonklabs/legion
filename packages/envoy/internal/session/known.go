@@ -221,10 +221,9 @@ type knownSessionsOpts struct {
 	serveWait  time.Duration
 	watch      []kvwatch.Option
 	touches    KnownSessionTouches
-	openings   func(nats.JetStreamContext) nats.JetStreamContext
 	counters   KnownSessionCounters
 	bucketWrap bus.KeyValueWrap
-	repairs    func(error)
+	knownHooks
 }
 
 func WithKnownSessionReplicas(n int) KnownSessionsOption {
@@ -265,10 +264,6 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 	return func(o *knownSessionsOpts) { o.counters = counters }
 }
 
-func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.repairs = report }
-}
-
 func WithKnownSessionOpenWait(d time.Duration) KnownSessionsOption {
 	return func(o *knownSessionsOpts) {
 		if d > 0 {
@@ -298,10 +293,10 @@ type KnownSessions struct {
 	chunkBarrierWait time.Duration
 	bucketMissing    atomic.Bool
 	touches          KnownSessionTouches
-	openings         func(nats.JetStreamContext) nats.JetStreamContext
 	counters         KnownSessionCounters
 	bucketWrap       bus.KeyValueWrap
-	repairs          func(error)
+	hooks            knownHooks
+	writeFault       registrationWriteFault
 
 	mu                sync.RWMutex
 	records           kvwatch.Copy[knownRow]
@@ -322,19 +317,10 @@ type KnownSessions struct {
 	repairing  bool
 	moveFailed bool
 
-	wake                   chan struct{}
-	firstRead              chan struct{}
-	stopped                chan struct{}
-	stopOnce               sync.Once
-	registrationWriteFault atomic.Pointer[func(ctx context.Context, sessionID string, value []byte) error]
-}
-
-func (s *KnownSessions) SetRegistrationWriteFault(fault func(ctx context.Context, sessionID string, value []byte) error) {
-	if fault == nil {
-		s.registrationWriteFault.Store(nil)
-		return
-	}
-	s.registrationWriteFault.Store(&fault)
+	wake      chan struct{}
+	firstRead chan struct{}
+	stopped   chan struct{}
+	stopOnce  sync.Once
 }
 
 func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
@@ -349,10 +335,9 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		retryMax:     opts.retryMax,
 		watchOptions: opts.watch,
 		touches:      opts.touches,
-		openings:     opts.openings,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
-		repairs:      opts.repairs,
+		hooks:        opts.knownHooks,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
@@ -420,9 +405,7 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 		}
 		timer.Stop()
 		result, err := s.retryRepair()
-		if s.repairs != nil {
-			s.repairs(err)
-		}
+		s.hooks.repairEnded(err)
 		switch {
 		case errors.Is(err, bus.ErrCopiedBucketGrantBackoff), errors.Is(err, nats.ErrPermissionViolation):
 			s.openMu.RLock()
@@ -615,11 +598,28 @@ func (s *KnownSessions) logger() *slog.Logger {
 }
 
 func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
-	if !s.Opened() {
-		return KnownSession{}, false
+	record, held, _ := s.Lookup(sessionID)
+	return record, held
+}
+
+// Lookup answers a session's record, or that the store holds none, from one look at a copy that could
+// be served, and ErrKnownSessionsUnavailable where it could not. A missing bucket holds no record.
+func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		if s.BucketMissing() {
+			return KnownSession{}, false, nil
+		}
+		return KnownSession{}, false, ErrKnownSessionsUnavailable
 	}
-	row, ok := s.cached(sessionID)
-	return row.session(), ok
+	cutoff := s.cutoff()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if watcher.Servable() != nil {
+		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	}
+	row, held := s.rowSinceLocked(sessionID, cutoff)
+	return row.session(), held, nil
 }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
@@ -631,11 +631,19 @@ func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]js
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	row, ok := s.records.Get(sessionID)
-	if !ok || row.LastSeen < cutoff {
+	row, ok := s.rowSinceLocked(sessionID, cutoff)
+	if !ok {
 		return knownRow{}, nil, false
 	}
 	return row, s.unknown[sessionID], true
+}
+
+func (s *KnownSessions) rowSinceLocked(sessionID string, cutoff int64) (knownRow, bool) {
+	row, ok := s.records.Get(sessionID)
+	if !ok || row.LastSeen < cutoff {
+		return knownRow{}, false
+	}
+	return row, true
 }
 
 func (s *KnownSessions) MatchEach(topic string, visit func(KnownSession)) {
@@ -709,10 +717,8 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 			return err
 		}
 		head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-			if fault := s.registrationWriteFault.Load(); admission != nil && fault != nil {
-				if err := (*fault)(ctx, record.SessionID, value); err != nil {
-					return 0, err
-				}
+			if err := s.writeFault.met(ctx, admission, record.SessionID, value); err != nil {
+				return 0, err
 			}
 			return kv.UpdateWithin(ctx, record.SessionID, value, prior.revision)
 		}
@@ -1162,6 +1168,26 @@ func (s *KnownSessions) rewriteLastSeen(ctx context.Context, watcher *kvwatch.Wa
 }
 
 var errKnownUndecodable = errors.New("decode it")
+
+// ReadKnownSession reads a session's whole known-session record from the leader of kv's stream, for a reader
+// that keeps no KnownSessions and so opens no watch. It answers nats.ErrKeyNotFound for a session
+// without one.
+func ReadKnownSession(ctx context.Context, kv bus.KeyValue, sessionID string) (KnownSession, error) {
+	head, err := kv.ReadFromLeader(ctx, sessionID)
+	switch {
+	case err != nil:
+		return KnownSession{}, err
+	case head.Kind == bus.LeaderServerWritten:
+		return KnownSession{}, fmt.Errorf("%w: the server wrote it", errKnownUndecodable)
+	case head.Kind != bus.LeaderPut:
+		return KnownSession{}, nats.ErrKeyNotFound
+	}
+	record, _, _, _, err := readKnownWhole(ctx, kv, sessionID, head)
+	if err == nil && record.SessionID != sessionID {
+		err = fmt.Errorf("%w: it names another session", errKnownUndecodable)
+	}
+	return record, err
+}
 
 func readKnownWhole(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (KnownSession, map[string]json.RawMessage, kvchunk.Layout, uint64, error) {
 	value, head, layout, revision, err := kvchunk.ReadHead(ctx, kv, sessionID, stored.Value, stored.Revision)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -58,7 +59,7 @@ func (rig *crashRig) dispatchForwards(holder string, item contracts.Envelope) ui
 func (rig *crashRig) withdrawn(role, holder string, frame contracts.Envelope, seq uint64) {
 	rig.t.Helper()
 	rig.storeOffsets.Store(seq, lateFrameAge)
-	stored, err := rig.harness.client.StoredMessageAt(rig.ctx, seq)
+	stored, err := rig.harness.client.StoredMessageAtInTurn(rig.ctx, seq)
 	if err != nil {
 		rig.t.Fatalf("read the late forward at %d: %v", seq, err)
 	}
@@ -312,8 +313,12 @@ func TestACopyIsReadBackFromItsSessionsOwnSubjectsAlone(t *testing.T) {
 				t.Fatalf("the copy on %s was read back as %+v (%v), want it whole", row.on, held, err)
 			case !row.taken && (!errors.Is(err, errStoredCopyUnread) || held.EventID != ""):
 				t.Fatalf("the copy on %s was read back as %+v (%v), want no copy", row.on, held, err)
-			case !row.taken && strings.Contains(err.Error(), row.on):
-				t.Fatalf("the refusal %q tells the caller that the message lies on %s", err, row.on)
+			case !row.taken:
+				recorder := httptest.NewRecorder()
+				writeBusUnavailable(recorder, err)
+				if body := recorder.Body.String(); recorder.Code != http.StatusServiceUnavailable || strings.Contains(body, row.on) || strings.Contains(body, errStoredCopyUnread.Error()) {
+					t.Fatalf("the caller is answered %d %s, want 503 and nothing about where the message lies, which is %s", recorder.Code, body, row.on)
+				}
 			}
 		})
 	}
@@ -361,7 +366,8 @@ func TestACopyThatNoReadReturnsIsReportedWhereItLies(t *testing.T) {
 		if !errors.Is(err, errStoredCopyUnread) || !errors.Is(err, bus.ErrUnreadableSubject) || strings.Contains(err.Error(), row.hidden) {
 			t.Errorf("%s: the read answered %v, want a copy that cannot be read and no project %q", row.name, err, row.hidden)
 		}
-		requireUnreadableOwnerLine(t, logs.String()[before:], row.on(row.session), "agent", "session_id", row.session, "listener_session", ack.Sequence, ack.Sequence)
+		requireUnreadableReadLine(t, logs.String()[before:], row.on(row.session), "agent", "session_id", row.session, "listener_session",
+			map[string]any{"read": "next", "from_sequence": float64(ack.Sequence), "newest_sequence": float64(ack.Sequence)})
 		const series = `envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}`
 		if got, _ := bodySeriesValue(string(registry.Text("envoy_unreadable_subject_total")), series); got != float64(i+1) {
 			t.Errorf("%s: %s is %g, want %d", row.name, series, got, i+1)

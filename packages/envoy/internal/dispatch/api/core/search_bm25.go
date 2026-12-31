@@ -40,13 +40,21 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, addIssue, count int
+	words, must, status, author, since, until, seen, viewer, top, addIssue, count, vectors int
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, count: seen + 11}
 	if window == searchUntil {
 		p.until = base + 4
+	}
+	return p
+}
+
+func (p searchBM25Params) withVectors(missing store.SearchIndexSet) searchBM25Params {
+	p.vectors = p.count + 1
+	if missing.Has(searchBM25CountIndex) {
+		p.vectors = p.count
 	}
 	return p
 }
@@ -87,8 +95,9 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	  when 'issue' then exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  when 'document' then exists (select from artifacts a
 	    join projects p on p.key = a.project_key
-	    join document_search d on d.artifact_id = a.id
-	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc'
+	    where a.id = ` + store.CastableUUID("s.id") + `
+	      and (a.kind = 'doc' and exists (select from document_search d where d.artifact_id = a.id)
+	           or a.kind = 'file' and exists (select from file_text f where f.artifact_id = a.id and f.state = 'text'))
 	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)
 	  when 'comment' then exists (select from comments c
@@ -159,11 +168,11 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 		}
 		if titles && searchBM25Named(kind) {
 			named = append(named, kind)
-			scans = append(scans, searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked))
+			scans = append(scans, searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked))
 		}
 	}
 	if len(named) > 0 {
-		scans = append(scans, searchBM25FewTitlesScan(named, anyWord, unkinded, nameQuery, few))
+		scans = append(scans, searchBM25FewTitlesScan(named, label, unkinded, nameQuery, few))
 	}
 	var lists []string
 	if len(scans) > 0 {
@@ -470,18 +479,18 @@ func searchBM25TermWeight(tf, dl, avgdl string) string {
 	return `(` + tf + ` * 2.2 / (` + tf + ` + 1.2 * (0.25 + 0.75 * (` + dl + `) / ` + avgdl + `)))`
 }
 
-func searchBM25RankedTitleScan(kind, anyWord, filters, nameQuery, ranked string) string {
+func searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked string) string {
 	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body, null::float8 as score
    from search_items s
   where s.kind = %[1]s and %[2]s and s.name <> ''
     and %[3]s
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[4]s
   order by s.name <@> to_bm25query(%[5]s, %[6]s)
-  limit %[7]d)`, store.QuoteLiteral(kind), anyWord, ranked, filters, nameQuery,
+  limit %[7]d)`, store.QuoteLiteral(kind), label, ranked, filters, nameQuery,
 		store.QuoteLiteral(searchBM25KindNameIndex(kind)), contracts.SearchKindDepth)
 }
 
-func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few string) string {
+func searchBM25FewTitlesScan(named []string, label, filters, nameQuery, few string) string {
 	kinds := ""
 	if len(named) < searchBM25NamedKinds {
 		quoted := make([]string, len(named))
@@ -496,7 +505,7 @@ func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few st
     and %[2]s
     and %[3]s%[4]s and s.name <> ''
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[6]s)`,
-		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, anyWord, nameQuery, filters)
+		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, label, nameQuery, filters)
 }
 
 var searchBM25NamedKinds = func() int {
@@ -589,7 +598,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
     join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
-   where b.kind = 'document' and a.kind = 'doc'`
+   where b.kind = 'document' and (a.kind = 'doc' or a.kind = 'file')`
 	comment := `
   select 'comment' as kind, b.list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
@@ -700,6 +709,9 @@ func searchBM25Totals(projects searchProjectScope, kinds SearchKinds, p searchBM
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+	if p.vectors != 0 {
+		meets = searchBM25Counted(projects, kinds, p)
+	}
 	unmatched := `(select count(*) from fused_lists f
     where not ` + fusedWithItem(meets) + `)`
 	return `counted as (select ` + count + ` as matched),
@@ -738,7 +750,7 @@ func searchBM25CountSQL(projects searchProjectScope, kinds SearchKinds, p search
 }
 
 func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read) (searchBM25Read, error) {
-	if read.matched != nil || parameters.bm25Count() == "" {
+	if !parameters.countsAfter(read) {
 		return read, nil
 	}
 	matched, err := countMatched(ctx, tx, parameters, read.engine, read.deadline)
@@ -747,6 +759,21 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read
 	}
 	read.matched = matched
 	return read, nil
+}
+
+func (p SearchParameters) countsAfter(read searchBM25Read) bool {
+	return read.matched == nil && p.bm25Count() != ""
+}
+
+func countBM25Recorded(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, outcome func(error) string) (searchBM25Read, error) {
+	if !parameters.countsAfter(read) {
+		return read, nil
+	}
+	clock := parameters.boundClock()
+	started := clock.Now()
+	read, err := countBM25(ctx, tx, parameters, read)
+	SearchTraceOf(ctx).recordPart(searchStepCount, clock.Now().Sub(started), outcome(err))
+	return read, err
 }
 
 func countMatched(ctx context.Context, tx pgx.Tx, parameters SearchParameters, engine searchEngine, deadline time.Time) (*int64, error) {
@@ -815,7 +842,11 @@ func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindo
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range SearchIndexedKinds {
 		if meaningKinds&(1<<index) == 0 {
-			arms.WriteString("\n  union all select *, null::jsonb as issue_author from meaning_")
+			author := "null::jsonb"
+			if index == searchDocumentKind {
+				author = "(select i.created_by from issues i where i.key = meaning_document.issue_key)"
+			}
+			arms.WriteString("\n  union all select *, " + author + " as issue_author from meaning_")
 			arms.WriteString(kind)
 		}
 	}
@@ -828,7 +859,7 @@ func searchBM25MeaningCandidates(projects searchProjectScope, window searchWindo
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen, "issue_author")
+` + searchOwnWindowLegs(kinds, p.seen, p.vectors, "issue_author")
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`

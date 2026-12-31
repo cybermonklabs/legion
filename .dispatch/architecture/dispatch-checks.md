@@ -36,6 +36,7 @@ paths:
   - packages/envoy/internal/cistore/read_watch_test.go
   - packages/envoy/internal/cistore/verify_watch.go
   - packages/envoy/internal/cistore/verify_watch_test.go
+  - packages/envoy/internal/cistore/verify_watch_hooks_test.go
   - packages/envoy/internal/cistore/verify_watch_listing_test.go
   - packages/envoy/internal/cistore/verify_watch_stall_test.go
   - packages/envoy/internal/cistore/verify_window_test.go

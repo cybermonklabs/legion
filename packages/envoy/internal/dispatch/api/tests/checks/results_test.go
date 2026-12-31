@@ -22,11 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -3110,7 +3110,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		rig, github := fixture.rig, fixture.github
 		issue := testserver.IssueInRepository(t, rig.Handler, "RORP", "acme/widgets", "Opened after the record")
 		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
-		recorded := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
+		recorded := apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)))
 		github.answersPulls(apitest.OpenPullAt(91, issue.Key))
 
 		readOnly, writer := readOnlyThenWriter(t, fixture, issue.Key, readOnlyDrive{
@@ -3138,7 +3138,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 			":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n"+
 				apitest.AfterMergeAndDefaultChecks)
 		record := func(check, commit string) string {
-			return apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
+			return apitest.DecodeBody[apiMoveIssues.CheckResultRecordedForTest](t, testserver.RecordResult(t, rig.Handler, issue.Key, apitest.ResultBody(check, "pass", commit, nil))).Result.ID
 		}
 		atHead := record("k1", apitest.HeadCommit)
 		atMerge := record("k4", apitest.BaseMergeCommit)
@@ -3328,7 +3328,12 @@ func readResultsTimed(t *testing.T, what string, at time.Time, serve func() *htt
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 	}
-	return timedResultsRead{body: response.Body.String(), read: apitest.DecodeBody[apitest.IssueResults](t, response), at: at}
+	typed := apitest.DecodeBody[core.IssueCheckResultsForTest](t, response)
+	return timedResultsRead{
+		body: response.Body.String(),
+		read: apitest.IssueResults{Issue: typed.Issue, VerificationArtifactID: typed.VerificationArtifactID, Checks: typed.Checks},
+		at:   at,
+	}
 }
 
 func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey string, drive readOnlyDrive) (readOnly, writer timedResultsRead) {
@@ -3385,7 +3390,7 @@ func readOnlyThenWriter(t *testing.T, fixture readOnlyResultsFixture, issueKey s
 
 func answerButReadTimes(t *testing.T, who string, answered timedResultsRead) string {
 	t.Helper()
-	var read apitest.IssueResults
+	var read core.IssueCheckResultsForTest
 	if err := json.Unmarshal([]byte(answered.body), &read); err != nil {
 		t.Fatalf("decode %s: %v", who, err)
 	}
@@ -3463,34 +3468,33 @@ func TestALinkedPullRequestDispatchCannotReadCountsAsNoLink(t *testing.T) {
 // A read of a linked pull request that did not answer leaves the record to be made again: a
 // rate limit, which GitHub tells from a refusal by its headers, and a 500 are reads that a later
 // one may answer, and the linked repository may hold the commit. So the record is refused 502
-// GITHUB_UNREADABLE, naming that repository, the commit and GitHub's own message, and telling
-// the caller to record the result again; a rate limit names GitHub's wait, in the sentence and in
-// Retry-After. Nothing is stored. Stored, the result would sit under a repository no read showed
-// to hold its commit. The installation token mint is such a read too, and a 403 on it — GitHub's
-// answer for a suspended installation — is refused the same way, the sentence naming the mint as
-// the read that failed. An error that carries GitHub's body, as the mint's does, carries it as
-// githubapp.ShownBody shows it, its first 512 characters and its size, so half a megabyte that is
-// not JSON never comes to the refusal whole. That page opens with characters of three bytes, so
-// its 512 characters take more than githubapp.ReasonBytes, and githubapp.Reason's cut, which bounds
-// the whole reason to its first 1024 bytes, is the bound that acts on it: the refusal holds the
-// start of the page and says it was cut.
+// GITHUB_UNREADABLE, naming that repository and the commit and telling the caller to record the
+// result again, in none of GitHub's words; a rate limit names GitHub's wait, in the sentence and
+// in Retry-After. Nothing is stored. Stored, the result would sit under a repository no read
+// showed to hold its commit. The installation token mint is such a read too, and a 403 on it —
+// GitHub's answer for a suspended installation — is refused the same way, the sentence naming
+// the mint as the read that failed. An error that carries GitHub's body, as the mint's does,
+// never brings that body, which may be half a megabyte that is not JSON, to the refusal: the
+// sentence is the same whatever GitHub wrote.
 func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 	t.Parallel()
 	const linkedCommit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
 	for _, row := range []struct {
 		name       string
 		unanswered func(*apitest.LinkedGitHub)
+		lacks      []string
 		retryAfter string
-		longest    int
 	}{
 		{
 			name:       "a rate-limited read",
 			unanswered: func(linked *apitest.LinkedGitHub) { linked.RateLimited = []string{"acme/tools"} },
+			lacks:      []string{"API rate limit exceeded", "installation ID 77"},
 			retryAfter: "60",
 		},
 		{
 			name:       "a read GitHub answered 500",
 			unanswered: func(linked *apitest.LinkedGitHub) { linked.Erroring = []string{"acme/tools"} },
+			lacks:      []string{"status 500", "Server Error"},
 		},
 		{
 			name: "a read whose error carries half a megabyte that is not JSON, opening with three-byte characters",
@@ -3498,7 +3502,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.Unminted = []string{"acme/tools"}
 				linked.MintStatus, linked.MintBody = http.StatusBadGateway, "<html>"+strings.Repeat("€", 280)+strings.Repeat("x", 1<<19)+"</html>"
 			},
-			longest: githubapp.ReasonBytes + 512,
+			lacks: []string{"status 502", "<html>", "€€€€", "xxxx"},
 		},
 		{
 			name: "an installation token mint GitHub refused 403",
@@ -3506,6 +3510,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 				linked.Unminted = []string{"acme/tools"}
 				linked.MintStatus, linked.MintBody = http.StatusForbidden, `{"message":"This installation has been suspended"}`
 			},
+			lacks: []string{"status 403", "suspended"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -3530,8 +3535,10 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 			if got := recorded.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Errorf("the refusal carries Retry-After %q, want %q", got, row.retryAfter)
 			}
-			if row.longest > 0 && len(text) > row.longest {
-				t.Errorf("the refusal runs to %d bytes, want at most %d", len(text), row.longest)
+			for _, banned := range row.lacks {
+				if strings.Contains(text, banned) {
+					t.Errorf("the refusal reads %q, want none of GitHub's words %q", text, banned)
+				}
 			}
 			if stored := resultEventsOn(t, database, issue) - eventsBefore; stored != 0 {
 				t.Errorf("the refused result appended %d result.recorded events, want none", stored)
@@ -3548,7 +3555,7 @@ func TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {
 // GitHub proved the issue's own repository does not hold the commit
 // (TestALinkedReadThatDidNotAnswerRefusesTheRecordForNow): neither read showed any repository to
 // hold the commit, and acme/tools may hold it. So the record is 502 GITHUB_UNREADABLE naming
-// acme/tools, the commit and GitHub's message, and telling the caller to record the result
+// acme/tools and the commit, and telling the caller to record the result
 // again, and nothing is stored. Stored under acme/widgets, as a record whose every linked read
 // answered is, the result would sit at a commit no read showed any repository to hold.
 func TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow(t *testing.T) {

@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -89,6 +91,7 @@ type windowTestGitHub struct {
 	rulesETag            string
 	restRetry            bool
 	pulls                []map[string]any
+	pullsPerPage         int
 	direct               map[int]map[string]any
 	rest                 map[int]map[string]any
 	readers              map[string]bool
@@ -106,6 +109,9 @@ type windowTestGitHub struct {
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
 	readinessReviewNode  map[string]any
+	readinessClassic     bool
+	readinessClassicGone bool
+	classicBranchReads   int
 	approvalCheckRefused bool
 	refuseInternal       bool
 	nodeRefused          map[int]string
@@ -353,7 +359,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			}
 			cursor, _ := body.Variables["cursor"].(string)
 			start, _ := strconv.Atoi(cursor)
-			end := min(start+100, len(state.pulls))
+			end := min(start+cmp.Or(state.pullsPerPage, 100), len(state.pulls))
 			source := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
 				source[i] = pull
@@ -496,6 +502,19 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			map[string]any{"type": "code_scanning", "parameters": map[string]any{"code_scanning_tools": []any{map[string]any{"tool": "CodeQL"}}}},
 		})
 	})
+	fake.handle("GET /repos/{owner}/{repo}/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
+		state.mu.Lock()
+		state.classicBranchReads++
+		classic, gone := state.readinessClassic, state.readinessClassicGone
+		state.mu.Unlock()
+		if gone {
+			w.WriteHeader(http.StatusForbidden)
+			mustEncode(t, w, map[string]any{"message": "Resource not accessible by integration"})
+			return
+		}
+		mustEncode(t, w, map[string]any{"name": req.PathValue("branch"), "protected": true,
+			"protection": map[string]any{"enabled": classic, "required_status_checks": map[string]any{"enforcement_level": "off", "contexts": []any{}, "checks": []any{}}}})
+	})
 	fake.handle("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
 		key := fmt.Sprintf("%s/%s#%s", req.PathValue("owner"), req.PathValue("repo"), req.PathValue("number"))
@@ -551,12 +570,12 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
 	})
-	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+	options := []githubapp.Option{githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rateLedger {
 		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
 	}
 	if rateClock != nil {
-		options = append(options, githubapp.WithRateLimitClock(rateClock))
+		options = append(options, githubapptest.WithRateLimitClock(rateClock))
 	}
 	client := newAppClient(t, githubtest.Spec{
 		Handle: func(w http.ResponseWriter, req *http.Request) {

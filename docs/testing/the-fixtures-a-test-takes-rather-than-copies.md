@@ -31,7 +31,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Until` and `Context`, and Envoy's `UntilPolling` and `UntilChanged`, use the test binary's deadline less `Margin`.
   The daemon's `Until` and `Context` also end at their span when it comes first.
   A step that is only slow on a loaded machine fails nothing.
-  `packages/envoy`'s `HoldsOnChange` (`internal/testwait/legacy.go`) is `Holds` for a condition whose source signals each change: it asks again at each change and at its poll, and ends at its bound.
 
 - The daemon module's `Eventually` and `Until` hold a test whose fact never comes for their span, and waits that hold their spans one after another, or the run itself, can bring the test binary to `Margin` before its deadline (under `-timeout 30m`, about 29.5 minutes after it began).
   Every later `Eventually` or `Until` in that binary then begins past that moment, asks once and fails.
@@ -140,7 +139,8 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A build by another go command than before is a second build too.
   A caller that starts a process for each test can build the commands once and name them in `ENVOY_TEST_SHARED_BINARIES`, a list of `{name, dir, target, flags, env, unread, path}` with absolute paths.
   `env` is the whole environment of the caller's build as an object, and `unread` lists the variables whose value may differ because no build depends on it, such as `TMPDIR`.
-  The caller runs `go build -buildvcs=false -o <path> <flags> <target>` in `dir`, with `PWD` set to `dir` and with the `PATH` that its tests will have: `go test` puts `$GOROOT/bin` first, and only the go of the first directory counts as the same.
+  The caller runs `go build -o <path> <flags> <target>` in `dir`, with `PWD` set to `dir` and with the `PATH` that its tests will have: `go test` puts `$GOROOT/bin` first, and only the go of the first directory counts as the same.
+  `flags`, there and in the entry, are what `packages/envoy/scripts/nats-server-stamp.sh <linker flags>` prints, one flag to a line, and then the other flags of the command, so a program built without the NATS server's commit is never taken.
   A build that differs from the entry in anything else runs go.
   An entry without `flags` or `env` fails every build that reads the list, and a build named twice or a path that is no file fails that build.
   Nothing compares such a program with its sources, or with the files that the environment points to, such as the toolchain and the file of `go env -w`.

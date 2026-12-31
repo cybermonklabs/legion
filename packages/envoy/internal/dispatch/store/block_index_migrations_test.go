@@ -13,6 +13,7 @@ import (
 const (
 	beforeBlockGraph        = 120
 	lastBlockGrammarTrigger = 125
+	blockGrammarSeed        = 126
 )
 
 func documentBlockVersion(t *testing.T, store *Store, artifactID string) (*int, bool) {
@@ -207,9 +208,8 @@ func TestTheBlockGrammarSeedOwesOlderText(t *testing.T) {
 		t.Fatalf("age the raced comment: %v", err)
 	}
 
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
+	if err := store.MigrateThrough(ctx, blockGrammarSeed); err != nil {
+		t.Fatalf("migrate through %d: %v", blockGrammarSeed, err)
 	}
 
 	owed := assertOwedIn(t, store, "block_grammar_owed",

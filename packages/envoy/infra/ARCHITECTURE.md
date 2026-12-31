@@ -55,6 +55,10 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   With `roles` and `migrateStep`, every Deployment of the component waits for the migrate Job, so a migration that fails changes none of them.
   It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
+- `gcp:Dispatch.sourceCheck` and each clustered hub listener's `sourceCheck` are optional booleans, off by default.
+  Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
+  The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
+
 ## NATS authorization
 
 - The GCP hub assembly refuses static users whose rules admit a protected subject, a stream barrier or a flow-control subject.
@@ -101,6 +105,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - The [infrastructure release workflow](../../../.github/workflows/release-envoy-infra.yaml) publishes the plugin and command under `envoy-infra-v<version>`, which `provider/provider.go` uses to advertise Pulumi's download URL.
   The URL and archive names form the installation contract.
   The Envoy image also carries `envoy-infra` so a deployment's Kubernetes Jobs can use the image they already pin, including for `envoy-infra buckets create`.
+  A clustered hub's pods run it from that image as well, as the collector of the waiting-items metrics (`waitingmetrics/`).
   The image builds it in a workspace containing the Envoy and infrastructure modules, with the image's other binaries built from Envoy's module.
 
 - `aws-provider/` builds the corrected Pulumi AWS provider from pinned upstream sources.
