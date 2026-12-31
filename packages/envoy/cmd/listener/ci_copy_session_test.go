@@ -46,7 +46,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			rawSeq := storeCIBody(t, js, copied)
 			receipt := ciReceipt(t, input, rawSeq, testCopyEpoch(t, js))
 			receiptSeq := storeCIEnvelope(t, js, receipt)
-			refSeq := storeCIEnvelope(t, js, contracts.GitHubCICopyReference(copied, receipt))
+			refSeq := storeCIEnvelope(t, js, ciReference(t, copied, receipt, receiptSeq))
 			if expired {
 				testwait.Until(t, "the raw copy to age out", func() (error, bool) {
 					_, err := js.GetMsg("ENVOY_CI_COPIES", rawSeq, testnats.MaxWait(t))
@@ -161,15 +161,25 @@ func storeCIDelivery(t *testing.T, js natsgo.JetStreamContext, delivery string) 
 	copied, input := ciDelivery(t, delivery)
 	item := ciReceipt(t, input, storeCIBody(t, js, copied), testCopyEpoch(t, js))
 	receipt = storeCIEnvelope(t, js, item)
-	return copied, storeCIEnvelope(t, js, contracts.GitHubCICopyReference(copied, item)), receipt
+	return copied, storeCIEnvelope(t, js, ciReference(t, copied, item, receipt)), receipt
 }
 
-// expiryCIMail is the reference and the receipt of a copy whose stream is not there.
+// ciReference is the reference of copied that names receipt at place, and no place where place is 0.
+func ciReference(t *testing.T, copied, receipt contracts.Envelope, place uint64) contracts.Envelope {
+	t.Helper()
+	reference, err := contracts.GitHubCICopyReference(copied, receipt, place)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reference
+}
+
+// expiryCIMail is the reference and the receipt of a copy whose stream is not there. The reference names no place.
 func expiryCIMail(t *testing.T) (reference, receipt contracts.Envelope) {
 	t.Helper()
 	copied, input := ciDelivery(t, "d1")
 	receipt = ciReceipt(t, input, 1, 1)
-	return contracts.GitHubCICopyReference(copied, receipt), receipt
+	return ciReference(t, copied, receipt, 0), receipt
 }
 
 func requireCICopyWithoutBody(t *testing.T, sessionID string, got, copied contracts.Envelope) {
@@ -188,32 +198,39 @@ func requireCICopyWithoutBody(t *testing.T, sessionID string, got, copied contra
 func TestTheReceiptStandsForACICopyWhereTheSessionTakesBoth(t *testing.T) {
 	t.Parallel()
 	const streamID, reference = "stream", 7
-	requireOwed := func(t *testing.T, record session.KnownSession, want bool) {
+	requireOwed := func(t *testing.T, record session.KnownSession, place uint64, want bool) {
 		t.Helper()
 		reach, stored := expiryReachOf(record), bus.StoredMessage{Subject: ciCopyTopic, Sequence: reference}
-		if !reach.takes(streamID, stored) || reach.owes(streamID, stored, ciReceiptTopic) != want {
+		receipt := ciReceiptOf(ciCopyTopic, contracts.GitHubCIReceipt{ReceiptSequence: place}, reference)
+		if !reach.takes(streamID, stored) || reach.owes(streamID, stored, receipt) != want {
 			t.Errorf("a session that follows %q is owed the copy's reference: %t, want %t", record.Topics, !want, want)
 		}
 	}
 	for _, follow := range ciFollows {
 		t.Run(follow.name, func(t *testing.T) {
 			t.Parallel()
-			requireOwed(t, session.KnownSession{SessionID: "ses_ci", Topics: follow.topics}, !follow.receipt)
+			requireOwed(t, session.KnownSession{SessionID: "ses_ci", Topics: follow.topics}, reference-1, !follow.receipt)
 		})
 	}
 	for _, row := range []struct {
 		name  string
+		place uint64
 		after uint64
 		owed  bool
 	}{
-		{"a follow of the receipt that is older than it", reference - 2, false},
-		{"a follow of the receipt that is newer than it", reference - 1, true},
+		{"a follow of the receipt that is older than it", reference - 1, reference - 2, false},
+		{"a follow of the receipt that is newer than it", reference - 1, reference - 1, true},
+		{"a follow that is older than a receipt with other messages before the reference", reference - 4, reference - 5, false},
+		{"a follow that began between such a receipt and those messages", reference - 4, reference - 4, true},
+		{"a follow that began among those messages", reference - 4, reference - 2, true},
+		{"a follow that is older than the message before a reference which names no place", 0, reference - 2, false},
+		{"a follow that is newer than the message before a reference which names no place", 0, reference - 1, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			requireOwed(t, session.KnownSession{SessionID: "ses_ci", Topics: []string{ciCopyTopic, ciReceiptTopic}, Expiry: &session.KnownExpiry{
 				StreamID: streamID, Follows: []session.ExpiryFollow{{Topic: ciReceiptTopic, AfterSequence: row.after}},
-			}}, row.owed)
+			}}, row.place, row.owed)
 		})
 	}
 }
@@ -353,7 +370,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			reference := contracts.GitHubCICopyReference(delivery, receipt)
+			reference := ciReference(t, delivery, receipt, 0)
 			ref := store(reference)
 			if row.doubled != "" {
 				ref.Data = withKeyAfter(t, reference, "Topic", row.doubled)

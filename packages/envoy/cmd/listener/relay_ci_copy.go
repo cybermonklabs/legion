@@ -43,7 +43,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, stream
 		return msg, false, err
 	}
 	if !stored {
-		comes, err := m.receiptComes(call, run, streamID, contracts.GitHubCICopyReceiptSubject(canonical), msg.StreamSeq)
+		comes, err := m.receiptComes(call, run, streamID, ciReceiptOf(canonical, reference, msg.StreamSeq))
 		if comes || err != nil {
 			return msg, false, err
 		}
@@ -93,24 +93,23 @@ func (m *sessionRelays) storedCICopy(ctx context.Context, subject string, refere
 	return copied, stored, nil
 }
 
-// receiptStands reports whether the session is sent the receipt, on the subject receipt, that is stored before the CI
-// copy's reference at sequence, and so needs no copy without its body.
-func (m *sessionRelays) receiptStands(run *relayRun, streamID, receipt string, sequence uint64) bool {
-	if receipt == "" || !slices.ContainsFunc(run.filter, func(filter string) bool { return bus.SubjectContains(filter, receipt) }) {
+// receiptStands reports whether the session is sent receipt, the one of a CI copy, and so needs no copy without its body.
+func (m *sessionRelays) receiptStands(run *relayRun, streamID string, receipt bus.StoredMessage) bool {
+	if receipt.Subject == "" || !slices.ContainsFunc(run.filter, func(filter string) bool { return bus.SubjectContains(filter, receipt.Subject) }) {
 		return false
 	}
 	record, held := m.cfg.known.Get(run.sessionID)
-	return !held || expiryReachOf(record).receiptStands(streamID, receipt, sequence)
+	return !held || expiryReachOf(record).receiptStands(streamID, receipt)
 }
 
 // receiptComes is receiptStands for a copy whose body is gone. A follow that was added after run began is in the
 // consumer's filter and not yet in run's, so where only the session's record takes the receipt, the server is asked.
-func (m *sessionRelays) receiptComes(ctx context.Context, run *relayRun, streamID, receipt string, sequence uint64) (bool, error) {
-	if m.receiptStands(run, streamID, receipt, sequence) {
+func (m *sessionRelays) receiptComes(ctx context.Context, run *relayRun, streamID string, receipt bus.StoredMessage) (bool, error) {
+	if m.receiptStands(run, streamID, receipt) {
 		return true, nil
 	}
 	record, held := m.cfg.known.Get(run.sessionID)
-	if !held || !expiryReachOf(record).receiptStands(streamID, receipt, sequence) {
+	if !held || !expiryReachOf(record).receiptStands(streamID, receipt) {
 		return false, nil
 	}
 	info, err := m.delivery.consumers.Info(ctx, run.sessionID)
@@ -118,6 +117,6 @@ func (m *sessionRelays) receiptComes(ctx context.Context, run *relayRun, streamI
 		return false, fmt.Errorf("read what the session's consumer takes: %w", err)
 	}
 	return slices.ContainsFunc(append(info.Config.FilterSubjects, info.Config.FilterSubject), func(filter string) bool {
-		return bus.SubjectContains(filter, receipt)
+		return bus.SubjectContains(filter, receipt.Subject)
 	}), nil
 }

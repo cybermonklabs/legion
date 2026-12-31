@@ -160,14 +160,18 @@ func (o githubOptions) tellCIFollowers(ctx context.Context, w http.ResponseWrite
 		return true
 	}
 	// Once the copy's body is gone, a session that follows both is sent the receipt alone. So no reference may stand in the
-	// stream without its receipt.
-	if _, err = stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult)); err != nil {
+	// stream without its receipt. A delivery that GitHub sends again gets the place of its first receipt from the server.
+	place, err := stored.store.PublishStoredEachWithin(ctx, stored.receipt, bus.Stream, stored.receiptID, resultOnly(publishedResult))
+	if err != nil {
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.receipt.Topic})
 		return false
 	}
-	reference := contracts.GitHubCICopyReference(stored.delivery, stored.receipt)
-	if _, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult)); err != nil {
-		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, reference.Topic})
+	reference, err := contracts.GitHubCICopyReference(stored.delivery, stored.receipt, place)
+	if err == nil {
+		_, err = stored.store.PublishStoredEachWithin(ctx, reference, bus.Stream, stored.copyID, resultOnly(publishedResult))
+	}
+	if err != nil {
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, stored.delivery.Topic})
 		return false
 	}
 	return true

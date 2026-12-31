@@ -57,6 +57,8 @@ type GitHubCIReceipt struct {
 	RawStream    string                    `json:"raw_stream,omitempty"`
 	RawSequence  uint64                    `json:"raw_sequence"`
 	RawEpoch     int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
+	// ReceiptSequence is set in a copy's reference alone. It is where the notification stream holds the copy's receipt.
+	ReceiptSequence uint64 `json:"receipt_sequence,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
@@ -205,12 +207,24 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-func GitHubCICopyReference(copy, receipt Envelope) Envelope {
+// GitHubCICopyReference is what the notification stream holds for copy: the content of receipt, which the stream holds
+// at receiptSequence, and that place. A reference with a receiptSequence of 0 names no place.
+func GitHubCICopyReference(copy, receipt Envelope, receiptSequence uint64) (Envelope, error) {
+	var named GitHubCIReceipt
+	if err := json.Unmarshal([]byte(receipt.Payload), &named); err != nil {
+		return Envelope{}, fmt.Errorf("read the receipt of a GitHub CI copy: %w", err)
+	}
+	named.ReceiptSequence = receiptSequence
+	payload, err := json.Marshal(named)
+	if err != nil {
+		return Envelope{}, err
+	}
 	receipt.Topic = copy.Topic
 	receipt.EventID = copy.EventID
 	receipt.DedupeKey = copy.DedupeKey
 	receipt.PayloadSummary = "CI copy reference"
-	return receipt
+	receipt.Payload = string(payload)
+	return receipt, nil
 }
 
 func githubCICopySubjectParts(subject string) (owner, repo, delivery string, ok bool) {
@@ -231,8 +245,8 @@ func GitHubCICopyReferenceStreamSubject(subject string) string {
 }
 
 // GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
-// reference is on subject, stored right before that reference. subject has the repository's current
-// name, since no receipt is stored under a former one. A subject that is no copy's has none.
+// reference is on subject, stored before that reference. subject has the repository's current name,
+// since no receipt is stored under a former one. A subject that is no copy's has none.
 func GitHubCICopyReceiptSubject(subject string) string {
 	owner, repo, _, ok := githubCICopySubjectParts(subject)
 	if !ok {

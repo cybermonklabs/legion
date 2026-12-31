@@ -1844,6 +1844,53 @@ func TestAFollowOfTheReceiptStandsForACICopyOnlyFromItsPlace(t *testing.T) {
 	}
 }
 
+// A session whose follows of both begin once the receipt is stored is never sent that receipt. The webhook can store the
+// reference right after it, or in a second try, when GitHub sends a delivery again whose reference was refused.
+func TestAFollowThatBeginsBetweenAReceiptAndItsReferenceIsOwedTheReference(t *testing.T) {
+	t.Parallel()
+	both := []string{ciCopyTopic, ciReceiptTopic}
+	for _, row := range []struct{ again, expired bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
+		t.Run(fmt.Sprintf("in a second try: %t, the reference expired: %t", row.again, row.expired), func(t *testing.T) {
+			t.Parallel()
+			rig := expiryRigOn(t, expiryRelay(t))
+			js := rig.harness.client.JS()
+			addCICopies(t, js, 12*time.Hour)
+			copied, input := ciDelivery(t, "d1")
+			item := ciReceipt(t, input, storeCIBody(t, js, copied), testCopyEpoch(t, js))
+			storeReceipt := func() uint64 {
+				t.Helper()
+				place, err := rig.harness.client.PublishStoredEachWithin(testwait.Context(t), item, bus.Stream, "receipt-d1", nil)
+				if err != nil {
+					t.Fatalf("store the receipt: %v", err)
+				}
+				return place
+			}
+			place := storeReceipt()
+			rig.join(t, expirySession, both...)
+			beside := rig.storeBeside(t)
+			if row.again {
+				place = storeReceipt()
+			}
+			reference := storeCIEnvelope(t, js, ciReference(t, copied, item, place))
+			if reference != beside+1 {
+				t.Fatalf("UNKNOWN: the reference is at %d and the message before it at %d, want no second receipt", reference, beside)
+			}
+			dropCICopies(t, js)
+			if !row.expired {
+				rig.store(t, rig.inbox())
+				frames := rig.attach(t, answerDone).receive(t, 1)
+				requireSequences(t, frames, reference)
+				requireCICopyWithoutBody(t, rig.sessionID, frames[0].item, copied)
+				return
+			}
+			rig.pass(t, walkedAge)
+			rig.requireOwed(t, "after the walk", reference)
+			rig.ageOut(t, reference)
+			rig.requireLoss(t, "after the reference left the stream", expiryReturn{topics: both}, reference)
+		})
+	}
+}
+
 func TestAReceiptStandsForACICopyWhereTheConsumerSendsIt(t *testing.T) {
 	t.Parallel()
 	both := []string{ciCopyTopic, ciReceiptTopic}
@@ -1909,7 +1956,7 @@ func publishRenamedCIDelivery(t *testing.T, client *bus.Client, renames ghrename
 		return sequence
 	}
 	receipt = publish(item)
-	publish(contracts.GitHubCICopyReference(copied, item))
+	publish(ciReference(t, copied, item, receipt))
 	held, err := client.JS().GetLastMsg(bus.Stream, ciFormerCopy)
 	if err != nil {
 		t.Fatalf("read the reference under the repository's former name: %v", err)

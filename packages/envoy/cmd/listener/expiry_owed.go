@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,23 +33,30 @@ func expiryNeverTold(stored bus.StoredMessage, frame copyrules.StoredFrame, maxA
 	return frame.Refusal() != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge)
 }
 
-// expiryReceiptSubject is the subject of the receipt before frame where frame is the reference of a CI copy, and empty
-// for any other message. The reference is also stored under a repository's former name, and the receipt under its current
-// name alone.
-func (m *sessionRelays) expiryReceiptSubject(frame copyrules.StoredFrame) string {
+// expiryReceipt is the receipt before frame, by its subject and its place, where frame is the reference of a CI copy at
+// sequence, and empty for any other message.
+func (m *sessionRelays) expiryReceipt(frame copyrules.StoredFrame, sequence uint64) bus.StoredMessage {
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(frame.Subject())
 	if contracts.GitHubCICopyReferenceStreamSubject(canonical) == "" {
-		return ""
+		return bus.StoredMessage{}
 	}
 	envelope, err := roleframe.DecodeEnvelope(frame.Data())
 	if err != nil || envelope.Topic != frame.Subject() {
-		return ""
+		return bus.StoredMessage{}
 	}
 	envelope.Topic = canonical
-	if _, reference := contracts.DecodeGitHubCICopyReference(canonical, envelope); !reference {
-		return ""
+	reference, ok := contracts.DecodeGitHubCICopyReference(canonical, envelope)
+	if !ok {
+		return bus.StoredMessage{}
 	}
-	return contracts.GitHubCICopyReceiptSubject(canonical)
+	return ciReceiptOf(canonical, reference, sequence)
+}
+
+// ciReceiptOf is the receipt of the CI copy whose reference is on canonical at sequence. A reference of an older webhook
+// names no place, and its receipt counts as the message right before it. The reference is also stored under a
+// repository's former name, and the receipt under its current name, canonical's, alone.
+func ciReceiptOf(canonical string, reference contracts.GitHubCIReceipt, sequence uint64) bus.StoredMessage {
+	return bus.StoredMessage{Subject: contracts.GitHubCICopyReceiptSubject(canonical), Sequence: cmp.Or(reference.ReceiptSequence, sequence-1)}
 }
 
 func (m *sessionRelays) oldestOwed(ctx context.Context, sessionID, streamID string, from uint64) (uint64, error) {
@@ -87,7 +95,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if expiryCheckedSkips(c.next, frame, c.stream.MaxAge) {
 		return true, nil
 	}
-	receipt := m.expiryReceiptSubject(frame)
+	receipt := m.expiryReceipt(frame, c.next.Sequence)
 	recipients, err := m.expiryRecipients(c.walk.StreamID, c.next, frame)
 	if err != nil {
 		return false, err
@@ -284,16 +292,15 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, stored.Subject) })
 }
 
-// owes is takes, except for the reference of a CI copy whose receipt, on the subject receipt, stands for it.
-func (r expiryReach) owes(streamID string, stored bus.StoredMessage, receipt string) bool {
-	return r.takes(streamID, stored) && !r.receiptStands(streamID, receipt, stored.Sequence)
+// owes is takes, except for the reference of a CI copy whose receipt stands for it.
+func (r expiryReach) owes(streamID string, stored, receipt bus.StoredMessage) bool {
+	return r.takes(streamID, stored) && !r.receiptStands(streamID, receipt)
 }
 
-// receiptStands reports whether the session takes the receipt, on the subject receipt, that the stream holds right before
-// the CI copy's reference at sequence. A follow that is newer than the receipt does not count, since the walk would not
-// owe the session that receipt.
-func (r expiryReach) receiptStands(streamID, receipt string, sequence uint64) bool {
-	return receipt != "" && r.takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: sequence - 1})
+// receiptStands reports whether the session takes receipt, the one of a CI copy. A follow that is newer than the receipt
+// does not count, since the walk would not owe the session that receipt.
+func (r expiryReach) receiptStands(streamID string, receipt bus.StoredMessage) bool {
+	return receipt.Subject != "" && r.takes(streamID, receipt)
 }
 
 func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {

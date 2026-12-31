@@ -42,16 +42,18 @@ func addCopyStream(t *testing.T, js nats.JetStreamContext, maxAge time.Duration)
 	return info.Created.UnixMicro()
 }
 
-func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
-	t.Parallel()
+// refusingCopyRig posts one delivery, again and again, to a webhook whose NATS user may not publish on refused until
+// allow is called.
+func refusingCopyRig(t *testing.T, refused string, copyAge time.Duration) (rig *ciLaneRig, delivery string, post func() *httptest.ResponseRecorder, allow func()) {
+	t.Helper()
 	seed, public := testnats.User(t)
 	user := testnats.GrantedUser{Public: public, Grant: testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{copyRetryReceiptTopic}},
+		Publish:   testnats.GrantRules{Allow: []string{">"}, Deny: []string{refused}},
 		Subscribe: testnats.GrantRules{Allow: []string{">"}},
 	}}
 	server := testnats.StartGranted(t, user)
-	rig := newCILaneRigOn(t, server.AdminURL, nil)
-	epoch := addCopyStream(t, rig.js, time.Second)
+	rig = newCILaneRigOn(t, server.AdminURL, nil)
+	epoch := addCopyStream(t, rig.js, copyAge)
 	client, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +62,43 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
 		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, copyEpochRead(&epoch)), WithCISessionFollowers(alwaysFollowCI))
 	body, delivery := recordedJob(t, "completed"), uuid.NewString()
-	post := func() *httptest.ResponseRecorder { return serveSigned(handler, "workflow_job", delivery, body, "", "") }
+	return rig, delivery, func() *httptest.ResponseRecorder { return serveSigned(handler, "workflow_job", delivery, body, "", "") }, func() {
+		t.Helper()
+		user.Grant.Publish.Deny = nil
+		server.Regrant(t, user)
+	}
+}
+
+func TestCICopyReferenceNamesTheFirstReceiptAfterARefusedTry(t *testing.T) {
+	t.Parallel()
+	rig, _, post, allow := refusingCopyRig(t, copyRetryReferenceTopic, 12*time.Hour)
+	if result := post(); result.Code != http.StatusServiceUnavailable {
+		t.Fatalf("reference refusal answered HTTP %d, want 503: %s", result.Code, result.Body.String())
+	}
+	const besideTopic = "notifications.github.scrubbed-login-2.Hello-World.issue.1"
+	if _, err := rig.js.Publish(besideTopic, []byte("{}")); err != nil {
+		t.Fatalf("store another message before the second try: %v", err)
+	}
+	allow()
+	for range 2 {
+		if result := post(); result.Code != http.StatusOK {
+			t.Fatalf("retry answered HTTP %d, want 200: %s", result.Code, result.Body.String())
+		}
+	}
+	if got, want := rig.notificationSubjects(t), []string{copyRetryReceiptTopic, besideTopic, copyRetryReferenceTopic}; !slices.Equal(got, want) {
+		t.Fatalf("the notification stream holds %q, want %q", got, want)
+	}
+	got := rig.notificationMessages(t)
+	receipt, reference := got[0], got[2]
+	named, ok := contracts.DecodeGitHubCICopyReference(reference.Subject, envelopeOf(t, reference))
+	if !ok || named.ReceiptSequence != receipt.Sequence {
+		t.Fatalf("the reference at %d is read as one: %t, and names its receipt at %d, want %d", reference.Sequence, ok, named.ReceiptSequence, receipt.Sequence)
+	}
+}
+
+func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
+	t.Parallel()
+	rig, delivery, post, allow := refusingCopyRig(t, copyRetryReceiptTopic, time.Second)
 	if result := post(); result.Code != http.StatusServiceUnavailable {
 		t.Fatalf("receipt refusal answered HTTP %d, want 503: %s", result.Code, result.Body.String())
 	}
@@ -82,8 +120,7 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	if age := time.Since(raw.Time); age < time.Second {
 		t.Fatalf("raw copy expired at age %s; MaxAge is measured from broker store time", age)
 	}
-	user.Grant.Publish.Deny = nil
-	server.Regrant(t, user)
+	allow()
 	for range 2 {
 		if result := post(); result.Code != http.StatusOK {
 			t.Fatalf("retry answered HTTP %d, want 200: %s", result.Code, result.Body.String())

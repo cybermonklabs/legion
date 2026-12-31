@@ -158,7 +158,10 @@ func (c *cluster) ciCopyReference(t testing.TB, l *launch, s *started) ([]string
 	if err != nil {
 		t.Fatal(err)
 	}
-	reference := contracts.GitHubCICopyReference(copied, receipt)
+	reference, err := contracts.GitHubCICopyReference(copied, receipt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	conn := c.connect(t, 0)
 	if !testwait.Holds(eventSettle, eventPoll, func() bool { return c.follows(t, conn, session, reference.Topic) }) {
 		return steps, fmt.Errorf("no durable of the session followed %s within %s", reference.Topic, eventSettle)
