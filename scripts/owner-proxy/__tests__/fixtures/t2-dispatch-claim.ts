@@ -7,7 +7,12 @@ import { createDispatchKindSources } from "../../../../skills/owner-proxy/script
 import type { DispatchRead } from "../../../../skills/owner-proxy/scripts/kinds/dispatch/transport.ts";
 import type { WorkItem } from "../../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
-import { newEntry, type ProxyEntry } from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
+import {
+  newEntry,
+  type ProxyEntry,
+  renderEntry,
+} from "../../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { insertInDay } from "../../../../skills/owner-proxy/scripts/lib/entry-format.ts";
 import {
   deliverFailure,
   type ProxyFailure,
@@ -99,16 +104,13 @@ await writeFile(
   })
 );
 const config = loadConfig(configPath);
-const ledger = openLedger(ledgerPath);
-await ledger.append(
-  newEntry({
-    type: "start",
-    kind: "proxy",
-    at: transient ? firstFreeAt : arrived,
-    actor,
-    session: actor,
-  })
-);
+const start = newEntry({
+  type: "start",
+  kind: "proxy",
+  at: transient ? firstFreeAt : arrived,
+  actor,
+  session: actor,
+});
 const previous = {
   kind,
   item,
@@ -122,15 +124,19 @@ const previous = {
   actor,
   session: actor,
 };
-await ledger.append(newEntry({ ...previous, type: "found", state: "waiting" }));
-const previousVerdict = await ledger.append(
-  newEntry({
-    ...previous,
-    type: "verdict",
-    verdict: "cannot_judge",
-    cannot_judge_reason: "Earlier request",
-  })
+const previousFound = newEntry({ ...previous, type: "found", state: "waiting" });
+const previousVerdict = newEntry({
+  ...previous,
+  type: "verdict",
+  verdict: "cannot_judge",
+  cannot_judge_reason: "Earlier request",
+});
+const history = [start, previousFound, previousVerdict].reduce(
+  (markdown, entry) =>
+    insertInDay(markdown, (entry.arrived ?? entry.at).slice(0, 10), entry.kind, renderEntry(entry)),
+  ""
 );
+await writeFile(ledgerPath, history);
 const readRecords = () => openLedger(ledgerPath).readDays();
 const projections: (string | null)[] = [];
 const askCuts: (string | null)[] = [];

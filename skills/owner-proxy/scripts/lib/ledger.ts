@@ -12,7 +12,7 @@ import { datedSection, markdownLines, readMarkedEntries } from "./entry-format.t
 import { DispatchLedgerCreateUnknown } from "./ledger-day-create.ts";
 import { type DispatchLedgerDeps, dispatchBackend } from "./ledger-dispatch.ts";
 import { fileBackend } from "./ledger-file.ts";
-import { latestForItem, ordered, sameItem } from "./ledger-order.ts";
+import { latestForItem, matchesBoundContinuation, ordered, sameItem } from "./ledger-order.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export type { DispatchLedgerDeps };
@@ -128,7 +128,10 @@ export function createLedger(backend: LedgerBackend): Ledger {
         }
         if (options?.ifLatest !== undefined) {
           const latest = latestForItem(records, entry);
-          if ((latest?.id ?? null) !== options.ifLatest)
+          if (
+            (latest?.id ?? null) !== options.ifLatest ||
+            (latest && !matchesBoundContinuation(latest, entry))
+          )
             throw new LedgerConflictError(`Ledger claim conflict for ${entry.item}`);
         }
         let result: InsertResult;

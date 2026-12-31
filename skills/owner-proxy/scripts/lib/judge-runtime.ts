@@ -48,7 +48,8 @@ export async function startJudge(
   input: unknown,
   config: ProxyConfig,
   preparePackets?: PrepareJudgePackets,
-  ledgerOverride?: string
+  ledgerOverride?: string,
+  started?: string
 ): Promise<RunningJudge> {
   const work = readWork(input);
   const standalone = work.entry_id === null;
@@ -93,7 +94,7 @@ export async function startJudge(
     standalone,
     ledger: ref,
     ...(ledgerOverride !== undefined ? { standaloneLedgerBase: ledgerRef(config.ledger) } : {}),
-    started: new Date().toISOString(),
+    started: started ?? new Date().toISOString(),
   };
   const prepare = async () => {
     job.work.packetDir ??= await preparePackets?.();

@@ -6,13 +6,18 @@ import { planDelivery } from "./failure-report-plan.ts";
 import { asObject } from "./json.ts";
 import { REPORT_ISSUE, reportFilePath } from "./report-destination.ts";
 import { isReportDocument, type ReportDocument } from "./report-document.ts";
-import { planReportDocument } from "./report-document-markdown.ts";
+import {
+  documentItemStarts,
+  type NoticeSection,
+  planReportDocument,
+} from "./report-document-markdown.ts";
 
 const maxItems = 50;
 const maxUnits = 32_000;
 const maxDocumentBytes = 1_048_576;
 const itemLimits = new AsyncLocalStorage<number>();
 const documentByteLimits = new AsyncLocalStorage<number>();
+const documentItemLimits = new AsyncLocalStorage<number>();
 
 export function withReportNoticeItemLimit<T>(limit: number, run: () => T): T {
   return itemLimits.run(Math.min(limit, maxItems), run);
@@ -20,6 +25,12 @@ export function withReportNoticeItemLimit<T>(limit: number, run: () => T): T {
 
 export function withReportDocumentByteLimit<T>(limit: number, run: () => T): T {
   return documentByteLimits.run(Math.min(limit, maxDocumentBytes), run);
+}
+
+export function withReportDocumentItemLimit<T>(limit: number, run: () => T): T {
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    throw new Error("The report document item limit must be a positive integer");
+  return documentItemLimits.run(limit, run);
 }
 
 export interface Occurrence {
@@ -116,25 +127,38 @@ function noticeFailure(
   occurrences: readonly Occurrence[],
   summary: boolean,
   closure: boolean
-): ProxyFailure {
+): { proposed: ProxyFailure; sections?: readonly NoticeSection[] } {
   const first = occurrences[0];
   if (!first) throw new Error("An R13 issue notice requires at least one failure");
   const failures = occurrences.map(({ failure }) => failure);
   const members = occurrences.map(({ id }) => id);
   if (failures.length === 1 && !summary && (!closure || first.failure.type === "source_recovered"))
-    return { ...first.failure, batchMembers: members };
-  const description = failures
-    .map((failure) => `${describeFailure(failure)}\n\n${failure.message}`)
-    .join("\n\n");
+    return { proposed: { ...first.failure, batchMembers: members } };
+  const sections: NoticeSection[] = [];
+  if (closure && !summary) sections.push({ text: "The source recovered and found these items." });
+  const byItem = new Map<string, NoticeSection>();
+  for (const failure of failures) {
+    const previous = failure.item ? byItem.get(failure.item) : undefined;
+    if (previous) {
+      previous.text += `\n\n${describeFailure({ ...failure, item: undefined })}\n\n${failure.message}`;
+      continue;
+    }
+    const section = {
+      item: failure.item,
+      text: `${describeFailure(failure)}\n\n${failure.message}`,
+    };
+    sections.push(section);
+    if (failure.item) byItem.set(failure.item, section);
+  }
   return {
-    type: summary ? "failure_summary" : closure ? "source_recovered" : first.failure.type,
-    at: first.failure.at,
-    kind: summary ? undefined : first.failure.kind,
-    message:
-      closure && !summary
-        ? `The source recovered and found these items.\n\n${description}`
-        : description,
-    batchMembers: members,
+    sections,
+    proposed: {
+      type: summary ? "failure_summary" : closure ? "source_recovered" : first.failure.type,
+      at: first.failure.at,
+      kind: summary ? undefined : first.failure.kind,
+      message: sections.map(({ text }) => text).join("\n\n"),
+      batchMembers: members,
+    },
   };
 }
 
@@ -147,7 +171,7 @@ export function planNotice(
   closureMembers: string[]
 ): Notice {
   const closure = closureMembers.length === group.length;
-  const proposed = noticeFailure(group, summary, closure);
+  const { proposed, sections } = noticeFailure(group, summary, closure);
   const file = reportFilePath(destination);
   const failure = {
     ...proposed,
@@ -170,10 +194,10 @@ export function planNotice(
     ...(closureMembers.length && { closureMembers }),
   };
   const limit = itemLimits.getStore() ?? maxItems;
-  if (group.length <= limit && original.units <= maxUnits) return base;
+  const items = new Set(group.map(({ failure }) => failure.item).filter(Boolean)).size;
+  if (items <= limit && original.units <= maxUnits) return base;
 
   const causes = new Set(group.map(({ cause }) => cause)).size;
-  const items = new Set(group.map(({ failure }) => failure.item).filter(Boolean)).size;
   const count = `${causes} cause${causes === 1 ? "" : "s"}, ${items} item${items === 1 ? "" : "s"}.`;
   let fullList: string | ReportDocument;
   let link: string;
@@ -181,22 +205,31 @@ export function planNotice(
     fullList = failure.item ? `${describeFailure(failure)}\n\n${original.body}` : original.body;
     link = `${pathToFileURL(file)}#${key}`;
   } else {
+    const text =
+      !sections && failure.item
+        ? `${describeFailure(failure)}\n\n${failure.message}`
+        : original.body;
     fullList = planReportDocument(
       destination,
       key,
       count,
-      normalizeDispatchCommentBody(original.body),
+      normalizeDispatchCommentBody(text),
       maxUnits,
-      documentByteLimits.getStore() ?? maxDocumentBytes
+      documentByteLimits.getStore() ?? maxDocumentBytes,
+      documentItemStarts(failure, sections),
+      documentItemLimits.getStore()
     );
     link = `${destination}/artifact/${fullList.slug}@v1`;
   }
 
   const preview = { ...failure, item: undefined, message: `${count}\n\nFull list: ${link}` };
-  for (const { failure: member } of group.slice(0, limit)) {
+  const listedItems = new Set<string>();
+  for (const { failure: member } of group) {
+    if (member.item && !listedItems.has(member.item) && listedItems.size >= limit) continue;
     const message = `${preview.message}\n\n${describeFailure(member)}`;
     if (render({ ...preview, message }).units > maxUnits) break;
     preview.message = message;
+    if (member.item) listedItems.add(member.item);
   }
   return { ...base, failure: preview, body: render(preview).body, fullList };
 }

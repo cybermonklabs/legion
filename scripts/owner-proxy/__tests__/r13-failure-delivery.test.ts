@@ -587,9 +587,11 @@ test("R13 links a complete bounded Dispatch list from its one comment", async ()
       const commentPost = sent.indexOf(comment);
 
       const seen = new Set<string>();
-      let slug: string | undefined = entry;
+      const pending = [entry];
       let diagnostic = "";
-      while (slug) {
+      while (pending.length) {
+        const slug = pending.shift();
+        if (!slug) throw new Error("Expected a linked document slug");
         expect(seen.has(slug)).toBe(false);
         seen.add(slug);
         const artifact = await fetch(`${rig.origin}${artifactPath}/${slug}`);
@@ -620,13 +622,11 @@ test("R13 links a complete bounded Dispatch list from its one comment", async ()
             return "";
           }
         );
-        const next = [
-          ...outside.matchAll(
-            /^\[Part \d+\]\(dispatch:\/\/REPORTS-8\/artifact\/([a-z0-9-]+)@v1\)$/gm
-          ),
-        ];
-        expect(next.length).toBeLessThanOrEqual(1);
-        slug = next[0]?.[1];
+        for (const match of outside.matchAll(
+          /^\[(?:Part \d+ \(\d+ items?\)|More parts)\]\(dispatch:\/\/REPORTS-8\/artifact\/([a-z0-9-]+)@v1\)$/gm
+        )) {
+          if (match[1]) pending.push(match[1]);
+        }
       }
       expect(seen.size).toBeGreaterThan(2);
       const documents = sent.filter(

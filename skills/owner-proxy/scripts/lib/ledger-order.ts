@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ProxyEntry } from "./entry.ts";
 import { compareDispatchRequests, requestMicros } from "./judge-request.ts";
+import { sameRequestInstance } from "./request-binding.ts";
 
 function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
   return a.item === b.item && a.kind === b.kind && isDeepStrictEqual(a.revision, b.revision);
@@ -36,6 +37,12 @@ function latestForItem(records: readonly ProxyEntry[], entry: ProxyEntry): Proxy
     if (!latest || compareDispatchRequests(row, latest) >= 0) latest = row;
   }
   return latest;
+}
+
+export function matchesBoundContinuation(latest: ProxyEntry, entry: ProxyEntry): boolean {
+  const bound = latest.revision_arrived !== undefined || latest.request_seq !== undefined;
+  const continuing = ["retry", "cancelled", "verdict_before", "verdict"].includes(entry.type);
+  return !bound || !continuing || sameRequestInstance(latest, entry);
 }
 
 export { latestForItem, ordered, sameItem };

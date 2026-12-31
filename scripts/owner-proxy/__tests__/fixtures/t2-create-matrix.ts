@@ -315,6 +315,9 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     expect(server.errors).toEqual([]);
     const stoppedReports = stopped.records.filter(({ type }) => type === "report");
     const [observation, delivery] = stoppedReports;
+    const committedWithoutReceipt = comment && fault === "malformed";
+    const commitFailureType = "dispatch_committed_unattributed";
+    const commitTarget = `dispatch://PROBE-1 for ${failure.item}`;
     if (comment) {
       expect(observation).toMatchObject({
         state: "observed",
@@ -325,8 +328,8 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
         failure_key: failure.key,
         message: failure.message,
         report_notice_key: post?.key,
-        report_occurrence: expect.any(String),
       });
+      expect(typeof observation?.report_occurrence).toBe("string");
       expect(observation?.owner_receipt).toBeUndefined();
     }
     if (!comment) {
@@ -355,6 +358,7 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
         failure_item: failure.item,
       });
       expect(delivery?.owner_receipt).toBeUndefined();
+      if (committedWithoutReceipt) expect(delivery?.state).toBe("unknown");
       expect(historyReads).toBe(1);
     } else {
       expect(stopped.result).toBeUndefined();
@@ -369,10 +373,34 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
           delivery_key: observation?.report_occurrence,
           failure: { ...failure, at, session: owner },
         },
+        ...(committedWithoutReceipt
+          ? [
+              {
+                type: "report",
+                kind: "proxy",
+                state: "committed_unattributed",
+                failure_type: commitFailureType,
+                failure_key: post?.key,
+                failure_item: failure.item,
+                write_operation: "failure_comment",
+              },
+              {
+                type: "report",
+                destination: "dispatch://PROBE-1",
+                failure: { type: commitFailureType, item: commitTarget },
+              },
+            ]
+          : []),
       ]);
+      if (committedWithoutReceipt) {
+        expect(typeof (stopped.journal[2] as { delivery_key?: unknown })?.delivery_key).toBe(
+          "string"
+        );
+      }
     }
 
     recovering = true;
+    if (committedWithoutReceipt) visible = true;
     const resumed = await wake(true);
     expect(typeof resumed.result?.wake).toBe("string");
     expect(resumed.result).toMatchObject({
@@ -382,17 +410,35 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
     expect(resumed.reads).toEqual(["empty waiting"]);
     expect(unexpected).toEqual([]);
     expect(server.errors).toEqual([]);
-    expect(commits).toEqual([
-      { id: fault === "503" ? "receipt-2" : "receipt-1", body: post?.body },
-    ]);
+    const expectedOriginal = { id: fault === "503" ? "receipt-2" : "receipt-1", body: post?.body };
     const visibleDay = !comment && fault === "at deadline";
-    expect(posts).toEqual(visibleDay ? [post] : [post, post]);
+    if (committedWithoutReceipt) {
+      const [, notice] = posts;
+      expect(posts).toHaveLength(2);
+      expect(posts.filter(({ key }) => key === post?.key)).toEqual([post]);
+      expect(notice?.key).toMatch(/^owner-proxy:[a-f0-9]{64}$/);
+      expect(notice?.typed).toBe(true);
+      expect(notice?.body.actor).toEqual({ kind: "session", id: replacement });
+      expect(notice?.body.body).toContain(`Dispatch committed the create for ${commitTarget}`);
+      expect(notice?.body.body).toContain(`<!-- owner-proxy-report:${notice?.key} -->`);
+      expect(commits).toEqual([expectedOriginal, { id: "receipt-2", body: notice?.body }]);
+      expect(historyReads).toBe(2);
+    } else {
+      expect(commits).toEqual([expectedOriginal]);
+      expect(posts).toEqual(visibleDay ? [post] : [post, post]);
+    }
     if (comment) {
-      expect(historyReads).toBe(fault === "at deadline" ? 0 : 1);
-      expect(resumed.journal).toEqual(stopped.journal);
+      if (!committedWithoutReceipt) {
+        expect(historyReads).toBe(fault === "at deadline" ? 0 : 1);
+        expect(resumed.journal).toEqual(stopped.journal);
+        expect(resumed.result?.reports).toEqual([]);
+      } else {
+        expect(resumed.journal.slice(0, stopped.journal.length)).toEqual(stopped.journal);
+      }
       expect(resumed.pending).toEqual([]);
-      expect(resumed.result?.reports).toEqual([]);
-      const reports = resumed.records.filter(({ type }) => type === "report");
+      const reports = resumed.records.filter(
+        ({ type, failure_type }) => type === "report" && failure_type === failure.type
+      );
       expect(reports).toHaveLength(stoppedReports.length + 1);
       expect(reports.slice(0, -1)).toEqual(stoppedReports);
       expect(reports.at(-1)).toMatchObject({
@@ -409,6 +455,14 @@ export async function assertCreateFault(operation: MatrixCreate, fault: MatrixFa
         owner_receipt: commits[0]?.id,
         delivery_pending: [],
       });
+      if (committedWithoutReceipt) {
+        const after = await wake(true);
+        expect(after.pending).toEqual([]);
+        expect(posts).toHaveLength(2);
+        expect(commits).toHaveLength(2);
+        expect(historyReads).toBe(2);
+        expect(after.journal).toEqual(resumed.journal);
+      }
     } else {
       expect(edits).toBe(1);
       expect(docs.version("PROBE", daySlug)).toBe(2);

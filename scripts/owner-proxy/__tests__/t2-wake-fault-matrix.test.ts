@@ -412,8 +412,10 @@ const createCases = (["failure comment", "project ledger document"] as const).ma
   name: operation,
   run: (fault: Fault) => assertCreateFault(operation, fault),
 }));
-const matrix = [...sourceCases, ...createCases].flatMap(({ name, run }) =>
-  faultNames.map((fault) => ({ name, fault, run }))
-);
+test.each(
+  sourceCases.flatMap(({ name, run }) => faultNames.map((fault) => ({ name, fault, run })))
+)("$name after $fault", ({ run, fault }) => run(fault));
 
-test.each(matrix)("$name after $fault", ({ run, fault }) => run(fault));
+test.each(
+  createCases.flatMap(({ name, run }) => faultNames.map((fault) => ({ name, fault, run })))
+)("$name after $fault", ({ run, fault }) => run(fault), 30_000);

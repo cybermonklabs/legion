@@ -15,6 +15,10 @@ export function reportDeliveryTo(
   if (REPORT_ISSUE.test(destination)) return { ...content, channel: "comment", issue: destination };
 }
 
+export function failureReportHeading({ type, at }: Pick<ProxyFailure, "type" | "at">): string {
+  return `Owner proxy reported ${type} at ${at}.`;
+}
+
 export function planDelivery(
   config: ReportConfig,
   failure: ProxyFailure,
@@ -57,7 +61,7 @@ export function planDelivery(
     body:
       previous?.deliveryBody ??
       normalizeDispatchCommentBody(
-        `Owner proxy reported ${failure.type} at ${failure.at}.\n\n${failure.message}${location ? `\n\n${location}` : ""}`
+        `${failureReportHeading(failure)}\n\n${failure.message}${location ? `\n\n${location}` : ""}`
       ),
     ...(notice && { notice }),
   });
