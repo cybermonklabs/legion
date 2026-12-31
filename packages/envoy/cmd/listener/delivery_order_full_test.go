@@ -30,6 +30,10 @@ func orderSplits() []orderSplit {
 			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes,
 			TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbePartTwoAsTheOracleDoes,
 		}, changedClient(probeLayouts(), orderWithheldAnswers[:1], 2), 286_300},
+		{[]func(*testing.T){
+			TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes,
+			TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes,
+		}, recordsLimitScope(3), 152_000},
 	}
 }
 

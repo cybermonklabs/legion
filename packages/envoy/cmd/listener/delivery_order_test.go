@@ -1578,21 +1578,36 @@ func TestTheRelayCountsEveryOrderOfTheRelaysOwnAcknowledgementsAsTheOracleDoes(t
 	checkOrderScope(t, late, lateFloor)
 }
 
+func recordsLimitScope(extras int) orderScope {
+	return orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: extras, breaks: 1,
+		features: orderAckingOutOfBand | orderBounding, withholdings: orderWithheldAnswers[:1], roles: []bool{true}, receiptSteps: true,
+		forgets: []orderEventKind{orderRestartAtFloor}}
+}
+
+const recordsLimitCutFloor = 43_000
+
 // Answers to and copies of an acknowledged message that left the record at its limit must match the
 // oracle.
 func TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitAsTheOracleDoes(t *testing.T) {
 	t.Parallel()
-	scope := orderScope{copies: 2, chosen: [][]orderCopy{{{frame: 0}, {frame: 1}}}, plain: true, extras: 3, breaks: 1,
-		features: orderAckingOutOfBand | orderBounding, withholdings: orderWithheldAnswers[:1], roles: []bool{true}, receiptSteps: true,
-		forgets: []orderEventKind{orderRestartAtFloor}}
-	floor := 152_000
 	if raceEnabled || testing.Short() {
-		evicted := scope
+		evicted := recordsLimitScope(3)
 		evicted.onlyEvicted = true
 		checkOrderScope(t, evicted, 2_500)
-		scope.extras, floor = 2, 43_000
 	}
-	checkOrderScope(t, scope, floor)
+	if testing.Short() {
+		checkOrderScope(t, recordsLimitScope(2), recordsLimitCutFloor)
+		return
+	}
+	checkOrderPart(t)
+}
+
+func TestTheRelayCountsEveryOrderOfItsOwnAcknowledgementsAtTheRecordsLimitPartTwoAsTheOracleDoes(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the original case checks the complete short scope")
+	}
+	t.Parallel()
+	checkOrderPart(t)
 }
 
 // Two whole copies must match the oracle through client replacement, reconnect, sweep and close.
