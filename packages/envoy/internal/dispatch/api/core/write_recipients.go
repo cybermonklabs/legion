@@ -269,15 +269,39 @@ func (s *Server) subjectInterests(envoy func() context.Context, selected []model
 	return answered
 }
 
+const writeEventProjects = `select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')` + eventFrom + ` where e.id = any($1)`
+
+func (s *Server) seenWriteEvents(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 || !ViewerHidesRows(ctx) {
+		return ids, nil
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, writeEventProjects, ids)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	var project string
+	sees, seen := ProjectSeen(ctx), make(map[int64]bool, len(ids))
+	if _, err := pgx.ForEachRow(rows, []any{&id, &project}, func() error {
+		seen[id] = sees(project)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(ids), func(id int64) bool { return !seen[id] }), nil
+}
+
 func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteRecipients {
-	hides := ViewerHidesRows(ctx)
 	answer := &model.WriteRecipients{Known: true, Items: []model.WriteRecipient{}, EventIDs: []int64{}}
-	if !hides && ids != nil {
-		answer.EventIDs = ids
+	ids, err := s.seenWriteEvents(ctx, ids)
+	if err != nil {
+		slog.Warn("dispatch: read which of a write's events its caller sees", "error", err)
+		answer.Known = false
 	}
 	if len(ids) == 0 {
 		return answer
 	}
+	answer.EventIDs = ids
 	if s.Deps.ResolveWriteDestinations == nil {
 		answer.Known = false
 		return answer
@@ -287,13 +311,6 @@ func (s *Server) WriteRecipients(ctx context.Context, ids []int64) *model.WriteR
 	selected, err := s.Deps.ResolveWriteDestinations(ctx, envoy, ids)
 	if err != nil {
 		slog.Warn("dispatch: read whom a write's events reach", "events", ids, "error", err)
-	}
-	if hides {
-		sees := ProjectSeen(ctx)
-		selected = slices.DeleteFunc(selected, func(event model.WriteEventDestinations) bool { return !sees(event.Event.Project) })
-		for _, event := range selected {
-			answer.EventIDs = append(answer.EventIDs, event.Event.ID)
-		}
 	}
 	subscribed := s.subjectInterests(envoy, selected)
 	viewer, limited := RestrictedPersonViewer(ctx)
