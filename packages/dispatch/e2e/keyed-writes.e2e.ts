@@ -468,6 +468,8 @@ test("an answer whose request reached Dispatch before a reload says it may have 
 });
 
 for (const way of ["its Retry", "a reload"] as const) {
+  // SLOW(>=2s): an issue page load with its document, a second one in the reload's row, and between
+  // them a real edit of the document, which Dispatch must have saved before the review goes again.
   test(`an Approve that never reached Dispatch, sent again by ${way} once a newer version was saved, approves nothing and names the version to read`, async ({
     browser,
   }) => {
