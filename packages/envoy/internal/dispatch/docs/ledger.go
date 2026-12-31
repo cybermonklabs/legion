@@ -49,6 +49,7 @@ type Ledger struct {
 	ownerTakes      []roomowner.Held
 	readBacks       map[string]pmdoc.WrittenReadBack
 	wholeTexts      map[string]wholeText
+	uploads         []uploadOrphans
 	owedSettlements []string
 	announced       []ledgerAnnouncement
 	signals         []roombus.Signal
@@ -294,7 +295,8 @@ type PendingAnchor struct {
 	Kind   MarkKind
 	Anchor model.Anchor
 	Open   bool
-	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.Anchor) (model.Event, error), error)
+	Writes RefreshWrites
+	Event  func(ctx context.Context, tx pgx.Tx) (func(refreshed model.AnchorRefresh) (model.Event, error), error)
 }
 
 func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
@@ -311,14 +313,26 @@ func (l *Ledger) RegisterPendingAnchor(row PendingAnchor) {
 	l.anchors[artifactID] = append(l.anchors[artifactID], &row)
 }
 
+func (l *Ledger) RefreshedAnchor(artifactID, id string) (model.Anchor, bool) {
+	for _, registered := range l.anchors[artifactID] {
+		if registered.ID == id {
+			return registered.Anchor, true
+		}
+	}
+	return model.Anchor{}, false
+}
+
 func pendingAnchorsOf(ctx context.Context, artifactID string) []*PendingAnchor {
 	ledger := ledgerFrom(ctx)
 	if ledger == nil || ledger.writes.Sealed() {
 		return nil
 	}
-	pending := slices.Clone(ledger.anchors[artifactID])
-	for _, ask := range ledger.Asks.Anchors(artifactID) {
-		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: true})
+	unsent := ledger.Asks.Anchors(artifactID)
+	pending := slices.DeleteFunc(slices.Clone(ledger.anchors[artifactID]), func(row *PendingAnchor) bool {
+		return slices.ContainsFunc(unsent, func(ask asks.UnsentAnchor) bool { return ask.ID == row.ID })
+	})
+	for _, ask := range unsent {
+		pending = append(pending, &PendingAnchor{ID: ask.ID, Kind: MarkAsk, Anchor: ask.Anchor, Open: ask.Open})
 	}
 	return pending
 }
@@ -722,6 +736,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.publishSignals()
 	l.flushes = nil
 	l.creditRooms()
+	l.logUploads()
 	for _, prepared := range l.closing {
 		prepared.settlement.reconciliation.logCopiedBlocks(l.service.logger, prepared.settlement.room)
 	}
@@ -832,6 +847,7 @@ func (l *Ledger) release() {
 	l.flushes = nil
 	l.readBacks = nil
 	l.wholeTexts = nil
+	l.uploads = nil
 	l.latest = nil
 	l.blockIndexes = nil
 	l.referenced = nil
@@ -1100,6 +1116,27 @@ func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
 		return 0
 	}
 	return written.schemaVersion
+}
+
+type uploadOrphans struct {
+	artifactID string
+	orphans    int
+}
+
+func (l *Ledger) uploaded(artifactID string, orphans int) {
+	if l == nil {
+		return
+	}
+	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
+}
+
+func (l *Ledger) logUploads() {
+	uploads := l.uploads
+	l.uploads = nil
+	for _, upload := range uploads {
+		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided",
+			"artifact", upload.artifactID, "orphans", upload.orphans)
+	}
 }
 
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {
