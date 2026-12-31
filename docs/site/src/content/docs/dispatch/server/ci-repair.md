@@ -98,7 +98,8 @@ Each delivery reconcile pass reads each App installation's missed objects apart,
 Five numbers bound what it sends GitHub for one installation:
 
 - **100 requests in a pass** (`cievents.CIRepairReadsPerPass`), REST and GraphQL together, with token mints, redirects and the lookups of which installation covers a repository.
-  `GET /rate_limit` draws on neither limit and does not count.
+  `GET /rate_limit` draws on neither limit and does not count, but the token mint that it can need does.
+  A lookup counts before it goes, and for every installation, because its answer can name any of them.
 
 - **40 of them at most for the objects that the record proves owed** (`cievents.NeedReadsPerPass`), and at most 10 of those by GraphQL (`cievents.NeedGraphQLReadsPerPass`).
   The 40 hold only while a lost object is owed that the pass can read; with nothing lost they may take the whole pass.
@@ -136,7 +137,7 @@ Each installation has one loop that sends one read after the other, and three ki
 | The lost objects that are owed the longest | 2 |
 
 - Each request counts that draws on the limit: a page of a list, a query for 20 statuses, a second try.
-  A token mint and an installation lookup count only in the hundred.
+  A token mint, an installation lookup and the App's own lists count only in the hundred.
 
 - A kind that has nothing to send at its turn leaves it to the next one, and has no claim to more turns later.
 
@@ -214,7 +215,7 @@ Each object keeps its own receipt, claim and answer, and the answer is the one o
   The next list still goes out.
 
 The loop mints a repository's token, when it must, before its first read there.
-A read of one object may send up to 11 of the pass's requests, more than the GitHub client's redirect limit lets one read send, or as many as are left.
+A read of one object may send up to 11 requests, more than the GitHub client's redirect limit lets one read send, and each of them takes its own place of the hundred.
 Each request of the read, a redirect's follow-up included, waits its turn and passes its own checks, so the pass's deadline, the check against the ceiling just before it goes out, or a recorded rate-limit hold can refuse a follow-up.
 A query for several statuses takes one of the pass's requests, and so does a page of a list.
 A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.
@@ -238,7 +239,7 @@ The process keeps the reading's counts as it keeps an answer's, a count of 0 inc
 A pass takes at most one such reading for each installation, and passes start more than 4 minutes 30 seconds apart, so a process takes a reading at most 14 times an hour.
 A restart, or a move of the lease to another process, can add one.
 A reading that answers at once sends one `GET /rate_limit`, and one that never answers sends at most 7.
-A cold credential can also require a grant lookup and a token mint.
+A cold credential can also require a grant lookup and a token mint, and both take places of the hundred.
 Redirects can add HTTP requests.
 The quota endpoint is exempt from primary limits and can count against secondary limits.
 The pass logs each unknown limit, with the count's reset, used count and age where a count is kept, the reading's error where the reading failed, and how many passes in a row the limit was unknown.
@@ -273,11 +274,14 @@ Each account's scan stops at the first copy it can prove neither present nor abs
 A lookup or token mint that the deadline, the budget or a rate limit refuses leaves the receipt that needed it owed, and the last stops the installation's reads for the pass.
 The pass checks the ceiling before it mints a repository's token, so a repository whose installation is known to be at the ceiling costs its lookup and no token.
 A later repository that names another installation, as after a reinstall, ends the account's reads of that kind for the pass, lost objects or owed ones.
-A repository the App is not installed on costs one lookup a pass and no reads.
+A repository the App is not installed on costs lost objects one lookup a pass and no reads.
+Of an account's repositories that owe an object by the record, the pass looks up only the first one that the App is not installed on.
+It then reads the App's own lists, names every other such repository in one line, and sends no request for them.
 A lookup that fails another way costs one request a pass and leaves the repository's receipts unread until the range comes round again, as any receipt whose read failed.
 Every installation's loop runs at once, so one installation's slow lookup does not hold up another's reads.
 With one read at a time, a moment in which GitHub fails costs one claim, which holds its object for 30 minutes, and not one for each read in flight.
 Each request of an installation after its first, token mints, lookups and redirects' follow-ups included, goes at least 100 ms after the one before, counted from when the one before passed its check of the holds: at most 600 a minute.
+Two accounts of one installation share this pace.
 A lookup and a token mint go in the same loop, so an account has one request in flight at a time.
 GitHub documents its secondary limits as no more than 100 concurrent requests across REST and GraphQL, no more than 900 points a minute for REST API endpoints, where a read is 1 point, and 2,000 for the GraphQL endpoint, and no more than 90 seconds of CPU time per 60 seconds, which it says to estimate from total response time: 600 reads a minute stay under that last limit while GitHub answers them in under 150 ms on average.
 A request whose turn would pass the repair's deadline, one pass interval after it starts, is not sent.
@@ -294,7 +298,7 @@ It also records the earliest time the claim's read answer can have been stored (
 A receipt that inherits a claim takes its boundary, its time, `lease_through` and `answer_after` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
 The read stores GitHub's answer in `ci_repair_outbox`, unless GitHub answered with a server error, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; it deletes the row once the broker has stored the answer.
 The claim then stays for as long as the receipt is kept, so an object that GitHub answers with 404, or with more than the client reads, is not read again.
-Each pass first publishes the answers the outbox still holds, oldest first and 1,000 at a time, until none is left or a quarter of the pass's time is over, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
+Each pass first publishes the answers the outbox still holds, oldest first, until none is left or a quarter of the pass's time is over, which it checks after every 50, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
 A publish that fails ends that turn, and the answers left stay stored for the next pass.
 So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
@@ -303,7 +307,7 @@ A claim with no lease of its own, one with no time or whose time belongs to anot
 Each pass, before its reads, gives back the claims whose lease is 30 minutes or more old, the longest lapsed first, 100 to a transaction, so their receipts are owed again and their objects read once more.
 The claims of a query or a list are written as if their 30 minutes were over, so where the process stops before the answer, the next pass gives them back.
 A pass does not look for an answer in the stream: an answer is stored together with the end of its claim, before it is published, so a claim that still has a lease has none there that settles it.
-A pass gives claims back for a quarter of its time at most, and the rest waits for the next pass.
+A pass gives claims back for a quarter of the time that it has left at most, its search for them included, and the rest waits for the next pass.
 An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it: none, its read's own, or a later read's.
 Where the pass does not get the locks of 100 claims within 10 seconds, those claims stay for the next pass.
 The release of a lapsed claim moves each range's cursor that has passed a released receipt back to just before the earliest of them, so its object is read again when it is the oldest one owed.
@@ -365,6 +369,11 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci repair: a repository's owed objects remain unread`: the App cannot read the repository, or its lookup failed.
   The pass spends one lookup on it and its objects stay owed.
+
+- `dispatch ci repair: the App does not cover some repositories of an account; their owed objects remain unread` (WARN): the App's own lists leave out `count` repositories of `account` (`repos`) that owe an object.
+  Install the App on them, or leave them: the pass sends no request for them.
+
+- `dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for` (WARN): GitHub did not answer the App's own lists, so this pass looks up each repository that owes an object.
 
 - `dispatch ci repair: the intake is stuck or holds no position; no owed object is read this pass`: copies wait and the intake has committed nothing for 2 minutes, or it has recorded no position on the copy stream.
 

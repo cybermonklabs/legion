@@ -632,3 +632,72 @@ func (rig *budgetRig) loseCopies(n int) (first, last int64) {
 	}
 	return first, last
 }
+
+// The release of lapsed claims ends a quarter of its time after it starts, its queries included. A lock
+// holds the first query for 1.5 of 4 seconds, so the lapsed claim stays for the next pass, which
+// releases it. The control: a limit worked out after the queries lets the release go on until 2.1 s.
+func TestTheReleaseOfLapsedClaimsCountsItsQueries(t *testing.T) {
+	t.Parallel()
+	rig, acme := newLeaseRig(t, 1)
+	rig.github.mu.Lock()
+	rig.github.serverError = map[string]bool{"70000": true}
+	rig.github.mu.Unlock()
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	through := rig.claimOf("budget-1")
+	if reads := rig.github.reads()["70000"]; reads != 1 || through == 0 {
+		t.Fatalf("GitHub failed %d reads of %s's check run and its claim holds through %d, want one read and its claim", reads, acme.name, through)
+	}
+	rig.ageClaims(CIRepairClaimLease + time.Minute)
+	tx, err := rig.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `lock table ci_receipt_debts in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	unlocked := make(chan error, 1)
+	time.AfterFunc(1500*time.Millisecond, func() { unlocked <- tx.Rollback(context.WithoutCancel(ctx)) })
+	if err := errors.Join(rig.step.releaseLapsedClaims(ctx), <-unlocked); err != nil {
+		t.Fatal(err)
+	}
+	if claim := rig.claimOf("budget-1"); claim != through {
+		t.Errorf("after a release whose queries took more than its quarter the claim holds through %d, want %d", claim, through)
+	}
+	if err := rig.step.releaseLapsedClaims(t.Context()); err != nil || rig.claimOf("budget-1") != 0 {
+		t.Errorf("the next release answered %v and left the claim through %d, want it released", err, rig.claimOf("budget-1"))
+	}
+}
+
+// Publishing stored answers takes a quarter of the pass at most, asked at each page of 50, so a slow
+// broker leaves the pass its reads. 1,000 answers are stored, the broker takes a second for each page,
+// and the pass lasts 8 seconds: two or three pages go, and the pass still reads the run that is owed. The
+// control: a limit asked after 1,000 answers takes the whole pass, which then reads nothing.
+func TestPublishingToASlowBrokerLeavesThePassItsReads(t *testing.T) {
+	t.Parallel()
+	const stored, page = 1000, outboxAnswersPerCheck
+	rig, _, _ := newPageRig(t, 10)
+	rig.step.stopBeforePublish = func() bool { return true }
+	rig.passAt(mins(29), time.Minute)
+	rig.step.stopBeforePublish = nil
+	rig.exec(`insert into ci_repair_outbox (message_id, subject, answer, repo, head_sha, kind, object_id, context, attempt, stream_epoch,
+			raw_stream, claimed_through)
+		select message_id || '-' || n, subject, answer, repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_stream, claimed_through
+		from (select * from ci_repair_outbox order by message_id limit 1) o, generate_series(1, $1::int - 10) n`, stored)
+	sha, ended := headSHA(771), mins(5)
+	rig.openHead(testRepo, 2, sha)
+	rig.run(runRow{ID: 4321, Repo: testRepo, HeadSHA: sha, runState: runState{AppID: otherApp, CheckSuiteID: 1, Status: "completed",
+		Conclusion: "failure", CompletedAt: &ended}, FirstDeliveryAt: &ended, LastDeliveryAt: &ended, Unresolved: true, UnresolvedAt: &ended})
+	rig.step.publishRefused = func() error {
+		time.Sleep(time.Second)
+		return nil
+	}
+	read := rig.passAt(mins(34), 8*time.Second)
+	if left := rig.count(storedAnswers); left > stored-page || left < stored-3*page {
+		t.Errorf("the pass left %d of %d stored answers, want one to three pages of %d published", left, stored, page)
+	}
+	if len(read) == 0 {
+		t.Errorf("the pass sent no read after it published\n%s", rig.logs)
+	}
+}

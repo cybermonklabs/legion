@@ -24,7 +24,6 @@ const (
 	lossReceiptScanLimit   = 128
 	lossReceiptRowsPerRead = 4
 	lossRangesPerPass      = 8
-	readRequests           = 11
 )
 
 // CIIntakeGapAlertMessage is the message of the ERROR line that a recorded gap in the CI lane writes, for a

@@ -152,3 +152,34 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 		t.Fatalf("a pass inside the hour logged %d missing, %d suspended and %d unreadable lines in all, want one each", len(absent), len(frozen), len(unread))
 	}
 }
+
+// The coverage check ends at its limit of a minute where GitHub does not answer, so the CI repair, which
+// the pass runs right after it, starts. GitHub holds the token of the one installation for 20 seconds,
+// and the limit is 200 ms here. The control: a check without its limit waits for GitHub.
+func TestTheCoverageCheckEndsWhereGitHubDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.installations = []fakeInstallation{{id: 1, account: "Acme", repos: []string{"Acme/Widgets"}}}
+	ended := make(chan struct{})
+	fake.handle("POST /app/installations/1/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-ended:
+		case <-time.After(20 * time.Second):
+		}
+		http.Error(w, `{"message":"Service Unavailable"}`, http.StatusServiceUnavailable)
+	})
+	r := newAppCoverageRig(t, fake, "acme/widgets")
+	t.Cleanup(func() { close(ended) })
+	if limit := r.reconcile.appCoverage.limit; limit != time.Minute {
+		t.Errorf("the check's limit is %s, want a minute", limit)
+	}
+	r.reconcile.appCoverage.limit = 200 * time.Millisecond
+	began := time.Now()
+	r.reconcile.checkAppCoverage(r.ctx)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the check took %s, want its limit of 200 ms", took)
+	}
+	if lines := r.lines("dispatch: delivery reconcile did not read the repositories of an App installation"); len(lines) != 1 {
+		t.Errorf("the check logged %v, want one line for the installation that it did not read", lines)
+	}
+}

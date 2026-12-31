@@ -351,10 +351,8 @@ func hours(d time.Duration) float64 {
 //
 // A load is what the other callers send GitHub's REST core limit in their busiest hour, for
 // installations A and B, spread evenly over the hour: the increase over 1 hour of
-// envoy_dispatch_github_requests_total{resource="core"}. The first load decides whether the rule drains
-// in time: the hours to 18:20Z for A and 17:05Z for B on 29 December 2026, without the callers that stop
-// once the CI lane serves (ci_reconcile, ci_verify, ci_results_repair), and with 30 requests for
-// results, which then reads CI from the record. Beside each load, a program outside Dispatch uses A's
+// envoy_dispatch_github_requests_total{resource="core"}. The first load, of the callers that run
+// while the CI lane serves, decides whether the rule drains in time. Beside each load, a program outside Dispatch uses A's
 // REST limit (beyondDispatch): 750 requests within 4 minutes, every 15 minutes, the most that a run of
 // it may send.
 //

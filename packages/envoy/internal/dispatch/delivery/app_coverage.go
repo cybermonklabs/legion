@@ -21,6 +21,8 @@ const AppCoverageCaller = "app_coverage"
 
 const AppCheckInterval = time.Hour
 
+const appCheckLimit = time.Minute
+
 // AppCoverage warns of each repository that a project defaults to and that no live installation of
 // the App covers. The failure that it notes for the pass (githubreads.NoteFailure) names the same
 // repositories, so GET /healthz answers them under delivery_reconcile.
@@ -29,11 +31,12 @@ type AppCoverage struct {
 	client    *githubapp.Client
 	logger    *slog.Logger
 	clock     clock.Clock
+	limit     time.Duration
 	checkedAt time.Time
 }
 
 func NewAppCoverage(pool *store.Pool, client *githubapp.Client, logger *slog.Logger) *AppCoverage {
-	return &AppCoverage{pool: pool, client: client, logger: logger, clock: clock.Real()}
+	return &AppCoverage{pool: pool, client: client, logger: logger, clock: clock.Real(), limit: appCheckLimit}
 }
 
 // WithAppCoverage makes each pass run coverage after its close step and before it reads the
@@ -47,7 +50,9 @@ func (r *Reconcile) checkAppCoverage(ctx context.Context) {
 	if r.appCoverage == nil {
 		return
 	}
-	r.appCoverage.check(githubrate.WithCaller(ctx, AppCoverageCaller))
+	ctx, cancel := context.WithTimeout(githubrate.WithCaller(ctx, AppCoverageCaller), r.appCoverage.limit)
+	defer cancel()
+	r.appCoverage.check(ctx)
 }
 
 func (c *AppCoverage) check(ctx context.Context) {

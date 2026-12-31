@@ -705,8 +705,8 @@ func (s *Sweeper) whileLeased(ctx context.Context) context.Context {
 	if held == nil {
 		return ctx
 	}
-	return githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
-		return func(bool, githubrate.WindowSample) {}, nil, held()
+	return githubapp.WithRESTRequestPermit(ctx, func(context.Context, githubapp.RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
+		return func(bool) {}, nil, held()
 	})
 }
 

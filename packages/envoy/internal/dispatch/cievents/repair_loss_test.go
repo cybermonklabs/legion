@@ -584,13 +584,14 @@ func passCIAllowanceWithBudget(t *testing.T, rig *exactCIRepairRig, unknown uint
 	}
 	before, snapshots := len(rig.fault.Reads()), rig.info.Detailed()
 	ctx, p := testwait.Context(t), rig.newPass(t)
-	githubreads.Raise(rig.step.installationOf(ctx, p, "octo-org").ctx, budget-rig.step.ReadsPerPass)
+	reads := rig.step.installationOf(ctx, p, "octo-org")
+	reads.ctx = githubreads.WithBudget(reads.ctx, budget)
 	passErr := rig.step.recoverLoss(ctx, p)
-	reads := rig.fault.Reads()[before:]
-	if len(reads) != len(wantReads) {
-		t.Errorf("allowance presence reads = %+v, want raw sequences %v", reads, wantReads)
+	proofs := rig.fault.Reads()[before:]
+	if len(proofs) != len(wantReads) {
+		t.Errorf("allowance presence reads = %+v, want raw sequences %v", proofs, wantReads)
 	}
-	for i, read := range reads {
+	for i, read := range proofs {
 		if i < len(wantReads) && (read.Kind != envoybustest.SequenceRead || read.Seq != wantReads[i] ||
 			!read.NoHeader || read.Unread != (read.Seq == unknown)) {
 			t.Errorf("allowance exact read %d = %+v, want sequence %d and unread=%v", i, read, wantReads[i], wantReads[i] == unknown)

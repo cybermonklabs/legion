@@ -159,8 +159,11 @@ func (s *RepairStep) publishOutbox(ctx context.Context, stop *streamStop, until 
 				s.log().Info("dispatch ci loss recovery: published a stored answer", "message_id", answer.id,
 					"kind", answer.input.Kind, "repo", answer.input.Repo, "object_id", answer.input.ObjectID)
 			}
+			if !time.Now().Before(until) {
+				return nil
+			}
 		}
-		if len(rows) < outboxAnswersPerPortion || !time.Now().Before(until) {
+		if len(rows) < outboxAnswersPerPortion {
 			return nil
 		}
 		last = rows[len(rows)-1]

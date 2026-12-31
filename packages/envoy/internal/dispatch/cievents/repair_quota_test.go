@@ -58,7 +58,7 @@ func permitOnce(ctx context.Context, r *installationReads) error {
 func permitFor(ctx context.Context, r *installationReads, resource string) error {
 	done, _, err := r.permit(ctx, githubapp.RequestAttempt{Installation: 101, Resource: resource}, func() error { return nil })
 	if err == nil {
-		done(false, githubrate.WindowSample{})
+		done(false)
 	}
 	return err
 }
@@ -201,7 +201,7 @@ func TestACheckComparesWithTheHighestCountTheLedgerRead(t *testing.T) {
 		t.Fatalf("ACME's permit at %d of %d answered %v, want its read admitted", usedCeiling(gitHubLimit)-1, gitHubLimit, err)
 	}
 	answerThrough(t, counter, ticket, usedCeiling(gitHubLimit), reset)
-	done(true, githubrate.WindowSample{})
+	done(true)
 	if err := permitOnce(t.Context(), counterGroup("acme", now, counter, nil, nil)); !errors.Is(err, errAtCeiling) {
 		t.Errorf("after ACME's read was answered at %d, acme's permit answered %v, want the ceiling", usedCeiling(gitHubLimit), err)
 	}
@@ -230,7 +230,7 @@ func TestAHoldRecordedWhileThePassReadsTheCountRefusesTheRead(t *testing.T) {
 		return nil
 	})
 	if err == nil {
-		done(false, githubrate.WindowSample{})
+		done(false)
 	}
 	if !holding || !errors.Is(err, errHold) {
 		t.Errorf("with a hold recorded while the reading was out (reading taken: %t), the permit answered %v, want the hold",

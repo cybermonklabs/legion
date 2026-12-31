@@ -61,7 +61,7 @@ func (r *Reconciler) requestBudget(ctx context.Context, startBy time.Time) (cont
 	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, takenUpKey{}, clock.Now()))
 	budget := clock.AfterFunc(verifyRequestTimeout, func() { cancel(errVerifyRequestTimeout) })
 	var started sync.Once
-	permitted := githubapp.WithRESTRequestPermit(ctx, func(attempt context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+	permitted := githubapp.WithRESTRequestPermit(ctx, func(attempt context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool), *githubrate.Ticket, error) {
 		r.verifyTurn(attempt)
 		started.Do(func() {
 			if !startBy.IsZero() && clock.Now().After(startBy) {
@@ -75,7 +75,7 @@ func (r *Reconciler) requestBudget(ctx context.Context, startBy time.Time) (cont
 		if err := context.Cause(ctx); err != nil {
 			return nil, nil, err
 		}
-		return func(bool, githubrate.WindowSample) {}, nil, attempt.Err()
+		return func(bool) {}, nil, attempt.Err()
 	})
 	return permitted, func() {
 		budget.Stop()

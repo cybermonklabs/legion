@@ -314,13 +314,6 @@ const claimsPerRelease = 100
 
 const partsOfAPass = 4
 
-func (s *RepairStep) claimLease() time.Duration {
-	if s.ClaimLease > 0 {
-		return s.ClaimLease
-	}
-	return CIRepairClaimLease
-}
-
 type lapsedClaim struct {
 	object  lanerepair.Object
 	epoch   int64
@@ -328,6 +321,11 @@ type lapsedClaim struct {
 }
 
 func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
+	var until time.Time
+	if deadline, ok := ctx.Deadline(); ok {
+		now := time.Now()
+		until = now.Add(deadline.Sub(now) / partsOfAPass)
+	}
 	stream := s.Publisher.CopyStream()
 	if _, err := s.Pool.Exec(ctx, timeOlderClaims, stream); err != nil {
 		return err
@@ -335,14 +333,9 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 	claims, err := collect(ctx, s.Pool, lapsedClaims, func(c *lapsedClaim) []any {
 		return []any{&c.object.Repo, &c.object.HeadSHA, &c.object.Kind, &c.object.ID, &c.object.Name, &c.object.Attempt,
 			&c.epoch, &c.through}
-	}, stream, s.claimLease().Microseconds())
+	}, stream, CIRepairClaimLease.Microseconds())
 	if err != nil || len(claims) == 0 {
 		return err
-	}
-	var until time.Time
-	if deadline, ok := ctx.Deadline(); ok {
-		now := time.Now()
-		until = now.Add(deadline.Sub(now) / partsOfAPass)
 	}
 	released := 0
 	for len(claims) != 0 && (until.IsZero() || time.Now().Before(until)) {
@@ -373,7 +366,7 @@ func (s *RepairStep) freeClaims(ctx context.Context, claims []lapsedClaim) error
 			return err
 		}
 		released, err := collect(write, tx, freeLapsedClaims, func(p *lossPosition) []any { return []any{&p.raw, &p.receipt, &p.guid} },
-			append(objectColumns(objects), through, epoch, s.Publisher.CopyStream(), s.claimLease().Microseconds())...)
+			append(objectColumns(objects), through, epoch, s.Publisher.CopyStream(), CIRepairClaimLease.Microseconds())...)
 		if err != nil {
 			return err
 		}
@@ -439,7 +432,7 @@ func (s *RepairStep) claimPage(ctx context.Context, debts []receiptDebt, through
 		if len(free) == 0 {
 			return nil
 		}
-		taken, err := s.claimReceiptsIn(ctx, tx, free, through, interior, s.claimLease())
+		taken, err := s.claimReceiptsIn(ctx, tx, free, through, interior, CIRepairClaimLease)
 		for _, i := range taken {
 			claimed = append(claimed, places[i])
 		}

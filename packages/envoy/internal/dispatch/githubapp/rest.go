@@ -111,10 +111,8 @@ type RequestAttempt struct {
 // alone (githubrate.WithRepairTicket), so the Counter settles it as it counts the attempt's answer,
 // and each redirect hop takes a permit and a ticket of its own. The transport calls done once for
 // each admitted attempt, when the attempt has ended, after the Counter (WithRateCounter) counted its
-// answer: sent is whether the attempt went out, and sample is what the Counter took from its answer
-// into the window of the attempt's installation (githubrate.WithWindowSample), its zero value where
-// the Counter took nothing or the attempt has no installation.
-type RequestPermit func(ctx context.Context, attempt RequestAttempt, held func() error) (done func(sent bool, sample githubrate.WindowSample), ticket *githubrate.Ticket, err error)
+// answer: sent is whether the attempt went out.
+type RequestPermit func(ctx context.Context, attempt RequestAttempt, held func() error) (done func(sent bool), ticket *githubrate.Ticket, err error)
 
 // WithRESTRequestPermit asks permit to admit each transport attempt on ctx (RequestPermit). The call
 // answers a refusing permit's error, also where the permit ended ctx: go-github answers an ended
@@ -193,15 +191,8 @@ func (c *Client) buildREST() error {
 				return refuse(held)
 			}
 		}
-		var sent, wantSample bool
-		var sample *githubrate.WindowSample
+		var sent bool
 		var ticket *githubrate.Ticket
-		sampled := func(ctx context.Context) context.Context {
-			if wantSample {
-				ctx, sample = githubrate.WithWindowSample(ctx)
-			}
-			return githubrate.WithRepairTicket(ctx, ticket)
-		}
 		permitCtx := req.Context()
 		if call != nil && call.bounded != nil {
 			permitCtx = call.bounded
@@ -225,7 +216,7 @@ func (c *Client) buildREST() error {
 					return held
 				}
 			}
-			var done func(bool, githubrate.WindowSample)
+			var done func(bool)
 			var refused error
 			done, ticket, refused = permit(permitCtx, attempt, held)
 			if limited, ok := AsRateLimit(refused); ok && limited.Held {
@@ -237,14 +228,7 @@ func (c *Client) buildREST() error {
 				}
 				return refuse(refusal)
 			}
-			wantSample = attempt.Installation != 0
-			defer func() {
-				var got githubrate.WindowSample
-				if sample != nil {
-					got = *sample
-				}
-				done(sent, got)
-			}()
+			defer func() { done(sent) }()
 			if call != nil {
 				if held := c.heldSince(call.view(), call.known); held != nil {
 					c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
@@ -264,8 +248,8 @@ func (c *Client) buildREST() error {
 				admitted.Store(true)
 			}
 			sent = true
-			if wantSample || ticket != nil {
-				req = req.WithContext(sampled(req.Context()))
+			if ticket != nil {
+				req = req.WithContext(githubrate.WithRepairTicket(req.Context(), ticket))
 			}
 			return counted.RoundTrip(req)
 		}
@@ -281,7 +265,7 @@ func (c *Client) buildREST() error {
 		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		bounded = sampled(bounded)
+		bounded = githubrate.WithRepairTicket(bounded, ticket)
 		sent = true
 		response, err = c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {

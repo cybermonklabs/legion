@@ -14,9 +14,8 @@ import (
 )
 
 const (
-	longestWait     = 6 * time.Hour
-	maxListingPages = 30
-	silentRun       = 9
+	longestWait = 6 * time.Hour
+	silentRun   = 9
 )
 
 const uncoveredReceipt = `exists (select 1 from ci_receipt_uncovered c where
@@ -93,7 +92,7 @@ func (s *RepairStep) dueNeeds(ctx context.Context, q store.Queryer, cutoff, answ
 		err := row.Scan(&kind, &n.object.ID, &n.object.Name, &n.object.Repo, &n.object.HeadSHA, &n.suiteID, &attempt,
 			&n.need, &n.origin, &n.due, &n.neverRead, &n.canHold, &requests)
 		n.object.Kind, n.object.Attempt = kind, int(attempt)
-		n.requests = min(max(int(requests), 1), maxListingPages)
+		n.requests = min(max(int(requests), 1), suiteRunsMaxPages)
 		return n, err
 	})
 }

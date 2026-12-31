@@ -25,8 +25,6 @@ func (s *RepairStep) readStatuses(ctx context.Context, p *repairPass, sc *accoun
 		}
 		return
 	}
-	place, _ := githubreads.Reserve(sc.reads.ctx, 1, 1)
-	defer githubreads.Release(place)
 	jobs := s.gather(ctx, p, sc, lead)
 	if ctx.Err() != nil || sc.reads.halted() || sc.reads.lostStopped.Load() || sc.reads.graphQLFull.Load() {
 		sc.putBack(jobs)
@@ -34,7 +32,7 @@ func (s *RepairStep) readStatuses(ctx context.Context, p *repairPass, sc *accoun
 	}
 	alone, failed := jobs, true
 	if !counts.queryFailed.Load() {
-		if alone, failed = s.readTogether(place, sc, jobs, readStatusContexts, false); failed {
+		if alone, failed = s.readTogether(sc.reads.ctx, sc, jobs, readStatusContexts, false); failed {
 			s.setAloneNext(lead.debt.object, true)
 		}
 	}

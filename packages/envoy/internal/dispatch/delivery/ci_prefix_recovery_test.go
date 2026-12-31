@@ -802,9 +802,9 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	got := r.paths()
 	slices.Sort(want)
 	slices.Sort(got)
-	if !slices.Equal(got, want) || peak.Load() < 1 || peak.Load() > min(budget, cievents.CIRepairReadWorkers) {
+	if !slices.Equal(got, want) || peak.Load() < 1 || peak.Load() > min(budget, cievents.CIRepairReadsAtOnce) {
 		t.Errorf("bounded recovery must resume durably and send each request once, at most %d at a time: reads %v, peak %d",
-			min(budget, cievents.CIRepairReadWorkers), got, peak.Load())
+			min(budget, cievents.CIRepairReadsAtOnce), got, peak.Load())
 	}
 	if got := r.answers(); !slices.Equal(got, checkRunAnswers(ids...)) {
 		t.Errorf("bounded recovery must answer each lost check run once: got %v", got)

@@ -225,6 +225,7 @@ The attribution needs both `recorded_at` and `deployed_at` at or after the merge
 
 About once an hour (`delivery.AppCheckInterval`), a pass of the delivery reconcile compares the repositories that projects default to with the repositories that the App's installations cover (`delivery.AppCoverage`).
 The check runs before the pass reads the delivery settings, so it also runs where none are saved.
+It ends after one minute, so that a GitHub that does not answer does not hold up the rest of the pass.
 GitHub gives Dispatch no token for a repository that no live installation covers.
 A person mends that by installing the App on the repository, by ending the suspension of its installation, or by changing the project's default repository.
 The check leaves out a repository that only an issue names, because a person or an agent can write any `owner/name` there.

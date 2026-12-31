@@ -3,9 +3,11 @@ package cievents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -40,7 +42,12 @@ func (rig *budgetRig) seedNeeds(statuses, runs int) *world {
 
 func (w *world) unresolvedRun(id int64, at time.Time) {
 	w.t.Helper()
-	w.run(runRow{ID: id, Repo: "acme/app", HeadSHA: needsSHA, runState: runState{AppID: otherApp, CheckSuiteID: 1, Status: "completed",
+	w.unresolvedRunIn("acme/app", id, at)
+}
+
+func (w *world) unresolvedRunIn(repo string, id int64, at time.Time) {
+	w.t.Helper()
+	w.run(runRow{ID: id, Repo: repo, HeadSHA: needsSHA, runState: runState{AppID: otherApp, CheckSuiteID: 1, Status: "completed",
 		Conclusion: "failure", CompletedAt: &at}, FirstDeliveryAt: &at, LastDeliveryAt: &at, Unresolved: true, UnresolvedAt: &at})
 }
 
@@ -245,6 +252,64 @@ func TestNeedsAndLostObjectsShareTheHundred(t *testing.T) {
 				len(cuts), got, statuses, runs, 2*each)
 		}
 	})
+}
+
+// A repository that the App no longer covers takes no place of a need. acme owes a run in each of 45
+// such repositories, due first, and 45 in the one that the App covers. The pass asks for the
+// installation of the first repository, and names the other 44 from the App's own list. With more lost
+// objects than a pass can read, 5 of its hundred requests go for credentials and lists, and of the other
+// 95 the needs get their 4 of 10, all for runs that it can read. With nothing lost it reads all 45. Its
+// log names the requests that it counts as those of the needs: the reads and, with nothing lost, the
+// lookup of the covered repository. The controls: a pass that asks for each repository reads no run in
+// the first row; one that counts the lookup of the uncovered one, or the lists, names more.
+func TestRepositoriesThatTheAppDoesNotCoverTakeNoPlaceOfANeed(t *testing.T) {
+	t.Parallel()
+	const gone, covered, credentials = 45, 45, 5
+	for _, row := range []struct {
+		name                 string
+		lost                 bool
+		reads, needs, places int
+	}{
+		{"with lost objects", true, 38, 38, CIRepairReadsPerPass},
+		{"with nothing lost", false, covered, covered + 1, covered + credentials},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			acme := &budgetAccount{name: "acme", id: 101, objects: 200, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
+			rig := newBudgetRig(t, budgetSetup{}, acme)
+			rig.step.ReadPace = time.Millisecond
+			w := rig.seedNeeds(0, 0)
+			if !row.lost {
+				w.exec(`update ci_receipt_debts set recovery_checked = true`)
+			}
+			began := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+			for n := range gone {
+				repo := fmt.Sprintf("acme/gone-%d", n)
+				w.openHead(repo, 1, needsSHA)
+				w.unresolvedRunIn(repo, int64(firstNeed+n), began.Add(time.Duration(n)*time.Second))
+			}
+			for n := range covered {
+				w.unresolvedRun(int64(firstNeed+gone+n), began.Add(time.Hour+time.Duration(n)*time.Second))
+			}
+			rig.github.mu.Lock()
+			rig.github.uncovered = func(repo string) bool { return strings.HasPrefix(repo, "acme/gone-") }
+			rig.github.mu.Unlock()
+			rig.pass(t.Context())
+			read, sent := rig.readSoFar(0), rig.github.taken()[acme.name]
+			if read.runs != row.reads || sent.lookups != 2 {
+				t.Errorf("the pass read %d runs and asked for %d installations, want %d and 2\n%s", read.runs, sent.lookups, row.reads, rig.logs)
+			}
+			if all := requests(sent) + rig.github.appLists; all != row.places {
+				t.Errorf("the pass sent %d requests (%+v and %d lists of installations), want %d", all, sent, rig.github.appLists, row.places)
+			}
+			if counted := fmt.Sprintf(`"read":%d,"requests":%d,`, row.reads, row.needs); !strings.Contains(rig.logs.String(), counted) {
+				t.Errorf("no line says %s\n%s", counted, rig.logs)
+			}
+			if named := fmt.Sprintf(`"count":%d`, gone-1); strings.Count(rig.logs.String(), named) != 1 {
+				t.Errorf("no line names the other %d repositories\n%s", gone-1, rig.logs)
+			}
+		})
+	}
 }
 
 const firstSilentRun = 80000

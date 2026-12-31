@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
@@ -278,7 +277,7 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 	s.endInterior(ctx, p, sc)
 	if owing != 0 {
 		s.log().Info("dispatch ci repair: owed objects", "account", r.account, "installation", r.installation, "due", owing,
-			"read", read, "requests", r.needsAdmitted, "left", owing-read)
+			"read", read, "requests", r.own.needs, "left", owing-read)
 	}
 }
 
@@ -301,12 +300,7 @@ func (s *RepairStep) endInterior(ctx context.Context, p *repairPass, sc *account
 func (s *RepairStep) readLost(ctx context.Context, sc *accountScan, j *readJob) {
 	r := sc.reads
 	sc.take(j)
-	reserved, ok := githubreads.Reserve(r.ctx, readRequests, 1)
-	if !ok {
-		reserved = r.ctx
-	}
-	sent, err := s.readExpiredReceipt(reserved, r, j.debt, j.interior)
-	githubreads.Release(reserved)
+	sent, err := s.readExpiredReceipt(r.ctx, r, j.debt, j.interior)
 	if sent {
 		s.setAloneNext(j.debt.object, false)
 		r.sent.Add(1)

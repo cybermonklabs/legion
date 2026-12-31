@@ -71,8 +71,8 @@ func (c *Closer) whileFenced(ctx context.Context, allowed func(context.Context, 
 		}
 		return allowed(ctx, tx)
 	}
-	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
-		return func(bool, githubrate.WindowSample) {}, nil, fenced(ctx)
+	return githubapp.WithRESTRequestPermit(ctx, func(ctx context.Context, _ githubapp.RequestAttempt, _ func() error) (func(bool), *githubrate.Ticket, error) {
+		return func(bool) {}, nil, fenced(ctx)
 	})
 }
 

@@ -61,9 +61,25 @@ func (p *repairPass) begunBefore() int {
 	return p.passesBegun
 }
 
+type passPlaces struct{ requests, needs, queries, silent int }
+
+func (p passPlaces) plus(o passPlaces) passPlaces {
+	return passPlaces{p.requests + o.requests, p.needs + o.needs, p.queries + o.queries, p.silent + o.silent}
+}
+
+func (p passPlaces) less(o passPlaces) passPlaces {
+	return passPlaces{p.requests - o.requests, p.needs - o.needs, p.queries - o.queries, p.silent - o.silent}
+}
+
+func (p passPlaces) most(o passPlaces) passPlaces {
+	return passPlaces{max(p.requests, o.requests), max(p.needs, o.needs), max(p.queries, o.queries), max(p.silent, o.silent)}
+}
+
 type passCounts struct {
-	requests, needs, queries, silent atomic.Int64
-	lostBytes, needBytes             atomic.Int64
+	places passPlaces
+	last   time.Time
+
+	lostBytes, needBytes atomic.Int64
 
 	statusQueries atomic.Int64
 	queryFailed   atomic.Bool
@@ -80,8 +96,6 @@ func (c *passCounts) takeStatusQuery() bool {
 }
 
 func (p *repairPass) countsOf(installation int64) *passCounts {
-	p.quotaMu.Lock()
-	defer p.quotaMu.Unlock()
 	if p.counts[installation] == nil {
 		p.counts[installation] = &passCounts{}
 	}

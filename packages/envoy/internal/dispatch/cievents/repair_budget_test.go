@@ -60,15 +60,13 @@ const movedAccount = "acme"
 // when it starts, 13 hours of copies expire, and a receipt's 72 hours count from its storage, so the
 // oldest missed object has 72 - 25 = 47 hours left when Dispatch resumes and the newest 60.
 //
-// Objects: all that GitHub made from 11:00Z to 24:00Z on 18 December 2026 in the repositories of two
-// installations, run by run (testdata/repair_outage.txt). A has 926,323: 28,330 workflow runs with
-// their suites, check runs and jobs on 3,679 heads, the suites of other Apps there, and 115 commit
-// statuses. B has 139,320, with 9,066 runs on 2,044 heads. A run that was started again owes each of
-// its attempts, those after the outage too. Each object is stored when GitHub made its run.
+// Objects: all that GitHub made in 13 hours in the repositories of two installations, A and B, run by
+// run (testdata/repair_outage.txt). A run that was started again owes each of its attempts, those after
+// the outage too. Each object is stored when GitHub made its run.
 //
 // Requests: the needs take NeedReadsPerPass places in each pass. A list takes the measured times of its
-// kind in turn (measuredTimes), and a single read 300 ms. GitHub redirects 21 of 390,055 requests, as
-// Dispatch counted them on 24 and 25 December. An installation also spends a token mint an hour and a
+// kind in turn (measuredTimes), and a single read 300 ms. GitHub redirects 21 of 390,055 requests.
+// An installation also spends a token mint an hour and a
 // lookup for each repository that it reads every 10 minutes, the cache's life. Every other caller spends
 // what the callers that run while the CI lane serves spend in their busiest hour (servingLoad), evenly,
 // and a program outside Dispatch sends up to 3,000 requests an hour on A's REST limit (beyondDispatch).
@@ -142,7 +140,7 @@ type budgetAccount struct {
 }
 
 type budgetCounts struct {
-	reads, queries, mints, lookups, redirects, drops, limits, mostInFlight, rateLimits int
+	reads, queries, mints, lookups, lists, redirects, drops, limits, mostInFlight, rateLimits int
 }
 
 type budgetGitHub struct {
@@ -158,13 +156,11 @@ type budgetGitHub struct {
 	failing        bool
 	limitedLookup  string
 	moved          map[string]bool
-	hops           map[string]int
 	dropped        map[string]bool
 	mismatched     map[string]bool
 	serverError    map[string]bool
 	stalled        string
 	onRedirect     func()
-	redirectDelay  time.Duration
 	limited        map[string]bool
 	altRepo        string
 	altID          int64
@@ -176,6 +172,35 @@ type budgetGitHub struct {
 	statusError    map[string]bool
 	queried        [][]string
 	deleted        map[string]bool
+	beforeLookup   func(repo string)
+	uncovered      func(repo string) bool
+	appLists       int
+}
+
+func (g *budgetGitHub) coveredRepositories(w http.ResponseWriter, r *http.Request) {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ghs_")
+	id, _ := strconv.ParseInt(token, 10, 64)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	a, ok := g.byID[id]
+	if !ok {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
+	g.counts[a.name].lists++
+	a.used++
+	fmt.Fprintf(w, `{"total_count":1,"repositories":[{"full_name":"%s/App"}]}`, a.name)
+}
+
+func (g *budgetGitHub) installations(w http.ResponseWriter) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.appLists++
+	var listed []string
+	for _, a := range g.accounts {
+		listed = append(listed, fmt.Sprintf(`{"id":%d,"account":{"login":%q},"permissions":{"checks":"read","metadata":"read"}}`, a.id, a.name))
+	}
+	fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
 }
 
 func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -187,8 +212,12 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if ok {
 			g.counts[a.name].lookups++
 		}
+		before, uncovered := g.beforeLookup, g.uncovered != nil && g.uncovered(parts[1]+"/"+parts[2])
 		g.mu.Unlock()
-		if !ok || parts[2] == removedRepo {
+		if before != nil {
+			before(parts[1] + "/" + parts[2])
+		}
+		if !ok || uncovered || parts[2] == removedRepo {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
@@ -219,6 +248,23 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, named)
+	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
+		g.installations(w)
+	case r.Method == http.MethodGet && r.URL.Path == "/installation/repositories":
+		g.coveredRepositories(w, r)
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "app" && parts[1] == "installations":
+		id, _ := strconv.ParseInt(parts[2], 10, 64)
+		g.mu.Lock()
+		a, ok := g.byID[id]
+		if ok {
+			g.counts[a.name].lookups++
+		}
+		g.mu.Unlock()
+		if !ok {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, id)
 	case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "app" && parts[3] == "access_tokens":
 		id, _ := strconv.ParseInt(parts[2], 10, 64)
 		g.mu.Lock()
@@ -239,26 +285,20 @@ func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		arrived := time.Now()
 		account, repo, id := movedAccount, "app", parts[len(parts)-1]
 		g.mu.Lock()
-		hops, hop := g.hops[id], 0
+		redirects := false
 		if parts[0] == "repos" {
 			account, repo = parts[1], parts[2]
-			if g.moved[id] {
-				hops = max(hops, 1)
+			if redirects = g.moved[id]; redirects {
+				g.counts[account].redirects++
 			}
-		} else {
-			hop, _ = strconv.Atoi(r.URL.Query().Get("hop"))
 		}
-		if hop < hops {
-			g.counts[account].redirects++
-		}
-		hook, delay := g.onRedirect, g.redirectDelay
+		hook := g.onRedirect
 		g.mu.Unlock()
-		if hop < hops {
-			answerLate(r, delay)
+		if redirects {
 			if hook != nil {
 				hook()
 			}
-			http.Redirect(w, r, githubtest.URL(r, fmt.Sprintf("/repositories/1/check-runs/%s?hop=%d", id, hop+1)), http.StatusMovedPermanently)
+			http.Redirect(w, r, githubtest.URL(r, "/repositories/1/check-runs/"+id), http.StatusMovedPermanently)
 			return
 		}
 		g.mu.Lock()
@@ -657,7 +697,7 @@ func newBudgetRig(t *testing.T, setup budgetSetup, accounts ...*budgetAccount) *
 	}
 	rig.github = &budgetGitHub{t: t, latency: setup.latency, accounts: map[string]*budgetAccount{}, byID: map[int64]*budgetAccount{},
 		counts: map[string]*budgetCounts{}, inFlight: map[string]int{}, objects: map[string]int{}, arrivals: map[string][]time.Time{},
-		moved: map[string]bool{}, hops: map[string]int{}, dropped: map[string]bool{}, mismatched: map[string]bool{},
+		moved: map[string]bool{}, dropped: map[string]bool{}, mismatched: map[string]bool{},
 		limited: map[string]bool{}}
 	for _, a := range accounts {
 		rig.github.accounts[a.name], rig.github.byID[a.id], rig.github.counts[a.name] = a, a, &budgetCounts{}
@@ -864,7 +904,7 @@ func (rig *budgetRig) gauge(name, account string, id int64) (string, bool) {
 }
 
 func requests(c budgetCounts) int {
-	return c.reads + c.queries + c.mints + c.lookups + c.redirects + c.limits
+	return c.reads + c.queries + c.mints + c.lookups + c.lists + c.redirects + c.limits
 }
 
 // Two installations' reads, against a fake GitHub that answers every read with the installation's
@@ -1077,9 +1117,9 @@ func TestTheOwedCountOutlastsThePassAndEndsAtAStop(t *testing.T) {
 // ms pace for CIRepairReadPace's 100 and a 60 s deadline for the 5-minute pass; each read's own
 // Postgres claim and NATS publish run at full time, so the scaled pass is the slower of the two against
 // its deadline. Both windows are seen and both tokens are minted before the pass, so each request is a
-// read. The pool control: at most CIRepairReadWorkers of one installation are at GitHub at once. The
+// read. The pool control: at most CIRepairReadsAtOnce of one installation are at GitHub at once. The
 // pace control, where GitHub answers at once: the transport admits an installation's requests after its
-// first CIRepairReadWorkers at least a pace apart, so any 10 of its reads after those, 9 paces apart at
+// first CIRepairReadsAtOnce at least a pace apart, so any 10 of its reads after those, 9 paces apart at
 // admission, span at least 8 paces from the first to the last to arrive, which leaves 1 pace for the
 // time from admission to arrival to vary by.
 func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
@@ -1109,12 +1149,12 @@ func TestAFullPassEndsInsideTheReconcileDeadline(t *testing.T) {
 					t.Errorf("%s: the pass sent %d reads, %d mints and %d lookups, want %d reads and nothing else", a.name, got.reads, got.mints,
 						got.lookups, CIRepairReadsPerPass)
 				}
-				if got.mostInFlight != CIRepairReadWorkers {
-					t.Errorf("pool control: %s had at most %d reads in flight, want %d", a.name, got.mostInFlight, CIRepairReadWorkers)
+				if got.mostInFlight != CIRepairReadsAtOnce {
+					t.Errorf("pool control: %s had at most %d reads in flight, want %d", a.name, got.mostInFlight, CIRepairReadsAtOnce)
 				}
 				arrived := rig.github.arrived(a.name)
 				const window = 10
-				for i := CIRepairReadWorkers + window - 1; i < len(arrived); i++ {
+				for i := CIRepairReadsAtOnce + window - 1; i < len(arrived); i++ {
 					if span, least := arrived[i].Sub(arrived[i-(window-1)]), (window-2)*rig.step.ReadPace; span < least {
 						t.Errorf("pace control: %s's reads %d to %d arrived within %s, under the %s their pace allows", a.name, i-window+2,
 							i+1, span, least)
@@ -1142,8 +1182,8 @@ func TestAReadWhoseStartWouldPassTheDeadlineWaitsForTheNextPass(t *testing.T) {
 	rig.step.ReadsPerPass, rig.step.ReadPace = acme.objects, time.Second
 	rig.step.Run(t.Context(), time.Now().Add(2500*time.Millisecond))
 	first := rig.github.taken()["acme"].reads
-	if first < CIRepairReadWorkers || first > CIRepairReadWorkers+3 {
-		t.Errorf("the deadline-bound pass read %d objects, want the first %d and the ones its pace starts in 2.5 s", first, CIRepairReadWorkers)
+	if first < CIRepairReadsAtOnce || first > CIRepairReadsAtOnce+3 {
+		t.Errorf("the deadline-bound pass read %d objects, want the first %d and the ones its pace starts in 2.5 s", first, CIRepairReadsAtOnce)
 	}
 	if owed := rig.owed("acme", 0); owed != acme.objects-first {
 		t.Errorf("acme owes %d receipts after the first pass, want %d: the objects it did not read", owed, acme.objects-first)
@@ -1323,7 +1363,7 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	t.Parallel()
 	line := ceilingUsed
 	acme := &budgetAccount{name: "acme", id: 101, objects: 30, used: 1, reset: time.Now().Add(10 * time.Minute).Truncate(time.Second),
-		burstAfter: 1, burstTo: line - CIRepairReadWorkers, holdFirst: CIRepairReadWorkers}
+		burstAfter: 1, burstTo: line - CIRepairReadsAtOnce, holdFirst: CIRepairReadsAtOnce}
 	rig := newBudgetRig(t, budgetSetup{latency: 300 * time.Millisecond}, acme)
 	rig.seen(acme)
 	rig.step.ReadPace = 20 * time.Millisecond
@@ -1332,9 +1372,9 @@ func TestAnotherCallersBurstStopsTheRepairAtTheCeiling(t *testing.T) {
 	rig.github.mu.Lock()
 	used := acme.used
 	rig.github.mu.Unlock()
-	if used > line || got.reads < CIRepairReadWorkers {
+	if used > line || got.reads < CIRepairReadsAtOnce {
 		t.Errorf("the pass read %d objects and took acme's window to %d used, want the %d sent before the burst and at most %d used",
-			got.reads, used, CIRepairReadWorkers, line)
+			got.reads, used, CIRepairReadsAtOnce, line)
 	}
 	if owed := rig.owed(acme.name, 0); owed != acme.objects-got.reads {
 		t.Errorf("acme owes %d receipts after the pass, want %d: every object it did not read", owed, acme.objects-got.reads)
@@ -1359,7 +1399,7 @@ func TestTwoRequestsDoNotSettleOnOneAnswersCount(t *testing.T) {
 	attempt := githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}
 	none := func() error { return nil }
 	type admitted struct {
-		done   func(bool, githubrate.WindowSample)
+		done   func(bool)
 		ticket *githubrate.Ticket
 	}
 	var sent []admitted
@@ -1372,7 +1412,7 @@ func TestTwoRequestsDoNotSettleOnOneAnswersCount(t *testing.T) {
 	}
 	for _, request := range sent {
 		answerThrough(t, counter, request.ticket, line-1, reset)
-		request.done(true, githubrate.WindowSample{})
+		request.done(true)
 	}
 	if _, _, err := r.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
 		t.Errorf("the request after two answers of one count returned %v, want the ceiling's refusal", err)
@@ -1409,7 +1449,7 @@ func TestALostRequestStaysChargedForAnHourAfterItEnded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first request with 8,249 used was refused: %v", err)
 	}
-	done(true, githubrate.WindowSample{})
+	done(true)
 	if _, _, err := first.permit(t.Context(), attempt, none); !errors.Is(err, errAtCeiling) {
 		t.Fatalf("the request after a lost answer returned %v, want the ceiling's refusal", err)
 	}
@@ -1845,7 +1885,7 @@ func TestASlowHoldCheckKeepsThePaceBetweenRequests(t *testing.T) {
 	if len(arrived) != acme.objects {
 		t.Fatalf("the pass read %d of acme's %d objects, want all", len(arrived), acme.objects)
 	}
-	for i := CIRepairReadWorkers + 1; i < len(arrived); i++ {
+	for i := CIRepairReadsAtOnce + 1; i < len(arrived); i++ {
 		if gap := arrived[i].Sub(arrived[i-1]); gap < rig.step.ReadPace/2 {
 			t.Errorf("reads %d and %d reached GitHub %s apart, want at least half the %s pace", i, i+1, gap, rig.step.ReadPace)
 		}
@@ -2008,87 +2048,6 @@ func TestARefusedRedirectFollowUpLeavesItsReceiptOwed(t *testing.T) {
 	if reads, owed := rig.github.reads(), rig.owed(acme.name, 0); reads["70000"] != 1 || owed != 0 {
 		t.Errorf("after the second pass object 70000 was read %d times and %d receipts are owed, want one read and none owed",
 			reads["70000"], owed)
-	}
-}
-
-// Two objects whose reads GitHub always redirects drain under an allowance that one read and its
-// follow-up fit: a read reserves the requests its redirects can take, so a later read cannot spend
-// them. acme may send 2 requests a pass, and GitHub answers each redirect a second late, so any
-// first requests sent together are all out before any follow-up. The first object is read in the
-// first pass and the second in the next. The control: reads that each reserved only their first
-// request would send both first requests, have both follow-ups refused, and read neither object.
-func TestRedirectedReadsDrainUnderAnAllowanceOneReadFits(t *testing.T) {
-	t.Parallel()
-	acme := &budgetAccount{name: movedAccount, id: 101, objects: 2, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
-	rig := newBudgetRig(t, budgetSetup{}, acme)
-	rig.seen(acme)
-	rig.github.mu.Lock()
-	rig.github.moved["70000"], rig.github.moved["70001"] = true, true
-	rig.github.redirectDelay = time.Second
-	rig.github.mu.Unlock()
-	rig.step.ReadsPerPass, rig.step.ReadPace = 2, time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if reads := rig.github.reads(); len(reads) != 1 || rig.owed(acme.name, 0) != 1 {
-		t.Fatalf("the first pass read %v and left %d receipts owed, want one object read and one owed", reads, rig.owed(acme.name, 0))
-	}
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if reads := rig.github.reads(); reads["70000"] != 1 || reads["70001"] != 1 || rig.owed(acme.name, 0) != 0 {
-		t.Errorf("after two passes the objects were read %v and %d receipts are owed, want each once and none owed", reads,
-			rig.owed(acme.name, 0))
-	}
-}
-
-// Two objects whose reads GitHub redirects twice drain under an allowance that one complete read
-// fits: each read reserves 11 requests, more than the GitHub client's redirect limit lets one read
-// send, or all that is left, so a later read cannot split the allowance under it. acme may send 3
-// requests a pass and GitHub answers each redirect a second late. The first object is read in the
-// first pass, in 3 requests, and the second in the next. The control: reads that reserved 2 each
-// would leave the third request to the second read's first, and neither read would reach its
-// object in any pass.
-func TestRedirectChainsDrainUnderAnAllowanceOneReadFits(t *testing.T) {
-	t.Parallel()
-	acme := &budgetAccount{name: movedAccount, id: 101, objects: 2, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
-	rig := newBudgetRig(t, budgetSetup{}, acme)
-	rig.seen(acme)
-	rig.github.mu.Lock()
-	rig.github.hops["70000"], rig.github.hops["70001"] = 2, 2
-	rig.github.redirectDelay = time.Second
-	rig.github.mu.Unlock()
-	rig.step.ReadsPerPass, rig.step.ReadPace = 3, time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if reads := rig.github.reads(); len(reads) != 1 || rig.owed(acme.name, 0) != 1 {
-		t.Fatalf("the first pass read %v and left %d receipts owed, want one object read and one owed", reads, rig.owed(acme.name, 0))
-	}
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	if reads := rig.github.reads(); reads["70000"] != 1 || reads["70001"] != 1 || rig.owed(acme.name, 0) != 0 {
-		t.Errorf("after two passes the objects were read %v and %d receipts are owed, want each once and none owed", reads,
-			rig.owed(acme.name, 0))
-	}
-}
-
-// A pass of reads that GitHub redirects twice reads as many objects as the old one-at-a-time loop:
-// one for each 3 requests of the allowance. acme may send 30 requests a pass for its 20 objects,
-// each read a redirect, a second redirect and the read, and GitHub answers each redirect 300 ms
-// late. Each read reserves the requests its redirects can take and gives back what it leaves, so
-// the pass reads 10 objects in 30 requests and leaves 10 owed. The control: reads that reserved 2
-// each would spend the allowance on first requests and redirects and read almost none.
-func TestARedirectHeavyPassReadsOneObjectForEachCompleteRead(t *testing.T) {
-	t.Parallel()
-	acme := &budgetAccount{name: movedAccount, id: 101, objects: 20, used: 1, reset: time.Now().Add(30 * time.Minute).Truncate(time.Second)}
-	rig := newBudgetRig(t, budgetSetup{}, acme)
-	rig.seen(acme)
-	rig.github.mu.Lock()
-	for i := range acme.objects {
-		rig.github.hops[strconv.Itoa(70000+i)] = 2
-	}
-	rig.github.redirectDelay = 300 * time.Millisecond
-	rig.github.mu.Unlock()
-	rig.step.ReadsPerPass, rig.step.ReadPace = 30, time.Millisecond
-	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
-	got := rig.github.taken()[acme.name]
-	if reads := rig.github.reads(); len(reads) != 10 || requests(got) != 30 || rig.owed(acme.name, 0) != 10 {
-		t.Errorf("the pass read %d objects in %d requests and left %d owed, want 10 in 30 and 10 owed", len(reads), requests(got),
-			rig.owed(acme.name, 0))
 	}
 }
 
@@ -2716,10 +2675,10 @@ func TestAHoldRecordedWhileAReadWaitsItsTurnRefusesIt(t *testing.T) {
 	}
 	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
 	sent := rig.github.taken()[acme.name]
-	if requests(sent) != CIRepairReadWorkers || rig.owed(acme.name, 0) != acme.objects-CIRepairReadWorkers {
+	if requests(sent) != CIRepairReadsAtOnce || rig.owed(acme.name, 0) != acme.objects-CIRepairReadsAtOnce {
 		t.Errorf("with a hold recorded while a read waited its turn the pass sent %d requests (%+v) and left %d receipts owed,"+
-			" want the %d sent before the hold and %d owed", requests(sent), sent, rig.owed(acme.name, 0), CIRepairReadWorkers,
-			acme.objects-CIRepairReadWorkers)
+			" want the %d sent before the hold and %d owed", requests(sent), sent, rig.owed(acme.name, 0), CIRepairReadsAtOnce,
+			acme.objects-CIRepairReadsAtOnce)
 	}
 }
 
@@ -2833,7 +2792,7 @@ func TestOwnerGroupsOfOneInstallationShareItsRequestsInFlight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("acme's first read at %d of %d was refused: %v", used, gitHubLimit, err)
 	}
-	defer done(false, githubrate.WindowSample{})
+	defer done(false)
 	if _, _, err := counterGroup("ACME", now, counter, nil, nil).permit(t.Context(), attempt, held); !errors.Is(err, errAtCeiling) {
 		t.Errorf("with acme's read of installation 101 in flight at %d of %d, ACME's permit answered %v, want the ceiling",
 			used, gitHubLimit, err)

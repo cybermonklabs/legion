@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
@@ -300,14 +299,9 @@ func (s *RepairStep) readList(ctx context.Context, sc *accountScan, list objectL
 		sc.take(jobs[i])
 	}
 	failed := false
-	for {
-		place, ok := githubreads.Reserve(sc.reads.ctx, 1, 1)
-		if !ok {
-			break
-		}
+	for sc.reads.left() > 0 {
 		before, more := len(jobs), false
-		jobs, failed = s.readTogether(place, sc, jobs, sc.reads.readerOf(list, &more), true)
-		githubreads.Release(place)
+		jobs, failed = s.readTogether(sc.reads.ctx, sc, jobs, sc.reads.readerOf(list, &more), true)
 		if failed || !more || len(jobs) < 2 || len(jobs) == before {
 			break
 		}

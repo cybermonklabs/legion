@@ -79,17 +79,6 @@ func NoteSent(ctx context.Context) {
 	}
 }
 
-// Sent reports whether a request of the read attempt ctx carries has gone out (NoteSent): a
-// request after it, such as a redirect's follow-up, belongs to a read already sent.
-func Sent(ctx context.Context) bool {
-	current, ok := ctx.Value(frameKey{}).(frame)
-	if !ok {
-		return false
-	}
-	sent, _, _ := current.attempt.Outcome()
-	return sent
-}
-
 // NoteRefused records that the client refused a request of ctx's read attempt before it went out:
 // a redirect's follow-up refused after the attempt's first request was sent leaves the object the
 // attempt reads unrequested (Attempt.LastRefused).

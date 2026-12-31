@@ -22,12 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rateGitHub is a GitHub App API for the rate reading's own methods: the App (GET /app, answered
-// with app), its installation list (installations, read under the App's JWT and counted), token
-// mints of any installation, and the calls a token makes, each answered with the installation's
-// counter in GitHub's X-RateLimit headers. limitedPath is answered as GitHub answers a spent
-// budget: 403 with no requests remaining; secondaryPath as it answers a secondary limit: 403 with
-// requests remaining and Retry-After 90.
 type rateGitHub struct {
 	mu            sync.Mutex
 	app           string
@@ -39,12 +33,9 @@ type rateGitHub struct {
 	secondaryPath string
 	requests      []string
 	reset         int64
-	// permissions is the JSON object every token mint answers as the token's permissions; empty
-	// answers none (answerPermissions).
-	permissions string
-	granted     string
-	mintStatus  int
-	noResource  bool
+	permissions   string
+	granted       string
+	mintStatus    int
 }
 
 func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
@@ -98,9 +89,7 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		resource = githubrate.GraphQL
 	}
 	header := w.Header()
-	if !g.noResource {
-		header.Set("X-RateLimit-Resource", resource)
-	}
+	header.Set("X-RateLimit-Resource", resource)
 	header.Set("X-RateLimit-Limit", "5000")
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(g.reset, 10))
 	if r.URL.Path == g.limitedPath {
@@ -125,8 +114,6 @@ func (g *rateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = fmt.Fprint(w, `{"state":"open"}`)
 }
 
-// startRateGitHub starts the fake with one installation, 7, and builds a client against it with
-// options.
 func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	t.Helper()
 	fake := &rateGitHub{app: `{"id":4242,"slug":"example-app"}`, installed: []int64{7}, reset: time.Now().Add(time.Hour).Unix()}
@@ -139,14 +126,12 @@ func startRateGitHub(t *testing.T, options ...Option) (*rateGitHub, *Client) {
 	return fake, client
 }
 
-// sent is the requests the fake was sent, in order.
 func (g *rateGitHub) sent() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.requests...)
 }
 
-// answerPermissions makes every later token mint answer permissions, a JSON object, as the token's.
 func (g *rateGitHub) answerPermissions(permissions string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -214,7 +199,7 @@ func TestLocalMintRefusalKeepsTheRepositoryInstallation(t *testing.T) {
 	expire()
 	sent := len(fake.sent())
 	spent := errors.New("local catch-up allowance spent")
-	denied := WithRESTRequestPermit(ctx, func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+	denied := WithRESTRequestPermit(ctx, func(context.Context, RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 		return nil, nil, spent
 	})
 	if _, err := client.RepositoryToken(denied, "acme", "web"); !errors.Is(err, spent) {
@@ -279,7 +264,7 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			for _, ends := range []bool{false, true} {
 				asked, end := context.WithCancel(ctx)
 				defer end()
-				denied := WithRESTRequestPermit(asked, func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+				denied := WithRESTRequestPermit(asked, func(context.Context, RequestAttempt, func() error) (func(bool), *githubrate.Ticket, error) {
 					if ends {
 						end()
 					}
@@ -301,8 +286,8 @@ func TestRefusedRESTPermitRecordsNoGitHubRequest(t *testing.T) {
 			if left, _ := githubreads.Remaining(ctx); left != 1 {
 				t.Fatalf("the refused read spent its budget: %d of 1 left", left)
 			}
-			allowed := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
-				return func(bool, githubrate.WindowSample) {}, nil, held()
+			allowed := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
+				return func(bool) {}, nil, held()
 			})
 			if status, err := row.read(allowed); err != nil || status != http.StatusOK {
 				t.Fatalf("the allowed read returned status %d, %v", status, err)
@@ -346,9 +331,9 @@ func TestAHoldRecordedWhileThePermitWaitsRefusesTheRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			sentBefore := len(fake.sent())
-			ctx := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+			ctx := WithRESTRequestPermit(t.Context(), func(_ context.Context, _ RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
 				limits.held = row.scope
-				return func(bool, githubrate.WindowSample) {}, nil, held()
+				return func(bool) {}, nil, held()
 			})
 			err = row.send(ctx, client, token)
 			if limited, ok := AsRateLimit(err); !ok || !limited.Held {
@@ -364,13 +349,9 @@ func TestAHoldRecordedWhileThePermitWaitsRefusesTheRequest(t *testing.T) {
 // The transport tells the permit the installation whose token signs each attempt and the rate
 // budget the attempt draws on, the REST core window for a REST read and the GraphQL window for a
 // query, reads no shared hold after the permit returns, and ends the attempt after the Counter counted
-// its answer, with what the Counter took from the answer into that installation's window: the
-// installation, the resource and the used count. An answer with X-RateLimit-Used but no
-// X-RateLimit-Resource leaves the window as it was, so the Counter took nothing. The controls: a
-// transport that named the core budget for every attempt names it for the query; one that
-// read the shared holds after the permit returned reads one after it; one that ended the attempt
-// when the permit admitted it ends it before its answer was counted; and one that reported the
-// sample of a used count alone reports one for the partial answers.
+// its answer. The controls: a transport that named the core budget for every attempt names it for the
+// query; one that read the shared holds after the permit returned reads one after it; and one that ended
+// the attempt when the permit admitted it ends it before its answer was counted.
 func TestThePermitIsToldTheBudgetAndTheAttemptEndsAfterItsAnswerIsCounted(t *testing.T) {
 	t.Parallel()
 	read := func(ctx context.Context, client *Client, token string) error {
@@ -384,26 +365,20 @@ func TestThePermitIsToldTheBudgetAndTheAttemptEndsAfterItsAnswerIsCounted(t *tes
 	for _, row := range []struct {
 		name     string
 		resource string
-		partial  bool
 		send     func(ctx context.Context, client *Client, token string) error
 	}{
 		{name: "REST", resource: githubrate.Core, send: read},
 		{name: "GraphQL", resource: githubrate.GraphQL, send: query},
-		{name: "REST with no resource header", resource: githubrate.Core, partial: true, send: read},
-		{name: "GraphQL with no resource header", resource: githubrate.GraphQL, partial: true, send: query},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			counter := githubrate.NewCounter()
 			limits := &countingLimits{holdingLimits: &holdingLimits{}}
-			fake, client := startRateGitHub(t, WithRateCounter(counter), WithLimits(limits))
+			_, client := startRateGitHub(t, WithRateCounter(counter), WithLimits(limits))
 			token, err := client.Token(t.Context(), 7)
 			if err != nil {
 				t.Fatal(err)
 			}
-			fake.mu.Lock()
-			fake.noResource = row.partial
-			fake.mu.Unlock()
 			var mu sync.Mutex
 			var counted int
 			counter.SetRecorder(func(githubrate.Call) {
@@ -413,16 +388,16 @@ func TestThePermitIsToldTheBudgetAndTheAttemptEndsAfterItsAnswerIsCounted(t *tes
 			})
 			var attempts []RequestAttempt
 			var readsAtAdmission, ends int
-			endedAfter, sent, sample := -1, false, githubrate.WindowSample{}
-			ctx := WithRESTRequestPermit(githubrate.WithCaller(t.Context(), "test"), func(_ context.Context, attempt RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+			endedAfter, sent := -1, false
+			ctx := WithRESTRequestPermit(githubrate.WithCaller(t.Context(), "test"), func(_ context.Context, attempt RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
 				attempts = append(attempts, attempt)
 				if err := held(); err != nil {
 					return nil, nil, err
 				}
 				readsAtAdmission = int(limits.reads.Load())
-				return func(went bool, took githubrate.WindowSample) {
+				return func(went bool) {
 					mu.Lock()
-					ends, endedAfter, sent, sample = ends+1, counted, went, took
+					ends, endedAfter, sent = ends+1, counted, went
 					mu.Unlock()
 				}, nil, nil
 			})
@@ -437,13 +412,9 @@ func TestThePermitIsToldTheBudgetAndTheAttemptEndsAfterItsAnswerIsCounted(t *tes
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			want := githubrate.WindowSample{Installation: "7", Resource: row.resource, Used: 10, Taken: true}
-			if row.partial {
-				want = githubrate.WindowSample{}
-			}
-			if ends != 1 || endedAfter != 1 || !sent || sample != want {
-				t.Errorf("the attempt ended %d times, the last after %d counted answers, sent %t with sample %+v; want once, after its answer was counted, sent with %+v",
-					ends, endedAfter, sent, sample, want)
+			if ends != 1 || endedAfter != 1 || !sent {
+				t.Errorf("the attempt ended %d times, the last after %d counted answers, sent %t; want once, after its answer was counted, sent",
+					ends, endedAfter, sent)
 			}
 		})
 	}
@@ -489,7 +460,7 @@ func TestEachRedirectHopTakesItsOwnCharge(t *testing.T) {
 		t.Fatal(err)
 	}
 	ceiling := func(githubrate.Window) int { return 3000 }
-	ctx := WithRESTRequestPermit(githubrate.WithCaller(t.Context(), "test"), func(_ context.Context, attempt RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
+	ctx := WithRESTRequestPermit(githubrate.WithCaller(t.Context(), "test"), func(_ context.Context, attempt RequestAttempt, held func() error) (func(bool), *githubrate.Ticket, error) {
 		if err := held(); err != nil {
 			return nil, nil, err
 		}
@@ -497,7 +468,7 @@ func TestEachRedirectHopTakesItsOwnCharge(t *testing.T) {
 		if admitted.Verdict != githubrate.Admitted {
 			return nil, nil, fmt.Errorf("the Counter answered %v for %+v", admitted.Verdict, attempt)
 		}
-		return func(sent bool, _ githubrate.WindowSample) { ticket.End(sent) }, ticket, nil
+		return ticket.End, ticket, nil
 	})
 	type ended struct {
 		status int
@@ -905,7 +876,6 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 		}
 		done <- err
 	}()
-	// The reading is the requests GitHub has answered so far; the held one is not among them.
 	testwait.Until(t, "ReadPastHold's request to reach GitHub, which holds it while the row expires its token", func() ([]string, bool) {
 		answered := fake.sent()
 		select {
@@ -931,11 +901,6 @@ func TestReadPastHoldRecordsALimitAfterTheTokensScopeIsPruned(t *testing.T) {
 	}
 }
 
-// holdingLimits is the shared ledger (Limits) with a limit in force on held for the next half hour
-// and on no other scope, none when held is empty; that limit holds every transport, or REST calls
-// alone where restOnly is set, as a REST call's primary limit does. It keeps the scope of each
-// limit it is asked to record, in order, and by scope the last wait a limit was recorded with; a
-// strike answers the wait it was recorded with.
 type holdingLimits struct {
 	held     string
 	restOnly bool
@@ -983,7 +948,6 @@ func (l *holdingLimits) recordedScopes() []string {
 	return append([]string(nil), l.recorded...)
 }
 
-// recordedWait is the last wait a limit under scope was recorded with, and false when none was.
 func (l *holdingLimits) recordedWait(scope string) (time.Duration, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

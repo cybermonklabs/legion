@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 const gitHubGraphQLCeiling = 6875
@@ -179,29 +181,103 @@ func TestAPassThatCannotRecordItsStartSendsNothing(t *testing.T) {
 	}
 }
 
-// Two owner groups whose repositories one installation signs share its requests of a pass. Each owes
-// 150 objects, and together they get CIRepairReadsPerPass reads, no more. The objects that were not
-// read stay owed. The next pass has as many of its own.
+// Two owner names whose repositories one installation signs share its requests of a pass, the
+// credentials among them. Each owes 150 objects, and each pass runs in a new process, which knows the
+// installation of neither. GitHub answers the second name's lookup only once the first name sends
+// nothing more. Together they send CIRepairReadsPerPass requests a pass, and the objects that were not
+// read stay owed. The control: a lookup that counts from its answer on makes 101.
 func TestTheOwnerGroupsOfOneInstallationShareItsHundred(t *testing.T) {
 	t.Parallel()
 	reset := time.Now().Add(50 * time.Minute).Truncate(time.Second)
 	groups := []*budgetAccount{{name: "acme", id: 101, objects: 150, used: 1, reset: reset},
 		{name: "acme-tools", id: 101, objects: 150, used: 1, reset: reset}}
 	rig := newBudgetRig(t, budgetSetup{latency: 2 * time.Millisecond}, groups...)
+	rig.github.mu.Lock()
+	rig.github.beforeLookup = func(repo string) {
+		for before, polls := 0, 0; repo == "acme-tools/app" && polls < 20; polls++ {
+			sent := requests(rig.github.taken()["acme"])
+			if sent > 1 && sent == before {
+				return
+			}
+			before = sent
+			time.Sleep(time.Second)
+		}
+	}
+	rig.github.mu.Unlock()
+	for n := 1; n <= 2; n++ {
+		rig.startProcess()
+		rig.step.ReadPace = time.Millisecond
+		rig.pass(t.Context())
+		sent, credentials, owed := 0, 0, 0
+		for _, a := range groups {
+			got := rig.github.taken()[a.name]
+			sent, credentials, owed = sent+requests(got), credentials+got.lookups+got.mints, owed+rig.owed(a.name, 0)
+		}
+		if want := n * CIRepairReadsPerPass; sent != want || owed != 300-want+credentials {
+			t.Errorf("after pass %d the two names sent %d requests, %d of them for credentials, and owe %d objects, want %d and %d",
+				n, sent, credentials, owed, want, 300-want+credentials)
+		}
+	}
+}
+
+// Two owner names whose repositories one installation signs also share its pace: of the reads of both,
+// any 10 in a row take at least 8 paces to arrive. The control: a pace for each name lets twice as many
+// go.
+func TestTheOwnerGroupsOfOneInstallationShareOnePace(t *testing.T) {
+	t.Parallel()
+	const objects, window = 20, 10
+	reset := time.Now().Add(50 * time.Minute).Truncate(time.Second)
+	groups := []*budgetAccount{{name: "acme", id: 101, objects: objects, used: 1, reset: reset},
+		{name: "acme-tools", id: 101, objects: objects, used: 1, reset: reset}}
+	rig := newBudgetRig(t, budgetSetup{}, groups...)
 	for _, a := range groups {
 		rig.seen(a)
 	}
-	rig.step.ReadPace = time.Millisecond
-	for n := 1; n <= 2; n++ {
-		rig.pass(t.Context())
-		sent, owed := 0, 0
-		for _, a := range groups {
-			sent += requests(rig.github.taken()[a.name])
-			owed += rig.owed(a.name, 0)
+	rig.step.ReadPace = 100 * time.Millisecond
+	rig.pass(t.Context())
+	arrived := slices.SortedFunc(slices.Values(slices.Concat(rig.github.arrived("acme"), rig.github.arrived("acme-tools"))), time.Time.Compare)
+	if len(arrived) != 2*objects {
+		t.Fatalf("%d reads arrived, want %d", len(arrived), 2*objects)
+	}
+	for i := window; i < len(arrived); i++ {
+		if span, least := arrived[i].Sub(arrived[i-window+1]), (window-2)*rig.step.ReadPace; span < least {
+			t.Errorf("reads %d to %d of the installation arrived within %s, under the %s that its pace allows", i-window+2, i+1, span, least)
 		}
-		if want := n * CIRepairReadsPerPass; sent != want || owed != 300-want {
-			t.Errorf("after pass %d the two groups sent %d requests and owe %d objects, want %d and %d", n, sent, owed, want, 300-want)
-		}
+	}
+}
+
+// The requests for a token that the reading of GitHub's counts starts take places of the installation's
+// hundred: the grant's and the token's. With 98 places taken both go and the pass sends nothing more.
+// With 99 only the grant's goes, and the counts stay unread. GET /rate_limit takes none. The control: a
+// reading outside the count leaves the pass 2 places, so the installation gets 102 requests.
+func TestATokenForTheReadingOfTheCountsTakesPlaces(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ taken, sent, readings int }{{98, 2, 1}, {99, 1, 0}} {
+		t.Run(fmt.Sprintf("%d places taken", row.taken), func(t *testing.T) {
+			t.Parallel()
+			acme := &budgetAccount{name: "acme", id: 101, objects: 1, used: 1, reset: time.Now().Add(50 * time.Minute).Truncate(time.Second)}
+			rig := newBudgetRig(t, budgetSetup{}, acme)
+			rig.step.ReadPace = time.Millisecond
+			p := newRepairPass(time.Now(), reconcileInterval)
+			r := rig.step.installationOf(t.Context(), p, acme.name)
+			rig.step.settle(p, r, acme.id)
+			permit := func() error {
+				_, _, err := r.permit(t.Context(), githubapp.RequestAttempt{}, func() error { return nil })
+				return err
+			}
+			for n := range row.taken {
+				if err := permit(); err != nil {
+					t.Fatalf("request %d was refused: %v", n+1, err)
+				}
+			}
+			_, err := r.readQuota(acme.id)
+			if got := rig.github.taken()[acme.name]; requests(got) != row.sent || got.rateLimits != row.readings || (err == nil) != (row.readings == 1) {
+				t.Errorf("the reading sent %+v and answered %v, want %d requests for the token and %d readings", got, err, row.sent, row.readings)
+			}
+			if err := permit(); err == nil {
+				t.Error("a request after the installation's hundredth was admitted")
+			}
+		})
 	}
 }
 

@@ -841,6 +841,11 @@ The three share one module, which pins their dependency versions, and one image;
   A question about a silent run goes last, because most of these runs still run, and there can be more of them than the repair may send requests.
   A pass asks the database for the place of each range once, after all loops, and not each loop for its own part: a loop knows only what it looked at, so the place could otherwise pass a receipt of another installation or of the other limit.
   That write and the one of the turns go through the fence of the lease (`duty.WriteFenced`), because a process that lost the lease could write its places over those of the next one.
+  A request whose installation is not known yet takes a place of the hundred for every installation, because its answer can name any of them.
+  GitHub names the reset of one counter a second apart across its answers.
+  So `githubrate` keeps the largest count of each reset and leaves the grouping to its readers, because the order of arrival would otherwise decide a count.
+  Nothing sets requests aside for a read's redirects, because the loop sends one read and waits for its end before it chooses the next.
+  The pass looks up one repository that the App does not cover and then reads the App's own lists, because the lookups of 40 such repositories would take every place of the objects that the record proves owed in each pass, and those stay owed for good.
 
 - The two limits in bytes of a pass count the answer of a lost object when `storeAnswers` has stored it, not when it is published.
   While publishes fail, nothing would count otherwise, and `ci_repair_outbox` would grow by a hundred requests' answers in each pass.

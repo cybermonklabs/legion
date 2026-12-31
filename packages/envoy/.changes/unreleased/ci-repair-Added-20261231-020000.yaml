@@ -14,9 +14,10 @@ body: |-
   it waits for a newer event of its context.
   The new lines start `dispatch ci repair:`. INFO: `owed objects`, `the reads after a gap started`, and
   `the reads after a gap ended`, which is an ERROR where the gap still holds a head. WARN: `an owed object
-  remains unread`, `a repository's owed objects remain unread`, and `the intake is stuck or holds no
-  position; no owed object is read this pass`. ERROR: `list the owed objects` and `report the objects that
-  gave up`.
+  remains unread`, `a repository's owed objects remain unread`, `the App does not cover some repositories
+  of an account; their owed objects remain unread`, `the App's repositories of an account were not listed;
+  each of them that owes an object is asked for`, and `the intake is stuck or holds no position; no owed
+  object is read this pass`. ERROR: `list the owed objects` and `report the objects that gave up`.
 time: 2026-12-31T02:00:00Z
 custom:
   Issue: ci-repair

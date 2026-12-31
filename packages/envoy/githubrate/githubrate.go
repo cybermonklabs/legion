@@ -74,26 +74,6 @@ func WithApp(ctx context.Context, app string) context.Context {
 	return context.WithValue(ctx, appKey{}, AppKey(app))
 }
 
-type windowSampleKey struct{}
-
-// WindowSample is what the Counter took into an installation's rate window from the answer to one
-// request (WithWindowSample): the installation, the window's resource and the answer's used count.
-// Taken is false where the Counter took nothing, as for an answer with no used count, a resource
-// it keeps no window of, a reset at odds with the window's, or a credential it maps to no
-// installation.
-type WindowSample struct {
-	Installation, Resource string
-	Used                   int
-	Taken                  bool
-}
-
-// WithWindowSample asks the Counter to record in the sample it returns what it takes into an
-// installation's rate window from the answer to the request ctx carries.
-func WithWindowSample(ctx context.Context) (context.Context, *WindowSample) {
-	sample := &WindowSample{}
-	return context.WithValue(ctx, windowSampleKey{}, sample), sample
-}
-
 type Call struct {
 	Installation, Resource, Caller, Method, StatusClass string
 	Status                                              int
@@ -453,11 +433,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		key = window{installation: held.installation, counter: call.Resource}
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			before, had := c.liveAtLocked(key, answer.Reset, now)
-			var taken bool
-			call.Points, taken = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
-			if sample, ok := ctx.Value(windowSampleKey{}).(*WindowSample); ok && taken {
-				*sample = WindowSample{Installation: held.installation, Resource: call.Resource, Used: answer.Used, Taken: true}
-			}
+			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
 			after, has := c.liveAtLocked(key, answer.Reset, now)
 			rose = has && (!had || after > before)
 		}
@@ -499,15 +475,14 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	}
 }
 
-func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) (points int, taken bool) {
+func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) (points int) {
 	counts, accepted := c.observe(installation, resource, answer, now)
 	if !accepted || counts == nil {
-		return 0, false
+		return 0
 	}
-	taken = answer.Used > 0
 	counts.byKind[kind]++
 	if resource != GraphQL || answer.Used <= counts.ownUsed {
-		return 0, taken
+		return 0
 	}
 	rise := answer.Used - counts.ownUsed
 	measured := counts.ownUsed > 0
@@ -517,13 +492,13 @@ func (c *Counter) countWindow(installation, resource, kind string, answer Bucket
 			counts.bound = map[string]int{}
 		}
 		counts.bound[kind] += rise
-		return 0, taken
+		return 0
 	}
 	if counts.points == nil {
 		counts.points = map[string]int{}
 	}
 	counts.points[kind] += rise
-	return rise, taken
+	return rise
 }
 
 func statusClass(status int) string {
@@ -574,9 +549,6 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 	return counts, true
 }
 
-// record keeps, for each reset GitHub named, the largest used count it named for that reset, and
-// drops every reset that has passed. GitHub names one counter's reset a second apart across
-// answers, so a reader groups resets; merging them here would let arrival order decide a count.
 func (c *Counter) record(key window, answer Bucket, now time.Time) {
 	for k, held := range c.resets {
 		if held = slices.DeleteFunc(held, func(r *resetUsed) bool { return !now.Before(r.reset) }); len(held) == 0 {
