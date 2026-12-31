@@ -1167,13 +1167,22 @@ func (r *personHandoverRig) cleaned(key string) {
 
 func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
+	// The notice lanes of each root stay held, so a triage wake the daemon queued stays in the
+	// outbox to be counted and is not finished before the count reads.
+	held := &outboxHold{}
 	r := newPersonHandoverRig(t, 1)
+	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
+	holdNotices := func(key string) {
+		held.hold(key, record.OutboxKind("notice"))
+		held.hold(key, record.OutboxKind("controller_notice"))
+	}
 	r.boot()
 
 	taker := r.create(asSession, "Occupant keeps the cap", map[string]any{"labels": []string{"legion"}})
 	r.admit(taker.Key)
 
 	handed := r.create(asPerson, "Rollout handed over by hand", nil)
+	holdNotices(handed.Key)
 	labelled := r.addLabel(handed.Key, asPerson, "legion")
 	r.queuedByThePerson(handed.Key, "event", 1)
 	if notices := r.triageNotices(handed.Key); notices != 0 {
@@ -1185,6 +1194,7 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the person's label on %s (Dispatch sequence %d) was queued by the daemon as the root's todo", handed.Key, labelled.LastSeq)
 
 	agentRoot := r.create(asSession, "Sibling an agent files", nil)
+	holdNotices(agentRoot.Key)
 	sessionLabel := r.addLabel(agentRoot.Key, asSession, "legion")
 	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == sessionLabel.LastSeq }))
 	if notices := r.triageNotices(agentRoot.Key); notices != 0 {
