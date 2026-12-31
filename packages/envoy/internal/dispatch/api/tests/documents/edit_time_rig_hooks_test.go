@@ -3,22 +3,15 @@
 package documents_test
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"math"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -233,7 +225,6 @@ type editServer struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
-	stop      func()
 }
 
 const editProject = "EDIT"
@@ -249,7 +240,7 @@ func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer) 
 		GraphTestOptions: testserver.GraphTestOptions{GraphExcerptLogs: quiet},
 	})
 	testcleanup.Add(t, stop)
-	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
+	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service)}
 }
 
 func (s *editServer) issue(t *testing.T, title string) string {
@@ -271,16 +262,6 @@ func (s *editServer) upload(t *testing.T, name, markdown string) editedDocument 
 	return editedDocument{issue: issue, id: testserver.UploadIssueDocument(t, s.handler, issue, name, markdown).ID}
 }
 
-func (s *editServer) named(t *testing.T, name string) editedDocument {
-	t.Helper()
-	var document editedDocument
-	if err := s.database.Pool.QueryRow(context.Background(), `select issue_key, id from artifacts where name = $1`, name).
-		Scan(&document.issue, &document.id); err != nil {
-		t.Fatalf("find the document %s: %v", name, err)
-	}
-	return document
-}
-
 func (s *editServer) index(t *testing.T) {
 	t.Helper()
 	const ticks = 20
@@ -296,14 +277,6 @@ func (s *editServer) index(t *testing.T) {
 	t.Fatalf("the block index is still owed after %d ticks of its pass", ticks)
 }
 
-func (s *editServer) indexOwed(t *testing.T, document editedDocument) bool {
-	t.Helper()
-	return apitest.CountRows(t, s.database, `
-		select count(*) from document_block_versions
-		where artifact_id = $1 and (version is null or store_owed_at is not null)
-	`, document.id) > 0
-}
-
 func (s *editServer) stored(t *testing.T, document editedDocument) []byte {
 	t.Helper()
 	loaded, err := docs.NewPgVersioned(s.database).Load(context.Background(), document.id)
@@ -316,21 +289,6 @@ func (s *editServer) stored(t *testing.T, document editedDocument) []byte {
 func (s *editServer) storedBytes(t *testing.T, document editedDocument) int {
 	t.Helper()
 	return int(apitest.CountRows(t, s.database, `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`, document.id))
-}
-
-func (s *editServer) replaceStored(t *testing.T, document editedDocument, state []byte) {
-	t.Helper()
-	apitest.SeedExec(t, s.database, "the document's stored state", `
-		with head as (select max(version) as version from doc_updates where artifact_id = $1),
-		older as (delete from doc_updates using head where artifact_id = $1 and doc_updates.version < head.version)
-		update doc_updates set update = $2 from head where artifact_id = $1 and doc_updates.version = head.version
-	`, document.id, state)
-	if err := s.documents.Evict(context.Background(), document.id); err != nil {
-		t.Fatalf("evict the document whose stored state was replaced: %v", err)
-	}
-	if stored := s.storedBytes(t, document); stored != len(state) {
-		t.Fatalf("the document stores %d bytes after its state was replaced by one of %d", stored, len(state))
-	}
 }
 
 func (s *editServer) head(document editedDocument) (int64, error) {
@@ -446,8 +404,6 @@ func (e timedEdit) allBytes(kind string) int {
 	return e.bytes(kind, beforeTheLock, underTheLock, afterTheCommit)
 }
 
-func (e timedEdit) loadedBeforeTheLock() bool { return e.bytes(workDecode, beforeTheLock) > 0 }
-
 func (e timedEdit) ownStatements(phase editPhase) []string {
 	var statements []string
 	for _, statement := range e.statements {
@@ -508,102 +464,6 @@ func (r *editRig) writes(t *testing.T, document editedDocument, ops ...model.Edi
 		}
 		if after, err := r.second.head(document); err != nil || after == before {
 			t.Errorf("the write in between left the document's head at %d (%v)", after, err)
-		}
-	}
-}
-
-const editPageEnv = "DISPATCH_TEST_EDIT_PAGE"
-
-const editPageOpen = "the page holds the document's socket"
-
-type editPage struct {
-	URL      string `json:"url"`
-	Document string `json:"document"`
-}
-
-func servesEditPage(t *testing.T) bool {
-	t.Helper()
-	encoded := os.Getenv(editPageEnv)
-	if encoded == "" {
-		return false
-	}
-	var page editPage
-	if err := json.Unmarshal([]byte(encoded), &page); err != nil {
-		t.Fatalf("decode %s: %v", editPageEnv, err)
-	}
-	version := strconv.Itoa(pmdoc.SchemaVersion())
-	peer := docstest.Dial(t, page.URL+"?schema_version="+version, http.Header{"X-Dispatch-User": {"alice"}}, page.Document, crdt.New())
-	testcleanup.Add(t, peer.Close)
-	if scope, err := peer.Authenticate(version, math.MaxInt64); err != nil || scope != "read-write" {
-		t.Fatalf("the page's socket is answered the scope %q (%v), want read-write", scope, err)
-	}
-	if err := peer.AskForDocument(); err != nil {
-		t.Fatalf("ask the room for its document: %v", err)
-	}
-	testwait.Receive(t, "the room's document", peer.Answers)
-	if _, err := fmt.Println(editPageOpen); err != nil {
-		t.Fatalf("say that the page is open: %v", err)
-	}
-	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
-		t.Fatalf("wait for the page's end: %v", err)
-	}
-	return true
-}
-
-func (r *editRig) openPage(t *testing.T, document editedDocument) (closePage func()) {
-	t.Helper()
-	if os.Getenv(editPageEnv) != "" {
-		t.Fatal("the process of a page opens no page: its test returns first where servesEditPage answers true")
-	}
-	socket := httptest.NewServer(http.HandlerFunc(r.documents.ServeHTTP))
-	testcleanup.Add(t, socket.Close)
-	encoded, err := json.Marshal(editPage{URL: "ws" + strings.TrimPrefix(socket.URL, "http") + "/ws/doc/" + document.id, Document: document.id})
-	if err != nil {
-		t.Fatalf("encode the page: %v", err)
-	}
-	root, _, _ := strings.Cut(t.Name(), "/")
-	page := exec.CommandContext(testwait.Context(t), os.Args[0], "-test.run=^"+root+"$", "-test.v", "-test.timeout=2h")
-	page.Env = append(os.Environ(), editPageEnv+"="+string(encoded))
-	var failed bytes.Buffer
-	page.Stderr = &failed
-	end, err := page.StdinPipe()
-	if err != nil {
-		t.Fatalf("open the page's input: %v", err)
-	}
-	output, err := page.StdoutPipe()
-	if err != nil {
-		t.Fatalf("open the page's output: %v", err)
-	}
-	if err := page.Start(); err != nil {
-		t.Fatalf("start the page: %v", err)
-	}
-	opened, said := make(chan bool, 1), make(chan string, 1)
-	go func() {
-		var lines strings.Builder
-		for scanner := bufio.NewScanner(output); scanner.Scan(); {
-			if strings.HasSuffix(scanner.Text(), editPageOpen) {
-				opened <- true
-			}
-			fmt.Fprintln(&lines, scanner.Text())
-		}
-		close(opened)
-		said <- lines.String()
-	}()
-	ended := sync.OnceValue(func() error {
-		_ = end.Close()
-		output := <-said
-		if err := page.Wait(); err != nil {
-			return fmt.Errorf("the page's process: %w\n%s%s", err, output, &failed)
-		}
-		return nil
-	})
-	testcleanup.Add(t, func() { _ = ended() })
-	if !testwait.Receive(t, "the page to hold the document's socket", opened) {
-		t.Fatalf("the page ended before it held the document's socket: %v", ended())
-	}
-	return func() {
-		if err := ended(); err != nil {
-			t.Fatal(err)
 		}
 	}
 }

@@ -1091,9 +1091,9 @@ The tests `EXPECTED_SKIPS` names skip by their own design in each target that do
 Each of its lines is a JSON array of an import path, a test name and the reason the test skips, so a name is read exactly, whatever spaces and quotes it holds; a line of any other form is refused by name.
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
-A test that skips in every CI run of a target can instead leave that target by name: in `internal/dispatch/api/tests`, the `<subject>_test` of `asks`, `documents`, `issues`, `plain` and `search` leaves out the tests of its package's `test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` and `DISPATCH_SEARCH_BACKLOG_MEASURE` measurements, the `EDIT_TIME_SHAPES` measurement, `TestSearchReadsOnCorpus`, `TestAskReadsAtProductionSize`, `TestDumpTheV1Answers`, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of it reports their skips.
-No test target runs them: each of those five packages has an `on_request` target, a `go_test_by_hand` (`bazel/go/by_hand.bzl`) that builds the package's tests without the race detector and runs that group with `bazel run`, in the shell's environment, so each test reads the variables and the database (`DISPATCH_TEST_DATABASE_URL`) the shell names, for example `DISPATCH_BENCH_TIMING=1 bazel run //packages/envoy/internal/dispatch/api/tests/issues:on_request -- -test.run '^TestPrioritiesReadTimeOnTheClock$'`.
-`go test -tags testhooks -run` with a test's variable set also runs one; `scripts/edit-time.sh` gives the edit timing its variables, and `scripts/search-reads-compare.sh` runs the corpus comparison against a corpus copy.
+The `issues`, `plain` and `search` test packages leave out cases listed in their `test_membership/on_request` groups.
+Each package's `on_request` target (`bazel/go/by_hand.bzl`) builds its tests without the race detector and runs that group with `bazel run`, using the shell's environment.
+For example, run `DISPATCH_PRIORITIES_HEAVY=1 bazel run //packages/envoy/internal/dispatch/api/tests/issues:on_request -- -test.run '^(TestThePrioritiesReadAtTenTimesTheMembers)$'`.
 `api-no-database-skips.sh`, the `check` of the API's no-database targets, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
@@ -2202,7 +2202,7 @@ with `--broker` read of that Deployment in its namespace, and what `daemon-relea
 ## Measuring search on a corpus database
 
 These scripts measure search on a disposable database that holds a corpus.
-`search-smoke.sh` and `search-reads-compare.sh` take a seeded one (`cmd/dispatch-seed`) or one you restore yourself from production data.
+`search-smoke.sh` takes a seeded one (`cmd/dispatch-seed`) or one you restore from production data.
 `search-latency-compare.sh` takes only a restored one.
 
 `search-smoke.sh` prints, for each query in `--queries` (for example, `search-smoke-queries.txt`), totals, a `took_ms` line, and one `pos kind owner id` line per hit, from the database that `DATABASE_URL` names.
@@ -2228,27 +2228,6 @@ DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-latency-com
 
 `TestSearchLatencyOnCorpus`, in the shards of `internal/dispatch/api/tests/search`, uses its own seeded test database instead.
 It samples the same queries without needing a corpus database and does not stand in for the comparison on one.
-
-`search-reads-compare.sh` compares the same two checkouts' shared buffer reads on the one database
-that `DISPATCH_BENCH_DATABASE_URL` names. It copies this checkout's
-`TestSearchReadsOnCorpus` into the base, so both are measured by the same test, runs it from each,
-and puts the base's own copy back. For a common, a medium and a rare word, a five-word question and
-a 30-word sentence chosen from the database's own words (words as written, none of them a stop word), the
-test runs a full search and a `keywords_only` search for a page of 20 and reads, under
-`explain (analyze, buffers, serialize)`, the shared hit and read blocks of the fused statement and
-of the keyword statement that ran. It replays each statement in a transaction with the settings the
-server sent before it, and stops if any setting of that build's own `searchMeaningScan` or
-`searchKeywordScan` does not hold there. Every query's meaning half uses one stored vector, so the
-test serves a comparison of two builds, not a measure of meaning search. The script prints both
-checkouts' blocks for each statement and query, and exits 1 when this checkout reads more than the
-base for any of them or the two did not read the same queries. It prints numbers, query classes and
-salted query hashes only, never a query's words or an item's text. It is check `ce-placement-reads`
-of dispatch://INFRA-5540.
-No CI target selects `TestSearchReadsOnCorpus`; a run by hand skips it when `DISPATCH_BENCH_DATABASE_URL` is unset, and that skip is not an executed measurement or a passing comparison.
-
-```bash
-DISPATCH_BENCH_DATABASE_URL=<database> packages/envoy/scripts/search-reads-compare.sh <base-checkout>
-```
 
 ## Measuring the card on a fixed set of questions
 

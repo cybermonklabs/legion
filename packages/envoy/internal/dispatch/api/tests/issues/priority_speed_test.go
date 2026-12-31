@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-const speedCustomPlans = 5
-
 const speedAdvancesRatio = 2.0
 
 const speedPriorityFullName = "the whole priorities body"

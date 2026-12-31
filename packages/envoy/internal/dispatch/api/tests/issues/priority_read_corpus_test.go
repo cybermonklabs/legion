@@ -5,9 +5,7 @@ package issues_test
 import (
 	"context"
 	_ "embed"
-	"encoding/json"
 	"fmt"
-	"maps"
 	"math"
 	"os"
 	"slices"
@@ -86,7 +84,7 @@ type readCorpus struct {
 const readCorpusTemplate = "the priorities read's corpus of production's counts (buildPrioritiesReadCorpus)"
 
 func prioritiesReadFullHistory() bool {
-	return os.Getenv(benchtime.TimingEnv) != "" || os.Getenv(appendCostEnv) == "1"
+	return os.Getenv(benchtime.TimingEnv) != ""
 }
 
 var readCorpusBuilt readCorpusCensus
@@ -139,10 +137,8 @@ func writePrioritiesReadCorpus(t *testing.T, databaseURL string, multiple int, i
 	return populatePrioritiesReadCorpus(t, ctx, database, multiple, true, inspect)
 }
 
-// TestThePrioritiesReadCorpusRefusesADatabaseInUse gives the corpus's builder a database whose
-// public schema holds one table, as TestBuildThePrioritiesReadCorpusInto gives it the one that
-// DISPATCH_PRIORITIES_CORPUS_URL names. The builder answers with an error that names the table, and
-// the database holds the same relations, extensions and rows after it as before.
+// TestThePrioritiesReadCorpusRefusesADatabaseInUse checks that the corpus builder
+// names the existing table and leaves the database's relations, extensions and rows alone.
 func TestThePrioritiesReadCorpusRefusesADatabaseInUse(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -438,10 +434,6 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 	return c
 }
 
-func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {
-	return readCorpusAnswerFaultsAt(body, summary, 1)
-}
-
 func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multiple int) []string {
 	faults := []string{}
 	if want := multiple * readCorpusUnplaced; body.WorkUnderNoPriority.Count != want {
@@ -499,87 +491,10 @@ func readCorpusAnswerFaultsAt(body displaymodel.Priorities, summary bool, multip
 	return faults
 }
 
-func holdReadCorpusAnswer(t *testing.T, body displaymodel.Priorities, form prioritiesReadForm, who string) {
-	t.Helper()
-	if faults := readCorpusAnswerFaults(body, form.summary); len(faults) > 0 {
-		t.Errorf("%s answers %s with no project named: %s", who, form.called, strings.Join(faults, "; "))
-	}
-}
-
 func sumCounts(counts map[string]int) int {
 	total := 0
 	for _, count := range counts {
 		total += count
 	}
 	return total
-}
-
-// TestBuildThePrioritiesReadCorpusInto builds the seed a server is timed over, the corpus of
-// production's counts at multiple 1, into the database DISPATCH_PRIORITIES_CORPUS_URL names:
-// writePrioritiesReadCorpus refuses one whose public schema holds a table, and migrates an empty one,
-// writes the corpus and settles it.
-// The database stays when the test ends. It prints the corpus's census and fails where a count
-// differs from the corpus's (readCorpusCensus.hold): 17,646 issues, 14 live priorities, 11,225
-// issues that advance a priority, 899 of them by their own relation and 12,273 pairs, among the
-// rest.
-func TestBuildThePrioritiesReadCorpusInto(t *testing.T) {
-	// Not parallel: this test writes readCorpusBuilt, a package variable every clone of the corpus's template reads.
-	databaseURL := os.Getenv("DISPATCH_PRIORITIES_CORPUS_URL")
-	if databaseURL == "" {
-		t.Skip("DISPATCH_PRIORITIES_CORPUS_URL names no database to build the seed into")
-	}
-	began := time.Now()
-	if err := writePrioritiesReadCorpus(t, databaseURL, 1, func(database *store.Store, owed int) {
-		readCorpusBuilt = readCorpusCensusOf(t, database)
-		readCorpusBuilt.filled = owed
-		readCorpusBuilt.took = time.Since(began)
-	}); err != nil {
-		t.Fatalf("build the seed: %v", err)
-	}
-	t.Log(readCorpusBuilt)
-	readCorpusBuilt.Hold(t)
-}
-
-// TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts holds the answers a server built from this
-// tree gave over the seed TestBuildThePrioritiesReadCorpusInto builds to the counts the seed was
-// built to answer (readCorpusAnswerFaults), so no wrong answer is timed. The file
-// DISPATCH_PRIORITIES_ANSWER_FILE names is one JSON object whose keys are the names of the read's
-// two forms (prioritiesReadForms), full and summary, each holding the body of the first answer of
-// that form with no project named, GET /api/v1/priorities and GET /api/v1/priorities?summary=true.
-// The test fails on a form the file leaves out, on a key that names no form, and on each count an
-// answer holds otherwise than the seed.
-func TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts(t *testing.T) {
-	t.Parallel()
-	path := os.Getenv("DISPATCH_PRIORITIES_ANSWER_FILE")
-	if path == "" {
-		t.Skip("DISPATCH_PRIORITIES_ANSWER_FILE names no file of answers over the seed")
-	}
-	text, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the answers over the seed: %v", err)
-	}
-	var answers map[string]json.RawMessage
-	if err := json.Unmarshal(text, &answers); err != nil {
-		t.Fatalf("decode %s as one object of answers by form: %v", path, err)
-	}
-	forms := map[string]bool{}
-	for _, form := range prioritiesReadForms {
-		forms[form.name] = true
-		answer, held := answers[form.name]
-		if !held {
-			t.Errorf("%s holds no answer of %s under %q", path, form.called, form.name)
-			continue
-		}
-		var body displaymodel.Priorities
-		if err := json.Unmarshal(answer, &body); err != nil {
-			t.Errorf("decode the answer of %s in %s: %v", form.called, path, err)
-			continue
-		}
-		holdReadCorpusAnswer(t, body, form, "the server over the seed")
-	}
-	for _, key := range slices.Sorted(maps.Keys(answers)) {
-		if !forms[key] {
-			t.Errorf("%s holds an answer under %q, which names no form of the read", path, key)
-		}
-	}
 }

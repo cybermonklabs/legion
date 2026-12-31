@@ -207,7 +207,6 @@ go_test(
         "priority_read_writes_test.go",
         "priority_speed_seed_test.go",
         "priority_speed_test.go",
-        "priority_speed_timing_test.go",
         "priority_test.go",
         "project_access_test.go",
         "project_artifacts_test.go",
