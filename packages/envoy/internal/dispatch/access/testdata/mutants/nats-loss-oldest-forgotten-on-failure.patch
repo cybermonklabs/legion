@@ -1,0 +1,13 @@
+# nats-loss-oldest-forgotten-on-failure: a failed request sets the gauge to 0, so its alarm never comes
+# package: ./internal/dispatch/access/lossnotes/
+# must fail: TestEachLossIsSentUntilItsYes
+--- a/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
++++ b/packages/envoy/internal/dispatch/access/lossnotes/lossnotes.go
+@@ -106,6 +106,7 @@
+ 		return false, nil
+ 	}
+ 	s.oldest.Store(&losses[0].RecordedAt)
++	defer s.oldest.Store(nil)
+ 	if s.broker == nil {
+ 		return false, nil
+ 	}

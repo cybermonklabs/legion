@@ -1,0 +1,13 @@
+# nats-loss-restore-keeps-the-tokens: the tokens of a restored database stay good, also those that a loss from after the backup had ended.
+# package: ./cmd/cipherd/
+# must fail: TestARestoredBrokerDatabaseGivesNothingBack
+--- a/packages/envoy/cmd/cipherd/after_restore.go
++++ b/packages/envoy/cmd/cipherd/after_restore.go
+@@ -15,7 +15,6 @@
+ // are the only thing that keeps a person out while Dispatch cannot be asked. The launcher credentials
+ // stay too, since each token from them is made only after Dispatch was asked.
+ var restoredAccess = []struct{ taken, statement string }{
+-	{"access tokens ended", `update oauth_access_tokens set active = false where active`},
+ 	{"read tokens ended", `update oauth_narrowed_access_tokens set active = false where active`},
+ 	{"refresh tokens ended", `update oauth_refresh_tokens set active = false where active`},
+ 	{"result grants deleted", `delete from result_grants`},
