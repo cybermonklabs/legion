@@ -1486,6 +1486,18 @@ type lazyText func() string
 
 func (text lazyText) String() string { return text() }
 
+func untilWithin[T any](t *testing.T, within, poll time.Duration, what string, read func() (T, bool)) {
+	t.Helper()
+	began := time.Now()
+	testwait.UntilPolling(t, poll, what, func() (T, bool) {
+		value, reached := read()
+		if took := time.Since(began); took > within {
+			t.Fatalf("waited %v for %s, want at most %v; the last read, which reached it %t: %v", took, what, within, reached, value)
+		}
+		return value, reached
+	})
+}
+
 type answerError struct{ error }
 
 func (e answerError) Unwrap() error { return e.error }
