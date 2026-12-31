@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -39,6 +40,8 @@ import (
 // (sessionlist.Store.Hold); without either such a session is refused. Ended says whether the operator has
 // ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
 // without it no service is asked about.
+// LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
+// it must be safe for concurrent calls.
 type Deps struct {
 	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
@@ -49,6 +52,7 @@ type Deps struct {
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now            func() time.Time
+	LoginDraw      func() float64
 	Clock          clock.Clock
 	Log            *slog.Logger
 	Metrics        *Metrics
@@ -80,6 +84,13 @@ func (d Deps) clock() clock.Clock {
 	return d.Clock
 }
 
+func (d Deps) loginDraw() func() float64 {
+	if d.LoginDraw == nil {
+		return rand.Float64
+	}
+	return d.LoginDraw
+}
+
 // Request is what the hub asks about one connection. IssuedAt is the hub's own time of the request,
 // zero where it names none. Received is when this service read the request, on the clock Deps.Now
 // names: a life the decision grants counts from there, so a login keeps the time its decision takes
@@ -103,6 +114,9 @@ type Decision struct {
 	Owner    natsgrant.ConsumerOwner
 	Families natsgrant.FamilyGrant
 	Labels   []string
+	// The operator keeps its own limit, and topology's tool does not reconnect.
+	// Neither gets a drawn length.
+	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""
 	// for the account BROKER_NATS_ACCOUNT names (admit).
@@ -352,10 +366,10 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 	var account string
 	switch user {
 	case natscred.ServiceUser:
-		if held && layout.Step != natslayout.StepNone {
-			phase = natsgrant.OperatorPhasePrepare
-		}
 		grant = natsgrant.Operator(phase)
+		if held && layout.Step != natslayout.StepNone {
+			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
+		}
 		if held && layout.Step == natslayout.StepNone {
 			rows, err := globalSourceRows()
 			if err != nil {
@@ -385,9 +399,6 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry, received time.Time) (Decision, error) {
 	phase, holdErr := deps.Hold.phase(ctx)
-	if holdErr != nil {
-		phase = natsgrant.OperatorPhaseReleased
-	}
 	decision, admitted, err := operatorDecision(entry, user, layout, phase)
 	if err != nil {
 		return Decision{}, err
@@ -421,18 +432,18 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // but those two makes or changes a stream, and only the operator's removes one, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
-// phase's (decideOperator), and every other client it would admit is refused while the hold row
-// cannot be read (outsideTheHold), but for the connection-cut login, which is refused while that
-// row reads held and admitted while it cannot be read (decideConnectionCut); each reads the row
-// once, after the credential verified, so a client refused for its credential costs the broker's
-// Postgres nothing. A session's answer is
-// held to its deadline after each later step of its decision that can wait: that read, the read of
-// its path, and on sessionpath.Native the store of its list (answerDeadline). An answer that ran
-// out in one of them admits nobody, since the decision's 1.5 s budget is longer than an answer of
-// one second holds. The grant it answers is not yet checked, nor its user's end told by the hub's
-// clock: every answer passes the guard and loginEnd in admit (callout.go), whatever decided it.
-// Each answer it admits is placed in the account the layout step of req's server gives its
-// occupant (requestLayout).
+// phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
+// phase, and every other client it would admit is refused (outsideTheHold), but for the
+// connection-cut login, which is refused while that row reads held and admitted while it cannot
+// be read (decideConnectionCut). Each reads the row once, after the credential verified, so a
+// client refused for its credential costs the broker's
+// Postgres nothing. A session's answer is held to its deadline after each later step of its
+// decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
+// its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
+// decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
+// not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
+// loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
+// account the layout step of req's server gives its occupant (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	if req.Received.IsZero() {
 		return Decision{}, errors.New("the request names no time of receipt: Request.Received is set where the service takes the hub's request")
@@ -779,7 +790,7 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 	if entry.Kind == config.NATSConnectionCut {
 		account = natslayout.SystemAccount
 	}
-	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Account: account}
+	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}
 }
 
 func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {

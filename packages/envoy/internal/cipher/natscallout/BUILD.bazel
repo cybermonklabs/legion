@@ -23,6 +23,7 @@ CLUSTER = [
     "TestLoginSizeLongestListSignsIn",
     "TestTheBarrierIsAStream",
     "TestTheHeldOperatorGetsTheFullList",
+    "TestTheOperatorDeletesTheRoleServicesStores",
     "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
     "TestThePrepareOperatorReadsEveryProtectedStream",
     "TestTheReleasedOperatorReadsAndBacksUp",
@@ -94,6 +95,9 @@ LEVEL_GOLDENS = [
 # keep
 LOGIN = [
     "TestALargeRequestIsDroppedBesideASignIn",
+    "TestLoginLengthDiffersBetweenCopiesThatSignInTogether",
+    "TestLoginLengthDrawsFromTimeLeft",
+    "TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft",
     "TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal",
     "TestLoginLevelLoopAnswersAtLevelZeroOnAHubWithoutALevel",
     "TestLoginLevelLoopAnswersWhatALeftQueueHolds",
@@ -272,6 +276,7 @@ go_test(
         "operator_held_test.go",
         "operator_prepare_test.go",
         "operator_released_test.go",
+        "operator_role_stores_test.go",
         "operator_test.go",
         "operator_unknown_test.go",
         "ossv_find_test.go",
