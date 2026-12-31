@@ -150,7 +150,7 @@ func (w *Writer) Known(name string, seq uint64, at int64) bool {
 		s = &session{name: name}
 		w.sessions[name] = s
 	}
-	if len(s.queue) > 0 || s.busy && !s.held {
+	if len(s.queue) > 0 {
 		return false
 	}
 	s.position, s.held = position{seq: seq, at: at, known: seq, unread: seq}, false
@@ -158,7 +158,7 @@ func (w *Writer) Known(name string, seq uint64, at int64) bool {
 }
 
 // Send queues a copy after this session's earlier copies; the caller retains immutable inputs. A held
-// session's copy ends at once, unwritten.
+// session's copy ends in its turn, unwritten.
 func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 	w.mu.Lock()
 	if w.closed {
@@ -170,11 +170,6 @@ func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 	if s == nil {
 		s = &session{name: c.Session}
 		w.sessions[c.Session] = s
-	}
-	if s.held && !s.busy {
-		w.mu.Unlock()
-		done(Result{Copy: c, Err: errHeld})
-		return
 	}
 	if w.pending == 0 {
 		w.drained = make(chan struct{})
@@ -191,7 +186,7 @@ func (w *Writer) Send(c route.Copy, m route.Message, done func(Result)) {
 func (w *Writer) startLocked() {
 	kept := w.ready[:0]
 	for _, s := range w.ready {
-		quiet := s.at == 0 || time.Since(time.Unix(0, s.at)) > 2*time.Minute
+		quiet := !s.held && (s.at == 0 || time.Since(time.Unix(0, s.at)) > 2*time.Minute)
 		if quiet && w.quiet >= w.cfg.QuietOpen {
 			kept = append(kept, s)
 			continue
@@ -200,19 +195,26 @@ func (w *Writer) startLocked() {
 		if quiet {
 			w.quiet++
 		}
-		go w.run(s, quiet, s.queue[0], s.position)
+		go w.run(s, quiet)
 	}
 	clear(w.ready[len(kept):])
 	w.ready = kept
 }
 
-func (w *Writer) run(s *session, quiet bool, req request, pos position) {
-	pos.read = pos.read.upTo(req)
-	result, pos := w.write(req, pos)
-	pos.read = pos.read.pruned()
+func (w *Writer) run(s *session, quiet bool) {
 	w.mu.Lock()
-	s.position, s.held = pos, result.Answer.Outcome != Stored
 	for {
+		req := s.queue[0]
+		result := Result{Copy: req.copy, Err: errHeld}
+		if !s.held {
+			pos := s.position
+			w.mu.Unlock()
+			pos.read = pos.read.upTo(req)
+			result, pos = w.write(req, pos)
+			pos.read = pos.read.pruned()
+			w.mu.Lock()
+			s.position, s.held = pos, result.Answer.Outcome != Stored
+		}
 		s.queue[0] = request{}
 		s.queue = s.queue[1:]
 		if len(s.queue) == 0 {
@@ -225,8 +227,6 @@ func (w *Writer) run(s *session, quiet bool, req request, pos position) {
 		if !s.held || len(s.queue) == 0 {
 			break
 		}
-		req = s.queue[0]
-		result = Result{Copy: req.copy, Err: errHeld}
 	}
 	s.busy = false
 	if quiet {
@@ -497,6 +497,11 @@ func refusedAt(err error) (uint64, bool) {
 
 func mailbox(session string) string { return native.SessionMailboxPrefix + session + "." }
 
+func inMailbox(raw *nats.RawStreamMsg, session string) bool {
+	context, ok := strings.CutPrefix(raw.Subject, mailbox(session))
+	return ok && !strings.Contains(context, ".")
+}
+
 func (w *Writer) settle(session string, known uint64, failed error) (entries, error) {
 	at, numbered := refusedAt(failed)
 	if numbered && at < known {
@@ -513,6 +518,9 @@ func (w *Writer) settle(session string, known uint64, failed error) (entries, er
 		newest, err = unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
 			return w.reads.GetLastMsg(w.cfg.Stream, mailbox(session)+"*", nats.Context(ctx))
 		})
+		if err == nil && !inMailbox(newest, session) {
+			err = fmt.Errorf("%w: the read of %s's newest entry was answered with %s", bus.ErrOtherAnswer, session, newest.Subject)
+		}
 		if errors.Is(err, nats.ErrMsgNotFound) && known == 0 {
 			return nil, nil
 		}
@@ -558,7 +566,7 @@ func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, err
 func (w *Writer) down(session string, from *nats.RawStreamMsg, on func(*Result) (bool, error)) (entries, error) {
 	var read entries
 	for raw := from; ; {
-		if context, ok := strings.CutPrefix(raw.Subject, mailbox(session)); !ok || strings.Contains(context, ".") {
+		if !inMailbox(raw, session) {
 			return nil, errors.New("copywrite: mailbox chain reached another session; recovery is required")
 		}
 		entry, err := storedResult(raw)
@@ -585,6 +593,9 @@ func (w *Writer) stored(seq uint64) (*nats.RawStreamMsg, error) {
 		found, err := unanswered.Ask(w.ctx, w.cfg.RequestTimeout, func(ctx context.Context) (*nats.RawStreamMsg, error) {
 			return w.reads.GetMsg(w.cfg.Stream, seq, nats.Context(ctx))
 		})
+		if err == nil && found.Sequence != seq {
+			err = fmt.Errorf("%w: the read of entry %d was answered with entry %d", bus.ErrOtherAnswer, seq, found.Sequence)
+		}
 		if !errors.Is(err, nats.ErrMsgNotFound) {
 			return found, err
 		}

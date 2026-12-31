@@ -448,10 +448,10 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 		info = "$JS.API.STREAM.INFO." + stream
 		get  = "$JS.API.STREAM.MSG.GET." + stream
 
-		listed    = `{"total":1,"state":{"messages":1,"subjects":{"guard.scripted.k1":1}},"cluster":{"leader":"n1"}}`
-		notListed = `{"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}}`
 		noMessage = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
 	)
+	listed := InfoOf(stream, `"total":1,"state":{"messages":1,"subjects":{"guard.scripted.k1":1}},"cluster":{"leader":"n1"}`)
+	notListed := InfoOf(stream, `"total":0,"state":{"messages":0},"cluster":{"leader":"n1"}`)
 	message := func(header string) string {
 		answer, err := json.Marshal(map[string]any{"message": map[string]any{"subject": subject, "seq": 9, "hdrs": []byte(header)}})
 		if err != nil {

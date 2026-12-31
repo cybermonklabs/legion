@@ -4,8 +4,8 @@
  		s = &session{name: name}
  		w.sessions[name] = s
  	}
--	if len(s.queue) > 0 || s.busy && !s.held {
-+	if s.busy && !s.held {
+-	if len(s.queue) > 0 {
++	if len(s.queue) > 1 {
  		return false
  	}
  	s.position, s.held = position{seq: seq, at: at, known: seq, unread: seq}, false

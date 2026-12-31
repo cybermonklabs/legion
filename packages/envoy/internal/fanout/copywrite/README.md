@@ -19,6 +19,7 @@ An ordinary success's `Result.At` is the writer's publish-start time, a conserva
 When settlement finds an already stored copy, `At` is that copy's server metadata time.
 
 A write or a read that no server answers (`unanswered.Is`) ends no copy: the writer asks again, after a pause that grows from 10 to 250 ms, for as long as it takes.
+An answer that names another stream, session or number than the one asked for counts as none too.
 Meanwhile the session's next copy waits.
 After each such pause `Owned` says whether the session is still this process's; its error ends the copy with `Unknown` and nothing is written after it.
 A refusal asks `Owned` nothing by itself: the number that it names leads to the copy of another writer, which proves or allows the copy.
@@ -131,10 +132,14 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`known-entry-read-again`: keeps the entry that `Known` named once more after each write that was not accepted|`TestAWriteThatIsTriedAgainKeepsNoEntryTwice`|
 |`queue-goes-on-behind-a-failed-copy`: writes the copy that waits behind a failed one|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
 |`held-session-writes`: writes a copy that is sent while its session is held|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
+|`held-copy-skips-its-turn`: ends a copy of a held session inside `Send`|`TestACopyOfAHeldSessionEndsInTheSessionsTurn`|
 |`known-before-the-last-result`: `Known` takes effect while a copy waits for its result|`TestKnownTakesEffectOnceNoCopyOfTheSessionIsWithoutAResult`|
 |`unread-entry-counts-as-gone`: takes each "not found" for the mailbox's end|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
 |`removed-entry-counts-as-held`: takes an entry that was removed inside the stream for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
 |`missed-entry-read-once`: takes an entry that one read misses for one that cannot be read|`TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd`|
-|`another-server-counts-as-the-leader`: takes the state that another server gives for the leader's|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
+|`another-server-counts-as-the-leader`: takes an entry for gone where another server than the leader answers|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
+|`another-streams-state-counts`: takes an entry for gone where another stream's leader answers|`TestOnlyTheStreamsLeaderSaysThatAnEntryIsGone`|
+|`another-entrys-answer-taken`: takes the entry of another number for the one that it asked for|`TestAReadThatGetsAnotherReadsAnswerIsAskedAgain`|
+|`another-sessions-newest-taken`: takes another session's entry for the newest one|`TestAReadThatGetsAnotherReadsAnswerIsAskedAgain`|
 |`refusal-at-zero-tried-again`: takes a refusal that names 0 for an empty mailbox|`TestARefusalAtZeroEndsTheCopyAndHoldsItsSession`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|

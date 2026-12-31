@@ -65,6 +65,8 @@ go_test_part(
 
 # keep
 _CONTROLS = [
+    ("another-messages-answer-taken", "TestLiveAReadThatGetsAnotherReadsAnswerIsAskedAgain", "after a read that got the answer to a read of 5"),
+    ("another-stream-taken-for-the-log", "TestLiveAReaderTakesNoOtherStreamForItsLog", "Open got another stream's state and answers"),
     ("deletion-waited-for", "TestLiveNextGoesOnWhereNobodyAnswersARequest", "Next stands still 10s after a request that nobody answers"),
     ("ended-lane-message-waited-for", "TestLiveALaneMessageThatEndsBeforeItsHeaderIsReadIsAHole", "Next stands still 10s after a request that nobody answers"),
     ("lane-header-of-another-message", "TestLiveALaneMessageThatChangesBeforeItsHeaderIsReadIsReadAgain", "want a second read after a new start that is noted once"),

@@ -20,7 +20,8 @@
 // A lane header is read at the leader before its message is returned, since a delivered header
 // map omits bytes after an empty line. A lane message that the leader no longer has by then is
 // a Hole of that one number. Where the leader has another subject, time or body under the
-// number, the reading starts again there: the log was put back between the two reads.
+// number, the reading starts again there: the log was put back between the two reads. An answer
+// that names another number or stream than the one asked for counts as no answer.
 //
 // A new consumer replaces one that a pull lost; the old one's deletion is sent and not waited
 // for, since a consumer whose server is gone answers none and an unused one ends by itself. A
