@@ -142,31 +142,9 @@ func (s *Server) planStatusChangeUnderLocks(
 func (s *Server) PlanStatusChangeOn(
 	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, held []string, resumed *core.StatusChangeRecovery, readViewer *model.Viewer,
 ) (StatusChangePlan, *core.StatusChangeRead, error) {
-	// The route's pre-handler check (withinProjectScope) read the project of the issue the path
-	callerProject := writer.CallerProject
-	var credential access.Credential
-	if callerProject != "" {
-		credential = core.ListedCredential(ctx, callerProject)
-		project, private, err := core.IssueProject(ctx, q, key)
-		if err != nil {
-			return StatusChangePlan{}, nil, err
-		}
-		if project == "" || !access.CredentialCovers(credential, project, private) {
-			return StatusChangePlan{}, nil, core.OutsideProjectScopeError(callerProject)
-		}
-	}
-	named, err := s.LoadIssue(ctx, q, key)
+	named, err := s.LoadStatusChangeIssue(ctx, q, key, change, writer, resumed)
 	if err != nil {
 		return StatusChangePlan{}, nil, err
-	}
-	if change.ExpectedSeq != nil {
-		if resumed != nil {
-			if err := resumed.Fence(*change.ExpectedSeq).RefuseForeignEvents(ctx, q, key); err != nil {
-				return StatusChangePlan{}, nil, err
-			}
-		} else if *change.ExpectedSeq != int64(named.LastSeq) {
-			return StatusChangePlan{}, nil, core.ErrIssueChanged()
-		}
 	}
 	if named.ClosedAt != nil && change.Status == "done" && !resumed.Holds(key) {
 		return StatusChangePlan{}, nil, core.Errorf(apicode.IssueClosed, "issue is closed")
@@ -192,6 +170,31 @@ func (s *Server) PlanStatusChangeOn(
 	}
 	plan, err := s.JudgeStatusChangePlan(ctx, q, named, change, writer, steps, writes, resumed)
 	return plan, nil, err
+}
+
+func (s *Server) LoadStatusChangeIssue(
+	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
+) (model.Issue, error) {
+	if writer.CallerProject != "" {
+		project, private, err := core.IssueProject(ctx, q, key)
+		if err != nil {
+			return model.Issue{}, err
+		}
+		if project == "" || !access.CredentialCovers(core.ListedCredential(ctx, writer.CallerProject), project, private) {
+			return model.Issue{}, core.OutsideProjectScopeError(writer.CallerProject)
+		}
+	}
+	named, err := s.LoadIssue(ctx, q, key)
+	if err != nil || change.ExpectedSeq == nil {
+		return named, err
+	}
+	if resumed != nil {
+		return named, resumed.Fence(*change.ExpectedSeq).RefuseForeignEvents(ctx, q, key)
+	}
+	if *change.ExpectedSeq != int64(named.LastSeq) {
+		return model.Issue{}, core.ErrIssueChanged()
+	}
+	return named, nil
 }
 
 func VisibleStatusChangeSteps(
