@@ -31,6 +31,8 @@ for package in re.findall(r'//([^\s:]*):\*', re.search(r'set\(([^)]*)\)', sys.ar
                                                    'attribute': [{'name': 'tags', 'stringListValue': tags}]}}))
 '''
 REPO = SCRIPT.parents[2]
+# The selection step runs this script of the tested checkout.
+SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
 
 
 def load_tests(loader, tests, pattern):
@@ -2070,6 +2072,7 @@ sh_test rule //pkg/new:moved
         select, = [step for step in steps if step.get('id') == 'affected']
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         # GitHub gives a repository secret the workflow does not receive as ''. The step's env must hold a
         # Boolean, never the secret's value, and GitHub renders a Boolean there as true or false.
         build_service = github_value(select['env']['LEGION_BUILD_SERVICE'],
@@ -2106,6 +2109,7 @@ sh_test rule //pkg/new:moved
         self.results(rows)
         runner = self.root / 'runner'
         runner.mkdir()
+        self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
         for status, mode, plan, parts in [('7', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'success', 'skipped'),
                                           ('0', 'required', 'skipped', 'skipped'),
