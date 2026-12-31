@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -285,10 +286,11 @@ func grownState(t *testing.T, state []byte, size int) []byte {
 	want := markdownOf(t, treeOf(t, base))
 	var gaps []wordGap
 	for number, text := range textsOf(base.GetXmlFragment("prosemirror")) {
-		content := text.ToString()
-		for index := range len(content) {
-			if content[index] == ' ' {
-				gaps = append(gaps, wordGap{text: number, index: index + 1})
+		index := 0
+		for _, character := range text.ToString() {
+			index += utf16.RuneLen(character)
+			if character == ' ' {
+				gaps = append(gaps, wordGap{text: number, index: index})
 			}
 		}
 	}
