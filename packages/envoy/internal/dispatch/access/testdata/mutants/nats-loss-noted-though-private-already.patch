@@ -3,12 +3,28 @@
 # must fail: TestEachWayToLoseAProjectWritesItsNote/a_project_is_private_already
 --- a/packages/envoy/internal/dispatch/access/store.go
 +++ b/packages/envoy/internal/dispatch/access/store.go
-@@ -357,7 +357,7 @@
- 	if err := updateProject(ctx, tx, key, `
- 		with noted as (
- 			insert into access_losses (project)
--			select key from projects where key = $1 and visibility = 'public' and $2 = 'private'
-+			select key from projects where key = $1 and $2 = 'private'
- 		)
- 		update projects set visibility = $2 where key = $1
- 	`, visibility); err != nil {
+@@ -354,17 +354,17 @@
+ 
+ // writeVisibility also writes a note for the secrets broker where the project turns private.
+ func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+-	if err := lockProject(ctx, tx, key); err != nil {
+-		return model.ProjectAccess{}, model.Event{}, err
+-	}
+-	access, err := readProjectWritten(ctx, tx, key)
+-	if err != nil || access.Visibility == visibility {
+-		return access, model.Event{}, err
+-	}
+ 	if visibility == model.ProjectPrivate {
+ 		if err := noteTurnedPrivate(ctx, tx, key); err != nil {
+ 			return model.ProjectAccess{}, model.Event{}, err
+ 		}
++	}
++	if err := lockProject(ctx, tx, key); err != nil {
++		return model.ProjectAccess{}, model.Event{}, err
++	}
++	access, err := readProjectWritten(ctx, tx, key)
++	if err != nil || access.Visibility == visibility {
++		return access, model.Event{}, err
+ 	}
+ 	if err := updateProject(ctx, tx, key, `update projects set visibility = $2 where key = $1`, visibility); err != nil {
+ 		return model.ProjectAccess{}, model.Event{}, err
