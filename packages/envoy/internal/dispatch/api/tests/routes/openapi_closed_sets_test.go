@@ -111,6 +111,8 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"InboxThreadFilters.urgency": core.QueryNone,
 		"CreateMessageInput.urgency": nil,
 		"DirectPostInput.urgency":    nil,
+		"DecisionEntry.answer_state": nil,
+		"DecisionEntry.urgency":      nil,
 		"EditAskV2Input.urgency":     nil,
 		"PatchIssueV2Input.status":   nil,
 	}
