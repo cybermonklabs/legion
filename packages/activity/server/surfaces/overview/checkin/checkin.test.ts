@@ -107,8 +107,8 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
     ),
     dispatch("13", "comment.created", 201, { id: "future", body: "After the event cutoff" }),
     dispatch("14", "issue.created", 0, { title: "Root A", status: "todo" }),
-    dispatch("15", "issue.updated", 30, { status: "todo" }),
-    dispatch("16", "issue.updated", 31, { status: "done" }),
+    { ...dispatch("15", "issue.updated", 30, { status: "todo" }), changed: '["title"]' },
+    { ...dispatch("16", "issue.updated", 31, { status: "done" }), changed: '["status"]' },
     dispatch("17", "ask.opened", 21, { id: "waiting", state: "open", question: "Pick a date?" }),
     dispatch("18", "ask.opened", 22, { id: "answered", state: "open", question: "Ship it?" }),
     dispatch("19", "ask.answered", 28, { id: "answered", state: "answered" }),
@@ -170,10 +170,16 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
       at: iso(0),
       comment: null,
     });
-    expect(
-      f.read({ since: iso(23) }, { ...selection, scope: { kind: "roots", roots: ["DEMO-999"] } })
-        .counts?.changes
-    ).toBe(0);
+    const missingRoot = f.read(
+      { since: iso(23) },
+      { ...selection, scope: { kind: "roots", roots: ["DEMO-999"] } }
+    );
+    expect(missingRoot.counts).toBeNull();
+    expect(missingRoot.changes.rows).toEqual([]);
+    expect(missingRoot.claims.records).toMatchObject({
+      state: "unknown",
+      detail: expect.stringContaining("DEMO-999"),
+    });
   } finally {
     f.close();
   }

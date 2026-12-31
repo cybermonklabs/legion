@@ -11,10 +11,16 @@ import { workTimeParts } from "../shared/timeline";
 import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation";
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
+import {
+  type MembershipCoverageRow,
+  membershipProved,
+  membershipSources,
+} from "./membership-coverage";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
+import type { IssueTreeProblem } from "./sources/issue-tree";
 
 export type Bindings = Record<string, number | string | null>;
 
@@ -451,39 +457,208 @@ export function staleGeneration(): HttpError {
   );
 }
 
+const currentIssueTree = `issue_tree_read t JOIN generation g ON
+  t.generation_id = g.id AND t.observed_at = g.observed_at AND t.to_at = g.end_at`;
+
+function checkedIssueAncestry(matchWindowEnd: boolean): string {
+  const window = matchWindowEnd ? " WHERE t.to_at = $to" : "";
+  return `(SELECT a.ancestor, a.issue_key FROM issue_tree_ancestors a
+    WHERE EXISTS (SELECT 1 FROM ${currentIssueTree}${window})
+    UNION ALL
+    SELECT a.ancestor, a.issue_key FROM issue_ancestors a
+    WHERE NOT EXISTS (SELECT 1 FROM ${currentIssueTree}))`;
+}
+
+/** @internal Ancestry for the committed generation, with the retained relation on older files. */
+export function issueAncestorSql(db: Database, matchWindowEnd = false): string {
+  const migrated = db.query("SELECT 1 FROM sqlite_schema WHERE name = 'issue_tree_read'").get();
+  return migrated === null ? "issue_ancestors" : checkedIssueAncestry(matchWindowEnd);
+}
+
+const treeReasons: Record<IssueTreeProblem, string> = {
+  unavailable: "Activity could not read the historical Dispatch issue list.",
+  pagination: "Dispatch did not return every page of the historical issue list.",
+  limit: "The Dispatch issue list exceeded the read limit. Activity shows only verified issues.",
+  visibility: "Activity could not verify access to every issue in the historical list.",
+  changes: "Activity could not verify every ancestry or access change since the last tree read.",
+  references: "The available records do not confirm every parent link.",
+};
+
+function issueTreeCoverage(
+  db: Database,
+  roots: readonly string[] | null,
+  ancestry: string,
+  to: number
+): Coverage | null {
+  const bindings = { roots: JSON.stringify(roots ?? []) };
+  const proof =
+    ancestry === "issue_ancestors"
+      ? null
+      : db
+          .query<
+            {
+              state: Coverage["state"];
+              reason: IssueTreeProblem | null;
+              through: number;
+              roots: number;
+            },
+            Bindings
+          >(`SELECT t.state, t.reason, t.to_at AS through,
+          (SELECT count(*) FROM issue_tree_nodes WHERE issue_key IN
+            (SELECT value FROM json_each($roots))) AS roots
+          FROM ${currentIssueTree}`)
+          .get(bindings);
+  const source = "issue tree";
+  if (roots === null) {
+    if (proof === null || proof.state === "complete") return null;
+    const reason =
+      proof.reason === null
+        ? "Activity could not verify the historical issue list."
+        : treeReasons[proof.reason];
+    return {
+      source,
+      host: null,
+      through: iso(proof.through),
+      state: proof.state,
+      detail: `The full issue count is unknown. ${reason}`,
+    };
+  }
+  const rootCount = new Set(roots).size;
+  if (proof?.state === "complete" && proof.roots === rootCount && proof.through === to)
+    return { source, host: null, through: iso(proof.through), state: "complete", detail: null };
+  const retainedRoot =
+    proof === null &&
+    db
+      .query(
+        "SELECT 1 FROM issues WHERE issue_key IN (SELECT value FROM json_each($roots)) LIMIT 1"
+      )
+      .get(bindings) !== null;
+  const differentCut = proof !== null && proof.through !== to;
+  const retainedOnly = "The retained Dispatch snapshots cannot prove the full tree.";
+  const reason =
+    proof === null
+      ? retainedOnly
+      : differentCut
+        ? "Activity has no complete tree read for the end of this window."
+        : proof.reason !== null
+          ? treeReasons[proof.reason]
+          : "Activity could not verify every requested root in the historical issue list.";
+  const missing =
+    proof === null
+      ? []
+      : db
+          .query<{ issue_key: string }, Bindings>(`SELECT DISTINCT a.issue_key
+            FROM issue_tree_ancestors a LEFT JOIN issue_events e USING (issue_key)
+            WHERE a.ancestor IN (SELECT value FROM json_each($roots))
+              AND ($differentCut = 1 OR e.snapshot_event IS NULL)
+            ORDER BY a.issue_key`)
+          .all({ ...bindings, differentCut: Number(differentCut) })
+          .map(({ issue_key }) => issue_key);
+  const missingRoots =
+    proof?.roots === rootCount
+      ? []
+      : db
+          .query<{ issue_key: string }, Bindings>(`SELECT DISTINCT root.value AS issue_key
+            FROM json_each($roots) root
+            WHERE NOT EXISTS (SELECT 1 FROM ${proof === null ? "issues" : "issue_tree_nodes"}
+              WHERE issue_key = root.value)
+            ORDER BY root.value`)
+          .all(bindings)
+          .map(({ issue_key }) => issue_key);
+  const rootDetail = missingRoots.length
+    ? ` Requested roots Activity cannot verify: ${missingRoots.join(", ")}.`
+    : "";
+  const missingDetail =
+    missing.length === 0
+      ? ""
+      : differentCut
+        ? ` The current tree lists ${missing.join(", ")}. Activity cannot confirm those links for this window.`
+        : ` Confirmed descendants missing from retained snapshots: ${missing.join(", ")}.`;
+  return {
+    source,
+    host: null,
+    through: proof === null ? null : iso(proof.through),
+    state: (proof === null ? retainedRoot : proof.roots > 0) ? "partial" : "unknown",
+    detail: `The full tree count is unknown. ${reason}${rootDetail}${missingDetail}`,
+  };
+}
+
+/**
+ * The condition that the generation may publish the issue `key`. A key the current tree read
+ * excludes never shows. While that read is partial or unknown, only the keys its fresh
+ * authorization verified (its nodes) show, so a key retained from an older read in `issues`,
+ * a snapshot or a link does not. A complete read keeps every key it does not exclude. Without
+ * a tree read of this generation, or on a read model older than the tree, every key shows.
+ */
+export function issueVisibilitySql(db: Database, key: string): string {
+  if (issueAncestorSql(db) === "issue_ancestors") return "1";
+  return `(coalesce(${key} NOT IN (
+    SELECT x.issue_key FROM issue_tree_exclusions x, ${currentIssueTree}
+  ), 1) AND (
+    NOT EXISTS (SELECT 1 FROM ${currentIssueTree} WHERE t.state <> 'complete')
+    OR ${key} IN (SELECT issue_key FROM issue_tree_nodes)
+  ))`;
+}
+
+/**
+ * The condition that the current tree read holds the issue `key` without its `field`, so no
+ * older record (a saved snapshot) may show that field: Activity reads it as not known.
+ */
+export function issueFieldHiddenSql(db: Database, key: string, field: "title" | "status"): string {
+  if (issueAncestorSql(db) === "issue_ancestors") return "0";
+  return `EXISTS (SELECT 1 FROM issue_tree_nodes n, ${currentIssueTree}
+    WHERE n.issue_key = ${key} AND n.${field} IS NULL)`;
+}
+
 // A surface filters its own rows with the same scope rule. Name a row's own project column
 // when the row can belong to an issue that has no snapshot in `issues`.
 export function scopeFilter(
   scope: Scope,
-  columns: { issue: string; project?: string }
+  columns: { issue: string; project?: string },
+  db?: Database
 ): { sql: string; bindings: Bindings } {
+  const ancestry = db ? issueAncestorSql(db, true) : "issue_ancestors";
+  const visible = db ? issueVisibilitySql(db, columns.issue) : "1";
   if (scope.kind === "project") {
     return {
-      sql:
+      sql: `(${visible}) AND ${
         columns.project === undefined
           ? `${columns.issue} IN (SELECT issue_key FROM issues WHERE project = $project)`
-          : `${columns.project} = $project`,
+          : `${columns.project} = $project`
+      }`,
       bindings: { project: scope.project },
     };
   }
   if (scope.kind === "roots") {
+    const eligibleRoots =
+      ancestry === "issue_ancestors"
+        ? ""
+        : `WHERE NOT EXISTS (SELECT 1 FROM ${currentIssueTree})
+          OR EXISTS (SELECT 1 FROM issue_tree_nodes n WHERE n.issue_key = roots.value)`;
     return {
       sql: `${columns.issue} IN (
-        SELECT value FROM json_each($roots)
-        UNION SELECT issue_key FROM issue_ancestors WHERE ancestor IN (SELECT value FROM json_each($roots))
+        SELECT roots.value FROM json_each($roots) AS roots ${eligibleRoots}
+        UNION SELECT issue_key FROM ${ancestry} WHERE ancestor IN (SELECT value FROM json_each($roots))
       )`,
       bindings: { roots: JSON.stringify(scope.roots) },
     };
   }
   // An issue-only read must not widen an experiment selection to all issues.
   if (scope.kind === "experiments") return { sql: "0", bindings: {} };
-  return { sql: "1", bindings: {} };
+  return { sql: visible, bindings: {} };
 }
 
-function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
-  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" });
+// `title_hidden` and `status_hidden` say which fields of each issue the current tree read
+// withholds. Only the Overview reads them (`issuesAtCut`), to mask its own older snapshots of the
+// issue. Check-in reads status from per-event records, which apply their own `payload.status`
+// withholding; its hold tests `issueFieldHiddenSql` directly (`openPrerequisites`).
+function scopeSql(db: Database, scope: Scope): { scoped: string; bindings: Bindings } {
+  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" }, db);
   return {
-    scoped: `scoped AS (SELECT issue_key, title, status FROM issues WHERE ${sql})`,
+    scoped: `scoped AS (SELECT issue_key, title, status,
+      ${issueFieldHiddenSql(db, "issues.issue_key", "title")} AS title_hidden,
+      ${issueFieldHiddenSql(db, "issues.issue_key", "status")} AS status_hidden
+      FROM issues WHERE ${sql})`,
     bindings,
   };
 }
@@ -496,7 +671,12 @@ function scopeSql(scope: Scope): { scoped: string; bindings: Bindings } {
  * row is kept, so an unexpected note is shown rather than hidden. Without a note, nothing more
  * is read; a read model older than that table has no such note.
  */
-function stageMarksNotesIn(db: Database, scope: Scope, rows: CoverageRow[]): CoverageRow[] {
+function stageMarksNotesIn(
+  db: Database,
+  scope: Scope,
+  rows: CoverageRow[],
+  to: number
+): CoverageRow[] {
   if (
     (scope.kind !== "project" && scope.kind !== "roots") ||
     !rows.some(({ source }) => source === "stage marks")
@@ -508,11 +688,11 @@ function stageMarksNotesIn(db: Database, scope: Scope, rows: CoverageRow[]): Cov
     .map(({ project, since }) => ({ project, start: stageMarksMissingStart(project, since) }));
   // The projects of the selection's issues: the scope's own project, or its roots and their
   // descendants.
-  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" });
+  const { sql, bindings } = scopeFilter(scope, { issue: "issue_key", project: "project" }, db);
   const held = new Set(
     db
       .query<{ project: string }, Bindings>(`SELECT DISTINCT project FROM issues WHERE ${sql}`)
-      .all(bindings)
+      .all({ ...bindings, to })
       .map(({ project }) => project)
   );
   return rows.filter(({ source, detail }) => {
@@ -552,6 +732,8 @@ export type SelectionRead = {
   observedAt: number;
   from: number;
   to: number;
+  issueAncestors?: string;
+  membershipReason?: string;
   scoped: string;
   bindings: Bindings;
 };
@@ -626,7 +808,15 @@ function resolveSelection(
     ORDER BY source, host
   `)
     .all(scope.kind === "experiments" ? 1 : 0);
-  const coverage = stageMarksNotesIn(model.db, scope, rows).map((row) => coverageAt(row, to));
+  const coverage = stageMarksNotesIn(model.db, scope, rows, to).map((row) => coverageAt(row, to));
+  const membership =
+    scope.kind === "experiments" ? membershipSources.experiment : membershipSources.issue;
+  const membershipRows = model.db
+    .query<MembershipCoverageRow, []>("SELECT source, complete_through FROM coverage")
+    .all();
+  const membershipReason = membershipProved(membershipRows, membership, to)
+    ? undefined
+    : "The store has not proved that the session memberships for this selection are complete.";
   const clipped = from !== requestedFrom || to !== requestedTo;
   const available = { from: iso(from), to: iso(to) };
   coverage.push({
@@ -636,7 +826,17 @@ function resolveSelection(
     state: clipped ? "partial" : "complete",
     detail: clipped ? `The available window is ${available.from} to ${available.to}.` : null,
   });
-  const { scoped, bindings } = scopeSql(scope);
+  const ancestry = issueAncestorSql(model.db, true);
+  if (scope.kind !== "experiments") {
+    const tree = issueTreeCoverage(
+      model.db,
+      scope.kind === "roots" ? scope.roots : null,
+      ancestry,
+      to
+    );
+    if (tree !== null) coverage.push(tree);
+  }
+  const { scoped, bindings } = scopeSql(model.db, scope);
   return {
     receipt: {
       scope,
@@ -663,6 +863,8 @@ function resolveSelection(
     from,
     to,
     scoped,
+    issueAncestors: ancestry,
+    ...(membershipReason && { membershipReason }),
     bindings: { ...bindings, from, to },
   };
 }

@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -1120,8 +1120,6 @@ await runService(async () => ({ ...(await serviceEntry()), path: import.meta.pat
 
 processRow("the service process exits on SIGTERM with its writer and read workers", async () => {
   const directory = temp();
-  const web = join(directory, "web");
-  await Bun.write(join(web, "index.html"), "<!doctype html>");
   // A failing store leaves the writer alive, waiting for its next refresh.
   const store = Bun.serve({
     hostname: "127.0.0.1",
@@ -1130,32 +1128,38 @@ processRow("the service process exits on SIGTERM with its writer and read worker
   });
   const service = Bun.spawn({
     cmd: [process.execPath, join(import.meta.dir, "index.ts")],
-    env: {
-      ACTIVITY_WEB_DIST: web,
-      ACTIVITY_DB_PATH: join(directory, "data", "model.sqlite"),
-      ACTIVITY_PORT: "0",
-      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
-      ACTIVITY_REFRESH_SECONDS: "3600",
-    },
+    cwd: directory,
+    env: await serviceSettings(directory, store.url),
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "inherit",
   });
   const children = () => childProcesses(service.pid);
   try {
     const lines = service.stdout.getReader();
+    const decoder = new TextDecoder();
     let printed = "";
-    while (!printed.includes("Activity listening")) {
+    while (
+      !printed.includes("Activity listening") ||
+      !printed.includes("Activity next refresh at")
+    ) {
       const chunk = await lines.read();
-      if (chunk.done) throw new Error("The service stopped before it listened.");
-      printed += new TextDecoder().decode(chunk.value);
+      if (chunk.done) throw new Error("The service stopped before it and its writer started.");
+      printed += decoder.decode(chunk.value, { stream: true });
     }
-    await until("the writer to start", () => children().includes("--refresh"));
-    expect(children()).toContain("--read");
+    lines.releaseLock();
+    const running = await until("the writer to start", () => {
+      const commands = children();
+      return commands.includes("--refresh") && commands;
+    });
+    expect(running).toContain("--read");
+    const pids = running.split("\n").map((command) => command.slice(0, command.indexOf(" ")));
     service.kill("SIGTERM");
     expect(await settled("the service to exit", service.exited)).toBe(0);
     expect(children()).toBe("");
+    expect(pids.filter((pid) => existsSync(`/proc/${pid}`))).toEqual([]);
   } finally {
     service.kill("SIGKILL");
+    await service.exited;
     await store.stop(true);
   }
 });

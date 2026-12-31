@@ -5,7 +5,10 @@ import {
   verifyChangeSelection,
   verifyCutGuard,
   verifyIssueChanges,
+  verifyIssueTreeAuthorizationSql,
   verifyNamedMembers,
+  verifyNamedMergeTitleParser,
+  verifyNamedSessionReads,
   verifyRecoveryResets,
   verifyRevisionChanges,
   verifySessionMetadataAtCut,
@@ -23,7 +26,10 @@ async function recordings(): Promise<Recording[]> {
 
 test("replays exact ClickHouse responses without widening issue or experiment scopes", async () => {
   const replay = replaySql(await recordings());
+  await verifyIssueTreeAuthorizationSql(replay.read);
   await runSqlWorkload(replay.read);
+  await verifyNamedSessionReads(replay.read);
+  await verifyNamedMergeTitleParser(replay.read);
   await verifyRecoveryResets(replay.read);
   await verifyIssueChanges(replay.read);
   await verifyVisibleProjects(replay.read);
@@ -71,6 +77,13 @@ test("the recorder's adapter refuses reads outside the inline synthetic relation
     "fixture"
   );
   expect(() => fixtureQuery("SELECT 1 IN private_sessions", [])).toThrow("fixture");
+  expect(() =>
+    fixtureQuery("/* named session merge receipts */\nSELECT * FROM private_sessions", [])
+  ).toThrow("fixture");
+  expect(() =>
+    fixtureQuery("/* named session merge receipts */\nSELECT 1 SETTINGS readonly = 0", [])
+  ).toThrow("fixture");
+  expect(() => fixtureQuery("/* unknown */\nSELECT 1", [])).toThrow("fixture");
 });
 
 test("the recorder binds only the fixed legacy host and root", () => {

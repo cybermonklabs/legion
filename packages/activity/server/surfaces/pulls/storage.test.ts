@@ -194,9 +194,9 @@ describe("one refresh", () => {
           id: "job:9101",
           kind: "job",
           outcome: "success",
-          native: at(11),
+          native: at(12),
           received: at(13),
-          visible: at(13),
+          visible: at(13) + 500,
           until: null,
           unknownFrom: at(10),
         },
@@ -206,7 +206,7 @@ describe("one refresh", () => {
           outcome: "queued",
           native: at(20),
           received: at(21),
-          visible: at(21),
+          visible: at(21) + 500,
           until: null,
           unknownFrom: null,
         },
@@ -279,9 +279,9 @@ describe("one refresh", () => {
           id: "job:9959",
           kind: "job",
           outcome: "success",
-          native: at(23),
+          native: at(24),
           received: at(31),
-          visible: at(31),
+          visible: at(31) + 500,
           until: null,
           unknownFrom: at(22),
         },
@@ -289,9 +289,9 @@ describe("one refresh", () => {
           id: "job:9960",
           kind: "job",
           outcome: "success",
-          native: at(13),
+          native: at(14),
           received: at(71),
-          visible: at(71),
+          visible: at(71) + 500,
           until: null,
           unknownFrom: at(12),
         },
@@ -322,7 +322,7 @@ describe("one refresh", () => {
         outcome,
         native,
         received,
-        visible: received,
+        visible: kind === "job" ? received + 500 : received,
         until: null,
         unknownFrom: null,
       });
@@ -444,12 +444,22 @@ describe("one refresh", () => {
           unknownFrom: at(9),
         },
         {
+          id: "check:9002",
+          kind: "job",
+          outcome: "failure",
+          native: null,
+          received: at(12),
+          visible: at(12) + 500,
+          until: at(15) + 500,
+          unknownFrom: null,
+        },
+        {
           id: "check:9005",
           kind: "unresolved",
           outcome: null,
           native: null,
           received: at(14),
-          visible: at(14),
+          visible: at(14) + 500,
           until: null,
           unknownFrom: null,
         },
@@ -459,7 +469,7 @@ describe("one refresh", () => {
           outcome: "success",
           native: at(10),
           received: at(11),
-          visible: at(11),
+          visible: at(11) + 500,
           until: null,
           unknownFrom: at(10),
         },
@@ -469,20 +479,20 @@ describe("one refresh", () => {
           outcome: "failure",
           native: at(11),
           received: at(15),
-          visible: at(15),
+          visible: at(15) + 500,
           until: null,
-          unknownFrom: at(12),
+          unknownFrom: at(12) + 500,
         },
       ]);
       expect(events(db, 7)).toEqual([
         {
           id: "check:9003",
-          kind: "unresolved",
+          kind: "job",
           outcome: "success",
           native: null,
           received: at(13),
-          visible: at(13),
-          until: at(16),
+          visible: at(13) + 500,
+          until: at(16) + 500,
           unknownFrom: null,
         },
         {
@@ -491,7 +501,7 @@ describe("one refresh", () => {
           outcome: "success",
           native: at(15),
           received: at(16),
-          visible: at(16),
+          visible: at(16) + 500,
           until: null,
           unknownFrom: null,
         },
@@ -531,7 +541,7 @@ describe("one refresh", () => {
             outcome: "success",
             native: at(11),
             received: at(13),
-            visible: at(13),
+            visible: at(13) + 500,
             until: null,
             unknownFrom: at(11),
           },
@@ -965,7 +975,7 @@ describe("the surface step contract", () => {
       const previous = await writer.publish(saved);
       const stored = events(writer.db, number);
       expect(stored).toContainEqual(
-        expect.objectContaining({ id, kind: "job", visible: future.received })
+        expect.objectContaining({ id, kind: "job", visible: future.written })
       );
       refused = true;
       await expect(writer.publish({ ...saved, cut: next })).rejects.toThrow("ClickHouse 241");
@@ -1340,6 +1350,7 @@ describe("a history part's write", () => {
     at: received - 1_000,
     mergedAt: null,
     receivedAt: received,
+    availableAt: received,
   });
   function storeOf(runs: unknown[], github: unknown[] = []): StoreReader {
     return async function* (sql, _params, decoder) {

@@ -10,6 +10,12 @@ import {
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import {
+  githubReviewReader,
+  observeReviews,
+  type ReviewReader,
+  saveReviewObservations,
+} from "./review-provenance";
+import {
   preparePulls,
   pullsEligibilityVersion,
   pullsHistoryRevision,
@@ -53,11 +59,11 @@ const historyLeastPulls = 50;
 const historyLearnUnits = 10_000;
 
 /**
- * The most rows one statement of a Pulls write inserts: a `pulls_event` row binds 15 values, and
+ * The most rows one statement of a Pulls write inserts: a `pulls_event` row binds 18 values, and
  * SQLite's default limit is 32,766 bound values per statement. A statement of many rows meets its
  * conflict rule row by row in their order, so a later row replaces or yields to an earlier one.
  */
-export const rowsPerStatement = Math.floor(32_766 / 15);
+export const rowsPerStatement = Math.floor(32_766 / 18);
 
 type Census = { repo: string; number: number; terminal: string };
 
@@ -426,7 +432,7 @@ function writeLoaded(
     db,
     `INSERT OR REPLACE INTO pulls_event
     (repo, number, undated, timeline, id, visible, received, until, unknown_from, kind,
-      label, outcome, revision, run_id, attempt)`,
+      label, outcome, revision, run_id, attempt, started_at, available_at, unknown_until)`,
     units.map((row) => [
       row.repo,
       row.number,
@@ -443,6 +449,9 @@ function writeLoaded(
       row.revision,
       row.runId,
       row.attempt,
+      row.startedAt ?? null,
+      row.availableAt ?? null,
+      row.unknownUntil ?? null,
     ])
   );
   const load = db.query(`INSERT OR REPLACE INTO pulls_load (repo, number, window_from, earliest)
@@ -462,6 +471,7 @@ export interface PullsStepOptions {
   historyPulls?: number;
   historyUnits?: number;
   now?: () => number;
+  readReview?: ReviewReader;
 }
 
 /**
@@ -480,7 +490,13 @@ export interface PullsStepOptions {
  */
 export function pullsStep(
   store: StoreReader,
-  { pullsPerRead = 2_000, historyPulls, historyUnits, now = Date.now }: PullsStepOptions = {}
+  {
+    pullsPerRead = 2_000,
+    historyPulls,
+    historyUnits,
+    now = Date.now,
+    readReview,
+  }: PullsStepOptions = {}
 ): RefreshStep {
   const read = <T>(
     name: string,
@@ -828,6 +844,16 @@ export function pullsStep(
           throw new ReplicaCutError("replica status changed during Pulls history replacement");
       }
       const touched = [...new Set([...load, ...removed, ...recensused])];
+      const writeMs =
+        writeBaseMs + collected.units.length * writeMsPerUnit + touched.length * writeMsPerPull;
+      const reviewObservations = await observeReviews(
+        context.db,
+        collected.units,
+        load,
+        readReview,
+        budgetEndsAt - now() - writeMs,
+        signal
+      );
       const write: WriteGeneration = (db, generation) => {
         db.run("DELETE FROM pulls_credit");
         const credit = db.query(`INSERT OR IGNORE INTO pulls_credit
@@ -840,6 +866,7 @@ export function pullsStep(
             db.run(`DELETE FROM ${table}`);
         if (first) db.run("DELETE FROM pulls_behind");
         writeLoaded(db, collected, [...load], first ? [] : touched, credited, cut.from);
+        saveReviewObservations(db, reviewObservations);
         writeBehind(db, [...load, ...removed], behind);
         preparePulls(
           db,
@@ -900,13 +927,22 @@ export function pullsStep(
       const updated = part.slice(0, Math.min(end, firstBehind.length));
       const added = part.slice(firstBehind.length, end);
       const kept = [...updated, ...added];
-      onlyPulls(reading.collected, new Set(kept));
+      const keptPulls = new Set(kept);
+      onlyPulls(reading.collected, keptPulls);
       const [next] = newestFirst([
         ...behindKeys.slice(updated.length, updated.length + 1),
         ...waiting.slice(added.length, added.length + 1),
       ]);
       const completeFrom = next === undefined ? null : checkpoint(next, cut.from);
       const units = reading.collected.units.length;
+      const reviewObservations = await observeReviews(
+        context.db,
+        reading.collected.units,
+        keptPulls,
+        readReview,
+        context.budgetEndsAt - now() - historyWriteMs,
+        signal
+      );
       const write: WriteGeneration = (db, generation) => {
         const started = performance.now();
         if (pullsHistoryRevision(db) !== revision)
@@ -917,6 +953,7 @@ export function pullsStep(
           )
           .get(generation);
         writeLoaded(db, reading.collected, kept, kept, credited, cut.from);
+        saveReviewObservations(db, reviewObservations);
         writeBehind(db, updated, new Map());
         preparePulls(
           db,
@@ -949,6 +986,13 @@ export function pullsStep(
   };
 }
 
-export function refresh(store: StoreReader): readonly RefreshStep[] {
-  return [pullsStep(store)];
+export function refresh(
+  store: StoreReader,
+  env: NodeJS.ProcessEnv = process.env
+): readonly RefreshStep[] {
+  const tokenFile = env.ACTIVITY_GIT_TOKEN_FILE;
+  const readReview = tokenFile
+    ? githubReviewReader(async () => (await Bun.file(tokenFile).text()).trim())
+    : undefined;
+  return [pullsStep(store, { readReview })];
 }

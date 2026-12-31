@@ -69,6 +69,8 @@ A certified publication that excludes a held project lets readers use the remain
 A missing or stale receipt leaves the saved generation readable when the source has given no evidence of a visibility withdrawal.
 The observation cut includes loads committed before it.
 Each refresh checks the backing tables' replica status before and after reading source rows and requires the same backend for the checks and the data.
+During a refresh, Timeline reads commit messages from GitHub GraphQL for merged pull requests supported by the saved Store receipts.
+Timeline compares the distinct commit IDs with the connection total before publishing named-session totals.
 A lagging replica or a response from another backend leaves the saved data, its age and its read checkpoint in place.
 When status is hidden or ambiguous, a refresh can publish changes with an incomplete-results notice and without a verified replica stamp.
 When a source's status becomes available, the writer replaces the core data with a full read before it clears that source's pending recovery.

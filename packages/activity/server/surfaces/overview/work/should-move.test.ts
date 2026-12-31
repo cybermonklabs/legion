@@ -126,6 +126,10 @@ async function overview(snapshots: Snapshot[]) {
     "UPDATE generation SET id = 'sample', start_at = ?, end_at = ?, observed_at = ?, published_at = ?",
     [from, to, observedAt, observedAt]
   );
+  model.db.exec(`INSERT INTO issue_tree_read
+    SELECT NULL, 'complete', NULL, observed_at, end_at, id FROM generation;
+    INSERT INTO issue_tree_nodes SELECT issue_key, project, title, status, NULL, 1 FROM issues;
+    INSERT INTO issue_tree_ancestors SELECT ancestor, issue_key FROM issue_ancestors`);
   model.db.run(
     "INSERT OR REPLACE INTO surface_preparations VALUES ('overview', 'sample', ?, NULL, NULL, NULL)",
     [observedAt]

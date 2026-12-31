@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel } from "../../model";
 import { withSelection } from "../../selection";
 import { readActivitySummary, selectionMembers } from "./activity";
@@ -11,6 +12,8 @@ const to = Date.parse(window.to);
 function sampleModel() {
   const model = openModel(":memory:");
   const sample = from + 1;
+  // The following route comparisons use a proved issue and experiment membership cohort.
+  proveMembership(model, to);
   model.db.exec(`
     UPDATE generation SET id = 'sample', start_at = ${from}, end_at = ${to},
       observed_at = ${to}, published_at = ${to}, session_spans_generation_id = 'sample';
@@ -61,7 +64,7 @@ test("Overview counts each linked session once, only while it belongs to the sco
       hosts: ["one", "two"],
     });
     expect(summary({ kind: "roots", roots: ["TEST-999"] })).toEqual({
-      summary: { issues: 0, linkedSessions: 0 },
+      summary: { issues: null, linkedSessions: 0 },
       hosts: [],
     });
     expect(summary({ kind: "experiments", ids: ["case-one"] })).toEqual({

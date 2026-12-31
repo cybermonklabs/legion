@@ -167,7 +167,7 @@ export function routes({ model }: Pick<SurfaceDependencies, "model">) {
         const { rows, next } = page(
           result.events,
           (row): EventPosition => [row.undated, row.timeline, row.id],
-          pullEvent
+          (row) => pullEvent(model.db, pulled.observed, row)
         );
         return {
           receipt: markSurfaceAge(result.receipt, pulled.cut.preparation),

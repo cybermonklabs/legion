@@ -86,9 +86,9 @@ function fixture(): SurfaceDependencies & { model: Model } {
     ["host-d", issueSession, from + hour, 95],
   ] as const)
     db.run("INSERT INTO activity VALUES (?, ?, ?, ?)", [host, id, at, events]);
-  db.run(
-    "INSERT INTO coverage VALUES ('experiment membership', 'host-a', NULL, 'unknown', NULL, NULL)"
-  );
+  for (const source of ["memberships", "experiment membership"]) {
+    db.run("INSERT INTO coverage VALUES (?, NULL, ?, 'complete', NULL, ?)", [source, to, to]);
+  }
   return { model, sources: createSources({}, transcript), store: transcript };
 }
 
@@ -144,6 +144,39 @@ test("counts the distinct host and session pairs of the selected experiments wit
   });
   expect(union.queries[0]?.rows).toMatchObject([{ count: 3 }]);
 });
+
+test.each([
+  {
+    name: "a recorded population",
+    id: "exp-alpha",
+    question: "Count sessions.",
+    source: "memberships",
+    count: 2,
+  },
+  {
+    name: "an empty recorded population",
+    id: "exp-old",
+    question: "Which roles were active?",
+    source: "experiment membership",
+    count: 0,
+  },
+])(
+  "unproved membership withholds the server-owned count for $name",
+  async ({ id, question, source, count }) => {
+    const deps = fixture();
+    const selected = { selection: experiments(id) };
+    const { answer: proved } = await ask(deps, question, selected);
+    expect(proved).toMatchObject({ kind: "verified", queries: [{ rows: [{ count }] }] });
+    deps.model.db.run(
+      "UPDATE coverage SET through = ?, complete_through = ?, state = 'partial' WHERE source = ?",
+      [to - 1, to - 1, source]
+    );
+    await expect(ask(deps, question, selected)).rejects.toMatchObject({
+      status: 503,
+      code: "source_unavailable",
+    });
+  }
+);
 
 // Fails if an answer omits experiment IDs absent from the snapshot.
 test("mixed experiment selections name absent IDs alongside the recorded result", async () => {
@@ -326,6 +359,10 @@ test("refuses a named session outside the selected experiment or window or on th
 // Fails if the session answer or its follow-up loses the host's transcript or membership evidence.
 test("answers a member session question and its transcript follow-up with verified evidence", async () => {
   const deps = fixture();
+  deps.model.db.run(
+    "UPDATE coverage SET through = ?, complete_through = ?, state = 'partial' WHERE source = 'experiment membership'",
+    [to - 1, to - 1]
+  );
   const question = `What did session ${session} on host-b do?`;
   const first = await ask(deps, question);
   expect(first.followable).toBe(true);

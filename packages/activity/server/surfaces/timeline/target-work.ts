@@ -8,6 +8,7 @@ import {
   type Work,
   workWithin,
 } from "../../model/work-sums";
+import { type Bindings, scopeFilter } from "../../selection";
 
 /** The role of a member row that records none. */
 export const unrecordedRole = "(not recorded)";
@@ -57,6 +58,19 @@ export function preparedTargets(db: Database, generation: string, from: number):
   return (
     stamp?.generation_id === generation &&
     (stamp.complete_from === null || stamp.complete_from <= from)
+  );
+}
+
+export function preparedScopeTargetsVisible(db: Database): boolean {
+  const { sql: visible, bindings } = scopeFilter({ kind: "all" }, { issue: "tie.target" }, db);
+  if (visible === "1") return true;
+  return (
+    db
+      .query<{ retained: number }, Bindings>(
+        `SELECT 1 AS retained FROM timeline_ties tie
+        WHERE tie.kind = 'issue' AND NOT (${visible}) LIMIT 1`
+      )
+      .get(bindings) === null
   );
 }
 
@@ -131,10 +145,11 @@ export function prepareTargetPart(
     to_at: number;
   };
   // The publish runs after the core stamps its session spans with `generation`.
+  const { sql: visible, bindings } = scopeFilter({ kind: "all" }, { issue: "m.issue_key" }, db);
   const issues = belongingPeriods(
     db,
     generation,
-    "SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key)",
+    `SELECT m.*, i.project FROM memberships m JOIN issues i USING (issue_key) WHERE ${visible}`,
     "issue"
   );
   const experiments = belongingPeriods(
@@ -144,14 +159,14 @@ export function prepareTargetPart(
     "experiment"
   );
   for (const row of db
-    .query<Row, []>(
+    .query<Row, Bindings>(
       `SELECT 'issue' AS kind, issue_key AS target, project, host, session_id, from_at, to_at
       FROM (${issues})
       UNION ALL
       SELECT 'experiment', experiment_id, NULL, host, session_id, from_at, to_at
       FROM (${experiments})`
     )
-    .iterate()) {
+    .iterate(bindings)) {
     const period: Period = [row.from_at, row.to_at];
     add(row.kind, row.target, row.host, row.session_id, period);
     if (row.project !== null) {

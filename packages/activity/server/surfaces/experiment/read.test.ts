@@ -1395,6 +1395,14 @@ describe("work certified for only part of a session's time in the window", () =>
     wholePeriods(model);
     spanOf(model, measured, day.from + 2 * hour, day.from + 6 * hour);
     spanOf(model, noCoverage, day.from, day.from + 6 * hour);
+    model.db.run("INSERT INTO coverage VALUES ('memberships', NULL, ?1, 'complete', NULL, ?1)", [
+      day.to,
+    ]);
+    model.db.run(
+      `UPDATE coverage SET through = ?1, state = 'complete', complete_through = ?1
+       WHERE source = 'experiment membership' AND host IS NULL`,
+      [day.to]
+    );
     const phases = [
       ["covered", day.to, null],
       ["lagged", day.to - 4 * hour, "2026-12-26T20:00:00.000Z"],

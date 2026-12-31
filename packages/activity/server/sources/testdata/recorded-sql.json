@@ -208,6 +208,34 @@
     "ndjson": ""
   },
   {
+    "fingerprint": "0fec6c21ff597b8e48bb0c229edd0c4adc7105161183cae56856b490b063919a",
+    "params": [
+      [
+        "keys",
+        "['MAPLE-1','ORCHID-1','ORCHID-9']"
+      ],
+      [
+        "to",
+        "1900001520000"
+      ]
+    ],
+    "ndjson": "{\"project\":\"ORCHID\",\"key\":\"ORCHID-9\"}\n"
+  },
+  {
+    "fingerprint": "0fec6c21ff597b8e48bb0c229edd0c4adc7105161183cae56856b490b063919a",
+    "params": [
+      [
+        "keys",
+        "['MAPLE-1','ORCHID-1','ORCHID-9']"
+      ],
+      [
+        "to",
+        "1900001520001"
+      ]
+    ],
+    "ndjson": "{\"project\":\"ORCHID\",\"key\":\"ORCHID-9\"}\n{\"project\":\"ORCHID\",\"key\":\"ORCHID-1\"}\n{\"project\":\"MAPLE\",\"key\":\"MAPLE-1\"}\n"
+  },
+  {
     "fingerprint": "144610925e2ff02140b3f3838d611b01eee1af5b52b631381cbbc23f5d66d434",
     "params": [
       [
@@ -670,6 +698,34 @@
     "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"intervals\":1}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"intervals\":1}\n{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"intervals\":2}\n"
   },
   {
+    "fingerprint": "1ad1107afe47dc4de83b580327de3e3c7aa9e9a5ba5fd76f7bafb825e839f809",
+    "params": [
+      [
+        "projects",
+        "['MAPLE','ORCHID']"
+      ],
+      [
+        "to",
+        "1900001520000"
+      ]
+    ],
+    "ndjson": "{\"project\":\"ORCHID\",\"key\":\"ORCHID-9\"}\n"
+  },
+  {
+    "fingerprint": "1ad1107afe47dc4de83b580327de3e3c7aa9e9a5ba5fd76f7bafb825e839f809",
+    "params": [
+      [
+        "projects",
+        "['MAPLE','ORCHID']"
+      ],
+      [
+        "to",
+        "1900001520001"
+      ]
+    ],
+    "ndjson": "{\"project\":\"MAPLE\",\"key\":\"MAPLE-1\"}\n{\"project\":\"ORCHID\",\"key\":\"ORCHID-1\"}\n"
+  },
+  {
     "fingerprint": "1f82611de3a6bc5ea7116844553fcff395c13e71fd2f743bd634092819203d86",
     "params": [
       [
@@ -1036,6 +1092,50 @@
     "ndjson": ""
   },
   {
+    "fingerprint": "320422ba8e42bf951e6f7ed338abe47010f066b41f21376927e661cd21f0dcc5",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000140000"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "to",
+        "1900000139999"
+      ]
+    ],
+    "ndjson": "{\"issueKey\":\"DEMO-1\",\"project\":\"DEMO\",\"eventId\":\"2\",\"kind\":\"issue.claimed\",\"at\":1900000020020,\"writtenAt\":1900000020025,\"actorId\":\"same-id\",\"actorKind\":\"session\",\"payload\":\"{\\\"claim\\\":null,\\\"previous_claim\\\":null,\\\"reason\\\":null}\",\"withheld\":[]}\n"
+  },
+  {
+    "fingerprint": "320422ba8e42bf951e6f7ed338abe47010f066b41f21376927e661cd21f0dcc5",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"issueKey\":\"DEMO-1\",\"project\":\"DEMO\",\"eventId\":\"2\",\"kind\":\"issue.claimed\",\"at\":1900000020020,\"writtenAt\":1900000020025,\"actorId\":\"same-id\",\"actorKind\":\"session\",\"payload\":\"{\\\"claim\\\":null,\\\"previous_claim\\\":null,\\\"reason\\\":null}\",\"withheld\":[]}\n"
+  },
+  {
     "fingerprint": "3cd2f277881ada6180d1f779da462082d2493d74e99c06dc198e71d3eaec107a",
     "params": [
       [
@@ -1362,6 +1462,20 @@
       ]
     ],
     "ndjson": "{\"host\":\"fixture-revision\",\"sessionId\":\"invalidated-since\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loaded-in-overlap\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loaded-since\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"loading\",\"revision\":null}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-4-floor\",\"revision\":\"4\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-5-shown-late\",\"revision\":\"5\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-6-kept-newest\",\"revision\":\"6\"}\n{\"host\":\"fixture-revision\",\"sessionId\":\"run-7\",\"revision\":\"7\"}\n"
+  },
+  {
+    "fingerprint": "4f3d40042a6d27948c57835e4116b3a0a79751bd47d4819925143f7c96ceff0a",
+    "params": [
+      [
+        "issueKeys",
+        "['MAPLE-CORE-12','ORCHID-9','CEDAR-7','ORCHID-10']"
+      ],
+      [
+        "projects",
+        "['MAPLE-CORE','ORCHID','PINE','REED','STONE']"
+      ]
+    ],
+    "ndjson": "{\"issueKey\":\"MAPLE-CORE-12\"}\n{\"issueKey\":\"ORCHID-9\"}\n{\"issueKey\":\"ORCHID-10\"}\n"
   },
   {
     "fingerprint": "51aa54bf2dc539c831882301c1911cd70090aecd54d7f8bb43a2e672afb47807",
@@ -2094,6 +2208,187 @@
     "ndjson": "{\"host\":\"fixture-a\",\"sessionId\":\"same-id\",\"from\":1900000020008,\"to\":1900000020900,\"state\":\"stalled\",\"classifier\":\"r6-2026-12-22.2\",\"revision\":\"2\",\"classifiedFrom\":1900000020008,\"classifiedTo\":1900000020900}\n{\"host\":\"fixture-a\",\"sessionId\":\"old-comment\",\"from\":1900000020010,\"to\":1900000020500,\"state\":\"model\",\"classifier\":\"r-current\",\"revision\":\"3\",\"classifiedFrom\":1900000020010,\"classifiedTo\":1900000020500}\n{\"host\":\"linux-experiments\",\"sessionId\":\"fixture-run\",\"from\":1900000079000,\"to\":1900000081000,\"state\":\"model\",\"classifier\":\"r6-2026-12-22.2\",\"revision\":\"4\",\"classifiedFrom\":1900000079000,\"classifiedTo\":1900000081000}\n"
   },
   {
+    "fingerprint": "5ce703dd3ae086055f60bebfa25455171944aa25a8b0fa7aeb8701919461e116",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000140000"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "to",
+        "1900000139999"
+      ]
+    ],
+    "ndjson": "{\"kind\":\"credit\",\"repo\":\"example\\/example\",\"number\":1,\"issueKey\":\"DEMO-1\",\"nativeAt\":1900000020200}\n"
+  },
+  {
+    "fingerprint": "5ce703dd3ae086055f60bebfa25455171944aa25a8b0fa7aeb8701919461e116",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"kind\":\"credit\",\"repo\":\"example\\/example\",\"number\":1,\"issueKey\":\"DEMO-1\",\"nativeAt\":1900000020200}\n"
+  },
+  {
+    "fingerprint": "5ce703dd3ae086055f60bebfa25455171944aa25a8b0fa7aeb8701919461e116",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000160001"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "to",
+        "1900000160001"
+      ]
+    ],
+    "ndjson": "{\"kind\":\"credit\",\"repo\":\"example\\/example\",\"number\":1,\"issueKey\":\"DEMO-1\",\"nativeAt\":1900000020200}\n"
+  },
+  {
+    "fingerprint": "5ce703dd3ae086055f60bebfa25455171944aa25a8b0fa7aeb8701919461e116",
+    "params": [
+      [
+        "from",
+        "1900001020000"
+      ],
+      [
+        "observedAt",
+        "1900001022000"
+      ],
+      [
+        "projects",
+        "['DEMO']"
+      ],
+      [
+        "to",
+        "1900001021000"
+      ]
+    ],
+    "ndjson": "{\"kind\":\"repo\",\"repo\":\"example\\/visible\",\"number\":0,\"issueKey\":\"\",\"nativeAt\":0}\n"
+  },
+  {
+    "fingerprint": "5ddd5f8c48faec44c717e277fef9b35f0570ec11e4e084b361171a974fe983c3",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "previousTo",
+        "1900000139999"
+      ],
+      [
+        "since",
+        "1899999240000"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "5ddd5f8c48faec44c717e277fef9b35f0570ec11e4e084b361171a974fe983c3",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000160001"
+      ],
+      [
+        "previousTo",
+        "1900000140000"
+      ],
+      [
+        "since",
+        "1899999250000"
+      ],
+      [
+        "to",
+        "1900000160001"
+      ]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "61a8164990e1cf87a72bc093441b8130c0096903bb1d46b3fb91b84c1ddb52e0",
+    "params": [
+      [
+        "observedAt",
+        "1900001022000"
+      ],
+      [
+        "sessions",
+        "['10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003']"
+      ],
+      [
+        "since",
+        "1900001020000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"10000000-0000-4000-8000-000000000001\"}\n"
+  },
+  {
+    "fingerprint": "61a8164990e1cf87a72bc093441b8130c0096903bb1d46b3fb91b84c1ddb52e0",
+    "params": [
+      [
+        "observedAt",
+        "1900001022002"
+      ],
+      [
+        "sessions",
+        "['10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003']"
+      ],
+      [
+        "since",
+        "1900001020000"
+      ]
+    ],
+    "ndjson": "{\"sessionId\":\"10000000-0000-4000-8000-000000000001\"}\n{\"sessionId\":\"10000000-0000-4000-8000-000000000002\"}\n{\"sessionId\":\"10000000-0000-4000-8000-000000000003\"}\n"
+  },
+  {
+    "fingerprint": "61b4f29a44558ca27963d5dae4a872dc4cdb22a0b520d1b7cd66f2ae81a9b0a1",
+    "params": [],
+    "ndjson": "{\"masks\":0}\n"
+  },
+  {
     "fingerprint": "6bc151fba5f5462c1012363709d78b9d7850ad6b08ffce0d653b5ee8519f8696",
     "params": [
       [
@@ -2690,6 +2985,66 @@
       ]
     ],
     "ndjson": "{\"issueKey\":\"DEMO-1\",\"id\":\"dispatch-2\",\"at\":1900000020020,\"kind\":\"issue.claimed\",\"label\":\"issue.claimed\",\"href\":\"dispatch:\\/\\/DEMO-1\"}\n{\"issueKey\":\"DEMO-1\",\"id\":\"dispatch-5\",\"at\":1900000020055,\"kind\":\"artifact.created\",\"label\":\"Current label\",\"href\":\"dispatch:\\/\\/DEMO-1\\/artifact\\/fixture\"}\n{\"issueKey\":\"DEMO-1\",\"id\":\"pull-example\\/example-1-opened\",\"at\":1900000020100,\"kind\":\"pull.opened\",\"label\":\"#1 opened\",\"href\":\"https:\\/\\/github.com\\/example\\/example\\/pull\\/1\"}\n{\"issueKey\":\"DEMO-1\",\"id\":\"pull-example\\/example-1-merged\",\"at\":1900000020200,\"kind\":\"pull.merged\",\"label\":\"#1 merged\",\"href\":\"https:\\/\\/github.com\\/example\\/example\\/pull\\/1\"}\n"
+  },
+  {
+    "fingerprint": "88a3d2482dac86647d5c06b47b9b57fbce63ad46011aca30484568cff5f1d3c3",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "previousTo",
+        "1900000139999"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "since",
+        "1899999240000"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"issueKey\":\"DEMO-1\",\"project\":\"DEMO\",\"eventId\":\"2\",\"kind\":\"issue.claimed\",\"at\":1900000020020,\"writtenAt\":1900000020025,\"actorId\":\"same-id\",\"actorKind\":\"session\",\"payload\":\"{\\\"claim\\\":null,\\\"previous_claim\\\":null,\\\"reason\\\":null}\",\"withheld\":[]}\n"
+  },
+  {
+    "fingerprint": "88a3d2482dac86647d5c06b47b9b57fbce63ad46011aca30484568cff5f1d3c3",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000160001"
+      ],
+      [
+        "previousTo",
+        "1900000140000"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "since",
+        "1899999250000"
+      ],
+      [
+        "to",
+        "1900000160001"
+      ]
+    ],
+    "ndjson": "{\"issueKey\":\"DEMO-1\",\"project\":\"DEMO\",\"eventId\":\"2\",\"kind\":\"issue.claimed\",\"at\":1900000020020,\"writtenAt\":1900000020025,\"actorId\":\"same-id\",\"actorKind\":\"session\",\"payload\":\"{\\\"claim\\\":null,\\\"previous_claim\\\":null,\\\"reason\\\":null}\",\"withheld\":[]}\n{\"issueKey\":\"DEMO-1\",\"project\":\"DEMO\",\"eventId\":\"4\",\"kind\":\"comment.created\",\"at\":1900000140000,\"writtenAt\":1900000020035,\"actorId\":\"\",\"actorKind\":\"user\",\"payload\":\"{\\\"author\\\":null,\\\"id\\\":null}\",\"withheld\":[]}\n"
   },
   {
     "fingerprint": "97dc804ea3ee6fa8a1bc6ec521c7a7f0ff592dab1a4dedeb04812e9405b1a8b3",
@@ -3591,6 +3946,72 @@
       ]
     ],
     "ndjson": "{\"project\":\"DEMO\",\"issueKey\":\"DEMO-1\"}\n{\"project\":\"EXAMPLE\",\"issueKey\":\"DEMO-4\"}\n"
+  },
+  {
+    "fingerprint": "ed86345936a46640894dfc929ed1bcac32c45799921c5e2a4b47d587860c8fda",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000140000"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "to",
+        "1900000139999"
+      ]
+    ],
+    "ndjson": "{\"repo\":\"example\\/example\",\"number\":1,\"nativeAt\":1900000020200,\"observedAt\":0,\"revision\":\"\",\"issueKeys\":[\"DEMO-1\"],\"mentions\":[]}\n"
+  },
+  {
+    "fingerprint": "ed86345936a46640894dfc929ed1bcac32c45799921c5e2a4b47d587860c8fda",
+    "params": [
+      [
+        "from",
+        "1900000020005"
+      ],
+      [
+        "observedAt",
+        "1900000150000"
+      ],
+      [
+        "projects",
+        "['DEMO','EXAMPLE']"
+      ],
+      [
+        "to",
+        "1900000140000"
+      ]
+    ],
+    "ndjson": "{\"repo\":\"example\\/example\",\"number\":1,\"nativeAt\":1900000020200,\"observedAt\":0,\"revision\":\"\",\"issueKeys\":[\"DEMO-1\"],\"mentions\":[]}\n"
+  },
+  {
+    "fingerprint": "ed86345936a46640894dfc929ed1bcac32c45799921c5e2a4b47d587860c8fda",
+    "params": [
+      [
+        "from",
+        "1900003020000"
+      ],
+      [
+        "observedAt",
+        "1900003022000"
+      ],
+      [
+        "projects",
+        "['MAPLE-CORE','ORCHID','PINE','REED','STONE']"
+      ],
+      [
+        "to",
+        "1900003021000"
+      ]
+    ],
+    "ndjson": "{\"repo\":\"example\\/parser\",\"number\":5,\"nativeAt\":1900003020020,\"observedAt\":1900003020040,\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"issueKeys\":[\"STONE-2\"],\"mentions\":[\"MAPLE-CORE-12\",\"ORCHID-9\",\"CEDAR-7\"]}\n{\"repo\":\"example\\/parser\",\"number\":6,\"nativeAt\":1900003020020,\"observedAt\":1900003020040,\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"issueKeys\":[],\"mentions\":[\"ORCHID-10\"]}\n"
   },
   {
     "fingerprint": "ef4b01d9f813aa665de8114c8cf3802235541967ffed1fd239bb1bf004cf8e6b",

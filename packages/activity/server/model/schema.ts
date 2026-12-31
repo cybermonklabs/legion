@@ -80,6 +80,12 @@ export const tables = {
    * A writer from before this table leaves it empty, so the next refresh reads them all again.
    */
   visible_projects: `project TEXT PRIMARY KEY, issue_key TEXT NOT NULL`,
+  issue_tree_nodes: `issue_key TEXT PRIMARY KEY, project TEXT NOT NULL, title TEXT, status TEXT,
+    parent TEXT, parent_known INTEGER NOT NULL CHECK (parent_known IN (0, 1))`,
+  issue_tree_ancestors: tablesAtCore001.issue_ancestors,
+  issue_tree_exclusions: "issue_key TEXT PRIMARY KEY",
+  issue_tree_read: `checkpoint TEXT, state TEXT NOT NULL, reason TEXT, observed_at INTEGER NOT NULL,
+    to_at INTEGER NOT NULL, generation_id TEXT`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -102,6 +108,10 @@ export const tableColumns: Record<keyof typeof tables, string> = {
     "issue_key, host, session_id, started_at, ended_at, invalid_key, no_host, unreadable",
   transcript_ends: "host, session_id, transcript_to",
   visible_projects: "project, issue_key",
+  issue_tree_nodes: "issue_key, project, title, status, parent, parent_known",
+  issue_tree_ancestors: "ancestor, issue_key",
+  issue_tree_exclusions: "issue_key",
+  issue_tree_read: "checkpoint, state, reason, observed_at, to_at, generation_id",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -567,6 +577,15 @@ const surfaceHistoryReplicaProof: Migration = {
     WHERE g.replica_recovery_generation_id = g.id AND p.surface IN ('pulls', 'experiment');`,
 };
 
+const issueTree: Migration = {
+  id: "core.issue-tree.001",
+  sql: `
+    CREATE TABLE issue_tree_nodes (${tables.issue_tree_nodes}) WITHOUT ROWID, STRICT;
+    CREATE TABLE issue_tree_ancestors (${tables.issue_tree_ancestors}) WITHOUT ROWID, STRICT;
+    CREATE TABLE issue_tree_exclusions (${tables.issue_tree_exclusions}) WITHOUT ROWID, STRICT;
+    CREATE TABLE issue_tree_read (${tables.issue_tree_read}) STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -611,6 +630,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecovery,
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
+    issueTree,
     ...migrations,
   ];
   const ids = new Set<string>();

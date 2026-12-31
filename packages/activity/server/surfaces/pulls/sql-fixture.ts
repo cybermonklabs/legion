@@ -127,6 +127,11 @@ function fixtureRows(): StoreRows {
         onFixture
       ),
       pull(8, clock("15:00:01.000"), { action: "closed", state: "closed" }, clock("15:00:00.000")),
+      reviewDelivery(8, "112", clock("21:03:40.000"), "approved", {
+        ...onFixture,
+        submitted: clock("21:03:39.000"),
+        written: clock("21:04:00.000"),
+      }),
       checksDelivery(
         10,
         clock("16:11:00.000"),
@@ -177,13 +182,15 @@ function fixtureRows(): StoreRows {
         ...onFixture,
         label: "Linked job",
         started: clock("16:10:38.700"),
+        completed: clock("16:10:38.700"),
         written: clock("16:10:39.500"),
       }),
       jobRow(checkJob, checkRun, clock("16:10:41.000"), {
         ...onFixture,
         label: "Example job",
         conclusion: "failure",
-        started: clock("16:10:40.900"),
+        started: clock("16:10:38.900"),
+        completed: clock("16:10:39.600"),
         written: clock("21:01:00.000"),
       }),
       jobRow("9007199254740999", "9007199254740997", clock("16:10:43.000"), {
@@ -196,6 +203,7 @@ function fixtureRows(): StoreRows {
         ...onFixture,
         label: "Other pull job",
         started: clock("16:11:59.000"),
+        completed: clock("16:11:59.000"),
         written: clock("16:12:00.500"),
       }),
       jobRow("555", "556", clock("16:10:44.000"), {
@@ -325,48 +333,59 @@ export function checkRefresh({ db, listed }: PullsFixture) {
     version(attempt, "attempt", "failure", started, clock("16:10:40.000"), {
       unknownFrom: started,
     }),
-    version("check:555", "unresolved", "failure", null, clock("16:10:39.827")),
-    version(`check:${checkJob}`, "unresolved", "failure", null, clock("16:10:39.827"), {
-      until: clock("16:10:40.900"),
+    version("check:555", "unresolved", "failure", null, clock("16:10:40.327"), {
+      until: clock("16:10:50.500"),
     }),
-    version("decision:102", "decision", "approved", clock("16:10:35.000"), clock("16:10:39.827")),
+    version("check:555", "unresolved", "success", null, clock("16:10:50.500")),
+    version(`check:${checkJob}`, "job", "failure", null, clock("16:10:40.327"), {
+      until: clock("16:10:50.500"),
+    }),
+    version(`check:${checkJob}`, "job", "failure", null, clock("16:10:50.500"), {
+      until: clock("21:01:00.000"),
+    }),
+    version("decision:102", "decision", "approved", clock("16:10:35.000"), clock("16:10:40.327")),
     version(
       "decision:104",
       "decision",
       "changes_requested",
       day22("20:00:00.000"),
-      day22("20:00:01.000")
+      day22("20:00:01.500")
     ),
-    version("dismissal:104", "decision", "dismissed", null, day22("21:00:00.000")),
-    version(`job:${runJob}`, "job", "success", clock("16:10:38.700"), clock("16:10:39.000"), {
+    version("dismissal:104", "decision", "dismissed", null, day22("21:00:00.500")),
+    version(`job:${runJob}`, "job", "success", clock("16:10:38.700"), clock("16:10:39.500"), {
       unknownFrom: clock("16:10:38.700"),
     }),
-    version(`job:${checkJob}`, "job", "failure", clock("16:10:40.900"), clock("16:10:41.000"), {
-      unknownFrom: clock("16:10:40.900"),
+    version(`job:${checkJob}`, "job", "failure", clock("16:10:39.600"), clock("21:01:00.000"), {
+      unknownFrom: clock("16:10:40.327"),
     }),
-    version("review:102", "review", "approved", clock("16:10:35.000"), clock("16:10:39.827")),
+    version("review:102", "review", "approved", clock("16:10:35.000"), clock("16:10:40.327")),
     version(
       "review:104",
       "review",
       "changes_requested",
       day22("20:00:00.000"),
-      day22("20:00:01.000")
+      day22("20:00:01.500")
     ),
-    version("review:105", "review", "commented", clock("16:30:00.000"), clock("16:30:01.000")),
+    version("review:105", "review", "commented", clock("16:30:00.000"), clock("16:30:01.500")),
   ]);
+  assert.deepEqual(eventsOf(db, 8), []);
+  assert.deepEqual(
+    db.query("SELECT newest FROM pulls_newest WHERE repo = ? AND number = ?").get(fixtureRepo, 8),
+    { newest: clock("15:00:01.000") }
+  );
   assert.deepEqual(eventsOf(db, 10), [
-    version(`check:${otherPullJob}`, "unresolved", "success", null, clock("16:11:00.000"), {
-      until: clock("16:11:59.000"),
+    version(`check:${otherPullJob}`, "job", "success", null, clock("16:11:00.500"), {
+      until: clock("16:12:00.500"),
     }),
     version(
       "decision:110",
       "decision",
       "changes_requested",
       clock("21:01:59.000"),
-      clock("21:02:00.000")
+      clock("21:02:00.500")
     ),
-    version("dismissal:110", "decision", "dismissed", null, clock("21:03:00.000")),
-    version(`job:${otherPullJob}`, "job", "success", clock("16:11:59.000"), clock("16:12:00.000"), {
+    version("dismissal:110", "decision", "dismissed", null, clock("21:03:00.500")),
+    version(`job:${otherPullJob}`, "job", "success", clock("16:11:59.000"), clock("16:12:00.500"), {
       unknownFrom: clock("16:11:59.000"),
     }),
     version(
@@ -374,7 +393,7 @@ export function checkRefresh({ db, listed }: PullsFixture) {
       "review",
       "changes_requested",
       clock("21:01:59.000"),
-      clock("21:02:00.000")
+      clock("21:02:00.500")
     ),
   ]);
   assert.deepEqual(
@@ -446,7 +465,7 @@ export function checkRefresh({ db, listed }: PullsFixture) {
   );
 }
 
-/** The list, and the detail of a pull request on both sides of its review's receipt. */
+/** The list, and the detail of a pull request on both sides of its review's store write. */
 export async function checkRoutes({ fetch, generation }: PullsFixture) {
   async function get(path: string, params: Record<string, string>) {
     const query = new URLSearchParams({
@@ -473,18 +492,64 @@ export async function checkRoutes({ fetch, generation }: PullsFixture) {
     [8, "merged", ["DEMO-2"]],
   ]);
   const detail = async (cutoff: string) =>
-    pullsDetailSchema
-      .parse(
-        await get("/api/pulls/detail", {
-          repo: fixtureRepo,
-          number: "7",
-          generation,
-          observedAt: new Date(clock(cutoff)).toISOString(),
-        })
-      )
-      .events.map(({ id }) => id);
-  assert(!(await detail("16:10:39.826")).includes("review:102"));
-  assert((await detail("16:10:39.827")).includes("review:102"));
+    pullsDetailSchema.parse(
+      await get("/api/pulls/detail", {
+        repo: fixtureRepo,
+        number: "7",
+        generation,
+        observedAt: new Date(clock(cutoff)).toISOString(),
+      })
+    );
+  const beforeReview = await detail("16:10:40.326");
+  assert.equal(beforeReview.pull.decision, "unknown");
+  assert(!beforeReview.events.some(({ id }) => id === "review:102" || id === "decision:102"));
+  const atReview = await detail("16:10:40.327");
+  assert.equal(atReview.pull.decision, "approved");
+  const review = atReview.events.find(({ id }) => id === "review:102");
+  assert.deepEqual(
+    [review?.at, review?.receivedAt, review?.availableAt],
+    ["2026-12-23T16:10:35.000Z", "2026-12-23T16:10:39.827Z", "2026-12-23T16:10:40.327Z"]
+  );
+
+  const checkFinding = async (observedAt: string) => {
+    const result = pullsDetailSchema.parse(
+      await get("/api/pulls/detail", {
+        repo: fixtureRepo,
+        number: "7",
+        generation,
+        from: "2026-12-23T16:10:38.000Z",
+        to: "2026-12-23T16:11:00.000Z",
+        view: "findings",
+        observedAt,
+      })
+    );
+    return result.events.find(
+      ({ id }) => id === "check:9007199254740995" || id === "job:9007199254740995"
+    );
+  };
+  assert.equal(await checkFinding("2026-12-23T16:10:40.326Z"), undefined);
+  const beforeWrite = await checkFinding("2026-12-23T21:00:59.999Z");
+  assert.deepEqual(
+    [beforeWrite?.outcome, beforeWrite?.at, beforeWrite?.receivedAt, beforeWrite?.availableAt],
+    ["failure", null, "2026-12-23T16:10:50.000Z", "2026-12-23T16:10:50.500Z"]
+  );
+  const afterWrite = await checkFinding("2026-12-23T21:01:00.000Z");
+  assert.deepEqual(
+    [
+      afterWrite?.outcome,
+      afterWrite?.at,
+      afterWrite?.startedAt,
+      afterWrite?.receivedAt,
+      afterWrite?.availableAt,
+    ],
+    [
+      "failure",
+      "2026-12-23T16:10:39.600Z",
+      "2026-12-23T16:10:38.900Z",
+      "2026-12-23T16:10:41.000Z",
+      "2026-12-23T21:01:00.000Z",
+    ]
+  );
 }
 
 const loadedOf = (writer: PullsWriter) =>

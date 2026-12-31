@@ -53,6 +53,21 @@ const sources: Sources = {
         ancestors: key === "DEMO-1" ? [] : ["DEMO-1"],
       };
   },
+  async issueTree(cut) {
+    return {
+      state: "complete",
+      checkpoint: { ...cut, cursor: cut.to, visibilityEpoch: "fixture-public-project" },
+      base: null,
+      issues: issueKeys.map((key) => ({
+        key,
+        project: "DEMO",
+        title: `Example ${key}`,
+        status: key === "DEMO-3" ? "done" : "todo",
+        parent: key === "DEMO-1" ? null : "DEMO-1",
+      })),
+      removed: [],
+    };
+  },
   async *memberships() {
     for (const [host, sessionId, issueKey] of [
       ["alpha", "session-one", "DEMO-2"],
@@ -81,8 +96,9 @@ const sources: Sources = {
   async *intervals() {},
   async *markers() {},
   async coverage() {
-    return ["alpha", "beta"].map((host) => ({
-      source: "transcripts",
+    // The fixture supplies a proved cohort and the transcript frontier of each host.
+    return [null, "alpha", "beta"].map((host) => ({
+      source: host === null ? "memberships" : "transcripts",
       host,
       through: to,
       completeThrough: to,
@@ -173,7 +189,10 @@ const records = [
   ...["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-6"].map((key, i) =>
     record(i + 1, "issue.created", key, created, { state: "todo" })
   ),
-  record(5, "issue.updated", "DEMO-3", to - 2 * hour, { state: "done" }),
+  {
+    ...record(5, "issue.updated", "DEMO-3", to - 2 * hour, { state: "done" }),
+    changed: '["status"]',
+  },
   record(6, "issue.created", "DEMO-5", to + minute, { state: "todo" }, to + 2 * minute),
   record(7, "issue.pull_request_attribution_changed", "DEMO-3", to - 3 * hour, {
     repo,

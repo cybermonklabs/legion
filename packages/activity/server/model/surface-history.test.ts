@@ -402,6 +402,7 @@ test.each(["preflight", "postflight", "missing identity"] as const)(
               at: earlier,
               mergedAt: null,
               receivedAt: earlier,
+              availableAt: earlier,
             },
           ];
         }
@@ -480,6 +481,7 @@ test.each([
       at: openedAt,
       mergedAt: null,
       receivedAt: openedAt,
+      availableAt: openedAt,
     };
     let projection: "ready" | "unknown" | "absent" = rawRecovery ? "absent" : "ready";
     let reviewVisible = fault === "absent" || inherited || unchecked;
@@ -528,8 +530,10 @@ test.each([
                   action: "submitted",
                   label: "Reviewer",
                   outcome: "approved",
+                  revision: "",
                   at: reviewedAt,
                   receivedAt: reviewedAt,
+                  availableAt: reviewedAt,
                 },
               ]
             : [delivery];
@@ -770,6 +774,7 @@ test.each(["experiment", "pulls"] as const)(
               at: earlierHour,
               mergedAt: null,
               receivedAt: earlierHour,
+              availableAt: earlierHour,
             },
           ];
         return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {

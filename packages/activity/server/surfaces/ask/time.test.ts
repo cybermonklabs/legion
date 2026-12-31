@@ -44,9 +44,9 @@ function fixture(migrations: readonly Migration[] = []): SurfaceDependencies & {
     "INSERT INTO issues VALUES ('DEMO-1', 'DEMO', 'Root', 'open'), ('DEMO-2', 'DEMO', 'Child', 'open')"
   );
   db.run("INSERT INTO issue_ancestors VALUES ('DEMO-1', 'DEMO-2')");
-  db.run(
-    "INSERT INTO coverage VALUES ('experiment membership', NULL, NULL, 'unknown', NULL, NULL)"
-  );
+  for (const source of ["memberships", "experiment membership"]) {
+    db.run("INSERT INTO coverage VALUES (?, NULL, ?, 'complete', NULL, ?)", [source, to, to]);
+  }
   for (const host of ["host-a", "host-b"]) {
     db.run("INSERT INTO session_spans VALUES (?, ?, ?, ?)", [
       host,
@@ -986,6 +986,62 @@ function roleMeasurementFixture() {
   );
   return deps;
 }
+
+test.each([
+  {
+    scope: "an issue",
+    selection: issue,
+    source: "memberships",
+    sql: "SELECT sum(work_ms) AS work_ms FROM issue_session_time WHERE issue_key = 'DEMO-1'",
+  },
+  {
+    scope: "a role",
+    selection: issue,
+    source: "memberships",
+    sql: roleTimeSql,
+  },
+  {
+    scope: "a project",
+    selection: { scope: { kind: "project", project: "DEMO" }, window },
+    source: "memberships",
+    sql: "SELECT sum(work_ms) AS work_ms FROM session_time",
+  },
+  {
+    scope: "an experiment",
+    selection: experiment,
+    source: "experiment membership",
+    sql: "SELECT sum(work_ms) AS work_ms FROM session_time",
+  },
+  {
+    scope: "an issue with zero interrupted time",
+    selection: issue,
+    source: "memberships",
+    sql: "SELECT coalesce(sum(interrupted_ms), 0) AS interrupted_ms FROM issue_session_time WHERE issue_key = 'DEMO-2'",
+  },
+] satisfies { scope: string; selection: Selection; source: string; sql: string }[])(
+  "unproved membership withholds measured time for $scope",
+  async ({ selection, source, sql }) => {
+    const deps = roleMeasurementFixture();
+    const question = "How much time did the sessions record?";
+    const measured = await ask(
+      deps,
+      selection,
+      question,
+      responses(sql, undefined, "other").complete
+    );
+    expect(measured.queries.at(-1)?.rows).toHaveLength(1);
+    deps.model.db.run(
+      "UPDATE coverage SET through = ?, complete_through = ?, state = 'partial' WHERE source = ?",
+      [to - 1, to - 1, source]
+    );
+    const model = responses(sql, "The query returned recorded time.", "other");
+    await expect(ask(deps, selection, question, model.complete)).rejects.toMatchObject({
+      status: 503,
+      code: "source_unavailable",
+    });
+    expect(model.calls()).toBe(1);
+  }
+);
 
 // Fails if the opening counts another role, uses another issue's periods, or misses incomplete work.
 test.each([

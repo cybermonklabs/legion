@@ -129,6 +129,7 @@ function UnitGrid({ pull }: { pull: PullRow }) {
 function EventRow({ event }: { event: PullEvent }) {
   const at = event.at && utcParts(event.at);
   const kept = event.kind === "attempt_unknown" || event.kind === "job_unknown";
+  const restReview = event.reviewProvenance?.githubRest;
   return (
     <li className={eventMark} data-kind={event.kind} data-mark={eventTone(event)}>
       <p className="text-end text-xs whitespace-nowrap tabular-nums">
@@ -138,7 +139,9 @@ function EventRow({ event }: { event: PullEvent }) {
             <small className="block text-xs text-text-muted">{at.day}</small>
           </time>
         ) : (
-          <small className="block text-xs whitespace-normal text-text-muted">No event time</small>
+          <small className="block text-xs whitespace-normal text-text-muted">
+            {event.timeReason ?? "No event time"}
+          </small>
         )}
       </p>
       <div className={eventBody}>
@@ -158,8 +161,19 @@ function EventRow({ event }: { event: PullEvent }) {
         </p>
         <p className="flex flex-wrap gap-x-3 text-xs text-text-muted">
           <span data-receipt={kept ? "kept" : "own"}>
-            {kept ? "The store's row arrived" : "Received"} <UtcTime value={event.receivedAt} />
+            {kept ? "The store's row arrived" : "Received"}{" "}
+            <UtcTime value={event.receivedAt} seconds />
           </span>
+          {event.startedAt && (
+            <span>
+              Started <UtcTime value={event.startedAt} seconds />
+            </span>
+          )}
+          {event.availableAt && (
+            <span>
+              Written to the store <UtcTime value={event.availableAt} seconds />
+            </span>
+          )}
           {event.runId !== null && (
             <span>
               Run {event.runId}
@@ -172,6 +186,29 @@ function EventRow({ event }: { event: PullEvent }) {
             </code>
           )}
         </p>
+        {event.reviewProvenance && (
+          <div className="mt-1 space-y-1 text-xs text-text-muted">
+            {restReview ? (
+              <p className="flex flex-wrap gap-x-3">
+                <span>
+                  Reviewed commit (GitHub REST){" "}
+                  <code className="break-all" title={restReview.reviewedCommit}>
+                    {restReview.reviewedCommit}
+                  </code>
+                </span>
+                <span>
+                  Submitted <UtcTime value={restReview.submittedAt} seconds />
+                </span>
+                <span>
+                  Observed by Activity <UtcTime value={restReview.observedAt} seconds />
+                </span>
+              </p>
+            ) : (
+              <p>GitHub REST review details are unknown at this cutoff.</p>
+            )}
+            {event.revisionReason && <p>{event.revisionReason}</p>}
+          </div>
+        )}
       </div>
     </li>
   );
@@ -264,6 +301,9 @@ export function PullDetail({
           <p className="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-text-muted">
             {(recorded || pull.state !== "unknown") && <PullState state={pull.state} />}
             {recorded ? <PullDecision pull={pull} /> : <RecordNote record={pull.record} />}
+            {recorded && pull.headApproval?.approved === null && pull.headApproval.reason && (
+              <span>{pull.headApproval.reason}</span>
+            )}
             {pull.updatedAt && (
               <span>
                 Updated <UtcTime value={pull.updatedAt} />

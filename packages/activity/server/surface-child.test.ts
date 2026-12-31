@@ -159,22 +159,26 @@ processRow(
   async () => {
     const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
     const entry = await serviceEntry();
+    const directory = temp();
     const service = Bun.spawn({
       cmd: [process.execPath, entry.path],
-      env: await serviceSettings(temp(), store.url),
+      cwd: directory,
+      env: await serviceSettings(directory, store.url),
       stdout: "pipe",
-      stderr: "ignore",
+      stderr: "inherit",
     });
     const children = () => childProcesses(service.pid);
     try {
       const lines = service.stdout.getReader();
+      const decoder = new TextDecoder();
       let printed = "";
       // The service listens at once and serves data once it says it is ready.
       while (!printed.includes("Activity ready")) {
         const chunk = await lines.read();
         if (chunk.done) throw new Error("The service stopped before it was ready.");
-        printed += new TextDecoder().decode(chunk.value);
+        printed += decoder.decode(chunk.value, { stream: true });
       }
+      lines.releaseLock();
       const url = /Activity listening at (\S+)/.exec(printed)?.[1] ?? "";
       const kept = await fetch(new URL("/api/probe/keep", url), { headers });
       expect(kept.status).toBe(200);
@@ -186,6 +190,7 @@ processRow(
       expect(alive(pid)).toBe(false);
     } finally {
       service.kill("SIGKILL");
+      await service.exited;
       await store.stop(true);
     }
   }

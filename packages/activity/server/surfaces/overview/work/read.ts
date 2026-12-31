@@ -1,7 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { pageSize } from "../../../../shared/contract";
 import { HttpError } from "../../../http";
-import { type Bindings, iso, type SelectionRead } from "../../../selection";
+import {
+  type Bindings,
+  iso,
+  issueFieldHiddenSql,
+  issueVisibilitySql,
+  type SelectionRead,
+} from "../../../selection";
 import {
   type ClaimContext,
   claimsFor,
@@ -77,8 +83,28 @@ function linkStart(issue: string, blocker: string) {
 
 const links = `JOIN overview_work_edge e ON (e.issue_key, e.at, e.event_id, e.observed_at)
     = (i.issue_key, i.at, i.event_id, i.observed_at)`;
-const lookupBlocker = `LEFT JOIN overview_work_snapshot b ON b.rowid = ${snapshotAt("e.blocker")}`;
 const withinPage = "SELECT value FROM json_each($pageKeys)";
+
+/**
+ * The blocker of each link `e` as the generation may publish it. `join` reads the blocker's
+ * snapshot `b` at the cut only for a key the generation may publish (`visible`), and `state`,
+ * `title` and `status` read as not known a field the current issue tree withholds. A link to a
+ * blocker that is not visible keeps its place as a prerequisite whose state is not known, and a
+ * list leaves its key out.
+ */
+type BlockerSql = { join: string; visible: string; state: string; title: string; status: string };
+
+function blockerSql(db: Database): BlockerSql {
+  const visible = issueVisibilitySql(db, "e.blocker");
+  const hidden = (field: "title" | "status") => issueFieldHiddenSql(db, "e.blocker", field);
+  return {
+    join: `LEFT JOIN overview_work_snapshot b ON b.rowid = ${snapshotAt("e.blocker")} AND ${visible}`,
+    visible,
+    state: `iif(${hidden("status")}, NULL, b.state)`,
+    title: `iif(${hidden("title")}, NULL, b.title)`,
+    status: `iif(${hidden("status")}, NULL, b.status)`,
+  };
+}
 
 /** The first open prerequisite of a waiting issue, and how many open prerequisites it has. */
 export type OpenPrerequisite = {
@@ -94,7 +120,8 @@ export type OpenPrerequisite = {
  * snapshot at the cut. A prerequisite is a link in that snapshot whose blocker is open in the
  * blocker's own snapshot at the cut. `linkedAt` and `linkObservedAt` are the event time and the
  * receipt time of the first snapshot at or before the cut that holds the link since the issue last
- * held no such link, so a later edit of the issue does not move them.
+ * held no such link, so a later edit of the issue does not move them. Neither issue is open while
+ * the generation may not publish it or the current issue tree withholds its status.
  */
 export function openPrerequisites(
   db: Database,
@@ -103,16 +130,18 @@ export function openPrerequisites(
   observedAt: number
 ): Map<string, OpenPrerequisite> {
   if (keys.length === 0) return new Map();
+  const blocker = blockerSql(db);
   const rows = db
     .query<OpenPrerequisite, [Bindings]>(`WITH waiting AS MATERIALIZED (
       SELECT i.* FROM json_each($keys) k
       JOIN overview_work_snapshot i ON i.rowid = ${snapshotAt("k.value")}
-      WHERE i.state = 'open'
+      WHERE i.state = 'open' AND ${issueVisibilitySql(db, "k.value")}
+        AND NOT ${issueFieldHiddenSql(db, "k.value", "status")}
     ), open_edges AS (
       SELECT i.issue_key, e.blocker, count(*) OVER (PARTITION BY i.issue_key) AS open,
         row_number() OVER (PARTITION BY i.issue_key ORDER BY e.blocker) AS n
-      FROM waiting i ${links} ${lookupBlocker}
-      WHERE b.state = 'open'
+      FROM waiting i ${links} ${blocker.join}
+      WHERE ${blocker.state} = 'open'
     )
     SELECT o.issue_key AS issueKey, o.blocker, o.open, l.at AS linkedAt,
       l.observed_at AS linkObservedAt
@@ -124,9 +153,11 @@ export function openPrerequisites(
 
 /**
  * The study reads only Dispatch's own records: a forecast may use only records that arrived before
- * it, and a life row (source `life`) has no receipt time of its own.
+ * it, and a life row (source `life`) has no receipt time of its own. An issue the generation may
+ * not publish, or whose status the current issue tree withholds, trains and tests nothing,
+ * whatever its records say: its state is not known, and the forecast must not tell it.
  */
-function studySql(filter: string) {
+function studySql(db: Database, filter: string) {
   return `WITH starts AS (
     SELECT issue_key, at, observed_at, kind, row_number() OVER (
       PARTITION BY issue_key ORDER BY observed_at, event_id, at) AS n
@@ -142,12 +173,12 @@ function studySql(filter: string) {
     s.observed_at AS forecastAt, f.at AS finishAt, f.observed_at AS finishObservedAt
   FROM starts s JOIN overview_work_key k USING (issue_key)
   LEFT JOIN finishes f ON f.issue_key = s.issue_key AND f.n = 1
-  WHERE s.n = 1`;
+  WHERE s.n = 1 AND ${issueVisibilitySql(db, "s.issue_key")}
+    AND NOT ${issueFieldHiddenSql(db, "s.issue_key", "status")}`;
 }
-const allStudy = studySql("");
-const projectStudy = studySql(`AND issue_key IN (SELECT issue_key FROM overview_work_key
+const projectFilter = `AND issue_key IN (SELECT issue_key FROM overview_work_key
       WHERE project IN (SELECT project FROM overview_work_key
-        WHERE issue_key IN (SELECT value FROM json_each($keys))))`);
+        WHERE issue_key IN (SELECT value FROM json_each($keys))))`;
 
 /**
  * The study rows at the cut: each issue's first open record by arrival, when a forecast can
@@ -160,9 +191,10 @@ export function readStudy(
   observedAt: number,
   keys?: readonly string[]
 ): StudyRow[] {
-  if (keys === undefined) return db.query<StudyRow, [Bindings]>(allStudy).all({ to, observedAt });
+  if (keys === undefined)
+    return db.query<StudyRow, [Bindings]>(studySql(db, "")).all({ to, observedAt });
   return db
-    .query<StudyRow, [Bindings]>(projectStudy)
+    .query<StudyRow, [Bindings]>(studySql(db, projectFilter))
     .all({ to, observedAt, keys: JSON.stringify(keys) });
 }
 
@@ -228,15 +260,17 @@ export function groupOfRank(rank: number): WorkGroup {
   if (group === undefined) throw new Error(`The open-work rank ${rank} names no group.`);
   return group;
 }
-const listedCte = `blocked AS (
-    SELECT DISTINCT i.issue_key FROM work i ${links} ${lookupBlocker}
-    WHERE i.state = 'open' AND b.state = 'open'
+function listedCte(blocker: BlockerSql) {
+  return `blocked AS (
+    SELECT DISTINCT i.issue_key FROM work i ${links} ${blocker.join}
+    WHERE i.state = 'open' AND ${blocker.state} = 'open'
   ), listed AS (
     SELECT issue_key AS key, title, status, owner, state,
       CASE ${workGroups.map((group, rank) => `WHEN ${groupRule[group]} THEN ${rank}`).join(" ")}
         END AS rank
     FROM work WHERE state = 'open' OR (state = 'unknown' AND at IS NOT NULL)
   )`;
+}
 
 /**
  * One page of the open-work list. `counted` reads the whole list's size, which only the first page
@@ -251,11 +285,13 @@ function readIssuePage(
   counted: boolean
 ): IssuePage {
   const scope = issuesAtCut(read, true);
+  const blocker = blockerSql(db);
+  const listed = listedCte(blocker);
   const bindings: Bindings = { ...read.bindings, observedAt };
   if (
     after !== null &&
     !db
-      .query<{ held: number }, [Bindings]>(`${scope}, ${listedCte}
+      .query<{ held: number }, [Bindings]>(`${scope}, ${listed}
       SELECT count(*) AS held FROM listed WHERE rank = $afterRank AND key = $afterKey`)
       .get({ ...bindings, afterRank: after.rank, afterKey: after.key })?.held
   )
@@ -266,7 +302,7 @@ function readIssuePage(
     );
   const page = db
     .query<OpenRow & { state: string; rank: number; total: number | null }, [Bindings]>(`${scope},
-    ${listedCte}
+    ${listed}
     SELECT *, ${counted ? "count(*) OVER ()" : "NULL"} AS total FROM listed
     WHERE $afterRank IS NULL OR (rank, key) > ($afterRank, $afterKey)
     ORDER BY rank, key LIMIT $limit`)
@@ -287,14 +323,15 @@ function readIssuePage(
   const prerequisites = new Map<string, Prerequisite[]>();
   const witnessed = db
     .query<EdgeRow, [Bindings]>(`${scope}
-    SELECT i.issue_key AS issueKey, e.blocker AS key, b.title, b.status,
+    SELECT i.issue_key AS issueKey, e.blocker AS key, ${blocker.title} AS title,
+      ${blocker.status} AS status,
       iif(l.source = 'life', 'issue-life', CAST(l.event_id AS TEXT)) AS eventId,
       l.at AS recordedAt, EXISTS (SELECT 1 FROM scoped WHERE issue_key = e.blocker) AS inScope,
-      CASE WHEN b.state = 'open' THEN 'open' WHEN b.state = 'done' THEN 'cleared' ELSE 'unknown' END AS state
-    FROM work i ${links} ${lookupBlocker}
+      CASE ${blocker.state} WHEN 'open' THEN 'open' WHEN 'done' THEN 'cleared' ELSE 'unknown' END AS state
+    FROM work i ${links} ${blocker.join}
     JOIN overview_work_snapshot l ON l.rowid = ${linkStart("i.issue_key", "e.blocker")}
-    WHERE i.issue_key IN (${withinPage})
-    ORDER BY i.issue_key, b.state IS 'done', e.blocker`)
+    WHERE i.issue_key IN (${withinPage}) AND ${blocker.visible}
+    ORDER BY i.issue_key, ${blocker.state} IS 'done', e.blocker`)
     .all(pageBindings);
   for (const { issueKey, inScope, recordedAt, ...row } of witnessed) {
     const item = {
@@ -364,12 +401,13 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
     };
   const { to, from } = read;
   const scope = issuesAtCut(read, true);
+  const blocker = blockerSql(db);
   const bindings: Bindings = { ...read.bindings, observedAt };
   const countsRow = db
     .query<CountsRow, [Bindings]>(`${scope}, prerequisites AS (
-    SELECT i.issue_key, max(b.state IS 'open') AS blocked,
-      max(b.state IS NOT 'open' AND b.state IS NOT 'done') AS unresolved
-    FROM work i ${links} ${lookupBlocker} WHERE i.state = 'open' GROUP BY i.issue_key
+    SELECT i.issue_key, max(${blocker.state} IS 'open') AS blocked,
+      max(${blocker.state} IS NOT 'open' AND ${blocker.state} IS NOT 'done') AS unresolved
+    FROM work i ${links} ${blocker.join} WHERE i.state = 'open' GROUP BY i.issue_key
   ) SELECT count(*) AS total, count(*) FILTER (WHERE state = 'open') AS open,
     count(*) FILTER (WHERE state = 'done') AS done, count(*) FILTER (WHERE state = 'closedOther') AS closedOther,
     count(*) FILTER (WHERE state = 'unknown') AS unknown,
@@ -392,13 +430,16 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
   const first = firstBlocked ?? firstUnresolved;
   if (first !== null) {
     const cut = { to, observedAt };
-    const current = db.query<StatusRow, [Bindings]>(`SELECT issue_key AS key, title, status
-      FROM overview_work_snapshot WHERE rowid = ${snapshotAt("$key")}`);
-    const next = db.query<StatusRow, [Bindings]>(`SELECT e.blocker AS key, b.title, b.status
-      FROM overview_work_snapshot i ${links} ${lookupBlocker}
-      WHERE i.rowid = ${snapshotAt("$key")} AND b.state IS NOT 'done'
+    const current = db.query<StatusRow, [Bindings]>(`SELECT c.issue_key AS key,
+      iif(${issueFieldHiddenSql(db, "c.issue_key", "title")}, NULL, c.title) AS title,
+      iif(${issueFieldHiddenSql(db, "c.issue_key", "status")}, NULL, c.status) AS status
+      FROM overview_work_snapshot c WHERE c.rowid = ${snapshotAt("$key")}`);
+    const next = db.query<StatusRow, [Bindings]>(`SELECT e.blocker AS key,
+      ${blocker.title} AS title, ${blocker.status} AS status
+      FROM overview_work_snapshot i ${links} ${blocker.join}
+      WHERE i.rowid = ${snapshotAt("$key")} AND ${blocker.state} IS NOT 'done' AND ${blocker.visible}
         AND e.blocker NOT IN (SELECT value FROM json_each($seen))
-      ORDER BY b.state IS 'open' DESC, e.blocker LIMIT 1`);
+      ORDER BY ${blocker.state} IS 'open' DESC, e.blocker LIMIT 1`);
     const seen: string[] = [];
     let row = current.get({ ...cut, key: first });
     while (row !== null && chain.length < 8) {
@@ -423,8 +464,9 @@ export function readWorkFirst(work: WorkRead, claims: WorkClaims) {
       )
       SELECT p.value AS at,
         count(*) FILTER (WHERE h.rowid IS NOT NULL OR u.issue_key IS NOT NULL) AS total,
-        count(*) FILTER (WHERE h.state = 'done') AS done,
-        count(*) FILTER (WHERE h.state = 'unknown' OR (h.rowid IS NULL AND u.issue_key IS NOT NULL)) AS unknown
+        count(*) FILTER (WHERE h.state = 'done' AND NOT i.status_hidden) AS done,
+        count(*) FILTER (WHERE (h.rowid IS NOT NULL AND (h.state = 'unknown' OR i.status_hidden))
+          OR (h.rowid IS NULL AND u.issue_key IS NOT NULL)) AS unknown
       FROM json_each($points) p CROSS JOIN work i
       LEFT JOIN undated u ON u.issue_key = i.issue_key
       LEFT JOIN overview_work_snapshot h ON h.rowid = ${snapshotAt("i.issue_key", "p.value")}
@@ -475,7 +517,7 @@ export type ShouldMovePage = { rows: ShouldMoveRow[]; last: ShouldMovePosition |
 /** The counts the card states beside its list, its own words, and its priority note. */
 export type ShouldMoveCounts = Pick<
   ShouldMove,
-  "count" | "unclaimed" | "priorityUnknown" | "basis" | "note"
+  "count" | "unclaimed" | "priorityUnknown" | "statusWithheld" | "basis" | "note"
 >;
 /**
  * What the first-page read returns besides its page: the counts and words of the card, and, when
@@ -493,27 +535,34 @@ const leastUrgent = Math.max(...Object.keys(shouldMovePriorities).map(Number));
  * resolved, else its own. An issue known only from its life has neither, so its priority is not
  * known, and it is in no other list here.
  * `unclaimed` holds those whose priority is critical or high, whose status is neither done nor
- * closed, and on which nobody holds a claim. `card` keeps those of them that no unfinished
- * prerequisite waits on and that have no record after the checkpoint. A prerequisite counts as
- * unfinished unless its own snapshot at the cut is done, so one whose state is not known waits.
+ * closed, and on which nobody holds a claim. It leaves out an issue whose status the current issue
+ * tree withholds (`status_hidden`), whatever that status is: the status may be done, and the card
+ * must not tell it. `card` keeps those of them that no unfinished prerequisite waits on and that
+ * have no record after the checkpoint. A prerequisite counts as unfinished unless its own snapshot
+ * at the cut is done, so one whose state is not known waits, as does one the generation may not
+ * publish or whose status the current issue tree withholds.
  */
-const shouldMoveCte = `unfinished AS (
-    SELECT DISTINCT i.issue_key FROM work i ${links} ${lookupBlocker}
-    WHERE b.state IS NOT 'done'
+function shouldMoveCte(db: Database) {
+  const blocker = blockerSql(db);
+  return `unfinished AS (
+    SELECT DISTINCT i.issue_key FROM work i ${links} ${blocker.join}
+    WHERE ${blocker.state} IS NOT 'done'
   ), priorities AS (
     SELECT w.issue_key AS key, w.title, w.state, w.at AS lastChangeAt, s.priority AS own,
       s.resolved_priority AS resolved, coalesce(s.resolved_priority, s.priority) AS priority,
-      s.claimed
+      s.claimed, w.status_hidden
     FROM work w LEFT JOIN overview_work_snapshot s
       ON (s.issue_key, s.at, s.event_id, s.observed_at)
         = (w.issue_key, w.at, w.event_id, w.observed_at)
   ), unclaimed AS (
     SELECT * FROM priorities
     WHERE priority <= ${leastUrgent} AND state NOT IN ('done', 'closedOther') AND claimed = 0
+      AND NOT status_hidden
   ), card AS (
     SELECT * FROM unclaimed
     WHERE lastChangeAt <= $checkpoint AND key NOT IN (SELECT issue_key FROM unfinished)
   )`;
+}
 const shouldMoveOrder = "ORDER BY priority, lastChangeAt, key";
 const shouldMoveRows = `SELECT key, title, priority, lastChangeAt,
     iif(own IS NOT NULL AND own = priority, 'own', 'resolved') AS priorityFrom
@@ -555,7 +604,7 @@ function shouldMoveBindings(
 function shouldMoveList(work: WorkRead, checkpoint: number, after: ShouldMovePosition | null) {
   const { db, read, dispatchOrigin } = work;
   const page = db
-    .query<ShouldMoveQueryRow, [Bindings]>(`${issuesAtCut(read, true)}, ${shouldMoveCte}
+    .query<ShouldMoveQueryRow, [Bindings]>(`${issuesAtCut(read, true)}, ${shouldMoveCte(db)}
     ${shouldMoveRows}`)
     .all(shouldMoveBindings(work, checkpoint, after));
   const end = page.length > pageSize ? page[pageSize - 1] : undefined;
@@ -574,30 +623,43 @@ function shouldMoveList(work: WorkRead, checkpoint: number, after: ShouldMovePos
 
 /**
  * The signals the should-move claim needs beyond the base sources, read from the scope at the
- * checkpoint: the issues with a record but no priority, and the oldest Dispatch issue event when
- * the checkpoint reaches back before it. Both the first page and a later page read them, so each
- * page carries the same claim.
+ * checkpoint: the issues with a record but no priority, the critical and high issues nobody claims
+ * whose status the current issue tree withholds, and the oldest Dispatch issue event when the
+ * checkpoint reaches back before it. Both the first page and a later page read them, so each page
+ * carries the same claim.
  */
-export type ShouldMoveClaimInputs = { priorityUnknown: number; beforeFirstEvent: number | null };
+export type ShouldMoveClaimInputs = {
+  priorityUnknown: number;
+  statusWithheld: number;
+  beforeFirstEvent: number | null;
+};
 
 export function shouldMoveClaimInputs(work: WorkRead, checkpoint: number): ShouldMoveClaimInputs {
   // The oldest Dispatch issue event the read holds for the scope. The card's rows are issues with
   // a priority, which only Dispatch records carry, so the boundary reads Dispatch's own
   // `issued_at`; a life snapshot carries no priority and never reaches the card. `priorityUnknown`
-  // counts the issues with a record at the cut that carries no priority.
+  // counts the issues with a record at the cut that carries no priority. `statusWithheld` counts
+  // the issues `unclaimed` leaves out only because the current issue tree withholds their status.
   const row = work.db
-    .query<{ earliest: number | null; priorityUnknown: number }, [Bindings]>(
-      `${issuesAtCut(work.read, true)}, ${shouldMoveCte}
+    .query<
+      { earliest: number | null; priorityUnknown: number; statusWithheld: number },
+      [Bindings]
+    >(`${issuesAtCut(work.read, true)}, ${shouldMoveCte(work.db)}
       SELECT (SELECT min(s.at) FROM overview_work_snapshot s JOIN scoped c USING (issue_key)
         WHERE s.source = 'dispatch' AND s.at <= $to AND s.observed_at <= $observedAt) AS earliest,
         (SELECT count(*) FROM priorities WHERE priority IS NULL AND lastChangeAt IS NOT NULL)
-          AS priorityUnknown`
-    )
+          AS priorityUnknown,
+        (SELECT count(*) FROM priorities
+          WHERE priority <= ${leastUrgent} AND claimed = 0 AND status_hidden) AS statusWithheld`)
     .get(shouldMoveBindings(work, checkpoint, null));
   const earliest = row?.earliest ?? null;
   if (earliest !== null && checkpoint < earliest)
-    return { priorityUnknown: 0, beforeFirstEvent: earliest };
-  return { priorityUnknown: row?.priorityUnknown ?? 0, beforeFirstEvent: null };
+    return { priorityUnknown: 0, statusWithheld: 0, beforeFirstEvent: earliest };
+  return {
+    priorityUnknown: row?.priorityUnknown ?? 0,
+    statusWithheld: row?.statusWithheld ?? 0,
+    beforeFirstEvent: null,
+  };
 }
 
 /**
@@ -608,12 +670,13 @@ export function shouldMoveClaimInputs(work: WorkRead, checkpoint: number): Shoul
 export function shouldMoveClaim(
   sources: OverviewSources,
   context: ClaimContext,
-  { priorityUnknown, beforeFirstEvent }: ShouldMoveClaimInputs
+  { priorityUnknown, statusWithheld, beforeFirstEvent }: ShouldMoveClaimInputs
 ): Claims["shouldMove"] {
   return claimsFor(
     {
       ...sources,
       ...(priorityUnknown ? { priorityUnknown } : {}),
+      ...(statusWithheld ? { statusWithheld } : {}),
       ...(beforeFirstEvent !== null ? { shouldMoveBeforeFirst: beforeFirstEvent } : {}),
     },
     context
@@ -622,8 +685,9 @@ export function shouldMoveClaim(
 
 /**
  * The first page of the issues that should move and do not, with the counts the card states: the
- * size of the list, the wider set of unclaimed critical and high work it selects from, and the
- * issues whose priority is not known. A figure whose claim is unknown is null, with no rows.
+ * size of the list, the wider set of unclaimed critical and high work it selects from, the issues
+ * whose priority is not known, and those it leaves out because their status is withheld. A figure
+ * whose claim is unknown is null, with no rows.
  */
 export function readShouldMove(
   work: WorkRead,
@@ -634,6 +698,7 @@ export function readShouldMove(
     count: null,
     unclaimed: null,
     priorityUnknown: null,
+    statusWithheld: null,
     basis: null,
     note: null,
     rows: [],
@@ -641,13 +706,16 @@ export function readShouldMove(
     beforeFirstEvent: null,
   };
   if (claim.state === "unknown") return empty;
-  const { priorityUnknown, beforeFirstEvent } = shouldMoveClaimInputs(work, checkpoint);
+  const { priorityUnknown, statusWithheld, beforeFirstEvent } = shouldMoveClaimInputs(
+    work,
+    checkpoint
+  );
   if (beforeFirstEvent !== null) return { ...empty, beforeFirstEvent };
   const counts = work.db
     .query<
       { count: number; unclaimed: number; differing: number },
       [Bindings]
-    >(`${issuesAtCut(work.read, true)}, ${shouldMoveCte}
+    >(`${issuesAtCut(work.read, true)}, ${shouldMoveCte(work.db)}
     SELECT (SELECT count(*) FROM card) AS count,
       (SELECT count(*) FROM unclaimed) AS unclaimed,
       (SELECT count(*) FROM card WHERE own IS NOT NULL AND resolved IS NOT NULL AND own <> resolved)
@@ -658,6 +726,7 @@ export function readShouldMove(
   return {
     ...totals,
     priorityUnknown,
+    statusWithheld,
     basis: `The count is of issues with no change since ${iso(checkpoint)}.`,
     note: priorityNote(differing),
     beforeFirstEvent: null,
@@ -677,10 +746,10 @@ export function readShouldMovePage(
   claim: Claims["shouldMove"]
 ): ShouldMovePage & ShouldMoveClaimInputs {
   if (claim.state === "unknown")
-    return { rows: [], last: null, priorityUnknown: 0, beforeFirstEvent: null };
+    return { rows: [], last: null, priorityUnknown: 0, statusWithheld: 0, beforeFirstEvent: null };
   const inputs = shouldMoveClaimInputs(work, checkpoint);
   const held = work.db
-    .query<{ held: number }, [Bindings]>(`${issuesAtCut(work.read, true)}, ${shouldMoveCte}
+    .query<{ held: number }, [Bindings]>(`${issuesAtCut(work.read, true)}, ${shouldMoveCte(work.db)}
     SELECT count(*) AS held FROM card
     WHERE priority = $afterPriority AND lastChangeAt = $afterChangeAt AND key = $afterKey`)
     .get(shouldMoveBindings(work, checkpoint, after))?.held;

@@ -38,7 +38,9 @@ import {
 } from "./contract";
 import type { IssueHoursReader } from "./hours";
 import { dispatchLink } from "./links";
+import { readPullTitleMentions } from "./mentions";
 import { type CheckinPulls, type PullHoldsReader, readPulls } from "./pulls";
+import { issueEventKinds } from "./storage";
 
 export type { IssueHoursReader } from "./hours";
 export { readIssueHours } from "./hours";
@@ -48,7 +50,6 @@ export { checkinMigrations, checkinRefresh } from "./storage";
 const path = "/api/overview/checkin";
 const idSchema = z.string().min(1);
 const deployKinds = "'issue.deployed','deploy.recorded'";
-const statusKinds = "'issue.created','issue.updated','issue.closed'";
 /** [generation, list key, position]: a row's time and id, or its rank and key in a list read in full. */
 const cursorSchema = z.tuple([idSchema, idSchema, z.tuple([z.int(), idSchema])]);
 type Cursor = z.infer<typeof cursorSchema>;
@@ -89,7 +90,56 @@ type ChangeRow = Position & {
   number: number | null;
   revision: string | null;
   native_at: number | null;
+  issue_changes: string | null;
+  grouping: "native" | "inferred" | null;
+  issue_count: number | null;
 };
+type IssueResult = {
+  issue_key: string;
+  finished: number;
+  possible_finish: number;
+  state_changes: number;
+  unverified_changes: number;
+};
+type IssueResults = {
+  finished: Set<string>;
+  unverified: Set<string>;
+  stateChanges: number;
+  stateChangesUnverified: number;
+};
+type IssueChangeRow = {
+  id: string;
+  issueKey: string;
+  at: number;
+  actor: string | null;
+  actorKind: string | null;
+  changedFields: string[] | null;
+  previousStatus: string | null;
+  status: string | null;
+  statusChanged: number | null;
+  alreadyDone: number | null;
+  resolvedPriority: { from: number | null; to: number | null } | null;
+};
+
+/**
+ * Each field a grouped edit changed, with how many of its issues changed it. A row whose list of
+ * changed fields is withheld can have changed any field, so no count is exact and the group
+ * states none; the group itself still names its person, time and issues.
+ */
+function countChangedFields(changes: IssueChangeRow[]) {
+  const issuesByField = new Map<string, Set<string>>();
+  for (const { issueKey, changedFields } of changes) {
+    if (changedFields === null) return undefined;
+    for (const field of changedFields) {
+      const issues = issuesByField.get(field);
+      if (issues) issues.add(issueKey);
+      else issuesByField.set(field, new Set([issueKey]));
+    }
+  }
+  return [...issuesByField]
+    .map(([field, issues]) => ({ field, issueCount: issues.size }))
+    .sort((a, b) => (a.field < b.field ? -1 : a.field > b.field ? 1 : 0));
+}
 
 function emptyPage<T>(): Page<T> {
   return { rows: [], next: null };
@@ -102,26 +152,82 @@ function inOpenAsk(row: string) {
         AND substr(a.kind,1,4) = 'ask.' AND a.state IS NOT NULL AND a.at < $to AND a.observed < $observed
       ORDER BY a.at DESC,a.seq DESC LIMIT 1) = 'open', 0)`;
 }
-const dispatchChanges = `dispatch_changes AS (
-    SELECT d.*, coalesce(d.native_at,d.at) AS event_at,
-      CASE WHEN d.kind IN (${statusKinds}) AND d.state IS NOT NULL THEN
-        (SELECT i.state FROM checkin_dispatch i WHERE i.issue_key = d.issue_key
-          AND i.kind IN (${statusKinds}) AND i.state IS NOT NULL
-          AND (i.at,i.seq) < (d.at,d.seq) AND i.observed < $observed
-          ORDER BY i.at DESC,i.seq DESC LIMIT 1) END AS prior
+const issueFactsCte = `issue_window AS (
+    SELECT d.*,
+      CASE WHEN d.issue_evidence_at IS NULL OR d.issue_evidence_at < $observed THEN d.state END AS status,
+      CASE WHEN d.issue_evidence_at < $observed THEN d.status_intent END AS intent,
+      CASE WHEN d.issue_evidence_at < $observed THEN d.changed_fields END AS fields,
+      CASE WHEN d.issue_evidence_at < $observed THEN d.transaction_id END AS transaction_key,
+      CASE WHEN d.issue_evidence_at < $observed THEN d.resolved_priority END AS priority,
+      CASE WHEN d.issue_evidence_at IS NULL OR d.issue_evidence_at < $observed THEN d.actor END AS author
     FROM scoped s JOIN checkin_dispatch d USING (issue_key)
-    WHERE d.observed < $observed AND (
+    WHERE d.kind IN (${issueEventKinds}) AND d.at >= $issueFrom AND d.at < $to AND d.observed < $observed
+  ), issue_priors AS (
+    SELECT d.*,
+      CASE WHEN d.kind != 'issue.created' AND d.intent = 0 AND d.status IS NOT NULL THEN d.status
+        WHEN d.kind != 'issue.created' THEN
+          (SELECT CASE WHEN i.issue_evidence_at IS NULL OR i.issue_evidence_at < $observed THEN i.state END
+           FROM checkin_dispatch i
+           WHERE i.issue_key = d.issue_key AND i.kind IN (${issueEventKinds})
+             AND (i.at,i.seq) < (d.at,d.seq) AND i.observed < $observed
+             AND (i.state IS NOT NULL OR i.status_intent IS NOT 0 OR i.kind = 'issue.created'
+               OR i.issue_evidence_at >= $observed)
+           ORDER BY i.at DESC,i.seq DESC LIMIT 1) END AS prior,
+      CASE WHEN EXISTS (SELECT 1 FROM json_each(d.fields) WHERE value = 'resolved_priority') THEN
+        json_object('from', (SELECT CASE WHEN i.issue_evidence_at < $observed THEN i.resolved_priority END
+          FROM checkin_dispatch i
+          WHERE i.issue_key = d.issue_key AND i.kind IN (${issueEventKinds})
+            AND (i.at,i.seq) < (d.at,d.seq) AND i.observed < $observed
+          ORDER BY i.at DESC,i.seq DESC LIMIT 1), 'to', d.priority)
+      END AS priority_change
+    FROM issue_window d
+  ), issue_facts AS (
+    SELECT *, CASE WHEN kind = 'issue.created' OR intent = 0 THEN 0
+      WHEN intent = 1 THEN prior != status END AS status_changed
+    FROM issue_priors
+  )`;
+const issueChange = (row: string) => `json_object(
+    'id', 'dispatch:' || ${row}.seq, 'issueKey', ${row}.issue_key, 'at', ${row}.at,
+    'actor', ${row}.author, 'actorKind', CASE WHEN ${row}.author IS NOT NULL THEN ${row}.actor_kind END,
+    'changedFields', json(${row}.fields), 'previousStatus', ${row}.prior, 'status', ${row}.status,
+    'statusChanged', ${row}.status_changed,
+    'alreadyDone', CASE WHEN ${row}.kind != 'issue.created' THEN ${row}.prior = 'done' END,
+    'resolvedPriority', json(${row}.priority_change))`;
+const changesCte = `${issueFactsCte}, issue_edits AS (
+    SELECT *, CASE
+      WHEN kind = 'issue.created' THEN NULL
+      WHEN transaction_key IS NOT NULL THEN json_array('native', transaction_key)
+      WHEN author IS NOT NULL THEN
+        json_array('inferred', actor_kind, author, at)
+      END AS edit_key
+    FROM issue_facts
+  ), edit_groups AS (
+    SELECT edit_key, min(seq) AS seq, min(at) AS at, max(observed) AS observed,
+      CASE WHEN count(author) = count(*) AND count(DISTINCT json_array(actor_kind,author)) = 1
+        THEN min(author) END AS actor, count(DISTINCT issue_key) AS issue_count
+    FROM issue_edits WHERE edit_key IS NOT NULL
+    GROUP BY edit_key HAVING count(DISTINCT issue_key) > 1
+  ), changes AS (
+    SELECT 'dispatch:' || d.seq AS page_id, d.issue_key, d.kind, coalesce(d.native_at,d.at) AS at,
+      d.observed, d.actor, d.object_id, d.text, NULL AS prior, NULL AS state, d.repo, d.number,
+      d.revision, d.native_at, NULL AS issue_changes, NULL AS grouping, NULL AS issue_count
+    FROM scoped s JOIN checkin_dispatch d USING (issue_key)
+    WHERE d.kind NOT IN (${issueEventKinds}) AND d.observed < $observed AND (
       (d.at > $since AND d.at < $to AND d.native_at IS NULL) OR
       (d.native_at > $since AND d.native_at < $to)
     ) AND NOT ${inOpenAsk("d")}
-  )`;
-const changesCte = `${dispatchChanges}, changes AS (
-    SELECT 'dispatch:' || seq AS page_id, issue_key, kind, event_at AS at, observed, actor, object_id, text,
-      prior, CASE WHEN kind IN (${statusKinds}) THEN state END AS state, repo, number, revision, native_at
-    FROM dispatch_changes
-  )`;
-const finishedCte = `${changesCte}, finished AS (
-    SELECT * FROM changes WHERE state = 'done' AND prior IS NOT 'done'
+    UNION ALL
+    SELECT 'dispatch:' || i.seq, i.issue_key, i.kind, coalesce(g.at,i.at), coalesce(g.observed,i.observed),
+      CASE WHEN g.seq IS NULL THEN i.author ELSE g.actor END, i.object_id, i.text,
+      CASE WHEN g.seq IS NULL AND i.status_changed = 1 THEN i.prior END,
+      CASE WHEN g.seq IS NULL AND i.status_changed = 1 THEN i.status END,
+      i.repo, i.number, i.revision, NULL,
+      CASE WHEN g.seq IS NULL THEN json_array(${issueChange("i")})
+        ELSE (SELECT json_group_array(${issueChange("j")} ORDER BY j.seq)
+          FROM issue_edits j WHERE j.edit_key = i.edit_key) END,
+      json_extract(g.edit_key, '$[0]'), g.issue_count
+    FROM issue_edits i LEFT JOIN edit_groups g USING (edit_key)
+    WHERE g.seq IS NULL OR i.seq = g.seq
   )`;
 const summariesCte = `summaries AS (
     SELECT d.issue_key,d.object_id,d.at,d.text,d.actor, d.issue_key || '/' || d.object_id AS page_id
@@ -212,6 +318,7 @@ export function defaultCheckpoint(
 class CheckinRead {
   readonly observed: number;
   readonly pullsObserved: number;
+  readonly creditsObservedAt: number | null;
   readonly checkpoint: Checkin["checkpoint"];
   readonly requested: number;
   private readonly retainedFrom: number | null;
@@ -243,6 +350,10 @@ class CheckinRead {
     this.observed = tablesObserved(this.sources, this.requested);
     this.pullsObserved =
       this.sources.pulls.state === "missing" ? this.requested : this.sources.pulls.observed;
+    this.creditsObservedAt =
+      this.sources.overview.state === "current" && this.sources.overview.completeFrom === null
+        ? Math.min(this.observed, this.pullsObserved)
+        : null;
     this.retainedFrom =
       this.sources.overview.state === "missing"
         ? null
@@ -263,6 +374,7 @@ class CheckinRead {
         );
       this.checkpoint = { kind: "explicit", at: iso(start), comment: null };
       this.bindings.since = start;
+      this.bindings.issueFrom = Math.max(selection.from, start + 1);
       return;
     }
     this.checkpoint = defaultCheckpoint(
@@ -274,14 +386,34 @@ class CheckinRead {
       dispatchOrigin
     );
     this.bindings.since = Date.parse(this.checkpoint.at);
+    this.bindings.issueFrom =
+      this.checkpoint.kind === "window_start"
+        ? selection.from
+        : Math.max(selection.from, Date.parse(this.checkpoint.at) + 1);
   }
 
-  claims(): Claims {
-    return claimsFor(this.sources, {
+  claims(sources = this.sources): Claims {
+    const claims = claimsFor(sources, {
       ...claimContext(this.selection),
       checkpoint: Date.parse(this.checkpoint.at),
       retainedFrom: this.retainedFrom,
     });
+    const unverified = this.issueRead?.unverified.size;
+    if (!unverified || claims.finished.state === "unknown") return claims;
+    const detail = `${unverified} ${unverified === 1 ? "issue has" : "issues have"} an unverified transition to done.`;
+    return {
+      ...claims,
+      finished: {
+        ...claims.finished,
+        state: "partial",
+        detail: [claims.finished.detail, detail].filter(Boolean).join(" "),
+      },
+      doneThrough: {
+        ...claims.doneThrough,
+        state: "partial",
+        detail: [claims.doneThrough.detail, detail].filter(Boolean).join(" "),
+      },
+    };
   }
 
   hosts(): Coverage[] {
@@ -313,6 +445,33 @@ class CheckinRead {
     );
   }
 
+  private issueRead: IssueResults | undefined;
+
+  private issueResults(): IssueResults {
+    if (this.issueRead) return this.issueRead;
+    const rows = this.db
+      .query<IssueResult, Bindings>(`WITH ${this.scope}, ${issueFactsCte}
+        SELECT issue_key,
+          count(*) FILTER (WHERE status_changed = 1 AND status = 'done') AS finished,
+          count(*) FILTER (WHERE status_changed IS NULL AND (status IS NULL OR status = 'done')) AS possible_finish,
+          count(*) FILTER (WHERE status_changed = 1) AS state_changes,
+          count(*) FILTER (WHERE status_changed IS NULL) AS unverified_changes
+        FROM issue_facts WHERE status_changed IS NOT 0 GROUP BY issue_key`)
+      .all(this.bindings);
+    const finished = new Set<string>();
+    const unverified = new Set<string>();
+    let stateChanges = 0;
+    let stateChangesUnverified = 0;
+    for (const row of rows) {
+      if (row.finished) finished.add(row.issue_key);
+      else if (row.possible_finish) unverified.add(row.issue_key);
+      stateChanges += row.state_changes;
+      stateChangesUnverified += row.unverified_changes;
+    }
+    this.issueRead = { finished, unverified, stateChanges, stateChangesUnverified };
+    return this.issueRead;
+  }
+
   counts(): Checkin["counts"] {
     if (this.claims().records.state === "unknown") return null;
     const counts = this.db
@@ -320,21 +479,22 @@ class CheckinRead {
         {
           changes: number;
           comments: number;
-          stateChanges: number;
-          finished: number;
           deployed: number;
         },
         Bindings
       >(
         `WITH ${this.scope}, ${changesCte}
       SELECT count(*) AS changes, count(*) FILTER (WHERE kind = 'comment.created') AS comments,
-        count(*) FILTER (WHERE prior IS NOT NULL AND state IS NOT NULL AND prior != state) AS stateChanges,
-        count(DISTINCT issue_key) FILTER (WHERE state = 'done' AND prior IS NOT 'done') AS finished,
         count(*) FILTER (WHERE native_at IS NOT NULL AND kind IN (${deployKinds})) AS deployed FROM changes`
       )
-      .get(this.bindings) ?? { changes: 0, comments: 0, stateChanges: 0, finished: 0, deployed: 0 };
+      .get(this.bindings) ?? { changes: 0, comments: 0, deployed: 0 };
+    const { finished, unverified, stateChanges, stateChangesUnverified } = this.issueResults();
     return {
       ...counts,
+      finished: finished.size,
+      stateChanges,
+      ...(unverified.size ? { finishedUnverified: unverified.size } : {}),
+      ...(stateChangesUnverified ? { stateChangesUnverified } : {}),
       summaries: this.count(summariesCte, "summaries"),
       decisions: this.count(decisionsCte, "decisions"),
     };
@@ -353,17 +513,18 @@ class CheckinRead {
       this.pullRead = null;
       return null;
     }
-    const { overview } = this.sources;
+    const { issueTree: _issueTree, ...pullSources } = this.sources;
+    const { overview } = pullSources;
     const current = overview.state === "current" && overview.completeFrom === null;
     this.pullRead = readPulls(this.db, this.selection, {
       reader: this.pullReader,
       since: Date.parse(this.checkpoint.at) + 1,
       observedAt: this.pullsObserved,
       dispatchOrigin: this.input.dispatchOrigin,
-      credits: merges && current,
+      creditsObservedAt: this.creditsObservedAt,
       prerequisites: current,
-      searched: claims.openPulls.state === "complete",
-      production: merges,
+      searched: this.claims(pullSources).openPulls.state === "complete",
+      merges,
       buildObservation: this.input.buildObservation,
     });
     if (this.pullRead === null) this.sources = pullsRefused(this.sources);
@@ -397,6 +558,7 @@ class CheckinRead {
    * not this generation's or start after the checkpoint.
    */
   private hours(keys: readonly string[]): Map<string, number> | null {
+    if (this.selection.membershipReason) return null;
     if (this.hoursRead === undefined) {
       const from = Date.parse(this.checkpoint.at);
       this.hoursRead = this.hoursReader(this.db, this.selection, keys, from, this.selection.to);
@@ -461,17 +623,8 @@ class CheckinRead {
   private doneIssues(): CheckinDoneIssue[] | null {
     const pulls = this.pulls();
     const claims = this.claims();
-    const finished = claims.finished.state !== "unknown";
-    const done = new Set(
-      finished
-        ? this.db
-            .query<{ key: string }, Bindings>(
-              `WITH ${this.scope}, ${finishedCte} SELECT DISTINCT issue_key AS key FROM finished`
-            )
-            .all(this.bindings)
-            .map(({ key }) => key)
-        : []
-    );
+    const results = claims.finished.state === "unknown" ? null : this.issueResults();
+    const done = results?.finished ?? new Set<string>();
     if (claims.merged.state === "unknown" && done.size === 0) {
       this.hours([]);
       return null;
@@ -479,10 +632,7 @@ class CheckinRead {
     const merged = pulls?.merged ?? [];
     const named = [
       ...done,
-      ...merged.flatMap(({ creditAtMerge, issueKeys }) => [
-        ...(creditAtMerge === null ? [] : [creditAtMerge]),
-        ...issueKeys.slice(0, 1),
-      ]),
+      ...merged.flatMap(({ creditAtMerge, issueKeys }) => creditAtMerge ?? issueKeys.slice(0, 1)),
     ];
     const titles = new Map(
       this.db
@@ -495,9 +645,7 @@ class CheckinRead {
     );
     const merges = new Map<string, CheckinMerged[]>([...done].map((key) => [key, []]));
     for (const pull of merged.toReversed()) {
-      const { creditAtMerge } = pull;
-      const key =
-        creditAtMerge !== null && titles.has(creditAtMerge) ? creditAtMerge : pull.issueKeys[0];
+      const key = pull.creditAtMerge ?? pull.issueKeys[0];
       if (key === undefined) continue;
       const list = merges.get(key);
       if (list) list.push(pull);
@@ -517,7 +665,7 @@ class CheckinRead {
         key,
         title: titles.get(key) ?? null,
         href: dispatchLink(this.input.dispatchOrigin, key),
-        done: finished ? done.has(key) : null,
+        done: results === null || results.unverified.has(key) ? null : done.has(key),
         merges: list.length > 0 || claims.merged.state === "complete" ? list.length : null,
         newestMerge: list[0]?.mergedAt ?? null,
         pulls: list,
@@ -626,6 +774,10 @@ class CheckinRead {
       (row.kind === "issue.deployed" || row.kind === "deploy.recorded") && row.native_at !== null
         ? { repository: row.repo, revision: row.revision, number: row.number }
         : null;
+    const issueChanges =
+      row.issue_changes === null ? null : (JSON.parse(row.issue_changes) as IssueChangeRow[]);
+    const fieldCounts =
+      row.grouping === null || issueChanges === null ? undefined : countChangedFields(issueChanges);
     return {
       id: row.page_id,
       kind: row.kind,
@@ -643,6 +795,20 @@ class CheckinRead {
       commentId: comment ? row.object_id : null,
       previousStatus: row.prior,
       status: row.state,
+      ...(issueChanges === null
+        ? {}
+        : {
+            issueChanges: issueChanges.map((change) => ({
+              ...change,
+              href: dispatchLink(this.input.dispatchOrigin, change.issueKey),
+              at: iso(change.at),
+              statusChanged: change.statusChanged === null ? null : change.statusChanged === 1,
+              alreadyDone: change.alreadyDone === null ? null : change.alreadyDone === 1,
+            })),
+          }),
+      ...(row.grouping === null ? {} : { grouping: row.grouping }),
+      ...(row.issue_count === null ? {} : { issueCount: row.issue_count }),
+      ...(fieldCounts === undefined ? {} : { fieldCounts }),
       deployment,
     };
   }
@@ -695,8 +861,9 @@ function productionOf(pulls: CheckinPulls | null): Checkin["production"] {
 /**
  * Reads the check-in for a selection inside its `withSelection` transaction, with each figure's
  * claim. A list whose claim is unknown is empty and its count is null.
- * Every list starts strictly after the checkpoint: the explicit `since`, else the caller's last
- * surviving comment in scope, else the window start.
+ * Changes start at the window start or after the checkpoint, whichever is later for issue events.
+ * The checkpoint is the explicit `since`, else the caller's last surviving scoped comment, else
+ * the window start.
  * The lists leave out an ask that is open at the cut, and every comment in its thread, because
  * the ask waits in its recipient's Dispatch inbox with its replies.
  * The agent coverage names every host with transcript records and every host of the selection's
@@ -744,6 +911,11 @@ export function readCheckin(
       claims.openPulls.state === "unknown" && claims.merged.state === "unknown"
         ? null
         : (pullLists?.counts ?? null),
+    pullTitleMentions: readPullTitleMentions(db, selection, {
+      since: Date.parse(read.checkpoint.at),
+      observedAt: pullLists === null ? null : read.creditsObservedAt,
+      reason: claims.merged.state === "complete" ? null : claims.merged.detail,
+    }),
     production: productionOf(pullLists),
     doneByIssue,
     notMerged: read.notMerged(),

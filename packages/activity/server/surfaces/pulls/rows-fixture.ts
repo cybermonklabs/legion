@@ -10,7 +10,7 @@ import { registerSurfaces } from "../../surface-registry";
 import { pullsListSchema } from "./contract";
 import { type PullHold, type PullHolds, readPullHolds } from "./holds";
 import { migrations, routes } from "./index";
-import { preparePulls } from "./schema";
+import { preparePulls, pullsEligibilityVersion } from "./schema";
 
 /** The repository of a row that names none. */
 export const fixtureRepo = "cybermonklabs/legion";
@@ -272,6 +272,10 @@ export async function publishRows<T>(
           : "all";
         writeRows(db, written, cut.from);
         const observedAt = cut.observedAt ?? cut.to;
+        db.run(
+          "INSERT OR REPLACE INTO pulls_newest_cut (singleton, observed_at, eligibility_version) VALUES (1, ?, ?)",
+          [observedAt, pullsEligibilityVersion]
+        );
         preparePulls(db, { generation, captured: observedAt, observedAt }, named);
         return undefined;
       };

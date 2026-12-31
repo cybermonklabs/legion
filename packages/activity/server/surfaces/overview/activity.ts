@@ -34,19 +34,21 @@ export function selectionMembers(
 }
 
 /**
- * The selection's issue count, from the issues at the cut, and its session count. The session
- * count runs only when its claim is not unknown, and is null otherwise.
+ * Counts are null when their coverage is unknown.
  */
 export function readActivitySummary(
   db: Database,
   read: SelectionRead,
   { sources, claims, observedAt }: { sources: OverviewSources; claims: Claims; observedAt: number }
 ) {
-  const issues = db
-    .query<{ count: number }, Bindings>(
-      `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
-    )
-    .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) });
+  const issues =
+    claims.issues.state === "unknown"
+      ? null
+      : (db
+          .query<{ count: number }, Bindings>(
+            `${issuesAtCut(read, sources.overview.state !== "missing")} SELECT count(*) AS count FROM work`
+          )
+          .get({ ...read.bindings, observedAt: tablesObserved(sources, observedAt) })?.count ?? 0);
   const sessions = (() => {
     if (claims.sessions.state === "unknown") return null;
     const members = selectionMembers(db, read);
@@ -58,5 +60,5 @@ export function readActivitySummary(
         .get(members.bindings)?.count ?? 0
     );
   })();
-  return { issues: issues?.count ?? 0, linkedSessions: sessions };
+  return { issues, linkedSessions: sessions };
 }

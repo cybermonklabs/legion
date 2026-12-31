@@ -16,12 +16,17 @@ Detail requires credit in the same scope.
 
 The activity window selects a unit by its native GitHub time.
 The window includes its start and excludes its end.
-The observation cutoff selects what the store had received at that instant.
-A receipt at exactly the cutoff is in.
+The observation cutoff selects the evidence available at that instant.
+Review receipts, workflow jobs and check observations become available after both receipt and store write.
+Receipt and store write times may equal the cutoff.
+GitHub REST review provenance is visible from the time Activity obtained the response.
+The reported REST submission time, the Activity observation time and the receipt time are separate.
+If a saved refresh lacks review write times, earlier cutoffs leave its reviews and their verdicts unresolved.
+The saved verdict and receipt remain available at that refresh's own cutoff.
 The list and detail read the intersection of the requested window and the last successful Pulls window, at or before that refresh's observation.
 The receipt shows the bounds read and reports partial coverage if Pulls clipped the window.
 A request outside the saved window returns `416 window_unavailable`.
-A record with no native time (an unresolved check, a dismissal, a queue action) uses its receipt time for the window.
+A record with no native time (a check observation, a job of unknown completion time, a dismissal or a queue action) uses its receipt time for the window.
 An unresolved check and a dismissal count only as unresolved.
 A link affects a historical read only after the store received both sides of the link.
 A run's pull request link counts from the attempt's start, because the store keeps only the run's newest row.
@@ -32,25 +37,26 @@ The census has no receipt time, so its merged or closed record shows only at the
 
 | Unit | Identity and native time |
 | --- | --- |
-| Review submission | GitHub review ID and `submitted_at`. An edit does not add a submission. |
-| Review decision | An approval or change request for that review ID. A dismissal is a separate record with no native time, and it cancels only the review it names. The decision is the newest approval or change request, by native time then receipt, of a review that no visible dismissal names. With no such decision and a visible dismissal it is `unknown`, and with no decision record at all it is `null`. |
+| Review submission | GitHub review ID and `submitted_at`. An edit does not add a submission. The detail's `reviewProvenance.githubRest`, when available by the cutoff, gives the exact review's reported commit and submission time. The original webhook head and whether the reviewed commit matched it are unknown. |
+| Review decision | An approval or change request for that review ID. A dismissal is a separate record with no native time, and it cancels only the review it names. The decision is the newest approval or change request, by native time then receipt, of a review that no visible dismissal names. With no such decision and a visible dismissal it is `unknown`, and with no decision record at all it is `null`. The normalized review supplies the verdict. Approval of the current head needs evidence of the head at delivery and its match to the reviewed commit. |
 | Workflow attempt | Repository, run ID and attempt number, from the one row the store keeps for the attempt, for each pull request its run link names (below). The run start, else the creation time of attempt 1. |
 | Unstarted workflow request | The same attempt while its kept row has a status in `unstartedStatuses` (`contract.ts`). |
-| Workflow job | Job ID in its repository, from the one row the store keeps for the job, linked by its run attempt, or by the same check ID in a receipt of the pull request from that receipt on. The job start, completion or creation time, in that order. |
-| Unknown attempt or job | From the attempt's or job's start until the receipt of its kept row, its state is unknown: the detail lists it as `attempt_unknown` or `job_unknown`, with no outcome. Its event time is its start. When its native time is another time at or before the cutoff, that time is also its event time, because the row the store held at the cutoff can carry it. The detail lists it once, at its start when that is in the window, else at its native time. Its `receivedAt` is the receipt of the kept row, which can be later than the cutoff. For coverage, its start stands for its receipt, so a source's `through` is never later than the cutoff. |
-| Unresolved | A check with no visible job, or any receipt with no native time. A check stays unresolved until its job is known at the cutoff, with its state or as unknown. |
+| Workflow job | Job ID in its repository, linked by its run attempt or by the same check ID and revision on the pull request. A terminal job uses `completed_at` as its native time. Its start, receipt and store write stay separate. |
+| Unknown attempt or job | The retained record leaves the earlier state unknown from its start until the first available evidence. The detail lists `attempt_unknown` or `job_unknown` without an outcome. The unknown form of a job never supplies its completion time. Its `receivedAt` is the receipt of the retained row, which can be later than the cutoff. For coverage, the unknown form uses its start. |
+| Check observation | A pull request's check identified by repository, pull request number, check ID and revision. A listing stays unresolved until a terminal check or a job for that identity supplies a verdict. The latest terminal check visible at the cutoff supersedes a running job for that identity. The observation has no completion time. A terminal workflow job can establish that time when it becomes available. |
 | Queue action | A pull request delivery with action `enqueued`, `dequeued`, `auto_merge_enabled` or `auto_merge_disabled`, by its fact key, with its reason. It has no native time: the delivery's `updated_at` is the pull request's last update, not the time of the action. The detail lists it as kind `queue`, with the action as its outcome, the reason as its label and the pull request's page as its link, among the records with no native time. The counts do not include it. |
 
 The detail has two views.
 The `all` view lists every record in the window that is visible at the cutoff.
-The `findings` view lists only the change requests, the workflow attempts and jobs with an outcome in `failedOutcomes`, and every queue action of a kind that a queue hold counts (see Holds), not only the latest.
+The `findings` view lists the change requests, workflow attempts, jobs and check observations with a failure or timeout, and every queue action of a kind that a queue hold counts (see Holds).
 An unknown version has no outcome, so it is never a finding.
 Each event of either view has `finding`, true for exactly the records the `findings` view lists, by the same rules (`findingAt` in `counts.ts` and `failedQueueAction` in `schema.ts`).
 Both views list dated records newest first, then the records with no native time, newest receipt first.
 The view is part of the continuation.
 
-The store keeps only the newest row of each workflow attempt and job, so before that row's receipt the state of an attempt or job is unknown.
-That time starts at the creation of attempt 1, the run start of a later attempt, or the creation, else the start, of a job.
+The store can merge away the earlier version of a workflow attempt or job.
+Before the retained version is available, a running or completed job has unknown state from its creation or start until job or check evidence becomes available.
+An attempt uses the creation of attempt 1 or the run start of a later attempt for that interval.
 An attempt's run link names the pull requests its kept row lists.
 When the row lists none and the attempt's event is `pull_request`, the link names the one pull request of the repository whose opened, synchronize or reopened delivery recorded the attempt's commit as its head at or before the run's creation, by GitHub's update time (`runs` in `source.ts`).
 A kept row can name a successor that opened on the same branch after the run was created for an earlier pull request.
@@ -76,6 +82,7 @@ A known count is zero when none of its records falls in the window.
 So Decisions can read zero for a pull request that has reviews but no decision, and Requests can read zero for a pull request that has attempts but no unstarted request.
 When an unknown attempt is in the window by one of its event times, Attempts and Requests are `null`.
 When an unknown job is in the window by one of its event times, Jobs and Failed jobs are `null`.
+A terminal check or job received in the window with unknown native completion time also leaves these counts `null`.
 The read model does not keep the creation time of a unit whose link came later, so a fixed window that holds its creation and ends before its link shows a known count without it.
 An attempt or job whose kept row is unstarted has no unknown time, so at a cutoff between its creation and that row's receipt a known count can miss it (usually a minute or two for an attempt, seconds for a job).
 The next refresh reads it.
@@ -106,7 +113,7 @@ A queue hold links to the pull request, because the store keeps no GitHub timeli
 
 | Hold | Record |
 | --- | --- |
-| Check | A workflow attempt or job on the pull request's head SHA at the cutoff, with outcome `failure` or `timed_out`. |
+| Check | A workflow attempt, job or terminal check observation on the pull request's head at the cutoff, with outcome `failure` or `timed_out`. |
 | Review | A change request whose review no dismissal names, by the same dismissal rule as the decision, and whose reviewer has no later approval. The later approval is the hold's own condition, so a pull request can read Approved from a newer reviewer's approval and still be held on an earlier reviewer's change request. |
 | Queue | The latest queue action is a dequeue for `MERGE_CONFLICT`, `CI_FAILURE`, `CI_TIMEOUT` or `INVALID_MERGE_COMMIT`, or an auto-merge disable for a reason other than `Pull request was closed`. |
 
@@ -132,8 +139,8 @@ The list and the detail each say how many pull requests in the selection are beh
 Each row of either says whether it is one of them (`behind` on the row), so a reader who opens a behind pull request sees that its counts, state, decision and events are the ones last prepared.
 A refresh or history part that reads one again clears its record.
 A pull request's newest receipt comes from its GitHub deliveries, linked workflow attempts and jobs, using receipts at or before the observation cutoff.
-A check links a positive job ID in the same repository when the check receipt is from the window start through the observation, inclusive.
-The linked job can move the newest receipt only through a receipt at or before that observation.
+A check links a positive job ID with the same revision in the same repository when the check is received in the window and written by the observation cutoff.
+The linked job can move the newest receipt only after its receipt and store write.
 The refresh saves the newest map with its eligibility version, window bounds and observation.
 An older writer clears that proof when it rewrites the map.
 The refresh rebuilds the whole map and discards unproved loaded units if there is no compatible preparation.
@@ -154,9 +161,14 @@ A part does not start when its reads and write would not end before the wait doe
 Listed queries read at most 2,000 pull requests per batch.
 Each write recomputes the prepared values and cells of every pull request it read in one pass (`preparePulls`).
 
-Each refresh reads the newest row the store holds of each workflow attempt and job, also when that row came after the cutoff, because once the store merges an attempt's rows, the row it held at the cutoff is gone.
-An attempt or job that started by the cutoff and whose newest row came after it is unknown at the cutoff, from its start until that row's receipt, as at an earlier cutoff.
-The next refresh, whose cutoff is after that receipt, reads the row as known.
+The writer looks up exact review IDs for the credited pull requests it reads in a refresh or history part.
+It uses the Activity service credential in `ACTIVITY_GIT_TOKEN_FILE` and keeps successful observations by repository, pull request and review ID.
+These optional reads use a separate short budget.
+A skipped or unsuccessful read leaves the REST fields unknown and the recorded verdict and receipt time available.
+
+Each refresh reads the newest workflow attempt and the newest available workflow job.
+If the store has already replaced the job row available at the cutoff, the writer keeps the later job with an unknown state until its write becomes available.
+A terminal check already visible at the cutoff can prove the result during that time.
 The change read looks for changed jobs using all check links eligible in the window.
 Each receipt query first selects the raw repository names whose lowercase form it needs.
 So the primary key, which starts with the raw name, still applies, and a name stored in mixed case still matches.
@@ -174,6 +186,7 @@ While a fill is not complete, they say from when the data is complete.
 `schema.ts` keeps one row per kept receipt in `pulls_event`, clustered by pull request and event time, with no copy of its columns in another index.
 An unknown version is not a row of its own: `unknown_from` on the row of its receipt marks it.
 The read path builds each link from the row (`unitUrl` in `units.ts`), so no row stores a URL.
+Among the routes, only the detail reads `pulls_review_rest`, by exact review ID for the returned page and at its observation cutoff.
 At the generation cutoff the refresh prepares each pull request's state, decision, newest receipts and first record of each kind (`pulls_pull`).
 It also prepares the hold of each open or draft pull request at that cutoff (`pulls_pull.hold_*`).
 The holds reader takes that hold for a pull request with no record received or superseded after the cutoff, and reads the records only of the others.

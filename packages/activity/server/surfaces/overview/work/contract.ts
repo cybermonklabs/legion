@@ -104,8 +104,9 @@ const shouldMoveRow = issue.extend({
 });
 /**
  * The issues of the selection that should move and do not: at the cut their resolved priority is
- * critical or high, their status is neither done nor closed, nobody holds a claim on them, no
- * prerequisite of theirs is unfinished, and they have no record after the checkpoint.
+ * critical or high, their status is one the current issue tree shows and is neither done nor
+ * closed, nobody holds a claim on them, no prerequisite of theirs is unfinished, and they have no
+ * record after the checkpoint.
  * `unclaimed` counts the wider set that only the first three parts hold, so a reader sees that the
  * list is a selection of it. A figure whose claim is unknown is null, and the rows are empty.
  */
@@ -120,6 +121,12 @@ const shouldMove = z.strictObject({
    * unknown, so it is not one of these.
    */
   priorityUnknown: count.nullable(),
+  /**
+   * Issues of the selection whose resolved priority is critical or high and on which nobody holds
+   * a claim, but whose status the current issue tree withholds. The card leaves them out whatever
+   * that status is, so it can miss some of them.
+   */
+  statusWithheld: count.nullable(),
   /**
    * The card's own words that its count is of issues with no change since the checkpoint, so a
    * daily reader and a weekly reader do not read it as the same list. Null when the card refuses.

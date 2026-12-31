@@ -85,7 +85,7 @@ The check-in lists read from the earlier of the window start and the checkpoint.
 | Open-work counts and list | The work data is missing | The work data is older or still loading |
 | Completion series | The work data is missing | The work data is older or still loading; it counts the same issues as the header and the open-work counts |
 | Forecast | The work data is missing, so no date shows | The work data is older: its time stands beside the forecast |
-| Should move, does not | The work data is missing, or the checkpoint reaches back before the oldest Dispatch issue event these records hold | The work data is older or still loading, or an issue of the selection has a record at the cut that carries no priority |
+| Should move, does not | The work data is missing, or the checkpoint reaches back before the oldest Dispatch issue event these records hold | The work data is older or still loading, an issue of the selection has a record at the cut that carries no priority, or the current issue tree withholds the status of a critical or high issue that nobody claims |
 | Any check-in or open-work figure of an experiment selection | Always: "Experiments have no issue records", never zero | Never |
 
 ## Open work
@@ -109,11 +109,12 @@ An issue that finished inside its range counts as covered; one that finished out
 The test needs at least 20 finished issues, and at least 70% of the counted issues covered.
 Otherwise the forecast says in one line, starting "No date:", why no date shows.
 The test reads only Dispatch's own records: an issue life has no receipt time, so it trains and tests nothing.
+An issue the generation may not publish, or whose status the current issue tree withholds, trains and tests nothing either, whatever its records say, so the forecast never tells its state.
 
 ## Should move, does not
 
 This card names the work the selection says is urgent and that nothing is moving.
-An issue is on it when, at the cut, the priority Dispatch resolved for it is critical (P0) or high (P1), its status is neither done nor closed, nobody holds a claim on it, no prerequisite of it is unfinished, and it has no record after the checkpoint.
+An issue is on it when, at the cut, the priority Dispatch resolved for it is critical (P0) or high (P1), its status is one the current issue tree shows and is neither done nor closed, nobody holds a claim on it, no prerequisite of it is unfinished, and it has no record after the checkpoint.
 A prerequisite counts as unfinished unless its own record at the cut is done, so one whose state is not known still waits; a finished prerequisite does not keep its issue off the card.
 The card reads the claim, never the assignee: Dispatch keeps an assignee on nearly every issue, so the assignee says nothing about whether anyone is moving it.
 Critical work comes first, then high, and inside each the issue whose last change is oldest.
@@ -127,6 +128,8 @@ Where a shown issue's own priority differs from the resolved one, the card says 
 An issue known only from its issue life has no priority and no claim, so it is on no part of this card.
 The claim states how many issues of the selection have a record at the cut that carries no priority, since the list can miss them.
 An issue with no record at the cut has no priority either, and the open-work counts already state it as unknown, so the claim leaves it out.
+An issue whose status the current issue tree withholds is neither on the card nor in the wider count, whatever that status is, so the card never tells a withheld status.
+`statusWithheld` counts the critical and high issues that nobody claims and that the card leaves out for this reason, and the claim states that number, since the list can miss them.
 
 ## Read with an agent
 

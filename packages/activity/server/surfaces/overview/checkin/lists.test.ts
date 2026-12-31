@@ -1,16 +1,23 @@
 import { expect, test } from "bun:test";
 import type { Selection } from "../../../../shared/contract";
-import type { OpenPull } from "../../pulls/holds";
-import { migrations as pullsMigrations } from "../../pulls/schema";
-import {
-  type Checkin,
-  checkinPageSchema,
-  checkinSchema,
-  doneRows,
-  type NotMergedReason,
-} from "./contract";
+import { type MergedPull, type OpenPull, readPullHolds } from "../../pulls/holds";
+import { preparePulls } from "../../pulls/schema";
+import { type Checkin, checkinPageSchema, checkinSchema, doneRows } from "./contract";
 import { bounds, cut, dispatch, epoch, failure, fixture, iso, selection } from "./fixture";
 import type { IssueHoursReader, PullHoldsReader } from "./index";
+
+function mergeCredits(rows: readonly Pick<MergedPull, "repo" | "number" | "issueKeys">[]) {
+  return rows.map(({ repo, number, issueKeys }) => {
+    const to = issueKeys[0] ?? expect.unreachable();
+    return dispatch(
+      String(200 + number),
+      "issue.pull_request_attribution_changed",
+      5,
+      { repo, number, to },
+      { issueKey: to }
+    );
+  });
+}
 
 test.each([false, true])(
   "Done first and continuation pages include build time only on opt-in %s",
@@ -26,17 +33,20 @@ test.each([false, true])(
       behind: false,
       url: `https://github.com/example/one/pull/${100 + index}`,
     }));
-    const f = await fixture([], () => ({
+    const f = await fixture(mergeCredits(merges), () => ({
       open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
       merged: { rows: merges, next: null, total: merges.length },
       behind: null,
       coverage: [],
     }));
     try {
-      for (const { sql } of pullsMigrations) f.db.exec(sql);
       for (const { number, issueKeys } of merges) {
         const key = issueKeys[0] ?? expect.unreachable();
         f.db.run("INSERT OR IGNORE INTO issues (issue_key, project) VALUES (?, 'MAPLE')", [key]);
+        f.db.run(
+          "INSERT OR IGNORE INTO issue_tree_nodes VALUES (?, 'MAPLE', NULL, NULL, NULL, 1)",
+          [key]
+        );
         f.db.run("INSERT INTO pulls_credit VALUES (?, ?, ?, 'MAPLE', 'merged', ?)", [
           key,
           repository,
@@ -215,7 +225,7 @@ test("each open pull request keeps its own hold record, else the link to its iss
     const cutoffs = () => calls.map(({ observedAt, since }) => ({ observedAt, since }));
     expect(cutoffs()).toEqual([{ observedAt: cut.observedAt, since: epoch + 31 }]);
     expect((atCut.notMerged?.groups ?? []).reduce((sum, { count }) => sum + count, 0)).toBe(6);
-    expect(atCut.pullCounts).toEqual({ open: 6, merged: 1, unknown: 3 });
+    expect(atCut.pullCounts).toEqual({ open: 6, merged: 0, unknown: 3 });
     for (const figure of ["merged", "openPulls", "doneThrough", "notMergedThrough"] as const) {
       expect([figure, atCut.claims[figure].state]).toEqual([figure, "partial"]);
       expect([figure, atCut.claims[figure].detail?.includes("3")]).toEqual([figure, true]);
@@ -257,22 +267,21 @@ test("each open pull request keeps its own hold record, else the link to its iss
       number: 4,
       title: "Change 4",
       issueKeys: ["MAPLE-3002"],
-      creditAtMerge: "MAPLE-3013",
+      creditAtMerge: "MAPLE-3001",
       mergedAt: iso(50),
       href: "https://github.com/example/one/pull/4",
       production: null,
     };
     const doneIssues = (checkin: Checkin) =>
       checkin.doneByIssue?.rows.map(({ key, pulls }) => [key, pulls]);
-    expect(doneIssues(atCut)).toEqual([["MAPLE-3002", [merge]]]);
+    expect(doneIssues(atCut)).toEqual([]);
 
     const earlier = checkinSchema.parse(f.read({ since: iso(30), observedAt: epoch + 250 }));
     expect(cutoffs().at(-1)).toEqual({ observedAt: epoch + 250, since: epoch + 31 });
     expect(holds(earlier).get(7)).toBeNull();
     expect(holds(earlier).get(2)).toMatchObject({ at: iso(5), receivedAt: iso(6) });
-    expect(doneIssues(earlier)).toEqual([
-      ["MAPLE-3001", [{ ...merge, creditAtMerge: "MAPLE-3001" }]],
-    ]);
+    expect(earlier.pullCounts).toEqual({ open: 6, merged: 1, unknown: 3 });
+    expect(doneIssues(earlier)).toEqual([["MAPLE-3001", [merge]]]);
   } finally {
     f.close();
   }
@@ -285,12 +294,14 @@ const openRow = (
     draft = false,
     hold = null,
     decision = null,
+    headApproval,
   }: Partial<OpenPull> & { issueKey?: string }
 ): OpenPull => ({
   repo: "example/one",
   number,
   title: `Change ${number}`,
   decision,
+  ...(headApproval && { headApproval }),
   draft,
   behind: false,
   issueKeys: [issueKey],
@@ -308,26 +319,21 @@ const pullsHold = (kind: "check" | "review" | "queue", number: number) => ({
 });
 const range = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i);
-/** Each fixture row of the Not merged tests with the reason the Overview must give it. */
-const reasonFixtureRows: { row: OpenPull; reason: NotMergedReason }[] = [
-  ...range(1, 3).map((n) => ({
-    row: openRow(n, { hold: pullsHold("check", n) }),
-    reason: "failing_check" as const,
-  })),
-  { row: openRow(4, { hold: pullsHold("review", 4) }), reason: "changes_requested" },
-  { row: openRow(5, { hold: pullsHold("queue", 5) }), reason: "out_of_queue" },
-  { row: openRow(7, { issueKey: "MAPLE-3002" }), reason: "waits_for_issue" },
-  { row: openRow(8, { issueKey: "MAPLE-3002" }), reason: "waits_for_issue" },
-  ...range(9, 20).map((n) => ({ row: openRow(n, { draft: true }), reason: "draft" as const })),
-  { row: openRow(21, { draft: true, hold: pullsHold("check", 21) }), reason: "failing_check" },
-  { row: openRow(22, {}), reason: "no_approval" },
-  { row: openRow(23, {}), reason: "no_approval" },
-  { row: openRow(24, { decision: "approved" }), reason: "approved" },
-  { row: openRow(25, { decision: "unknown" }), reason: "reason_not_known" },
-  { row: openRow(26, { decision: "changes_requested" }), reason: "no_recorded_reason" },
-  { row: openRow(27, { draft: true, decision: "approved" }), reason: "draft" },
+const reasonRows = [
+  ...range(1, 3).map((n) => openRow(n, { hold: pullsHold("check", n) })),
+  openRow(4, { hold: pullsHold("review", 4) }),
+  openRow(5, { hold: pullsHold("queue", 5) }),
+  openRow(7, { issueKey: "MAPLE-3002" }),
+  openRow(8, { issueKey: "MAPLE-3002" }),
+  ...range(9, 20).map((n) => openRow(n, { draft: true })),
+  openRow(21, { draft: true, hold: pullsHold("check", 21) }),
+  openRow(22, {}),
+  openRow(23, {}),
+  openRow(24, { decision: "approved", headApproval: { approved: true, reason: null } }),
+  openRow(25, { decision: "unknown" }),
+  openRow(26, { decision: "changes_requested" }),
+  openRow(27, { draft: true, decision: "approved" }),
 ];
-const reasonRows = reasonFixtureRows.map(({ row }) => row);
 
 async function reasonFixture() {
   const calls: Parameters<PullHoldsReader>[2][] = [];
@@ -380,21 +386,16 @@ test("Not merged groups every open pull request by its one reason, in one read o
     const { notMerged, pullCounts } = checkin;
     const sum = notMerged?.groups.reduce((total, { count }) => total + count, 0);
     expect([sum, notMerged?.total]).toEqual([reasonRows.length, pullCounts?.open]);
-    // Every row of the fixture, with the reason written beside it, is in that group.
-    const placed = new Map(
-      (notMerged?.groups ?? []).flatMap(({ reason, rows }) =>
-        rows.map(({ number }) => [number, reason] as const)
-      )
-    );
-    for (const { row, reason } of reasonFixtureRows)
-      if (placed.has(row.number))
-        expect([row.number, placed.get(row.number)]).toEqual([row.number, reason]);
-    // Each group's count is the number of fixture rows whose written reason is that group's.
-    for (const { reason, count } of notMerged?.groups ?? [])
-      expect([reason, count]).toEqual([
-        reason,
-        reasonFixtureRows.filter((row) => row.reason === reason).length,
-      ]);
+    const approvedIndex = f.open.findIndex(({ number }) => number === 24);
+    const verified = f.open[approvedIndex] ?? expect.unreachable();
+    f.open[approvedIndex] = {
+      ...verified,
+      headApproval: { approved: null, reason: "No revision." },
+    };
+    const unverified = grouped(checkinSchema.parse(f.read({ since: iso(30) })));
+    expect(unverified.find(({ reason }) => reason === "approved")).toBeUndefined();
+    expect(unverified.find(({ reason }) => reason === "reason_not_known")?.rows).toContain(24);
+    f.open[approvedIndex] = verified;
     const forged = {
       ...checkin,
       notMerged: { total: reasonRows.length + 1, groups: notMerged?.groups ?? [] },
@@ -489,10 +490,24 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     merge(16, 90, "MAPLE-3005"),
     merge(17, 90, "MAPLE-3006"),
   ];
-  const done = (id: string, n: number, issueKey: string, status = "done") =>
-    dispatch(id, "issue.updated", n, { status }, { issueKey });
+  const done = (id: string, n: number, issueKey: string, status = "done") => ({
+    ...dispatch(id, "issue.updated", n, { status }, { issueKey }),
+    changed: '["status"]',
+  });
   const f = await fixture(
     [
+      ...[
+        "MAPLE-3001",
+        "MAPLE-3003",
+        "MAPLE-3007",
+        "MAPLE-3008",
+        "MAPLE-3009",
+        "MAPLE-3010",
+        "MAPLE-3011",
+        "MAPLE-3012",
+      ].map((issueKey, i) =>
+        dispatch(String(100 + i), "issue.created", -10, { status: "todo" }, { issueKey })
+      ),
       done("1", 40, "MAPLE-3001"),
       done("2", 41, "MAPLE-3003"),
       done("3", 42, "MAPLE-3003", "todo"),
@@ -500,6 +515,7 @@ test("the issue rows give each issue its merges, order by merges then newest mer
       ...["MAPLE-3007", "MAPLE-3008", "MAPLE-3009", "MAPLE-3010", "MAPLE-3011", "MAPLE-3012"].map(
         (key, i) => done(String(5 + i), 45 + i, key)
       ),
+      ...mergeCredits(merged),
     ],
     (_db, _read, options) => ({
       open: { rows: [], next: null, total: 0, held: 0, unknown: 0 },
@@ -509,11 +525,16 @@ test("the issue rows give each issue its merges, order by merges then newest mer
     })
   );
   try {
-    for (const key of [...keys, "MAPLE-3009", "MAPLE-3010", "MAPLE-3011", "MAPLE-3012"])
+    for (const key of [...keys, "MAPLE-3009", "MAPLE-3010", "MAPLE-3011", "MAPLE-3012"]) {
       f.db.run(
         "INSERT INTO issues (issue_key, project, title, status) VALUES (?, 'MAPLE', ?, 'todo')",
         [key, `Issue ${key}`]
       );
+      f.db.run("INSERT INTO issue_tree_nodes VALUES (?, 'MAPLE', ?, 'todo', NULL, 1)", [
+        key,
+        `Issue ${key}`,
+      ]);
+    }
     const roots = [
       "MAPLE-3001",
       "MAPLE-3002",
@@ -626,7 +647,7 @@ test("a row counts only its own open pull requests, and says when the agent hour
     behind: null,
     coverage: [],
   });
-  const f = await fixture([], pulls);
+  const f = await fixture(mergeCredits(merged), pulls);
   try {
     const checkin = checkinSchema.parse(f.read({ since: iso(30) }));
     const shown = checkin.doneByIssue?.rows ?? expect.unreachable();
@@ -700,7 +721,7 @@ test("the rows order by agent hours when merges tie, and read the hours from the
       ["MAPLE-3002", 7_200_000],
     ]);
   };
-  const f = await fixture([], pulls, hours);
+  const f = await fixture(mergeCredits(merged), pulls, hours);
   try {
     const checkpoint = iso(30);
     const checkin = checkinSchema.parse(f.read({ since: checkpoint }));
@@ -856,6 +877,81 @@ test("a later page of one Not merged group shows no merge, so it reads nothing o
     expect(rows.page.rows.length).toBeGreaterThan(0);
     // The control: a read that shows the merges still reads them, so it cannot answer now.
     expect((await f.get("", groupQuery())).status).toBe(500);
+  } finally {
+    f.close();
+  }
+});
+
+test("Check-in withholds old review holds before the saved Pulls observation", async () => {
+  const f = await fixture([], readPullHolds);
+  try {
+    for (const number of [48, 49]) {
+      f.db.run(
+        "INSERT INTO pulls_credit VALUES ('MAPLE-3001', 'example/elm', ?, 'MAPLE', NULL, NULL)",
+        [number]
+      );
+      f.db.run(
+        `INSERT INTO pulls_snapshot (repo, number, received, id, updated, state, head_sha, title, search)
+        VALUES ('example/elm', ?, ?, 'opened', ?, 'open', 'abc123', 'Sort seeds', 'sort seeds')`,
+        [number, epoch + 11, epoch + 10]
+      );
+      f.db.run(
+        `INSERT INTO pulls_event (repo, number, undated, timeline, id, visible, received, kind, label, outcome)
+        VALUES ('example/elm', ?, 0, ?, 'decision:41', ?, ?, 'decision', 'orchard', 'changes_requested')`,
+        [number, epoch + 50, epoch + 51, epoch + 51]
+      );
+    }
+    f.db.run(
+      `INSERT INTO pulls_snapshot (repo, number, received, id, updated, state, head_sha, title, search)
+      VALUES ('example/elm', 49, ?, 'edited', ?, 'open', 'abc123', 'Sort seeds', 'sort seeds')`,
+      [epoch + 191, epoch + 190]
+    );
+    f.db.run(
+      `INSERT INTO pulls_event (repo, number, undated, timeline, id, visible, received, kind,
+        label, outcome, revision, run_id, attempt)
+      VALUES ('example/elm', 49, 0, ?, 'attempt:17:1', ?, ?, 'attempt',
+        'Check seed order', 'failure', 'abc123', '17', 1)`,
+      [epoch + 40, epoch + 41, epoch + 41]
+    );
+    f.db.run(
+      `INSERT INTO pulls_newest_cut
+        (singleton, observed_at, includes_checked_jobs, eligibility_version, window_from, window_to)
+      VALUES (1, ?, 1, 2, ?, ?)`,
+      [cut.observedAt, cut.from, cut.to]
+    );
+    f.db.run(`INSERT INTO pulls_load (repo, number, window_from)
+      VALUES ('example/elm', 48, ${epoch}), ('example/elm', 49, ${epoch})`);
+    preparePulls(
+      f.db,
+      { generation: "first", captured: cut.observedAt, observedAt: cut.observedAt },
+      "all"
+    );
+
+    const checkinAt = async (observed: number) => {
+      const response = await f.get("", groupQuery({ observedAt: iso(observed) }));
+      expect(response.status).toBe(200);
+      return checkinSchema.parse(await response.json());
+    };
+    const atSavedCut = await checkinAt(300);
+    expect(grouped(atSavedCut)).toEqual([
+      { reason: "changes_requested", count: 2, rows: [48, 49], more: false },
+    ]);
+
+    for (const observed of [100, 230]) {
+      const historical = await checkinAt(observed);
+      expect(grouped(historical)).toEqual([
+        { reason: "failing_check", count: 1, rows: [49], more: false },
+        { reason: "reason_not_known", count: 1, rows: [48], more: false },
+      ]);
+      expect(
+        historical.notMerged?.groups.find(({ reason }) => reason === "reason_not_known")?.rows[0]
+          ?.hold
+      ).toBeNull();
+      expect(historical.coverage.find(({ source }) => source === "GitHub reviews")).toMatchObject({
+        state: "unknown",
+        through: null,
+      });
+    }
   } finally {
     f.close();
   }

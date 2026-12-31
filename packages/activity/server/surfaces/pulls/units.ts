@@ -1,4 +1,4 @@
-import { type PullEvent, unstartedStatuses } from "./contract";
+import { type PullEvent, unfinishedJobStatuses, unstartedStatuses } from "./contract";
 import {
   type CheckObservation,
   type GithubReceipt,
@@ -27,6 +27,9 @@ export interface Unit {
   revision: string | null;
   runId: string | null;
   attempt: number | null;
+  startedAt?: number;
+  availableAt?: number;
+  unknownUntil?: number;
 }
 
 export interface Snapshot {
@@ -62,6 +65,7 @@ export const attemptKey = (repo: string, run: string, attempt: number) =>
   `${repo}#${run}:${attempt}`;
 
 const unstarted: ReadonlySet<string> = new Set(unstartedStatuses);
+const unfinished: ReadonlySet<string> = new Set(unfinishedJobStatuses);
 
 function group<T>(rows: readonly T[], key: (row: T) => string) {
   const groups = new Map<string, T[]>();
@@ -134,6 +138,13 @@ export function queueReceipt(row: GithubReceipt): QueueReceipt | null {
   };
 }
 
+function reviewUnit(row: GithubReceipt, id: string, kind: "review" | "decision"): Unit {
+  return {
+    ...unit({ ...row, revision: "" }, row.number, id, kind, available(row)),
+    availableAt: row.availableAt,
+  };
+}
+
 /**
  * Each review's submission, its approval or change request, and its dismissal. A dismissal has no
  * native time: the `submitted_at` of its delivery is the review's.
@@ -144,22 +155,27 @@ export function reviewUnits(rows: readonly GithubReceipt[]) {
     rows,
     (row) => `${pullKey(row.repo, row.number)}:${row.id}`
   ).values()) {
-    versions.sort((a, b) => a.receivedAt - b.receivedAt || a.action.localeCompare(b.action, "en"));
+    versions.sort(
+      (a, b) =>
+        available(a) - available(b) ||
+        a.receivedAt - b.receivedAt ||
+        a.action.localeCompare(b.action, "en")
+    );
     let submission = false;
     let disposition = false;
     let dismissal = false;
     for (const row of versions) {
       if (!submission && (row.at !== null || row.action === "submitted")) {
         const submitted = row.outcome === "dismissed" ? { ...row, outcome: "" } : row;
-        units.push(unit(submitted, row.number, `review:${row.id}`, "review"));
+        units.push(reviewUnit(submitted, `review:${row.id}`, "review"));
         submission = true;
       }
       if (!disposition && (row.outcome === "approved" || row.outcome === "changes_requested")) {
-        units.push(unit(row, row.number, `decision:${row.id}`, "decision"));
+        units.push(reviewUnit(row, `decision:${row.id}`, "decision"));
         disposition = true;
       }
       if (!dismissal && row.outcome === "dismissed") {
-        units.push(unit({ ...row, at: null }, row.number, `dismissal:${row.id}`, "decision"));
+        units.push(reviewUnit({ ...row, at: null }, `dismissal:${row.id}`, "decision"));
         dismissal = true;
       }
     }
@@ -173,14 +189,50 @@ function unknownSince(start: number | null, linkedAt: number, visible: number) {
   return since < visible ? since : null;
 }
 
-/**
- * Units of the one row the store kept for each workflow attempt and job. An attempt is linked to
- * the pull requests of its run link (`runs` in `source.ts`), from its start, or from the receipt
- * of the head record that links it when that is later; a job through its attempt, from the same
- * time, or through a check run with its ID on a pull request from that check's first receipt. A
- * listed check run is unresolved until its job is known, with its state or as unknown. `receipt`
- * sees each receipt time per pull request.
- */
+const available = (row: { receivedAt: number; availableAt: number }) =>
+  Math.max(row.receivedAt, row.availableAt);
+
+const checkKey = (row: { repo: string; id: string; revision: string }) =>
+  `${row.repo}#${row.id}:${row.revision}`;
+
+function checkUnits(rows: CheckObservation[], job: Unit | undefined, jobTerminal: boolean) {
+  rows.sort((a, b) => available(a) - available(b) || a.receivedAt - b.receivedAt);
+  const versions: Unit[] = [];
+  let latestTerminalReceipt = Number.NEGATIVE_INFINITY;
+  for (const row of rows) {
+    const visible = available(row);
+    const terminal = row.outcome !== "" && row.revision !== "";
+    const prior = versions.at(-1);
+    if (terminal) {
+      if (row.receivedAt < latestTerminalReceipt || (jobTerminal && job && visible >= job.visible))
+        continue;
+      latestTerminalReceipt = row.receivedAt;
+    } else if (prior || (job && visible >= (job.unknownFrom ?? job.visible))) {
+      continue;
+    }
+    const version = unit(
+      { ...row, at: null },
+      row.number,
+      `check:${row.id}`,
+      terminal && job ? "job" : "unresolved",
+      visible
+    );
+    version.availableAt = row.availableAt;
+    if (job && job.visible <= visible) {
+      version.runId = job.runId;
+      version.attempt = job.attempt;
+      if (job.startedAt !== undefined) version.startedAt = job.startedAt;
+    }
+    if (prior && prior.visible === visible) versions.pop();
+    else if (prior) prior.until = Math.min(prior.until ?? visible, visible);
+    if (jobTerminal && job && terminal) version.until = job.visible;
+    else if (job && !terminal) version.until = job.unknownFrom ?? job.visible;
+    versions.push(version);
+  }
+  return versions;
+}
+
+/** Pull request workflow units and the check observations that establish their terminal verdicts. */
 export function workflowUnits(
   runs: readonly WorkflowRun[],
   jobs: readonly WorkflowJob[],
@@ -203,37 +255,24 @@ export function workflowUnits(
       units.push(version);
     }
   }
-  const listed = new Map<string, CheckObservation[]>();
-  for (const row of checks) {
-    receipt(row.repo, row.number, row.receivedAt);
-    const key = `${row.repo}#${row.id}`;
-    const rows = listed.get(key);
-    if (rows) rows.push(row);
-    else listed.set(key, [row]);
-  }
-  const unresolved = (row: CheckObservation, until: number | null) => {
-    if (until !== null && row.receivedAt >= until) return;
-    const check = unit({ ...row, at: null }, row.number, `check:${row.id}`, "unresolved");
-    check.until = until;
-    units.push(check);
-  };
+  for (const row of checks) receipt(row.repo, row.number, row.receivedAt);
+  const listed = group(checks, checkKey);
   for (const job of jobs) {
-    const key = `${job.repo}#${job.id}`;
-    const rows = listed.get(key) ?? [];
-    listed.delete(key);
-    const links: [number: number, linkedAt: number][] = [];
-    for (const link of runLinks.get(attemptKey(job.repo, job.runId, job.attempt)) ?? [])
-      links.push(link);
+    const key = checkKey(job);
+    const rows = job.revision === "" ? [] : (listed.get(key) ?? []);
+    if (job.revision !== "") listed.delete(key);
+    const byPull = group(rows, (row) => String(row.number));
+    const links = new Map(runLinks.get(attemptKey(job.repo, job.runId, job.attempt)));
     for (const row of rows) {
-      const link = links.find(([number]) => number === row.number);
-      if (!link) links.push([row.number, row.receivedAt]);
-      else if (row.receivedAt < link[1]) link[1] = row.receivedAt;
+      const linkedAt = links.get(row.number) ?? Number.POSITIVE_INFINITY;
+      links.set(row.number, Math.min(linkedAt, available(row)));
     }
+    const terminal = !unfinished.has(job.outcome) && job.outcome !== "";
     for (const [number, linkedAt] of links) {
       receipt(job.repo, number, job.receivedAt);
-      const visible = Math.max(linkedAt, job.receivedAt);
+      const visible = Math.max(linkedAt, available(job));
       const version = unit(
-        job,
+        { ...job, at: terminal ? job.completedAt : job.at },
         number,
         `job:${job.id}`,
         "job",
@@ -241,14 +280,22 @@ export function workflowUnits(
         job.runId,
         job.attempt || null
       );
+      version.availableAt = job.availableAt;
+      if (job.startedAt !== null) version.startedAt = job.startedAt;
       if (!unstarted.has(job.outcome))
         version.unknownFrom = unknownSince(job.start, linkedAt, visible);
-      units.push(version);
-      for (const row of rows)
-        if (row.number === number) unresolved(row, version.unknownFrom ?? visible);
+      const observations = checkUnits(byPull.get(String(number)) ?? [], version, terminal);
+      const firstTerminal = observations.find((row) => row.kind === "job");
+      if (firstTerminal) {
+        if (!terminal) version.until = firstTerminal.visible;
+        if (firstTerminal.visible < visible) version.unknownUntil = firstTerminal.visible;
+      }
+      units.push(version, ...observations);
     }
   }
-  for (const rows of listed.values()) for (const row of rows) unresolved(row, null);
+  for (const rows of listed.values())
+    for (const forPull of group(rows, (row) => String(row.number)).values())
+      units.push(...checkUnits(forPull, undefined, false));
   return units;
 }
 
@@ -274,7 +321,9 @@ export function unitUrl(unit: UnitLink) {
       return `${site}/actions/runs/${unit.runId}/attempts/${unit.attempt}`;
     case "job":
     case "job_unknown":
-      return `${site}/actions/runs/${unit.runId}/job/${native}`;
+      return unit.runId === null
+        ? `${site}/runs/${native}`
+        : `${site}/actions/runs/${unit.runId}/job/${native}`;
     case "unresolved":
       return `${site}/runs/${native}`;
     case "queue":

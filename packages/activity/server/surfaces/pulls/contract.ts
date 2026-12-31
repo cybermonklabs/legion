@@ -18,6 +18,39 @@ export const pullDecisionStateSchema = z.enum([...pullDecisionSchema.options, "u
 export const failedOutcomes = ["failure", "timed_out"] as const;
 /** GitHub workflow statuses of an attempt that has not started: an unstarted workflow request. */
 export const unstartedStatuses = ["requested", "queued", "waiting", "pending"] as const;
+/** Workflow job statuses that do not establish completion. */
+export const unfinishedJobStatuses = [...unstartedStatuses, "in_progress"] as const;
+export const reviewedCommitSchema = z.string().regex(/^[a-f0-9]{40}$/i);
+export const unverifiedReviewRevision =
+  "The original webhook head and its match to the reviewed commit are unknown.";
+/** The job verdict has no verified native completion time at the cutoff. */
+export const unknownJobCompletionTime = "Exact job completion time is unknown.";
+/** Evidence for whether the current pull request head has an approval. */
+export const headApprovalSchema = z.strictObject({
+  approved: z.boolean().nullable(),
+  reason: z.string().nullable(),
+});
+export type HeadApproval = z.infer<typeof headApprovalSchema>;
+
+/** Job clocks and the reason for an unknown completion in detail and hold responses. */
+export const pullJobTimingFields = {
+  startedAt: timestampSchema.optional(),
+  availableAt: timestampSchema.optional(),
+  timeReason: z.string().optional(),
+};
+
+/** Approval on a pull request does not establish approval of its head. */
+export function headApproval(decision: z.infer<typeof pullDecisionStateSchema> | null) {
+  return decision === "approved"
+    ? {
+        headApproval: {
+          approved: null,
+          reason:
+            "Approval of the current head is unverified because the original webhook head is unknown.",
+        },
+      }
+    : {};
+}
 /** The `source` of each coverage row that the Pulls routes add to a receipt. */
 export const pullsCoverageSources = {
   credit: "Pull request credit",
@@ -54,6 +87,7 @@ export const pullRowSchema = z.strictObject({
   title: z.string().nullable(),
   state: pullStateSchema,
   decision: pullDecisionStateSchema.nullable(),
+  headApproval: headApprovalSchema.optional(),
   updatedAt: timestampSchema.nullable(),
   issues: z.array(issueKeySchema).min(1),
   counts: pullCountsSchema,
@@ -88,6 +122,18 @@ export const pullEventKindSchema = z.enum([
  */
 export const pullDetailViewSchema = z.enum(["all", "findings"]);
 
+const reviewProvenanceSchema = z.strictObject({
+  githubRest: z
+    .strictObject({
+      reviewedCommit: reviewedCommitSchema,
+      submittedAt: timestampSchema,
+      observedAt: timestampSchema,
+    })
+    .nullable(),
+  webhookHead: z.null(),
+  reviewedCommitMatchesWebhookHead: z.null(),
+});
+
 export const pullEventSchema = z.strictObject({
   id: z.string().min(1),
   kind: pullEventKindSchema,
@@ -95,7 +141,10 @@ export const pullEventSchema = z.strictObject({
   outcome: z.string().nullable(),
   at: timestampSchema.nullable(),
   receivedAt: timestampSchema,
+  ...pullJobTimingFields,
   revision: z.string().nullable(),
+  revisionReason: z.string().optional(),
+  reviewProvenance: reviewProvenanceSchema.optional(),
   url: z.url({ protocol: /^https$/ }).nullable(),
   runId: z.string().nullable(),
   attempt: z.int().positive().nullable(),

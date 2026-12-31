@@ -6,6 +6,8 @@ import { keepsRecordedVisibility, recordVisibleProjects } from "../../../sources
 
 const low = "fromUnixTimestamp64Milli({lower:Int64}, 'UTC')";
 const high = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
+const issueEvidenceLow = "fromUnixTimestamp64Milli({issueEvidenceLower:Int64}, 'UTC')";
+export const issueEventKinds = "'issue.created','issue.updated','issue.closed','issue.reopened'";
 const creditKind = "issue.pull_request_attribution_changed";
 const repository = z
   .string()
@@ -29,16 +31,19 @@ const dispatchReceipt = z.object({
   commit: z.string(),
   nativeAt: z.string(),
   askId: z.string(),
+  changed: z.string().optional(),
+  resolvedPriority: z.string().optional(),
+  transaction_id: z.string().nullish(),
+  withheld: z.array(z.string()).nullish(),
 });
+export type DispatchReceipt = z.output<typeof dispatchReceipt>;
 
 /** The longest span of comment and document issue times one store read covers. */
 export const windowSliceMs = 86_400_000;
-/**
- * The most rows one statement of the check-in's write inserts: a `checkin_dispatch` row binds 18
- * values, and SQLite's default limit is 32,766 bound values per statement.
- */
-export const dispatchRowsPerStatement = Math.floor(32_766 / 18);
-const historyKinds = `type IN ('issue.created','issue.updated','issue.closed','issue.claimed','issue.released',
+const dispatchColumnsPerRow = 23;
+export const dispatchRowsPerStatement = Math.floor(32_766 / dispatchColumnsPerRow);
+const issueEvent = `type IN (${issueEventKinds})`;
+const historyKinds = `type IN (${issueEventKinds},'issue.claimed','issue.released',
   '${creditKind}','issue.deployed','deploy.recorded','ask.opened','ask.edited','ask.asked_of',
   'ask.answered','ask.handed_back','ask.resolved')`;
 export const windowKinds = [
@@ -67,11 +72,16 @@ const dispatchColumns = `toString(event_id) AS id, issue_key AS issueKey, toStri
   JSONExtractString(payload, 'to') AS credit, JSONExtractString(payload, 'commit') AS commit,
   if(JSONExtractString(payload, 'deployed_at') != '', JSONExtractString(payload, 'deployed_at'),
     JSONExtractString(payload, 'completed_at')) AS nativeAt,
-  if(startsWith(type, 'comment.'), JSONExtractString(payload, 'ask_id'), '') AS askId`;
+  if(startsWith(type, 'comment.'), JSONExtractString(payload, 'ask_id'), '') AS askId,
+  if(${issueEvent}, JSONExtractRaw(payload, 'changed'), '') AS changed,
+  if(${issueEvent}, JSONExtractRaw(payload, 'resolved_priority'), '') AS resolvedPriority`;
+const optionalDispatchColumns = "COLUMNS('^(withheld|transaction_id)$')";
 const received = `written_at >= ${low} AND written_at < ${high} AND issue_key != ''`;
-export const checkinHistorySql = `SELECT ${dispatchColumns} FROM events.dispatch_events_public
-  WHERE ${received} AND (${historyKinds})`;
-export const checkinWindowSql = `SELECT ${dispatchColumns} FROM events.dispatch_events_public
+export const checkinHistorySql = `SELECT ${dispatchColumns}, ${optionalDispatchColumns}
+  FROM events.dispatch_events_public
+  WHERE written_at >= ${issueEvidenceLow} AND written_at < ${high} AND issue_key != ''
+    AND (${historyKinds}) AND (written_at >= ${low} OR ${issueEvent})`;
+export const checkinWindowSql = `SELECT ${dispatchColumns}, ${optionalDispatchColumns} FROM events.dispatch_events_public
   WHERE ${received} AND type IN (${windowKinds.map((kind) => `'${kind}'`).join(",")})
     AND issued_at >= fromUnixTimestamp64Milli({sliceFrom:Int64}, 'UTC')
     AND issued_at < fromUnixTimestamp64Milli({sliceTo:Int64}, 'UTC')`;
@@ -113,6 +123,21 @@ export const checkinMigrations: readonly Migration[] = [
   {
     id: "overview.checkin.003",
     sql: "ALTER TABLE checkin_publication ADD COLUMN visible TEXT;",
+  },
+  {
+    id: "overview.checkin.004",
+    sql: `
+      ALTER TABLE checkin_dispatch ADD COLUMN changed_fields TEXT;
+      ALTER TABLE checkin_dispatch ADD COLUMN status_intent INTEGER;
+      ALTER TABLE checkin_dispatch ADD COLUMN transaction_id TEXT;
+      ALTER TABLE checkin_dispatch ADD COLUMN resolved_priority INTEGER;
+      ALTER TABLE checkin_dispatch ADD COLUMN issue_evidence_at INTEGER;
+      ALTER TABLE checkin_publication ADD COLUMN issue_evidence INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX checkin_dispatch_issue_events ON checkin_dispatch(issue_key, at, seq)
+        WHERE kind IN (${issueEventKinds});
+      CREATE INDEX checkin_dispatch_issue_events_at ON checkin_dispatch(at, seq)
+        WHERE kind IN (${issueEventKinds});
+    `,
   },
 ];
 
@@ -160,9 +185,34 @@ function sourceTime(value: string | undefined): number | null {
   return Number.isSafeInteger(at) ? at : null;
 }
 
+function changedFields(raw: string | undefined): string[] | null {
+  if (!raw) return null;
+  const fields = z.array(z.string().min(1)).safeParse(JSON.parse(raw));
+  return fields.success ? [...new Set(fields.data)].sort() : null;
+}
+
+function sourcePriority(raw: string | undefined): number | null {
+  if (!raw || raw === "null") return null;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 function dispatchRow(raw: unknown) {
   const row = dispatchReceipt.parse(raw);
   const owned = /^(?:comment|ask|artifact)\./.test(row.kind);
+  const issue = /^issue\.(?:created|updated|closed|reopened)$/.test(row.kind);
+  const mask = new Set(row.withheld);
+  const fields = issue && !mask.has("payload.changed") ? changedFields(row.changed) : null;
+  const statusIntent =
+    !issue || mask.has("payload.changed")
+      ? null
+      : fields !== null
+        ? Number(fields.includes("status"))
+        : row.kind === "issue.closed" || row.kind === "issue.reopened"
+          ? 1
+          : null;
+  const actor = mask.has("actor") || !row.actorKind ? null : row.actor || null;
+  const state = mask.has(issue ? "payload.status" : "payload.state") ? null : row.state || null;
   const commentBody = row.kind === "comment.created" || row.kind === "comment.edited";
   const text =
     row.kind.startsWith("artifact.") && row.version > 0 ? `${row.text} v${row.version}` : row.text;
@@ -178,11 +228,11 @@ function dispatchRow(raw: unknown) {
     row.kind,
     row.at,
     row.observedAt,
-    row.actor || null,
+    actor,
     row.actorKind,
     owned && row.object ? row.object : null,
     text,
-    row.state || null,
+    state,
     repo.success ? repo.data : null,
     row.number || null,
     key.success ? key.data : null,
@@ -191,6 +241,11 @@ function dispatchRow(raw: unknown) {
     requests.length ? JSON.stringify(requests) : null,
     Number(commentBody && summaryHeading.test(text)),
     row.askId || null,
+    fields === null ? null : JSON.stringify(fields),
+    statusIntent,
+    issue && row.transaction_id ? row.transaction_id : null,
+    issue && !mask.has("payload.resolved_priority") ? sourcePriority(row.resolvedPriority) : null,
+    issue ? row.observedAt : null,
   ] as const;
 }
 
@@ -213,8 +268,8 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
         const observedAt = cut.observedAt ?? cut.to;
         const visible = core.visibleProjects?.() ?? null;
         const retained = db
-          .query<{ retained_from: number; visible: string | null }, []>(
-            "SELECT retained_from, visible FROM checkin_publication"
+          .query<{ retained_from: number; visible: string | null; issue_evidence: number }, []>(
+            "SELECT retained_from, visible, issue_evidence FROM checkin_publication"
           )
           .get();
         const since =
@@ -226,10 +281,11 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
             : null;
         const incremental = since !== null;
         const lower = since === null ? 0 : visibleSince(since);
+        const issueEvidenceLower = retained?.issue_evidence === 1 ? lower : 0;
         const dispatch: ReturnType<typeof dispatchRow>[] = [];
         for await (const row of store(
           checkinHistorySql,
-          { lower, observedAt },
+          { lower, observedAt, issueEvidenceLower },
           dispatchRow,
           signal,
           30
@@ -255,12 +311,34 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
               `DELETE FROM checkin_dispatch WHERE at < ? AND kind IN (${windowKinds.map(() => "?").join(",")})`
             ).run(cut.from, ...windowKinds);
           }
-          const tuple = `(${Array(18).fill("?").join(",")})`;
+          const tuple = `(${Array(dispatchColumnsPerRow).fill("?").join(",")})`;
+          const evidence = [
+            "actor",
+            "actor_kind",
+            "state",
+            "changed_fields",
+            "status_intent",
+            "transaction_id",
+            "resolved_priority",
+          ];
+          const replaceEvidence = `excluded.issue_evidence_at IS NOT NULL AND
+            (checkin_dispatch.issue_evidence_at IS NULL OR
+              (excluded.issue_evidence_at >= checkin_dispatch.issue_evidence_at AND
+                (${evidence.map((field) => `excluded.${field} IS NOT checkin_dispatch.${field}`).join(" OR ")})))`;
+          const updateEvidence = [...evidence, "issue_evidence_at"]
+            .map(
+              (field) => `${field} = CASE WHEN ${replaceEvidence}
+              THEN excluded.${field} ELSE checkin_dispatch.${field} END`
+            )
+            .join(", ");
           const insert = (count: number) =>
             `INSERT INTO checkin_dispatch (seq, issue_key, kind, at, observed, actor, actor_kind,
-            object_id, text, state, repo, number, credit, revision, native_at, requests, summary, ask_id)
+            object_id, text, state, repo, number, credit, revision, native_at, requests, summary, ask_id,
+            changed_fields, status_intent, transaction_id, resolved_priority, issue_evidence_at)
           VALUES ${Array(count).fill(tuple).join(",")}
-          ON CONFLICT(seq) DO UPDATE SET observed=excluded.observed WHERE excluded.observed < checkin_dispatch.observed`;
+          ON CONFLICT(seq) DO UPDATE SET observed = min(excluded.observed, checkin_dispatch.observed),
+            ${updateEvidence}
+          WHERE excluded.observed < checkin_dispatch.observed OR (${replaceEvidence})`;
           const bySeq = dispatch.toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
           const whole =
             bySeq.length >= dispatchRowsPerStatement
@@ -277,7 +355,7 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
           }
           db.run("DELETE FROM checkin_publication");
           db.run(
-            "INSERT INTO checkin_publication (generation, observed, retained_from, visible) VALUES (?,?,?,?)",
+            "INSERT INTO checkin_publication (generation, observed, retained_from, visible, issue_evidence) VALUES (?,?,?,?,1)",
             [generation, observedAt, cut.from, recordVisibleProjects(visible)]
           );
           return undefined;

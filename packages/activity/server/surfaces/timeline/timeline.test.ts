@@ -16,6 +16,7 @@ import {
 import { coverageOffset } from "../../../web/src/surfaces/timeline/plot";
 import { classifiedWaitingLabel } from "../../../web/src/surfaces/timeline/present";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { openModel } from "../../model";
 import { idleHostDetail } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
@@ -474,6 +475,7 @@ test("serves SQLite-backed pages, exact measured time, and scoped expansion thro
   const sources = fixture();
   try {
     const generation = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     let sourceReads = 0;
     const onDemand = new Proxy(sources, {
       get(target, field) {
@@ -715,6 +717,7 @@ function rankedFixture(): Sources {
   };
   sources.markers = async function* () {};
   sources.coverage = async () => [
+    { source: "memberships", host: null, through: threeDays.to, state: "complete", detail: null },
     { source: "intervals", host: "good", through: threeDays.to, state: "complete", detail: null },
     { source: "transcripts", host: "good", through: threeDays.to, state: "complete", detail: null },
   ];
@@ -809,6 +812,7 @@ test("experiment rows come by their own stored effort, and a ranking of another 
   const model = openModel(":memory:", migrations);
   try {
     await model.refresh(rankedFixture(), threeDays, new AbortController().signal, refresh);
+    proveMembership(model, threeDays.to);
     const handle = createHandler(routes({ model, sources: rankedFixture() }));
     const scope = "experiment=trial-a&experiment=trial-b&experiment=trial-c";
     const day = () => rowOrder(handle, `${scope}&hours=24`);
@@ -867,6 +871,7 @@ test("a later experiments page has only its rows and the selection's receipt", a
   };
   try {
     await model.refresh(sources, threeDays, new AbortController().signal, refresh);
+    proveMembership(model, threeDays.to);
     const handle = createHandler(routes({ model, sources }));
     const query = `${ids.map((id) => `experiment=${id}`).join("&")}&hours=24`;
     const read = async (cursor: string) => {
@@ -878,6 +883,7 @@ test("a later experiments page has only its rows and the selection's receipt", a
     };
     const first = timelineSchema.parse(await read(""));
     expect([first.totals.experiments, first.experiments?.rows.length]).toEqual([52, 50]);
+    expect(first.totals.sessions).toBe(ids.length);
     const body = await read(
       `&generation=${first.receipt.generation}&cursor=${encodeURIComponent(first.experiments?.next ?? "")}`
     );
@@ -918,6 +924,7 @@ test("reports missing model coverage, clips partial windows, and serves the last
     const to = "2025-01-01T00:03:00.000Z";
     expect((await get(from, to)).status).toBe(503);
     const generation = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     sources.coverage = async () => {
       throw new Error("token=fixture-secret; path=/private/fixture.txt");
     };
@@ -978,6 +985,7 @@ test("clips work to the verified session frontier rather than the host interval 
   ];
   try {
     await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const earlier = await handle(
       new Request(`http://localhost/api/timeline/summary?root=DEMO-1&${window}`, {
@@ -1122,6 +1130,7 @@ async function hostCountReceipt(selection: string) {
   const model = openModel(":memory:", migrations);
   try {
     await model.refresh(hostCountSources(), span, new AbortController().signal, refresh);
+    proveMembership(model, span.to);
     const handle = createHandler(routes({ model, sources: hostCountSources() }));
     const response = await handle(
       new Request(`http://localhost/api/timeline/summary?${selection}&${window}`, {
@@ -1228,8 +1237,9 @@ function workRefreshSources(sessionIds: readonly string[]): Sources {
         if (!cut.sessions || cut.sessions.some((key) => key.sessionId === sessionId))
           yield { host: "worker", sessionId, from: t, to: span.to - 1 };
     },
-    async coverage() {
+    async coverage({ to }) {
       return [
+        { source: "memberships", host: null, through: to, state: "complete", detail: null },
         {
           source: "transcripts",
           host: "worker",
@@ -1528,6 +1538,7 @@ test("a host load reads only the session it changed", async () => {
       signal,
       refresh
     );
+    proveMembership(model, undefined, ["memberships"]);
     expect(payloads).toEqual([sessionIds, ["changed"]]);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
@@ -1595,6 +1606,7 @@ test("reads certified intervals past the prior window when its host was already 
       signal,
       refresh
     );
+    proveMembership(model, secondEnd, ["memberships"]);
     expect(payloads).toEqual([firstEnd, secondEnd]);
     const handle = createHandler(routes({ model, sources }));
     const response = await handle(
@@ -1784,14 +1796,18 @@ test.each([
           recoverableWorkProofs: recovery.recoverableWorkProofs,
         }),
       ...(recovery.recoverableWork && { recoverableWork: recovery.recoverableWork }),
-      async coverage() {
-        return ["transcripts", "intervals"].map((source) => ({
+      async coverage({ to }) {
+        const hostCoverage = ["transcripts", "intervals"].map((source) => ({
           source,
           host: "worker",
           through: phase === "fresh" ? t + 150_000 : span.to,
           state: "complete" as const,
           detail: null,
         }));
+        return [
+          { source: "memberships", host: null, through: to, state: "complete", detail: null },
+          ...hostCoverage,
+        ];
       },
       async *workReplacements() {
         if (phase === "reset") yield { host: "worker", sessionId: "saved" };
@@ -1954,7 +1970,9 @@ test("shares the recovery budget across recovery stages and resumes newest work 
     ...base,
     async coverage(cut, signal) {
       const rows = await base.coverage(cut, signal);
-      return attempt === 0 ? rows.map((row) => ({ ...row, through: t + 150_000 })) : rows;
+      return attempt === 0
+        ? rows.map((row) => (row.source === "transcripts" ? { ...row, through: t + 150_000 } : row))
+        : rows;
     },
     async *memberships(cut, signal) {
       for await (const row of base.memberships(cut, signal))
@@ -2120,8 +2138,9 @@ test.each([
     const normalPayloads: string[] = [];
     const sources: Sources = {
       ...workRefreshSources(["saved"]),
-      async coverage() {
+      async coverage({ to }) {
         return [
+          { source: "memberships", host: null, through: to, state: "complete", detail: null },
           {
             source: "transcripts",
             host: "worker",
@@ -2468,6 +2487,7 @@ test("measures certified sessions on a pending host without counting stale inter
   ];
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const states = (session: string) =>
       model.db
         .query("SELECT DISTINCT state FROM work_hours WHERE host = 'lag' AND session_id = ?")
@@ -2681,6 +2701,7 @@ test("a host past the idle threshold leaves measured-through, and its line says 
     ]);
   try {
     await model.refresh(sources, day, new AbortController().signal, refresh);
+    proveMembership(model, day.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const summary = async (to: string) => {
       const response = await handle(
@@ -2750,6 +2771,7 @@ test("a host that still imports is not idle, and a scope whose hosts are all idl
       ]);
     try {
       await model.refresh(sources, day, new AbortController().signal, refresh);
+      proveMembership(model, day.to, ["memberships"]);
       const response = await createHandler(routes({ model, sources }))(
         new Request(
           "http://localhost/api/timeline?root=DEMO-2&from=2025-01-01T00:00:00.000Z&to=2025-01-02T00:00:00.000Z",
@@ -2890,6 +2912,7 @@ test("reports partial live work past the proven frontier even with an observed s
   };
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const get = async (path: string, query: string, time = "hours=24") => {
       const response = await handle(
@@ -3043,6 +3066,7 @@ test("sums mixed classifiers by raw state but only interprets supported labels",
   };
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const path = `http://localhost/api/timeline/summary?root=DEMO-1&${window}`;
     expect(model.hasTimelineIndexes(id)).toBe(true);
@@ -3088,6 +3112,7 @@ test("discloses minute resolution in a short window and preserves exact markers"
   const sources = fixture();
   try {
     await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const path =
       "http://localhost/api/timeline?root=DEMO-1&from=2025-01-01T00:00:59.950Z&to=2025-01-01T00:01:00.050Z";
@@ -3129,6 +3154,7 @@ test.each([
         new AbortController().signal,
         refresh
       );
+      if (path === "timeline") proveMembership(model, t + 3 * minute, ["memberships"]);
       const handle = createHandler(routes({ model, sources }));
       const get = (time: string, cursor = "") =>
         handle(
@@ -3155,10 +3181,23 @@ test.each([
           expect(secondBody).not.toHaveProperty("totals");
           expect(secondBody).not.toHaveProperty("density");
           expect(firstBody.receipt.coverage.some(({ host }: { host: unknown }) => host)).toBe(true);
-          expect(secondBody.receipt).toEqual({
+          const scopeCoverage = ({ source }: { source: string }) => source === "issue tree";
+          const firstTree = firstBody.receipt.coverage.find(scopeCoverage);
+          expect(firstTree?.state).toBe("partial");
+          expect(secondBody.receipt.coverage.find(scopeCoverage)).toEqual(firstTree);
+          const { coverage, ...secondReceipt } = secondBody.receipt;
+          expect({
+            ...secondReceipt,
+            coverage: coverage.filter((row: { source: string }) => !scopeCoverage(row)),
+          }).toEqual({
             ...firstBody.receipt,
             coverage: firstBody.receipt.coverage.filter(({ source }: { source: string }) =>
-              ["read model", "observation UTC", "issue timeline visibility"].includes(source)
+              [
+                "memberships",
+                "read model",
+                "observation UTC",
+                "issue timeline visibility",
+              ].includes(source)
             ),
           });
         } else expect(secondBody.receipt).toEqual(firstBody.receipt);
@@ -3218,6 +3257,7 @@ test("finds a recorded descendant even when the selected ancestor has no issue r
   };
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, root: string, query = "") =>
       handle(
@@ -3279,6 +3319,7 @@ test("includes membership-only issues in Timeline and allows reading their sessi
   };
   try {
     const { id } = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const get = (path: string, query: string) =>
       handle(new Request(`http://localhost/api/${path}?${window}&${query}`, { headers: header }));
@@ -3313,6 +3354,7 @@ test("a rollback writer cannot leave stale Timeline indexes active", async () =>
   const sources = fixture();
   try {
     const before = await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     const path = `http://localhost/api/timeline?root=DEMO-1&${window}`;
     const request = () => handle(new Request(path, { headers: header }));
@@ -3349,6 +3391,7 @@ test("a rollback writer cannot leave stale Timeline indexes active", async () =>
     expect((await request()).status).toBe(503);
     expect(model.ensureTimelineIndexes()).toBe(false);
     await model.refresh(sources, span, new AbortController().signal, refresh);
+    proveMembership(model, span.to, ["memberships"]);
     const after = await get();
     expect([after.totals, after.density, after.issues.rows]).toEqual([
       indexed.totals,

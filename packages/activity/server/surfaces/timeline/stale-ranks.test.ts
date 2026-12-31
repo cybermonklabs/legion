@@ -17,8 +17,8 @@ function sources(keys: readonly string[]): Sources {
     async *activity() {},
     async *intervals() {},
     async *markers() {},
-    async coverage() {
-      return [];
+    async coverage({ to }) {
+      return [{ source: "memberships", host: null, through: to, state: "complete", detail: null }];
     },
     async transcript() {
       return [];

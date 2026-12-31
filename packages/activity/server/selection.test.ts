@@ -83,10 +83,10 @@ for (const kind of ["selection", "page"]) {
       };
       function readIssues({ scoped, bindings }: SelectionRead) {
         return reader.db
-          .query<{ issue_key: string; title: string }, [Record<string, string>]>(
+          .query<{ issue_key: string; title: string }, [SelectionRead["bindings"]]>(
             `WITH ${scoped} SELECT issue_key, title FROM scoped ORDER BY issue_key`
           )
-          .all({ roots: String(bindings.roots) });
+          .all(bindings);
       }
       function response(read: SelectionRead) {
         return { receipt: new TimelineRead(reader, read).coverage(), issues: readIssues(read) };
@@ -376,9 +376,14 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
       ('experiment membership', 'modern', NULL, 'unknown', NULL, NULL),
       ('legacy trial membership', NULL, NULL, 'unknown', NULL, NULL),
       ('shared source', NULL, NULL, 'unknown', NULL, NULL)`);
-    const coverage = ({ receipt }: SelectionRead) =>
-      receipt.coverage.map(({ source, host }) => [source, host]);
-    expect(withSelection(reader, selection, coverage)).toEqual([
+    const coverage = ({ receipt }: SelectionRead) => receipt.coverage;
+    const sources = (rows: ReturnType<typeof coverage>) =>
+      rows.map(({ source, host }) => [source, host]);
+    const issue = withSelection(reader, selection, coverage);
+    const experiment = withSelection(reader, { ...selection, scope: experimentScope }, coverage);
+    const tree = issue.find(({ source }) => source === "issue tree");
+    expect(tree?.state).toBe("partial");
+    expect(sources(issue.filter((row) => row !== tree))).toEqual([
       ["dispatch", null],
       ["issue links", null],
       ["issue snapshots", null],
@@ -388,7 +393,7 @@ test("scope-wide receipts keep only relevant issue and experiment coverage", asy
       ["stage_visits", null],
       ["read model", null],
     ]);
-    expect(withSelection(reader, { ...selection, scope: experimentScope }, coverage)).toEqual([
+    expect(sources(experiment)).toEqual([
       ["experiment membership", "modern"],
       ["legacy trial membership", null],
       ["shared source", null],

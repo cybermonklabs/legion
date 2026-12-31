@@ -10,6 +10,7 @@ import {
   parseLegacyExperimentConfig,
   readExperimentMemberships,
 } from "./experiments";
+import { createIssueTreeSource } from "./issue-tree";
 import { queries, revisionFloorRuns } from "./queries";
 import {
   createReader,
@@ -392,6 +393,7 @@ export function createSources(
   }: { revisionRetryDelays?: readonly number[]; openLoadWait?: OpenLoadWait | null } = {}
 ): Sources {
   const legacy = parseLegacyExperimentConfig(env);
+  const issueTree = createIssueTreeSource(env, read);
   const decodeInterval = decoder("interval", interval);
   const decodeRecoverable = decoder("recoverable interval", recoverableInterval);
   const decodeIntervalSize = decoder("interval size", intervalSize);
@@ -566,6 +568,7 @@ export function createSources(
 
   return {
     ...(read.proveReplica === undefined ? {} : { proveReplica: read.proveReplica }),
+    ...(issueTree === undefined ? {} : { issueTree }),
     experimentHosts: { modern: "linux-experiments", legacy: legacy?.host ?? null },
     experimentDefinition: experimentSourceDefinition(legacy),
     async visibleProjects(kept, signal) {

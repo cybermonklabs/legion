@@ -62,6 +62,7 @@ import {
   retainLegacyIssueTimelineVisibility,
   stageIssueTimeline,
 } from "./issue-timeline";
+import { savedIssueTreeCheckpoint, savedIssueTreeIssues, stageIssueTree } from "./issue-tree";
 import {
   adoptLegacyReplicaRecovery,
   coreReplicaRead,
@@ -1712,10 +1713,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         operation = stage("reading issues");
         const issueDelta = dispatchDelta !== null && issueEventsReady.get()?.ready === 1;
         let unknownSnapshots = 0;
+        const treeChangedKeys: string[] = [];
         for await (const row of staged.read(
           sources.issues(issueDelta ? dispatchDelta : { ...cut, previous: null }, signal)
         )) {
           signal.throwIfAborted();
+          if (sources.issueTree && issueDelta) treeChangedKeys.push(row.key);
           const kept = issueDelta && row.order ? keptIssue.get(row.key) : null;
           const order = row.order && {
             newest: kept && kept.newest > row.order.newest ? kept.newest : row.order.newest,
@@ -1742,6 +1745,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         if (issueDelta) {
           unknownSnapshots += keptWithoutSnapshot.get()?.n ?? 0;
           keepIssues();
+        }
+        if (sources.issueTree) {
+          operation = stage("reading the authorized issue tree");
+          const treeCut = {
+            to,
+            observedAt,
+            visibleProjects: provedProjects,
+            changedIssueKeys: treeChangedKeys,
+          };
+          const checkpoint = sameProjectsVisible ? savedIssueTreeCheckpoint(db) : null;
+          const priorIssues =
+            checkpoint?.visibilityEpoch === null ? savedIssueTreeIssues(db) : undefined;
+          const read = await sources.issueTree(treeCut, checkpoint, signal, priorIssues);
+          signal.throwIfAborted();
+          stageIssueTree(db, treeCut, read, checkpoint);
         }
         if (sources.claims) {
           const claimsDelta = dispatchDelta !== null && issueClaimsReady.get()?.ready === 1;
@@ -2918,6 +2936,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
         }
         const apply: WriteGeneration[] = [];
+        if (sources.issueTree)
+          apply.push((written, id) => {
+            written.run("UPDATE issue_tree_read SET generation_id = ?", [id]);
+          });
         if (restoredProjects.length > 0)
           apply.push((written) => {
             restoreIssueTimelineVisibility(written, restoredProjects);

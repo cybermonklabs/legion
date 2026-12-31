@@ -17,10 +17,10 @@ export function countLabel(value: number, singular: string) {
 }
 
 /** How many sessions may miss work in the window. The import's lag is not part of it. */
-export function workCoverageLabel(partial: number, sessions?: number) {
-  if (partial === 0) return null;
+export function workCoverageLabel(partial: number | null, sessions?: number | null) {
+  if (partial === null || partial === 0) return null;
   const affected =
-    sessions !== undefined && partial < sessions
+    sessions != null && partial < sessions
       ? `${countFormat.format(partial)} of ${countLabel(sessions, "session")}`
       : countLabel(partial, "session");
   return `${affected} with incomplete work coverage`;
@@ -45,8 +45,16 @@ export function hours(ms: number) {
   return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimalHours.format(ms / 3_600_000)} h`;
 }
 
-export function timeIsUnknown(parts: TimeParts | null, partialWorkSessions: number, value: number) {
-  return parts === null || (value === 0 && (partialWorkSessions > 0 || parts.unknown > 0));
+export function timeIsUnknown(
+  parts: TimeParts | null,
+  partialWorkSessions: number | null,
+  value: number
+) {
+  return (
+    parts === null ||
+    partialWorkSessions === null ||
+    (value === 0 && (partialWorkSessions > 0 || parts.unknown > 0))
+  );
 }
 
 export function unknownTimeLabel(parts: TimeParts | null) {
@@ -111,6 +119,12 @@ const measures = {
   partialWorkSessions: count,
   activityThrough: timestampSchema.nullable(),
 };
+const aggregateMeasures = {
+  ...measures,
+  sessions: count.nullable(),
+  partialWorkSessions: count.nullable(),
+};
+export const sessionMembershipProofSource = "session membership proof";
 // `other` is a link kind the store gave that this version does not name. A link always has at
 // least one word, so a new kind never leaves the list empty.
 const evidence = z.enum([
@@ -171,23 +185,20 @@ export const issueRowSchema = z.strictObject({
   title: z.string().nullable(),
   status: z.string().nullable(),
   href: sourceLink.optional(),
-  sessions: count,
+  ...aggregateMeasures,
   buckets,
-  ...measures,
   marks,
 });
 export const experimentRowSchema = z.strictObject({
   id: experimentIdSchema,
-  sessions: count,
+  ...aggregateMeasures,
   buckets,
-  ...measures,
   marks,
 });
 export const roleRowSchema = z.strictObject({
   role: z.string().min(1),
-  sessions: count,
+  ...aggregateMeasures,
   buckets,
-  ...measures,
 });
 export const sessionRowSchema = z.strictObject({
   host: z.string().min(1),
@@ -227,8 +238,7 @@ export const summarySchema = z
     totals: z.strictObject({
       issues: count,
       experiments: count.optional(),
-      sessions: count,
-      ...measures,
+      ...aggregateMeasures,
     }),
   })
   .refine(({ receipt, totals }) =>
@@ -236,24 +246,125 @@ export const summarySchema = z
       ? totals.issues === 0 && totals.experiments !== undefined
       : totals.experiments === undefined
   );
+const namedEvidence = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("comment"),
+    issueKey: issueKeySchema,
+    eventId: z.string(),
+    at: timestampSchema,
+    observedAt: timestampSchema,
+    href: sourceLink,
+    host: z.string().nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("claim"),
+    issueKey: issueKeySchema,
+    eventId: z.string(),
+    at: timestampSchema,
+    observedAt: timestampSchema,
+    from: timestampSchema,
+    to: timestampSchema,
+    verified: z.boolean(),
+    host: z.string().nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("mergedCommit"),
+    issueKey: issueKeySchema,
+    issueRelation: z.enum(["credited", "titleMention", "unverified"]).default("unverified"),
+    repo: z.string(),
+    number: z.int().positive(),
+    revision: z.string(),
+    at: timestampSchema,
+    observedAt: timestampSchema,
+  }),
+]);
+const namedSource = z.strictObject({
+  readable: z.boolean(),
+  reason: z.string().nullable(),
+});
+export const namedSessionsSchema = z.strictObject({
+  named: count.nullable().describe("Session IDs named in the observed public evidence."),
+  absentFromActivity: count
+    .nullable()
+    .describe("Observed named session IDs missing from the selected Activity memberships."),
+  withoutCommittedTranscript: count
+    .nullable()
+    .describe(
+      "Of those absent from Activity, the IDs with no committed transcript in the store at the observation."
+    ),
+  membershipReason: z.string().nullable(),
+  activityComparisonReason: z.string().optional(),
+  scopeReason: z.string().nullable(),
+  sources: z.strictObject({
+    dispatchComments: namedSource,
+    dispatchClaims: namedSource,
+    mergedCommits: namedSource,
+    transcripts: namedSource,
+  }),
+  hosts: z.array(
+    z.strictObject({
+      host: z.string(),
+      state: z.enum(["held", "unread"]),
+      since: timestampSchema.nullable(),
+      through: timestampSchema.nullable(),
+      reason: z.string(),
+    })
+  ),
+  rows: z.array(
+    z.strictObject({
+      sessionId: z.string(),
+      inActivity: z.boolean().nullable(),
+      activityReason: z.string().nullable(),
+      transcript: z.enum(["committed", "missing", "unverified"]),
+      transcriptReason: z.string().nullable(),
+      evidence: z.array(namedEvidence),
+      ownWork: z.array(
+        z.strictObject({
+          host: z.string(),
+          startedAt: timestampSchema.nullable(),
+          endedAt: timestampSchema.nullable(),
+          timeByPart: timePartsSchema.nullable(),
+          partialWorkSessions: count,
+        })
+      ),
+      issueAttribution: z.array(
+        z.strictObject({
+          issueKey: issueKeySchema,
+          activeMs: count.nullable(),
+          usd: z.number().nonnegative().nullable(),
+          role: z.string().nullable(),
+          reason: z.string().nullable(),
+        })
+      ),
+    })
+  ),
+});
+export type NamedSessions = z.infer<typeof namedSessionsSchema>;
+export type NamedSessionEvidence = z.infer<typeof namedEvidence>;
+
 export const timelineSchema = summarySchema
   .safeExtend({
     bucketMs: z.int().positive(),
     density: buckets,
     issues: pageSchema(issueRowSchema),
     experiments: pageSchema(experimentRowSchema).optional(),
+    namedSessions: namedSessionsSchema.optional(),
   })
-  .refine(({ density, issues, experiments, receipt }) => {
+  .refine(({ density, issues, experiments, receipt, totals, bucketMs }) => {
     if (
       receipt.scope.kind === "experiments"
         ? !experiments || issues.rows.length !== 0 || issues.next !== null
         : experiments !== undefined
     )
       return false;
+    const bucketCount = Math.ceil(
+      (Date.parse(receipt.window.to) - Date.parse(receipt.window.from)) / bucketMs
+    );
+    if (totals.sessions === null && density.length !== 0) return false;
     return [...issues.rows, ...(experiments?.rows ?? [])].every(
       (row) =>
         row.buckets.length === density.length &&
-        row.marks.every((mark) => mark.bucket < density.length)
+        row.marks.every((mark) => mark.bucket < bucketCount)
     );
   });
 /**
@@ -296,10 +407,10 @@ export const rolesSchema = z
   .strictObject({
     receipt: receiptSchema,
     roles: pageSchema(roleRowSchema),
-    total: count,
-    issueHours: issueHoursSchema.optional(),
+    total: count.nullable(),
+    issueHours: issueHoursSchema.nullable().optional(),
   })
-  .refine(({ roles, total }) => roles.rows.length <= total);
+  .refine(({ roles, total }) => total === null || roles.rows.length <= total);
 export const sessionsSchema = z.strictObject({
   receipt: receiptSchema,
   sessions: pageSchema(sessionRowSchema),

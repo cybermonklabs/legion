@@ -20,6 +20,7 @@ import {
   markersSchema,
   type RoleRow,
   type SessionRow,
+  sessionMembershipProofSource,
   type Transcript,
   transcriptSchema,
 } from "../../../../shared/timeline";
@@ -449,7 +450,15 @@ export function Inspector({
             {sessions !== undefined && (
               <div>
                 <dt>Linked sessions</dt>
-                <dd>{countLabel(sessions, "session")}</dd>
+                <dd>{sessions === null ? "Not ready" : countLabel(sessions, "session")}</dd>
+                {sessions === null && (
+                  <dd className="work-coverage-note">
+                    {
+                      receipt.coverage.find(({ source }) => source === sessionMembershipProofSource)
+                        ?.detail
+                    }
+                  </dd>
+                )}
               </div>
             )}
             {target.kind === "session" && (

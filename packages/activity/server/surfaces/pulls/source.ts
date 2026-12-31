@@ -31,6 +31,7 @@ const github = pull.extend({
   at: integer.nullable(),
   mergedAt: integer.nullable(),
   receivedAt: integer,
+  availableAt: integer,
 });
 const workflow = z.object({
   repo,
@@ -42,8 +43,13 @@ const workflow = z.object({
   receivedAt: integer,
 });
 const run = workflow.extend({ pulls: z.array(positive), linkedAt: integer.nullable() });
-const job = workflow.extend({ runId: nativeId });
-const check = pull.extend({ id: nativeId, ...fields, receivedAt: integer });
+const job = workflow.extend({
+  runId: nativeId,
+  startedAt: integer.nullable(),
+  completedAt: integer.nullable(),
+  availableAt: integer,
+});
+const check = pull.extend({ id: nativeId, ...fields, receivedAt: integer, availableAt: integer });
 const changed = z.discriminatedUnion("kind", [
   pull.extend({ kind: z.literal("pull") }),
   z.object({ kind: z.literal("attempt"), repo, id: nativeId, attempt: positive }),
@@ -78,6 +84,7 @@ const observed = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
 const windowStart = "fromUnixTimestamp64Milli({from:Int64}, 'UTC')";
 const since = "fromUnixTimestamp64Milli({since:Int64}, 'UTC')";
 const inWindow = `received_at >= ${windowStart} AND received_at <= ${observed}`;
+const availableInWindow = `${inWindow} AND written_at <= ${observed}`;
 const previousStart = "fromUnixTimestamp64Milli({previousFrom:Int64}, 'UTC')";
 const changedStart = `received_at >= least(${windowStart}, ${previousStart})
   AND received_at < greatest(${windowStart}, ${previousStart})`;
@@ -111,10 +118,10 @@ function names(table: string, range: string, repos = "(SELECT repo FROM pulls)")
       WHERE ${range} AND lower(repository) IN ${repos})`;
 }
 
-const checkRows = (range = inWindow, columns = "") =>
+const checkRows = (range = availableInWindow, columns = "") =>
   `SELECT repo, number, check_id${columns}
     FROM (
-      SELECT lower(repository) AS repo, number, received_at, fact_key, payload,
+      SELECT lower(repository) AS repo, number, received_at, written_at, fact_key, payload,
         ${checkId} AS check_id, check
       FROM events.github_deliveries_public
       ARRAY JOIN JSONExtractArrayRaw(payload, 'check_runs') AS check
@@ -132,53 +139,87 @@ const selections = {
   )`,
 };
 
-function newest(table: string, key: string, columns: string, where = "1") {
-  return `SELECT ${key}, argMax(tuple(${columns}), tuple(action_rank, received_at)) AS kept
+function newest(
+  table: string,
+  key: string,
+  columns: string,
+  where = "1",
+  order = "tuple(action_rank, received_at)"
+) {
+  return `SELECT ${key}, argMax(tuple(${columns}), ${order}) AS kept
       FROM ${table}
       WHERE repository IN (SELECT repo FROM pulls) AND ${where}
       GROUP BY ${key}`;
 }
 
 /**
+ * CTE `name` of `columns` from `query`, run once per statement: ClickHouse runs a CTE again at
+ * each reference, but runs a scalar subquery once.
+ */
+function once(name: string, columns: readonly string[], query: string) {
+  const fields = columns.map((column, index) => `row.${index + 1} AS ${column}`).join(", ");
+  return `${name} AS (
+      SELECT ${fields}
+      FROM (SELECT arrayJoin((SELECT groupArray(tuple(${columns.join(", ")})) FROM (${query}))) AS row)
+    )`;
+}
+
+/**
  * The newest receipt at the cutoff of each pull request of CTE `pulls`, from its GitHub
  * deliveries, its linked workflow attempts, and its jobs linked by attempt or by check ID.
- * Null for a pull request with no receipt.
+ * Null for a pull request with no receipt. A `keyed` read takes jobs by the keys of the selected
+ * attempts and checks, and reads each of those once. The full read selects every credited pull
+ * request, so it reads the jobs of their repositories whole: their keys select nearly all of
+ * those jobs, and holding every key twice costs more than it saves.
  */
-function newestReceipts(label: string, selection: string) {
+function newestReceipts(label: string, selection: string, keyed: boolean) {
+  const attempts = `SELECT * FROM (
+        ${linkedAttempts(
+          newestAttempts({}, `received_at <= ${observed}`),
+          "r.repo AS repo, r.run AS run_id, r.attempt AS run_attempt, r.received AS received"
+        )}
+      ) WHERE arrayExists(number -> (repo, number) IN ${selected}, pull_requests)`;
+  const checkLinks = `SELECT DISTINCT repo, number, check_id, revision
+      FROM (${checkRows(availableInWindow, `, ${json("sha")} AS revision`)})
+      WHERE revision != ''`;
+  const table = (name: string, columns: readonly string[], query: string) =>
+    keyed ? once(name, columns, query) : `${name} AS (\n      ${query}\n    )`;
+  const byRepository = "repository IN (SELECT repo FROM pulls)";
+  const attemptJobs = keyed
+    ? "(repository, run_id, run_attempt) IN (SELECT repo, run_id, run_attempt FROM attempts)"
+    : byRepository;
+  const checkJobs = keyed
+    ? "(repository, job_id, head_sha) IN (SELECT repo, check_id, revision FROM check_links)"
+    : byRepository;
   return `/* ${label} */
     WITH ${selection}, deliveries AS (
       SELECT lower(repository) AS repo, number, max(received_at) AS newest
       FROM events.github_deliveries_public
       WHERE ${names("events.github_deliveries_public", `received_at <= ${observed}`)}
         AND kind IN ('pr', 'review', 'checks') AND received_at <= ${observed}
+        AND (kind NOT IN ('review', 'checks') OR written_at <= ${observed})
         AND (lower(repository), number) IN ${selected}
       GROUP BY repo, number
-    ), ${recordedHeads}, attempts AS (
-      ${linkedAttempts(
-        newestAttempts({}, `received_at <= ${observed}`),
-        "r.repo AS repo, r.run AS run_id, r.attempt AS run_attempt, r.received AS received"
-      )}
-    ), jobs AS (
-      SELECT repository AS repo, run_id, run_attempt, max(received_at) AS newest
-      FROM events.ci_jobs_public
-      WHERE repository IN (SELECT repo FROM pulls) AND received_at <= ${observed}
-        AND run_id > 0 AND job_id > 0
-      GROUP BY repository, run_id, run_attempt
-    ), check_links AS (
-      SELECT DISTINCT repo, number, check_id FROM (${checkRows()})
-    ), workflow AS (
+    ), ${recordedHeads}, ${table("attempts", ["repo", "run_id", "run_attempt", "received", "pull_requests"], attempts)}, ${table("check_links", ["repo", "number", "check_id", "revision"], checkLinks)}, workflow AS (
       SELECT repo, number, max(newest) AS newest
       FROM (
-        SELECT a.repo AS repo, number, greatest(a.received, ifNull(j.newest, a.received)) AS newest
-        FROM attempts a LEFT JOIN jobs j ON j.repo = a.repo AND j.run_id = a.run_id
+        SELECT a.repo AS repo, number,
+          greatest(a.received, ifNull(j.received_at, a.received)) AS newest
+        FROM (
+          SELECT repository, run_id, run_attempt, received_at FROM events.ci_jobs_public
+          WHERE ${attemptJobs} AND received_at <= ${observed}
+            AND written_at <= ${observed} AND run_id > 0 AND job_id > 0
+        ) j RIGHT ALL JOIN attempts a ON j.repository = a.repo AND j.run_id = a.run_id
           AND j.run_attempt = a.run_attempt
         ARRAY JOIN a.pull_requests AS number
         UNION ALL
         SELECT c.repo AS repo, c.number AS number, j.received_at AS newest
         FROM (
-          SELECT repository, job_id, received_at FROM events.ci_jobs_public
-          WHERE repository IN (SELECT repo FROM pulls) AND run_id > 0 AND job_id > 0 AND ${inWindow}
-        ) j INNER JOIN check_links c ON j.repository = c.repo AND j.job_id = c.check_id
+          SELECT repository, job_id, head_sha, received_at FROM events.ci_jobs_public
+          WHERE ${checkJobs} AND run_id > 0 AND job_id > 0
+            AND ${availableInWindow}
+        ) j INNER JOIN check_links c
+          ON j.repository = c.repo AND j.job_id = c.check_id AND j.head_sha = c.revision
       )
       GROUP BY repo, number
     )
@@ -254,27 +295,28 @@ function receipts(selection: string) {
     github: `/* pulls:github */
     WITH ${selection}
     SELECT repo, number, kind, id, action, label, outcome, revision, reason, at, mergedAt,
-      receivedAt FROM (
+      receivedAt, availableAt FROM (
       SELECT *,
         row_number() OVER (PARTITION BY repo, number, kind, queue, earlier
           ORDER BY at DESC NULLS LAST, receivedAt DESC, fact_key DESC) AS latest,
         row_number() OVER (PARTITION BY repo, number, kind, id, outcome, earlier
-          ORDER BY receivedAt, fact_key) AS first
+          ORDER BY greatest(receivedAt, availableAt), receivedAt, fact_key) AS first
       FROM (
         SELECT lower(repository) AS repo, number, toString(kind) AS kind, toString(action) AS action,
           fact_key, received_at < ${windowStart} AS earlier, ${queueAction} AS queue,
           if(kind = 'pr', fact_key, ${reviewId}) AS id,
           if(kind = 'pr', ${json("title")}, ${json("author")}) AS label,
           if(kind = 'pr', ${githubState}, lowerUTF8(${json("state")})) AS outcome,
-          if(kind = 'pr', ${json("head_sha")}, ${json("commit_id")}) AS revision,
+          if(kind = 'pr', ${json("head_sha")}, '') AS revision,
           if(queue, ${json("reason")}, '') AS reason,
           ${nativeTime(`if(kind = 'pr', ${json("updated_at")}, ${json("submitted_at")})`)} AS at,
           if(kind = 'pr', ${nativeTime(json("merged_at"))}, NULL) AS mergedAt,
-          toUnixTimestamp64Milli(received_at) AS receivedAt
+          ${milli("received_at")} AS receivedAt, ${milli("written_at")} AS availableAt
         FROM events.github_deliveries_public
         WHERE ${names("events.github_deliveries_public", `received_at <= ${observed}`)}
           AND (lower(repository), number) IN ${selected}
           AND kind IN ('pr', 'review') AND received_at <= ${observed}
+          AND (kind != 'review' OR written_at <= ${observed})
       )
       WHERE kind = 'pr' OR match(id, '^[1-9][0-9]*$')
     )
@@ -292,34 +334,45 @@ function receipts(selection: string) {
 
     checks: `/* pulls:checks */
     WITH ${selection}
-    SELECT repo, number, toString(check_id) AS id, snapshot.1 AS label, snapshot.2 AS outcome,
-      snapshot.3 AS revision, toUnixTimestamp64Milli(first_seen) AS receivedAt
+    SELECT repo, number, toString(check_id) AS id, label, outcome, revision,
+      ${milli("received_at")} AS receivedAt, ${milli("written_at")} AS availableAt
     FROM (
-      SELECT repo, number, check_id, min(received_at) AS first_seen,
-        argMin(tuple(label, outcome, revision), tuple(received_at, fact_key)) AS snapshot
+      SELECT *, row_number() OVER (PARTITION BY repo, number, check_id, revision
+        ORDER BY greatest(received_at, written_at), received_at, fact_key) AS first
       FROM (${checkRows(
-        inWindow,
-        `, received_at, fact_key, JSONExtractString(check, 'name') AS label,
+        availableInWindow,
+        `, received_at, written_at, fact_key, JSONExtractString(check, 'name') AS label,
           lowerUTF8(JSONExtractString(check, 'conclusion')) AS outcome, ${json("sha")} AS revision`
       )})
-      GROUP BY repo, number, check_id
-    )`,
+    ) WHERE first = 1 OR outcome != ''
+    ORDER BY repo, number, check_id, revision, received_at, written_at, fact_key`,
 
     jobs: `/* pulls:jobs */
     WITH ${selection}, ${keptRuns}, check_ids AS (
-      SELECT DISTINCT repo, check_id FROM (${checkRows()})
+      SELECT DISTINCT repo, check_id, revision
+      FROM (${checkRows(availableInWindow, `, ${json("sha")} AS revision`)})
+      WHERE revision != ''
     )
     SELECT repo, toString(job) AS id, toString(run) AS runId, attempt, kept.1 AS label,
       kept.2 AS revision, kept.3 AS outcome, ${milli("kept.4")} AS at, ${milli("kept.5")} AS start,
-      ${milli("kept.6")} AS receivedAt
+      ${milli("kept.6")} AS receivedAt, ${milli("kept.7")} AS startedAt,
+      ${milli("kept.8")} AS completedAt, ${milli("kept.9")} AS availableAt
     FROM (${newest(
-      "events.ci_jobs_public",
+      // Each input reads jobs by its own keys, which the store's primary key and part statistics
+      // bound; the store reads every job of the repository for an OR of the two. A job linked both
+      // ways comes from both inputs, and `argMax` keeps the same newest row.
+      `(SELECT * FROM events.ci_jobs_public
+        WHERE (repository, run_id, run_attempt) IN (SELECT repo, run, attempt FROM kept_runs)
+        UNION ALL
+        SELECT * FROM events.ci_jobs_public
+        WHERE (repository, job_id, head_sha) IN (SELECT * FROM check_ids))`,
       "repository AS repo, job_id AS job, run_id AS run, run_attempt AS attempt",
       `coalesce(nullIf(name, ''), 'Workflow job'), head_sha, ${outcome},
-        coalesce(started_at, completed_at, created_at), coalesce(created_at, started_at), received_at`,
-      `run_id > 0 AND job_id > 0
-        AND ((repository, run_id, run_attempt) IN (SELECT repo, run, attempt FROM kept_runs)
-          OR (repository, job_id) IN (SELECT * FROM check_ids))`
+        coalesce(started_at, created_at), coalesce(created_at, started_at), received_at,
+        started_at, completed_at, written_at`,
+      "run_id > 0 AND job_id > 0",
+      `tuple(received_at <= ${observed} AND written_at <= ${observed},
+        action_rank, received_at, written_at)`
     )})
     WHERE kept.6 >= ${windowStart}`,
   };
@@ -341,12 +394,12 @@ export const queries = {
     FROM events.issue_pull_requests_public WHERE number > 0 AND repo != '' AND issue_key != ''`,
 
   /** `newestReceipts` of every credited pull request. */
-  newest: newestReceipts("pulls:newest", `pulls AS (${credited})`),
+  newest: newestReceipts("pulls:newest", `pulls AS (${credited})`, false),
   /**
-   * `newestReceipts` of the pull requests listed in `{repos}` and `{numbers}`: the refresh reads
-   * again only those whose receipts changed since the kept newest receipts' cutoff.
+   * `newestReceipts` of the pull requests listed in `{repos}` and `{numbers}`, keyed: the refresh
+   * reads again only those whose receipts changed since the kept newest receipts' cutoff.
    */
-  newestListed: newestReceipts("pulls:newest-listed", selections.listed),
+  newestListed: newestReceipts("pulls:newest-listed", selections.listed, true),
 
   /**
    * Credited pull requests with a receipt written or received after `since`, those that a changed
@@ -407,18 +460,19 @@ export const queries = {
 
   /**
    * The receipts of the credited pull requests in one hash partition of `{parts}`:
-   * - `github`: the pull request snapshots and reviews received in the window, plus, received
-   *   before it, the latest snapshot, the latest queue action and the first record of each review
-   *   disposition.
+   * - `github`: pull request snapshots and reviews received in the window, with reviews also
+   *   written by the cutoff. From before the window, keep the latest snapshot, the latest queue
+   *   action and the first available record of each review disposition.
    * - `runs`: each workflow attempt in the window, from its newest row however late it came, with
    *   the selected pull requests it counts for. Those are the pull requests its row lists. When the
    *   row lists none and the attempt's event is `pull_request`, it counts for the one pull request
    *   whose opened, synchronize or reopened delivery recorded the attempt's commit as its head at
    *   or before the run's creation, from that record's receipt (`linkedAt`), and for none when two
    *   or more did.
-   * - `checks`: each check run on a selected pull request at its first observation in the window.
-   * - `jobs`: each job of those attempts, or whose ID a selected pull request lists as a check, from
-   *   its newest row however late it came.
+   * - `checks`: the first listing and each terminal observation of an exact check and revision
+   *   on a selected pull request, received and written by the cutoff.
+   * - `jobs`: each job linked by an attempt or an exact check and revision. Take its newest
+   *   available row, or the newest retained row if none is available at the cutoff.
    */
   partition: receipts(selections.partition),
   /** The receipts of `partition` for the pull requests listed in `{repos}` and `{numbers}`. */

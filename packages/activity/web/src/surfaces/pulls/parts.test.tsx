@@ -214,13 +214,14 @@ test("an opened behind pull request names the minute of its change", () => {
   expect(markup(header)).toContain('data-behind-since="2026-12-25T14:05:33.120Z"');
 });
 
-test("Pulls explains unknown credit coverage in an empty list", () => {
+test("Pulls places issue-tree gaps by the results and explains unavailable credit in an empty list", () => {
   const window = { from: "2026-12-23T00:00:00.000Z", to: "2026-12-24T00:00:00.000Z" };
   const selection: Selection = { scope: { kind: "all" }, window };
   const authoritativeRows = [quiet];
   const detail = "Credit coverage is unavailable for the saved source.";
+  const scopeDetail = "The source did not authorize a complete tree for this selection.";
 
-  function renderList(rows: PullRow[]) {
+  function renderList(rows: PullRow[], treeState: "complete" | "partial" | "unknown") {
     const client = new QueryClient();
     const page: PullsList = {
       receipt: {
@@ -237,6 +238,13 @@ test("Pulls explains unknown credit coverage in an empty list", () => {
             through: null,
             state: rows.length === 0 ? "unknown" : "partial",
             detail,
+          },
+          {
+            source: "issue tree",
+            host: null,
+            through: window.to,
+            state: treeState,
+            detail: treeState === "complete" ? null : scopeDetail,
           },
         ],
       },
@@ -264,10 +272,19 @@ test("Pulls explains unknown credit coverage in an empty list", () => {
     );
   }
 
-  const full = renderList(authoritativeRows);
-  const omitted = renderList(authoritativeRows.filter(({ number }) => number !== 7));
+  const full = renderList(authoritativeRows, "complete");
+  const omitted = renderList(
+    authoritativeRows.filter(({ number }) => number !== 7),
+    "unknown"
+  );
+  const partial = renderList(authoritativeRows, "partial");
   expect(full).toContain('data-total="1"');
   expect(full).toContain("<table");
+  expect(full).not.toContain(scopeDetail);
+  const resultCopy = (html: string) =>
+    html.split('id="pulls-list-title"')[1]?.split("</table>")[0] ?? expect.unreachable();
+  for (const incomplete of [omitted, partial])
+    expect(resultCopy(incomplete)).toContain(scopeDetail);
   const list = omitted.split('id="pulls-list-title"')[1] ?? expect.unreachable();
   expect(list.replace(/<[^>]+>/g, "")).not.toMatch(/\b(?:0|no) pull requests\b/i);
   const empty = /<section\b[^>]*data-empty="scope"[^>]*>(.*?)<\/section>/s.exec(list)?.[1];

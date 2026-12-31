@@ -277,7 +277,7 @@ function renderIssueInspector(
     ],
     refreshError: null,
   };
-  const group: Target["group"] = {
+  const group = {
     kind: "issue",
     key: "TEST-1",
     row: {
@@ -304,7 +304,7 @@ function renderIssueInspector(
       buckets: [0],
       marks: [],
     },
-  };
+  } satisfies Target["group"];
   const target: Target =
     sessionBeingMeasuredAgain === undefined
       ? { kind: "group", group }

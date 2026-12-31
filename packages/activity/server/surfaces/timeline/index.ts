@@ -36,8 +36,11 @@ import {
   withSelection,
 } from "../../selection";
 import { TranscriptObservationError, transcriptCoverageDetails } from "../../sources";
+import { githubCommitSessions } from "../../sources/named-sessions";
 import { ReplicaCutError, replicaStatusCoverage, withReplicaScope } from "../../sources/replica";
+import type { StoreReader } from "../../sources/store";
 import type { SurfaceDependencies } from "../../surface-modules";
+import { namedHostHolds, namedSessionMigrations, namedSessionRefresh } from "./named-sessions";
 import { TimelineRead } from "./read";
 import {
   readSessionSkills,
@@ -49,9 +52,23 @@ import {
   skillHostLoadOverlaps,
   withSkillReplica,
 } from "./skills";
-import { timelineSurface } from "./storage";
+import {
+  refresh as refreshTimeline,
+  migrations as timelineMigrations,
+  timelineSurface,
+} from "./storage";
 
-export { migrations, refresh } from "./storage";
+export const migrations = [...timelineMigrations, ...namedSessionMigrations];
+
+export function refresh(store?: StoreReader) {
+  const timeline = refreshTimeline();
+  if (!store) return timeline;
+  const { ACTIVITY_GIT_TOKEN_FILE: tokenFile, ACTIVITY_TRANSCRIPT_HOLDS: holds } = process.env;
+  const commits = tokenFile
+    ? githubCommitSessions(async () => (await Bun.file(tokenFile).text()).trim())
+    : undefined;
+  return [...timeline, namedSessionRefresh(store, commits, namedHostHolds(holds))];
+}
 
 // A page ends at its last row's active effort in the window (milliseconds) and its key.
 const issuePosition = z.tuple([z.int().nonnegative(), issueKeySchema]);
@@ -749,8 +766,12 @@ export function routes({
             // The totals and the density do not change between pages: only the first has them.
             if (page.after !== null) return { receipt: read.receipt, issues: rows };
             const { totals, buckets: density } = read.totals(true);
+            const named = read.namedSessions();
+            const receipt = read.coverage();
+            if (named) receipt.coverage.push(...named.holdCoverage);
             return {
-              receipt: read.coverage(),
+              receipt,
+              ...(named && { namedSessions: named.namedSessions }),
               totals,
               density,
               bucketMs: read.bucketMs,
@@ -788,7 +809,7 @@ export function routes({
                 ({ effort: _, ...row }) => row
               ),
               total,
-              ...(issueHours && { issueHours }),
+              ...(issueHours !== undefined && { issueHours }),
             };
           },
           param(context.url, "generation", identifier, true)

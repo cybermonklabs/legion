@@ -32,6 +32,7 @@ export interface OverviewSources {
   pullsRead?: {
     coverage: readonly Coverage[];
     counts: { open: number; merged: number };
+    mergeCreditGap?: string | null;
   };
   /** S10: the production tables, which say which running builds hold each merge. */
   deploys?: SourceState;
@@ -39,6 +40,8 @@ export interface OverviewSources {
   hours?: SourceState;
   /** S7: the host receipts the route reads, read only while the session periods are current. */
   hosts: readonly Coverage[];
+  issueTree?: Coverage;
+  membershipReason?: string;
   /** S8: the latest refresh's failure. */
   refreshError: string | null;
   /** S5: the pull requests linked to the selection whose state at the cutoff is unknown, once the
@@ -52,6 +55,10 @@ export interface OverviewSources {
    * are not on it. An issue with no record at the cut is unknown to every open-work figure, which
    * the counts already state, so it is not one of these. */
   priorityUnknown?: number;
+  /** S4: the issues of the selection whose resolved priority is critical or high and that nobody
+   * claims, but whose status the current issue tree withholds, once the should-move reader has
+   * answered. The card leaves them out whatever that status is, so it can miss some of them. */
+  statusWithheld?: number;
   /** S4: the oldest issue event the should-move read holds for the selection, set only when the
    * card's checkpoint reaches back before it. Then the card cannot tell an issue untouched since
    * the checkpoint from one the records hold no event that far back for, so it refuses. */
@@ -92,20 +99,23 @@ export function snapshotAt(key: string, at = "$to") {
  * `$observedAt`: Dispatch's `issue.created`, or the creation snapshot of either source, which for an
  * issue life is its filing). It defines `work` as those issues without the notCreated ones, which
  * every Overview count, page, chain and series reads. When the Overview's tables cannot be read,
- * every scoped issue is unknown.
+ * every scoped issue is unknown. A title or status the current issue tree withholds is not taken
+ * from the snapshot, and an issue whose status it withholds is unknown (`status_hidden`).
  */
 export function issuesAtCut(read: SelectionRead, readable: boolean) {
   const atCut = readable
-    ? `SELECT c.issue_key, i.at, i.event_id, i.observed_at, i.title, i.status, i.owner,
-        CASE WHEN i.rowid IS NOT NULL THEN i.state
+    ? `SELECT c.issue_key, i.at, i.event_id, i.observed_at,
+        CASE WHEN c.title_hidden THEN NULL ELSE i.title END AS title,
+        CASE WHEN c.status_hidden THEN NULL ELSE i.status END AS status, i.owner,
+        CASE WHEN i.rowid IS NOT NULL THEN iif(c.status_hidden, 'unknown', i.state)
           WHEN EXISTS (SELECT 1 FROM checkin_dispatch d WHERE d.issue_key = c.issue_key
             AND d.kind = 'issue.created' AND d.at > $to AND d.observed <= $observedAt) THEN 'notCreated'
           WHEN EXISTS (SELECT 1 FROM overview_work_snapshot f WHERE f.issue_key = c.issue_key
             AND f.created = 1 AND f.at > $to AND f.observed_at <= $observedAt) THEN 'notCreated'
-          ELSE 'unknown' END AS state
+          ELSE 'unknown' END AS state, c.status_hidden
       FROM scoped c LEFT JOIN overview_work_snapshot i ON i.rowid = ${snapshotAt("c.issue_key")}`
     : `SELECT issue_key, NULL AS at, NULL AS event_id, NULL AS observed_at, title, status,
-        NULL AS owner, 'unknown' AS state FROM scoped`;
+        NULL AS owner, 'unknown' AS state, status_hidden FROM scoped`;
   return `WITH ${read.scoped}, issues_at_cut AS MATERIALIZED (${atCut}),
     work AS (SELECT * FROM issues_at_cut WHERE state <> 'notCreated')`;
 }
@@ -139,6 +149,7 @@ export function readOverviewSources(
 ): OverviewSources {
   const preparation = surfacePreparation(db, "overview");
   markSurfaceAge(read.receipt, preparation, read.from);
+  const issueTree = read.receipt.coverage.find(({ source }) => source === "issue tree");
   const sessions: SourceState = spansDescribe(db, read.receipt.generation)
     ? { state: "current", observed: observedAt, completeFrom: null }
     : { state: "missing", reason: "the read model has no session periods for the data it shows" };
@@ -148,6 +159,8 @@ export function readOverviewSources(
     pulls: preparationState(surfacePreparation(db, "pulls"), read, observedAt),
     deploys: preparationState(surfacePreparation(db, deploysSurface), read, observedAt),
     hosts: sessions.state === "current" && hosts ? readHostCoverage(db, read, hosts()) : [],
+    ...(issueTree && { issueTree }),
+    ...(read.membershipReason && { membershipReason: read.membershipReason }),
     refreshError: read.receipt.refreshError,
   };
 }
@@ -214,7 +227,7 @@ function through(sources: readonly SourceState[], to: number) {
  * Overview README. A source that is not current never gives `complete`.
  */
 export function claimsFor(sources: OverviewSources, context: ClaimContext): Claims {
-  const { sessions, overview, pulls, hosts, refreshError } = sources;
+  const { sessions, overview, pulls, hosts, issueTree, refreshError } = sources;
   const hours: SourceState = sources.hours ?? {
     state: "missing",
     reason: "the issue rows that hold them were not read",
@@ -227,6 +240,8 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const listsStart = Math.min(context.from, checkpoint ?? context.from);
   const workData = gap(overview, "The work data", to);
   const checkinData = gap(overview, "The check-in data", to, listsStart);
+  const treeGap = issueTree?.detail ?? null;
+  const treeUnknown = issueTree?.state === "unknown" ? treeGap : null;
   const pullData = gap(pulls, "The pull request data", to);
   const pullLists = gap(pulls, "The pull request data", to, listsStart);
   const productionData = gap(deploys, "The production data", to, listsStart);
@@ -252,6 +267,7 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
       ? `The checkpoint is before ${time(retainedFrom)}. The service keeps no earlier comments or documents.`
       : null;
   const noIssues = context.experiments ? "Experiments have no issue records." : null;
+  const noIssueFacts = noIssues ?? treeUnknown;
   const missing = (source: SourceState, words: string | null) =>
     source.state === "missing" ? words : null;
   const count = new Intl.NumberFormat("en-GB").format;
@@ -275,15 +291,20 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
   const creditGap = credit && credit.state !== "complete" ? pullCreditCoverageReason : null;
   const detailOf = (gaps: readonly (string | null)[]) =>
     gaps.filter((text) => text !== null).join(" ");
-  const pullList = (observed: number | undefined, timing: string | null) => {
-    const gaps = [timing, unknownPulls, creditGap];
-    if (creditGap !== null && observed === 0) {
+  const mergeCreditGap = sources.pullsRead?.mergeCreditGap ?? null;
+  const pullList = (
+    observed: number | undefined,
+    timing: string | null,
+    attributionGap: string | null = null
+  ) => {
+    const gaps = [timing, unknownPulls, creditGap, attributionGap];
+    if ((creditGap !== null || attributionGap !== null) && observed === 0) {
       const unknown = detailOf(gaps);
       return { source: { state: "missing", reason: unknown } as const, unknown, gaps };
     }
     return { source: pulls, unknown: missing(pulls, pullData), gaps };
   };
-  const merged = pullList(sources.pullsRead?.counts.merged, pullLists);
+  const merged = pullList(sources.pullsRead?.counts.merged, pullLists, mergeCreditGap);
   const open = pullList(sources.pullsRead?.counts.open, pullData);
   // The card states the not-known count and each reason under its own figure, so this gap says
   // only what the card cannot: that the answer covers this selection's merges and no others.
@@ -314,46 +335,60 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     parts: readonly [SourceState, string | null][],
     more: readonly (string | null)[] = []
   ) => {
-    const gaps = [...parts.map(([, words]) => words), ...more, failed];
+    const gaps = [...parts.map(([, words]) => words), ...more, treeGap, failed];
     return figure(
       source,
       parts.map(([state]) => state),
-      noIssues ?? (parts.every(([state]) => state.state === "missing") ? detailOf(gaps) : null),
+      noIssueFacts ?? (parts.every(([state]) => state.state === "missing") ? detailOf(gaps) : null),
       gaps
     );
   };
   const checkin = "Dispatch check-in";
   const work = "Dispatch issue snapshots";
   const pullRequests = "GitHub pull requests";
-  const pageRecords = figure(checkin, [overview], noIssues ?? missing(overview, checkinData), [
+  const pageRecords = figure(checkin, [overview], noIssueFacts ?? missing(overview, checkinData), [
+    treeGap,
     checkinData,
     early,
   ]);
-  const workFigure = figure(work, [overview], noIssues ?? missing(overview, workData), [workData]);
+  const workFigure = figure(work, [overview], noIssueFacts ?? missing(overview, workData), [
+    workData,
+    treeGap,
+  ]);
   return {
-    issues: figure("Dispatch issues", [], null, [
+    issues: figure("Dispatch issues", [], treeUnknown, [
+      treeGap,
       workData && `${workData} The count may include issues created after ${time(to)}.`,
     ]),
-    sessions: figure("session periods", [sessions], noSessions, [
-      lagging.length > 0
-        ? `The count can miss sessions on hosts whose agent records are not complete. ${lagging.join(" ")}`
-        : null,
-    ]),
+    sessions: figure(
+      "session periods",
+      [sessions],
+      noSessions ?? sources.membershipReason ?? null,
+      [
+        treeGap,
+        lagging.length > 0
+          ? `The count can miss sessions on hosts whose agent records are not complete. ${lagging.join(" ")}`
+          : null,
+      ]
+    ),
     hosts: figure("transcripts", [sessions], noSessions, [
       lagging.length > 0
         ? "The lists leave out work done on these hosts after the time shown for each."
         : null,
     ]),
-    merged: figure(pullRequests, [merged.source], noIssues ?? merged.unknown, merged.gaps),
+    merged: figure(pullRequests, [merged.source], noIssueFacts ?? merged.unknown, [
+      ...merged.gaps,
+      treeGap,
+    ]),
     production: figure(
       `${pullRequests} and deploy records`,
       [pulls, deploys],
-      noIssues ??
+      noIssueFacts ??
         missing(pulls, pullData) ??
         missing(deploys, productionData) ??
         sources.productionUnknown ??
         null,
-      [pullLists, productionData, unknownPulls, notPlaced]
+      [pullLists, productionData, unknownPulls, notPlaced, treeGap, mergeCreditGap]
     ),
     finished: pageRecords,
     records: pageRecords,
@@ -366,8 +401,9 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
           : null),
       [checkinData, early]
     ),
-    openPulls: figure(pullRequests, [open.source, overview], noIssues ?? open.unknown, [
+    openPulls: figure(pullRequests, [open.source, overview], noIssueFacts ?? open.unknown, [
       ...open.gaps,
+      treeGap,
       workData && `The open prerequisites are not known. ${workData}`,
     ]),
     counts: workFigure,
@@ -376,28 +412,37 @@ export function claimsFor(sources: OverviewSources, context: ClaimContext): Clai
     shouldMove: figure(
       work,
       [overview],
-      noIssues ??
+      noIssueFacts ??
         missing(overview, workData) ??
         (sources.shouldMoveBeforeFirst !== undefined
           ? `The checkpoint is before ${time(sources.shouldMoveBeforeFirst)}, the oldest issue event these records hold, so the issues with no change since the checkpoint cannot be told from those the records reach no event for.`
           : null),
       [
+        treeGap,
         workData,
         sources.priorityUnknown
           ? `${count(sources.priorityUnknown)} ${sources.priorityUnknown === 1 ? "issue of the selection has" : "issues of the selection have"} no known priority at ${time(to)}, so this list can miss some of them.`
+          : null,
+        sources.statusWithheld
+          ? `At ${time(to)} the issue tree withholds the status of ${count(sources.statusWithheld)} critical or high ${sources.statusWithheld === 1 ? "issue that nobody claims, so this list leaves it" : "issues that nobody claims, so this list leaves them"} out.`
           : null,
       ]
     ),
     // The hosts figure already says once that the lists leave out work on a lagging host, and
     // the hours are one of those lists, so this figure states only its own source's gap.
-    agentHours: figure("session hours", [hours], noIssues ?? missing(hours, hourData), [hourData]),
+    agentHours: figure(
+      "session hours",
+      [hours],
+      noIssueFacts ?? sources.membershipReason ?? missing(hours, hourData),
+      [hourData, treeGap]
+    ),
     doneThrough: line(
       `${pullRequests} and ${checkin}`,
       [
         [merged.source, pullLists],
         [overview, checkinData],
       ],
-      [early, unknownPulls, creditGap]
+      [early, unknownPulls, creditGap, mergeCreditGap]
     ),
     notMergedThrough: line(
       `${pullRequests} and ${work}`,

@@ -24,6 +24,8 @@ function readLocal(binary: string, sql: string, params: BoundParameters) {
       [
         binary,
         "local",
+        "--path",
+        scratch,
         "--output-format",
         "JSON",
         "--output_format_json_quote_64bit_integers",

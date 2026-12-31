@@ -310,7 +310,7 @@ test("open work counts the issues of the shared scope, as the page header does",
       observedAt: iso(observedAt),
     });
     const { activity, work } = overviewSchema.parse(await response.json());
-    expect(work.counts?.total).toBe(activity.issues);
+    expect(work.counts?.total).toBe(activity.issues ?? expect.unreachable());
     expect(work.issues.rows.map(({ key }) => key)).toEqual(["TEST-1"]);
   }
 });
@@ -559,6 +559,7 @@ test("the contract refuses a date without a passing test or with an unavailable 
       count: 0,
       unclaimed: 0,
       priorityUnknown: 0,
+      statusWithheld: 0,
       basis: "The count is of issues with no change since a checkpoint.",
       note: null,
       rows: [],
@@ -911,6 +912,10 @@ test("an issue whose state is not known at the cut has no range on any page", as
       labels: ["type:task"],
     }),
   ]);
+  model.db.exec(`INSERT INTO issue_tree_read
+    SELECT NULL, 'complete', NULL, observed_at, end_at, id FROM generation;
+    INSERT INTO issue_tree_nodes SELECT issue_key, project, title, status, NULL, 1 FROM issues;
+    INSERT INTO issue_tree_ancestors SELECT ancestor, issue_key FROM issue_ancestors`);
   const get = routes(model);
   const query = { ...select().window, root: "TEST-1" };
   const first = workSchema.parse(await (await get("/api/overview/work", query)).json());

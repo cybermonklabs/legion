@@ -20,6 +20,12 @@ import {
 } from "./cut-guard";
 import { experimentMembershipQuery } from "./experiments";
 import { createSources } from "./index";
+import { publicIssueTreeIssues, publicIssueTreeWitnesses } from "./issue-tree";
+import {
+  changedNamedTranscripts,
+  readNamedMergeAuthority,
+  readNamedMergeReceipts,
+} from "./named-sessions";
 import { queries } from "./queries";
 import {
   at,
@@ -51,6 +57,61 @@ function quote(value: string): string {
   return `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
 }
 const modernRoot = "/linux-experiments/linux-experiments";
+const namedReadCut = { from: at + 1_000_000, to: at + 1_001_000, observedAt: at + 1_002_000 };
+const namedChangeSessions = [
+  "10000000-0000-4000-8000-000000000001",
+  "10000000-0000-4000-8000-000000000002",
+  "10000000-0000-4000-8000-000000000003",
+] as const;
+const namedChangeRelations = {
+  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
+    ${namedChangeSessions
+      .map((id, i) => `('${h}','${id}',${time(namedReadCut.observedAt - at - 1 + i)},${i + 1})`)
+      .join(",")})`,
+};
+const namedTitleOffset = 3_000_000;
+const namedTitleCut = {
+  from: at + namedTitleOffset,
+  to: at + namedTitleOffset + 1000,
+  observedAt: at + namedTitleOffset + 2000,
+};
+const namedTitleProjects = ["MAPLE-CORE", "ORCHID", "PINE", "REED", "STONE"] as const;
+const namedTitleRelations = {
+  "events.github_deliveries_public": `values('kind String, action String, repository String, number UInt64, received_at DateTime64(3), written_at DateTime64(3), payload String',
+    ${[
+      [
+        5,
+        "Backfill (maple-core-12); ORCHID-9/orchid-9 _PINE-3 PINE-4_ -REED-4 REED-5- and cedar-7",
+      ],
+      [6, "Follow up on orchid-10"],
+      [7, "Ignore -REED-4"],
+    ]
+      .map(
+        ([number, title]) =>
+          `('pr','closed','example/parser',${number},${time(namedTitleOffset + 30)},${time(namedTitleOffset + 40)},${json(
+            {
+              title,
+              merged: "true",
+              merged_at: new Date(namedTitleCut.from + 20).toISOString(),
+              merge_commit_sha: "a".repeat(40),
+            }
+          )})`
+      )
+      .join(",")})`,
+  "events.issue_pull_requests_public": `values('issue_key String, project String, repo String, number UInt64, merged_at DateTime64(3)',
+    ('STONE-2','STONE','example/parser',5,${time(namedTitleOffset + 20)}))`,
+  "events.issue_lives_public": `values('project String, issue_key String',
+    ('MAPLE-CORE','MAPLE-CORE-12'), ('ORCHID','ORCHID-9'), ('ORCHID','ORCHID-10'), ('PINE','PINE-3'),
+    ('PINE','PINE-4'), ('REED','REED-4'), ('REED','REED-5'), ('CEDAR','CEDAR-7'))`,
+};
+const issueTreeCut = at + 1_500_000;
+const issueTreeRelations = {
+  "events.issue_lives_public": `values('project String, issue_key String, filed_at DateTime64(3)',
+    ('ORCHID','ORCHID-9',${time(issueTreeCut - at - 1)}),
+    ('ORCHID','ORCHID-1',${time(issueTreeCut - at)}),
+    ('MAPLE','MAPLE-1',${time(issueTreeCut - at)}),
+    ('OTHER','OTHER-1',${time(issueTreeCut - at - 1)}))`,
+};
 const tables: Record<string, string> = {
   "events.issue_sessions": `values('issue_key String, host String, session_id String, started_at DateTime64(3), ended_at Nullable(DateTime64(3)), found_by String, worker_role String, role String, is_deleted UInt8, version UInt64',
     ('DEMO-1','${h}','${s}',${time(100_000)},${time(110_000)},'title','obsolete','',0,0),
@@ -176,8 +237,12 @@ const tables: Record<string, string> = {
     (${time(100_000)},40,70), (${time(125_000)},60,80))`,
   "events.stage_visits_public": `values('project String, issue_key String, vid String, stage String, started_at Nullable(DateTime64(3)), result String',
     ('DEMO','DEMO-1','visit-id','review',${time(123)},'done'))`,
-  "events.issue_pull_requests_public": `values('issue_key String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
-    ('DEMO-1','example/example',1,${time(100)},${time(200)},NULL))`,
+  "events.issue_pull_requests_public": `values('issue_key String, project String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
+    ('DEMO-1','DEMO','example/example',1,${time(100)},${time(200)},NULL))`,
+  "events.github_deliveries_public": `values('kind String, action String, repository String, number UInt64, received_at DateTime64(3), written_at DateTime64(3), payload String',
+    ('pr','opened','example/example',1,${time(100)},${time(110)},'{}'),
+    ('pr','closed','example/visible',2,${time(1_000_200)},${time(1_000_210)},'{}'),
+    ('pr','opened','example/opened',3,${time(1_000_220)},${time(1_000_230)},'{}'))`,
   "events.issue_lives_public": `values('project String, issue_key String',
     ('DEMO','DEMO-1'), ('DEMO','DEMO-2'), ('DEMO','DEMO-3'), ('EXAMPLE','DEMO-4'))`,
   // The store has no `claim_periods` column until the store adds it.
@@ -188,19 +253,31 @@ tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
-  `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
+  `all and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayflatten arrayjoin arraymap arraymax arraymin arraypushback arrayzip
    as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
-   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractstring
-   least leftpad length lengthutf8 match max maxif maxornull maxornullif min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
-   sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano toyyyymm tuple
-   tupleelement upper using nullable prewhere where with`.split(/\s+/)
+   fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnotnull isnull join jsonextract jsonextractraw jsonextractstring
+   least leftpad length lengthutf8 lower match max maxif maxornull maxornullif min minornull multiif not nullif on or over parsedatetime64besteffortornull
+   position qualify row_number select sha256 splitbyregexp startswith substring substringutf8 sum todatetime64 toint64 tojsonstring tonullable tostartofminute
+   tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano toyyyymm tuple tupleelement
+   uniqexact upper using nullable prewhere where with`.split(/\s+/)
 );
+
+const namedSessionStatement =
+  /^\/\* named session (author mask|Dispatch events|merge authority|merge changes|merge receipts|merge title issues|transcript changes) \*\/\n/;
+const issueTreeStatement = /^\/\* issue tree authorized (keys|witnesses) \*\/\n/;
+const joinUseNulls = " SETTINGS join_use_nulls = 1";
 
 export function fixtureQuery(
   sql: string,
   params: BoundParameters,
   replaced: Record<string, string> = {}
 ): string {
+  const namedStatement = namedSessionStatement.exec(sql);
+  if (namedStatement) sql = sql.slice(namedStatement[0].length);
+  const treeStatement = issueTreeStatement.exec(sql);
+  if (treeStatement) sql = sql.slice(treeStatement[0].length);
+  const needsJoinNulls = namedStatement?.[1] === "merge receipts" && sql.endsWith(joinUseNulls);
+  if (needsJoinNulls) sql = sql.slice(0, -joinUseNulls.length).trimEnd();
   const resetFixture =
     [queries.recoverableWork, queries.recoverableWorkProofs, queries.intervalSizes].includes(sql) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
@@ -221,6 +298,14 @@ export function fixtureQuery(
   );
   const skillFixture =
     sql === skillCallsQuery || sql === skillPriorCallsQuery || sql === skillHistoryCallsQuery;
+  const namedChangeFixture =
+    namedStatement?.[1] === "transcript changes" &&
+    params.some(([name, value]) => name === "since" && value === String(namedReadCut.from));
+  const namedTitleFixture =
+    (namedStatement?.[1] === "merge receipts" || namedStatement?.[1] === "merge title issues") &&
+    params.some(
+      ([name, value]) => name === "projects" && value === fixtureParam(namedTitleProjects)
+    );
   const relations: Record<string, string> = {
     ...tables,
     ...(resetFixture ? recoveryResetRelations : {}),
@@ -230,6 +315,9 @@ export function fixtureQuery(
       ? metadataRelations(Number(params.find(([name]) => name === "observedAt")?.[1]))
       : {}),
     ...(guardFixture ? guardRelations : {}),
+    ...(namedChangeFixture ? namedChangeRelations : {}),
+    ...(namedTitleFixture ? namedTitleRelations : {}),
+    ...(treeStatement ? issueTreeRelations : {}),
     ...replaced,
   };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
@@ -256,7 +344,7 @@ export function fixtureQuery(
     edits.push({ start: declaration.index, end: declaration.index + name.length, replacement });
   }
   const relationEnd =
-    /^(?:\s+AS\s+\w+)?\s*(?:$|\)|(?:WHERE|JOIN|LEFT|RIGHT|FULL|INNER|CROSS|ON|USING|PREWHERE|ORDER|GROUP|ARRAY|QUALIFY|LIMIT|UNION)\b)/i;
+    /^(?:\s+AS\s+\w+|\s+[cp]\b)?\s*(?:$|\)|(?:WHERE|JOIN|LEFT|RIGHT|FULL|INNER|CROSS|ON|USING|PREWHERE|ORDER|GROUP|HAVING|ARRAY|QUALIFY|LIMIT|UNION)\b)/i;
   for (const reference of masked.matchAll(/\b(ARRAY\s+JOIN|FROM|JOIN)\b\s*/gi)) {
     if (reference[0].trim().toUpperCase().startsWith("ARRAY")) continue;
     const start = reference.index + reference[0].length;
@@ -325,7 +413,7 @@ export function fixtureQuery(
     assert(!/\bPREWHERE\b/.test(sql), "Unexpected synthetic prefilter");
   }
   const values = new Map(params);
-  return sql.replace(/\{(\w+):([^}]+)\}/g, (_, key, type) => {
+  const bound = sql.replace(/\{(\w+):([^}]+)\}/g, (_, key, type) => {
     const value = values.get(key);
     assert(value !== undefined, `Missing synthetic fixture parameter ${key}`);
     if (key === "legacyHost" || key === "legacyRoot") {
@@ -351,6 +439,7 @@ export function fixtureQuery(
     }
     return `CAST(${value}, '${type}')`;
   });
+  return needsJoinNulls ? `${bound}${joinUseNulls}` : bound;
 }
 
 const recoveryHost = "fixture-recovery";
@@ -892,15 +981,104 @@ function fixtureParam(value: Param, item = false): string {
   return `[${value.map((entry) => fixtureParam(entry, true)).join(",")}]`;
 }
 
-/** Check committed link metadata, the session labels on both skills readers, and their refusals. */
-export async function verifySessionMetadataAtCut(
+function fixtureReader(
   read: (sql: string, params: BoundParameters) => string | Promise<string>
-) {
-  const store: StoreReader = async function* (sql, params, decode) {
+): StoreReader {
+  return async function* (sql, params, decode) {
     const bound = Object.entries(params).map(([key, value]) => [key, fixtureParam(value)] as const);
     for (const line of (await read(sql, bound)).split("\n"))
       if (line.trim()) yield decode(JSON.parse(line));
   };
+}
+
+export async function verifyIssueTreeAuthorizationSql(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const store = fixtureReader(read);
+  const signal = AbortSignal.timeout(60_000);
+  const earlier = { project: "ORCHID", key: "ORCHID-9" };
+  const sameProjectAtCut = { project: "ORCHID", key: "ORCHID-1" };
+  const otherProjectAtCut = { project: "MAPLE", key: "MAPLE-1" };
+  const readRows = async (sql: string, params: Record<string, Param>) => {
+    const rows = await Array.fromAsync(
+      store(sql, params, (row) => row as { project: string; key: string }, signal)
+    );
+    return rows.sort((a, b) => a.key.localeCompare(b.key));
+  };
+  for (const [to, label, keys, witnesses] of [
+    [
+      issueTreeCut + 1,
+      "after the filing time",
+      [otherProjectAtCut, sameProjectAtCut, earlier],
+      [otherProjectAtCut, sameProjectAtCut],
+    ],
+    [issueTreeCut, "at the filing time", [earlier], [earlier]],
+  ] as const) {
+    assert.deepEqual(
+      await readRows(publicIssueTreeIssues, { keys: ["MAPLE-1", "ORCHID-1", "ORCHID-9"], to }),
+      keys,
+      `Issue-tree keys ${label}`
+    );
+    assert.deepEqual(
+      await readRows(publicIssueTreeWitnesses, { projects: ["MAPLE", "ORCHID"], to }),
+      witnesses,
+      `Issue-tree witnesses ${label}`
+    );
+  }
+}
+
+export async function verifyNamedSessionReads(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const store = fixtureReader(read);
+  const signal = AbortSignal.timeout(60_000);
+  assert.deepEqual(await readNamedMergeAuthority(store, namedReadCut, ["DEMO"], signal), [
+    { kind: "repo", repo: "example/visible" },
+  ]);
+  for (const [observedAt, expected] of [
+    [namedReadCut.observedAt, [namedChangeSessions[0]]],
+    [namedReadCut.observedAt + 2, namedChangeSessions],
+  ] as const) {
+    const changes = await changedNamedTranscripts(
+      store,
+      namedChangeSessions,
+      namedReadCut.from,
+      observedAt,
+      signal
+    );
+    assert.deepEqual(changes.map(({ sessionId }) => sessionId).sort(), expected);
+  }
+}
+
+export async function verifyNamedMergeTitleParser(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const receipts = await readNamedMergeReceipts(
+    fixtureReader(read),
+    namedTitleCut,
+    namedTitleProjects,
+    AbortSignal.timeout(60_000)
+  );
+  assert.deepEqual(
+    receipts
+      .sort((a, b) => a.number - b.number)
+      .map(({ number, issueKeys, creditedIssueKeys }) => [
+        number,
+        [...issueKeys].sort(),
+        creditedIssueKeys,
+      ]),
+    [
+      [5, ["MAPLE-CORE-12", "ORCHID-9", "STONE-2"], ["STONE-2"]],
+      [6, ["ORCHID-10"], []],
+    ]
+  );
+}
+
+/** Check committed link metadata, the session labels on both skills readers, and their refusals. */
+export async function verifySessionMetadataAtCut(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const store = fixtureReader(read);
   const cut = {
     ...metadataCut,
     hosts: [metadataHost],
@@ -1164,7 +1342,7 @@ async function readClickHouseAttempt(tq: string, sql: string, signal: AbortSigna
       "sql",
       "--format",
       "JSONEachRow",
-      `${sql} SETTINGS max_execution_time=10,max_memory_usage=1500000000`,
+      `${sql}${sql.endsWith(joinUseNulls) ? "," : " SETTINGS "}max_execution_time=10,max_memory_usage=1500000000`,
     ],
     { stdout: "pipe", stderr: "pipe" }
   );
@@ -1547,6 +1725,8 @@ export async function verifySkillTranscriptCoverage(
 const sourceQueries = new Set<string>([
   ...Object.values(queries),
   ...cutGuardStatements,
+  publicIssueTreeIssues,
+  publicIssueTreeWitnesses,
   transcriptSubagentsQuery,
   workflowSkillSessionsQuery,
   ...[undefined, []].flatMap((sessions) =>
@@ -2271,12 +2451,15 @@ async function runNativeSqlWorkload(tq: string) {
   await using reads = new NativeReads(tq);
   const recording = recordSql((sql, params, signal) => {
     assert(
-      sourceQueries.has(sql),
+      sourceQueries.has(sql) || namedSessionStatement.test(sql),
       "The synthetic recorder accepts only emitted Activity source SQL"
     );
     return reads.read(fixtureQuery(sql, params), signal);
   });
   const counts = await runSqlWorkload(recording.read, nativeReadTimeoutMs + 5_000);
+  await verifyIssueTreeAuthorizationSql(recording.read);
+  await verifyNamedSessionReads(recording.read);
+  await verifyNamedMergeTitleParser(recording.read);
   await verifyRecoveryResets(recording.read);
   await verifyIssueChanges(recording.read);
   await verifyVisibleProjects(recording.read);

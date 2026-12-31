@@ -299,7 +299,7 @@ export function CutoffLine({ cutoff }: { cutoff: string | undefined }) {
   );
 }
 
-export function UtcTime({ value }: { value: string }) {
+export function UtcTime({ value, seconds = false }: { value: string; seconds?: boolean }) {
   const { day, minute, clock } = utcParts(value);
   return (
     <time
@@ -307,7 +307,7 @@ export function UtcTime({ value }: { value: string }) {
       title={`${day}, ${clock} UTC`}
       className="whitespace-nowrap tabular-nums"
     >
-      {day}, {minute} UTC
+      {day}, {seconds ? clock : minute} UTC
     </time>
   );
 }

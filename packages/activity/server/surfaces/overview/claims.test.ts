@@ -830,7 +830,7 @@ test("an experiment selection: every issue-record figure is unknown with one rea
     });
   }));
 
-test("a ready cohort with no sessions, pull requests or changes keeps the independently supported zeros", () =>
+test("a proved empty cohort reads zeros and an unverified root keeps its totals unknown", () =>
   withFixture(async (f) => {
     const empty = await read(f, { root: "DEMO-6" });
     const emptyStates: States = { ...readyStates, merged: "unknown", openPulls: "unknown" };
@@ -843,9 +843,12 @@ test("a ready cohort with no sessions, pull requests or changes keeps the indepe
       checkin: { changes: 0, finished: 0, decisions: 0, summaries: 0 },
     });
     const none = await read(f, { root: "DEMO-99" });
-    expect(none.states).toEqual(emptyStates);
-    expect(none.values).toMatchObject({ issues: 0, work: { total: 0 }, workRows: [] });
-    expect(none.overview.work.history).toEqual({ basis: "scope-at-end", points: [] });
+    expect(none.states.counts).toBe("unknown");
+    expect(none.values).toMatchObject({ issues: null, workRows: [] });
+    expect(none.overview.receipt.coverage).toContainEqual(
+      expect.objectContaining({ source: "issue tree", state: "unknown" })
+    );
+    expect(none.overview.work.history).toBeNull();
   }));
 
 const reason = "its refresh failed: the read failed";

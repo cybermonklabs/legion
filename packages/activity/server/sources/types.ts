@@ -1,4 +1,5 @@
 import type { ExperimentMembership } from "./experiments";
+import type { IssueTreeSource } from "./issue-tree";
 
 export interface ReadCut {
   from: number;
@@ -301,6 +302,7 @@ export interface Sources {
    */
   visibleProjects?(kept: readonly VisibleProject[], signal: AbortSignal): Promise<VisibleProject[]>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;
+  issueTree?: IssueTreeSource;
   /**
    * Claims of issues by sessions: every claim, or after a previous refresh (`previous` and
    * `previousTo` set) those the store wrote since its observation or that were issued since its

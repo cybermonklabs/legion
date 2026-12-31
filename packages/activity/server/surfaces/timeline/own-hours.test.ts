@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import assert from "node:assert/strict";
 import { rolesSchema, timelineSchema, workTimeClassification } from "../../../shared/timeline";
 import { createHandler } from "../../http";
+import { proveMembership } from "../../membership-coverage.fixture";
 import { migrate, openModel } from "../../model";
 import type { Evidence, Sources } from "../../sources/types";
 import { migrations, refresh, routes } from "./index";
@@ -141,6 +142,7 @@ test("issue roles partition the row’s own work in three windows and disclose s
   const model = openModel(":memory:", migrations);
   try {
     const generation = await model.refresh(sources, cut, AbortSignal.timeout(4000), refresh());
+    proveMembership(model, cut.to, ["memberships"]);
     const handle = createHandler(routes({ model, sources }));
     async function get(path: string, query: Record<string, string>) {
       const target = new URL(`http://localhost/api/timeline${path}`);

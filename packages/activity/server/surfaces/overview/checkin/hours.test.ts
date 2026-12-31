@@ -128,3 +128,24 @@ test("the hours are not known when the prepared rows start after the period", ()
     close();
   }
 });
+
+test("an earlier hours read does not use the generation-end tree", () => {
+  const { db, tie, work, close } = model();
+  try {
+    db.run("UPDATE generation SET end_at = ?, observed_at = ?", [to, to]);
+    db.run("INSERT INTO issue_tree_read VALUES (NULL, 'complete', NULL, ?, ?, ?)", [
+      to,
+      to,
+      generation,
+    ]);
+    db.run("INSERT INTO issue_tree_ancestors VALUES ('DEMO-1', 'DEMO-3')");
+    tie("DEMO-1", "root-session");
+    tie("DEMO-3", "child-session");
+    work("root-session", from + hour, 60_000);
+    work("child-session", from + hour, 120_000);
+    expect(readIssueHours(db, read, ["DEMO-1"], from, to - hour)?.get("DEMO-1")).toBe(60_000);
+    expect(readIssueHours(db, read, ["DEMO-1"], from, to)?.get("DEMO-1")).toBe(180_000);
+  } finally {
+    close();
+  }
+});

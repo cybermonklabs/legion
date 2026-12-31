@@ -52,6 +52,7 @@
     "packages/activity": {
       "name": "@legion/activity",
       "dependencies": {
+        "@legion/cipher-client": "workspace:*",
         "@legion/design": "workspace:*",
         "@tanstack/react-query": "^5",
         "@tanstack/react-table": "^8",

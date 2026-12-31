@@ -62,15 +62,15 @@ export function measured(timeByState: Record<string, number> | null) {
     : Object.values(timeByState).reduce((total, part) => total + part, 0);
 }
 
-export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
+export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: number | null) {
   const work = parts?.work ?? 0;
   if (timeIsUnknown(parts, partialWorkSessions, work)) return "Unknown";
-  const incomplete = partialWorkSessions > 0 || (parts?.unknown ?? 0) > 0;
+  const incomplete = (partialWorkSessions ?? 0) > 0 || (parts?.unknown ?? 0) > 0;
   return incomplete ? `${hours(work)} recorded` : hours(work);
 }
 
 /** The hours alone, for a table cell whose own coverage line already says the time is partial. */
-export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
+export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: number | null) {
   const work = parts?.work ?? 0;
   return timeIsUnknown(parts, partialWorkSessions, work) ? "Unknown" : cellHours(work);
 }
@@ -83,7 +83,7 @@ export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: num
 export function classifiedWaitingLabel({ timeByPart, partialWorkSessions }: Summary["totals"]) {
   const waiting = timeByPart?.waiting ?? 0;
   if (timeIsUnknown(timeByPart, partialWorkSessions, waiting)) return "Unknown";
-  const incomplete = partialWorkSessions > 0 || (timeByPart?.unknown ?? 0) > 0;
+  const incomplete = (partialWorkSessions ?? 0) > 0 || (timeByPart?.unknown ?? 0) > 0;
   return incomplete ? `${hours(waiting)} recorded` : hours(waiting);
 }
 
