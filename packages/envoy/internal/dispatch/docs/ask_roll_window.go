@@ -38,7 +38,7 @@ func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {
 			want, wanted := desired[name]
 			got, held := node.Attrs.Block[name]
 			if !wanted {
-				if held {
+				if held && (name != "state" || got != string(pmdoc.AskStateOpen)) {
 					delete(node.Attrs.Block, name)
 					changed = true
 				}
@@ -62,9 +62,6 @@ func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 	view := pmdoc.AskOf(node)
 	changed := view.ClearSelected()
 	changed = view.ClearAnswer() || changed
-	if state, _ := view.State(); state == pmdoc.AskStateOpen {
-		changed = view.ClearState() || changed
-	}
 	return changed
 }
 
@@ -119,7 +116,7 @@ func holdsAnswerWords(node *pmdoc.Node) bool {
 func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 	changed := false
 	for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
-		if _, held := node.Attrs.Block[name]; held {
+		if got, held := node.Attrs.Block[name]; held && (name != "state" || got != string(pmdoc.AskStateOpen)) {
 			delete(node.Attrs.Block, name)
 			changed = true
 		}
