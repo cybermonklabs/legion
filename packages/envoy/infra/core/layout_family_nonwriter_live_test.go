@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -39,17 +40,20 @@ var rigStaticIdentities = map[string][]string{
 }
 
 var calloutIdentities = map[string][]string{
-	natsgrant.KindListener:        {reviewed.IdentityListener},
-	natsgrant.KindWebhookListener: {reviewed.IdentityWebhookListener},
-	natsgrant.KindDispatch:        {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
-	natsgrant.KindEdgeListener:    {reviewed.IdentityEdgeListener},
-	natsgrant.KindDaemon:          {reviewed.IdentityDaemon},
+	natsgrant.KindListener:         {reviewed.IdentityListener},
+	natsgrant.KindWebhookListener:  {reviewed.IdentityWebhookListener},
+	natsgrant.KindDispatch:         {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
+	natsgrant.KindDispatchListener: {reviewed.IdentityDispatchListener},
+	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
+	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
 }
+
+var hostRefusedFamilies = []string{native.NoticePrefix + ">", contracts.LegionWakeSubject("*")}
 
 var listenerExposedFamilies = []string{"notifications.envoy.github_rate.>", bus.UnseenSessionSubject}
 
 func listenerFamily(identity string) bool {
-	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener
+	return identity == reviewed.IdentityListener || identity == reviewed.IdentityWebhookListener || identity == reviewed.IdentityDispatchListener
 }
 
 func requireListenerExposure(t *testing.T, family string, g clientsGrant, subject string) {
@@ -65,6 +69,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	switch kind {
 	case natsgrant.KindDispatch:
 		grant = natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
+	case natsgrant.KindDispatchListener:
+		grant = natsgrant.FamilyDeny(natsgrant.DispatchListener(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	case natsgrant.KindListener:
 		grant = natsgrant.FamilyDeny(natsgrant.Listener(rigListener, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	case natsgrant.KindWebhookListener:
@@ -103,6 +109,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.ConsumerDrill()
 	case natsgrant.KindCaptureRead:
 		grant = natsgrant.CaptureRead()
+	case natsgrant.KindRoleService:
+		grant = natsgrant.RoleService()
 	default:
 		t.Fatalf("the test builds no grant of the kind %s", kind)
 	}
@@ -189,11 +197,13 @@ func familyName(pattern string) string {
 // notifications.> allow, and its deny refuses it. The listener family's grants reach two such
 // families with no deny of them, the github_rate lane and the subject of a message to a session
 // that its writer may not see (listenerExposedFamilies), as they reach them with no layout; the
-// test holds that exposure to them rather than drives it. The other families that
-// cross from CLIENTS - the kept lane's expiry, role, for and cursor families, the takeover lane,
-// the notice lane, both exception families and a project's wake lane - need no row: Dispatch, the
-// listener and the webhook listener write each of them, the host's and the listener host's users
-// are the listener's, and no other grant in CLIENTS reaches them, since the session pattern's and a
+// test holds that exposure to them rather than drives it. The user a host's sessions share reaches
+// the notice lane and a project's wake lane through its allow, and its deny refuses it both
+// (hostRefusedFamilies). No other grant has a row for these two, nor for the other families that
+// cross from CLIENTS - the kept lane's expiry, role, for and cursor families, the takeover lane and
+// both exception families: Dispatch, the listener and the webhook listener write each of them, the
+// listener host's user is the listener's, as the host's is for the others, and no other grant in
+// CLIENTS reaches them, since the session pattern's and a
 // session's publish only reply inboxes and agent stream frames, the daemon's only its JetStream
 // calls and the github_rate lane it writes, the edge listener's only the lanes it writes, and
 // every other kind's only JetStream calls and its own inbox. A family a CLIENTS writer
@@ -212,7 +222,7 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 			sides, added := storeSides(t, natsLayout(t, step), bus.Stream)
 			r := startStepRig(t, step, nil, "", added...)
 			side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-			captures := append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")
+			captures := bus.StreamCapturableSubjects()
 			notifications := createIn(t, side.Conn, bus.Stream, captures...)
 			grants := clientsGrants(t, r, step)
 			conns := map[string]*rigClient{}
@@ -227,6 +237,9 @@ func TestANonWriterInCLIENTSIsRefusedByItsOwnGrant(t *testing.T) {
 				}
 				exposure := slices.Contains(listenerExposedFamilies, f.Pattern)
 				writes := func(g clientsGrant) bool {
+					if g.name == rigHost && slices.Contains(hostRefusedFamilies, f.Pattern) {
+						return false
+					}
 					return slices.ContainsFunc(g.identities, func(identity string) bool { return slices.Contains(f.Writers, identity) })
 				}
 				for _, g := range grants {

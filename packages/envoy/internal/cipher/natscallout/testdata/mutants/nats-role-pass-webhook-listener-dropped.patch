@@ -1,0 +1,15 @@
+# nats-role-pass-webhook-listener-dropped: a listener that receives webhooks is given no hand-over, so a setup whose only listener it is answers no role send.
+# package: ./internal/cipher/natscallout/
+# must fail: TestOnlyAnAllProjectListenerTakesAHandOver/as-answered/webhook-listener
+# must fail: TestAWebhookListenerTakesAHandOverAndStoresItsRoleMessage/as-answered
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -206,7 +206,7 @@
+ 	default:
+ 		return Permissions{}, fmt.Errorf("natsgrant: no listener signs in under an entry of kind %q", kind)
+ 	}
+-	if allProjects && (kind == KindListener || kind == KindWebhookListener) {
++	if allProjects && kind == KindListener {
+ 		pass = RolePassListener()
+ 	}
+ 	calls := entryRoleCalls(kind, machineID, allProjects, projects)

@@ -83,7 +83,7 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 	}
 	t.Cleanup(client.Close)
 	rig := newKnownSessionRigWith(t, client, url, deliveryOptions)
-	held := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
+	held := kvwatch.WithStreamProbeEvery(backgroundReadsHeld)
 	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.registry, "roleWatcher", "role claims", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, held)
@@ -269,6 +269,16 @@ func secondListenerBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{
 		Name:  "envoy-listener",
 		Flags: []string{"-ldflags", "-X main.storeRequestWaitBuild=" + processStoreRequestWait.String()},
+	})
+}
+
+func heldSessionWaitsListenerBinary(t *testing.T) string {
+	t.Helper()
+	wait := processStoreRequestWait.String()
+	return cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "envoy-listener",
+		Flags: []string{"-ldflags", "-X main.sessionAckWaitBuild=" + wait + " -X main.sessionPullStallBuild=" + wait +
+			" -X main.relayReceiptWaitBuild=" + wait + " -X main.storeRequestWaitBuild=" + wait},
 	})
 }
 
@@ -741,7 +751,10 @@ func TestASendRaisesTheWakeWhereTheEntryIsGoneAndNotForAProbeStoppedEntry(t *tes
 	storeSessionHeartbeat(t, rig.harness.client, pastHorizon, rig.harness.sessionClock.Now().Add(-(session.GoneHorizon + time.Minute)))
 	recordKnown(t, rig.known, session.KnownSession{SessionID: pastHorizon, Title: "a session past its horizon"})
 	horizonRecord := rig.record(t, pastHorizon)
-	horizonEntry := rig.entry(t, pastHorizon)
+	horizonEntry, err := rig.harness.sessions.Refresh(testwait.Context(t), pastHorizon)
+	if err != nil {
+		t.Fatalf("read the session entry of %s: %v", pastHorizon, err)
+	}
 	gone := rig.send(t, pastHorizon, nil)
 	gone.requireAnswer(t, "a send to an entry past the gone horizon with a record", sessionStateStopped, session.Gone)
 	if gone.LastSeen != horizonEntry.UpdatedAt {

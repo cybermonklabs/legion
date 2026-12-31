@@ -963,9 +963,7 @@ func TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits(t *testing.T) {
 			t.Errorf("the panel's read, %s: %v, want an answer", read.label, err)
 		}
 	}
-	if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	for i, read := range reads {
 		comment := "github-use-thirty-days-" + strconv.Itoa(i)
 		got := strings.Split(store.Query(t, telemetrytest.Admin, "SELECT read_bytes, query_duration_ms, exception_code FROM system.query_log "+

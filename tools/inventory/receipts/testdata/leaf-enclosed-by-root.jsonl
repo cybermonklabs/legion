@@ -1,0 +1,20 @@
+{"Time":"2026-12-31T17:08:34.06101763Z","Action":"start","Package":"command-line-arguments"}
+{"Time":"2026-12-31T17:08:34.090621574Z","Action":"run","Package":"command-line-arguments","Test":"TestGate"}
+{"Time":"2026-12-31T17:08:34.090741564Z","Action":"output","Package":"command-line-arguments","Test":"TestGate","Output":"=== RUN   TestGate\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.090794877Z","Action":"run","Package":"command-line-arguments","Test":"TestGate/group"}
+{"Time":"2026-12-31T17:08:34.090797001Z","Action":"output","Package":"command-line-arguments","Test":"TestGate/group","Output":"=== RUN   TestGate/group\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.090809465Z","Action":"run","Package":"command-line-arguments","Test":"TestGate/group/leaf"}
+{"Time":"2026-12-31T17:08:34.090811689Z","Action":"output","Package":"command-line-arguments","Test":"TestGate/group/leaf","Output":"=== RUN   TestGate/group/leaf\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.090818233Z","Action":"output","Package":"command-line-arguments","Test":"TestGate/group/leaf","Output":"--- PASS: TestGate/group/leaf (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.090821787Z","Action":"pass","Package":"command-line-arguments","Test":"TestGate/group/leaf","Elapsed":0}
+{"Time":"2026-12-31T17:08:34.090833477Z","Action":"output","Package":"command-line-arguments","Test":"TestGate/group","Output":"--- PASS: TestGate/group (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.090835757Z","Action":"pass","Package":"command-line-arguments","Test":"TestGate/group","Elapsed":0}
+{"Time":"2026-12-31T17:08:34.090838608Z","Action":"output","Package":"command-line-arguments","Test":"TestGate","Output":"--- PASS: TestGate (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.090840916Z","Action":"pass","Package":"command-line-arguments","Test":"TestGate","Elapsed":0}
+{"Time":"2026-12-31T17:08:34.09084306Z","Action":"run","Package":"command-line-arguments","Test":"TestLater"}
+{"Time":"2026-12-31T17:08:34.090844612Z","Action":"output","Package":"command-line-arguments","Test":"TestLater","Output":"=== RUN   TestLater\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.090847002Z","Action":"output","Package":"command-line-arguments","Test":"TestLater","Output":"--- FAIL: TestLater (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.09084915Z","Action":"fail","Package":"command-line-arguments","Test":"TestLater","Elapsed":0}
+{"Time":"2026-12-31T17:08:34.090851135Z","Action":"output","Package":"command-line-arguments","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.097832102Z","Action":"output","Package":"command-line-arguments","Output":"FAIL\tcommand-line-arguments\t0.036s\n","OutputType":"frame"}
+{"Time":"2026-12-31T17:08:34.09789175Z","Action":"fail","Package":"command-line-arguments","Elapsed":0.037}

@@ -124,6 +124,41 @@ function withParagraphs(doc: Y.Doc, count: number): void {
   );
 }
 
+test("ProofDocument builds its editor once its connection has the whole document, not while the document still arrives", async () => {
+  const fake = fakeDocumentRuntime();
+  let builds = 0;
+  const counted: CreateEditor = (root, options) => {
+    builds += 1;
+    return createEditor(root, options);
+  };
+  const { callbacks, connections, view } = renderProofDocument({
+    fake: { ...fake, runtime: { ...fake.runtime, createEditor: counted } },
+  });
+
+  try {
+    await waitFor(() => expect(connections).toHaveLength(1));
+    const arriving = connections[0];
+    if (arriving === undefined) throw new Error("the document opened no connection");
+    withParagraphs(arriving.doc, 3);
+    await act(async () => {
+      callbacks[0]?.onAdmission(false);
+      callbacks[0]?.onStatus("connected");
+      await settle();
+    });
+    const article = within(view.container).getByRole("article");
+    expect(builds, "the editors built before the whole document is there").toBe(0);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(0);
+
+    act(() => callbacks[0]?.onSynced());
+    await waitFor(() => expect(article.getAttribute(DOCUMENT_DRAWN_ATTRIBUTE)).toBe("true"));
+    expect(builds, "the editors built once it is there").toBe(1);
+    expect(article.querySelectorAll(".ProseMirror")).toHaveLength(1);
+    expect(article.textContent).toContain("Paragraph 2.");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("ProofDocument tears down an editor still building: the parent holds one editor, and the torn-down document takes no edit", async () => {
   const fake = fakeDocumentRuntime();
   const firstBatch = Promise.withResolvers<void>();
@@ -1534,7 +1569,7 @@ function runtimeWithBlocks(blockIds: readonly string[]): FakeDocumentRuntime {
 
 test("ProofDocument focuses the whole block a hash names short and replaces the address with it", async () => {
   const originalHash = window.location.hash;
-  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  window.history.replaceState({ idx: 3 }, "", `#b-${SHORT_BLOCK}`);
   const entries = window.history.length;
   const { editors, sync, view } = renderProofDocument({ fake: runtimeWithBlocks([WHOLE_BLOCK]) });
 
@@ -1543,6 +1578,7 @@ test("ProofDocument focuses the whole block a hash names short and replaces the 
     await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
     expect(window.location.hash).toBe(`#b-${WHOLE_BLOCK}`);
     expect(window.history.length).toBe(entries);
+    expect(window.history.state, "the router's own record of the entry").toEqual({ idx: 3 });
   } finally {
     window.history.replaceState(null, "", originalHash || "/");
     view.unmount();

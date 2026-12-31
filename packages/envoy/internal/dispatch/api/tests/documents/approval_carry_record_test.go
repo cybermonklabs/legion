@@ -19,6 +19,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func approvalMembers(t *testing.T, handler http.Handler, target string) map[string]json.RawMessage {
@@ -62,11 +63,11 @@ func requireRecordedCarry(t *testing.T, handler http.Handler, issueKey, artifact
 			t.Fatalf("%s holds carries_version %s, want %s", where, got, carries)
 		}
 	}
-	approval := approvalMembers(t, handler, "/api/v1/artifacts/"+artifactID)
+	approval := approvalMembers(t, handler, "/api/v2/artifacts/"+artifactID)
 	if string(approval["version"]) != strconv.Itoa(version) {
 		t.Fatalf("the approval names the review of version %s, want %d, the latest", approval["version"], version)
 	}
-	if got := apitest.CarriesVersionOf(t, "the approval of GET /api/v1/artifacts/{id}", approval); got != carries {
+	if got := apitest.CarriesVersionOf(t, "the approval of GET /api/v2/artifacts/{id}", approval); got != carries {
 		t.Fatalf("the approval of the review of version %d holds carries_version %s, want %s", version, got, carries)
 	}
 	payload := reviewEventPayload(t, handler, issueKey, artifactID, eventType, version)
@@ -106,7 +107,7 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	apitest.RequireReviewCarriedWith(t, handler, spec, 3, 1, apitest.RestoreSentence(1), nil)
 	requireRecordedCarry(t, handler, issue.Key, spec, 3, "artifact.approved", "person", "1")
 	cut := apitest.DatabaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
 
 	testserver.AgentEdit(t, handler, spec, 4, apitest.ReplaceOp("behind a flag.", "behind a flag and a canary."))
 	testserver.AgentEdit(t, handler, spec, 5, apitest.ReplaceOp("behind a flag and a canary.", "behind a flag."))
@@ -125,34 +126,32 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	apitest.ReviewDocument(t, handler, spec, "alice", "changes_requested", "Name the rollback path.")
 	requireRecordedCarry(t, handler, issue.Key, spec, 8, "artifact.changes_requested", "person", "null")
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/reviews", nil, "alice")
 	if listed.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
+		t.Fatalf("GET /api/v2/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	rows := apitest.DecodeBody[struct {
-		Rows []map[string]json.RawMessage `json:"rows"`
-	}](t, listed).Rows
+	rows := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, listed).Items
 	byVersion := make(map[string]map[string]json.RawMessage, len(rows))
 	for _, row := range rows {
 		byVersion[string(row["version"])] = row
 	}
 	wants := []struct{ version, carries string }{{"1", "null"}, {"3", "1"}, {"5", "1"}, {"6", "null"}, {"7", "null"}, {"8", "null"}}
 	if len(rows) != len(wants) || len(byVersion) != len(wants) {
-		t.Fatalf("GET /api/v1/me/reviews lists %d reviews of %d versions, want one of each of versions 1, 3, 5, 6, 7 and 8: %s", len(rows), len(byVersion), listed.Body.String())
+		t.Fatalf("GET /api/v2/me/reviews lists %d reviews of %d versions, want one of each of versions 1, 3, 5, 6, 7 and 8: %s", len(rows), len(byVersion), listed.Body.String())
 	}
 	for _, want := range wants {
 		row, present := byVersion[want.version]
 		if !present {
-			t.Fatalf("GET /api/v1/me/reviews lists no review of version %s: %s", want.version, listed.Body.String())
+			t.Fatalf("GET /api/v2/me/reviews lists no review of version %s: %s", want.version, listed.Body.String())
 		}
-		where := "the review of version " + want.version + " on GET /api/v1/me/reviews"
+		where := "the review of version " + want.version + " on GET /api/v2/me/reviews"
 		if got := apitest.CarriesVersionOf(t, where, row); got != want.carries {
 			t.Fatalf("%s holds carries_version %s, want %s", where, got, want.carries)
 		}
 	}
 
 	plan := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "plan.md", "# Plan\n\nOne.\n")
-	if recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+plan.Artifact.ID+"/plan-reviews",
+	if recorded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+plan.Artifact.ID+"/plan-reviews",
 		map[string]any{"actor": apitest.SessionActor(), "version": 1}); recorded.Code != http.StatusCreated {
 		t.Fatalf("record the plan review: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
@@ -229,7 +228,7 @@ func TestEveryApprovalShapeAnswersTheVersionItsApprovalCarries(t *testing.T) {
 						t.Fatalf("found %d ask.opened events for %s, want one", found, ask.ID)
 					}
 				case "upload":
-					uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+					uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 						"actor": apitest.SessionActor(), "name": "spec.md", "content": apitest.RestoreSpec + "\nA different requirement.\n",
 						"precondition": apitest.UploadBase(t, handler, spec),
 					})
@@ -312,6 +311,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 		delete(approval["approved"].(map[string]any), "carries_version")
 		return approval
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	insert := func(t *testing.T, id string, approval []byte) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `

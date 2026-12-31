@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -72,7 +73,7 @@ func NewPrivateDocumentRig(t *testing.T, serving TestServerOptions, options ...f
 func (rig *PrivateDocumentRig) Place(t *testing.T, project string) DocumentPlace {
 	t.Helper()
 	key := rig.Issue(t, project, "The documents of "+project, map[string]any{"spec": "# Spec\n\nThe spec of " + project + ".\n"})
-	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+key, nil, apitest.BrokerTestPerson)
+	issue := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+key, nil, apitest.BrokerTestPerson)
 	apitest.RequireTaken(t, "read "+key, issue, http.StatusOK)
 	spec := apitest.DispatchRequest(t, rig.Handler, http.MethodGet,
 		"/api/v1/artifacts/"+apitest.DecodeBody[struct {
@@ -91,9 +92,9 @@ func DocumentPathOf(route core.ApiRouteForTest) core.ProjectPathForTest {
 	switch of := api.DocumentRowOfForTest(route); {
 	case of == core.ProjectPathArtifactForTest:
 		return of
-	case api.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):
+	case access.HoldsSegmentsForTest(route.Pattern, "/issues/{key}/artifacts"):
 		return core.ProjectPathIssueForTest
-	case api.HoldsSegmentsForTest(route.Pattern, "/projects/{key}/artifacts"):
+	case access.HoldsSegmentsForTest(route.Pattern, "/projects/{key}/artifacts"):
 		return core.ProjectPathProjectForTest
 	default:
 		return of

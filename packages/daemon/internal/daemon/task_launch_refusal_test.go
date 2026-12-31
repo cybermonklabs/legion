@@ -176,7 +176,7 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 	p.dispatch = &pacedLaunchDispatch{snapshot: snapshot, refuse: func(report.Binding) error { return nil }}
 	p.w = &workflowRuntime{pool: p.st.Pool(), bootStore: p.st, records: record.NewStore(), dispatch: p.dispatch, dispatchProject: "LEGION",
 		projectID: p.project, outbox: &outbox{supervisor: p.sup}, log: slog.New(slog.NewJSONHandler(p.logs, nil)), issueReconcileWake: make(chan struct{}, 1)}
-	queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, read dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(p.w, p.dispatch, func(ctx context.Context, read dispatch.WorkflowSnapshot) error {
 		err := apply(ctx, p, read)
 		p.applied <- struct{}{}
 		return err
@@ -709,6 +709,38 @@ func TestAnImportedStartGetsItsTaskOnceItsLaunchRecordsItsSession(t *testing.T) 
 	worker := p.readyWorker()
 	p.deliverSettled()
 	p.told(worker)
+}
+
+func TestAPassLeavesATaskToItsWaitAfterAProviderError(t *testing.T) {
+	t.Parallel()
+	for _, resultFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the turn ends, then its result", true: "the result comes first"}[resultFirst], func(t *testing.T) {
+			t.Parallel()
+			p := newImportedStart(t)
+			p.deliverSettled()
+			worker := p.readyWorker()
+			p.deliverSettled()
+			p.told(worker)
+			machine := p.machine()
+			ends := []supervise.Event{
+				supervise.StreamTurnEnd{Claim: p.worker},
+				supervise.StreamPromptResult{Claim: p.worker, DeliveryID: p.queued.ID, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
+			}
+			if resultFirst {
+				slices.Reverse(ends)
+			}
+			for _, end := range ends {
+				if err := machine.Handle(p.ctx, end); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.deliverSettled()
+			machine.Wait()
+			if c, prompts := p.stored(), p.conn.Prompts(); len(prompts) != 1 || c.State != supervise.StateIdle || c.Pending == nil || c.Pending.ProviderErrorRetries != 1 {
+				t.Fatalf("the pass after the provider error sent %d prompts in all and left the claim %s holding %+v, want the one, and the task kept for its wait", len(prompts), c.State, c.Pending)
+			}
+		})
+	}
 }
 
 func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {

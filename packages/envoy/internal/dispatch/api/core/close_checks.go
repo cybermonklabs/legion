@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -234,7 +235,9 @@ type CloseCheckRead struct {
 	Edit         *CloseBasisEdit `json:"-" dispatch:"private"`
 	basisRefused bool
 	comparisons  closeCheckComparisons
-	Refusal      error `json:"-" dispatch:"private"`
+	Refusal      error        `json:"-" dispatch:"private"`
+	Schema       pmdoc.Schema `json:"-" dispatch:"private"`
+	Facts        *gitHubFacts `json:"-" dispatch:"private"`
 }
 
 type closeCheckComparisons struct {
@@ -251,6 +254,24 @@ func (s *Server) ReadCloseChecks(ctx context.Context, key string, edit *CloseBas
 func (s *Server) ReadProjectedCloseChecks(
 	ctx context.Context, key string, edit *CloseBasisEdit, readOnly bool, projection *IssueStateVerification,
 ) (*CloseCheckRead, error) {
+	facts, shared := ctx.Value(gitHubFactsKey{}).(*gitHubFacts)
+	if !shared {
+		facts = newGitHubFacts()
+		ctx = WithGitHubFacts(ctx, facts)
+	}
+	read, schema, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) (*CloseCheckRead, error) {
+		return s.readCloseChecksUnderSchema(ctx, key, edit, readOnly, projection)
+	})
+	if err != nil || read == nil {
+		return nil, err
+	}
+	read.Schema, read.Facts = schema, facts
+	return read, nil
+}
+
+func (s *Server) readCloseChecksUnderSchema(
+	ctx context.Context, key string, edit *CloseBasisEdit, readOnly bool, projection *IssueStateVerification,
+) (*CloseCheckRead, error) {
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
@@ -259,7 +280,7 @@ func (s *Server) ReadProjectedCloseChecks(
 	if err != nil || read == nil || read.basisRefused || read.inputs.artifact == "" {
 		return read, err
 	}
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	if projection == nil {
 		if approved := read.inputs.approvedVersion; approved != 0 {
 			projection = &IssueStateVerification{Artifact: read.inputs.artifact, Approved: approved}
@@ -356,10 +377,10 @@ func closeCheckComparisonsOf(reader *ComparisonReader, checks []displaymodel.Che
 		return closeCheckComparisons{}
 	}
 	read := closeCheckComparisons{
-		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.commits, containing: reader.containingMerges,
+		deploys: checkedDeployReads(checks, reader.deploys), commits: reader.usedCommits, containing: reader.containingMerges,
 	}
 	if !reader.readOnly {
-		read.defaults = reader.defaults
+		read.defaults = reader.usedDefaults
 	}
 	return read
 }
