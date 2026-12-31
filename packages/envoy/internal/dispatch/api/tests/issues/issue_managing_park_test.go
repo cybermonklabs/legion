@@ -5,12 +5,14 @@ package issues_test
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestManagingParentParkAndResume(t *testing.T) {
@@ -59,11 +61,30 @@ func requireManagingParkHistory(t *testing.T, rig *testserver.LegionStatusRig, p
 
 func TestManagingParentResumeRefusals(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	markedAt, current := started, "other"
+	phases := make(map[string]time.Duration)
+	leaves := 0
+	mark := func(next string) {
+		now := time.Now()
+		phases[current] += now.Sub(markedAt)
+		markedAt, current = now, next
+	}
+	testcleanup.Add(t, func() {
+		mark("other")
+		t.Logf("phase wall time leaves=%d rig=%s parent=%s roles=%s child=%s scenario=%s snapshots=%s refusal=%s rig_cleanup=%s other=%s total=%s",
+			leaves, phases["rig"], phases["parent"], phases["roles"], phases["child"], phases["scenario"], phases["snapshots"], phases["refusal"],
+			phases["rig cleanup"], phases["other"], markedAt.Sub(started))
+	})
 	for _, project := range testserver.ManagementProjects {
 		t.Run(project.Name, func(t *testing.T) {
+			testcleanup.Add(t, func() { mark("other") })
+			mark("rig")
 			rig := testserver.ProvenSessionsRigOn(t, project.Serving)
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 			controller := rig.ProvenSession(t, apitest.ChildStatusController)
+			testcleanup.Add(t, func() { mark("rig cleanup") })
+			mark("other")
 			const successor = "ses-r35-successor"
 			for _, version := range []string{"v1", "v2"} {
 				t.Run(version, func(t *testing.T) {
@@ -81,9 +102,15 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 						{"later move to icebox while parked", "a person stopped"},
 					} {
 						t.Run(scenario.name, func(t *testing.T) {
+							defer mark("other")
+							leaves++
+							mark("parent")
 							parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
+							mark("roles")
 							rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
+							mark("child")
 							child := rig.Issue(t, nil, parent, "in_progress")
+							mark("scenario")
 							caller := architect
 							switch scenario.name {
 							case "person stop":
@@ -123,8 +150,11 @@ func TestManagingParentResumeRefusals(t *testing.T) {
 									testserver.SetChildStatusAsPerson(t, rig, child, "icebox")
 								}
 							}
+							mark("snapshots")
 							before := childStatusSnapshotOf(t, rig, child)
+							mark("refusal")
 							requireChildStatusRefusal(t, patch.Write(t, rig, caller, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", scenario.reason)
+							mark("snapshots")
 							requireChildStatusUnchanged(t, rig, before, child)
 						})
 					}
