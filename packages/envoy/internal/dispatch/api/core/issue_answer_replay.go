@@ -149,7 +149,7 @@ func ProjectKeptIssueKeys(ctx context.Context, q store.Queryer, named string, st
 }
 
 // projectKeptRefusal takes the reason of a kept refusal, and every other member beside its code, from a caller who
-// doesn't see what they name. A 404 keeps its words: they name only what the request itself named.
+// doesn't see what they name. A 404 and UNKNOWN_CHECK keep their words: they name only what the request itself named.
 func (s *Server) projectKeptRefusal(r *http.Request, status int, body []byte) ([]byte, error) {
 	ctx := r.Context()
 	route, mounted := MountedRoute(ctx)
@@ -158,18 +158,21 @@ func (s *Server) projectKeptRefusal(r *http.Request, status int, body []byte) ([
 		answersIssue(route.Shape) || refusesOverIssues(route.Shape, status) {
 		return body, nil
 	}
-	hidden, err := s.KeptRefusalNamesHidden(r, body)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
-	} else if !hidden {
-		return body, nil
-	}
 	var refusal struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
 	}
 	if err := json.Unmarshal(body, &refusal); err != nil {
 		return nil, fmt.Errorf("decode a kept refusal: %w", err)
+	}
+	if refusal.Code == apicode.UnknownCheck.Name() {
+		return body, nil
+	}
+	hidden, err := s.keptRefusalNamesHidden(r, body)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit the reason of a kept refusal whose reader is unverified", "route", RouteName(ctx), "error", err)
+	} else if !hidden {
+		return body, nil
 	}
 	refusal.Error = keptRefusalText
 	return json.Marshal(refusal)
@@ -180,9 +183,9 @@ var (
 	uuidInText       = regexp.MustCompile(`(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b`)
 )
 
-// KeptRefusalNamesHidden is whether a kept refusal names an issue or a project that the request's caller doesn't see,
+// keptRefusalNamesHidden is whether a kept refusal names an issue or a project that the request's caller doesn't see,
 // or an item by an id that isn't the path's own: its words don't say where that item stands.
-func (s *Server) KeptRefusalNamesHidden(r *http.Request, body []byte) (bool, error) {
+func (s *Server) keptRefusalNamesHidden(r *http.Request, body []byte) (bool, error) {
 	var members map[string]any
 	if err := json.Unmarshal(body, &members); err != nil {
 		return false, fmt.Errorf("decode the members of a kept refusal: %w", err)

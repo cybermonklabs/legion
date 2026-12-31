@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func openChildOfAHiddenParent(t *testing.T) (rig *testserver.BrokerTokenRig, parent, child string) {
@@ -95,37 +96,55 @@ func TestAKeptRefusalOfAResultNamesNoHiddenParent(t *testing.T) {
 	}
 }
 
-func TestAKeptRefusalOfAResultKeepsItsCodeAlone(t *testing.T) {
+func TestAKeptRefusalOfAResultTellsNoCheckOfAHiddenParent(t *testing.T) {
 	t.Parallel()
 	rig, parent, child := openChildOfAHiddenParent(t)
 	person, other := personAtSignIn(rig.Handler), agentOfThePerson(t, rig, "an agent with a token for another project", repeatsOpen)
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
-	noImage := map[string]any{"screenshots": []string{"dispatch://" + child + "/artifact/no-such-image"}}
+	ofParent := func(block string, pin int) string {
+		reference, ok := text.FormatBlockRef(text.Ref{Kind: "block", IssueKey: parent, ID: "verification.md", Block: block, Pin: pin})
+		if !ok {
+			t.Fatalf("no reference names %s of %s", block, parent)
+		}
+		return reference
+	}
+	carry := map[string]any{"check": "k1", "commit": apitest.HeadCommit, "carried_from": strings.Repeat("2", 40), "reason": "Nothing that the check reads changed."}
 	for _, refusal := range []struct {
-		path        string
-		body        map[string]any
-		code        string
-		namesParent bool
+		name, path string
+		body       map[string]any
+		code       string
+		told       bool
 	}{
-		{"/api/v1/issues/" + child + "/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, noImage), "RESULT_INPUT", true},
-		{"/api/v2/issues/" + child + "/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, noImage), "RESULT_INPUT", true},
-		{"/api/v2/issues/" + child + "/result-carries", map[string]any{"check": "k1", "commit": apitest.HeadCommit,
-			"carried_from": strings.Repeat("2", 40), "reason": "Nothing that the check reads changed."}, "CARRY_SOURCE_NOT_IN_PULL_REQUEST", true},
-		{"/api/v2/issues/" + child + "/results", apitest.ResultBody("k9", "pass", apitest.HeadCommit, nil), "UNKNOWN_CHECK", false},
+		{"a screenshot that isn't there, on v1", "/api/v1/issues/" + child + "/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit,
+			map[string]any{"screenshots": []string{"dispatch://" + child + "/artifact/no-such-image"}}), "RESULT_INPUT", false},
+		{"a pass without its control", "/api/v2/issues/" + child + "/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit,
+			map[string]any{"negative_control": ""}), "NEGATIVE_CONTROL_REQUIRED", false},
+		{"its dry run", "/api/v2/issues/" + child + "/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit,
+			map[string]any{"negative_control": ""}), "NEGATIVE_CONTROL_REQUIRED", false},
+		{"a carry from an unknown head", "/api/v2/issues/" + child + "/result-carries", carry, "CARRY_SOURCE_NOT_IN_PULL_REQUEST", false},
+		{"a version that the parent's document doesn't have", "/api/v2/issues/" + child + "/results",
+			apitest.ResultBody(ofParent("k1", 99), "pass", apitest.HeadCommit, nil), "UNKNOWN_CHECK", false},
+		{"a check that nobody has", "/api/v2/issues/" + child + "/results", apitest.ResultBody("k9", "pass", apitest.HeadCommit, nil), "UNKNOWN_CHECK", true},
+		{"a check that the parent named in the request doesn't have", "/api/v2/issues/" + child + "/results",
+			apitest.ResultBody(ofParent("k9", 0), "pass", apitest.HeadCommit, nil), "UNKNOWN_CHECK", true},
 	} {
-		key := uuid.NewString()
-		refused := person.send(t, refusal.path, refusal.body, key)
-		if code, _ := testserver.RefusalOf(t, refused); refused.Code < http.StatusBadRequest || code != refusal.code || strings.Contains(refused.Body.String(), parent) != refusal.namesParent {
-			t.Fatalf("%s: %d %s, want %s, naming the parent: %t", refusal.path, refused.Code, refused.Body.String(), refusal.code, refusal.namesParent)
-		}
-		if again := person.send(t, refusal.path, refusal.body, key); !isKeptAnswer(again, refused.Code) || again.Body.String() != refused.Body.String() {
-			t.Errorf("%s: the person, who sees the parent, repeats: %d %s, want the kept refusal %s", refusal.path, again.Code, again.Body.String(), refused.Body.String())
-		}
-		again := other.send(t, refusal.path, refusal.body, key)
-		whole := again.Body.String() == refused.Body.String()
-		if code, _ := testserver.RefusalOf(t, again); !isKeptAnswer(again, refused.Code) || code != refusal.code || whole == refusal.namesParent || strings.Contains(again.Body.String(), repeatsHidden) {
-			t.Errorf("%s: %s repeats: %d %s, want the kept %s, whole: %t", refusal.path, other.name, again.Code, again.Body.String(), refusal.code, !refusal.namesParent)
-		}
+		t.Run(refusal.name, func(t *testing.T) {
+			key := uuid.NewString()
+			refused := person.send(t, refusal.path, refusal.body, key)
+			if code, _ := testserver.RefusalOf(t, refused); refused.Code < http.StatusBadRequest || code != refusal.code {
+				t.Fatalf("%d %s, want %s", refused.Code, refused.Body.String(), refusal.code)
+			}
+			if again := person.send(t, refusal.path, refusal.body, key); !isKeptAnswer(again, refused.Code) || again.Body.String() != refused.Body.String() {
+				t.Errorf("the person, who sees the parent, repeats: %d %s, want the kept refusal %s", again.Code, again.Body.String(), refused.Body.String())
+			}
+			if !refusal.told {
+				requireWithheld(t, other, refusal.path, refusal.body, key)
+				return
+			}
+			if again := other.send(t, refusal.path, refusal.body, key); !isKeptAnswer(again, refused.Code) || again.Body.String() != refused.Body.String() {
+				t.Errorf("%s repeats: %d %s, want the kept refusal %s", other.name, again.Code, again.Body.String(), refused.Body.String())
+			}
+		})
 	}
 }
 

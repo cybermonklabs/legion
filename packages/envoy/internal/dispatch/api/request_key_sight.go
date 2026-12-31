@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -26,20 +27,24 @@ const (
 	keptNoProject
 	keptBroadcast
 	keptCheck
+	keptDryRun
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
 // and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
 // member reads. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
-// the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue.
+// the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue,
+// and keptDryRun is the dry run, which names none.
 var keptAnswers = map[string]keptAnswer{
 	"POST /issues":         keptIssue,
 	"POST /projects":       keptProject,
 	"POST /going-requests": keptQuestion,
 
-	"POST /issues/{key}/results":        keptCheck,
-	"POST /issues/{key}/result-carries": keptCheck,
+	"POST /issues/{key}/results":                keptCheck,
+	"POST /issues/{key}/results/dry-run":        keptDryRun,
+	"POST /issues/{key}/result-carries":         keptCheck,
+	"POST /issues/{key}/result-carries/dry-run": keptDryRun,
 
 	"POST /agents/{session_id}/interrupts":     keptNoProject,
 	"POST /agents/{session_id}/messages":       keptNoProject,
@@ -127,9 +132,9 @@ func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.A
 	var err error
 	switch {
 	case route.JudgesStoredSuccess(held):
-	case sightReadsPathRow(mounted.Sight) && refused:
-		err = s.refuseTellingCode(r, held)
-	case sightReadsPathRow(mounted.Sight) && names == keptUnstated:
+	case refused && (names == keptCheck || names == keptDryRun):
+		err = s.refuseResultOfHiddenCheck(r)
+	case sightReadsPathRow(mounted.Sight) && (refused || names == keptUnstated || names == keptDryRun):
 	default:
 		err = s.refuseKept(r, names, held)
 	}
@@ -225,20 +230,42 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 	return nil
 }
 
-// A kept refusal keeps its code. CHECK_AMBIGUOUS alone tells that the check stands on the
-// issue's parent too: whoever doesn't see the parent has one such check, and a fresh result of it is taken.
-func (s *server) refuseTellingCode(r *http.Request, held core.HeldRequestKey) error {
-	var refusal struct {
-		Code string `json:"code"`
-	}
-	if !core.ViewerHidesRows(r.Context()) || json.Unmarshal(held.Response, &refusal) != nil || refusal.Code != apicode.CheckAmbiguous.Name() {
+// The code of a refused result tells what kind of check the request named. Whoever doesn't see the issue on which that
+// check stands finds another one by the same name, or none.
+func (s *server) refuseResultOfHiddenCheck(r *http.Request) error {
+	ctx := r.Context()
+	if !core.ViewerHidesRows(ctx) {
 		return nil
 	}
-	hidden, err := s.KeptRefusalNamesHidden(r, held.Response)
-	if hidden {
+	if prepared := preparedKeyedRequestOf(r); prepared == nil || prepared.handler == nil {
 		return errKeptUnjudged
 	}
-	return err
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return fmt.Errorf("read which check a repeated result names: %w", err)
+	}
+	var input struct {
+		Check string `json:"check"`
+	}
+	if json.Unmarshal(body, &input) != nil || input.Check == "" {
+		return nil
+	}
+	project, _, err := s.CallerProject(r)
+	if err != nil {
+		return err
+	}
+	seen, seenErr := s.resolveCheckRows(ctx, s.Deps.Store.Pool, r.PathValue("key"), project, input.Check)
+	stands, standsErr := s.resolveCheckRows(core.WithHeldViewer(ctx, *model.ServerViewer), s.Deps.Store.Pool, r.PathValue("key"), "", input.Check)
+	for _, err := range []error{seenErr, standsErr} {
+		if refusal := (*apicode.Refused)(nil); err != nil && !errors.As(err, &refusal) {
+			return err
+		}
+	}
+	if seenErr == nil && standsErr == nil && seen.checkBlockRef == stands.checkBlockRef ||
+		seenErr != nil && standsErr != nil && seenErr.Error() == standsErr.Error() {
+		return nil
+	}
+	return errKeptUnjudged
 }
 
 // Nobody can tell from a kept refusal which of the sessions that it names by title its caller still sees. A refusal wrote

@@ -29,8 +29,8 @@ It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new ke
 Any other kept refusal of a write whose path names an item comes back whole to a caller who sees each issue and project that it names.
 Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
 A reason that names another item by its id alone goes too, because the id doesn't say in which project that item stands.
-A `404` keeps its reason, because it names only what the request itself named.
-`CHECK_AMBIGUOUS` answers `ANSWER_NOT_KEPT` instead, because the code alone tells that the issue's parent has the check too.
+A `404` and `UNKNOWN_CHECK` keep their reason, because it names only what the request itself named.
+A refused result answers `ANSWER_NOT_KEPT` where the check that it names stands on an issue that this caller does not see, because the code alone tells that there is such a check.
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
