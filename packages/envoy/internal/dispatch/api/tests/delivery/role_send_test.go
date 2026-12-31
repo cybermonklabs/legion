@@ -13,7 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -513,8 +513,8 @@ func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.Di
 			request.Role != servedRole || request.ConnectedOnly || !slices.Equal(request.Projects, []string{"TEST"}) {
 			t.Errorf("try %d was %+v, want the post %+v to the role %s alone", index+1, request, post, servedRole)
 		}
-		if kind := bus.ClassifyKeptCopy(envelope); kind != bus.KeptCopyDispatchDelivery {
-			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, bus.KeptCopyDispatchDelivery)
+		if kind := envoybustest.ClassifyKeptCopy(envelope); kind != envoybustest.KeptCopyDispatchDelivery {
+			t.Errorf("a copy of try %d that is kept is of kind %d, want %d: its end is told to Dispatch by that kind", index+1, kind, envoybustest.KeptCopyDispatchDelivery)
 		}
 	}
 	if first := requests[0].Envelope.EventID; first == "" || first == requests[1].Envelope.EventID {
@@ -549,7 +549,7 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 					if row.crash {
 						rig.sender.tell(delivered, delivered)
 						ctx, die := context.WithCancel(t.Context())
-						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{OnAnswered: die})
+						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{FenceHooks: model.FenceHooks{OnAnswered: die}})
 						if err == nil {
 							t.Fatal("the relay recorded an answer after its process was gone")
 						}

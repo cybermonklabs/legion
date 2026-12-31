@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"encoding/json"
-	"regexp"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -12,8 +11,6 @@ import (
 )
 
 const goingRowRefusedWords = "Dispatch refused this change."
-
-var goingWordsKey = regexp.MustCompile(text.IssueKeyShape)
 
 func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) error {
 	landings, err := goingplan.Landings(ctx, b.Q, plan.Run)
@@ -56,7 +53,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			told.Message = goingRowRefusedWords
 		}
 		reasons[landing.Row] = told.Message
-		for _, key := range goingWordsKey.FindAllString(told.Message, -1) {
+		for _, key := range issueKeyInText.FindAllString(told.Message, -1) {
 			name(key)
 		}
 	}
@@ -67,7 +64,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	for i := range plan.Rows {
 		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
 			plan.Rows[i].Reason = reason
-			for _, key := range goingWordsKey.FindAllString(reason, -1) {
+			for _, key := range issueKeyInText.FindAllString(reason, -1) {
 				if _, visible := plan.Titles[key]; !visible {
 					plan.Rows[i].Reason = goingRowRefusedWords
 				}

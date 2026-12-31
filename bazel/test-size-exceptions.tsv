@@ -35,8 +35,6 @@
 //packages/daemon/internal/answer:answer_test_shard_2	medium	moderate	-
 //packages/daemon/internal/answerloop:answerloop_test	medium	moderate	-
 //packages/daemon/internal/api:api_test	medium	moderate	300
-//packages/daemon/internal/api:api_test_shard_10	medium	moderate	300
-//packages/daemon/internal/api:api_test_shard_11	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_2	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_3	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_4	medium	moderate	300
@@ -551,7 +549,7 @@
 //packages/envoy/cmd/dispatch:dispatch_alone_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_autovacuum_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	medium	moderate	120
-//packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test	medium	moderate	120
+//packages/envoy/cmd/dispatch:dispatch_issue_list_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
 //packages/envoy/cmd/dispatch:dispatch_memory_history_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_memory_test	medium	moderate	300
 //packages/envoy/cmd/dispatch:dispatch_memory_write_limits_test	medium	moderate	120
@@ -684,6 +682,7 @@
 //packages/envoy/internal/dispatch/api/tests/issues:alone_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_alone_test
 //packages/envoy/internal/dispatch/api/tests/issues:cut_bounds_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_cut_bounds_test
 //packages/envoy/internal/dispatch/api/tests/issues:dispatch_cli_test	small	moderate	60	//packages/envoy/internal/dispatch/api:api_dispatch_cli_test
+//packages/envoy/internal/dispatch/api/tests/issues:issue_list_scale_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/issues:norace_test
 //packages/envoy/internal/dispatch/api/tests/issues:issue_list_stream_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_issue_list_stream_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_18
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_19
@@ -692,7 +691,6 @@
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_5	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:no_database_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_6	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/rest:no_database_test
 //packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_7	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/conversations:no_database_test
-//packages/envoy/internal/dispatch/api/tests/issues:norace_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_norace_test
 //packages/envoy/internal/dispatch/api/tests/legion:board_telemetry_containers_test	medium	moderate	150	//packages/envoy/internal/dispatch/api:api_board_telemetry_containers_test
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_21
 //packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_22
@@ -717,6 +715,8 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_30
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/search:no_database_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_12
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_5	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_10
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_6	medium	moderate	300	//packages/daemon/internal/api:api_test_shard_11
 //packages/envoy/internal/dispatch/architecture/notes:notes_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_alone_test	medium	long	600
 //packages/envoy/internal/dispatch/architecture:architecture_test	medium	moderate	-
@@ -853,7 +853,6 @@
 //packages/envoy/internal/dispatch/mergebot/cleangroups:cleangroups_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot/mergebotgithub:mergebotgithub_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	medium	moderate	-
-//packages/envoy/internal/dispatch/mergebot/runner:runner_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	medium	short	-
@@ -947,7 +946,6 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_11_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_13_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_14_test	medium	moderate	300
-//packages/envoy/internal/dispatch/telemetry:telemetry_containers_2_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_3_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_49_test	medium	moderate	300
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_50_test	medium	moderate	150
@@ -1019,33 +1017,12 @@
 //packages/envoy/loadtest:loadtest_replay_archive_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_restart_test	medium	moderate	-
 //packages/envoy/loadtest:vm_test	small	short	60
-//packages/envoy/modelreplay/deliverypromise:deliverypromise_test	medium	moderate	-
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_direct	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_notifications_restore_topic	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_direct	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_fanout_restore_topic	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_kept	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k0	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k1	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_kept_k2_up	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_registered_copy_lost	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_direct_older_unregistered	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_kept	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k0	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_kept_k1_up	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restart_restore_topic_older_copy_lost	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_fanout	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_registered	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_direct_unregistered	medium	moderate	300
-//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise_restore_streams_topic	medium	moderate	300
 //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch	medium	eternal	1500
 //packages/envoy/natscred:natscred_test	medium	moderate	300
 //packages/envoy/positions:positions_test	medium	moderate	-
 //packages/envoy/presence:presence_test	medium	moderate	-
 //packages/envoy/scripts:e2e_local	medium	moderate	-
 //packages/envoy/scripts:e2e_refill	small	short	-
-//packages/envoy/scripts:forced_order_intake_test	small	short	-
 //packages/envoy/scripts:forced_order_linked_test	small	short	-
 //packages/envoy/scripts:forced_order_v2_10_29_test	small	short	-
 //packages/envoy/testopen:testopen_test	medium	moderate	-
@@ -1058,6 +1035,7 @@
 //scripts:composed_workflows_test	medium	moderate	280
 //scripts:nats_callout_sessions_test	medium	moderate	120
 //scripts:stage1_skeleton_test	medium	moderate	-
+//tests/models:way_a_tlc_mains_compile_open_both	medium	moderate	180	//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
 //tools/go-import-skeleton:go-import-skeleton_test	medium	moderate	-
 //tools/instruction-analysis:ledger_unittest_test	medium	moderate	-
 //tools/models/internal/runner:runner_buildgo_test	medium	moderate	180

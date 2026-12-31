@@ -29,6 +29,7 @@ import {
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
 import { isTargetedPost } from "../../../packages/pi-shared/src/dispatch-user-turn";
+import { pickDeliveryMode } from "./delivery-mode";
 import { dispatchJsonLogLine, wholeNumber } from "./dispatch-log-line";
 import {
   ClaudeHost,
@@ -519,7 +520,7 @@ function bashStarts(rig: LiveStopRig, host: Host): number {
 }
 
 async function send(page: Page, body: string): Promise<void> {
-  await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+  await pickDeliveryMode(page, "steer");
   const composer = page.getByTestId("agent-composer");
   await composer.locator("textarea").fill(body);
   await composer.getByRole("button", { exact: true, name: "Send" }).click();
@@ -1151,7 +1152,7 @@ async function whoMayStop(proof: Proof): Promise<void> {
     proof.interrupts.length === from + 1 && proof.interrupts[from]?.turn === turn.id,
     "the subscriber did not see exactly Bob's interrupt after the refusals"
   );
-  const mint = await fetch(`${proof.rig.dispatchUrl}/api/v1/me/agent-tokens`, {
+  const mint = await fetch(`${proof.rig.dispatchUrl}/api/v2/me/agent-tokens`, {
     body: JSON.stringify({ name: "Live Stop person fixture" }),
     headers: { ...alice, "Content-Type": "application/json" },
     method: "POST",
