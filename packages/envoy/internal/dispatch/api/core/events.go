@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -111,7 +112,7 @@ func (options EventListOptions) excludeTypesCondition(arguments ...any) (string,
 	return fmt.Sprintf(" and not (e.type = any($%d))", len(arguments)), arguments
 }
 
-var childEventIssueKeyPattern = "^(" + strings.TrimSuffix(strings.TrimPrefix(contracts.ProjectKeyPattern, "^"), "$") + ")-[0-9]+$"
+var childEventIssueKeyPattern = "^(" + keyshape.ProjectKeyShape + ")-" + keyshape.IssueNumberShape + "$"
 
 func ChildEventVisibility(ctx context.Context, arguments []any) (string, []any) {
 	viewer, held := ViewerFrom(ctx)

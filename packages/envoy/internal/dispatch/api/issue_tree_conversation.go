@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -52,6 +53,9 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	}
 	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, key)
 	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	if err := addFailedMentions(ctx, tx, page.Nodes); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
@@ -106,6 +110,54 @@ func conversationProjection(ctx context.Context) issuetree.ConversationProjectio
 		}
 		return text
 	}
+}
+
+const newestFailedMentionsSQL = `
+	select * from (
+		select distinct on (comment_id, target) ` + inboxsql.CommentDeliveryColumns + `
+		from comment_deliveries
+		where comment_id = any($1::uuid[])
+		order by comment_id, target, attempt desc
+	) newest
+	where state = '` + model.DeliveryStateFailed + `'
+	order by comment_id, target`
+
+func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.IssueTreeNode) error {
+	var comments []string
+	for _, node := range nodes {
+		if node.Kind == graphstore.KindComment && node.DeletedAt == nil {
+			comments = append(comments, node.ID)
+		}
+	}
+	if len(comments) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, newestFailedMentionsSQL, comments)
+	if err != nil {
+		return err
+	}
+	failed := map[string][]model.CommentDelivery{}
+	for rows.Next() {
+		attempt, err := core.ScanCommentDelivery(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var timed []core.FailedAttempt
+	for index := range nodes {
+		node := &nodes[index]
+		if attempts, held := failed[node.ID]; held && node.Kind == graphstore.KindComment {
+			node.FailedDeliveries = attempts
+			timed = core.AppendFailedCommentAttempts(timed, node.FailedDeliveries)
+		}
+	}
+	return core.LoadCommentAttemptTimes(ctx, tx, timed)
 }
 
 var conversationSettle = []byte(`{"ops":[{"op":"` + conversationnodes.OpSettle + `"}]}`)

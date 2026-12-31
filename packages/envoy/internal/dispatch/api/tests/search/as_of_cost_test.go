@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -47,6 +48,7 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
+	facts.LetRowsDiffer(t, database.Pool)
 	if err := storetest.RunScript(ctx, database.Pool, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}

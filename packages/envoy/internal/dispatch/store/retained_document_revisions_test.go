@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,6 +51,7 @@ func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) 
 
 func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000008"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
@@ -102,6 +104,7 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 // that.
 func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const author = `{"kind":"user","id":"carol"}`
 	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('SEEDA-7', 'SEEDA', 7, 'A deleted issue', '00000000000000000007', $1)`, author)

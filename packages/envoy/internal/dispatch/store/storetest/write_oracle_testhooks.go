@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +37,9 @@ type writeOracle struct {
 // UnderWriteOracle runs the tests of a package under the write oracle, unless
 // DISPATCH_TEST_WRITE_ORACLE is off, and answers their exit code, or 1 where the oracle found a
 // miss. Main and Run do this; a TestMain that calls neither calls it itself. A build without
-// testhooks has no oracle.
+// testhooks has no oracle. A transaction that calls a function of by_hand, the schema of
+// facts.HandWrittenRows, counts as recorded: no migration makes those functions, so the list of
+// writing functions does not hold them.
 func UnderWriteOracle(run func() int) int {
 	if os.Getenv("DISPATCH_TEST_WRITE_ORACLE") == "off" {
 		return run()
@@ -56,7 +59,7 @@ func (o *writeOracle) check(ctx context.Context, conn *pgx.Conn, recorded bool, 
 		return nil
 	}
 	var tables []string
-	if !recorded {
+	if !recorded && !slices.ContainsFunc(statements, callsByHand) {
 		results, err := pg.Exec(ctx, tablesWritten).ReadAll()
 		if pg.IsClosed() {
 			return err
@@ -83,6 +86,10 @@ func (o *writeOracle) check(ctx context.Context, conn *pgx.Conn, recorded bool, 
 		fmt.Fprintf(o.out, "  %v %q\n", statement.Class, statement.SQL)
 	}
 	return nil
+}
+
+func callsByHand(statement store.RecordedStatement) bool {
+	return strings.Contains(statement.SQL, "by_hand.")
 }
 
 func (o *writeOracle) exitCode(tests int) int {
