@@ -31,6 +31,10 @@ func TestAWindowsReadAnswersWhatItsTwoReadsAnswer(t *testing.T) {
 			t.Run(fmt.Sprintf("seeds %d to %d", first, last), func(t *testing.T) {
 				t.Parallel()
 				pool, ctx := deliveryTestPool(t)
+				if _, err := pool.Exec(ctx, `alter table delivery_pull_requests disable trigger delivery_pull_requests_item_claims_insert,
+					disable trigger delivery_pull_requests_item_claims_update, disable trigger delivery_pull_requests_item_claims_delete`); err != nil {
+					t.Fatalf("store the seeds' pull requests without their claims, which no window reads: %v", err)
+				}
 				for seed := first; seed <= last; seed++ {
 					counts := checkWindowReadsOverAHistory(t, ctx, pool, seed)
 					windows.Add(counts.windows)
