@@ -333,21 +333,16 @@ fn has_known(record: &Record, before: &[NoteNo]) -> bool {
 /// that holds, also by an older result where a file was set back. The second one serves it where an answer of the plug-in was.
 const PICKS: usize = 2;
 
-/// What speaks against the picked results of a unit.
-#[derive(Default)]
-struct Against {
-    /// The questions to which such a result has another answer than was found in its turn, with that answer. A result that has
-    /// another one there too is not picked.
-    now: HashMap<QuestionNo, Answer>,
-    /// One failed for something that is no answer of it, so no other one is picked.
-    is_all: bool,
-}
+/// What speaks against the picked results of a unit: the questions to which such a result has another answer than was found in
+/// its turn, with that answer. A result that has another one there too is not picked.
+type Against = HashMap<QuestionNo, Answer>;
 
 /// What [`Engine::decide`] finds.
 enum Decided {
     /// The verdict, with the record that holds.
     Is(Verdict, Option<Rc<Record>>),
-    /// The picked record ([`Candidate::only`]) does not hold, and by which of its answers, where it is one.
+    /// The picked record ([`Candidate::only`]) does not hold, and by which of its answers. Where it is none of them, all records
+    /// of the unit are compared in the same turn.
     PickedFails(Option<NoteNo>),
 }
 
@@ -2299,8 +2294,20 @@ impl<'a> Engine<'a> {
                 None => Vec::new(),
             };
             self.add_older(units, &mut candidates, &withdrawn, &tried, against.as_deref())?;
-            let looks = self.look(&candidates)?;
-            let decided: Vec<_> = candidates.iter().map(|candidate| self.decide(candidate, &looks)).collect();
+            let mut looks = self.look(&candidates)?;
+            let mut decided: Vec<_> = candidates.iter().map(|one| self.decide(one, &looks)).collect();
+            // A picked result that fails for no answer of it, as for what it saw in part, says nothing about the next one. So all
+            // results of its unit count, and by these looks: another turn would look at each of their files anew.
+            let fails = |(_, one): &(usize, &Decided)| matches!(one, Decided::PickedFails(None));
+            let again: Vec<usize> = decided.iter().enumerate().filter(fails).map(|(no, _)| no).collect();
+            if !again.is_empty() {
+                again.iter().for_each(|no| candidates[*no].only = None);
+                self.add_older(units, &mut candidates, &withdrawn, &[], None)?;
+                looks = self.look(&candidates)?;
+                for no in again {
+                    decided[no] = self.decide(&candidates[no], &looks);
+                }
+            }
             let changed = {
                 let (today, from) = self.sources();
                 today.changed(&from)
@@ -2325,7 +2332,7 @@ impl<'a> Engine<'a> {
                 let (mut verdict, mut record) = match decided {
                     Decided::Is(verdict, record) => (verdict, record),
                     Decided::PickedFails(why) => {
-                        if let Some(all) = against.as_deref_mut() {
+                        if let (Some(all), Some(why)) = (against.as_deref_mut(), why) {
                             self.speaks_against(&candidate, why, all.entry(candidate.unit).or_default());
                         }
                         verdicts.push(None);
@@ -2884,9 +2891,6 @@ impl<'a> Engine<'a> {
     /// a result says what each store has, so all of its records count.
     fn pick(&mut self, candidates: &mut [Candidate], against: &HashMap<&str, Against>) -> Result<Vec<usize>> {
         let several = |one: &Candidate| {
-            if against.get(one.unit).is_some_and(|against| against.is_all) {
-                return None;
-            }
             let first = one.usable_from(0).filter(|_| !self.take_over.contains_key(one.unit))?;
             one.usable_from(first + 1).map(|_| first)
         };
@@ -2927,7 +2931,7 @@ impl<'a> Engine<'a> {
 
     /// Whether an answer that was found when an earlier pick did not hold is another one than this record has.
     fn speaks(&self, against: Option<&Against>, record: &Record) -> bool {
-        let Some(Against { now, .. }) = against else { return false };
+        let Some(now) = against else { return false };
         record.notes.iter().flat_map(|list| list.iter()).any(|note| {
             let note = self.store.facts.notes.get(*note);
             now.get(&note.question).is_some_and(|now| !holds(&note.answer, now))
@@ -2937,14 +2941,13 @@ impl<'a> Engine<'a> {
     /// Notes what speaks against the picked record of this unit, which does not hold for this answer of it (`why`): that one,
     /// and each other one that the plug-in gave otherwise in this turn. It serves only to pick the next one ([`Engine::pick`]),
     /// for which all is asked anew.
-    fn speaks_against(&self, candidate: &Candidate, why: Option<NoteNo>, against: &mut Against) {
-        against.is_all |= why.is_none();
-        let (Some(why), Some(place)) = (why, candidate.only) else { return };
+    fn speaks_against(&self, candidate: &Candidate, why: NoteNo, against: &mut Against) {
+        let Some(place) = candidate.only else { return };
         for number in candidate.records[place].0.notes.iter().flat_map(|list| list.iter()) {
             let note = self.store.facts.notes.get(*number);
             let now = self.answer(candidate.asker, note.question);
             if *number == why || !self.engine_answers(*number) && *now != Answer::Unknown && *now != note.answer {
-                against.now.insert(note.question, now.clone());
+                against.insert(note.question, now.clone());
             }
         }
     }
