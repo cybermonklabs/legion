@@ -444,6 +444,55 @@ func TestAnAnswerThatARowRefusesIsNotReadInEveryPass(t *testing.T) {
 	}
 }
 
+// A legacy row's url names another repository's pull request. Where GitHub serves that repository
+// no installation, the head pass refuses to read the row's own repository's pull request of the
+// number in its place (errOwnPullRequestUnread). Main read that pull request there and offered a
+// row that refused its answer no retry; an open row without provider ids that the refusal left
+// unstamped would come back to the retry (refusedOpenPullWithoutIdentity) and ask GitHub for the
+// installation again in every pass.
+func TestARowThatRefusesItsOwnRepositorysPullRequestIsNotAskedForEveryPass(t *testing.T) {
+	t.Parallel()
+	const stored = "7575757575757575757575757575757575757575"
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	now := time.Now()
+	storeParentRow(t, ctx, pool, 74, stored, issue, now.Add(-2*time.Hour))
+	if _, err := pool.Exec(ctx, `update pull_request_heads set attribution_rule = 18, repo = $1, read_via = null where number = 74`, gadgetsRepo); err != nil {
+		t.Fatal(err)
+	}
+	requirePullProviderIDs(t, ctx, pool, gadgetsRepo, 74, 0, 0)
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	lookups := countLookups(t, fake, parentRepo)
+	var reads atomic.Int32
+	fake.handle("GET /repos/"+gadgetsRepo+"/pulls/74", func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	for _, after := range []time.Duration{0, ReconcileInterval, 2 * ReconcileInterval, ParentPullRequestReadEvery + time.Minute} {
+		if err := reconcile.reconcilePullRequestHeads(ctx, now.Add(after)); err != nil {
+			t.Fatal(err)
+		}
+		if got := lookups.of(parentRepo); got != 1 {
+			t.Errorf("after the pass at %s GitHub was asked %d times for the installation of the url's repository, want 1", after, got)
+		}
+	}
+	if got := reads.Load(); got != 0 {
+		t.Errorf("the passes read %s#74 %d times: it is another pull request than the one the row's url names", gadgetsRepo, got)
+	}
+	var digest string
+	if err := pool.QueryRow(ctx, `select read_inputs_digest from pull_request_heads where number = 74`).Scan(&digest); err != nil {
+		t.Fatal(err)
+	}
+	if digest != refusedAnswerDigest {
+		t.Errorf("the refused read stamped read_inputs_digest %q, want %q", digest, refusedAnswerDigest)
+	}
+	if row := readHead(t, ctx, pool, gadgetsRepo, 74); row.HeadSHA != stored || row.State != "open" || creditedTo(row.IssueKey) != issue {
+		t.Errorf("the row is %s at %s, credited to %q, want it as stored", row.State, row.HeadSHA, creditedTo(row.IssueKey))
+	}
+}
+
 func TestAReadThatStoresNothingLeavesTheReadThatAnotherWriteAsksFor(t *testing.T) {
 	t.Parallel()
 	const pull, stored = "GET /repos/" + parentRepo + "/pulls/77", "7777777777777777777777777777777777777777"

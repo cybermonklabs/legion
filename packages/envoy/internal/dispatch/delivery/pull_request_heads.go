@@ -2409,6 +2409,21 @@ func settleRefusedAnswer(ctx context.Context, pool *store.Pool, answer PullReque
 	return nil
 }
 
+// markOwnReadRefused stamps a row whose read refused repoFull's own pull request of the number in
+// place of the one the row's url names (headRead.refusesOwnRead). Main read that pull request
+// there: where GitHub answered it, main applied or refused the answer and offered the row no retry
+// (refusedAnswerDigest); where GitHub did not, main's retry of an open row without provider ids
+// (refusedOpenPullWithoutIdentity) read it again. This read never reads that pull request, which is
+// another one than the row's, so a retry could only ask again for the installation of the url's
+// repository in every pass: the stamp ends the offer as a refused answer does.
+func markOwnReadRefused(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
+	if err := execDiscoveryWrite(ctx, pool, stampPullRequestHeadCheckedAs(refusedAnswerDigest),
+		repoFull, number, now, AttributionRuleVersion, unreadMarks); err != nil {
+		return fmt.Errorf("stamp the head of %s#%d, which refuses its own repository's pull request: %w", repoFull, number, err)
+	}
+	return nil
+}
+
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull string, number int, unreadMarks int64, now time.Time) error {
 	err := execDiscoveryWrite(ctx, pool, `
 		with stamped as (`+stampPullRequestHeadChecked+`
@@ -3525,6 +3540,9 @@ func (a *Attributor) freshPullRequestHead(
 		if !read.urlTargetUnread && !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, read.head.unreadMarks, now))
 		}
+		if read.refusesOwnRead {
+			return headRefresh{refusal: read.refusal}, errors.Join(err, markOwnReadRefused(ctx, pool, repoFull, number, read.head.unreadMarks, now))
+		}
 		return headRefresh{refusal: read.refusal}, errors.Join(err, MarkPullRequestHeadChecked(ctx, pool, repoFull, number, read.head.unreadMarks, now))
 	}
 	if err != nil {
@@ -3557,6 +3575,7 @@ type headRead struct {
 	head                 PullRequestHead
 	refusal              error
 	urlTargetUnread      bool
+	refusesOwnRead       bool
 	headRepo             string
 	commitReadRefused    bool
 	commitReadUnanswered bool
@@ -3610,7 +3629,7 @@ func (a *Attributor) readPullRequestHead(
 		if own == "" {
 			refused.refusal = fmt.Errorf("%w: %s#%d is %s#%d's own pull request, not the one the row's url names",
 				errOwnPullRequestUnread, repoFull, number, repoFull, number)
-			refused.urlTargetUnread = true
+			refused.urlTargetUnread, refused.refusesOwnRead = true, true
 			return refused, true, nil
 		}
 		payload, commitsRepo, commitsToken = ownPayload, own, ownToken
