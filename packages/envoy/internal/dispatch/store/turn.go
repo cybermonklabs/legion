@@ -759,7 +759,7 @@ func (t *turnTx) Commit(ctx context.Context) error {
 	defer t.writer.onLine.ReleaseLock()
 	if !t.limit.stop() {
 		_ = t.Tx.Rollback(context.WithoutCancel(ctx))
-		return errHoldEnded
+		return &CommitNotSentError{Err: errHoldEnded}
 	}
 	return t.Tx.Commit(ctx)
 }

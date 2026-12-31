@@ -65,7 +65,8 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 				return err
 			}
 			if !inserted {
-				return tx.Rollback(ctx)
+				_ = tx.Rollback(ctx)
+				return nil
 			}
 			told = true
 			if quiet {

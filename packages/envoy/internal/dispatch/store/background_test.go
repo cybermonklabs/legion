@@ -642,8 +642,8 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 			return end(tx)
 		})
 		var ended *HoldEndedError
-		if err := s.process.pool.InBackground(turnBackground(t), late); !errors.As(err, &ended) || s.stored(t, what) != 0 {
-			t.Errorf("%s, a step whose work ends after its limit: %v with %d rows, want a HoldEndedError and none", what, err, s.stored(t, what))
+		if err := s.process.pool.InBackground(turnBackground(t), late); !errors.As(err, &ended) || !CommitStoredNothing(err) || s.stored(t, what) != 0 {
+			t.Errorf("%s, a step whose work ends after its limit: %v with %d rows, want a HoldEndedError that proves nothing is stored, and none", what, err, s.stored(t, what))
 		}
 	}
 	s.process.requireNobodyLeft()
