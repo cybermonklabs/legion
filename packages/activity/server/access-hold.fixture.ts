@@ -9,6 +9,8 @@ import type { StoreReader } from "./sources/store";
 import type { MembershipRecord, Sources } from "./sources/types";
 import { loadSurfaceModules, type SurfaceChild } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
+import { runJob } from "./surfaces/ask/job";
+import type { runQuery } from "./surfaces/ask/query";
 import { fixtureCut, overviewFixture, workSnapshot } from "./surfaces/overview/claims-fixture";
 
 /** The caller every request of the hold service names. */
@@ -180,6 +182,11 @@ export type HoldService = {
   spawned: string[];
   /** The SQL of each store read, in order. The store answers no rows. */
   storeReads: string[];
+  /**
+   * Runs each later Ask question in an Ask child in this process, over the routes' read model,
+   * with `query` as its answer step; without one, a child never answers.
+   */
+  answerAsk: (query: typeof runQuery | undefined) => void;
   close: () => void;
 };
 
@@ -207,6 +214,8 @@ export async function holdService(dbPath: string): Promise<HoldService> {
   // The routes run as in a read worker, over their own read model of the file.
   const model = openReadModel(dbPath);
   const spawned: string[] = [];
+  let askQuery: typeof runQuery | undefined;
+  const childDeps = { model, sources: createSources({}, store), store };
   // No current grant, as the production entry starts the service: holds alone refuse.
   const access = accessOptions(dbPath);
   const main = routeRunner(
@@ -218,13 +227,30 @@ export async function holdService(dbPath: string): Promise<HoldService> {
           issueTimelineReplayVisibility(metadata, projects, saved)
         )();
       },
-      spawnSurface(name): SurfaceChild {
+      spawnSurface(name, receive): SurfaceChild {
         spawned.push(name);
+        let deliver: (message: unknown) => void = () => undefined;
+        let killed = false;
+        const exited = Promise.withResolvers<number>();
+        if (askQuery)
+          void runJob(
+            childDeps,
+            {
+              send: (message) => queueMicrotask(() => killed || receive(message)),
+              receive: (next) => {
+                deliver = next;
+              },
+            },
+            askQuery
+          );
         return {
           started: Promise.resolve(1),
-          exited: new Promise<number>(() => undefined),
-          send() {},
-          kill() {},
+          exited: exited.promise,
+          send: (message) => queueMicrotask(() => deliver(message)),
+          kill() {
+            killed = true;
+            exited.resolve(137);
+          },
           residentBytes: () => 0,
         };
       },
@@ -237,6 +263,9 @@ export async function holdService(dbPath: string): Promise<HoldService> {
     handle: createHandler([main, pool], access),
     spawned,
     storeReads,
+    answerAsk(query) {
+      askQuery = query;
+    },
     close() {
       model.close();
       fixture.close();

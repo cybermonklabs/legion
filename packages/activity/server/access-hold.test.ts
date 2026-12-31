@@ -21,6 +21,7 @@ import {
   holdIssueTimelineVisibility,
   restoreIssueTimelineVisibility,
 } from "./model/issue-timeline";
+import { runQuery } from "./surfaces/ask/query";
 import { fixtureCut, fixtureQuery, fixtureSince } from "./surfaces/overview/claims-fixture";
 import { workGroups } from "./surfaces/overview/work/contract";
 
@@ -757,6 +758,7 @@ test("the OpenAPI document lists a 403 for each route that a hold refuses, and f
 
 test("a fresh Ask in a scope that includes a held project is refused before any job starts", async () => {
   const body = { question: "How many issues are in scope?" };
+  const started: string[] = [];
   holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
   try {
     for (const [name, target] of Object.entries({ ...held, heldExperiment })) {
@@ -775,10 +777,74 @@ test("a fresh Ask in a scope that includes a held project is refused before any 
         status: 200,
         state: "planning",
       });
+      started.push(JSON.parse(text).id);
     }
     expect(service.spawned).toEqual(["ask", "ask"]);
   } finally {
     restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    // The fixture's child never answers, so the questions stay open until they are cancelled.
+    for (const id of started) await call("/api/ask/cancel", { id }, {});
+  }
+});
+
+// Fails if an experiment question that the Ask child answers over this model still ends with its
+// answer once a hold that covers its scope is recorded while the child answers: the main process
+// checks the recorded holds when the answer arrives. The same question without the hold ends with
+// the child's answer, so the child really reads and answers.
+test("an experiment question that a hold covers while the Ask child answers it ends with access_denied", async () => {
+  const body = { question: "How many sessions ran?" };
+  const query = { ...window, experiment: "exp-free" };
+  const ask = async () => {
+    const started = await call("/api/ask", query, body);
+    expect(started.status).toBe(200);
+    return JSON.parse(started.text).id as string;
+  };
+  const settle = async (id: string) => {
+    // The child and the main routes pass messages in microtasks, so the job ends within them.
+    for (let attempt = 0; attempt < 500; attempt++) {
+      const answer = await call("/api/ask/status", { id });
+      const job = JSON.parse(answer.text);
+      if (answer.status !== 200 || job.status === "complete" || job.status === "failed")
+        return { status: answer.status, job };
+      await Promise.resolve();
+    }
+    throw new Error(`The Ask job ${id} did not end.`);
+  };
+  try {
+    service.answerAsk(runQuery);
+    const free = await settle(await ask());
+    expect(free).toMatchObject({
+      status: 200,
+      job: {
+        status: "complete",
+        answer: {
+          kind: "verified",
+          receipt: { scope: { kind: "experiments", ids: ["exp-free"] } },
+          text: expect.stringContaining("1 session"),
+        },
+      },
+    });
+    const answered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    service.answerAsk(async (run) => {
+      const result = await runQuery(run);
+      answered.resolve();
+      await release.promise;
+      return result;
+    });
+    const id = await ask();
+    await answered.promise;
+    holdIssueTimelineVisibility(service.db, service.generation(), ["OTHER"]);
+    release.resolve();
+    const ended = await settle(id);
+    expect(ended).toMatchObject({
+      status: 200,
+      job: { status: "failed", error: { code: "access_denied" } },
+    });
+    expect(ended.job.answer).toBeUndefined();
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["OTHER"]);
   }
 });
 
