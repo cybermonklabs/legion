@@ -133,7 +133,10 @@ export function HistoryView({ history }: { history: History }) {
           is the time the checks themselves ran; for a shorter push, that whole time. Where the
           checks of a long push could not be read, the wait says it may include idle time; for a
           push with more groups of checks than GitHub returned, it shows as not known. After a check
-          failed, the time until the next push shows as waiting for a fix, unless a re-run passed.
+          failed, the time until the next push shows as waiting for a fix, unless a re-run passed. A
+          push that a later force push replaced is not read, as GitHub lists only the pushes on the
+          branch now: its checks are not counted, and the waits around it may start or end at
+          another push.
         </p>
       </section>
       <section className="history-waits-section" aria-label="The longest waits">
