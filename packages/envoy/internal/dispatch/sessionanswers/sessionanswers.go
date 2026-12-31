@@ -276,7 +276,7 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, cutSources) + itemRows("$5", true) + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{mentions: cutSources.mentions[:0]}) + itemRows("$5", true) + itemOrder
 }
 
 var cutSources = sourceFilter{
