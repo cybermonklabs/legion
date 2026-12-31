@@ -319,7 +319,7 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 // database's.
 //
 // The NATS server's store is in memory, and so is Postgres's data under Bazel where /dev/shm has room
-// (docs/testing/bazel-test-services.md), since a stall of the machine's disk holds back a write and
+// (bazel/postgres/defs.bzl), since a stall of the machine's disk holds back a write and
 // with it every reader that waits for it. So a pass proves nothing about a second on a disk that
 // stalls. This run, from packages/envoy, measures that for Postgres, where DISPATCH_TEST_DATABASE_URL
 // names a server whose data is on a disk; NATS's store stays in memory there too:
