@@ -84,7 +84,8 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 		r.fail("lost-copy-receipt", "receipt #%d does not name %s, check run %d at %.12s, copied to %s of epoch %d: %+v",
 			receipt.Sequence, lost.delivery, done.id, head, copies.stream, lost.epoch, proof)
 	}
-	lost.raw, lost.receipt = proof.RawSequence, receipt.Sequence
+	opened := r.firstReceiptOf(ctx, receipt, receiptSubject, lost.delivery)
+	lost.raw, lost.receipt = proof.RawSequence, opened.Sequence
 	raw, err := r.bus.js.GetMsg(copies.stream, lost.raw, nats.Context(ctx))
 	if err != nil || raw.Subject != rawSubject || !bytes.Contains(raw.Data, []byte(lost.delivery)) {
 		r.fail("lost-copy-raw", "receipt #%d points to %s raw #%d: found %v, error %v", lost.receipt, rawSubject, lost.raw, raw != nil, err)
@@ -122,12 +123,33 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 		r.fail("lost-copy-raw", "raw #%d did not read back as missing: %v", lost.raw, err)
 	}
 	kept, err := r.bus.js.GetMsg(cievidence.ReceiptsStream, lost.receipt, nats.Context(ctx))
-	if err != nil || kept.Subject != receiptSubject || !bytes.Equal(kept.Data, receipt.Data) {
+	if err != nil || kept.Subject != receiptSubject || !bytes.Equal(kept.Data, opened.Data) {
 		r.fail("lost-copy-receipt", "receipt #%d did not survive the loss of copy #%d: %v", lost.receipt, lost.raw, err)
 	}
 	r.note("with %s paused, purged the acknowledged copies before #%d from %s, then check_run %d's copy #%d at %.12s alone; receipt #%d on %s survived (copy epoch %d)",
 		copies.durable, lost.raw, copies.stream, done.id, lost.raw, head, lost.receipt, cievidence.ReceiptsStream, lost.epoch)
 	return lost
+}
+
+func (r *statesProof) firstReceiptOf(ctx context.Context, last *nats.RawStreamMsg, subject, delivery string) *nats.RawStreamMsg {
+	r.t.Helper()
+	for seq := last.Sequence - 1; seq > 0 && last.Sequence-seq <= 1000; seq-- {
+		msg, err := r.bus.js.GetMsg(cievidence.ReceiptsStream, seq, nats.Context(ctx))
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			r.fail("lost-copy-receipt", "read receipt #%d on %s: %v", seq, cievidence.ReceiptsStream, err)
+		}
+		var envelope struct {
+			SourceEventID string `json:"source_event_id"`
+		}
+		if msg.Subject == subject && json.Unmarshal(msg.Data, &envelope) == nil && envelope.SourceEventID == delivery {
+			return msg
+		}
+	}
+	r.fail("lost-copy-receipt", "no receipt of %s before #%d on %s", delivery, last.Sequence, subject)
+	return nil
 }
 
 func (r *statesProof) purgeCopiesBefore(ctx context.Context, copies jetstream.Stream, epoch int64, before uint64) {

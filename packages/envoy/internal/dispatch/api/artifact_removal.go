@@ -59,6 +59,10 @@ func deletedNotDocumentRefusal(artifact model.Artifact) error {
 	return nil
 }
 
+func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for update`, artifactID)
+}
+
 // 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +70,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	bounded, cancel := boundedTransaction(r.Context())
+	bounded, cancel := core.BoundedTransaction(r.Context())
 	defer cancel()
 	r = r.WithContext(bounded)
 	ctx := r.Context()
@@ -152,7 +156,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, err := tx.Exec(ctx, `select from artifacts where id = $1 for update`, artifact.ID); err != nil {
+	if err := lockRemovedDocument(ctx, tx, artifact.ID); err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("lock the removed document %s: %w", artifact.ID, err))
 		return
 	}
@@ -163,6 +167,11 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -180,13 +189,8 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	signals, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	event, err := s.AppendCausingEvent(ctx, tx, core.OwnerForArtifact(artifact).Event(
-		"artifact.removed", actor, map[string]any{"artifact": artifact},
+	event, err := s.AppendCausingEvent(ctx, tx, model.ArtifactRemoved.New(
+		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	), goneNode)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

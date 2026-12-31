@@ -91,6 +91,8 @@ type ciStreamReading struct {
 	lostFromPublished time.Time
 	oldest            time.Time
 	oldestFound       bool
+	answer            bus.NotificationStreamState
+	oldEnd, wentBack  bool
 	// startsAtFirst says the durable delivers from the stream's first copy (deliver policy all), so a
 	// replacement durable delivers every copy stored after it existed.
 	startsAtFirst bool
@@ -387,7 +389,7 @@ func findCIGapsFrom(stored ciPosition, reading ciStreamReading, frontier ciDeliv
 			lastAppliedPublishedAt: now, consumerCreated: reading.consumerCreated, behindSince: now,
 		}}
 	}
-	if stored.epoch != reading.epoch || reading.lastSeq < stored.fetchedSeq {
+	if stored.epoch != reading.epoch || reading.wentBack || reading.lastSeq < stored.fetchedSeq {
 		start := reading.lastSeq
 		if reading.metadataOnly {
 			start = ciPositionStart(reading)
@@ -645,13 +647,13 @@ var errCIHoldLost = errors.New("the CI intake's hold is no longer this process's
 
 // watchCIPosition is watchCIPositionAs for a copy-lane writer of this generation that holds the
 // lane only under the lane lock and keeps nothing between watches, as a test's watch does.
-func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
+func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context, ciPosition) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
 	return watchCIPositionFrom(ctx, pool, positionKey, read, ciDeliveryFrontier{}, now)
 }
 
 // watchCIPositionFrom is watchCIPosition for a holder that reached frontier.
-func watchCIPositionFrom(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context) (ciStreamReading, error),
+func watchCIPositionFrom(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context, ciPosition) (ciStreamReading, error),
 	frontier ciDeliveryFrontier, now time.Time) (ciGapFinding, []ciGap, error) {
 	return watchCIPositionAs(ctx, pool, positionKey, cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration},
 		ciLaneMemory{frontier: frontier}, read, now)
@@ -662,7 +664,7 @@ func watchCIPositionFrom(ctx context.Context, pool *store.Pool, positionKey stri
 // writer generation under the lane lock, then the watch locks the position and checks the duty hold.
 // If a write fails after the judgment, the returned finding lets the caller keep the proved gaps.
 func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string, writer cievents.CILaneWriter,
-	memory ciLaneMemory, read func(context.Context) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
+	memory ciLaneMemory, read func(context.Context, ciPosition) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -691,7 +693,7 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
-	reading, err := read(ctx)
+	reading, err := read(ctx, stored)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
@@ -707,6 +709,9 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 		if err != nil {
 			return ciGapFinding{}, nil, err
 		}
+	}
+	if reading.oldEnd {
+		return ciGapFinding{position: stored}, nil, nil
 	}
 	finding := findCIGapsFrom(stored, reading, memory.frontier, now)
 	if copyLane && stored.stored {

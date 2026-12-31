@@ -741,7 +741,7 @@ func TestARollForwardAfterAnOlderWriterRanRecordsTheFirstDeliverysJumpUnproved(t
 			reads := 0
 			watch := func(reading ciStreamReading) uint64 {
 				t.Helper()
-				_, counted, err := watchCIPosition(ctx, pool, key, func(context.Context) (ciStreamReading, error) {
+				_, counted, err := watchCIPosition(ctx, pool, key, func(context.Context, ciPosition) (ciStreamReading, error) {
 					reads++
 					return reading, nil
 				}, reading.now)
@@ -923,7 +923,7 @@ func TestAQuietTailEndsAtTheStreamReadThatFoundTheStreamsFirstSequence(t *testin
 	read := base.Add(10 * time.Minute)
 	l.reading.firstSeq, l.reading.now = 9, read
 	reading := l.reading
-	if _, _, err := watchCIPosition(t.Context(), l.pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+	if _, _, err := watchCIPosition(t.Context(), l.pool, bus.DispatchCICopiesPosition, func(context.Context, ciPosition) (ciStreamReading, error) {
 		return reading, nil
 	}, read.Add(time.Hour)); err != nil {
 		t.Fatal(err)

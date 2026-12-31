@@ -82,6 +82,8 @@ const (
 // cievidence.CopiesFenceSubjectPrefix and so under dispatch-ci's filter: each copy's publish names
 // a fence's last sequence, so a copy lands only in the stream incarnation its receipt names. A fence
 // holds no CI event, so the intake acknowledges it and applies, parks, refuses and logs nothing.
+// Only that subject on the copy stream makes a fence: a repair message whose payload names this
+// kind is no fence, so it parks no_handler, as a repair of any kind with no handler does.
 const CopyFenceKind = "ci_copy_fence"
 
 // Refusal is the error of a message that is refused, with the reason (Refused*).
@@ -358,7 +360,7 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	if errors.As(err, &refusal) {
 		return Result{Kind: msg.Kind, Refused: refusal.Reason, Err: refusal}, nil
 	}
-	if err == nil && msg.Kind == CopyFenceKind {
+	if err == nil && subjectKind(raw) == CopyFenceKind {
 		return Result{Kind: msg.Kind}, nil
 	}
 	if err != nil {

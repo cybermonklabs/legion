@@ -19,9 +19,9 @@ func shaped(parts ...string) string { return strings.Join(parts, "") }
 // well-known shape wherever it came from — a token an earlier release minted, a key the session
 // read from somewhere else — since the values this release handed out are not the only ones a
 // command can hold: GitHub tokens, AWS access key ids, Google OAuth access tokens, Slack tokens of
-// every xox prefix and a PEM private key. A shape the client's cut ran through at the argument's
-// end is redacted too. Text that only begins like one of them, away from the cut, is left as
-// written.
+// every xox prefix, Anthropic keys and a PEM private key. A shape the client's cut ran through at
+// the argument's end is redacted too. Text that only begins like one of them, away from the cut,
+// is left as written.
 func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	t.Parallel()
 	classic := shaped("gh", "p_", strings.Repeat("NotASecret", 4)[:36])
@@ -36,6 +36,7 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 	slackCookie := shaped("xo", "xd-", "NotASecret0000")
 	cookieEncoded := shaped("xo", "xd-", "NotASecret%2BNotA%2FSecret%3D%3D")
 	cookieDecoded := shaped("xo", "xd-", "NotASecret+NotA/Secret==")
+	anthropic := shaped("sk", "-ant-", "oat01-NotASecret_NotA-Secret")
 	pem := shaped("-----BEGIN ", "RSA PRIVATE KEY-----\n", "NotASecret\n", "-----END RSA PRIVATE KEY-----")
 	pemCut := shaped("-----BEGIN ", "PRIVATE KEY-----\n", "NotASecret")
 	for _, row := range []struct {
@@ -55,10 +56,12 @@ func TestACommandHoldingAKnownCredentialShapeIsRedacted(t *testing.T) {
 		{"a decoded Slack cookie", []string{"curl", "-b", "d=" + cookieDecoded + "; x=1"}, []string{"curl", "-b", "d=[redacted]; x=1"}},
 		{"an encoded Slack cookie the cut ran through", []string{"echo", strings.Repeat("a", 240) + cookieEncoded[:16]}, []string{"echo", strings.Repeat("a", 240) + "[redacted]"}},
 		{"a decoded Slack cookie the cut ran through", []string{"echo", strings.Repeat("a", 240) + cookieDecoded[:17]}, []string{"echo", strings.Repeat("a", 240) + "[redacted]"}},
+		{"an Anthropic token", []string{"curl", "-H", "Authorization: Bearer " + anthropic}, []string{"curl", "-H", "Authorization: Bearer [redacted]"}},
+		{"an Anthropic token the cut ran through", []string{"echo", strings.Repeat("a", 249) + anthropic[:7]}, []string{"echo", strings.Repeat("a", 249) + "[redact"}},
 		{"a PEM private key", []string{"sh", "-c", "key=" + pem + " tail"}, []string{"sh", "-c", "key=[redacted] tail"}},
 		{"a PEM private key the cut ran through", []string{"printf", pemCut}, []string{"printf", "[redacted]"}},
 		{"a GitHub token the cut ran through", []string{"echo", strings.Repeat("a", 250) + classic[:6]}, []string{"echo", strings.Repeat("a", 250) + "[redac"}},
-		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29"}},
+		{"text that only begins like a credential", []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}, []string{"echo", "ghp_short", "AKIA", "xoxb", "ya29", "tskey", "sk-ant"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := loggedCommand(row.command, nil); !reflect.DeepEqual(got, row.want) {
@@ -81,6 +84,29 @@ func argLengths(args []string) []int {
 		lengths[i] = len(arg)
 	}
 	return lengths
+}
+
+// TestATailscaleTokenOfAnEarlierReleaseIsRedacted: a session that still holds a Tailscale token
+// runs a later release with it on its command line. That release hands out another value, so only
+// the token's shape tells that it is a secret. No part of it is recorded, in full or where the cut
+// of a long argument runs through it.
+func TestATailscaleTokenOfAnEarlierReleaseIsRedacted(t *testing.T) {
+	t.Parallel()
+	const other = "not-a-secret-value-0001"
+	token := shaped("ts", "key-", "api-kNotASecret0CNTRL-NotASecret")
+	m, enr, key, _ := newFixture(t)
+	retag(t, m, policytest.Secret("OTHER_KEY", fixtureOperator, policy.TierAgent, other))
+	_, grantID := grantOf(t, m, enr, key, "read the devices", "OTHER_KEY")
+	command := []string{"curl", "-H", "Authorization: Bearer " + token, "--key=" + other,
+		strings.Repeat("a", 240) + token, strings.Repeat("a", 250) + token}
+	if _, err := m.Values(t.Context(), grantID, enr, ReleaseCall{Command: command}); err != nil {
+		t.Fatalf("Values: %v", err)
+	}
+	want := []string{"curl", "-H", "Authorization: Bearer [redacted]", "--key=[redacted]",
+		strings.Repeat("a", 240) + "[redacted]", strings.Repeat("a", 250) + "[redac"}
+	if got := loggedCommandOf(t, m, grantID); !reflect.DeepEqual(got, want) {
+		t.Errorf("the row's command has argument lengths %v, want %v", argLengths(got), argLengths(want))
+	}
 }
 
 // TestAHandedOutValueIsRedactedOnceAndOnlyWhenLongEnough: two handed-out values that overlap in

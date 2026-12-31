@@ -14,10 +14,12 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -314,8 +316,8 @@ func TestAProvedRangeWhoseCopyPositionIsShortReadsOnlyItsOwnReceiptsUntilTheGate
 		if err := rig.pass(t.Context()); err != nil {
 			t.Fatalf("stage-1 pass %d: %v", pass, err)
 		}
-		if got := rig.reads.Load(); got != 1 {
-			t.Errorf("after stage-1 pass %d the repair sent %d GitHub object reads, want the one of the debt at 12", pass, got)
+		if reads, total := rig.reads.Load(), rig.requests.Load(); reads != 1 || total != 3 {
+			t.Errorf("after stage-1 pass %d the repair sent %d GitHub object reads and %d total requests, want 1 and 3", pass, reads, total)
 		}
 		if got := laneRepairClaimed(t, rig.pool, "proved-12"); got == 0 {
 			t.Errorf("after stage-1 pass %d the debt at 12 is unclaimed", pass)
@@ -348,6 +350,69 @@ func TestAProvedRangeWhoseCopyPositionIsShortReadsOnlyItsOwnReceiptsUntilTheGate
 	}
 	if got := rig.reads.Load(); got != 2 || laneRepairClaimed(t, rig.pool, "early-5") == 0 {
 		t.Errorf("after a work range covered copy 5, the repair sent %d object reads in all, want two and a claim at 5", got)
+	}
+}
+
+func TestAProvedRangeCanReadAtThePositionWhereAnOrdinaryRangeWaits(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLaneRepairRig(t)
+	rig.receive(laneRepairDebt{checkRun: 95, delivery: "early-5", rawSeq: 5},
+		laneRepairDebt{checkRun: 92, delivery: "proved-12", rawSeq: 12})
+	durable := proofRepairAckCopies(rig, 15, 30)
+	proofRepairPosition(rig, 29, durable.Created)
+	proofRepairWork(rig, 11, 12, 30, time.Now().UTC().Add(-contracts.GitHubCIReceiptTTL-time.Hour))
+
+	if err := rig.pass(ctx); err != nil {
+		t.Fatalf("the ordinary pass at the short position: %v", err)
+	}
+	if got := rig.requests.Load(); got != 0 {
+		t.Fatalf("the ordinary pass at the short position sent %d GitHub requests, want none", got)
+	}
+	proofRepairProve(t, rig.pool, rig.epoch, 11, 12, rig.from)
+	if err := rig.pass(ctx); err != nil {
+		t.Fatalf("stage one at the same position: %v", err)
+	}
+	if reads, total := rig.reads.Load(), rig.requests.Load(); reads != 1 || total != 3 {
+		t.Errorf("stage one at the same position sent %d object requests and %d total, want 1 and 3", reads, total)
+	}
+	if own, outside := laneRepairClaimed(t, rig.pool, "proved-12"), laneRepairClaimed(t, rig.pool, "early-5"); own == 0 || outside != 0 {
+		t.Errorf("stage one claimed its receipt through %d and the receipt outside its range through %d", own, outside)
+	}
+}
+
+func TestStageOneWaitsForTheSavedTailWithoutACopyReadAnswer(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := proofRepairStageOneRig(t)
+	durable := proofRepairAckCopies(rig, 15, 30)
+	proofRepairPosition(rig, 29, durable.Created)
+	subject := "$JS.API.STREAM.MSG.GET." + cievidence.CopiesStream
+	relay := testnats.StartUnansweredRelayOn(t, rig.client.Connection().ConnectedUrl(), subject)
+	rig.step.Publisher.Bus = envoybustest.TestClient(t, relay.URL(),
+		envoybustest.Answered(t, envoybustest.WithEnvironment(testnats.SeedOnly("")))...)
+	relay.Arm(10)
+
+	if err := rig.pass(ctx); err != nil {
+		t.Fatalf("stage one with an unanswered copy read: %v", err)
+	}
+	attempts := relay.Sent()
+	if attempts == 0 {
+		t.Fatal("the stage-one copy read did not reach the broker control")
+	}
+	if got := rig.requests.Load(); got != 0 {
+		t.Errorf("stage one sent %d GitHub requests before the position reached its saved tail, want none", got)
+	}
+	if n := rig.count(`select count(*) from ci_receipt_debts where delivery_guid='lost-12' and copy_wait_through=30`); n != 1 {
+		t.Error("stage one did not save the receipt's copy wait at 30")
+	}
+	proofRepairPosition(rig, 30, durable.Created)
+	if err := rig.pass(ctx); err != nil {
+		t.Fatalf("the ordinary pass after reaching the saved tail: %v", err)
+	}
+	if reads, total := rig.reads.Load(), rig.requests.Load(); reads != 1 || total != 3 || relay.Sent() != attempts {
+		t.Errorf("the ordinary pass sent %d object requests, %d total requests and %d more exact broker reads, want 1, 3 and 0",
+			reads, total, relay.Sent()-attempts)
 	}
 }
 
@@ -546,25 +611,9 @@ func TestAStageOneScanDoesNotAdvanceAfterANewerWriterTakesTheCopyLane(t *testing
 	}
 }
 
-// TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied pins copyRetained for
-// the receipts stage 1 reads: a debt at raw 12 of a proved range whose gate fails, and whose copy
-// left the stream (proofRepairStageOneRig). (a) No other copy of its delivery is retained: the pass
-// reads it once. (b) Another copy of the same delivery is retained above the floor and within the
-// read's boundary: the pass declines it (0 reads). (c) Copies of the object's subject between the
-// floor and the boundary, none of the delivery: with exactly retainedCopyScan of them the pass
-// reads the debt (the check is complete), and with one more it declines it (the check is not
-// complete). (d) The other copy of the delivery lies past the read's boundary: copyRetained,
-// called with the boundary read before that copy was stored, answers not retained; control: called
-// with a boundary that includes the copy, it answers retained. (d) calls copyRetained directly. A
-// full pass cannot place a copy past its read's boundary deterministically: lanerepair's
-// readInStream reads the boundary (the copy stream's last sequence) just before its claim callback
-// runs copyRetained, Publisher.Bus is a concrete *bus.Client, and the rig's onRead hook runs only
-// after the claim.
-// Red on PR-α: no stage 1, so (a) reads nothing. (b), (c) and (d) are controls that also hold on
-// PR-α.
-// Mutants: stage 1 claims without the retained-copy check ((b) reads; fails); copyRetained answers
-// found alone, ignoring complete ((c) with one copy more reads; fails); copyRetained checks through
-// the stream's last sequence rather than the read's boundary ((d) answers retained; fails).
+// TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
+// checks that a retained redelivery or an incomplete scan blocks the request.
+// A redelivery beyond the boundary cannot block a read at that boundary.
 func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied(t *testing.T) {
 	t.Parallel()
 	stageOne := func(t *testing.T, rig *laneRepairRig) int32 {
@@ -597,6 +646,9 @@ func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
 		proofRepairStore(rig, 16, 30)
 		if got := stageOne(t, rig); got != 0 {
 			t.Errorf("the pass sent %d GitHub object reads for a debt whose delivery has a copy the intake can still apply, want none", got)
+		}
+		if got := rig.requests.Load(); got != 0 {
+			t.Errorf("the retained delivery sent %d total GitHub requests, want none", got)
 		}
 		if got := laneRepairClaimed(t, rig.pool, "lost-12"); got != 0 {
 			t.Errorf("the pass claimed the debt at 12, whose delivery has a retained copy, through %d", got)
@@ -640,11 +692,11 @@ func TestStageOneReadsAProvedReceiptOnlyWhenNoCopyOfItsDeliveryCanStillBeApplied
 		}
 		boundary := copies.LastSeq
 		rig.retainCopy("lost-12", boundary+1)
-		if retained, err := rig.step.copyRetained(ctx, page[0].receiptDebt, boundary); err != nil || retained {
-			t.Errorf("with the other copy past the read's boundary %d, copyRetained answered retained=%t, %v; want not retained", boundary, retained, err)
+		if retained, err := rig.step.provedCopyRetained(ctx, page[0].receiptDebt, boundary); err != nil || retained {
+			t.Errorf("with the other copy past boundary %d, retained=%t, %v; want not retained", boundary, retained, err)
 		}
-		if retained, err := rig.step.copyRetained(ctx, page[0].receiptDebt, boundary+1); err != nil || !retained {
-			t.Errorf("control: with the boundary at the other copy, copyRetained answered retained=%t, %v; want retained, or the case proves nothing", retained, err)
+		if retained, err := rig.step.provedCopyRetained(ctx, page[0].receiptDebt, boundary+1); err != nil || !retained {
+			t.Errorf("control: with the boundary at the other copy, retained=%t, %v; want retained", retained, err)
 		}
 	})
 }

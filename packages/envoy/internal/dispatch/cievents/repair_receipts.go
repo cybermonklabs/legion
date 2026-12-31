@@ -88,7 +88,7 @@ func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) 
 			and not exists (
 				select 1 from ci_receipt_debts o where o.repo = $1 and o.head_sha = $3 and o.kind = $4 and o.object_id = $5
 					and o.context = $6 and o.attempt = $7 and o.delivery_guid = $8 and o.stream_epoch <> $9
-					and o.raw_seq <= o.answered_through)
+					and o.raw_seq <= o.answered_through and (o.status_created_at is not null or $15::timestamptz is null))
 		on conflict (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid) do update
 			set raw_seq = least(ci_receipt_debts.raw_seq, excluded.raw_seq),
 				receipt_seq = case when excluded.raw_seq < ci_receipt_debts.raw_seq then excluded.receipt_seq else ci_receipt_debts.receipt_seq end,
@@ -147,6 +147,7 @@ type receiptDebt struct {
 	delivery      string
 	statusCreated *time.Time
 	statusID      *int64
+	copyWait      int64
 }
 
 func applyReceiptGaps(records []headRecord, sameContext func(string, string) bool) {
@@ -280,7 +281,8 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, auth lossAuthority) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, auth lossAuthority, copies bus.NotificationStreamState) (bool, error) {
+	var mayRead func(bus.NotificationStreamState) (bool, error)
 	if s.Publisher.CopyStream() == cievidence.CopiesStream {
 		if d.copySeq <= 0 {
 			return false, nil
@@ -297,15 +299,26 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		if !eligible {
 			return false, nil
 		}
+		if auth.stageOne {
+			mayRead = func(snapshot bus.NotificationStreamState) (bool, error) {
+				retained, err := s.provedCopyRetained(ctx, d, snapshot.LastSeq)
+				if err != nil {
+					retained, err = s.copyRetained(ctx, d, snapshot)
+				}
+				return !retained, err
+			}
+		} else if retained, err := s.copyRetained(ctx, d, copies); err != nil || retained {
+			if err != nil {
+				return false, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+			}
+			return false, nil
+		}
 	}
 	o := d.object
 	var claimedTo int64
-	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, func(boundary uint64) (bool, error) {
+	answer, sent, err := s.Publisher.ReadInEpoch(ctx, o, RepairCaller, d.epoch, mayRead, func(boundary uint64) (bool, error) {
 		if boundary < uint64(max(d.rawSeq, d.copySeq)) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
-		}
-		if retained, err := s.copyRetained(ctx, d, boundary); err != nil || retained {
-			return false, err
 		}
 		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior, auth)
 		if claimed {

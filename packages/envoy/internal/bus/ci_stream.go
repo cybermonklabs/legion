@@ -32,6 +32,7 @@ type NotificationStreamState struct {
 	Epoch               int64
 	Now                 time.Time
 	MaxAge              time.Duration
+	Replicas            int
 	// Subjects are the stream's declared subjects. A consumer whose filters are not all of them
 	// passes over stored messages, so a jump in its stream sequences proves nothing.
 	Subjects []string
@@ -264,19 +265,27 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 // that the topology Job or envoy-infra buckets create makes answers MissingStore's error, which names
 // that maker; the session listener's stream keeps the server's answer.
 func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
-	return c.ciStreamInfo(ctx, stream, c.requestConfirmed)
+	return c.ciStreamInfo(ctx, stream, c.requestConfirmed, false)
 }
 
-// CIStreamInfoWithin reads stream's state as CIStreamInfo does, as one step of a store whose later
-// steps need the time that it leaves: it waits for the stream's answer at most PublishBound, on the
-// clock of a stored publish's bound, and sends its STREAM.INFO once more where half of that passes
-// with no answer. So a server that never answers holds the read no longer than an unanswered stored
-// publish.
+// CIStreamInfoFromLeader reads stream's state as CIStreamInfo does, from the stream's leader alone:
+// a copy that is behind can answer while its group has no leader, and any other answer fails with
+// ErrNotFromLeader.
+func (c *Client) CIStreamInfoFromLeader(ctx context.Context, stream string) (NotificationStreamState, error) {
+	return c.ciStreamInfo(ctx, stream, c.requestConfirmed, true)
+}
+
+// CIStreamInfoWithin reads stream's state as CIStreamInfoFromLeader does, as one step of a store
+// whose later steps need the time that it leaves: it waits for the stream's answer at most
+// PublishBound, on the clock of a stored publish's bound, and sends its STREAM.INFO once more where
+// half of that passes with no answer. So a server that never answers holds the read no longer than an
+// unanswered stored publish.
 func (c *Client) CIStreamInfoWithin(ctx context.Context, stream string) (NotificationStreamState, error) {
-	return c.ciStreamInfo(ctx, stream, c.requestStoreStep)
+	return c.ciStreamInfo(ctx, stream, c.requestStoreStep, true)
 }
 
-func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error)) (NotificationStreamState, error) {
+func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(context.Context, string, []byte) (*nats.Msg, error),
+	fromLeader bool) (NotificationStreamState, error) {
 	reply, err := request(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
 		return NotificationStreamState{}, err
@@ -287,6 +296,7 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		Config  struct {
 			MaxAge   time.Duration `json:"max_age"`
 			Subjects []string      `json:"subjects"`
+			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
 			FirstSeq  uint64    `json:"first_seq"`
@@ -294,7 +304,8 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 			LastSeq   uint64    `json:"last_seq"`
 			LastTime  time.Time `json:"last_ts"`
 		} `json:"state"`
-		Error *jetstream.APIError `json:"error"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
@@ -306,12 +317,49 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		}
 		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
 	}
+	if fromLeader {
+		if err := answeredByLeader(response.Cluster, response.Config.Replicas); err != nil {
+			return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
+		}
+	}
 	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
 		Subjects: response.Config.Subjects,
+		Replicas: response.Config.Replicas,
 	}, nil
+}
+
+// MessageStoredAt reads when the notification stream stored the message at sequence seq, by the clock
+// of the server that led the stream then. It is the zero time where the stream holds no such message.
+func (c *Client) MessageStoredAt(ctx context.Context, seq uint64) (time.Time, error) {
+	request, err := json.Marshal(struct {
+		Seq      uint64 `json:"seq"`
+		NoHeader bool   `json:"no_hdr"`
+	}{Seq: seq, NoHeader: true})
+	if err != nil {
+		return time.Time{}, err
+	}
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, request)
+	if err != nil {
+		return time.Time{}, err
+	}
+	message, err := readStoredMessage[struct {
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
+	}](Stream, reply.Data)
+	eventline.APIError("Client.MessageStoredAt", "STREAM.MSG.GET", err)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("bus: read when %s stored the message at %d: %w", Stream, seq, err)
+	}
+	if message.Sequence != seq {
+		return time.Time{}, otherSequence(seq, message.Sequence)
+	}
+	return message.Time, nil
 }
 
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {
@@ -353,14 +401,18 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 	return published, found, nil
 }
 
-// CIDeliveryRetained reports whether stream retains, at a sequence in (after, through], a message
-// under filter whose envelope names sourceEventID (contracts.Envelope's SourceEventID), reading the
-// stream's messages under filter one at a time from the stream leader, at most max of them.
-// complete is false where the read stopped at max before it passed through; found is then false
-// too. A message whose data is not an envelope names no delivery.
-func (c *Client) CIDeliveryRetained(ctx context.Context, stream, filter string, after, through uint64, sourceEventID string, max int) (found, complete bool, err error) {
+// CICopyDeliveryRetained reads at most limit copies under filter in (after, through].
+// An incomplete scan cannot rule out another retained copy of the delivery.
+// An empty interval still checks that the caller's scoped copy read works.
+func (c *Client) CICopyDeliveryRetained(ctx context.Context, filter string, after, through uint64, delivery string, limit int) (found, complete bool, err error) {
+	const stream = cievidence.CopiesStream
+	if after >= through {
+		answer, err := c.readExactSequence(ctx, stream, through)
+		err = errors.Join(err, answer.err)
+		return false, err == nil, err
+	}
 	for seq, read := after, 0; seq < through; read++ {
-		if read == max {
+		if read == limit {
 			return false, false, nil
 		}
 		request, err := json.Marshal(struct {
@@ -397,7 +449,7 @@ func (c *Client) CIDeliveryRetained(ctx context.Context, stream, filter string, 
 		var envelope struct {
 			SourceEventID string `json:"source_event_id"`
 		}
-		if json.Unmarshal(response.Message.Data, &envelope) == nil && envelope.SourceEventID == sourceEventID {
+		if json.Unmarshal(response.Message.Data, &envelope) == nil && envelope.SourceEventID == delivery {
 			return true, true, nil
 		}
 		seq = response.Message.Sequence
