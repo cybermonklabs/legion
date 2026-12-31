@@ -35,6 +35,11 @@ func (r *registeredInstance) get() string {
 	return ""
 }
 
+// ciReconcileUserAgent marks every request of the CI reconcile (ciReconciler), as ciRepairUserAgent
+// and ciBackfillUserAgent mark theirs, so a fake GitHub that serves several of Dispatch's readers
+// at once tells the reconcile's reads of a head's check runs from the others'.
+const ciReconcileUserAgent = "envoy-dispatch-ci-reconcile"
+
 func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase, verdict string, verificationApps []string,
 	interval time.Duration, instance *registeredInstance, counted *githubrate.Counter, conditional *githubapp.ConditionalReads,
 	requests *cistore.VerifyWatch, recordClock clock.Clock, log io.Writer) (*cireconcile.Reconciler, error) {
@@ -43,7 +48,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	}
 	limits := ratelimit.New(database.Pool)
 	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted),
-		githubapp.WithConditionalReads(conditional))
+		githubapp.WithConditionalReads(conditional), githubapp.WithUserAgent(ciReconcileUserAgent))
 	if err != nil || github == nil {
 		return nil, err
 	}
