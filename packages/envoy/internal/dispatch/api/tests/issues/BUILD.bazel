@@ -405,7 +405,7 @@ test_parts(
         "alone_test",
         "cut_bounds_test",
         "dispatch_cli_test",
+        "issue_list_scale_test",
         "issue_list_stream_test",
-        "norace_test",
     ],
 )
