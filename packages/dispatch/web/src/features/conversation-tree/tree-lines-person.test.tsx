@@ -163,13 +163,17 @@ const SHORT_WAIT_MS = 500;
 
 const onShortRetry = (body: () => Promise<void>) => onShortWait(RETRY_MS[0], SHORT_WAIT_MS, body);
 
-test("a line whose send got no answer is shown to its own person alone: bob sees nothing and sends nothing, and alice finds it and sends it again as herself under its first key", async () => {
+test("a line whose send got no answer and a draft never sent are shown to their own person alone: bob sees and sends neither, and alice finds both and sends the first again as herself under its first key", async () => {
   const { restore, sent, state } = server(lost);
   try {
     const alice = open("alice");
     writeOne(alice.view, "Alice's line.");
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]?.login).toBe("alice");
+    act(() => {
+      const draft = alice.view.result.current.open({ after: null, parent: null });
+      alice.view.result.current.type(draft, "Alice's draft.");
+    });
     alice.view.unmount();
 
     const bob = open("bob");
@@ -180,9 +184,11 @@ test("a line whose send got no answer is shown to its own person alone: bob sees
 
     state.answer = () => Promise.resolve({ id: "c1" });
     const again = open("alice");
-    expect(wordsOf(again.view)).toEqual(["Alice's line."]);
+    expect(wordsOf(again.view).sort()).toEqual(["Alice's draft.", "Alice's line."]);
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]).toEqual(sent[0] as Sent);
+    await rest(20);
+    expect(sent, "the draft goes out only when its person leaves it").toHaveLength(2);
     again.view.unmount();
   } finally {
     restore();

@@ -144,9 +144,10 @@ async function openRowAfter(page: Page, id: string): Promise<void> {
 }
 
 const ALICES = "Alice's words that got no answer.";
+const DRAFT = "Alice's draft that was never sent.";
 
 // SLOW(>=2s): two tabs of one browser, two people signed in one after the other.
-test("tree-line-person: a row whose save got no answer is neither shown to nor sent for another person who signs in, and its own person finds it and it is saved as hers", async ({
+test("tree-line-person: a row whose save got no answer and a draft never sent are neither shown to nor sent for another person who signs in; their own person finds both, and the first is saved as hers", async ({
   browser,
 }) => {
   await createProject({ key: "PLACE", name: "A log in order" });
@@ -167,19 +168,26 @@ test("tree-line-person: a row whose save got no answer is neither shown to nor s
     await page.keyboard.type(ALICES);
     await page.keyboard.press("Escape");
     await expect.poll(() => logins.length).toBeGreaterThan(0);
+    await openRowAfter(page, top);
+    await page.keyboard.type(DRAFT);
 
+    const field = treeOf(page).getByRole("textbox", { name: "Row words" });
     const other = await context.newPage();
     await other.goto(devSignInPath("bob"));
     await expect(page.getByText(ALICES)).toHaveCount(0);
     await expect(rowOf(page, top)).toBeVisible();
+    await expect(field, "bob's tree opens no field with alice's draft").toHaveCount(0);
     network.end();
     await page.reload();
     await expect(rowOf(page, top)).toBeVisible();
     await expect(treeOf(page)).not.toContainText(ALICES);
-    expect((await readNodes(key)).filter((node) => node.text === ALICES)).toEqual([]);
+    await expect(field, "nor does it after a reload").toHaveCount(0);
+    const held = [ALICES, DRAFT];
+    expect((await readNodes(key)).filter((node) => held.includes(node.text ?? ""))).toEqual([]);
 
     await other.goto(devSignInPath("alice"));
     await page.reload();
+    await expect(field, "alice finds her draft in the open field").toHaveValue(DRAFT);
     await expect(treeOf(page)).toContainText(ALICES);
     await expect
       .poll(async () =>
@@ -188,6 +196,7 @@ test("tree-line-person: a row whose save got no answer is neither shown to nor s
           .map((node) => node.author?.map(({ id, kind }) => `${kind} ${id}`))
       )
       .toEqual([["user alice"]]);
+    expect((await readNodes(key)).filter((node) => node.text === DRAFT)).toEqual([]);
     expect(new Set(logins)).toEqual(new Set(["alice"]));
   } finally {
     await context.close();
