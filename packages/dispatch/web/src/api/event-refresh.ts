@@ -486,6 +486,12 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
       targets.push(...itemBlockReads("comment", id));
     }
+    if (event.type === "comment.delivery") {
+      targets.push({
+        queryKey: ["comment"],
+        when: (data) => rowsOf(field(data, "replies")).some((reply) => field(reply, "id") === id),
+      });
+    }
   }
   const found =
     event.type === "comment.delivery"
@@ -1960,7 +1966,7 @@ function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
   return {
     queryKey: ["priorities"],
     when: (data) =>
-      rowsOf<unknown>(field(data, "priorities")).some((row) =>
+      rowsOf<unknown>(field(data, "items")).some((row) =>
         rowsOf<unknown>(field(row, "description_references")).some((member) =>
           names(field(member, "ref"))
         )

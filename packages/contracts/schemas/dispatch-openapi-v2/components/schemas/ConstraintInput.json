@@ -1,0 +1,37 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "measurement": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string"
+    },
+    "standard": {
+      "type": "string"
+    },
+    "taken_where": {
+      "type": "string"
+    },
+    "value": {
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}
