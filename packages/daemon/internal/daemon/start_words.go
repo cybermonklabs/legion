@@ -75,7 +75,13 @@ func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseR
 		return fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
 	}
 	message.CreatedAt = row.CreatedAt
-	return &finishedWith{successor: message}
+	finished := &finishedWith{successor: message}
+	if len(words.news) > 0 {
+		finished.told = func(ctx context.Context, tx pgx.Tx) error {
+			return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), words.news, r.now().UTC())
+		}
+	}
+	return finished
 }
 
 func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
@@ -124,10 +130,6 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 			return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
 		case err != nil:
 			return err
-		case sent && len(d.News) > 0:
-			return &finishedWith{told: func(ctx context.Context, tx pgx.Tx) error {
-				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
-			}}
 		case sent:
 			return nil
 		}
