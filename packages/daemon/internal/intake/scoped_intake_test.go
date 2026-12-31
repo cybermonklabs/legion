@@ -578,7 +578,7 @@ func TestScopedDispatchDeliveryUsesTheLegacyInterests(t *testing.T) {
 	}
 }
 
-func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
+func TestScopedDaemonPrivateDispatchLanesStartAfterTheDispatchFloor(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	spec := consumerSpec(&lockedBuffer{})
@@ -599,16 +599,9 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldWake, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
-		Durable: wakeConsumerName(spec.Project), FilterSubject: legionWakeSubject, AckPolicy: jetstream.AckExplicitPolicy,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	rows := []struct{ name, subject string }{
 		{"legion-go-CAPTURE-private-dispatch", "private.CAPTURE.notifications.dispatch.issue.CAPTURE-3.issue.updated"},
 		{"legion-go-CAPTURE-private-project", "private.CAPTURE.notifications.dispatch.project.CAPTURE.project.updated"},
-		{"legion-go-CAPTURE-private-wake", "private.CAPTURE.notifications.legion.wake"},
 	}
 	for _, row := range rows {
 		publish(t, admin, row.subject, []byte("before the floor"))
@@ -626,14 +619,10 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 			t.Fatalf("%s floor = %d, want %d", name, info.AckFloor.Stream, seq)
 		}
 	}
-	wake := publish(t, admin, legionWakeSubject, []byte("prior shared wake"))
-	ackFloor(oldWake, wakeConsumerName(spec.Project), wake.Sequence)
-	privateWake := publish(t, admin, rows[2].subject, []byte("above wake floor but below Dispatch floor"))
 	public := publish(t, admin, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte("prior public issue"))
 	ackFloor(old, dispatchConsumerName(spec.Project), public.Sequence)
 	after := make([]uint64, len(rows))
-	after[2] = privateWake.Sequence
-	for i, row := range rows[:2] {
+	for i, row := range rows {
 		after[i] = publish(t, admin, row.subject, []byte("after the floor")).Sequence
 	}
 	spec.Scoped = true
