@@ -1229,13 +1229,13 @@ impl World {
         found.get().filter(|_| is_new)
     }
 
-    /// The work opens what is at a path.
-    fn content(&self, tid: i32, path: &[u8]) {
+    /// The work opens what is at a path. Gives what is there where that is no file whose content is in the record.
+    fn content(&self, tid: i32, path: &[u8]) -> Option<stat64> {
         self.look(tid, path);
         // What was asked says already that it is a file.
         let state = self.state();
         if state.places.get(path).is_some_and(|place| state.answers[*place].stamp.is_some()) {
-            return;
+            return None;
         }
         drop(state);
         let is_known = |there: &stat64| match there.st_mode & S_IFMT {
@@ -1243,8 +1243,19 @@ impl World {
             S_IFCHR => KNOWN_DEVICES.iter().any(|one| below(path, one)),
             _ => false,
         };
-        if answer::stat(path, true).is_ok_and(|there| !is_known(&there)) && !self.is_own(tid, path) {
+        let there = answer::stat(path, true).ok();
+        if there.is_some_and(|there| !is_known(&there)) && !self.is_own(tid, path) {
             self.gap_at(tid, "device", path, "what it gives is not in the record");
+        }
+        there
+    }
+
+    /// The work opens the terminal of its session, by whatever name. Whether there is one is not in what is at the path: without one
+    /// the open fails. What somebody types there is known to nobody, as where the work starts with a terminal as its input.
+    fn session_terminal(&self, tid: i32, path: &[u8], reads: bool) {
+        self.host(tid, "tty");
+        if reads && answer::session_terminal() != Some(None) {
+            self.gap_at(tid, "device", path, "what somebody types there is not in the record");
         }
     }
 
@@ -1729,8 +1740,9 @@ impl World {
             }
         }
         // What stays in a file that is written in part goes into the result, so it is read too.
-        if reads || flags & O_TRUNC == 0 {
-            self.content(tid, path);
+        let there = if reads || flags & O_TRUNC == 0 { self.content(tid, path) } else { answer::stat(path, true).ok() };
+        if there.is_some_and(|there| there.st_mode & S_IFMT == S_IFCHR && there.st_rdev == makedev(5, 0)) {
+            self.session_terminal(tid, path, reads);
         }
         if reads {
             self.right_at(tid, path, READ);
