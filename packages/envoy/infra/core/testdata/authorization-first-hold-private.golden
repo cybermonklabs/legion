@@ -123,8 +123,6 @@ accounts {
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES"}
@@ -289,8 +287,6 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}}
-      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}}
     ]
