@@ -150,14 +150,16 @@ func TestTheLoadSignalCountsOtherTransactions(t *testing.T) {
 	}
 	assertSignal(2, "after the same-login idle transaction ends")
 
+	graphBuildsKey := func(tx pgx.Tx) (bool, error) {
+		_, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
+		return err == nil, err
+	}
 	for _, session := range []struct {
 		what, application string
 		lock              func(pgx.Tx) (bool, error)
 	}{
-		{"a meaning graph build", store.MaintenanceIndexBuildApplication, func(tx pgx.Tx) (bool, error) {
-			_, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared($1)`, store.MeaningGraphBuildsKey)
-			return err == nil, err
-		}},
+		{"a meaning graph build", store.IndexBuildApplication, graphBuildsKey},
+		{"a meaning graph build of an earlier release", store.EarlierGraphBuildApplication, graphBuildsKey},
 		{"a step of the search index compaction", store.SearchIndexStepApplicationName, func(tx pgx.Tx) (bool, error) {
 			return duty.TryTransactionLease(ctx, tx, "search-index-compaction")
 		}},
