@@ -266,7 +266,7 @@ const (
 // or a refresh is fenced by its generation (duty.BeginFenced), so a holder that lost the lease
 // writes nothing once a later holder has taken it.
 //
-//   - A Repair at start and every interval after, under duty.ExclusiveFenced with that
+//   - A Sweep at start and every interval after, under duty.ExclusiveFenced with that
 //     period, so one process serves each period: a repository's cold start where one is owed, and
 //     otherwise its bounded repair (window_repair.go). A tick whose pass this process could not
 //     run stays owed until a pass of its own runs or the period's record says another process
@@ -315,7 +315,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	}
 	var refreshAfterPass bool
 	pass := func(ctx context.Context) {
-		whole, err := r.Sweep(ctx, r.events == nil)
+		whole, err := r.Sweep(ctx, false)
 		refreshAfterPass = err != nil || !whole
 		if err != nil {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
@@ -414,7 +414,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 // marks that repository's unconfirmed approvals unread and the refresh goes on to the next
 // repository; one the refresh's end cuts short marks that repository's and every later
 // repository's. A rate limit at a read ends that repository's part of the refresh (refreshReads),
-// as it ends a complete pass's read of it (Pass), and the refresh goes on to the next repository:
+// as it ends a complete pass's read of it (Sweep), and the refresh goes on to the next repository:
 // the direct read marks each approval of its repository it did not write, and every link's read
 // it did not end stays owed. The deadline at a read ends the refresh: every unconfirmed approval
 // of the repositories after it has its reviews marked unread as well. Any other failure of one

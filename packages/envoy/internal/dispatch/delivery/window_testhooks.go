@@ -126,7 +126,7 @@ func (caughtUpWindowFeed) Consumer(context.Context) (WindowConsumer, error) {
 }
 
 // CaughtUpWindowEventFeed is a WindowEventFeed for a window whose events are all applied, for a test
-// that records each event itself and reconciles as production does, through Repair.
+// that records each event itself and reconciles as production does, through Sweep.
 func CaughtUpWindowEventFeed() WindowEventFeed { return caughtUpWindowFeed{} }
 
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is

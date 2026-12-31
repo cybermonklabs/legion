@@ -8,6 +8,6 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 }
 
 func (r *WindowReconcile) Repair(ctx context.Context) error {
-	_, err := r.Sweep(ctx, r.events == nil)
+	_, err := r.Sweep(ctx, false)
 	return err
 }
