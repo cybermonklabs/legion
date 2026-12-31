@@ -1104,14 +1104,15 @@ function tooLargeRecordNoticeMatches(subject: string, envelope: InboundEnvelope)
   if (!read.success) return false;
   const notice = read.data;
   const { cut = [] } = notice;
+  const { trace_id: traceID } = envelope;
   return (
     notice.original_topic === topic &&
     (["event_id", "source", "payload_summary"] as const).every(
       (field) => notice[field] !== undefined || cut.includes(field)
     ) &&
     envelope.source_event_id === (notice.event_id ?? noticeID) &&
-    typeof envelope.trace_id === "string" &&
-    envelope.trace_id !== "" &&
+    typeof traceID === "string" &&
+    traceID !== "" &&
     (envelope.issued_at ?? 0) > 0
   );
 }
