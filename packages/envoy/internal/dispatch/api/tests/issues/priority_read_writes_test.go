@@ -125,7 +125,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 	}
 	create := func(t *testing.T, title, field string, value any) string {
 		t.Helper()
-		return apitest.CreateAdvancingIssue(t, handler, map[string]any{
+		return apitest.CreateIssue(t, handler, map[string]any{
 			"project": target.Project, "title": title, "force": true, field: value,
 		}, "alice").Key
 	}
