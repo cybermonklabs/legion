@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 var (
@@ -21,12 +20,6 @@ type Prompt struct {
 	DeliveryID string
 	SendID     string
 	Message    string
-}
-
-type WorkspaceWorkRead struct {
-	Issue       string
-	Timeout     time.Duration
-	MergedHeads []string
 }
 
 type Compaction struct {
@@ -42,8 +35,6 @@ type Conn struct {
 	compactGate  chan struct{}
 	compactAsked chan struct{}
 	compactsHeld int
-	workReads    []WorkspaceWorkRead
-	work         *runtime.WorkspaceWork
 	enrollments  []string
 	podToken     string
 	tokenReads   int
@@ -176,39 +167,6 @@ func (r compactRefusal) Error() string         { return "compact: " + r.reason }
 func (r compactRefusal) RefusalReason() string { return r.reason }
 
 func (c *Conn) FailCompact(err error) { c.fail("Compact", err) }
-
-func (c *Conn) WorkspaceWork(_ context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	frame := shimwire.WorkspaceWork{ID: "fake", Issue: issue, TimeoutMs: int(timeout.Milliseconds()), MergedHeads: mergedHeads}
-	if err := frame.Validate(); err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.workReads = append(c.workReads, WorkspaceWorkRead{Issue: issue, Timeout: timeout, MergedHeads: slices.Clone(mergedHeads)})
-	if err := c.failures["WorkspaceWork"]; err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	if c.work == nil {
-		return runtime.WorkspaceWork{}, errors.New("fake: the shim was asked to read its workspace, and the test set no reading (SetWorkspaceWork)")
-	}
-	work := *c.work
-	work.Commits = slices.Clone(work.Commits)
-	return work, nil
-}
-
-func (c *Conn) SetWorkspaceWork(w runtime.WorkspaceWork) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.work = &w
-}
-
-func (c *Conn) WorkspaceWorkReads() []WorkspaceWorkRead {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return slices.Clone(c.workReads)
-}
-
-func (c *Conn) FailWorkspaceWork(err error) { c.fail("WorkspaceWork", err) }
 
 func (c *Conn) AgentSecretsEnrollment(_ context.Context, enrollmentID string) error {
 	c.mu.Lock()

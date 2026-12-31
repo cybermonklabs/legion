@@ -5,7 +5,6 @@
 ["TestADeliveryWhoseResultRanNoTurnOrErredReachesOMPAgain"]	300
 ["TestAHelloWithoutAgentSecretsIsAPlainHello2"]	300
 ["TestALineThatIsNotAFrameGoesOnWhileASequenceIsHeld"]	300
-["TestAMalformedWorkspaceWorkFrameReachesNoAgent"]	300
 ["TestAProvidersDispatchTokenIsRefusedUnderTheBroker"]	300
 ["TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus"]	300
 ["TestARefusedHelloIsRedialledWithBackoffAndNeverSpawnsOMP"]	300
@@ -14,8 +13,6 @@
 ["TestATokenRequestIsAnsweredWithTheTokenTheMountHoldsNow"]	300
 ["TestATokenRequestOnAPaneWithoutAgentSecretsIsRefused"]	300
 ["TestAToolCallSummaryCutsTheArgumentsAfterTheURLRule"]	300
-["TestAWorkspaceWorkFailureOverOneLineKeepsItsStartAndItsLockNote"]	300
-["TestAWorkspaceWorkFailureWithAnErrorOverOneLineReachesTheDaemon"]	300
 ["TestAnAckedConnectionResetsTheBackoff"]	300
 ["TestAnEnrollmentFrameOnAPaneWithoutAgentSecretsIsRefused"]	300
 ["TestAnInstallOfThePinStartsTheAgent"]	300
@@ -46,16 +43,7 @@
 ["TestTheShimKeepsTheAnswersToItsOwnGetState"]	300
 ["TestTheShimPreloadsTheAgentAloneWhereItsLauncherNamesThePreload"]	300
 ["TestTheShimTellsItsAgentWhetherItBuildsTheWorkspacesIndex"]	300
-["TestTheShimsCommandEndsWithTheShimsStop"]	300
-["TestTheUnpushedReadCountsOnlyWorkNotOnTheRemote"]	300
 ["TestTheWaitForTheWarmUpIsBoundedByTheStopGrace"]	300
 ["TestTransientRenewerExitRestarts"]	300
 ["TestWarmUpDrainIsWhatTheStopGraceLeavesAndNeverUnderTheFloor"]	300
 ["TestWithNoPinOrNoCheckerTheAgentStartsWithNoInstall"]	300
-["TestWorkspaceWorkEndsAJJThatOutlivesTheRequestsBudget"]	300
-["TestWorkspaceWorkLeavesOutTheMergedHeadsTheDaemonNames"]	300
-["TestWorkspaceWorkLeavesTheRepositoryTheShimRunsInUntouched"]	300
-["TestWorkspaceWorkNamesTheStaleGitLockItFailedOn"]	300
-["TestWorkspaceWorkReadsTheIssuePodLayout"]	300
-["TestWorkspaceWorkRefusesWithNoWorkspaceOrNoJJOnPATH"]	300
-["TestWorkspaceWorkSnapshotsEveryTasksUnsnapshottedEdit"]	300
