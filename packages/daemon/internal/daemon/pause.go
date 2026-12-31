@@ -161,9 +161,25 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 			} else {
 				p.launchOwedWithNoStartRow(held, []store.PauseLaunch{*late})
 			}
+			p.rereadTasksOnceDecided(c.Token)
 		})
 		return nil
 	})
+}
+
+func (p *projectPause) rereadTasksOnceDecided(token claim.Token) {
+	tasks, sup := p.workflow.taskIssues, p.supervisor
+	if tasks == nil {
+		return
+	}
+	go func() {
+		if sup != nil {
+			if m, supervised := sup.supervisedMachine(token); supervised {
+				m.Decided()
+			}
+		}
+		tasks.requestRoster()
+	}()
 }
 
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {
@@ -279,17 +295,20 @@ func (r *outbox) resumeAfterALateEnd(ctx context.Context, pauseID int64, c super
 		return
 	}
 	now, err := r.trees.PauseByID(ctx, pauseID)
-	if err != nil {
-		r.log.Error("outbox pause stop could not read its pause after the end; the next resume or boot starts the claim",
-			"pause", pauseID, "claim", c.Token, "error", err)
+	if err == nil && !now.Ended() {
 		return
 	}
-	if !now.Ended() {
+	if r.requestRoster != nil {
+		defer r.requestRoster()
+	}
+	if err != nil {
+		r.log.Error("outbox pause stop could not read its pause after the end; it asks the task roster's read again, and the next resume or boot starts the claim",
+			"pause", pauseID, "claim", c.Token, "error", err)
 		return
 	}
 	eventID := fmt.Sprintf("project-resumed:%s:%d:late:%s", r.project, pauseID, c.Token)
 	if _, err := intake.ApplyFact(ctx, r.pool, "pause", eventID, intake.ProjectResumed{Pause: pauseID}, r.handlers...); err != nil {
-		r.log.Error("outbox pause stop could not start a claim its end left queued after the resume; the next boot starts it",
+		r.log.Error("outbox pause stop could not run the resume's pass again for a claim its end left queued after the resume; it asks the task roster's read again, and the next boot starts the claim",
 			"pause", pauseID, "claim", c.Token, "error", err)
 		return
 	}
@@ -300,7 +319,7 @@ func (r *outbox) resumeAfterALateEnd(ctx context.Context, pauseID int64, c super
 
 func (r *outbox) pauseStopAnswered(ctx context.Context, row record.OutboxRow, held store.Pause, c supervise.Claim) error {
 	switch {
-	case c.State == supervise.StateFailed:
+	case supervise.IsGone(c.State):
 		return r.endPauseStop(ctx, row, c.Issue, held, c.Token, store.PauseStopFailed, "the claim has failed")
 	case c.State != supervise.StateQueued:
 		return wait.Until(r.now().UTC().Add(pauseStopWait),

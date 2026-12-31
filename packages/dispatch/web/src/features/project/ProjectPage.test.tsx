@@ -1,5 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   render,
@@ -13,22 +14,33 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
 import { controlBar } from "../../__tests__/chips-line";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import { membersQuery, projectAccessQuery, projectAsksWaitingCountQuery } from "../../api/queries";
+import {
+  membersQuery,
+  projectAccessQuery,
+  projectArchitectureSourcesQuery,
+  projectAsksWaitingCountQuery,
+} from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ProjectPage } from "./ProjectPage";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -130,7 +142,8 @@ function renderPage(
           {entries.length > 1 ? <GoBack /> : null}
         </KeymapProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { container: document.body.appendChild(document.createElement("main")) }
   );
   const restore = () => {
     view.unmount();
@@ -225,7 +238,7 @@ test("Access reports the private switch refusal without changing the displayed v
     const visibility = await screen.findByRole("switch", { name: "Private project" });
     await user.click(visibility);
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /private projects are not available yet/i
+      /this project cannot be made private yet/i
     );
     expect(visibility).not.toBeChecked();
     expect(attempted).toEqual([{ visibility: "private" }]);
@@ -233,6 +246,201 @@ test("Access reports the private switch refusal without changing the displayed v
     page.restore();
   }
 });
+
+test("the switch makes a project private and public again", async () => {
+  const sent: unknown[] = [];
+  let record = coreAccess;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      const change = (await request.json()) as { visibility: string };
+      sent.push(change);
+      record = { ...record, ...change };
+      return Response.json(record);
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  try {
+    const user = userEvent.setup();
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    expect(visibility).not.toBeChecked();
+    await user.click(visibility);
+    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(visibility).toBeChecked();
+    await user.click(visibility);
+    const question = await screen.findByRole("dialog", { name: "Make CORE public?" });
+    expect(question).toHaveTextContent("Everybody can then read it.");
+    await waitFor(() =>
+      expect(within(question).getByRole("button", { name: "Cancel" })).toHaveFocus()
+    );
+    expect(sent).toEqual([{ visibility: "private" }]);
+    await user.click(within(question).getByRole("button", { name: "Make public" }));
+    expect(await screen.findByText("Visibility: Public")).toBeInTheDocument();
+    expect(visibility).not.toBeChecked();
+    expect(visibility).toHaveFocus();
+    expect(sent).toEqual([{ visibility: "private" }, { visibility: "public" }]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test.each([
+  {
+    leave: (user: UserEvent) => user.click(screen.getByRole("button", { name: "Cancel" })),
+    way: "Cancel",
+  },
+  { leave: (user: UserEvent) => user.keyboard("{Escape}"), way: "Escape" },
+  { leave: (user: UserEvent) => user.keyboard("{Enter}"), way: "a second Enter" },
+  { leave: (user: UserEvent) => user.keyboard(" "), way: "a second Space" },
+])(
+  "$way at the question before public sends nothing and goes back to the switch",
+  async ({ leave }) => {
+    const sent: unknown[] = [];
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () =>
+        Response.json({ ...coreAccess, visibility: "private" })
+      ),
+      http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+        sent.push(await request.json());
+        return Response.json({ ...coreAccess, visibility: "public" });
+      })
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      const user = userEvent.setup();
+      const visibility = await screen.findByRole("switch", { name: "Private project" });
+      act(() => visibility.focus());
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("dialog", { name: "Make CORE public?" })).toBeInTheDocument();
+      await afterFrameAndTasks();
+      await leave(user);
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(visibility).toHaveFocus();
+      expect(visibility).toBeChecked();
+      expect(visibility).not.toHaveAttribute("aria-disabled");
+      expect(sent).toEqual([]);
+    } finally {
+      page.restore();
+    }
+  }
+);
+
+test("Access says beside Private that Envoy has not confirmed it, for as long as the project is private", async () => {
+  const sent: unknown[] = [];
+  let record = coreAccess;
+  const eventRead = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.put("/api/v2/projects/CORE/access", async ({ request }) => {
+      sent.push(await request.json());
+      record = { ...record, visibility: "private" };
+      await eventRead.promise;
+      return Response.json(
+        { code: "PRIVATE_LIST_BEHIND", error: "not on the list" },
+        { status: 409 }
+      );
+    })
+  );
+  const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+  const readAgain = () =>
+    act(() =>
+      page.queryClient.invalidateQueries({ queryKey: projectAccessQuery("CORE").queryKey })
+    );
+  try {
+    const user = userEvent.setup();
+    const visibility = await screen.findByRole("switch", { name: "Private project" });
+    const words =
+      "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
+    await user.click(visibility);
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await readAgain();
+    expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await act(async () => eventRead.resolve());
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(visibility).toBeChecked();
+    await user.click(visibility);
+    const question = await screen.findByRole("dialog", { name: "Make CORE public?" });
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(sent).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(words);
+    record = { ...record, visibility: "public" };
+    await readAgain();
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(visibility).not.toBeChecked();
+    await user.click(visibility);
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(visibility).toBeChecked();
+    expect(sent).toEqual([{ visibility: "private" }, { visibility: "private" }]);
+  } finally {
+    page.restore();
+  }
+});
+
+interface ResentChange {
+  readonly change: string;
+  readonly first: () => HTMLElement;
+  readonly newer: Partial<typeof coreAccess>;
+  readonly shows: () => HTMLElement | null;
+  readonly written: Partial<typeof coreAccess>;
+}
+
+const resentChanges: ResentChange[] = [
+  {
+    change: "switch to private",
+    first: () => screen.getByRole("switch", { name: "Private project" }),
+    newer: { people: ["later@example.com"], visibility: "public" },
+    shows: () => screen.queryByText("Visibility: Public"),
+    written: { visibility: "private" },
+  },
+  {
+    change: "Remove",
+    first: () => screen.getByRole("button", { name: "Remove guest@example.com" }),
+    newer: { people: ["guest@example.com", "later@example.com"] },
+    shows: () => screen.queryByRole("button", { name: "Remove guest@example.com" }),
+    written: { people: [] },
+  },
+];
+
+test.each(resentChanges)(
+  "a $change whose answer was lost goes again under its key, and the page ends on the newer change made since",
+  async ({ first, newer, shows, written }) => {
+    let record = coreAccess;
+    const answers = new Map<string | null, typeof coreAccess>();
+    const sent: (string | null)[] = [];
+    const write = ({ request }: { request: Request }) => {
+      const key = request.headers.get("Idempotency-Key");
+      sent.push(key);
+      const kept = answers.get(key);
+      if (kept !== undefined) return Response.json(kept);
+      answers.set(key, { ...record, ...written });
+      record = { ...record, ...written, ...newer };
+      return Response.error();
+    };
+    answerRequests(
+      http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+      http.put("/api/v2/projects/CORE/access", write),
+      http.delete("/api/v2/projects/CORE/access/persons/:email", write)
+    );
+    const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
+    try {
+      await screen.findByRole("switch", { name: "Private project" });
+      await userEvent.setup().click(first());
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(await screen.findByText("later@example.com")).toBeInTheDocument();
+      await waitFor(() => expect(page.queryClient.isMutating()).toBe(0));
+      expect(shows()).toBeInTheDocument();
+      expect(sent[0]).not.toBeNull();
+      expect(sent[1]).toBe(sent[0] ?? null);
+    } finally {
+      page.restore();
+    }
+  }
+);
 
 test("an administrator opens a private project's access record without seeing its content tabs", async () => {
   answerRequests(
@@ -430,11 +638,13 @@ test.each([
 });
 
 test("removing a person gives focus to the access list heading", async () => {
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
-    http.delete("/api/v2/projects/CORE/access/persons/:email", () =>
-      Response.json({ ...coreAccess, people: [] })
-    )
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
+    http.delete("/api/v2/projects/CORE/access/persons/:email", () => {
+      record = { ...coreAccess, people: [] };
+      return Response.json(record);
+    })
   );
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
   try {
@@ -452,12 +662,14 @@ test("while an access change is out, the Remove that sent it keeps the focus and
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const sent: string[] = [];
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.delete("/api/v2/projects/CORE/access/persons/:email", async ({ request }) => {
       sent.push(`${request.method} ${new URL(request.url).pathname}`);
       await saved.promise;
-      return Response.json({ ...coreAccess, people: [] });
+      record = { ...coreAccess, people: [] };
+      return Response.json(record);
     })
   );
   const listUsers = signedIn("new@example.com");
@@ -709,7 +921,7 @@ const keptRemove: KeptChange = {
 
 const removeAnsweredGone: KeptChange = {
   ...keptRemove,
-  answered: { code: "PROJECT_NOT_FOUND", error: "project not found", status: 404 },
+  answered: { code: IDEMPOTENCY_KEY_COMMITTED, error: "the first request was saved" },
   change: "Remove answered with no record,",
 };
 
@@ -829,7 +1041,10 @@ test("a direct Remove answered with no record while Access is closed reads again
       if (sends === 1) return Response.error();
       await resent.promise;
       missing = true;
-      return Response.json(gone, { status: 404 });
+      return Response.json(
+        { code: IDEMPOTENCY_KEY_COMMITTED, error: "the first request was saved" },
+        { status: 409 }
+      );
     })
   );
   const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
@@ -989,12 +1204,14 @@ test("the new owner is chosen from the people who have signed in, and the transf
   const user = userEvent.setup();
   const saved = Promise.withResolvers<void>();
   const attempted: unknown[] = [];
+  let record = coreAccess;
   answerRequests(
-    http.get("/api/v2/projects/CORE/access", () => Response.json(coreAccess)),
+    http.get("/api/v2/projects/CORE/access", () => Response.json(record)),
     http.put("/api/v2/projects/CORE/access", async ({ request }) => {
       attempted.push(await request.json());
       await saved.promise;
-      return Response.json({ ...coreAccess, owner: "new@example.com" });
+      record = { ...coreAccess, owner: "new@example.com" };
+      return Response.json(record);
     })
   );
   const listUsers = signedIn("new@example.com", coreAccess.owner);
@@ -1184,6 +1401,73 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     failed.restore();
   }
 });
+
+test.each([
+  "with a connection",
+  "without a connection",
+  "without a connection, where the read already waits for one",
+] as const)(
+  "Retry of the check for an architecture keeps the focus until its read has run, and hands it on, %s",
+  async (connection) => {
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, new ApiError(500, {}));
+    const online = onlineManager.isOnline();
+    try {
+      const alert = await screen.findByText(/^Could not check for an architecture\./);
+      const retry = within(alert).getByRole("button", { name: "Retry" });
+      const answer = Promise.withResolvers<ArchitectureSource[]>();
+      page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
+      const { queryKey } = projectArchitectureSourcesQuery("CORE");
+      act(() => {
+        retry.focus();
+        onlineManager.setOnline(connection === "with a connection");
+        if (connection === "without a connection, where the read already waits for one") {
+          void page.queryClient.refetchQueries({ queryKey });
+          expect(page.queryClient.getQueryState(queryKey)?.fetchStatus).toBe("paused");
+        }
+      });
+      await userEvent.setup().keyboard("{Enter}");
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(retry);
+      expect(alert).toBeInTheDocument();
+      expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(
+        connection === "with a connection" ? 2 : 1
+      );
+      await act(async () => onlineManager.setOnline(true));
+      await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
+      await act(async () => answer.resolve([]));
+      await waitFor(() => expect(retry).not.toBeInTheDocument());
+      await afterFrameAndTasks();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "List" }));
+    } finally {
+      onlineManager.setOnline(online);
+      disarm();
+      page.restore();
+      stopFocusFixup();
+    }
+  }
+);
+
+test.each(["/projects/CORE", "/projects/CORE/architecture"])(
+  "Retry of the sources that %s needs keeps the focus until its read has run",
+  async (path) => {
+    const page = renderPage(path, undefined, "alice", 0, new ApiError(500, {}));
+    try {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      const answer = Promise.withResolvers<ArchitectureSource[]>();
+      page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
+      await pressHeld(userEvent.setup(), retry, {
+        name: "Retry",
+        sent: () => page.listProjectArchitectureSources.mock.calls.length - 1,
+      });
+      await act(async () => answer.resolve([coreSource]));
+      expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
+    } finally {
+      disarm();
+      page.restore();
+    }
+  }
+);
 
 test("/architecture renders nothing while the source lookup is pending, like the bare path, so the tab strip never shows without its active tab", async () => {
   const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, "pending");

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -47,13 +48,21 @@ func newRulesBothWays(t *testing.T, sessionID string) rulesBothWays {
 
 func requireRecordedVerdict(t *testing.T, rule string, relays *sessionRelays, sessionID string, msg bus.SessionMessage, live frameVerdict) {
 	t.Helper()
-	stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		if live.action != frameDrop || live.reason != refusal {
+			t.Errorf("%s judges a frame the door refuses as %s {action %d, reason %q}, want a drop under the refusal", rule, refusal, live.action, live.reason)
+		}
+		return
+	}
+	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
 	var facts session.ExpiryAccessFacts
-	if err := json.Unmarshal(mustJSON(t, relays.expiryAccessFacts(sessionID, stored)), &facts); err != nil {
+	if err := json.Unmarshal(mustJSON(t, relays.expiryCheckedAccessFacts(sessionID, origin, frame)), &facts); err != nil {
 		t.Fatalf("read the recorded facts: %v", err)
 	}
-	if sessionNamedBy(msg.Subject) == "" {
-		walked := relays.recipientCandidate(sessionID, relays.expiryCandidate("", "", stored), stored).AccessFacts
+	if contracts.SubjectSession(msg.Subject) == "" {
+		stored := bus.StoredMessage{Subject: msg.Subject, Data: msg.Data, Keep: bus.KeepOf(msg.Subject, msg.Header)}
+		walked := relays.recipientCandidate(sessionID, relays.expiryCandidate("", "", stored, frame), stored, frame).AccessFacts
 		if !walked.Equal(facts) {
 			t.Errorf("%s: the walk reads the facts %s of a message on %s for %s, and the search of the session reads %s",
 				rule, mustJSON(t, walked), msg.Subject, sessionID, mustJSON(t, facts))
@@ -78,7 +87,7 @@ func (r rulesBothWays) message(t *testing.T, repositories *edgeRepositories, pro
 		read = &edgeRepositories{now: time.Now}
 	}
 	delivery := &sessionDelivery{}
-	delivery.admissions.admit(r.sessionID, projects)
+	delivery.admissions.admitUnstored(r.sessionID, projects)()
 	requireRecordedVerdict(t, "the edge rule", &sessionRelays{delivery: delivery, repositories: read}, r.sessionID, msg,
 		edgeFrameVerdict(read, projects, messageScope(r.sessionID, msg)))
 	for name, list := range map[string]*privateProjects{
@@ -148,11 +157,11 @@ func TestARecordWaitsForAnAnswerWhereItsDeliveryDoes(t *testing.T) {
 		{"a result of the event's own project", "check.state_changed", `{"roles":["tester"],"results":["r-1"],"result_sources":[{"project":"PRIV","role":"tester"}]}`,
 			payloadPerson, nil, passes, passes, passes},
 		{"a result of another project", "check.state_changed", `{"roles":["tester"],"results":["r-1"],"result_sources":[{"project":"PUB","role":"tester"}]}`,
-			payloadPerson, nil, passes, passes, waits},
+			payloadPerson, nil, waits, passes, waits},
 		{"a result of an untold project", "check.state_changed", `{"roles":["tester"],"results":["r-1"]}`, payloadPerson, nil, waits, passes, waits},
 		{"an undelivered event of the notice's own project", "role.undelivered", `{"event_id":7,"event_projects":["PRIV"]}`, payloadPerson, nil, passes, passes, passes},
-		{"an undelivered event of another project", "role.undelivered", `{"event_id":7,"event_projects":["PRIV","PUB"]}`, payloadPerson, nil, drops, drops, waits},
-		{"an undelivered event of another and an untold project", "role.undelivered", `{"event_id":7,"event_projects":["PUB",""]}`, payloadPerson, nil, drops, drops, waits},
+		{"an undelivered event of another project", "role.undelivered", `{"event_id":7,"event_projects":["PRIV","PUB"]}`, payloadPerson, nil, waits, drops, waits},
+		{"an undelivered event of another and an untold project", "role.undelivered", `{"event_id":7,"event_projects":["PUB",""]}`, payloadPerson, nil, waits, drops, waits},
 		{"an undelivered event of an untold project", "role.undelivered", `{"event_id":7}`, payloadPerson, nil, waits, drops, waits},
 	} {
 		for route, subjectOf := range map[string]func(sessionID string) string{
@@ -262,7 +271,7 @@ func TestFactsWithoutTheMessagesAsksWaitOnlyWhileAnAnswerIsMissing(t *testing.T)
 			[]string{"PRIV"}, []string{"PRIV"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			written := (&sessionRelays{}).expiryAccessFacts(reader, bus.StoredMessage{Subject: row.subject, Data: row.data, Keep: bus.KeepOf(row.subject, nil)})
+			written := (&sessionRelays{}).expiryCheckedAccessFacts(reader, bus.KeepOf(row.subject, nil).Origin, checkedStoredFrame(t, row.subject, row.data))
 			var before factsBefore
 			if err := json.Unmarshal(mustJSON(t, written), &before); err != nil {
 				t.Fatalf("an earlier build cannot read the facts: %v", err)
@@ -311,7 +320,7 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 		payload := `{"type":"comment.created","issue_key":"PRIV-1","actor":{"kind":"user","id":"alice"},"payload":{"id":"c-1","body":"one","Body":"two"}}`
 		return []byte(`{"topic":"` + topic + `","source":"dispatch",` + fields + `"payload":` + mustJSONString(t, payload) + `}`)
 	}
-	announcement := []byte(`{"topic":"` + dispatchStartedSubject + `","source":"dispatch","payload":` +
+	announcement := []byte(`{"topic":"` + contracts.DispatchServerStartedSubject + `","source":"dispatch","payload":` +
 		mustJSONString(t, `{"commit":"abc123","started_at":"2026-12-21T00:00:00Z"}`) + `}`)
 	for _, row := range []struct {
 		name, subject string
@@ -325,7 +334,7 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", own))), "PUB", framePasses(), framePasses()},
 		{"a person's direct message on its session's own form under no project, its text left out", noProject,
 			smallCopy(t, marshalListenerEnvelope(t, personsMessage(t, session, "", contracts.AgentSubject(contracts.NoProject, session)))), "PUB", framePasses(), framePasses()},
-		{"Dispatch's announcement of its start", dispatchStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
+		{"Dispatch's announcement of its start", contracts.DispatchServerStartedSubject, announcement, "PUB", frameDrops(withheldDispatchProjectUnread), framePasses()},
 		{"an event with an unreadable role, for a reader of every private project", own, event(own, `"role":"PRIV.a","Role":"PRIV.b",`), "PRIV",
 			frameDrops(withheldAmbiguousKey), framePasses()},
 	} {
@@ -342,6 +351,37 @@ func TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord(t *te
 	const otherIssue = "notifications.dispatch.issue.PUB.PUB-1.comment.created"
 	if verdict := edgeFrameVerdict(nil, []string{"PRIV"}, storedScope(session, otherIssue, event(otherIssue, ""))); verdict != frameDrops(withheldAmbiguousKey) {
 		t.Errorf("an event that cannot be cut, on the subject of a project its reader lacks, is judged {action %d, reason %q}, want reason %q", verdict.action, verdict.reason, withheldAmbiguousKey)
+	}
+	for _, row := range []struct {
+		name   string
+		list   *privateProjects
+		reader string
+		data   []byte
+		want   frameVerdict
+	}{
+		{"unread project facts with a private project outside the rights", listedCopy("PUB"), session,
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameDrops(withheldAmbiguousKey)},
+		{"unread project facts without a private list", newPrivateProjects(nil, logging.New("test")), session,
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
+		{"unread project facts without the reader's rights", listedCopy("PUB"), "ses_unknown",
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), frameGivesBack()},
+		{"unread project facts when every private project is named", listedCopy("PRIV"), session,
+			[]byte(`{"topic":"` + own + `","Topic":"` + otherIssue + `"}`), framePasses()},
+		{"a reference whose project cannot yet be judged", newPrivateProjects(nil, logging.New("test")), session,
+			routed(t, issueEvent("PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}), own, ""), frameGivesBack()},
+		{"a reference that can be cut", listedCopy("PUB"), session,
+			routed(t, issueEvent("PRIV", "issue.updated", map[string]any{"blocked_by": []string{"PUB-2"}}), own, ""), framePasses()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			relays := &sessionRelays{sessions: rules.sessions, private: row.list}
+			msg := bus.SessionMessage{Subject: own, Data: row.data}
+			live := relays.privateWithholds(row.reader, msg)
+			if live.action != row.want.action || live.reason != row.want.reason {
+				t.Errorf("live frame = {action %d, reason %q}, want {action %d, reason %q}",
+					live.action, live.reason, row.want.action, row.want.reason)
+			}
+			requireRecordedVerdict(t, row.name, relays, row.reader, msg, live)
+		})
 	}
 }
 
@@ -411,12 +451,13 @@ func TestEdgeFrameVerdict(t *testing.T) {
 		{"a send on the session's Dispatch form of no project whose topic is its agent subject of no project passes", "notifications.dispatch.agent._." + session, ownNoProject, "", framePasses()},
 		{"the session's notice of the token's project passes", "notifications.envoy.notice.PRIV." + session, own, "", framePasses()},
 		{"the session's notice of a project the token does not list is withheld", "notifications.envoy.notice.PUB." + session, own, "", frameDrops(withheldProjectNotHeld)},
+		{"the session's notice of no project passes", "notifications.envoy.notice._." + session, own, "", framePasses()},
 		{"another session's Dispatch form is withheld", "notifications.dispatch.agent.PRIV.ses_other", contracts.AgentSubject("PRIV", "ses_other"), "", frameDrops(withheldAnotherSessionForm)},
 		{"a subject under Dispatch's form that names no session is withheld", ownDispatch + ".extra", own, "", frameDrops(withheldAnotherSessionForm)},
 		{"the session's own list is withheld", native.SessionListPrefix + session, own, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is its agent subject of no project is withheld", own, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame on the session's own subject whose topic is another session's agent subject of no project is withheld", own, contracts.AgentSubject(contracts.NoProject, "ses_other"), "", frameDrops(withheldProjectNotHeld)},
-		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(withheldProjectNotHeld)},
+		{"a frame on the session's agent subject with an empty project is withheld", contracts.AgentTopicPrefix + "." + session, own, "", frameDrops(copyrules.ForgedTopic)},
 		{"a frame stored on the session's agent subject of no project is withheld", ownNoProject, ownNoProject, "", frameDrops(withheldProjectNotHeld)},
 		{"a frame stored on the session's agent subject of no project whose topic is its agent subject is withheld", ownNoProject, own, "", frameDrops(withheldProjectNotHeld)},
 	} {

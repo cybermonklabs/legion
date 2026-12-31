@@ -233,7 +233,7 @@ func CallersStatements(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
 	return slices.DeleteFunc(slices.Clone(batch.QueuedQueries), added), true
 }
 
-var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements)
+var roleStatements = slices.Concat(settingsSQL[:], []string{switchToOwnerSQL, switchBackSQL}, observerStatements())
 
 func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued []*pgx.QueuedQuery) (pgx.BatchResults, error) {
 	observation, readObservation := observeViewedBatch(ctx, queued[0].SQL)
@@ -243,11 +243,7 @@ func (p *Pool) sendViewed(ctx context.Context, settings *viewerSettings, queued 
 		_ = results.Close()
 		return nil, err
 	}
-	if err := readObservation(results); err != nil {
-		_ = results.Close()
-		return nil, err
-	}
-	return results, nil
+	return readObservation(results)
 }
 
 type viewedStatement interface {
@@ -277,11 +273,7 @@ func beginStatement(ctx context.Context, pool *pgxpool.Pool, options pgx.TxOptio
 	if err != nil || settings == nil {
 		return tx, err
 	}
-	if err := observeRequestViewer(ctx, tx, sql); err != nil {
-		rollbackBounded(ctx, tx)
-		return nil, err
-	}
-	return tx, nil
+	return observeRequestViewer(ctx, tx, sql)
 }
 
 func queues(args []any) bool {
@@ -388,7 +380,7 @@ func (r *viewedRows) Err() error {
 func (p *Pool) queryRowViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) pgx.Row {
 	rows, err := p.queryViewed(ctx, settings, sql, args)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return batchRow{rows: rows}
 }
@@ -411,7 +403,7 @@ func (p *Pool) sendBatchViewed(ctx context.Context, settings *viewerSettings, ba
 	}
 	results, err := p.sendViewed(ctx, settings, batch.QueuedQueries)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return results
 }

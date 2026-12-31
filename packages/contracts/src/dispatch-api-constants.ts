@@ -483,7 +483,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client asks again after. Some
  * answers, such as most 5xx, are not stored (`storedAnswer`), so the next attempt runs the request
  * again - unless the first attempt's write committed, for which most routes answer
- * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v1/definitions` that committed its
+ * `409 IDEMPOTENCY_KEY_COMMITTED`. A repeat of a `POST /api/v2/definitions` that committed its
  * definition is answered that definition instead, without another model call.
  * On the comment, message, ask and result writes that hide unreadable rows, a repeat first passes
  * the caller's read check as it stands now: where the caller cannot read the row, Dispatch answers
@@ -589,6 +589,7 @@ export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
 export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
 export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
+export const CARRY_BY_IMPLEMENTER = "CARRY_BY_IMPLEMENTER";
 
 /** Maximum Unicode characters in the one-line reason for carrying a pass. */
 export const RESULT_CARRY_REASON_MAX = 300;
@@ -656,12 +657,12 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   `duplicate`. Every live session is reached from that stored copy — by the relay of its own
  *   consumer — so the stream's check sits between the bus and each of them.
  * - Each host hands its agent at most one frame per such key inside this window, which catches a
- *   repeat the stream's own window no longer holds: an Oh My Pi or Codex session by its host records
- *   (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code session by
- *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`. A frame the host answered with an
- *   error instead (under Oh My Pi, a BTW whose side turn failed) was never handed over, so it makes
- *   no later frame a repeat, though the stream still suppresses a re-send under that key inside its
- *   window.
+ *   repeat the stream's own window no longer holds: a session with host records by those (`repeats`
+ *   in `@legion/envoy-client/host/identity`), and a Claude Code session that has none, since its
+ *   Envoy id is not its transcript's, by `createDeliveryDedupe` in `@legion/envoy-client/delivery`.
+ *   A frame the host answered with an error instead (under Oh My Pi, a BTW whose side turn failed)
+ *   was never handed over, so it makes no later frame a repeat, though the stream still suppresses a
+ *   re-send under that key inside its window.
  *
  * It fails in three places. A host's `createDeliveryDedupe` holds its keys in memory, so a host
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
@@ -669,9 +670,9 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new process.
  * Two plugins remember past a restart. From the releases that carry
  * `@legion/envoy-client/host/records`, pi-envoy records each frame in the session's journal, and
- * claude-envoy each frame of a Codex session in a file of that session, for as long as the
- * conversation lasts. Both drop a Retry for 72 hours after the agent saw the message, unless the
- * words were corrected since. For a Claude Code session, claude-envoy, from the releases that carry
+ * claude-envoy in a file of the session, for as long as the conversation lasts. Both drop a Retry
+ * for 72 hours after the agent saw the message, unless the words were corrected since. For a Claude
+ * Code session without host records, claude-envoy, from the releases that carry
  * `@legion/envoy-client/delivery-ledger`, keeps a ledger of the frames its session was handed, in a
  * file per session id, for 72 hours and up to 20,000 frames. Only a crash between the hand-over and
  * that save still lets that Retry through. Older plugins still forget, and the dashboard cannot
@@ -859,6 +860,13 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
+/** `SearchResponse.degraded` when a search ran its meaning half without one of its
+ *  slices: a document or comment slice whose project's graph was missing or not yet read into
+ *  memory, a slice whose walk outran its share of the search's time, a reach read that failed, or
+ *  a graph that a rebuild swapped in while the search ran. The search record's `degraded_cause`
+ *  names which. Every other part of the search ran. Takes precedence over `indexes_building`. */
+export const SEARCH_DEGRADED_MEANING_PARTIAL = "meaning_partial";
+
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
  *  into Go as `contracts.SearchOperatorPhrase`, `SearchOperatorOr` and `SearchOperatorExclude`,
@@ -898,7 +906,7 @@ export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
  *  goes to `GET /api/v1/search/results`. A Dispatch released before that route answers the
  *  new path `404 no route`, which is a refusal, where it answers `GET /api/v1/search` `200` with
  *  the member dropped, which is unnarrowed rows under the filters a person chose. A key whose
- *  value is `undefined` is not carried, which is how both clients build a request out of
+ *  value is `undefined` is not carried, which is how a client builds a request out of
  *  optional filters, and the keys are read from the request itself, so a member added later
  *  routes itself. */
 export function everyBuildReadsSearch(request: object): boolean {
@@ -963,9 +971,8 @@ export const DISPATCH_DELEGATION_ONLY_TOKEN = "DELEGATION_ONLY_TOKEN";
  * `reference-reads` routes and the caller-introspection routes. A route that answers `as_of`
  * answers such a token as of its cut, whatever `as_of` the request sends. `GET /api/v1/whoami` and
  * `GET /api/v2/me` name the cut; caller-introspection routes, currently `GET /api/v2/openapi`,
- * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut. Of
- * the `/api/v2` routes, `GET /api/v2/me/inbox` alone answers `as_of`. Dispatch refuses the request
- * and names the cut rather than answering with the present.
+ * `GET /api/v2/me/invocations/{id}` and `POST /api/v2/me/capability-checks`, answer with no cut.
+ * Dispatch refuses the request and names the cut rather than answering with the present.
  */
 export const DISPATCH_AS_OF_TOKEN_NOT_SERVED = "AS_OF_TOKEN_NOT_SERVED";
 
@@ -1005,12 +1012,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close code of a document socket whose page the live processes no longer admit. The close
- * waits at most a second for the frame in flight, so a slow peer can read an abnormal close (1006)
- * instead. Hocuspocus reconnects on this code to have the page's admission judged again. Use it,
- * after document deletion, on the open socket of a page without the `document-delete` capability,
- * because that page destroys its editor on DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved
- * typing. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * The close code of a document socket whose page the live processes no longer admit, or that they
+ * alone held read-only and now admit. The close waits at most a second for the frame in flight, so
+ * a slow peer can read an abnormal close (1006) instead. Hocuspocus reconnects on this code to have
+ * the page's admission judged again. Use it, after document deletion, on the open socket of a page
+ * without the `document-delete` capability, because that page destroys its editor on
+ * DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing. Generated into Go as
+ * `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 
@@ -1058,8 +1066,8 @@ export function serviceSubjectLabel(subject: string): string {
   return subject;
 }
 
-/** How the message of a Dispatch process's `404 NOT_FOUND` starts when the process has no route for
- *  the request ("no route for GET /api/v1/…"). While a release rolls out, two builds of Dispatch
+/** How the message of a Dispatch process's `404` starts when the process has no route for the
+ *  request ("no route for GET /api/v2/…"). While a release rolls out, two builds of Dispatch
  *  answer, and the older one answers this way for a route only the newer one serves. No handler
  *  ran, so a client may send the request again whatever its method. */
 export const NO_ROUTE_MESSAGE_PREFIX = "no route for ";

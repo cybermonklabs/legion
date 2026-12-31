@@ -121,3 +121,7 @@ func externalURLs(repo, number string) []string {
 		"https://github.com/" + repo + "/pull/" + number,
 	}
 }
+
+type IssueRefResolved struct {
+	Key string `json:"key"`
+}

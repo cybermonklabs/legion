@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -84,8 +85,8 @@ type takenKeepsWindow struct {
 	publisher *takenKeeps
 }
 
-func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	publish := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID) }
+func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
+	publish := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID, identity) }
 	nth := int(w.publisher.keeps.Add(1))
 	if nth > len(w.publisher.takers) {
 		return publish()
@@ -156,7 +157,7 @@ func (p *keepRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sende
 
 func (p *keepRecorder) PublishAsync(contracts.Envelope) <-chan error { return answered(nil) }
 
-func (p *keepRecorder) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (p *keepRecorder) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	p.mu.Lock()
 	p.kept = append(p.kept, keptPublish{subject: subject, msgID: msgID, item: item})
 	p.mu.Unlock()
@@ -266,37 +267,61 @@ func TestARoleRouteToAnUnheldRoleIsKeptForTheRolesNextHolder(t *testing.T) {
 // it however often the outbox retries: the role's next holder is handed the message once.
 func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) {
 	t.Parallel()
-	rig := newRoleRig(t)
 	const role = "kept-retried"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	publisher := lostKeepAck(rig.client)
-	outbox := holding(t, rig.publisherOn(publisher))
+	for _, row := range []struct {
+		name  string
+		keyed bool
+		held  string
+	}{
+		{name: "nothing holds the copy's id"},
+		{name: "a copy without coordinates holds its keyed id", keyed: true, held: envoybustest.KeptRoleSubject(role)},
+		{name: "a message on another subject holds its id", held: contracts.LegacyAgentSubject("ses_elsewhere")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRoleRig(t)
+			if row.keyed {
+				rig.client = keyedClient(t, rig.url)
+			}
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+			held := uint64(0)
+			if row.held != "" {
+				held = holdKeptID(t, rig.client, row.held, keptItem(role, fmt.Sprint(event.ID)), row.keyed)
+			}
+			publisher := lostKeepAck(rig.client)
+			outbox := holding(t, rig.publisherOn(publisher))
 
-	outbox.scan(context.Background(), unfenced{})
+			outbox.scan(context.Background(), unfenced{})
 
-	if publishedAt(t, rig.database, event.ID) != nil {
-		t.Fatal("the event whose keep was never acknowledged was published")
-	}
-	attempts, failure, destinations := eventState(t, rig.database, event.ID)
-	if attempts != 1 || failure == nil || !strings.Contains(*failure, `publish route "role:`+role+`"`) ||
-		strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
-		t.Fatalf("attempt_count %d, publish_error %v, published_destinations %v: want the keep backed off and unrecorded",
-			attempts, failure, destinations)
-	}
-	dueNow(t, rig.database, event.ID)
+			if publishedAt(t, rig.database, event.ID) != nil {
+				t.Fatal("the event whose keep was never acknowledged was published")
+			}
+			attempts, failure, destinations := eventState(t, rig.database, event.ID)
+			if attempts != 1 || failure == nil || !strings.Contains(*failure, `publish route "role:`+role+`"`) ||
+				strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
+				t.Fatalf("attempt_count %d, publish_error %v, published_destinations %v: want the keep backed off and unrecorded",
+					attempts, failure, destinations)
+			}
+			dueNow(t, rig.database, event.ID)
 
-	outbox.scan(context.Background(), unfenced{})
+			outbox.scan(context.Background(), unfenced{})
 
-	if publishedAt(t, rig.database, event.ID) == nil {
-		_, failure, _ := eventState(t, rig.database, event.ID)
-		t.Fatalf("the retry of the kept event did not publish it: publish_error %v", failure)
-	}
-	if got := publisher.keeps.Load(); got != 2 {
-		t.Fatalf("the outbox made %d kept publishes, want the first and its retry", got)
-	}
-	if kept := keptCopies(t, rig.client, role); len(kept) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies after the retry, want one", role, len(kept))
+			if publishedAt(t, rig.database, event.ID) == nil {
+				_, failure, _ := eventState(t, rig.database, event.ID)
+				t.Fatalf("the retry of the kept event did not publish it: publish_error %v", failure)
+			}
+			if got := publisher.keeps.Load(); got != 2 {
+				t.Fatalf("the outbox made %d kept publishes, want the first and its retry", got)
+			}
+			lane := slices.DeleteFunc(keptLane(t, rig.client, role), func(stored envoybustest.StoredMessage) bool { return stored.Sequence <= held })
+			if len(lane) != 1 {
+				t.Fatalf("role %s's kept lane holds %d copies of the outbox's after the retry, want one", role, len(lane))
+			}
+			if _, after, known := envoybustest.ValidatedKeptAttempt(lane[0], envelopeOf(t, lane[0]), role); !known || after != held {
+				t.Fatalf("the copy at %d follows %d (%t), want it to follow %d", lane[0].Sequence, after, known, held)
+			}
+		})
 	}
 }
 
@@ -569,6 +594,79 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	if !slices.Equal(stored, forwards) {
 		t.Fatalf("the stream holds %v on %s, want the handover's copy of the kept event and the next event's forward, each under the id the drain's own forward of it would carry: %v",
 			stored, subject, forwards)
+	}
+}
+
+type endlessLane struct {
+	KeptLaneReader
+	subject string
+	began   func()
+}
+
+func (l endlessLane) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (envoybustest.StoredMessage, envoybustest.KeptSearch, error) {
+	if subject != l.subject {
+		return l.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
+	}
+	l.began()
+	<-ctx.Done()
+	return envoybustest.StoredMessage{}, searched, ctx.Err()
+}
+
+func TestARoleWhoseReadsNeverEndLeavesNoOtherRolesCopyBehind(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const endless, role, holder, key = "kept-reads-never-end", "kept-beside-endless-reads", "ses_kept_beside_endless_reads", "T-2"
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	recv := rig.receiver(t, holder)
+	rig.routedEvent(t, "T-1", endless, alice)
+	kept := rig.routedEvent(t, key, role, alice)
+	ctx, claims, bounded := testwait.Context(t), make(chan error, 2), make(chan struct{})
+	clk := clocktest.New(time.Time{})
+	deps := rig.publisherOn(&takenKeeps{Publisher: rig.client, takers: []func(func() <-chan error) <-chan error{
+		func(publish func() <-chan error) <-chan error {
+			claims <- rig.claimUnder(endless, "ses_kept_reads_never_end", roleresolution.SessionEntry{SelfSubscribed: true})
+			return publish()
+		},
+		func(publish func() <-chan error) <-chan error {
+			claims <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			stored, acknowledged := publish(), make(chan error, 1)
+			go func() {
+				select {
+				case <-bounded:
+					acknowledged <- <-stored
+				case <-ctx.Done():
+					acknowledged <- ctx.Err()
+				}
+			}()
+			return acknowledged
+		},
+	}})
+	deps.Clock = clk
+	deps.KeptLanes = endlessLane{KeptLaneReader: rig.client, subject: envoybustest.KeptRoleSubject(endless), began: sync.OnceFunc(func() {
+		clk.Advance(probeTimeout)
+		close(bounded)
+	})}
+	outbox := holding(t, deps)
+
+	outbox.scan(context.Background(), unfenced{})
+
+	for range 2 {
+		if err := testwait.Receive(t, "the claims made under the two keeps", claims); err != nil {
+			t.Fatalf("a claim made under a keep: %v", err)
+		}
+	}
+	want := []string{fmt.Sprintf("dispatch-%d", kept.ID)}
+	if got := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(got, want) {
+		t.Errorf("the batch that kept %v for role %s handed its holder %v: the reads of role %s took its time", want, role, got, endless)
+	}
+	next := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new(key), Type: "message.created", Actor: alice,
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "0f6d3a52-91c7-4b0e-a8d4-5e27c1b9f360", IssueKey: new(key), Body: "the issue's next event"}},
+	})
+	outbox.scan(context.Background(), unfenced{})
+	want = append(want, fmt.Sprintf("dispatch-%d", next.ID))
+	if got := eventIDs(recv.receivedNow(t, rig.client)); !slices.Equal(got, want) {
+		t.Errorf("the holder of role %s received %v, want the kept event once and the issue's next one after it: %v", role, got, want)
 	}
 }
 

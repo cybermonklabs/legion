@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1196,9 +1197,7 @@ func TestASilentSessionThatLeftATopicIsNotSentAllItsMessagesAgainAtEachPause(t *
 
 			pause := relayPauseFirst
 			for range 3 {
-				expireReceiptWait(t, fake)
-				ends := fake.Now().Add(pause)
-				fake.AwaitArmedAt(t, "the pause of the silent session's relay", ends)
+				ends := expireReceiptWaitIntoPause(t, fake, pause)
 				fake.Set(ends)
 				pause = min(2*pause, relayPauseMax)
 				requireFrames(t, standIn.receive(t, 1), first)
@@ -1276,11 +1275,9 @@ func testDelayedDirectSend(t *testing.T, withholdFirstCopy bool) {
 	blocker, _ := relay.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
 	requireFrames(t, standIn.receive(t, 1), blocker)
 	awaitSessionConsumerStored(t, relay.harness.client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	sentAt := fake.Now()
 	backoff := relayPauseFirst
-	resume := sentAt.Add(backoff)
-	fake.AwaitArmedAt(t, "the relay's first pause backoff", resume)
+	resume := expireReceiptWaitIntoPause(t, fake, backoff)
+	sentAt := fake.Now()
 
 	read := httptest.NewRecorder()
 	routes.ServeHTTP(read, dispatchsRequest(t, "a delivery's read of a session by its id", sessionID, "", "", "Bearer "+token))
@@ -1448,11 +1445,9 @@ func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLea
 		return heard, heard
 	})
 	awaitSessionConsumerStored(t, client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	retiredAt := fake.Now()
 	backoff := relayPauseFirst
-	resume := retiredAt.Add(backoff)
-	fake.AwaitArmedAt(t, "the relay to retire the later frames on pause", resume)
+	resume := expireReceiptWaitIntoPause(t, fake, backoff)
+	retiredAt := fake.Now()
 	for fake.Now().Sub(retiredAt) <= pauseAtLeast {
 		fake.Set(resume)
 		requireFrames(t, standIn.receive(t, 1), blocker)
@@ -1615,9 +1610,7 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 			buffered = frames[1]
 		}
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-		expireReceiptWait(t, fake)
-		resume := fake.Now().Add(relayPauseFirst)
-		fake.AwaitArmedAt(t, "the relay to retire the Send on pause", resume)
+		resume := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 		if i < len(replies)-1 {
 			fake.Set(resume)
 			probe := standIn.receive(t, 1)[0]
@@ -1839,8 +1832,7 @@ func TestPausedRelayRefusesRetiredFirstHandlingAfterBindingLoss(t *testing.T) {
 	var run *relayRun
 	withHeldRelayFrame(t, rig, frames[0], func(frame *relayFrame) { run = frame.run })
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	fake.AwaitArmedAt(t, "the relay to retire the Send on pause", fake.Now().Add(relayPauseFirst))
+	expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	if frames[1].proofSubject() == "" {
 		t.Fatal("the Send must offer a first-handling proof before the relay loses its binding")
 	}
@@ -1965,10 +1957,13 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 		}
 		return info.Delivered.Stream, info.Delivered.Stream >= hiddenSeq
 	})
-	fake.Advance(relayReceiptWait)
+	expired := fake.Now().Add(relayReceiptWait)
+	backoff, pause := expired.Add(relayPauseFirst), relayPauseFirst
+	setWhenArmed(t, fake, expired, "no timer due at the end of the held relay's first pause", func(armed []time.Time) bool {
+		return !slices.ContainsFunc(armed, backoff.Equal)
+	})
 	letGo()
 	requireFrames(t, standIn.receive(t, 1), barrier)
-	backoff, pause := fake.Now().Add(relayPauseFirst), relayPauseFirst
 	fake.AwaitArmedAt(t, "the initial pause with an unseen prefetched message", backoff)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	readConsumer := func() *jetstream.ConsumerInfo {
@@ -2035,7 +2030,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
 	if change == "admission" {
 		rig.relays.repositories = &edgeRepositories{}
-		rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"})
+		rig.deps.consumers.admissions.admitUnstored(sessionID, []string{"PRIV"})()
 	}
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	if change == "admission" {
@@ -2047,9 +2042,7 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 	requireFrames(t, []relayedFrame{frame}, old)
 	var run *relayRun
 	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the pause before the stored frame changes", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	switch change {
 	case "removed":
@@ -2134,9 +2127,7 @@ func testPausedProbeStaleDoneAfterStreamReplacement(t *testing.T) {
 	rig.relays.setOwned(true)
 	oldFrame := standIn.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{oldFrame}, msgA)
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the pause on stream incarnation A", backoff)
+	expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 
 	js := rig.harness.client.JS()
@@ -2241,9 +2232,7 @@ func pauseSessionRelay(t *testing.T, rig *relayRig, fake *clocktest.Fake, sessio
 	unanswered, _ := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.receive(t, 1), unanswered)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
-	expireReceiptWait(t, fake)
-	deadline := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the relay's pause backoff in waitPause", deadline)
+	deadline := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	duringPause, _ := rig.storeEvent(t, agent)
 	return standIn, unanswered, duringPause, deadline
 }
@@ -3868,9 +3857,7 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	naks := recordRelayNaks(t, rig, []relayedFrame{frame})
 	var run *relayRun
 	withHeldRelayFrame(t, rig, frame, func(held *relayFrame) { run = held.run })
-	expireReceiptWait(t, fake)
-	backoff := fake.Now().Add(relayPauseFirst)
-	fake.AwaitArmedAt(t, "the pause on the third delivery", backoff)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	later, _ := rig.storeEvent(t, agent)
 	var refuse atomic.Bool
@@ -4011,6 +3998,45 @@ func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
 		var item contracts.Envelope
 		if err := decodeStoredEnvelope(body, &item); err != nil {
 			t.Errorf("%s: decodeStoredEnvelope = %v; want the envelope decoded with no format", member, err)
+		}
+	}
+}
+
+func TestDecodeStoredEnvelopeTakesAndRefusesEachFieldsForms(t *testing.T) {
+	t.Parallel()
+	const fields = `"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","payload_summary":"p","trace_id":"t1"`
+	for _, row := range []struct {
+		name, body string
+		taken      bool
+		format     contracts.EnvelopeFormat
+	}{
+		{"a payload that is an object", `{` + fields + `,"issued_at":1700000000,"payload":{}}`, false, 0},
+		{"an issued_at that is text", `{` + fields + `,"issued_at":"1700000000"}`, false, 0},
+		{"an expects_reply that is true", `{` + fields + `,"issued_at":1700000000,"expects_reply":true}`, false, 0},
+		{"a sender that is text", `{` + fields + `,"issued_at":1700000000,"sender":"ses_sender"}`, false, 0},
+		{"a byte order mark", "\xef\xbb\xbf" + `{` + fields + `,"issued_at":1700000000}`, false, 0},
+		{"a role that is null", `{` + fields + `,"issued_at":1700000000,"role":null}`, true, 0},
+		{"a later format", `{` + fields + `,"issued_at":1700000000,"format":2}`, true, 2},
+		{"no format", `{` + fields + `,"issued_at":1700000000}`, true, 0},
+	} {
+		var item contracts.Envelope
+		if err := decodeStoredEnvelope([]byte(row.body), &item); (err == nil) != row.taken || item.Format != row.format {
+			t.Errorf("%s: decodeStoredEnvelope = format %v, %v; want it taken %t with format %v", row.name, item.Format, err, row.taken, row.format)
+		}
+	}
+}
+
+func TestDecodeStoredEnvelopeTakesExactKeysAlone(t *testing.T) {
+	t.Parallel()
+	plain := listenerTestEnvelope("notifications.github.acme.private.push", "exact-keys")
+	for _, member := range []string{
+		`"Topic":"notifications.team.a"`, `"TOPIC":"notifications.team.a"`, `"Role":"INFRA.reviewer"`, `"Dedupe_Key":"another"`, `"Issued_At":"text"`, `"PAYLOAD":{}`,
+		`"role":"INFRA.reviewer","role":null`, `"topic":"notifications.team.a","topic":"` + plain.Topic + `"`,
+	} {
+		var item contracts.Envelope
+		body := fmt.Appendf(bytes.TrimSuffix(marshalListenerEnvelope(t, plain), []byte("}")), ",%s}", member)
+		if err := decodeStoredEnvelope(body, &item); err != nil || !reflect.DeepEqual(item, plain) {
+			t.Errorf("a message with %s after its fields reads as %+v, %v; want %+v", member, item, err, plain)
 		}
 	}
 }
