@@ -2357,7 +2357,17 @@ func TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate(t *testing.T
 	}
 	cmd := exec.Command(self, "-test.run=^TestTheRecordsCommandTakesThePreviousReleaseBeforeTheCandidate$")
 	cmd.Env = append(os.Environ(), child+"=--records --release HEAD~1 HEAD")
+	back, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
 	out, err := cmd.CombinedOutput()
+	if err := os.Chdir(back); err != nil {
+		t.Fatal(err)
+	}
 	if err != nil {
 		t.Fatalf("migration-rollback-check --records --release HEAD~1 HEAD: %v\n%s", err, out)
 	}
