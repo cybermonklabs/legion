@@ -1,0 +1,81 @@
+package going_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/goingtest"
+)
+
+var (
+	pageIssue = going.Hit{Kind: "issue", ID: "DEMO-1", Title: "Board redesign", Href: "/issues/DEMO-1"}
+	firstHit  = going.Hit{Kind: "issue", ID: "DEMO-7", Title: "Board: drag to reorder columns", Href: "/issues/DEMO-7"}
+)
+
+// pageAsked runs the card for words asked on the page of DEMO-1, with DEMO-7 as the search's
+// first hit, and gives back what the model was asked and the keys the run named.
+func pageAsked(t *testing.T, words string, hits ...going.Hit) (string, [][]string) {
+	t.Helper()
+	search := &reads{hits: hits, named: map[string]going.Hit{pageIssue.ID: pageIssue}}
+	model := goingtest.NewModel(t, answer("DEMO-1 has four open children."))
+	answerer := testAnswerer(t, model, going.AnswererConfig{})
+	stream := &answerStream{}
+	request := search.request(words, stream)
+	request.Page = pageIssue.ID
+	if err := answerer.Run(t.Context(), request, stream.emit); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	stream.terminal(t)
+	requests := model.Requests()
+	if len(requests) == 0 {
+		t.Fatal("the model was not asked")
+	}
+	var asked string
+	for _, message := range requests[0].Messages {
+		if message.Role == "user" {
+			asked = message.Content
+		}
+	}
+	return asked, search.asked
+}
+
+func TestThePagesIssueLeadsTheShortAnswerOverTheFirstSearchHit(t *testing.T) {
+	for _, words := range []string{"What is the state of this issue's open children?", "what is still open"} {
+		t.Run(words, func(t *testing.T) {
+			asked, _ := pageAsked(t, words, firstHit)
+			page, first := strings.Index(asked, "id: "+pageIssue.ID), strings.Index(asked, "id: "+firstHit.ID)
+			if page < 0 || first < 0 || page > first {
+				t.Fatalf("the model was given the page's issue %s at %d and the first hit %s at %d; want the page's issue first:\n%s",
+					pageIssue.ID, page, firstHit.ID, first, asked)
+			}
+			if !strings.Contains(asked, "page of the issue "+pageIssue.ID) {
+				t.Fatalf("the model was not told that the person asks on the page of %s, so \"this issue\" reads as the first hit:\n%s", pageIssue.ID, asked)
+			}
+		})
+	}
+}
+
+func TestThePagesIssueLeadsOnceWhenTheSearchFoundItToo(t *testing.T) {
+	asked, named := pageAsked(t, "what is still open", firstHit, pageIssue)
+	if strings.Count(asked, "id: "+pageIssue.ID) != 1 || strings.Index(asked, "id: "+pageIssue.ID) > strings.Index(asked, "id: "+firstHit.ID) {
+		t.Fatalf("want the page's issue once, before the first hit:\n%s", asked)
+	}
+	if len(named) != 0 {
+		t.Fatalf("the run read %v by key, want no read: the search already held the page's issue", named)
+	}
+}
+
+func TestWordsThatNameAnotherIssueKeepTheirOwnLead(t *testing.T) {
+	asked, named := pageAsked(t, "what blocks DEMO-7", firstHit)
+	for _, keys := range named {
+		for _, key := range keys {
+			if key == pageIssue.ID {
+				t.Fatalf("the run read the page's issue %s for words that name DEMO-7", key)
+			}
+		}
+	}
+	if strings.Contains(asked, "id: "+pageIssue.ID) || strings.Contains(asked, "page of the issue") {
+		t.Fatalf("the model was given the page's issue for words that name DEMO-7:\n%s", asked)
+	}
+}

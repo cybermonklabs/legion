@@ -17,6 +17,7 @@ import (
 
 	"github.com/pmezard/go-difflib/difflib"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -41,6 +42,7 @@ type subcommand struct {
 }
 
 var subcommands = []subcommand{
+	{name: agentwire.Subcommand, run: runAgent},
 	{name: "ci-purge", writesLines: true, run: ciPurge},
 	{name: "ci-backfill", writesLines: true, run: ciBackfill},
 	{name: "ci-lane", writesLines: true, run: ciLane},

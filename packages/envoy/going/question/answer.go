@@ -95,8 +95,9 @@ func (a *answer) person() string {
 }
 
 type projectRead struct {
-	Key  string `json:"key"`
-	Name string `json:"name"`
+	Key        string  `json:"key"`
+	Name       string  `json:"name"`
+	Repository *string `json:"default_repository"`
 }
 
 type hit struct {
@@ -210,6 +211,12 @@ func (a *answer) citeIssue(issue issueRead, body string) string {
 }
 
 func (a *answer) gather(ctx context.Context) error {
+	if err := a.lookAtSubject(ctx); err != nil {
+		return err
+	}
+	if a.look.generalOnly() {
+		return nil
+	}
 	if a.request.Issue != "" {
 		var page issueRead
 		if _, found, err := a.get(ctx, "Read "+a.request.Issue, "/api/v2/issues/"+escapedPath(a.request.Issue), &page); err != nil {
@@ -263,7 +270,7 @@ func (a *answer) gather(ctx context.Context) error {
 		}
 	}
 	a.citeSessions()
-	return nil
+	return a.readOutside(ctx)
 }
 
 func (a *answer) readProjects(ctx context.Context, pages int) error {
@@ -370,7 +377,9 @@ func (a *answer) judgeFirst(ctx context.Context) error {
 	if missed := misanswered(questions, found); missed != "" {
 		return fmt.Errorf("question: the decision model answered no %s", missed)
 	}
-	a.look = readFirstLook(found)
+	look := readFirstLook(found)
+	look.general, look.records = a.look.general, a.look.records
+	a.look = look
 	return nil
 }
 

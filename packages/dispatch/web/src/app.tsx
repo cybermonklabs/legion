@@ -53,11 +53,13 @@ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { HISTORY_PATH } from "./features/going/history/history-route";
 import { GoingOnPage } from "./features/going/page/GoingOnPage";
 import {
+  LazySidePanel,
   PANEL_DOCKED_WIDTH,
-  SidePanel,
+  preloadSidePanel,
   usePanelCovers,
   usePanelDocks,
-} from "./features/going/panel/SidePanel";
+  usePanelOpen,
+} from "./features/going/panel/side-panel-loader";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -626,6 +628,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     () => ({ onOpen: () => setBarOpen(true), open: barOpen }),
     [barOpen]
   );
+  useEffect(() => {
+    if (barOpen) void preloadSidePanel().catch(() => undefined);
+  }, [barOpen]);
   useRecordRecents();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
     "shell.sidebar",
@@ -765,6 +770,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       window.localStorage.removeItem(key);
     })();
   }, [user.login, writePin]);
+  const panelOpen = usePanelOpen();
   const panelCovers = usePanelCovers();
   const panelInset =
     iconRailShown || (!isCompactViewport && sidebarHidden)
@@ -1228,7 +1234,13 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </ErrorBoundary>
         </PageReadTogether>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
-        <SidePanel inset={panelInset} />
+        {panelOpen ? (
+          <ErrorBoundary region="the side panel" resetKey={location.pathname}>
+            <Suspense fallback={null}>
+              <LazySidePanel inset={panelInset} />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         <div className="pointer-events-none fixed inset-x-0 bottom-3 z-40 flex flex-col items-center gap-2 px-4">
           <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
             <GoingOnPage barOpen={barOpen} onOpen={() => setBarOpen(true)} />

@@ -23,6 +23,7 @@ import {
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
+  textMutedOnSurfaceMuted,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { askOpenRun } from "../open-ask";
@@ -41,7 +42,6 @@ import {
   type PanelTakeOver,
   panelShows,
   panelState,
-  resumePanel,
   subscribePanel,
   widenPanel,
 } from "./panel-store";
@@ -61,8 +61,6 @@ const FIRST_WORDS = "Ask a question, or say what to change.";
 
 const START_FAILED = "Dispatch could not start the question.";
 
-export const PANEL_DOCKED_WIDTH = "26rem";
-
 const PANEL = "z-40 flex flex-col overflow-hidden border-l";
 
 const SIDE = `fixed inset-0 ${PANEL} xl:static xl:z-auto xl:h-dvh xl:w-[26rem] xl:shrink-0 xl:order-3`;
@@ -81,19 +79,8 @@ function headOf(taking: PanelTakeOver | undefined, title: string | undefined): s
   return "Command bar";
 }
 
-export function usePanelCovers(): boolean {
-  const state = usePanel();
-  return state.open && state.width === "wide";
-}
-
-export function usePanelDocks(): boolean {
-  const state = usePanel();
-  return state.open && state.width === "side";
-}
-
 export function SidePanel({ inset = "0px" }: { readonly inset?: string }): ReactNode {
   const state = usePanel();
-  useEffect(() => resumePanel(), []);
   if (!state.open) return null;
   return <PanelBody inset={inset} key={state.generation} state={state} />;
 }
@@ -291,7 +278,7 @@ function PanelBody({
           >
             <span className="flex min-h-[30px] shrink-0 items-center self-start">
               <span
-                className={`inline-flex max-w-40 items-center truncate rounded-full px-2 text-xs font-medium ${surfaceMutedBg} ${textMutedOnSurface}`}
+                className={`inline-flex max-w-40 items-center truncate rounded-full px-2 text-xs font-medium ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`}
                 data-testid="going-panel-chip"
               >
                 {scope.chip}

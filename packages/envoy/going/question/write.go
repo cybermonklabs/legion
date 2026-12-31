@@ -71,8 +71,18 @@ const rules = `You answer a person's question about the work in Dispatch, an iss
 
 var generalRules = strings.Replace(rules, recordsAlone, generalToo, 1)
 
+const generalAloneRules = `You answer a person's question in Dispatch, an issue tracker shared by people and AI agents. The question asks only what general knowledge answers, such as what a term means or how something works, or it asks you to write text for the person to read.
+
+- Answer it in full from what you know, as an expert colleague would, and write such text whole. Your first sentence answers the question. Use Markdown, and write only what the question needs.
+- When the question follows on from the earlier turns, read words such as it or that as those turns give them.
+- Write nothing of Dispatch or GitHub: not what they hold, not that they hold no answer and not where the answer comes from. Name no issue, project or person of theirs.
+- Link no address, and use no image and no HTML.`
+
 func (a *answer) rules() string {
-	if a.look.general {
+	switch {
+	case a.look.generalOnly():
+		return generalAloneRules
+	case a.look.general:
 		return generalRules
 	}
 	return rules
@@ -81,7 +91,7 @@ func (a *answer) rules() string {
 func (a *answer) input(refusal string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Question: %s\n", a.request.Words)
-	if a.request.Path != "" {
+	if a.request.Path != "" && !a.look.generalOnly() {
 		fmt.Fprintf(&b, "Asked on the page %s", a.request.Path)
 		if a.page != nil {
 			fmt.Fprintf(&b, ", of issue %s", a.page.Key)
@@ -111,10 +121,11 @@ func (a *answer) input(refusal string) string {
 	for _, block := range a.blocks {
 		fmt.Fprintf(&b, "\nA %s titled %q is shown with your answer. Its rows:\n%s\n", blockWords(block.Kind), block.Title, rowsText(block.Rows, a.request.Now))
 	}
-	if len(a.cites) == 0 {
-		b.WriteString("\nDispatch holds no item on this.\n")
-	} else {
+	switch {
+	case len(a.cites) > 0:
 		b.WriteString("\nThe items, each with its number:\n")
+	case !a.look.generalOnly():
+		b.WriteString("\nDispatch holds no item on this.\n")
 	}
 	used := b.Len()
 	for _, cited := range a.cites {
@@ -151,7 +162,7 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	link := a.linker()
 	for range 2 {
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
-		written, err := a.run.Write(ctx, a.rules(), a.input(refusal), stream.add)
+		written, err := a.run.Write(ctx, a.writerRules(), a.input(refusal), stream.add)
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
 			return Outcome{}, err
 		}
@@ -386,6 +397,9 @@ func (a *answer) check(text string) string {
 	if key := a.unheldKey(text); key != "" {
 		return fmt.Sprintf("it names the issue %s, which no fact, no item and not the question names: name only the issues they give.", key)
 	}
+	if a.look.generalOnly() && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
+		return "the question asks only what general knowledge answers: answer it, and write nothing of what Dispatch holds."
+	}
 	if len(a.blocks) > 0 && ruleTold.MatchString(text) {
 		return "it tells how the answer is written: write the answer alone."
 	}
@@ -558,7 +572,9 @@ func (a *answer) linker() *linker {
 	for _, cited := range a.cites {
 		l.refs[cited.ref] = cited.Href
 		l.hrefs[cited.Href] = true
-		sources = append(sources, cited.text)
+		if !cited.outside {
+			sources = append(sources, cited.text)
+		}
 		if at := slices.IndexFunc(l.sessions, func(s sessionName) bool { return s.title == cited.Title }); cited.Kind == "session" && at >= 0 {
 			l.sessions[at].hrefs = append(l.sessions[at].hrefs, cited.Href)
 			continue

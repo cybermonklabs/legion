@@ -4,16 +4,13 @@ package core
 
 import (
 	"context"
-
+	"sync"
+	"sync/atomic"
 	"time"
-
-	"github.com/sjawhar/envoy/going/agentwire"
 )
 
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var AgentListenerClaimChangeForTest = (*AgentListener).claimChange
 
 var AgentListenerEndForTest = (*AgentListener).end
 
@@ -21,46 +18,29 @@ var AgentListenerClaimForTest = (*AgentListener).claim
 
 var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
-func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.decisionTime }
+func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.DecisionTime }
 
-var AgentListenerHoldChangeForTest = (*AgentListener).holdChange
+var AgentListenerRecordReadForTest = (*AgentListener).recordRead
 
-var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
+var AgentListenerCallForTest = (*AgentListener).call
 
-func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.rowTime }
-
-func AgentListenerRunTimeForTest(v *AgentListener) *time.Duration { return &v.runTime }
+var AgentListenerFramesForTest = (*AgentListener).frames
 
 func AgentListenerCallTimeForTest(v *AgentListener) *time.Duration { return &v.callTime }
 
-var AgentListenerWorkChangeForTest = (*AgentListener).workChange
+var AgentListenerHelloForTest = (*AgentListener).hello
+
+func AgentListenerLeaseSlotsForTest(v *AgentListener) *atomic.Int64 { return &v.leaseSlots }
+
+var AgentListenerRenewForTest = (*AgentListener).renew
+
+var AgentListenerStepForTest = (*AgentListener).step
+
+func AgentListenerWgForTest(v *AgentListener) *sync.WaitGroup { return &v.wg }
 
 type AgentResponseForTest = AgentResponse
 
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
-
-const ChangeOnlyReplyForTest = changeOnlyReply
-
-type ChangeWorkFieldsForTest struct {
-	A   *AgentListener
-	Run agentwire.ClaimedRun
-}
-
-type ChangeWorkForTest = changeWork
-
-var ChangeWorkReadForTest = (*changeWork).read
-
-var ChangeWorkReplyForTest = (*changeWork).reply
-
-var ChangeWorkRecordReadForTest = (*changeWork).recordRead
-
-var ChangeWorkRequestForTest = (*changeWork).request
-
-var ChangeWorkRetriedForTest = (*changeWork).retried
-
-var ChangeWorkShowForTest = (*changeWork).show
-
-func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.sources }
 
 var CheckGoingArgumentsForTest = CheckGoingArguments
 
@@ -97,15 +77,53 @@ const GoingGrantSignInExpiredForTest = goingGrantSignInExpired
 
 const GoingGrantSourceLostForTest = goingGrantSourceLost
 
+const GoingHeldBesideForTest = goingHeldBeside
+
+const GoingHeldByKeyForTest = goingHeldByKey
+
+const GoingHeldBySubjectForTest = goingHeldBySubject
+
+func GoingNodeRuleHolderForTest(v *goingNodeRule) string { return v.holder }
+
+func GoingNodeRuleOpenForTest(v *goingNodeRule) string { return v.open }
+
+func GoingNodeRuleSourceForTest(v *goingNodeRule) string { return v.source }
+
+func GoingNodeRuleUnknownForTest(v *goingNodeRule) string { return v.unknown }
+
+var GoingNodeRulesForTest = goingNodeRules
+
 var GoingOneOfArgumentsForTest = goingOneOfArguments
 
 const GoingPlanSummaryWordsForTest = GoingPlanSummaryWords
 
-func GoingReadRowsNothingForTest(v *goingReadRows) bool { return v.nothing }
+var GoingPublicAddressForTest = goingPublicAddress
 
-func GoingReadRowsUnheldForTest(v *goingReadRows) bool { return v.unheld }
+type GoingReadRowsFieldsForTest struct {
+	Events     bool
+	Id         string
+	IssueQuery string
+	Item       string
+	Kind       string
+	Nothing    bool
+	Open       bool
+	Own        bool
+	Projects   bool
+	Replies    string
+	Unheld     bool
+}
 
-var GoingReadSourcesForTest = goingReadSources
+func GoingReadRowsNothingForTest(v *GoingReadRows) bool { return v.nothing }
+
+var GoingReadRowsOfForTest = goingReadRowsOf
+
+func GoingReadRowsOpenForTest(v *GoingReadRows) bool { return v.open }
+
+func GoingReadRowsUnheldForTest(v *GoingReadRows) bool { return v.unheld }
+
+var GoingReadSourcesByHandForTest = goingReadSourcesByHand
+
+const GoingRenewWaitForTest = goingRenewWait
 
 const GoingReplyFrameForTest = GoingReplyFrame
 
@@ -132,23 +150,30 @@ type GoingSourceFieldsForTest struct {
 
 var GoingSourceListAllForTest = (*goingSourceList).all
 
+type GoingSourceListForTest = goingSourceList
+
 type GoingSourcesForTest = goingSources
 
 var GoingSourcesReadFromForTest = goingSources.readFrom
 
-func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
-	return &changeWork{a: f.A, run: f.Run}
-}
+const GoingWebReadTimeForTest = goingWebReadTime
+
+func GoingWebReaderAdmitForTest(v *GoingWebReader) *goingWebAdmit { return &v.admit }
+
+var GoingWebReaderReadForTest = GoingWebReader.read
 
 func NewDeciderForTest(f DeciderFieldsForTest) *Decider {
 	return &Decider{ModelForAPI: f.Model, Timeout: f.Timeout}
 }
 
-var ServerChangePlannerForTest = (*Server).changePlanner
-
 var ServerConfirmGoingApprovalForTest = (*Server).confirmGoingApproval
 
 const GoingWordsHiddenForTest = GoingWordsHidden
+
+func NewGoingReadRowsForTest(f GoingReadRowsFieldsForTest) *GoingReadRows {
+	return &GoingReadRows{events: f.Events, id: f.Id, issueQuery: f.IssueQuery, item: f.Item, kind: f.Kind, nothing: f.Nothing,
+		open: f.Open, own: f.Own, projects: f.Projects, replies: f.Replies, unheld: f.Unheld}
+}
 
 func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 	return &goingSource{id: f.Id, kind: f.Kind}
@@ -156,17 +181,25 @@ func NewGoingSourceForTest(f GoingSourceFieldsForTest) *goingSource {
 
 const QuestionReadToolForTest = questionReadTool
 
-func QuestionWorkAForTest(v *QuestionWork) *AgentListener { return v.a }
+const SourceAskForTest = sourceAsk
 
-var QuestionWorkRequestForTest = (*QuestionWork).request
+const SourceCommentForTest = sourceComment
 
-var QuestionWorkRetriedForTest = (*QuestionWork).retried
+const SourceDocumentForTest = sourceDocument
 
-func QuestionWorkRunForTest(v *QuestionWork) agentwire.ClaimedRun { return v.run }
+const SourceMessageForTest = sourceMessage
 
-func QuestionWorkChangeWorkForTest(v *QuestionWork) *changeWork { return v.changeWork }
+const SourceOpenForTest = sourceOpen
+
+const SourceOwnForTest = sourceOwn
+
+const SourcePersonForTest = sourcePerson
 
 const SourceProjectForTest = sourceProject
+
+const SourceSessionForTest = sourceSession
+
+var RunsMadeFromForTest = runsMadeFrom
 
 var WithoutWordsForTest = WithoutWords
 

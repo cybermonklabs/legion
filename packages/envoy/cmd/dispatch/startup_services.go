@@ -122,7 +122,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	hedge, keepWarm := newQueryHedge(boot.Embedder, embedder), newKeepWarmTarget(boot.Embedder, embedder)
 
-	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
+	pacer := modelpace.New(modelpace.Config{Quotas: barQuotas(boot.Writing.DeploymentQuotas, boot.Writing.CommandBarModel, answerQuotaShare)})
 	answerer, changeWriter, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
 	if err != nil {
 		slog.Error("dispatch: build the answerer", "error", err)
@@ -190,6 +190,13 @@ func (startup *startupState) configureRuntime() {
 		built.ChangeWriter = changeWriter
 		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
 	}
+	barModel, _ := boot.Writing.CommandBarModel.agentloopModel()
+	webSearch, err := newWebSearch(boot.WebSearch, barModel)
+	if err != nil {
+		slog.Error("dispatch: build the web search", "error", err)
+		startup.exitBoot()
+	}
+	built.WebSearch = webSearch
 	if boot.PodView.Enabled() {
 		client, err := google.DefaultClient(ctx, podview.Scope)
 		if err != nil {
@@ -216,6 +223,7 @@ func (startup *startupState) configureRuntime() {
 		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
 		return approxBytes
 	})
+	registerProcessMetrics(met)
 
 	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
 
