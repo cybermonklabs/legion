@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -129,7 +129,7 @@ func (l *intentListener) awaitNothingOwed(t *testing.T, builds *twoBuilds, curre
 		}
 		return owed, owed == 0
 	})
-	resumed := logLine("dispatch duty: leased pass ran", "lease", api.DeliveryResumeLease)
+	resumed := logLine("dispatch duty: leased pass ran", "lease", conversations.DeliveryResumeLease)
 	last = current.mention(t, issue, "A mention after every other delivery.", "session:"+intentSessionTwo)
 	current.awaitLinesQueuedSoFar(t)
 	passes := len(current.linesMatching(resumed))
