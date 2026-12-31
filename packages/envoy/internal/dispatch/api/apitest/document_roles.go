@@ -16,7 +16,7 @@ type issueRoleDocuments struct {
 
 func ReadIssueRoleDocuments(t *testing.T, handler http.Handler, key string) issueRoleDocuments {
 	t.Helper()
-	read := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	read := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue %s: status=%d body=%s", key, read.Code, read.Body.String())
 	}

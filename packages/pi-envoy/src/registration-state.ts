@@ -56,6 +56,7 @@ function logClaimWarnings(
 export interface DialLimit {
   readonly deadlineAt: number;
   readonly stopped: () => boolean;
+  readonly redialed?: () => void;
 }
 
 export interface RegistrationStateDeps {
@@ -135,6 +136,7 @@ export interface TaskHandle {
   readonly unregisterTopics: UnregisterTopics;
 
   readonly connect: () => Promise<SessionInbound>;
+  readonly onRedial: (watcher: () => void) => void;
   readonly subscribe: (topic: string) => Promise<boolean>;
 }
 
@@ -566,9 +568,14 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       return { decided: true, regain: "reclaimed" };
     };
 
+    let redialed: (() => void) | undefined;
     const dial = async (): Promise<SessionInbound> => {
       guard();
-      const dialled = await deps.dial({ deadlineAt, stopped: () => !acting() });
+      const dialled = await deps.dial({
+        deadlineAt,
+        stopped: () => !acting(),
+        redialed: () => redialed?.(),
+      });
       if (!acting()) {
         await dialled.close().catch(() => {});
         refuse(
@@ -656,6 +663,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       },
       ...listenerReads,
       connect,
+      onRedial: (watcher) => {
+        redialed = watcher;
+      },
       subscribe: async (topic) => {
         guard();
         const opened = await deps.subscribeTopic(topic, connect);

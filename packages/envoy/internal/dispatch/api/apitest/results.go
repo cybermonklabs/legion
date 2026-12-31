@@ -707,12 +707,7 @@ func CiRunURL(id int64) string {
 
 func IssueOfProject(t *testing.T, handler http.Handler, project, title, verification string) string {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "title": title, "spec": "A spec\n", "force": true}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue of %s: status=%d body=%s", project, response.Code, response.Body.String())
-	}
-	key := DecodeBody[model.Issue](t, response).Key
+	key := CreateIssue(t, handler, map[string]any{"project": project, "title": title, "spec": "A spec\n", "force": true}, "alice").Key
 	UploadDocument(t, handler, "/api/v1/issues/"+key, "verification.md", verification)
 	return key
 }
