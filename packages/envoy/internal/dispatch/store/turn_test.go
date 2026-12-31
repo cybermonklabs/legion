@@ -113,7 +113,7 @@ func (p *turnProcess) requireNobodyLeft() {
 	testwait.Eventually(p.t, "every writer of "+p.name+" to leave the queue", func() bool {
 		p.pool.turns.mu.Lock()
 		defer p.pool.turns.mu.Unlock()
-		return len(p.pool.turns.byLock) == 0 && p.pool.turns.places == 0
+		return len(p.pool.turns.byLock) == 0 && len(p.pool.turns.loads) == 0 && p.pool.turns.places == 0
 	})
 }
 

@@ -64,7 +64,7 @@ type turnQueue struct {
 	last   uint64
 	places int
 	byLock map[turnLock][]*turn
-	loads  map[turnLock]bool
+	loads  map[turnLock]*turn
 	turns  []*turn
 
 	holdsEnded map[[2]string]holdEnds
@@ -97,7 +97,7 @@ type turn struct {
 
 func newTurnQueue(limits TurnLimits) *turnQueue {
 	return &turnQueue{
-		limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]bool{},
+		limits: limits, byLock: map[turnLock][]*turn{}, loads: map[turnLock]*turn{},
 		holdsEnded: map[[2]string]holdEnds{},
 	}
 }
@@ -276,13 +276,24 @@ func (q *turnQueue) leaveEnded(t *turn) {
 		return
 	}
 	q.leavePlace(t)
+	t.state = turnWorking
+	order := t.order
+	t.order = nil
+	q.turns = slices.DeleteFunc(q.turns, func(other *turn) bool { return other == t })
+	q.leave(t, order)
+	q.wakeAll()
+}
+
+func (q *turnQueue) leave(t *turn, locks []turnLock) {
 	if !t.granted.IsZero() {
 		q.metrics.kept(t.writer, time.Since(t.granted))
 		t.granted = time.Time{}
 	}
-	t.state = turnWorking
-	q.turns = slices.DeleteFunc(q.turns, func(other *turn) bool { return other == t })
-	for _, lock := range t.order {
+	for _, lock := range locks {
+		delete(t.claims, lock)
+		if q.loads[lock] == t {
+			delete(q.loads, lock)
+		}
 		left := slices.DeleteFunc(q.byLock[lock], func(other *turn) bool { return other == t })
 		if len(left) == 0 {
 			delete(q.byLock, lock)
@@ -290,8 +301,6 @@ func (q *turnQueue) leaveEnded(t *turn) {
 			q.byLock[lock] = left
 		}
 	}
-	t.order = nil
-	q.wakeAll()
 }
 
 func (q *turnQueue) wakeAll() {
@@ -377,7 +386,7 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 	wants := make([]turnWant, 0, len(t.order))
 	firsts, places := map[turnWant]int{}, map[turnLock]int{}
 	for place, lock := range t.order {
-		if lock == t.load {
+		if lock.load != "" {
 			continue
 		}
 		want := turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]}
