@@ -15,22 +15,33 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
 };
 const ASK_STATE_PUTS: readonly string[] = ["answerAsk", "resolveAsk"] satisfies ClientMethod[];
+const COMMENT_STATE_PUTS: readonly string[] = [
+  "resolveComment",
+  "reopenComment",
+  "acceptSuggestion",
+  "rejectSuggestion",
+] satisfies ClientMethod[];
 const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "acceptCommentDelivery",
+  "acceptSuggestion",
   "answerAsk",
   "deleteArtifact",
+  "deleteComment",
   "deleteMessage",
   "followAsk",
+  "rejectSuggestion",
+  "reopenComment",
   "reportUnsubscribeRequest",
   "reportWorkflowRun",
   "resolveAsk",
+  "resolveComment",
   "retractResult",
   "unfollowAsk",
   "writePersonWait",
 ] satisfies ClientMethod[];
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH and ask state answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and comment state answered", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
@@ -41,7 +52,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       const isAnswered = (method: string) =>
         method === "POST" ||
         method === "PATCH" ||
-        (method === "PUT" && ASK_STATE_PUTS.includes(name));
+        (method === "PUT" && [...ASK_STATE_PUTS, ...COMMENT_STATE_PUTS].includes(name));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         requests.push({ method, key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) });

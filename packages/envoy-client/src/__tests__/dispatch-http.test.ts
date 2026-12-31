@@ -4,7 +4,6 @@ import {
   CHECK_STATES_UNSETTLED,
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
-  type ItemBlocks,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -811,10 +810,10 @@ describe("DispatchClient", () => {
         })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
+        routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
+        routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
         routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
@@ -872,8 +871,8 @@ describe("DispatchClient", () => {
       "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v2/issues/DSP-1/asks",
-      "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
       "/api/v2/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
@@ -1904,36 +1903,6 @@ describe("DispatchClient", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("maps a comment's blocks read to the API", async () => {
-    const blocks: ItemBlocks = {
-      item: {
-        kind: "comment",
-        id: "comment-1",
-        made_by: null,
-        made_at: null,
-        changed_by: null,
-        changed_at: null,
-        parent: null,
-        parent_version: null,
-        state: "live",
-        visibility: "project",
-      },
-      revision: 1,
-      indexed: true,
-      blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
-    };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(blocks)]);
-    const client = new DispatchClient(
-      "http://dispatch.test",
-      bearerCredential("secret"),
-      fetchImpl
-    );
-
-    expect(await client.commentBlocks("comment-1")).toEqual(blocks);
-    expect(
-      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v1/comments/comment-1/blocks"]);
-  });
 });
 
 // If this test fails because it is brittle, delete it.
@@ -2938,7 +2907,7 @@ describe("DispatchClient waits out Retry-After", () => {
     const { state, writeRetry } = fakeClock();
 
     const error = await retryClient(fetchImpl, writeRetry)
-      .deleteComment("comment-1", actor)
+      .releaseIssueClaim("DSP-1", { actor })
       .then(
         () => undefined,
         (caught: unknown) => caught
@@ -3001,7 +2970,7 @@ describe("DispatchClient waits out Retry-After", () => {
       const { state, writeRetry } = fakeClock();
 
       const error = await unsettled(
-        retryClient(fetchImpl, writeRetry).deleteComment("comment-1", actor)
+        retryClient(fetchImpl, writeRetry).releaseIssueClaim("DSP-1", { actor })
       );
 
       expect(error.attempts).toBe(1);
@@ -3621,7 +3590,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment("", actor), "/api/v1/comments/{empty}/resolve"],
+      [() => client.resolveComment("", actor), "/api/v2/comments/{empty}/state"],
       [
         () => client.retractResult("", { actor, reason: "Wrong commit." }),
         "/api/v2/results/{empty}/state",
@@ -3649,7 +3618,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment(".", actor), '/api/v1/comments/{"."}/resolve'],
+      [() => client.resolveComment(".", actor), '/api/v2/comments/{"."}/state'],
       [
         () => client.retractResult("..", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{".."}/state',
@@ -3678,7 +3647,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment("./", actor), '/api/v1/comments/{"./"}/resolve'],
+      [() => client.resolveComment("./", actor), '/api/v2/comments/{"./"}/state'],
       [
         () => client.retractResult("../", { actor, reason: "Wrong commit." }),
         '/api/v2/results/{"../"}/state',
@@ -4237,7 +4206,11 @@ describe("a read that gets no answer is asked once more", () => {
 });
 
 describe("a write that Dispatch made just before its kept connection broke", () => {
-  const WARMED = { request: "DELETE /api/v1/comments/c-1", proof: "proof-1", outcome: "answered" };
+  const WARMED = {
+    request: "DELETE /api/v1/issues/DSP-1/claim",
+    proof: "proof-1",
+    outcome: "answered",
+  };
   const TAKEN = {
     comment_id: "c-2",
     attempt: 1,
@@ -4251,12 +4224,15 @@ describe("a write that Dispatch made just before its kept connection broke", () 
     const client = new DispatchClient(dispatch.url, newProofEachTime(), fetch, {
       writeRetry: { ...DISPATCH_WRITE_RETRY, pause: noWait },
     });
-    await client.deleteComment("c-1", actor);
+    await client.releaseIssueClaim("DSP-1", { actor });
     return { client, taken: dispatch.taken };
   }
 
   test.each([
-    ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
+    [
+      "DELETE /api/v1/issues/DSP-2/claim",
+      (client: DispatchClient) => client.releaseIssueClaim("DSP-2", { actor }),
+    ],
     [
       "PUT /api/v1/comments/c-2/followers/session-1",
       (client: DispatchClient) => client.followCommentThread("c-2", "session-1", actor),

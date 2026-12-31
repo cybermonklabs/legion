@@ -23,8 +23,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/accept",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -41,7 +41,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "accepted"
           }
         }
       ],
@@ -1040,7 +1041,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/comments",
+          "path": "/api/v2/issues/DSP-1/comments",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1167,7 +1168,7 @@
       "requests": [
         {
           "method": "DELETE",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1656,7 +1657,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3224,8 +3225,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reject",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3242,7 +3243,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "rejected"
           }
         }
       ],
@@ -3301,8 +3303,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reopen",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3319,7 +3321,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "open"
           }
         }
       ],
@@ -3757,8 +3760,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/resolve",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3775,7 +3778,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "resolved"
           }
         }
       ],
@@ -4239,7 +4243,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/comments",
+          "path": "/api/v2/issues/DSP-1/comments",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

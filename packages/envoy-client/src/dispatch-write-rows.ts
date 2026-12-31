@@ -413,6 +413,7 @@ export const WRITE_ROWS = {
   ),
   rejectSuggestion: commentOwner,
   editComment: commentOwner,
+  deleteComment: commentOwner,
   message: /* @__PURE__ */ lazySchema("WRITE_ROWS.message", () =>
     writeObject({ id: messageFields.id, advice })
   ),

@@ -71,7 +71,6 @@ import type {
   IssueRouteStatus,
   IssueSummary,
   IssueSummaryPage,
-  ItemBlocks,
   LensFinding,
   LensFindingInput,
   LensInvocationInput,
@@ -205,6 +204,7 @@ import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
+import { normalizeUUID } from "./uuid";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 const legacyWorkflowMerges = /* @__PURE__ */ lazySchema("legacyWorkflowMerges", () =>
@@ -1172,6 +1172,22 @@ function missingMessageRefusals(id: string): readonly RefusalWording[] {
       printed: { code: "NOT_FOUND", error: "not found" },
     },
     { answered: { code: "MESSAGE_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
+  ];
+}
+
+function missingCommentRefusals(id: string): readonly RefusalWording[] {
+  return [
+    {
+      answered: { code: "COMMENT_NOT_FOUND", errorStart: "no comment has the id " },
+      printed:
+        normalizeUUID(id) === undefined
+          ? {
+              code: "COMMENT_ID_INPUT",
+              error: "comment id must be a whole uuid or a unique prefix of 8 characters or more",
+            }
+          : { code: "NOT_FOUND", error: "not found" },
+    },
+    { answered: { code: "COMMENT_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
   ];
 }
 
@@ -2424,11 +2440,13 @@ export class DispatchClient {
   }
 
   async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
+    const key = await this.#resolveIssue(issue);
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      ["api", "v2", "issues", key, "comments"],
       WRITE_ROWS.comment,
-      input
+      input,
+      { refusals: [...DOCUMENT_COMMENT_REFUSALS, missingIssueRefusal(key, "not found")] }
     );
   }
 
@@ -2476,14 +2494,16 @@ export class DispatchClient {
     }
   ): Promise<WithWriteRecipients<Advised<CommentWriteResponse>>> {
     const { replace_with, ...comment } = input;
+    const key = await this.#resolveIssue(issue);
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      ["api", "v2", "issues", key, "comments"],
       WRITE_ROWS.suggest,
       {
         ...comment,
         suggestion: { replace_with },
-      }
+      },
+      { refusals: [...DOCUMENT_COMMENT_REFUSALS, missingIssueRefusal(key, "not found")] }
     );
   }
 
@@ -2851,10 +2871,6 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
-  async commentBlocks(id: string): Promise<ItemBlocks> {
-    return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
-  }
-
   async docEdit(
     id: string,
     input: EditArtifactInput,
@@ -2984,19 +3000,22 @@ export class DispatchClient {
 
   async resolveComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
     return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "resolve"],
+      "PUT",
+      ["api", "v2", "comments", id, "state"],
       WRITE_ROWS.resolveComment,
-      {
-        actor,
-      }
+      { state: "resolved", actor },
+      { refusals: missingCommentRefusals(id) }
     );
   }
 
   async reopenComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#write("POST", ["api", "v1", "comments", id, "reopen"], WRITE_ROWS.reopenComment, {
-      actor,
-    });
+    return this.#write(
+      "PUT",
+      ["api", "v2", "comments", id, "state"],
+      WRITE_ROWS.reopenComment,
+      { state: "open", actor },
+      { refusals: missingCommentRefusals(id) }
+    );
   }
 
   async acceptSuggestion(
@@ -3004,19 +3023,21 @@ export class DispatchClient {
     actor: Actor
   ): Promise<WithWriteRecipients<AcceptSuggestionResponse>> {
     return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "accept"],
+      "PUT",
+      ["api", "v2", "comments", id, "state"],
       WRITE_ROWS.acceptSuggestion,
-      { actor }
+      { state: "accepted", actor },
+      { refusals: [...DOCUMENT_COMMENT_REFUSALS, ...missingCommentRefusals(id)] }
     );
   }
 
   async rejectSuggestion(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
     return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "reject"],
+      "PUT",
+      ["api", "v2", "comments", id, "state"],
       WRITE_ROWS.rejectSuggestion,
-      { actor }
+      { state: "rejected", actor },
+      { refusals: missingCommentRefusals(id) }
     );
   }
 
@@ -3024,11 +3045,19 @@ export class DispatchClient {
     id: string,
     input: { readonly body: string; readonly actor: Actor }
   ): Promise<WithWriteRecipients<Comment>> {
-    return this.#write("PATCH", ["api", "v1", "comments", id], WRITE_ROWS.editComment, input);
+    return this.#write("PATCH", ["api", "v2", "comments", id], WRITE_ROWS.editComment, input, {
+      refusals: missingCommentRefusals(id),
+    });
   }
 
   async deleteComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#json("DELETE", ["api", "v1", "comments", id], { actor });
+    return this.#write(
+      "DELETE",
+      ["api", "v2", "comments", id],
+      WRITE_ROWS.deleteComment,
+      { actor },
+      { refusals: missingCommentRefusals(id) }
+    );
   }
 
   async commentHistory(id: string, read: AsOfRead = {}): Promise<PostHistoryRead> {

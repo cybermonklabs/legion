@@ -52,21 +52,23 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
   { method: "PUT", pattern: "/api/v2/asks/{id}/followers/{session}", commands: ["follow"] },
   { method: "DELETE", pattern: "/api/v2/asks/{id}/followers/{session}", commands: ["unfollow"] },
-  { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/comments", commands: ["comment", "suggest"] },
-  { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
-  { method: "POST", pattern: "/api/v1/comments/{id}/reopen", commands: ["reopen-comment"] },
-  { method: "POST", pattern: "/api/v1/comments/{id}/accept", commands: ["accept-suggestion"] },
-  { method: "POST", pattern: "/api/v1/comments/{id}/reject", commands: ["reject-suggestion"] },
+  {
+    method: "PUT",
+    pattern: "/api/v2/comments/{id}/state",
+    commands: ["resolve-comment", "reopen-comment", "accept-suggestion", "reject-suggestion"],
+    showAllProxyCommands: true,
+  },
   { method: "PUT", pattern: "/api/v1/comments/{id}/followers/{session}", commands: ["follow"] },
   {
     method: "DELETE",
     pattern: "/api/v1/comments/{id}/followers/{session}",
     commands: ["unfollow"],
   },
-  { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
-  { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
+  { method: "PATCH", pattern: "/api/v2/comments/{id}", commands: ["edit-comment"] },
+  { method: "DELETE", pattern: "/api/v2/comments/{id}", commands: ["delete-comment"] },
   { method: "PATCH", pattern: "/api/v2/messages/{id}", commands: ["edit-message"] },
   { method: "DELETE", pattern: "/api/v2/messages/{id}", commands: ["delete-message"] },
   {
@@ -202,6 +204,16 @@ const V1_PROJECT_WRITE_ROUTES: readonly WriteRoute[] = [
   },
 ];
 
+const V1_COMMENT_WRITE_ROUTES: readonly WriteRoute[] = [
+  { method: "POST", pattern: "/api/v1/issues/{key}/comments", commands: ["comment", "suggest"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/reopen", commands: ["reopen-comment"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/accept", commands: ["accept-suggestion"] },
+  { method: "POST", pattern: "/api/v1/comments/{id}/reject", commands: ["reject-suggestion"] },
+  { method: "PATCH", pattern: "/api/v1/comments/{id}", commands: ["edit-comment"] },
+  { method: "DELETE", pattern: "/api/v1/comments/{id}", commands: ["delete-comment"] },
+];
+
 const V1_MESSAGE_WRITE_ROUTES: readonly WriteRoute[] = [
   {
     method: "POST",
@@ -217,6 +229,7 @@ export const WRITE_ROUTES: readonly WriteRoute[] = [
   ...SETTING_WRITE_ROUTES,
   ...V1_SETTING_WRITE_ROUTES,
   ...V1_PROJECT_WRITE_ROUTES,
+  ...V1_COMMENT_WRITE_ROUTES,
   ...V1_MESSAGE_WRITE_ROUTES,
   ...NAMED_WRITE_ROUTES,
 ];
