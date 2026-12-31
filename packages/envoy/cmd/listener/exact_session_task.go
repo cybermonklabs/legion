@@ -274,7 +274,9 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 		holdUntil = deadline
 	}
 	hold.ExpiresAt = holdUntil.Add(taskAnswerWriteBudget).UnixNano()
-	held, err := writeTaskClaim(ctx, store, key, hold, revision)
+	holdBody, _ := json.Marshal(hold)
+	_ = revision
+	held, err := store.PutWithin(ctx, key, holdBody)
 	if err != nil {
 		writeTaskUnknown(w, taskID)
 		return
