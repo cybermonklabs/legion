@@ -41,33 +41,35 @@ func testCrossRankScalePlan(t *testing.T) {
 		projects[i] = "SC" + string(rune('A'+i))
 		apitest.CreateTestProject(t, r.H, projects[i])
 	}
-	tx, err := r.Db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	for _, statement := range []string{
-		`select set_config('statement_timeout', '0', true)`,
-		`set local session_replication_role = replica`,
-		`insert into issues (key, project_key, number, title, created_by, rank, created_at, route)
+	if err := storetest.WithoutStatementTimeout(ctx, r.Db.Pool, func(tx pgx.Tx) error {
+		for _, statement := range []struct {
+			sql  string
+			args []any
+		}{
+			{`set local session_replication_role = replica`, nil},
+			{`alter table issues disable trigger issue_folds_insert, disable trigger issues_never_appended_insert`, nil},
+			{`insert into issues (key, project_key, number, title, created_by, rank, created_at, route)
 		select p.key || '-' || ((g - 1) / $2 + 1), p.key, (g - 1) / $2 + 1, 'Scale issue ' || g,
 		       '{"kind":"user","id":"alice"}', lpad(((g * 7919) % 1000003)::text, 7, '0'),
 		       timestamptz '2026-01-01' + g * interval '1 second',
 		       case when g % 10 = 0 then 'role:infra' end
 		from generate_series(1, $1::int) g
 		join unnest($3::text[]) with ordinality as p(key, n) on p.n = (g - 1) % $2 + 1`,
-		`insert into issue_resolved (issue_key, repo_too_deep) select key, false from issues`,
-	} {
-		args := []any{}
-		if strings.Contains(statement, "$1") {
-			args = []any{scalePlanIssues, scalePlanProjects, projects}
+				[]any{scalePlanIssues, scalePlanProjects, projects}},
+			{`insert into issue_folds (key, project_key, key_folded, title_folded)
+		select key, project_key, public.issue_fold(key), public.issue_fold(title) from issues order by ctid`, nil},
+			{`insert into issues_never_appended (key)
+		select key from issues where last_seq = 0 order by ctid`, nil},
+			{`alter table issues enable always trigger issue_folds_insert, enable always trigger issues_never_appended_insert`, nil},
+			{`insert into issue_resolved (issue_key, repo_too_deep) select key, false from issues`, nil},
+		} {
+			if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
+				return err
+			}
 		}
-		if _, err := tx.Exec(ctx, statement, args...); err != nil {
-			t.Fatalf("seed the scale fixture: %v", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the scale fixture: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, r.Db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
