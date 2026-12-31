@@ -40,6 +40,34 @@ func planRecordsOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Plan
 	return plans
 }
 
+// retainedPlanRecord is the plan of key's run at generation as its plan rows hold it, read in the form
+// of the plan record: its source, its document, and each task with its steps and its needs. The
+// daemon queues no positional plan record for a task-synchronized issue (workflow.Engine.WritePlan),
+// so a run's plan is the one its rows hold.
+func retainedPlanRecord(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) record.PlanRecord {
+	t.Helper()
+	stored := storedPlanAt(t, pool, key, generation)
+	if stored == nil {
+		t.Fatalf("%s holds no plan at generation %d", key, generation)
+	}
+	held := record.PlanRecord{ID: workflow.PlanID(key, generation), Generation: generation, Source: record.PlanSourceDefault}
+	if stored.Version.Source == record.PlanSourceOwner {
+		held.Source = record.PlanSourceOwner
+		held.PlanDocument = &record.PlanDocument{ArtifactID: stored.Version.ArtifactID, Version: stored.Version.Version}
+	}
+	for _, task := range stored.Tasks {
+		needs := append([]string{}, task.Needs...)
+		held.Tasks = append(held.Tasks, record.PlanRecordTask{ID: task.Task, Steps: plan.Words(record.NamedSteps(stored.Steps[task.Task])), Needs: &needs})
+	}
+	return held
+}
+
+// A root whose linger ended hands its unfinished child over, and the child's new run as a tree of its
+// own carries its plan: the default steps, or its owner's plan. The hand-over arrives as Dispatch's
+// event of the daemon's own write of todo (workflow.Engine.handOver), which changes the child's status,
+// so the event proves the move back to todo that admission's hand-over re-admits on. The new run's plan
+// is the one its rows hold at generation 2; no positional plan record is queued over the Dispatch task
+// plan.
 func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 	t.Parallel()
 	const oldRoot, root = "LEGION-700", "LEGION-301"
@@ -75,13 +103,16 @@ func TestACarriedRootsNewRunWritesItsPlan(t *testing.T) {
 			})
 
 			apply(t, pool, admission, "handover", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "todo", Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
+				Status: "todo", StatusChanged: true, Title: root, Parent: oldRoot, Rank: "A", HandedOver: true, DaemonActor: true}, admission.engine)
 
 			if stands := issue(t, pool, root); stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting {
 				t.Fatalf("the carried root after the hand-over = %#v, want a tree of its own at generation 2 in accepting: the case's premise", stands)
 			}
-			if plans := planRecordsOf(t, pool, root); len(plans) != 1 || !reflect.DeepEqual(plans[0], tc.want) {
-				t.Fatalf("the carry queued the plans %+v, want the one plan of its new run %+v", plans, tc.want)
+			if plans := planRecordsOf(t, pool, root); len(plans) != 0 {
+				t.Fatalf("the carry queued the positional plans %+v over the Dispatch task plan, want none", plans)
+			}
+			if held := retainedPlanRecord(t, pool, root, 2); !reflect.DeepEqual(held, tc.want) {
+				t.Fatalf("the plan of the carried root's new run = %+v, want %+v", held, tc.want)
 			}
 		})
 	}
