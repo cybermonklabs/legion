@@ -1,0 +1,286 @@
+legion-remote-test: 07:41:34Z +1s ref 8e8434a21e865add93312ca6fba1d903c1a0f095, run 20261231T073728Z-8e8434a21e86-0bb1, class build, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 7 CPUs visible, kernel 4.19.0-gvisor, AppArmor none
+legion-remote-test: 07:41:34Z +1s bucket: theorem-build-io, this pod's BUILD_IO_BUCKET
+legion-remote-test: 07:41:34Z +1s image holds 20 of the 21 apt packages, not postgresql-client-18
+legion-remote-test: 07:41:38Z +5s deb set: postgresql-client-18 from gs://theorem-build-io/out/legion/assets/debs/d13c5d8dcf6892a5358f378f22cde42e8eb3395e07447cf703fb380cc4fb1e06.tar, installed by apt from its signed PGDG index, nothing fetched
+legion-remote-test: 07:41:38Z +5s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 07:41:40Z +7s asset copy: go1.27.3.linux-amd64.tar.gz from gs://theorem-build-io/out/legion/assets/sha256/65efbc80fdc1…, no fetch from go.dev
+go version go1.27.3 linux/amd64
+legion-remote-test: 07:41:42Z +9s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 07:41:42Z +9s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 07:41:43Z +10s toolchain: go1.27.3, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 07:41:44Z +11s asset copy: omp-v18.18.6-sami.20261229-194819-linux-x64.tar.gz from gs://theorem-build-io/out/legion/assets/sha256/8d360dad8690…, no fetch from github.com
+legion-remote-test: 07:41:47Z +14s Oh My Pi: omp/18.18.6, LEGION_TEST_OMP=/work/omp/bin/omp
+legion-remote-test: 07:41:47Z +14s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 07:42:01Z +28s source: from the build I/O bucket over Private Google Access, no fetch from github.com: in/legion-remote-test/src/history-f63d9507091003e12a44f38fe56a0060720a3292-20261231.bundle, in/legion-remote-test/src/run-20261231T073728Z-8e8434a21e86-0bb1.bundle and 1 tip pack(s); 199817 non-blob objects across the staged histories
+legion-remote-test: 07:42:04Z +31s checked out 8e8434a21e865add93312ca6fba1d903c1a0f095 scratch: Envoy's program beside the hub's launcher and Dispatch's view, for test runs (INFRA-8609, never merge)
+legion-remote-test: 07:42:05Z +32s input ep-live.tgz object infra-8609-da-live2-5.tgz generation 1798702571365133 size 28438 sha256 4ab79451384806417df1cc16be744e0ba498eda6d32d27c80987fa1cfa2abc48
+legion-remote-test: 07:42:05Z +32s Oh My Pi pin: the checkout names github:cybermonklabs/oh-my-pi@18.18.6-sami.20261229-194819, which is the one installed
+legion-remote-test: 07:42:05Z +32s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 07:42:05Z +32s services: PostgreSQL 18.6 (Debian 18.6-1.pgdg12+2), max_connections 1255, shared_preload_libraries [pg_textsearch], nats-server 2.15.4 with JetStream
+legion-remote-test: 07:42:05Z +32s the sidecar allows 10 prepared transactions
+legion-remote-test: 07:42:27Z +54s go cache: restored gs://theorem-build-io/out/legion/gocache/v2/go1.27.3/sh.tar.gz, generation 1798702769309033: 726451886 compressed bytes, 10882 entries, in 22 s; expired test results and refreshed trim.txt
+legion-remote-test: 07:42:27Z +54s --model-gateway: /work/bin/model-token gave uid 1000 an identity token of 773 bytes for audience model-gateway-gce
+legion-remote-test: 07:42:27Z +54s --store-key: /work/bin/rt-store (RT_STORE) stores under gs://theorem-build-io/out/legion/scored/20261231T073728Z-8e8434a21e86-0bb1/, which holds 0 names; uid 1000 listed it
+legion-remote-test: 07:42:33Z +60s go module cache: gs://theorem-build-io/out/legion/gomod/4852dd2042a33f9ca526c561f7d0e050dea291e73e806a61f8be5a839171986c.tar as the command's first GOPROXY, file:///work/gomodproxy, 675 modules
+legion-remote-test: 07:42:33Z +60s setup done: since the pod started its network received 1931194626 bytes and sent 2478060 bytes, every interface but lo
+legion-remote-test: 07:42:33Z +60s running in . as uid 1000: d=$(mktemp -d) && tar -xzf $RT_INPUTS/ep-live.tgz -C $d && bash $d/job.sh claude:acts
+legion-remote-test: the test command runs on CPUs 0-6
+go: downloading github.com/google/uuid v1.6.0
+go: downloading github.com/spf13/cobra v1.10.2
+go: downloading github.com/spf13/pflag v1.0.10
+go: downloading golang.org/x/net v0.65.0
+go: downloading golang.org/x/sys v0.51.0
+go: downloading gopkg.in/yaml.v3 v3.0.1
+go: downloading k8s.io/api v0.38.0
+go: downloading k8s.io/client-go v0.38.0
+go: downloading k8s.io/streaming v0.38.0
+go: downloading github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
+go: downloading github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
+go: downloading github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+go: downloading k8s.io/apimachinery v0.38.0
+go: downloading github.com/jackc/pgx/v5 v5.13.0
+go: downloading golang.org/x/sync v0.25.0
+go: downloading github.com/coder/acp-go-sdk v0.20.0
+go: downloading golang.org/x/oauth2 v0.38.0
+go: downloading github.com/swaggest/jsonschema-go v0.3.78
+go: downloading github.com/aws/aws-sdk-go-v2 v1.47.4
+go: downloading github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider v1.75.0
+go: downloading github.com/aws/smithy-go v1.28.6
+go: downloading github.com/nats-io/nkeys v0.5.1
+go: downloading cloud.google.com/go/cloudsqlconn v1.27.0
+go: downloading github.com/spf13/viper v1.19.0
+go: downloading github.com/zricethezav/gitleaks/v8 v8.30.1
+go: downloading cloud.google.com/go v0.123.0
+go: downloading cloud.google.com/go/storage v1.71.0
+go: downloading cloud.google.com/go/compute/metadata v0.10.0
+go: downloading google.golang.org/api v0.312.0
+go: downloading cloud.google.com/go/compute v1.24.0
+go: downloading gopkg.in/evanphx/json-patch.v4 v4.13.0
+go: downloading google.golang.org/protobuf v1.36.12
+go: downloading k8s.io/klog/v2 v2.140.0
+go: downloading github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822
+go: downloading k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
+go: downloading github.com/go-jose/go-jose/v4 v4.1.6
+go: downloading golang.org/x/text v0.45.0
+go: downloading cloud.google.com/go/auth v0.24.4
+go: downloading github.com/coreos/go-oidc/v3 v3.21.0
+go: downloading github.com/googleapis/enterprise-certificate-proxy v0.3.25
+go: downloading github.com/klauspost/compress v1.21.0
+go: downloading github.com/nats-io/nuid v1.0.1
+go: downloading github.com/jackc/puddle/v2 v2.2.3
+go: downloading gopkg.in/inf.v0 v0.9.1
+go: downloading github.com/swaggest/refl v1.4.0
+go: downloading github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.7
+go: downloading github.com/jackc/pgpassfile v1.0.0
+go: downloading golang.org/x/crypto v0.61.0
+go: downloading github.com/fsnotify/fsnotify v1.10.1
+go: downloading github.com/mitchellh/mapstructure v1.5.0
+go: downloading github.com/sagikazarmark/slog-shim v0.1.0
+go: downloading github.com/spf13/afero v1.15.0
+go: downloading github.com/spf13/cast v1.7.1
+go: downloading github.com/BobuSumisu/aho-corasick v1.0.3
+go: downloading github.com/hashicorp/go-version v1.9.0
+go: downloading golang.org/x/exp v0.0.0-20261113113407-e3970619a1a4
+go: downloading github.com/charmbracelet/lipgloss v1.1.0
+go: downloading github.com/fatih/semgroup v1.2.0
+go: downloading github.com/rs/zerolog v1.33.0
+go: downloading github.com/Masterminds/sprig/v3 v3.3.0
+go: downloading cloud.google.com/go/iam v1.15.1
+go: downloading github.com/GoogleCloudPlatform/opentelemetry-operations-go/exporter/metric v0.62.0
+go: downloading github.com/googleapis/gax-go/v2 v2.27.0
+go: downloading go.opentelemetry.io/contrib/detectors/gcp v1.47.0
+go: downloading go.opentelemetry.io/otel v1.47.0
+go: downloading go.opentelemetry.io/otel/metric v1.47.0
+go: downloading go.opentelemetry.io/otel/sdk/metric v1.47.0
+go: downloading go.opentelemetry.io/otel/sdk v1.47.0
+go: downloading go.opentelemetry.io/otel/trace v1.47.0
+go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20261110000943-09e21b237f2c
+go: downloading google.golang.org/genproto v0.0.0-20261110000943-09e21b237f2c
+go: downloading google.golang.org/grpc v1.85.0
+go: downloading sigs.k8s.io/randfill v1.0.0
+go: downloading sigs.k8s.io/structured-merge-diff/v7 v7.0.1
+go: downloading golang.org/x/time v0.16.0
+go: downloading golang.org/x/term v0.49.0
+go: downloading github.com/go-logr/logr v1.4.4
+go: downloading github.com/fxamacker/cbor/v2 v2.9.4
+go: downloading github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
+go: downloading cloud.google.com/go/auth/oauth2adapt v0.3.1
+go: downloading cloud.google.com/go/monitoring v1.32.1
+go: downloading github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.7
+go: downloading github.com/synadia-io/orbit.go/jetstreamext v0.4.0
+go: downloading github.com/subosito/gotenv v1.6.0
+go: downloading github.com/hashicorp/hcl v1.0.1-vault-7
+go: downloading gopkg.in/ini.v1 v1.67.2
+go: downloading github.com/magiconair/properties v1.8.10
+go: downloading github.com/pelletier/go-toml/v2 v2.4.3
+go: downloading github.com/charmbracelet/x/ansi v0.11.8
+go: downloading github.com/charmbracelet/x/cellbuf v0.0.15
+go: downloading github.com/muesli/termenv v0.16.0
+go: downloading github.com/rivo/uniseg v0.4.7
+go: downloading github.com/gitleaks/go-gitdiff v0.9.1
+go: downloading github.com/h2non/filetype v1.1.3
+go: downloading github.com/mholt/archives v0.1.2
+go: downloading github.com/mattn/go-colorable v0.1.16
+go: downloading dario.cat/mergo v1.0.2
+go: downloading github.com/Masterminds/goutils v1.1.1
+go: downloading github.com/Masterminds/semver/v3 v3.5.0
+go: downloading github.com/huandu/xstrings v1.5.0
+go: downloading github.com/mitchellh/copystructure v1.2.0
+go: downloading github.com/shopspring/decimal v1.6.0
+go: downloading google.golang.org/genproto/googleapis/api v0.0.0-20261110000943-09e21b237f2c
+go: downloading github.com/GoogleCloudPlatform/opentelemetry-operations-go/internal/resourcemapping v0.62.0
+go: downloading go.opentelemetry.io/otel/log v1.47.0
+go: downloading go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.72.0
+go: downloading github.com/google/s2a-go v0.1.11
+go: downloading sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730
+go: downloading go.yaml.in/yaml/v2 v2.4.4
+go: downloading sigs.k8s.io/yaml v1.6.0
+go: downloading github.com/google/gnostic-models v0.7.1
+go: downloading k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603
+go: downloading github.com/moby/spdystream v0.5.1
+go: downloading github.com/x448/float16 v0.8.4
+go: downloading github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
+go: downloading github.com/cybermonklabs/ygo v1.55.1-legion.36
+go: downloading github.com/yuin/goldmark v1.8.6
+go: downloading cloud.google.com/go/sql v0.7.0
+go: downloading go.opencensus.io v0.24.0
+go: downloading github.com/synadia-io/orbit.go/natsext v0.1.3
+go: downloading github.com/clipperhouse/displaywidth v0.11.0
+go: downloading github.com/clipperhouse/uax29/v2 v2.7.0
+go: downloading github.com/lucasb-eyer/go-colorful v1.4.1
+go: downloading github.com/mattn/go-runewidth v0.0.30
+go: downloading github.com/charmbracelet/colorprofile v0.4.3
+go: downloading github.com/charmbracelet/x/term v0.2.2
+go: downloading github.com/aymanbagabas/go-osc52/v2 v2.0.1
+go: downloading github.com/mattn/go-isatty v0.0.24
+go: downloading github.com/STARRY-S/zip v0.2.1
+go: downloading github.com/andybalholm/brotli v1.1.2-0.20250424173009-453214e765f3
+go: downloading github.com/bodgit/sevenzip v1.6.0
+go: downloading github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707
+go: downloading github.com/klauspost/pgzip v1.2.6
+go: downloading github.com/minio/minlz v1.0.0
+go: downloading github.com/nwaples/rardecode/v2 v2.1.0
+go: downloading github.com/pierrec/lz4/v4 v4.1.21
+go: downloading github.com/sorairolake/lzip-go v0.3.5
+go: downloading github.com/therootcompany/xz v1.0.1
+go: downloading github.com/ulikunitz/xz v0.5.12
+go: downloading github.com/mitchellh/reflectwalk v1.0.2
+go: downloading go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.72.0
+go: downloading github.com/go-logr/stdr v1.2.2
+go: downloading go.opentelemetry.io/auto/sdk v1.2.1
+go: downloading github.com/cespare/xxhash/v2 v2.3.0
+go: downloading github.com/envoyproxy/go-control-plane/envoy v1.40.0
+go: downloading github.com/felixge/httpsnoop v1.1.0
+go: downloading go.yaml.in/yaml/v3 v3.0.6
+go: downloading github.com/go-openapi/jsonreference v1.0.2
+go: downloading github.com/go-openapi/swag/jsonutils v0.29.2
+go: downloading github.com/go-openapi/swag v0.29.2
+go: downloading github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8
+go: downloading github.com/xo/terminfo v1.2.0
+go: downloading github.com/bodgit/plumbing v1.3.0
+go: downloading github.com/bodgit/windows v1.0.1
+go: downloading github.com/hashicorp/go-multierror v1.1.1
+go: downloading go4.org v0.0.0-20230225012048-214862532bf5
+go: downloading github.com/spiffe/go-spiffe/v2 v2.8.1
+go: downloading github.com/envoyproxy/go-control-plane v0.14.0
+go: downloading github.com/cncf/xds/go v0.0.0-20260202195803-dba9d589def2
+go: downloading github.com/go-openapi/jsonpointer v1.0.2
+go: downloading github.com/go-openapi/swag/typeutils v0.29.2
+go: downloading github.com/hashicorp/golang-lru/v2 v2.0.7
+go: downloading github.com/hashicorp/errwrap v1.1.0
+go: downloading github.com/hashicorp/golang-lru v0.5.4
+go: downloading github.com/envoyproxy/protoc-gen-validate v1.3.3
+go: downloading cel.dev/expr v0.25.3
+go: downloading github.com/go-openapi/swag/conv v0.29.2
+go: downloading github.com/go-openapi/swag/pools v0.29.2
+go: downloading github.com/stretchr/testify v1.12.1
+go: downloading github.com/nats-io/jwt/v2 v2.9.1
+go: downloading github.com/sjawhar/nats-server/v2 v2.0.0-20261221025907-9e6ca93e0c1f
+go: downloading golang.org/x/mod v0.44.0
+go: downloading github.com/minio/highwayhash v1.0.4
+go: downloading github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op
+go: downloading authelia.com/provider/oauth2 v0.3.3
+go: downloading github.com/pkg/errors v0.9.1
+go: downloading github.com/dgraph-io/ristretto v0.2.0
+go: downloading github.com/hashicorp/go-retryablehttp v0.7.8
+go: downloading github.com/hashicorp/go-cleanhttp v0.5.2
+go: downloading github.com/dustin/go-humanize v1.0.1
+BUILT
+npm notice To update run: npm install -g npm@12.2.3
+npm notice
+legion-remote-test: npm ci --no-audit --no-fund passed with the npm cache https://us-central1-npm.pkg.dev/theorem-agent-infra/npmjs/ as Bun's registry; Bun's install cache did not grow
+
+added 25 packages in 6s
+legion-remote-test: npm ci --no-audit --no-fund passed with the npm cache https://us-central1-npm.pkg.dev/theorem-agent-infra/npmjs/ as Bun's registry; Bun's install cache did not grow
+=================== claude
+   7.8 scratch /work/tmp/tmp.AcaFhCkgYN/live/rzEHT9h
+   8.1 the launcher says hello: ["claude-code","codex"]
+   9.4 the agent runs, conversation daef6c79-5bcb-4611-8d81-e7020c66ec93, 1366 ms after the order
+   9.4 == acts
+   9.5   the way from this pod to https://example.com/: HTTP 200
+  13.5   PASS write: the turn ended {"calls":["edit: Preparing file…"],"said":"DONE"}
+  17.9   PASS edit two places: the turn ended {"calls":["edit: Edit"],"said":"DONE"}
+  21.8   PASS edit one place: the turn ended {"calls":["edit: Edit"],"said":"DONE"}
+  24.7   PASS command, exit 0: the turn ended {"calls":["execute: Terminal"],"said":"DONE"}
+  27.6   PASS command, exit 3: the turn ended {"calls":["execute: Terminal"],"said":"DONE"}
+  31.2   PASS read lines 5 to 15: the turn ended {"calls":["read: Read File"],"said":"DONE"}
+  34.4   PASS search, Grep: the turn ended {"calls":["execute: Terminal"],"said":"DONE"}
+  37.6   PASS search, Glob: the turn ended {"calls":["execute: Terminal"],"said":"DONE"}
+  43.0   PASS fetch, the web: the turn ended {"calls":["other: ToolSearch","fetch: Fetch"],"said":"The title of https://example.com/ is \"Example Domain\"."}
+  47.5   PASS fetch, a page of this machine: the turn ended {"calls":["fetch: Fetch"],"said":"The title of https://127.0.0.1:50804/shelf.html is \"The shelf of the north\"."}
+  51.9   PASS to-do list: the turn ended {"calls":["other: ToolSearch","other: ToolSearch"],"said":"ed for TodoWrite, TaskCreate and TaskUpdate, and none of them exist here. I haven't created the list in any other form, and I haven't started the three entries."}
+  56.3   PASS subagent: the turn ended {"calls":["execute: echo CHILD$((6*7))"],"said":"CHILD42CHILD42"}
+  61.1   PASS delete: the turn ended {"calls":["execute: Terminal"],"said":"DONE"}
+  65.1   FAIL the live lines have no gap, and the history gives the same {"lines":279,"fromTheHistory":3,"respelled":0}
+ 105.1   FAIL acts Error: the launcher did not end in 40 s |     at file:///work/tmp/tmp.0G0jxWX2Q4/mail.mjs:443:62 |     at async loadAgain (file:///work/tmp/tmp.0G0jxWX2Q4/mail.mjs:443:3)
+ 106.6 claude: 13 passed, 2 failed, 0 messages sent 
+== claude ended with 1; launcher.log
+launcher: the git lock sweep's working directory "/legion/work" is no jj workspace it can sweep ("the workspace /legion/work is in no state directory's workspace layout: workspace repository must be \"owner/name\" (got \"//legion\")"); it takes its workspace from the first role start
+launcher: watchman: off reason=the working directory "/legion/work" is no issue workspace ("the workspace /legion/work is in no state directory's workspace layout: workspace repository must be \"owner/name\" (got \"//legion\")")
+launcher: memory guard: census window=2026-12-31T07:00:00Z at=2026-12-31T07:43:50Z role=- no_role=yes count=1 largest_tree=0 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=0 root=""
+implementer: launcher: connected to the daemon at 127.0.0.1:28487 as launcher d4be4de24fb9b71ebe0c9b0d3eefb97b (sandbox legion-live-1, role implementer, pod pod-live-1)
+launcher: memory guard: off: the daemon's acknowledgement carries no settings
+implementer: volume trim: no settings are in force, so the trimmer stays off until the daemon sends settings it can run
+launcher: memory guard: started act_percent=75 floor_percent=10 wait=5s interval=100ms limit=24159191040 reading=197107712
+launcher: the git lock sweep: "the workspace /legion/work: the workspace /legion/work is in no state directory's workspace layout: workspace repository must be \"owner/name\" (got \"//legion\")"
+launcher: memory guard: processes trigger=hour window=2026-12-31T07:43:50Z at=2026-12-31T07:43:50Z reading=197107712 limit=24159191040 named=1 rest_count=0 rest_bytes=0 unread=0 left_out=0 no_role={"count":1,"bytes":51957760} roles={} processes=[{"pid":1,"role":null,"size":51957760,"cpu_ms":80,"executable":"legion"}]
+launcher: memory guard: scan trigger=hour at=2026-12-31T07:43:50Z elapsed=1ms
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=validate-cwd durationMs=1 totalMs=1
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=settings durationMs=17 totalMs=18
+implementer: [session/query] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 resume=none apiType=native baseUrl=native
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=prepare-query durationMs=29 totalMs=47
+implementer: [authStatus] discarding a probe that predates the latest auth change
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=sdk-initialize durationMs=646 totalMs=693
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=cli-settings durationMs=2 totalMs=695
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=models durationMs=1 totalMs=697
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=modes durationMs=0 totalMs=697
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=agents durationMs=0 totalMs=697
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=ultracode durationMs=2 totalMs=700
+implementer: [session/create] sessionId=daef6c79-5bcb-4611-8d81-e7020c66ec93 phase=register durationMs=1 totalMs=701
+implementer: time=2026-12-31T07:43:51.896Z level=INFO msg="envoy nats connected" name=envoy-agent server="1 of 1"
+launcher: memory guard: census window=2026-12-31T07:00:00Z at=2026-12-31T07:43:52Z role=- no_role=yes count=2 largest_tree=0 previous_count=1 previous_largest_tree=0 elapsed=1ms hour_max_elapsed=1ms dropped=0 root_pid=0 root=""
+launcher: memory guard: census window=2026-12-31T07:00:00Z at=2026-12-31T07:43:52Z role=implementer no_role=no count=3 largest_tree=0 previous_count=- previous_largest_tree=- elapsed=1ms hour_max_elapsed=1ms dropped=0 root_pid=0 root=""
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+launcher: memory guard: census window=2026-12-31T07:00:00Z at=2026-12-31T07:44:00Z role=implementer no_role=no count=4 largest_tree=0 previous_count=3 previous_largest_tree=0 elapsed=1ms hour_max_elapsed=1ms dropped=0 root_pid=0 root=""
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+implementer: [idle-compaction] skip: cache TTL is 5m, not 1h
+== the serving test
+== Dispatch's side
+legion-remote-test: 07:45:29Z +236s the test command exited 1
+legion-remote-test: 07:45:29Z +236s --artifacts: /work/tmp/live2-art packed, 59250 bytes, sha256 ab59a260715df3e2dcccf9871055634d4f0a3887022eab9ad3a51376e2249aff
+legion-remote-test: 07:45:29Z +236s --artifacts: stored as gs://theorem-build-io/out/legion/20261231T073728Z-8e8434a21e86-0bb1/artifacts.tar.gz, generation 1798703129473833, sha256 ab59a260715df3e2dcccf9871055634d4f0a3887022eab9ad3a51376e2249aff
+legion-remote-test: usage: 176 s, mean 1.31 cores, busiest minute 3.01 cores, memory peak 0.88 GiB (the gVisor sandbox cgroup), PostgreSQL data peak 0.04 GiB of its 8Gi memory-backed volume
+legion-remote-test: 07:45:30Z +237s disk: /work/src 708M, /work/gopath 1.3G, /work/gocache 3.3G, /work/tmp 1.1G, /work/home 327M, /work/cache 0, 
+legion-remote-test: 07:45:52Z +259s go cache: not stored: gs://theorem-build-io/out/legion/gocache/v2/go1.27.3/sh.tar.gz no longer matches generation 1798702769309033; a prior upload attempt may already have succeeded
+legion-remote-test: 07:45:52Z +259s pod legion-rt-rz8h8-fw6m7 ends with LEGION_REMOTE_TEST_EXIT=1
+LEGION_REMOTE_TEST_EXIT=1
