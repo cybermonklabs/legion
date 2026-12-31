@@ -28,6 +28,7 @@ import {
   NO_DELIVERIES,
 } from "./codex-inbox"
 import { lastInRollout, threadRollouts } from "./codex-rollouts"
+import { uuidV7Time } from "./codex-run-claims"
 
 export type CodexTranscriptEvent =
   | { readonly kind: "turn-started"; readonly turnId: string; readonly at: number }
@@ -138,6 +139,7 @@ export interface CodexSpawnedAgent {
 export type CodexSubagentItem =
   | {
       readonly type: "tool-call"
+      readonly call: string | undefined
       readonly tool: string | undefined
       readonly failed: boolean
       readonly prompt: string | undefined
@@ -385,6 +387,15 @@ function isRealtimeDelegation(words: string): boolean {
 
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
+const QUEUED_SENDER_NOT_RECORDED =
+  "sender not recorded: a person, another session, Dispatch or a notice"
+
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
   const card = agentStreamCard(words)
   return {
@@ -484,14 +495,19 @@ function hookEvents(
   return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
 }
 
+const PROMPT_TAGS = ["<model_switch>", "<personality_spec>"]
+const PROMPT_OPENINGS = [
+  "<model_switch>\nThe user was previously using a different model.",
+  "<personality_spec> The user has requested a new communication style.",
+]
+
 function holdsPrompt(role: "developer" | "user", words: string, kind: string | undefined): boolean {
-  const start = words.trimStart()
+  const openings = kind === "unknown" ? PROMPT_OPENINGS : PROMPT_TAGS
   return (
     kind === "model.base_instructions" ||
     kind === "model_switch.instructions" ||
     kind === "personality.spec_instructions" ||
-    (role === "developer" &&
-      (start.startsWith("<model_switch>") || start.startsWith("<personality_spec>")))
+    (role === "developer" && openings.some((opening) => words.trimStart().startsWith(opening)))
   )
 }
 
@@ -690,24 +706,24 @@ function contextEvents(
         },
       ]
     }
+    const unclassified = kind === undefined || kind === "unknown"
     if (role === "developer" && kind !== "generic.turn_aborted") {
       if (
         kind === "permissions.instructions" ||
-        (kind === undefined && words.trimStart().startsWith("<permissions instructions>"))
+        (unclassified && words.trimStart().startsWith("<permissions instructions>"))
       ) {
         named.push(...permissionsPaths(words))
       }
-      const origin = kind === "hooks.additional_context" ? "Codex hook" : "Codex instructions"
-      const delivered =
-        kind === "hooks.additional_context" || kind === undefined
-          ? deliveries.context(words)
-          : undefined
-      return delivered === undefined
-        ? [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
-        : hookEvents(delivered, itemId, at)
+      if (kind !== "hooks.additional_context" && !unclassified) {
+        const origin = "Codex instructions"
+        return [{ at, content: words, eventKind: "notice", id: itemId, kind: "event", origin }]
+      }
+      const delivered = kind === "unknown" ? undefined : deliveries.context(words)
+      if (delivered !== undefined) return hookEvents(delivered, itemId, at)
+      const origin = unclassified ? DEVELOPER_SENDERS_NOT_RECORDED : HOOK_SENDERS_NOT_RECORDED
+      return [{ at, content: words, id: itemId, kind: "event", origin }]
     }
-    const origin =
-      kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
+    const origin = unclassified ? legacyContextOrigin(words) : contextOrigin(kind)
     if (origin === undefined) return []
     named.push(...contextPaths(origin, words))
     const notice = noticeBody(role, kind, words)
@@ -754,6 +770,15 @@ function agentId(value: unknown): string | undefined {
   return id === undefined || id.trim() === "" ? undefined : id
 }
 
+export function codexPathName(path: string | undefined): string | undefined {
+  return text(
+    path
+      ?.split("/")
+      .filter((part) => part !== "")
+      .at(-1),
+  )
+}
+
 function subagentItem(item: Json): CodexSubagentItem | undefined {
   if (item["type"] === "SubAgentActivity") {
     const id = agentId(item["agent_thread_id"])
@@ -768,6 +793,7 @@ function subagentItem(item: Json): CodexSubagentItem | undefined {
   }
   const receivers = Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []
   return {
+    call: text(item["id"]),
     failed: item["status"] === "failed",
     prompt: text(item["prompt"]),
     receivers: receivers.flatMap((value): CodexSpawnedAgent[] => {
@@ -814,6 +840,7 @@ const TOOL_ITEMS: ReadonlySet<unknown> = new Set([
   "DynamicToolCall",
   "FileChange",
   "CollabAgentToolCall",
+  "SubAgentActivity",
 ])
 
 function fileChanges(value: unknown): CodexFileChange[] {
@@ -904,6 +931,16 @@ function itemCall(item: Json): CodexItemCall | undefined {
         name,
         ...(namespace === undefined ? {} : { namespace }),
         output: error ?? contentText(mcp ? result?.["content"] : item["content_items"]),
+      }
+    }
+    case "SubAgentActivity": {
+      const task = codexPathName(text(item["agent_path"]))
+      if (item["kind"] !== "started" || task === undefined) return undefined
+      return {
+        arguments: JSON.stringify({ task_name: task }),
+        failed: false,
+        name: "spawn_agent",
+        output: "",
       }
     }
     default:
@@ -1026,6 +1063,11 @@ function lineEvents(
         const clientId = text(item["client_id"])
         const queued = deliveries.queued(words, clientId)
         if (queued !== undefined) return [queuedEvent(queued, words, item["content"], itemId, at)]
+        const queuedAt = clientId === undefined ? undefined : uuidV7Time(clientId)
+        if (queuedAt !== undefined && !deliveries.followed(queuedAt)) {
+          const origin = QUEUED_SENDER_NOT_RECORDED
+          return [{ at, content: words, id: itemId, kind: "event", origin }]
+        }
         if (clientId === undefined && isRealtimeDelegation(words)) {
           return [{ at, content: words, id: itemId, kind: "event", origin: NO_RECORDED_SENDER }]
         }

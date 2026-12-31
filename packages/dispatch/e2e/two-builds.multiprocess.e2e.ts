@@ -76,6 +76,7 @@ import {
 } from "./two-builds-pair";
 import { type LazyPiece, lazyPieces, type WalkRoutePath, walkRoutes } from "./two-builds-routes";
 import { signIn } from "./users";
+import { testTone } from "./wav-fixture";
 
 const webDists: Record<DispatchProcess, string> = { a: webDistOf("a"), b: webDistOf("b") };
 
@@ -178,6 +179,7 @@ interface Seeded {
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
+  readonly issueTone: string;
   readonly priority: string;
   readonly treeIssue: string;
   readonly treePost: string;
@@ -277,6 +279,11 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     contentType: "text/plain",
     name: "rollout.txt",
   });
+  const issueTone = await uploadIssueFile(issue.key, {
+    bytes: new Uint8Array(testTone()),
+    contentType: "audio/wav",
+    name: "rollout.wav",
+  });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
     name: "handbook.md",
@@ -371,6 +378,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
+    issueTone: issueTone.artifact.slug,
     priority: priority.id,
     ...(await seedTree()),
   };
@@ -487,6 +495,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
+  const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
@@ -748,6 +757,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
+    ...(drawsMedia
+      ? [
+          {
+            route: "/issues/:key/*" as const,
+            shows: (page: Page) => [
+              page.getByRole("heading", { name: "rollout.wav" }),
+              page.locator("audio[controls][data-file-view-drawn]"),
+            ],
+            url: `${issue}/artifacts/${seed.issueTone}`,
+          },
+        ]
+      : []),
     {
       addsNoAsset: true,
       route: "/issues/:key/*",
@@ -966,6 +987,115 @@ function isAsset(url: URL): boolean {
   return url.origin === dashboardOrigin && url.pathname.startsWith("/assets/");
 }
 
+interface VisitReads {
+  readonly ended: { readonly route: string; readonly said: string }[];
+  readonly refused: string[];
+  readonly unanswered: Set<Request>;
+}
+
+function watchReads(page: Page, dist: Dist) {
+  const releasePage = pairVerdict(given.dists.a, dist).verdict === "two builds";
+  const visitOf = new WeakMap<Request, VisitReads>();
+  const nextVisit = (): VisitReads => ({ ended: [], refused: [], unanswered: new Set() });
+  let visit = nextVisit();
+  let leaving = false;
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame() || !leaving) return;
+    leaving = false;
+    visit = nextVisit();
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin !== dashboardOrigin || !url.pathname.startsWith("/api/")) return;
+    visitOf.set(request, visit);
+    visit.unanswered.add(request);
+  });
+  page.on("requestfailed", (request) => {
+    const reads = visitOf.get(request);
+    const failure = request.failure()?.errorText;
+    if (failure !== "net::ERR_ABORTED") {
+      reads?.refused.push(
+        `${request.method()} ${new URL(request.url()).pathname} failed: ${failure}`
+      );
+    }
+    reads?.unanswered.delete(request);
+  });
+  page.on("response", async (response) => {
+    const request = response.request();
+    const reads = visitOf.get(request);
+    if (reads === undefined) return;
+    if (response.status() >= 400) {
+      const { pathname } = new URL(request.url());
+      const route = `${request.method()} ${pathname}`;
+      const body: { readonly code?: string; readonly error?: string } | null = await response
+        .json()
+        .catch(() => null);
+      if (
+        releasePage &&
+        response.status() === 410 &&
+        body?.code === "API_V1_ENDED" &&
+        pathname.startsWith("/api/v1/")
+      ) {
+        reads.ended.push({ route, said: body.error ?? "" });
+      } else {
+        reads.refused.push(
+          `${route} answered ${response.status()} ${body?.code ?? "with no code"}`
+        );
+      }
+    }
+    reads.unanswered.delete(request);
+  });
+  return {
+    leave: () => {
+      leaving = true;
+    },
+    visit: () => visit,
+  };
+}
+
+async function unlessEnded(
+  { ended }: VisitReads,
+  step: () => Promise<void> | undefined
+): Promise<void> {
+  try {
+    if (ended.length === 0) await step();
+  } catch (error) {
+    if (ended.length === 0) throw error;
+  }
+}
+
+function uncaughtBeside({ ended }: VisitReads, uncaught: readonly Error[]): string[] {
+  return uncaught
+    .filter((error) => !ended.some(({ said }) => said === error.message))
+    .map((error) => `uncaught ${error.name}: ${error.message}`);
+}
+
+async function refusedBeside(page: Page, reads: VisitReads): Promise<readonly string[]> {
+  if (reads.ended.length === 0) return [];
+  await expect.poll(() => reads.unanswered.size, "every read of the visit is answered").toBe(0);
+  await expect(page.locator("#root")).not.toBeEmpty();
+  await expect(page.getByTestId("error-boundary")).toHaveCount(0);
+  return reads.refused;
+}
+
+interface ExcusedVisit {
+  readonly url: string;
+  readonly routes: readonly string[];
+}
+
+function excusedVisit(url: string, { ended }: VisitReads): ExcusedVisit {
+  return { routes: [...new Set(ended.map(({ route }) => route))], url };
+}
+
+function sayExcused(where: string, excused: readonly ExcusedVisit[]): void {
+  const said = [
+    `${where}: ${excused.length} visits excused for a route that answered 410 API_V1_ENDED`,
+    ...excused.map(({ routes, url }) => `  ${url}: ${routes.join(", ")}`),
+  ].join("\n");
+  test.info().annotations.push({ description: said, type: "excused visits" });
+  console.log(said);
+}
+
 const rumForwardPath = "/api/v2/rum/forward";
 
 const rumSDKChunk = /^\/assets\/dispatch-rum-sdk-[^/]+\.js$/;
@@ -1093,6 +1223,7 @@ async function walk(
     route.continue({ headers: { ...route.request().headers(), [processPinHeader]: assetProcess } })
   );
   const page = await context.newPage();
+  const watched = watchReads(page, dist);
 
   const answers = new Map<string, number[]>();
   const trails = new Map<string, { requests: number; readonly events: string[] }>();
@@ -1108,6 +1239,7 @@ async function walk(
   let documents = 0;
   let awaitingCommit = false;
   let problems: string[] = [];
+  let uncaught: Error[] = [];
   page.on("framenavigated", (frame) => {
     if (frame !== page.mainFrame() || !awaitingCommit) return;
     awaitingCommit = false;
@@ -1148,17 +1280,28 @@ async function walk(
       problems.push(`${url.pathname} from ${assetsFrom} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => problems.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
+  const unloaded = () =>
+    [...dist.files.keys()].filter(
+      (file) =>
+        /\.(js|css)$/.test(file) &&
+        !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
+        !answers.get(file)?.includes(200)
+    );
   const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+  const excused: ExcusedVisit[] = [];
   try {
     for (const [index, visit] of planned.entries()) {
       visitAt = `visit ${index + 1}/${planned.length} ${visit.url}`;
       problems = [];
+      uncaught = [];
+      let reads = watched.visit();
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
         awaitingCommit = true;
+        watched.leave();
         if (visit === planned[0]) {
           await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
             page.goto(visit.url)
@@ -1166,23 +1309,29 @@ async function walk(
         } else {
           await page.goto(visit.url);
         }
-        await pressFor(page, visit);
-        await expect
-          .poll(
-            async () => {
-              if (problems.length > 0) return true;
-              for (const locator of shows) if (!(await locator.isVisible())) return false;
-              return true;
-            },
-            { intervals: [20, 50, 100] }
-          )
-          .toBe(true);
-        if (problems.length === 0) {
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (problems.length + ended.length > 0) return true;
+                if (uncaught.length > 0) return reads.unanswered.size === 0;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+        });
+        if (problems.length + uncaughtBeside(reads, uncaught).length === 0) {
           await expect(page.locator("#root")).not.toBeEmpty();
+          await unlessEnded(reads, () => visit.after?.(page));
+          problems.push(...(await refusedBeside(page, reads)));
           if (visit.route === "/" && startsRum(pageProcess)) {
             await expectInboxRum(page, rumReplies, pageProcess);
           }
-          await visit.after?.(page);
           await expect.poll(() => pending.size).toBe(0);
         }
       } catch (error) {
@@ -1191,12 +1340,26 @@ async function walk(
         }
         problems.push(String(error));
       }
+      problems.push(...uncaughtBeside(reads, uncaught));
       if (problems.length > 0) failures.push({ problems, url: visit.url });
+      else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    if (excused.length > 0 && part === "the visits that load every asset") {
+      const files = unloaded();
+      visitAt = "the fetch of the files that no visit loaded";
+      await page.evaluate(async (paths) => {
+        for (const path of paths) await fetch(path, { cache: "no-store" });
+      }, files);
+      console.log(
+        `${files.length} files that no visit loaded, fetched from ${assetsFrom}: ` +
+          (files.join(", ") || "none")
+      );
     }
   } finally {
     await context.close();
   }
 
+  sayExcused(`${part}, page from Dispatch ${pageProcess.toUpperCase()}`, excused);
   expect.soft([...offOriginRum], "the SDK did not try to send RUM off origin").toEqual([]);
   expect
     .soft(
@@ -1206,12 +1369,7 @@ async function walk(
     )
     .toEqual([]);
   if (part === "the visits that add no asset") return;
-  const missed = [...dist.files.keys()].filter(
-    (file) =>
-      /\.(js|css)$/.test(file) &&
-      !unreachable.some(({ file: pattern }) => pattern.test(file)) &&
-      !answers.get(file)?.includes(200)
-  );
+  const missed = unloaded();
   if (missed.length > 0) {
     const forwarded = await proxied();
     const lines = missed.slice(0, missedReported).map((file) => {
@@ -1400,6 +1558,7 @@ async function roll(
   await withAnswerCard(context, "alice");
   await asAdministrator(context);
   const page = await context.newPage();
+  const watched = watchReads(page, from.dist);
   const entryScript = page.locator('head > script[type="module"][src^="/assets/"]');
 
   let stopped = false;
@@ -1407,7 +1566,7 @@ async function roll(
   const loaded = { beforeTheStop: new Set<string>(), inTheWalk: new Set<string>() };
   const pending = new Set<Request>();
   const refused: string[] = [];
-  const uncaught: string[] = [];
+  const uncaught: Error[] = [];
   let documents = 0;
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents += 1;
@@ -1430,7 +1589,7 @@ async function roll(
       refused.push(`${url.pathname} answered ${response.status()}`);
     }
   });
-  page.on("pageerror", (error) => uncaught.push(`uncaught ${error.name}: ${error.message}`));
+  page.on("pageerror", (error) => uncaught.push(error));
 
   try {
     await measuredLoad(page, from.dist, outgoing, outgoing, `${direction} outgoing tab`, () =>
@@ -1521,29 +1680,37 @@ async function roll(
 
     walking = true;
     const failures: { readonly url: string; readonly problems: readonly string[] }[] = [];
+    const excused: ExcusedVisit[] = [];
     for (const visit of planned) {
       const before = { refused: refused.length, uncaught: uncaught.length };
       const shows = visit.shows(page);
       const problems: string[] = [];
+      let reads = watched.visit();
       try {
         if (visit.outline) {
           await page.evaluate(() =>
             window.localStorage.setItem("dispatch.issue.page:alice", "outline")
           );
         }
+        watched.leave();
         await navigateInApp(page, visit.url);
-        await pressFor(page, visit);
-        await expect
-          .poll(
-            async () => {
-              if (refused.length > before.refused) return true;
-              for (const locator of shows) if (!(await locator.isVisible())) return false;
-              return true;
-            },
-            { intervals: [20, 50, 100] }
-          )
-          .toBe(true);
-        if (refused.length === before.refused) await visit.after?.(page);
+        reads = watched.visit();
+        const { ended } = reads;
+        await unlessEnded(reads, async () => {
+          await pressFor(page, visit);
+          await expect
+            .poll(
+              async () => {
+                if (refused.length > before.refused || ended.length > 0) return true;
+                for (const locator of shows) if (!(await locator.isVisible())) return false;
+                return true;
+              },
+              { intervals: [20, 50, 100] }
+            )
+            .toBe(true);
+          if (refused.length === before.refused) await visit.after?.(page);
+        });
+        problems.push(...(await refusedBeside(page, reads)));
       } catch (error) {
         for (const locator of shows) {
           if (!(await locator.isVisible())) problems.push(`${locator} is not visible`);
@@ -1551,12 +1718,21 @@ async function roll(
         problems.push(String(error));
       }
       problems.push(...refused.slice(before.refused));
-      if (problems.length > 0) {
-        failures.push({
-          problems: [...problems, ...uncaught.slice(before.uncaught)],
-          url: visit.url,
-        });
-      }
+      const thrown = uncaughtBeside(reads, uncaught.slice(before.uncaught));
+      if (problems.length > 0 || (reads.ended.length > 0 && thrown.length > 0)) {
+        failures.push({ problems: [...problems, ...thrown], url: visit.url });
+      } else if (reads.ended.length > 0) excused.push(excusedVisit(visit.url, reads));
+    }
+    sayExcused(`${direction}, page of ${from.name}`, excused);
+    if (excused[0] !== undefined) {
+      await navigateInApp(page, excused[0].url);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect
+        .soft(
+          page.getByRole("status", { name: "A new version is available" }),
+          "a page whose route has ended offers the newer build"
+        )
+        .toBeVisible();
     }
     expect
       .soft(failures, `every visit renders in the tab of ${from.name} after the roll to ${to.name}`)

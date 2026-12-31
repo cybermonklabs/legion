@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,7 +51,7 @@ func (index SearchIndex) bm25() bool {
 	return strings.Contains(index.Definition, searchBM25ConfigMarker)
 }
 
-var searchIndexes = []SearchIndex{
+var searchIndexesOfThePresent = []SearchIndex{
 	searchIndexOf("search_items_kind_written_at", `USING btree (kind, written_at DESC, id)`),
 	searchIndexOf(SearchAuthorIndex, `USING btree (((author ->> 'id'::text)))`),
 	searchIndexOf("search_items_name_bm25_issue", `USING bm25 (name) `+searchBM25ConfigOption+` WHERE ((kind = 'issue'::text) AND (name <> ''::text))`),
@@ -65,8 +66,47 @@ var searchIndexes = []SearchIndex{
 	searchIndexOf("search_items_bm25", `USING bm25 (((text || ''::text))) `+searchBM25ConfigOption),
 }
 
+const (
+	searchIndexProjectKindAuthor    = "search_items_project_kind_author"
+	searchIndexProjectKindWrittenAt = "search_items_project_kind_written_at"
+	searchIndexProjectKindIssueKey  = "search_items_project_kind_issue_key"
+	issuesProjectStatusIndex        = "issues_project_status"
+)
+
+// FilteredPassAuthorIDSQL is the id of a row's author in search_items as the filtered count pass's
+// author index holds it and as the pass tests it, so that the pass finds an author's items there. It
+// is the text of author ->> 'id' in another form, and the index serves no test of author ->> 'id'.
+// Beside an index on the author alone (search_items_author), a word count of one author and one kind
+// reads that index and the words' index together. PostgreSQL ANDs no two bitmaps that share a
+// condition, and the words' index tests the kind, so a count that took this index for the author would
+// leave out one of the two.
+const FilteredPassAuthorIDSQL = `author #>> '{id}'::text[]`
+
+var searchFilteredPassIndexes = []SearchIndex{
+	searchIndexOf(searchIndexProjectKindAuthor, `USING btree (project_key, kind, ((`+FilteredPassAuthorIDSQL+`)))`),
+	searchIndexOf(searchIndexProjectKindWrittenAt, `USING btree (project_key, kind, written_at)`),
+	searchIndexOf(searchIndexProjectKindIssueKey, `USING btree (project_key, kind, issue_key)`),
+}
+
+var searchIndexes = slices.Concat(searchIndexesOfThePresent, searchFilteredPassIndexes)
+
+// FilteredPassIndexesCurrentSQL is a boolean SQL expression of the catalog alone: whether each of
+// the filtered count pass's four indexes is valid, ready and live (searchIndexReadable). The pass
+// reads it in its own statement, so it proves no count while one is missing or building, and no
+// search is marked indexes_building for one.
+const FilteredPassIndexesCurrentSQL = `((select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
+	where ` + searchIndexReadable + `
+	  and (i.indrelid = to_regclass('search_items') and c.relname in ('` + searchIndexProjectKindAuthor + `', '` + searchIndexProjectKindWrittenAt + `', '` + searchIndexProjectKindIssueKey + `')
+	    or i.indrelid = to_regclass('issues') and c.relname = '` + issuesProjectStatusIndex + `')) = 4)`
+
 func SearchIndexes() []SearchIndex {
 	return slices.Clone(searchIndexes)
+}
+
+// PresentSearchIndexes is the twelve indexes a search of the present reads, each at the place of
+// its bit in a SearchIndexSet, for a test that takes an index's bit from its place.
+func PresentSearchIndexes() []SearchIndex {
+	return slices.Clone(searchIndexesOfThePresent)
 }
 
 const searchBM25ConfigMarker = "__dispatch_bm25_config__"
@@ -176,7 +216,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 	if err := s.locking.PinSession(ctx, conn); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
-	if _, err := conn.Exec(ctx, `set client_connection_check_interval = 0`); err != nil {
+	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`, MaintenanceIndexBuildApplication); err != nil {
 		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, key, "the index build lock"))
 	}
 	return pooled, nil
@@ -250,7 +290,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			}
 			keysTaken = true
 		}
-		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, deferredIndexBuildKey); err != nil {
+		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, deferredIndexBuildKey, meaningGraphBuildsKey); err != nil {
 			return built, err
 		}
 		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
@@ -565,28 +605,31 @@ func searchIndexCatalogOn(ctx context.Context, q Queryer, index SearchIndex) (se
 	return catalog, nil
 }
 
-// SearchIndexSet is a set of searchIndexes, one bit for each, at its place in that list: the
-// indexes MissingSearchIndexes reads missing or not valid, which a search of the present reads
-// around, and the zero set where every one is built.
+// SearchIndexSet is a set of searchIndexesOfThePresent, one bit for each, at its place in that
+// list: the indexes MissingSearchIndexes reads missing or not valid, which a search of the present
+// reads around, and the zero set where every one is built.
 type SearchIndexSet uint32
 
 func searchIndexBit(name string) SearchIndexSet {
-	at := slices.IndexFunc(searchIndexes, func(index SearchIndex) bool { return index.Name == name })
+	at := slices.IndexFunc(searchIndexesOfThePresent, func(index SearchIndex) bool { return index.Name == name })
 	if at < 0 {
 		return 0
 	}
 	return 1 << at
 }
 
-// Has is whether the set holds the index name, one of searchIndexes; no set holds another name.
+// Has is whether the set holds the index name, one of searchIndexesOfThePresent; no set holds
+// another name.
 func (set SearchIndexSet) Has(name string) bool {
 	return set&searchIndexBit(name) != 0
 }
 
-// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexes are not on
-// search_items valid, ready and live, which is when a search of the present can read them: none
-// where every one is built (the zero set), and every one where search_items is not there. A search
-// of the present reads the same set (SearchRead) and reads around its indexes.
+// MissingSearchIndexes reads, in one statement of the catalog, which of searchIndexesOfThePresent
+// are not on search_items valid, ready and live, which is when a search of the present can read
+// them: none where every one is built (the zero set), and every one where search_items is not
+// there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
+// leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
+// one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
@@ -598,7 +641,7 @@ func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error
 func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking) (SearchIndexSet, error) {
 	var names []string
 	var missing SearchIndexSet
-	for _, index := range ranking.needs(searchIndexes) {
+	for _, index := range ranking.needs(searchIndexesOfThePresent) {
 		names = append(names, index.Name)
 		missing |= searchIndexBit(index.Name)
 	}
@@ -613,6 +656,56 @@ func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking)
 		missing &^= searchIndexBit(name)
 	}
 	return missing, nil
+}
+
+const missingIndexesOfSearchItemsSQL = `select coalesce(array_agg(w.name order by w.place), '{}')
+	from unnest($1::text[]) with ordinality w (name, place)
+	where not exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass('search_items') and c.relname = w.name and ` + searchIndexReadable + `)`
+
+type missingSearchIndex struct {
+	name string
+	age  time.Duration
+}
+
+type searchIndexesMissingSince struct {
+	mu    sync.Mutex
+	first map[string]time.Time
+}
+
+func (m *searchIndexesMissingSince) ages(names []string, now time.Time) []missingSearchIndex {
+	missing, first := make([]missingSearchIndex, len(names)), make(map[string]time.Time, len(names))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, name := range names {
+		seen, known := m.first[name]
+		if !known {
+			seen = now
+		}
+		first[name], missing[i] = seen, missingSearchIndex{name: name, age: now.Sub(seen)}
+	}
+	m.first = first
+	return missing
+}
+
+func (s *Store) missingSince() *searchIndexesMissingSince {
+	s.searchIndexesMissing.CompareAndSwap(nil, &searchIndexesMissingSince{})
+	return s.searchIndexesMissing.Load()
+}
+
+func (s *Store) searchIndexesMissingFor(ctx context.Context, q Queryer) ([]missingSearchIndex, error) {
+	ranking, err := s.SearchRanking(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, index := range ranking.needs(searchIndexes) {
+		names = append(names, index.Name)
+	}
+	if err := q.QueryRow(ctx, missingIndexesOfSearchItemsSQL, names).Scan(&names); err != nil {
+		return nil, fmt.Errorf("read which search indexes are missing: %w", err)
+	}
+	return s.missingSince().ages(names, s.clk().Now()), nil
 }
 
 // SearchIndexesReady is whether BuildSearchIndexes has nothing to do: each of searchIndexes is on

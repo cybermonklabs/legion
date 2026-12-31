@@ -259,6 +259,33 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 
 const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
 
+// WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
+// row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
+// asks for it. It leaves out two sessions of this server, neither of which writes a row of a table:
+//
+//   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
+//     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
+//     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
+//   - A step of the search index compaction, open for up to SearchIndexStepTimeout
+//     (CompactSearchIndex).
+//
+// So passing over them misses no event below the keyword table's reach, no event that the recipients'
+// catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
+// needs it for another reason: a pause as long as a build would leave every search at a recent past
+// time refused.
+//
+// A build has MaintenanceIndexBuildApplication and holds MeaningGraphBuildsKey, and a step has
+// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: the
+// graph pass's coordinator has the build's name, and it writes rows (markRepeatRange).
+var WritingClientBackend = ClientBackend + `
+   and not exists (select from pg_catalog.pg_locks k
+        where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+          and (a.application_name = '` + MaintenanceIndexBuildApplication + `' and k.objsubid = 1
+               and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
+               and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
+            or a.application_name = '` + SearchIndexStepApplicationName + `'
+               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))`
+
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
 // transaction whose start it cannot read. Its parameter is the privilege on public.events that
@@ -269,17 +296,12 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 // A backend can write an event when its login is a superuser, or is a member of a role with the
 // privilege on public.events (its login included: SET ROLE works for a member whatever INHERIT
 // says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
-// usesysid names a role this query cannot resolve. Only client backends are read: those
-// Postgres shows as such, and, to a role without pg_read_all_stats, another role's backend, which
-// Postgres shows with backend_type, state and xact_start null and usesysid shown. A row with
-// usesysid null too is no client (only client backends, WAL senders and background workers record
-// a user, and a client of another role shows its role), so it counts in neither answer.
-//
-// A step of the search index compaction is no writer, though its login may write an event: its
-// transaction writes no row (CompactSearchIndex). A backend is a step where it has
-// SearchIndexStepApplicationName and also holds the lease of the steps (duty.LeaseHeldCondition), so
-// a session that only has the name counts, and so does a step until it has the lease. A row whose
-// name this role cannot read counts too.
+// usesysid names a role this query cannot resolve. Only client backends that may write a row are
+// read (WritingClientBackend). A client backend is one that Postgres shows as such, and, to a role
+// without pg_read_all_stats, another role's backend, which Postgres shows with backend_type, state
+// and xact_start null and usesysid shown. A row with usesysid null too is no client (only client
+// backends, WAL senders and background workers record a user, and a client of another role shows its
+// role), so it counts in neither answer.
 //
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
@@ -289,18 +311,15 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 var textVersionsOpenWritersQuery = `
 with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
-     held as materialized (
-       select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
-              bool_or(` + duty.LeaseHeldCondition("l", QuoteLiteral(searchIndexCompactionLease)) + `) as step_lease
-         from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
+     in_transaction as materialized (
+       select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
-       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and h.in_transaction), false)
+       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and t.pid is not null), false)
   from pg_stat_activity a
   left join pg_roles u on u.oid = a.usesysid
-  left join held h on h.pid = a.pid
+  left join in_transaction t on t.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
-   and ` + ClientBackend + `
-   and (a.application_name is distinct from '` + SearchIndexStepApplicationName + `' or h.step_lease is not true)
+   and ` + WritingClientBackend + `
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
