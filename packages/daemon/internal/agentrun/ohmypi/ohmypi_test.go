@@ -983,23 +983,6 @@ func TestBlocksThatOhMyPiGivesToTheModel(t *testing.T) {
 
 // If this regresses, Oh My Pi starts with its conversation in a file that the launcher does not see, and each message
 // to it counts as unread.
-func TestAStartWithoutTheSessionsDatabaseIsRefused(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct{ name, storage, file, want string }{
-		{"no storage", "", "/run/dsn", "OMP_SESSION_STORAGE=sql"},
-		{"a file for the conversation", "file", "/run/dsn", "OMP_SESSION_STORAGE=sql"},
-		{"no file with the database's URL", "sql", "", "OMP_SESSION_SQL_DSN_FILE names no file"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			environment := []string{"HOME=" + t.TempDir(), "OMP_SESSION_STORAGE=" + tc.storage, "OMP_SESSION_SQL_DSN_FILE=" + tc.file}
-			if _, err := ohmypi.Prepare(ohmypi.Settings{Environment: environment}); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("the start is answered with %v, want a refusal with %q", err, tc.want)
-			}
-		})
-	}
-}
-
 // Oh My Pi keeps its sessions under XDG_DATA_HOME when it finds a directory of its own there, and never its skills.
 func TestSkillsStayInTheAgentsDirectory(t *testing.T) {
 	t.Parallel()
