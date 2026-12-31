@@ -260,7 +260,8 @@ Counts run even without an embedder because counted writes do not depend on embe
 Coverage deltas avoid making every write contend on the same counter row.
 The recount runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
-That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process recounts at a random time in its first day and then once a day.
+That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process tries to recount at a random time in its first day and then once a day.
+When two processes try at the same time, one of them recounts and the other waits for its next day.
 Until then the report reads the older counts, recounted about every ten minutes while their triggers stand.
 Search upkeep becomes active only once its counts are filled from all of its source rows.
 No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
