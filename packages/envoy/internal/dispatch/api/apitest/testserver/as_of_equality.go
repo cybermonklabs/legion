@@ -75,14 +75,14 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	}).Key
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+w.Parent,
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
-	w.withdrawnDraft = apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.child, "draft.md", "# Draft\n\nA draft withdrawn before the cut.\n").ID
-	apitest.MarkDeleted(t, database, w.withdrawnDraft, 1)
 	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.child+"/claim", map[string]any{})
 
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
 		"summary": "The second version of the spec",
 	}, "alice")
+	w.withdrawnDraft = apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.child, "draft.md", "# Draft\n\nA draft withdrawn before the cut.\n").ID
+	apitest.MarkDeleted(t, database, w.withdrawnDraft, 1)
 	notes := apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as first written.\n")
 	apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written again before the cut.\n")
 	w.notes, w.notesSlug = notes.ID, notes.Slug
