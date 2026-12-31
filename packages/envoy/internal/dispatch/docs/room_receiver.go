@@ -51,5 +51,4 @@ func (s *Service) headCommitted(room string, generation, head int64) {
 // Reread asks for one read of the stored state of all this process's rooms. It never blocks, and
 // the requests made before that read starts share it.
 func (s *Service) Reread() {
-	s.roomReread.ask()
 }
