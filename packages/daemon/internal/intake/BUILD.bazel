@@ -157,6 +157,7 @@ go_test(
         "handoff_test.go",
         "hash_gate_test.go",
         "intake_test.go",
+        "issue_return_backoff_test.go",
         "kept_notices_test.go",
         "kept_test.go",
         "label_setter_test.go",
