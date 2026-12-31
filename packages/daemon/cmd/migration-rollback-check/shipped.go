@@ -432,13 +432,26 @@ type dockerCopy struct{ dest, src string }
 // dockerStage is what a stage of a Dockerfile holds for a later go build: its working directory,
 // the directories of the build context its COPY lines and those of its base stages put in it, the
 // patterns of the copies a glob names, and whether it holds files the check cannot place: a COPY
-// or ADD from another stage or image, a COPY of the JSON form, or an ADD of anything but a
-// directory of the source, which can be an archive it unpacks or a URL.
+// or ADD from an image, from a stage a parameter names or from a stage that can hold the main
+// module's source, a COPY of the JSON form, an ADD of anything but a directory of the source,
+// which can be an archive it unpacks or a URL, or a base a parameter names.
 type dockerStage struct {
 	workdir string
 	copies  []dockerCopy
 	globs   []string
 	foreign bool
+}
+
+// dockerStages are the stages of a Dockerfile so far, by their names in lower case, as Docker
+// reads a stage name.
+type dockerStages map[string]dockerStage
+
+// holdsFrom says whether the files a --from of a COPY, ADD or mount names can hold the main
+// module's source: those of an image, or of a stage a parameter names, can; those of a stage of
+// the Dockerfile can where that stage can.
+func (modules goModules) holdsFrom(stages dockerStages, from string) bool {
+	stage, known := stages[strings.ToLower(from)]
+	return !known || modules.stageHolds(stage)
 }
 
 // holdsModule says whether a directory of the build context holds the main module's source, is in
@@ -461,15 +474,15 @@ func (modules goModules) stageHolds(stage dockerStage) bool {
 }
 
 // mountsModule says whether a --mount flag of a RUN line can put the main module's source in the
-// build: a bind mount of a directory that holds it, of the whole context, or of another stage or
-// image, or a cache mount of another stage or image.
-func (modules goModules) mountsModule(flags []string) bool {
+// build: a bind mount of a directory that holds it or of the whole context, or a bind or cache
+// mount from another stage or an image that can hold it.
+func (modules goModules) mountsModule(flags []string, stages dockerStages) bool {
 	for _, flag := range flags {
 		spec, ok := strings.CutPrefix(flag, "--mount=")
 		if !ok {
 			continue
 		}
-		kind, source, from := "bind", ".", false
+		kind, source, from := "bind", ".", ""
 		for field := range strings.SplitSeq(spec, ",") {
 			key, value, _ := strings.Cut(field, "=")
 			switch key {
@@ -478,14 +491,29 @@ func (modules goModules) mountsModule(flags []string) bool {
 			case "source", "src":
 				source = path.Clean(value)
 			case "from":
-				from = true
+				from = value
 			}
 		}
-		if kind == "bind" && (from || modules.holdsModule(source)) || kind == "cache" && from {
+		switch {
+		case from != "":
+			if (kind == "bind" || kind == "cache") && modules.holdsFrom(stages, from) {
+				return true
+			}
+		case kind == "bind" && modules.holdsModule(source):
 			return true
 		}
 	}
 	return false
+}
+
+// flagValue gives the value of a flag of a Dockerfile line, such as --from=.
+func flagValue(flags []string, name string) (string, bool) {
+	for _, flag := range flags {
+		if value, ok := strings.CutPrefix(flag, name+"="); ok {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 // dockerHeredoc matches the start of a here-document on a RUN or COPY line, with its delimiter.
@@ -493,7 +521,7 @@ var dockerHeredoc = regexp.MustCompile(`<<-?\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']
 
 // dockerMains adds to mains each package main of the main module a Dockerfile's builds compile.
 func dockerMains(name, text string, sources map[string]string, modules goModules, mains map[string]bool) string {
-	stages := map[string]dockerStage{}
+	stages := dockerStages{}
 	current, stage := dockerStage{workdir: "/"}, ""
 	var pending []string
 	start, heredoc := 0, ""
@@ -547,18 +575,24 @@ func dockerMains(name, text string, sources map[string]string, modules goModules
 				continue
 			}
 			current, stage = dockerStage{workdir: "/"}, ""
-			if base, ok := stages[args[0]]; ok {
+			if base, ok := stages[strings.ToLower(args[0])]; ok {
 				current = dockerStage{workdir: base.workdir, copies: slices.Clone(base.copies), globs: slices.Clone(base.globs), foreign: base.foreign}
+			} else if strings.ContainsAny(args[0], "$`") {
+				current.foreign = true // a parameter can name a stage that holds the module's source
 			}
 			if len(args) >= 3 && strings.EqualFold(args[1], "AS") {
-				stage = args[2]
+				stage = strings.ToLower(args[2])
 			}
 		case "WORKDIR":
 			if len(args) > 0 {
 				current.workdir = imagePath(current.workdir, args[0])
 			}
 		case "COPY", "ADD":
-			if slices.ContainsFunc(flags, func(flag string) bool { return strings.HasPrefix(flag, "--from=") }) || len(args) < 2 || strings.HasPrefix(args[0], "[") {
+			if from, ok := flagValue(flags, "--from"); ok {
+				current.foreign = current.foreign || modules.holdsFrom(stages, from)
+				break
+			}
+			if len(args) < 2 || strings.HasPrefix(args[0], "[") {
 				current.foreign = current.foreign || len(args) > 0
 				break
 			}
@@ -586,7 +620,7 @@ func dockerMains(name, text string, sources map[string]string, modules goModules
 					commands[0] = append(commands[0], shellWord{text: text})
 				}
 			}
-			holds := modules.stageHolds(current) || modules.mountsModule(flags)
+			holds := modules.stageHolds(current) || modules.mountsModule(flags, stages)
 			if why := runMains(at, commands, current, holds, modules, mains); why != "" {
 				return why
 			}

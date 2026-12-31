@@ -2049,6 +2049,40 @@ func probeRecord(sql string, previous ...string) acceptedMigration {
 		findings: []string{probeTriggerFinding, probeForeignKeyFinding}, reason: "the probe's audit"}
 }
 
+// taskwayRecord is the record that accepted.go held for 20261230032324_taskway_runs_and_turn_ends
+// until a release shipped that migration. Its path, SHA-256 and six findings are those of the
+// migration as this commit embeds it.
+var taskwayRecord = acceptedMigration{
+	version:    20261230032324,
+	path:       daemon + "/internal/store/migrations/20261230032324_taskway_runs_and_turn_ends.up.sql",
+	fileSHA256: "ce29ea3004f7dfaea10dc98b7f820d91668845ebdfa24051a46cdede2fcdf990",
+	findings: []string{
+		"CREATE TRIGGER taskway_runs_tree_fence ON public.taskway_runs",
+		"CREATE TRIGGER taskway_runs_truncate_fence ON public.taskway_runs",
+		"CREATE TRIGGER taskway_turn_ends_tree_fence ON public.taskway_turn_ends",
+		"CREATE TRIGGER taskway_turn_ends_truncate_fence ON public.taskway_turn_ends",
+		"FOREIGN KEY public.taskway_runs REFERENCES public.claims (token)",
+		"FOREIGN KEY public.taskway_turn_ends REFERENCES public.claims (token)",
+	},
+	reason: "the taskway migration's audit",
+}
+
+// recordMismatches lists each way record differs from the migration of its version that all holds.
+func recordMismatches(all []migrations.Migration, record acceptedMigration) []string {
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+	if i < 0 {
+		return []string{fmt.Sprintf("record %d names a version this commit does not embed", record.version)}
+	}
+	var problems []string
+	if path := daemon + "/internal/store/migrations/" + all[i].Name; path != record.path {
+		problems = append(problems, fmt.Sprintf("record %d names %s, want %s", record.version, record.path, path))
+	}
+	if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
+		problems = append(problems, fmt.Sprintf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s at this commit", record.version, record.fileSHA256, sum, all[i].Name))
+	}
+	return problems
+}
+
 func useRecords(t *testing.T, records ...acceptedMigration) {
 	t.Helper()
 	shipped := acceptedMigrations
@@ -2189,28 +2223,39 @@ func TestTheSameCandidateMigrationAgainstAnUnqualifiedPreviousCommitRefuses(t *t
 	}
 }
 
-// TestTheShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
-// names from the migrations this commit embeds: its path and SHA-256 are the record's.
-func TestTheShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
+// TestEachShippedRecordMatchesItsMigrationAtThisCommit reads the migration each compiled-in record
+// names from the migrations this commit embeds: its path and SHA-256 are the record's. accepted.go may
+// hold no record, so the test also compares taskwayRecord, which matches, and that record with another
+// version, path or SHA-256, which the comparison must each refuse.
+func TestEachShippedRecordMatchesItsMigrationAtThisCommit(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(acceptedMigrations) == 0 {
-		t.Fatal("no compiled-in record, want the record of 20261230032324_taskway_runs_and_turn_ends")
-	}
+	t.Logf("compiled-in records: %d", len(acceptedMigrations))
 	for _, record := range acceptedMigrations {
-		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
-		if i < 0 {
-			t.Errorf("record %d names a version this commit does not embed", record.version)
-			continue
+		for _, problem := range recordMismatches(all, record) {
+			t.Error(problem)
 		}
-		if path := daemon + "/internal/store/migrations/" + all[i].Name; path != record.path {
-			t.Errorf("record %d names %s, want %s", record.version, record.path, path)
-		}
-		if sum := fileSum(all[i].SQL); sum != record.fileSHA256 {
-			t.Errorf("record %d holds SHA-256 %s, want %s, the SHA-256 of %s at this commit", record.version, record.fileSHA256, sum, all[i].Name)
-		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*acceptedMigration)
+		want   string
+	}{
+		{"the taskway record", func(*acceptedMigration) {}, ""},
+		{"another version", func(r *acceptedMigration) { r.version = 20990101000000 }, "record 20990101000000 names a version this commit does not embed"},
+		{"another path", func(r *acceptedMigration) { r.path = recordedProbe }, "record 20261230032324 names " + recordedProbe + ", want "},
+		{"another SHA-256", func(r *acceptedMigration) { r.fileSHA256 = fileSum(probeSQL) }, "record 20261230032324 holds SHA-256 " + fileSum(probeSQL) + ", want "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := taskwayRecord
+			tc.change(&record)
+			problems := recordMismatches(all, record)
+			if tc.want == "" && len(problems) > 0 || tc.want != "" && (len(problems) != 1 || !strings.HasPrefix(problems[0], tc.want)) {
+				t.Errorf("mismatches = %q, want %q", problems, tc.want)
+			}
+		})
 	}
 }
 
@@ -2246,52 +2291,57 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 	}
 }
 
-// TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce runs check, with -replay, on a candidate that
-// adds the taskway migration as this commit embeds it, with the shipped record and a previous commit
-// whose daemon reads claims. The check goes on to the replay, and the catalog it hands the replay
-// gives the record's reason to each of the four triggers and the two foreign keys, once each: the
-// replay judges them and prints a refusal of one with that reason in place of failing.
-func TestTheShippedRecordAcceptsEachOfItsSixFindingsOnce(t *testing.T) {
+// TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
+// a record's migration as this commit embeds it, with that record alone and a previous commit whose
+// daemon reads claims. The check goes on to the replay, and the catalog it hands the replay gives the
+// record's reason to each finding the record lists, once each: the replay judges them and prints a
+// refusal of one with that reason in place of failing. The test runs for each compiled-in record and
+// for taskwayRecord, whose six findings are the taskway migration's four triggers and two foreign
+// keys, so it still runs a record while accepted.go holds none.
+func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(acceptedMigrations) != 1 {
-		t.Fatalf("compiled-in records = %d, want the one record of 20261230032324_taskway_runs_and_turn_ends", len(acceptedMigrations))
-	}
-	record := acceptedMigrations[0]
-	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
-	if i < 0 {
-		t.Fatalf("record %d names a version this commit does not embed", record.version)
-	}
-	gitRepository(t, claimsModule, map[string]string{record.path: all[i].SQL})
-	record.previous = []string{commitAt(t, "HEAD~1")}
-	useRecords(t, record)
-	var handed *replayCatalog
-	replay := runReplay
-	t.Cleanup(func() { runReplay = replay })
-	runReplay = func(_ io.Writer, _, _, _ string, _ int, catalog replayCatalog) error {
-		handed = &catalog
-		return nil
-	}
-	if err := check(io.Discard, "HEAD~1", "HEAD", true); err != nil || handed == nil {
-		t.Fatalf("check -replay = %v (replay reached: %v), want it to reach the replay", err, handed != nil)
-	}
-	var findings []string
-	for _, trigger := range handed.Triggers {
-		if trigger.Record == record.reason {
-			findings = append(findings, trigger.finding())
+	run := func(t *testing.T, record acceptedMigration) {
+		i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == record.version })
+		if i < 0 {
+			t.Fatalf("record %d names a version this commit does not embed", record.version)
+		}
+		gitRepository(t, claimsModule, map[string]string{record.path: all[i].SQL})
+		record.previous = []string{commitAt(t, "HEAD~1")}
+		useRecords(t, record)
+		var handed *replayCatalog
+		replay := runReplay
+		t.Cleanup(func() { runReplay = replay })
+		runReplay = func(_ io.Writer, _, _, _ string, _ int, catalog replayCatalog) error {
+			handed = &catalog
+			return nil
+		}
+		if err := check(io.Discard, "HEAD~1", "HEAD", true); err != nil || handed == nil {
+			t.Fatalf("check -replay = %v (replay reached: %v), want it to reach the replay", err, handed != nil)
+		}
+		var findings []string
+		for _, trigger := range handed.Triggers {
+			if trigger.Record == record.reason {
+				findings = append(findings, trigger.finding())
+			}
+		}
+		for _, fk := range handed.ForeignKeys {
+			if fk.Record == record.reason {
+				findings = append(findings, fk.finding())
+			}
+		}
+		slices.Sort(findings)
+		if want := slices.Sorted(slices.Values(record.findings)); !slices.Equal(findings, want) {
+			t.Errorf("checks the replay gets with the record's reason = %q, want each finding the record lists once %q", findings, want)
 		}
 	}
-	for _, fk := range handed.ForeignKeys {
-		if fk.Record == record.reason {
-			findings = append(findings, fk.finding())
-		}
+	t.Logf("compiled-in records: %d", len(acceptedMigrations))
+	for _, record := range acceptedMigrations {
+		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, record) })
 	}
-	slices.Sort(findings)
-	if want := slices.Sorted(slices.Values(record.findings)); !slices.Equal(findings, want) {
-		t.Errorf("checks the replay gets with the record's reason = %q, want the four triggers and the two foreign keys %q", findings, want)
-	}
+	t.Run("taskwayRecord", func(t *testing.T) { run(t, taskwayRecord) })
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
@@ -2646,6 +2696,24 @@ func olderSource(statements ...string) map[string]string {
 // sinkImports imports what a fixture's calls that send SQL need: context, and pgx, which the check
 // does not resolve, as it resolves no package outside the previous release's source.
 const sinkImports = "import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n"
+
+// methodPackages is a source whose package jobs declares a method method of Image that runs its
+// argument, and whose package caller calls a method of that name on an interface with psql and a
+// DELETE, as pg/commit.go's hook.run(...) calls a field of the same name as capabilities' Image.run.
+func methodPackages(method, caller string) map[string]string {
+	files := map[string]string{
+		"cmd/older/main.go": "package main\n\nimport (\n\t_ \"example.com/older/jobs\"\n\t_ \"example.com/older/other\"\n)\n\nfunc main() {}\n",
+		"jobs/jobs.go": "package jobs\n\nimport (\"context\"; \"os/exec\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink +
+			"type Image struct{}\n" +
+			"func (Image) " + method + "(name string, args ...string) error { return exec.Command(name, args...).Run() }\n" +
+			"func Check() error { return Image{}." + method + "(\"git\", \"status\") }\n",
+		"other/other.go": "package other\n",
+	}
+	call := "type runner interface{ " + method + "(name string, args ...string) error }\n" +
+		"func Forget(r runner) error { return r." + method + "(\"psql\", \"-X\", \"-c\", \"delete from claims where token = 1\") }\n"
+	files[caller+"/"+caller+".go"] += call
+	return shippedSource(files)
+}
 
 // controlSink sends a statement that writes nothing, so a fixture has a call that sends SQL.
 const controlSink = "func control(ctx context.Context, tx pgx.Tx) { _ = tx.Query(ctx, `select 1`) }\n"
@@ -4125,6 +4193,26 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"\treturn run(program, \"stop\")\n" +
 				"}\n"),
 			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		// A path a join ends with a part that names no last element of its own takes the last
+		// element of the parts before it, or one the check cannot resolve.
+		{name: "a program a path join ends with an empty part, under a directory the check cannot resolve", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"path/filepath\"; \"strings\"", "\treturn exec.Command(filepath.Join(strings.Repeat(\"a\", 2), \"\"), \"status\").Run()"),
+			refusal: []string{"an os/exec program the check cannot resolve (the result of strings.Repeat), which can be an SQL client"}},
+		{name: "a program a path join ends with a part that leaves the directory", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"path/filepath\"; \"strings\"", "\treturn exec.Command(filepath.Join(strings.Repeat(\"a\", 2), \"bin/..\", \"..\"), \"status\").Run()"),
+			refusal: []string{"an os/exec program the check cannot resolve (a path whose last element the check cannot resolve), which can be an SQL client"}},
+		{name: "a program a path join ends with its name, under a directory the check cannot resolve", previous: claimsTable, candidate: probeChild,
+			sources:  execJobs("; \"path/filepath\"; \"strings\"", "\treturn exec.Command(filepath.Join(strings.Repeat(\"a\", 2), \"bin\", \"x/../git\"), \"status\").Run()"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a program a path join ends with psql's name, under a directory the check cannot resolve", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"path/filepath\"; \"strings\"", "\treturn exec.Command(filepath.Join(strings.Repeat(\"a\", 2), \"psql\"), \"-c\", \"delete from claims where token = 1\").Run()"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:7:"}},
+		{name: "a program a path join gives, whose last element a joined path names under a directory the check cannot resolve", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"path/filepath\"; \"strings\"", "\tbin := filepath.Join(strings.Repeat(\"a\", 2), \"psql\")\n\treturn exec.Command(filepath.Join(strings.Repeat(\"b\", 2), bin), \"-c\", \"delete from claims where token = 1\").Run()"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:8:"}},
+		{name: "a program a path join ends with an empty part, under a directory an outside input gives", previous: claimsTable, candidate: probeChild,
+			sources:  execJobs("; \"os\"; \"path/filepath\"", "\treturn exec.Command(filepath.Join(os.Getenv(\"TOOLS\"), \"\"), \"status\").Run()"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims", "Not proven: a program from the result of os.Getenv at jobs/jobs.go:7:"}},
 		{name: "a program os/exec runs that the check cannot name", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" +
 				"import (\"os/exec\"; \"strings\")\n" +
@@ -4362,6 +4450,32 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "an image build in another module's stage, with an ADD of a directory of another module", previous: claimsTable, candidate: probeChild,
 			sources:  besideImaged(besideStamp + "ADD packages/envoy/infra /src/infra\nRUN go build $(../scripts/stamp.sh) ./cmd/tool\n"),
 			accepted: []string{besideMain}},
+		// Files from another stage hold the module's source only where that stage can; those of an
+		// image, or of a stage a parameter names, can. As envoy's Dockerfile does, a build inside a
+		// word bash runs, in a stage with a COPY from a stage that holds none of the module, counts
+		// none of its main packages.
+		{name: "an image build inside a word bash runs, in another module's stage with a COPY from a stage that holds none of the module", previous: claimsTable, candidate: probeChild,
+			sources: besideImaged("FROM golang:1.27 AS web\nWORKDIR /repo\nCOPY packages/envoy/infra packages/envoy/infra\n" + besideStamp +
+				"COPY --from=web /repo/packages/envoy/infra/go.mod ./go.mod\nRUN bash -c 'mapfile -t flags < <(../scripts/stamp.sh) && go build \"${flags[@]}\" -o /out/tool ./cmd/tool'\n"),
+			accepted: []string{besideMain}},
+		{name: "an image build in another module's stage, with a bind mount of a stage that holds none of the module", previous: claimsTable, candidate: probeChild,
+			sources: besideImaged("FROM golang:1.27 AS tools\nCOPY packages/envoy/infra /tools\n" + besideStamp +
+				"RUN --mount=type=bind,from=tools,source=/tools,target=/tools go build $(../scripts/stamp.sh) ./cmd/tool\n"),
+			accepted: []string{besideMain}},
+		{name: "an image build in another module's stage, with a COPY from an image", previous: claimsTable, candidate: probeChild,
+			sources: besideImaged(besideStamp + "COPY --from=ghcr.io/example/older:1 /src /src/older\nRUN go build $(../scripts/stamp.sh) ./cmd/tool\n"),
+			refusal: []string{besideDelete}},
+		{name: "an image build in another module's stage, with a bind mount of an image", previous: claimsTable, candidate: probeChild,
+			sources: besideImaged(besideStamp + "RUN --mount=type=bind,from=ghcr.io/example/older:1,source=/src,target=/src/older go build $(../scripts/stamp.sh) ./cmd/tool\n"),
+			refusal: []string{besideDelete}},
+		{name: "an image build in another module's stage, whose base is a stage named in another case", previous: claimsTable, candidate: probeChild,
+			sources: besideImaged("FROM golang:1.27 AS Source\nCOPY packages/daemon /src/packages/daemon\nFROM SOURCE AS build\nWORKDIR /src/packages/envoy/infra\n" +
+				"COPY packages/envoy /src/packages/envoy\nRUN go build $(../scripts/stamp.sh) ./cmd/tool\n"),
+			refusal: []string{besideDelete}},
+		{name: "an image build in another module's stage, whose base a parameter names", previous: claimsTable, candidate: probeChild,
+			sources: besideImaged("ARG BASE=source\nFROM golang:1.27 AS source\nCOPY packages/daemon /src/packages/daemon\nFROM ${BASE} AS build\nWORKDIR /src/packages/envoy/infra\n" +
+				"COPY packages/envoy /src/packages/envoy\nRUN go build $(../scripts/stamp.sh) ./cmd/tool\n"),
+			refusal: []string{besideDelete}},
 
 		// An embedded file a Go call sends is read strictly, as the migration it is: the exemption of
 		// a migration its database records applies.
@@ -5053,6 +5167,17 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"func forget(ctx context.Context, tx pgx.Tx) {\n\ttables := []string{\"audit\"}\n\ttables = append(tables, \"claims\")\n" +
 				"\t_, _ = tx.Exec(ctx, \"delete from \"+tables[1])\n}\n"),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:"}},
+		// A call of a method by name on an interface reaches a method of the source only where Go
+		// lets it name that method: an unexported method only from its own package.
+		{name: "an unexported method's name called on an interface in another package", previous: claimsTable, candidate: probeChild,
+			sources:  methodPackages("run", "other"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "an unexported method's name called on an interface in its own package", previous: claimsTable, candidate: probeChild,
+			sources: methodPackages("run", "jobs"),
+			refusal: []string{"DELETE on public.claims at jobs/"}},
+		{name: "an exported method's name called on an interface in another package", previous: claimsTable, candidate: probeChild,
+			sources: methodPackages("Run", "other"),
+			refusal: []string{"DELETE on public.claims at other/"}},
 		{name: "a wrapper's callers by name whose arguments cannot fit its parameters", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports +
 				"type Statement struct{ sql string }\n" +
