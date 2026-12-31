@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -358,25 +357,6 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 		return nil, err
 	}
 	return &next, nil
-}
-
-func (s *Server) confirmGoingSignInOn(ctx context.Context, q core.Queryer, grant core.GoingGrant) error {
-	if grant.Kind == core.GoingGrantSignIn {
-		if err := s.GoingSignInStands(ctx, q, grant, true, core.CurrentGoingMembership); err != nil {
-			return endedSignInRefusal(err, "your sign-in ended")
-		}
-	}
-	return nil
-}
-
-// endedSignInRefusal refuses the plan with message where err, from a check of a credential, says that the
-// credential no longer stands or that its sign-in has to be confirmed first. Any other err is a check that
-// failed, which says nothing about the credential, so a retry has to run it again.
-func endedSignInRefusal(err error, message string) error {
-	if core.GoingApprovalDenied(err) || errors.Is(err, identity.ErrSignInUnavailable) {
-		return core.Errorf(apicode.GoingPlanChanged, "%s", message)
-	}
-	return err
 }
 
 func (s *Server) goingReviewSights(ctx context.Context, id string, person model.Actor, input GoingReviewInput) (goingplan.Sights, error) {
