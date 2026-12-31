@@ -25,7 +25,7 @@ import (
 func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newLauncherCommandRunning(stdout, stderr, func(ctx context.Context, cfg launcher.Config) error {
 		defer podLogs(stderr)()
-		running, stop := signal.NotifyContext(ctx, syscall.SIGHUP)
+		running, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGQUIT)
 		defer stop()
 		err := launcher.Run(running, cfg)
 		if running.Err() != nil {

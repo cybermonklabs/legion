@@ -51,14 +51,20 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, 
 	if err != nil {
 		return shimwire.LauncherStart{}, fmt.Errorf("locate the text of the role: %w", err)
 	}
-	state, err := makeClaudeConfigDir(root, spec.Claim, host.Modes)
+	// The worker shim uses the same directory, so a role goes on with its conversation in either of them.
+	configDir, err := makeClaudeConfigDir(root, spec.Claim, host.Modes)
 	if err != nil {
 		return shimwire.LauncherStart{}, err
 	}
-	configDir := filepath.Join(state, "claude")
+	conversation := spec.ResumeSession
+	if spec.ResumeSessionFile != "" {
+		if conversation, err = claudelaunch.ResumeSession(ClaudeConfigDir(host.StateDir, spec.Claim), spec.ResumeSessionFile); err != nil {
+			return shimwire.LauncherStart{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+	}
 	order := &shimwire.LauncherAgentOrder{
 		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: cmp.Or(spec.RoleType, string(spec.Role)),
-		Directory: workDir, Conversation: spec.ResumeSession, Executable: l.launch.Binary, Model: spec.Model,
+		Directory: workDir, Conversation: conversation, Executable: l.launch.Binary, Model: spec.Model,
 		RoleTextFile: filepath.Join(root, prompt), PluginDirs: []string{l.launch.PluginDir}, SkillInstaller: l.launch.SkillInstaller,
 		ProviderEnvDir: providerEnvDir, NewTries: launcherconn.AgentNewTries,
 	}
@@ -71,7 +77,7 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, 
 	return shimwire.LauncherStart{
 		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
 		TaskScope: spec.TaskScope, Argv: l.launch.Adapter,
-		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+state), Agent: order,
+		Env: append(claudelaunch.Environment(configDir), "XDG_STATE_HOME="+configDir), Agent: order,
 	}, nil
 }
 

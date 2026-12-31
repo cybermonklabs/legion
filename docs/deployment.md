@@ -1107,8 +1107,8 @@ apply to that server and to the daemon's sessions and windows.
 
 A role in `acp_roles` has only the pane of its launcher on that server.
 When its agent runs plain `tmux`, a server of the agent's own starts below the launcher, and it ends with the agent.
-To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/g*/tmux-*/default`, and attach with `tmux -S <socket> attach`.
-`tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the directory of each pane, which names the issue.
+To see those sessions, list the sockets on that machine with `ls "${TMPDIR:-/tmp}"/legion-launcher-*/tmux-*/default`, and attach with `tmux -S <socket> attach`.
+`tmux -S <socket> list-panes -a -F '#{pane_current_path}'` prints the working directory of each pane, which most often is the issue's workspace.
 With `pane_user`, run these commands as that user.
 
 ## Run exact Bazel test labels at a fixed commit
