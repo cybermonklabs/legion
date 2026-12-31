@@ -138,6 +138,123 @@ func TestTheEventFeedReplaysAResumeAtTheBoundInFullThenStreamsLive(t *testing.T)
 	}
 }
 
+// The commit of an issue created in a project whose controller a daemon published stores a
+// controller.feed event, and no events view sends it, live or in a replay: not to a reader who sees
+// every row, while every project is open, and not to one whose events a private project makes Dispatch
+// judge one by one. The issue's create and a later rename, the events before and after the feed, reach
+// both readers.
+func TestTheEventFeedLeavesOutEveryControllerFeedLiveAndInItsReplay(t *testing.T) {
+	t.Parallel()
+	for _, layout := range []struct {
+		name    string
+		private bool
+	}{{name: "every project open"}, {name: "a private project", private: true}} {
+		t.Run(layout.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLostProjectRig(t, false)
+			if layout.private {
+				rig.hideVault(t)
+			}
+			apitest.SeedExec(t, rig.Database, "publish the controller record of OPEN", `
+				insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+				values ('OPEN', null, now(), 1, null)`)
+			readers := []struct {
+				name string
+				dial func() *testserver.SocketClient
+			}{
+				{name: "the shared token", dial: func() *testserver.SocketClient { return rig.Dial(t, apitest.WithBearer("agent-token")) }},
+				{name: "a member", dial: func() *testserver.SocketClient { return rig.DialBuild(t, "dev", apitest.AsUser(bob)) }},
+			}
+			live := make([]*testserver.SocketClient, len(readers))
+			for index, reader := range readers {
+				live[index] = reader.dial()
+				testserver.SubscribeEvents(t, live[index], "live", nil)
+			}
+			since := apitest.EventHead(t, rig.Database)
+			created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+				map[string]string{"project": "OPEN", "title": "An issue its controller hears of"}, "alice")
+			apitest.RequireTaken(t, "create an issue of OPEN", created, http.StatusCreated)
+			issue := apitest.DecodeBody[model.Issue](t, created).Key
+			apitest.RenameIssue(t, rig.Handler, issue, "Renamed after its feed")
+			var create, feed, rename int64
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select coalesce((select id from events where id > $1 and issue_key = $2 and type = 'issue.created'), 0),
+					coalesce((select id from events where id > $1 and project_key = 'OPEN' and type = $3), 0),
+					coalesce((select id from events where id > $1 and issue_key = $2 and type = 'issue.updated'), 0)
+			`, since, issue, model.ControllerFeedEventType).Scan(&create, &feed, &rename); err != nil {
+				t.Fatalf("read the stored create, its controller feed and the rename: %v", err)
+			}
+			if feed == 0 {
+				t.Fatalf("the create of %s stored no %s event for OPEN", issue, model.ControllerFeedEventType)
+			}
+			if create == 0 || rename == 0 || create > feed || feed > rename {
+				t.Fatalf("want the create, then the feed %d, then the rename; got the create %d and the rename %d", feed, create, rename)
+			}
+			requireSent := func(what string, client *testserver.SocketClient, sub string) {
+				t.Helper()
+				var ids []int64
+				for len(ids) < access.MaxLiveReplayForTest && !slices.Contains(ids, rename) {
+					_, event := testserver.NextEvent(t, client, sub)
+					if event.ID == feed || event.Type == model.ControllerFeedEventType {
+						t.Errorf("%s sent the controller feed: %+v", what, event)
+					}
+					ids = append(ids, event.ID)
+				}
+				if !slices.Contains(ids, create) || !slices.Contains(ids, rename) {
+					t.Errorf("%s sent events %v, want the create %d and the rename %d", what, ids, create, rename)
+				}
+			}
+			for index, reader := range readers {
+				requireSent(reader.name+" live", live[index], "live")
+				replay := reader.dial()
+				if start := testserver.SubscribeEventsStart(t, replay, "replay", &since); !start.ReplayComplete {
+					t.Fatalf("%s's replay from %d is incomplete: %+v", reader.name, since, start)
+				}
+				requireSent(reader.name+" in a replay", replay, "replay")
+			}
+		})
+	}
+}
+
+// A resume exactly maxLiveReplay events behind, past a controller.feed event that it leaves out, is
+// replayed every one of them, in order, and says so with replay_complete: the feed counts toward no
+// replay bound.
+func TestTheEventFeedReplaysAResumeAtTheBoundPastAControllerFeedInFull(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	issue := testserver.CreatePlainIssue(t, rig.Handler, "FEED")
+	apitest.SeedExec(t, rig.Database, "publish the controller record of FEED", `
+		insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+		values ('FEED', null, now(), 1, null)`)
+	since := apitest.EventHead(t, rig.Database)
+	apitest.RequireTaken(t, "create a second issue of FEED", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "FEED", "title": "An issue its controller hears of"}, "alice"), http.StatusCreated)
+	if feeds := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type = $2`, since, model.ControllerFeedEventType); feeds != 1 {
+		t.Fatalf("the create stored %d %s events, want 1", feeds, model.ControllerFeedEventType)
+	}
+	others := apitest.CountRows(t, rig.Database, `select count(*) from events where id > $1 and type <> $2`, since, model.ControllerFeedEventType)
+	backlog := apitest.SeedEvents(t, rig.Database, issue, access.MaxLiveReplayForTest-int(others), 0)
+	rows, err := rig.Database.Pool.Query(t.Context(), `select id from events where id > $1 and id <= $2 and type <> $3 order by id`,
+		since, backlog, model.ControllerFeedEventType)
+	if err != nil {
+		t.Fatalf("read the ids the replay owes: %v", err)
+	}
+	owed, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || len(owed) != access.MaxLiveReplayForTest {
+		t.Fatalf("the replay owes %d events, want %d: %v", len(owed), access.MaxLiveReplayForTest, err)
+	}
+
+	client := rig.Dial(t, apitest.WithBearer("agent-token"))
+	if start := testserver.SubscribeEventsStart(t, client, "events", &since); start != access.LiveEventsStartForTest("events", since, true) {
+		t.Fatalf("events_start = %+v on a resume %d events and a controller feed behind, want it complete from %d", start, access.MaxLiveReplayForTest, since)
+	}
+	for _, want := range owed {
+		if id := testserver.NextEventID(t, client, "events"); id != want {
+			t.Fatalf("the replay sent event %d, want %d", id, want)
+		}
+	}
+}
+
 // A resume one event past maxLiveReplay behind, and one whose frames would total more than
 // maxLiveReplayBytes, are each replayed nothing: their events_start says replay_complete false,
 // which is the page's cue to refresh what it shows, and the subscription stays open for the live
