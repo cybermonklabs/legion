@@ -91,7 +91,7 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
-			recountCounts(t, database)
+			keepReleasedRecount(t, database)
 			broken := row.broken(t, database)
 			ticks := clocktest.New(reportStart)
 			worker := startReport(t, ticks, database, broken)
