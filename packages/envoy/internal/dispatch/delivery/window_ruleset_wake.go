@@ -55,7 +55,7 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 	// The repository's own fence holds the wake for a pull request with no facts row yet, whose
 	// first read may have begun before it, and times the settle margin. The rules recorded on
 	// the repository's row are unread until a read of them after the margin
-	// (mergewindow.recordBranchRules): until then the intake journals each status, not only
+	// (RecordBranchRules): until then the intake journals each status, not only
 	// those of the checks the old rules required. The row takes the reserved ruleset id and a
 	// deleted ruleset's witness, the form the release before this one reads as met
 	// (mergewindow.RulesetWakeFenceID).

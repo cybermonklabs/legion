@@ -14,7 +14,7 @@ import (
 // the rules it read; the intake reads the row's required checks to know which check runs to journal
 // and which statuses can make a read due.
 //
-// A ruleset wake made the row's rules unread (reviews_read, writeWindowSource); rules whose read
+// A ruleset wake made the row's rules unread (reviews_read, writeRulesetWake); rules whose read
 // started, at started on the database's clock, within mergewindow.RulesSettle of the latest wake's
 // fence keep them unread, since that read may have answered the rules from before the change,
 // however late its answer is written. The write first locks the row, which a ruleset wake holds
