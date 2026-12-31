@@ -1866,6 +1866,19 @@ go_binary(
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
 )
 
+_BASEBUILD_HEAD_BINARY = {
+    "binaries": [{
+        "flags": [
+            "-tags",
+            SERVER_TAG,
+            "-ldflags",
+            "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
+        ],
+        "path": "$(rlocationpath :dispatch_test_basebuild_head)",
+    }],
+    "command": "envoy-dispatch",
+}
+
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
@@ -1879,18 +1892,7 @@ dispatch_build_test(
     env = {
         "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
         "DISPATCH_TEST_LAZY_TEMPLATES": "1",
-        "ENVOY_TEST_BINARIES": json.encode({
-            "binaries": [{
-                "flags": [
-                    "-tags",
-                    SERVER_TAG,
-                    "-ldflags",
-                    "-X main.buildCommit=" + _BASEBUILD_HEAD_STAMP,
-                ],
-                "path": "$(rlocationpath :dispatch_test_basebuild_head)",
-            }],
-            "command": "envoy-dispatch",
-        }),
+        "ENVOY_TEST_BINARIES": json.encode(_BASEBUILD_HEAD_BINARY),
     },
     inner = ":dispatch_basebuild_inner",
     services = ["postgres"],
@@ -1904,6 +1906,53 @@ dispatch_build_test(
         "bun",
         "jq",
     ],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_one_answer_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_previous_release",
+    data = [":dispatch_test_basebuild_head"],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode(_BASEBUILD_HEAD_BINARY),
+    },
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestAnAnswerIsHeldOnceOnTheAskNode",
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_store_census_test",
+    size = "small",
+    base = "//packages/envoy/scripts:dispatch_previous_release",
+    data = [
+        ":dispatch",
+        ":dispatch_test_plain",
+    ],
+    deadline = 60,
+    env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+        "ENVOY_TEST_BINARIES": json.encode(_PLAIN_BINARY),
+    },
+    inner = ":dispatch_basebuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "resources:memory:2700",
+        "x86_64",
+    ],
+    test = "TestTheStoreCensusReadsZeroDifferences",
+    tools = ["jq"],
 )
 
 # keep
