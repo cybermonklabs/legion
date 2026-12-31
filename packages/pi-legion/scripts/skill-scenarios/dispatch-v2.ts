@@ -358,8 +358,6 @@ export function askV2(ask: Json, issue: Json | undefined, document?: Json): Json
     issue: ofIssue ? issue && picked(issue, ["key", "title", "status", "assignee"]) : null,
     document: ofIssue ? null : document && picked(document, ["name", "project", "slug"]),
     priority: ofIssue ? issue?.priority : null,
-    resolved_priority: ofIssue ? issue?.resolved_priority : null,
-    priority_from: ofIssue ? issue?.priority_from : null,
     ...scopeDocument(ask, issue),
   };
 }
