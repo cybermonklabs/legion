@@ -185,12 +185,15 @@ type stagingBuilder struct {
 	stopAfterSend bool
 	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
+	changeTree    string           // the tree of a request with no push, where set
+	last          conflicts.StageRequest
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.calls++
+	g.last = req
 	commits := make([]string, len(req.Members))
 	for i := range commits {
 		commits[i] = "sha"
@@ -201,6 +204,9 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 	out := conflicts.StageAnswer{SHA: "sha", Tree: "tree", Commits: commits, Conflict: g.conflict}
 	if g.memberCommits && len(commits) > 0 {
 		out.SHA = commits[len(commits)-1]
+	}
+	if !req.Push && g.changeTree != "" {
+		out.Tree = g.changeTree
 	}
 	if req.Push {
 		g.sent = append(g.sent, req)

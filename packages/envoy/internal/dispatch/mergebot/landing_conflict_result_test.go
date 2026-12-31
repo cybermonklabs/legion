@@ -61,8 +61,8 @@ func TestALandingMergesWhileALaterMemberHasNoConflictResult(t *testing.T) {
 	w.requireMerges(t, "with no conflict result for the later member", "merge #1 head-1")
 }
 
-// GitHub's refusal of a merge call ends nothing while main stands: the bot takes its success back
-// and calls again a minute later, with or without a conflict result.
+// GitHub's first refusal of a merge call ends nothing while main stands: the bot takes its success
+// back and calls again a minute later, with or without a conflict result.
 func TestALandingCallsAgainAfterGitHubRefusesItsMerge(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -102,29 +102,53 @@ func TestALandingCallsAgainAfterGitHubRefusesItsMerge(t *testing.T) {
 	}
 }
 
-// Where GitHub refuses each call, the landing calls once per LandingWaitLimit after the second one,
-// and warns in GitHub's words. It ends once the bot's next group goes on without the member.
-func TestALandingThatGitHubRefusesEachTimeEndsForItsMemberAlone(t *testing.T) {
-	const call = "merge #1 head-1"
-	w := newWaitingLanding(t, 2)
-	w.g.refuse[1] = notMergeable
+// A member that GitHub refuses twice, a minute apart, leaves alone in GitHub's words. The members
+// before and after it merge, and nothing is staged again (dispatch://INFRA-7964/spec#b-r-land).
+func TestAMemberThatGitHubRefusesTwiceLeavesAndTheOthersMerge(t *testing.T) {
+	for number := 1; number <= 3; number++ {
+		t.Run(fmt.Sprintf("#%d of 3", number), func(t *testing.T) {
+			t.Parallel()
+			w := newWaitingLanding(t, 3)
+			w.g.refuse[number] = notMergeable
+			w.landSteps(t, w.g, number)
+			head := fmt.Sprintf("head-%d", number)
+			call, want := fmt.Sprintf("merge #%d %s", number, head), []string{}
+			for before := 1; before < number; before++ {
+				want = append(want, fmt.Sprintf("merge #%d head-%d", before, before))
+			}
+			want = append(want, call)
+			w.requireMerges(t, "at the first refusal", want...)
+			w.requireOpen(t, "after one refusal")
+			w.stepAfter(t, mergebot.MergeCallWait)
+			want = append(want, call)
+			if number < 3 {
+				want = append(want, fmt.Sprintf("merge #%d head-%d", number+1, number+1))
+			}
+			w.requireMerges(t, "in the step of the second refusal", want...)
+			w.requireLeft(t, number, fmt.Sprintf("GitHub refused the merge of #%d: %s", number, notMergeable))
+			if w.g.check(head) != "failure" || !strings.Contains(w.g.text(head), notMergeable) {
+				t.Fatalf("%s shows %q %q, want failure in GitHub's words", head, w.g.check(head), w.g.text(head))
+			}
+			if len(logLines(w.logs.String(), "level=WARN", "a member leaves its landing", "number="+fmt.Sprint(number), "not mergeable")) != 1 || w.warnings("") != 0 {
+				t.Fatalf("the log does not name the departure once, or says that the landing stands still:\n%s", w.logs.String())
+			}
+		})
+	}
+}
+
+// A stack that GitHub refuses twice leaves whole, and the pull request after it merges.
+func TestAStackThatGitHubRefusesTwiceLeavesWithItsLayers(t *testing.T) {
+	w := newWaitingLanding(t, 3, 1, 2)
+	delete(w.g.stacks, 2)
 	w.step(t)
 	w.stepAfter(t, mergebot.MergeCallWait)
-	w.requireMerges(t, "after a minute", call, call)
-	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
-	w.requireMerges(t, "less than the limit after the second refusal", call, call)
-	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "at the limit after the second refusal", call, call, call)
-	w.requireOpen(t, "after three refusals, with every member in the next group,")
-	if len(logLines(w.logs.String(), "landing stands still", "GitHub refused the merge of #1")) == 0 {
-		t.Fatalf("the bot did not warn in GitHub's words:\n%s", w.logs.String())
+	w.requireMerges(t, "in the step of the second refusal", "merge-async #2 head-2", "merge-async #2 head-2", "merge #3 head-3")
+	left := departures(t, w.stagingRig, w.staging)
+	if len(left) != 2 || left[1].reason != mergebot.LeftNotReady || !strings.HasPrefix(left[1].test, "GitHub refused the merge of #2: ") || left[2].reason != mergebot.LeftLayerBelow {
+		t.Fatalf("left %+v; want #1 in GitHub's words and the layer above it", left)
 	}
-	w.nextGroup(t, 2)
-	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "once the next group goes without the member", call, call, call)
-	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub refused the merge of #1: "+notMergeable)
-	if len(w.told) != 1 || w.told[0].Number != 1 || w.told[0].Head != "head-1" || w.told[0].Refused != notMergeable {
-		t.Fatalf("the issues were told %+v, want one notice of #1 in GitHub's words for three refusals", w.told)
+	if !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+		t.Fatalf("the landing did not end after its last merge: stagings=%d\n%s", len(w.all(t)), w.logs.String())
 	}
 }
 
@@ -141,7 +165,7 @@ func TestALandingEndsForAMemberThatGitHubFindsInConflictAfterARefusal(t *testing
 	o.Conflict, o.MergeabilityPending = mergewindow.MergeableConflicting, false
 	w.pull(1).GitHubReadiness = &o
 	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "after the conflict", "merge #1 head-1")
+	w.requireMerges(t, "after the conflict", "merge #1 head-1", "merge #2 head-2")
 	w.requireLeft(t, 1, "member #1 is not ready: ")
 }
 
@@ -157,9 +181,8 @@ func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
 	w.stepAfter(t, mergebot.MergeCallWait-time.Second)
 	w.requireMerges(t, "in the minute after the restart", call)
 	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "a minute after the restart", call, call)
-	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
-	w.requireMerges(t, "less than the limit after the second refusal", call, call)
+	w.requireMerges(t, "a minute after the restart", call, call, "merge #2 head-2")
+	w.requireLeft(t, 1, "GitHub refused the merge of #1: "+notMergeable)
 }
 
 // A required check can stand on GitHub's test merge alone, which comes with the conflict result. With
@@ -179,6 +202,6 @@ func TestALandingWaitsForARequiredCheckThatOnlyTheTestMergeShows(t *testing.T) {
 	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
 	w.requireOpen(t, "before the limit")
 	w.stepAfter(t, time.Second)
-	w.requireMerges(t, "at the limit")
+	w.requireMerges(t, "at the limit", "merge #2 head-2")
 	w.requireLeft(t, 1, "no merge for 10 minutes: the head of #1 does not show the required check "+check)
 }

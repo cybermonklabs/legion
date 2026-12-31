@@ -11,15 +11,15 @@ import (
 	"github.com/google/uuid"
 )
 
-// LandingWaitLimit is how long a landing goes on without a merge, from the first step after its
-// staging passed or from its last merge, before the bot warns of what it waits for, and again each
-// time that long passes. The landing then stays open, since its members are tested. It ends only
-// where it waits for one member and the bot's next group goes on without that member.
+// LandingWaitLimit is how long a landing goes on without a merge or a departure, from the first
+// step after its staging passed, before the bot warns of what it waits for, and again each time that
+// long passes. The landing then stays open, since its members are tested. A member that it waits
+// for leaves where the bot's next group goes on without that member.
 const LandingWaitLimit = 10 * time.Minute
 
 // MergeCallWait is how long a landing waits for GitHub's conflict result of the unit it merges next.
 // It then sends the merge call without one, since GitHub decides at that call. It waits as long
-// after GitHub's first refusal before it calls again, and LandingWaitLimit after each later one.
+// after GitHub refuses the call before it calls once more; the unit leaves at the second refusal.
 const MergeCallWait = time.Minute
 
 const landingStandsStill = "dispatch: merge bot: landing stands still"
@@ -81,7 +81,7 @@ func (l *landing) unitChangesWorkflows(ctx context.Context, unit []Member) (bool
 
 type landingClock struct {
 	staging uuid.UUID
-	merged  int
+	settled int
 	failing bool
 	at      time.Time
 	warned  time.Time
@@ -91,6 +91,15 @@ type landingClock struct {
 }
 
 func (l *landing) step(ctx context.Context) error {
+	for range l.s.Members {
+		if err := l.stepOnce(ctx); !errors.Is(err, errMemberLeft) {
+			return err
+		}
+	}
+	return l.stepOnce(ctx)
+}
+
+func (l *landing) stepOnce(ctx context.Context) error {
 	clock := l.b.landingClocks[l.s.Repo]
 	if clock == nil || clock.staging != l.s.ID {
 		clock = &landingClock{staging: l.s.ID, at: l.b.now()}
@@ -99,16 +108,27 @@ func (l *landing) step(ctx context.Context) error {
 		}
 		l.b.landingClocks[l.s.Repo] = clock
 	}
-	l.clock, l.confirmed = clock, clock.merged
+	l.clock, l.settled = clock, clock.settled
 	err := l.advance(ctx)
-	if failing := l.failure != ""; l.confirmed != clock.merged || failing != clock.failing {
-		*clock = landingClock{staging: l.s.ID, merged: l.confirmed, failing: failing, at: l.b.now(), shown: clock.shown, written: clock.written}
+	if errors.Is(err, errMemberLeft) || l.settled != clock.settled || (l.failure != "") != clock.failing {
+		l.restart(clock)
 	}
 	if err == nil {
 		l.show(ctx, clock, nil)
 		return nil
 	}
-	return l.hold(ctx, clock, err)
+	if errors.Is(err, errMemberLeft) {
+		return err
+	}
+	err = l.hold(ctx, clock, err)
+	if errors.Is(err, errMemberLeft) {
+		l.restart(clock)
+	}
+	return err
+}
+
+func (l *landing) restart(clock *landingClock) {
+	*clock = landingClock{staging: l.s.ID, settled: l.settled, failing: l.failure != "", at: l.b.now(), shown: clock.shown, written: clock.written}
 }
 
 func (l *landing) hold(ctx context.Context, clock *landingClock, err error) error {
@@ -141,9 +161,9 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			return errors.Join(err, readErr)
 		}
 		if without {
-			log.Warn("dispatch: merge bot: a landing waits past its limit and ends, since the next group goes on without the member it waits for", "member", m.Number)
+			log.Warn("dispatch: merge bot: a landing goes on without the member that it waits for, as the next group does", "number", m.Number)
 			reason := fmt.Sprintf("no merge for %d minutes: %s", int(LandingWaitLimit.Minutes()), wait.reason)
-			return l.failFor(ctx, *m, l.memberHead(m.Number), reason, wait.named)
+			return l.leaveNotReady(ctx, *m, l.memberHead(m.Number), reason, wait.named)
 		}
 	}
 	if now.Sub(clock.warned) >= LandingWaitLimit {
@@ -191,13 +211,9 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 	if err != nil {
 		return err
 	}
-	var last MergeAction
-	refusals := 0
-	for _, a := range merges {
-		if a.of(unit) && a.refusedByGitHub() {
-			last = a
-			refusals++
-		}
+	refusals, last := refusalsOf(merges, unit)
+	if refusals > 1 {
+		return l.leaveNotReady(ctx, unit[0], unit[0].Head, last.refusal(), []int{})
 	}
 	now, top := l.b.now(), unit[len(unit)-1]
 	if refusals > 0 && l.clock.notDone.IsZero() {
@@ -212,10 +228,22 @@ func (l *landing) awaitMergeCall(ctx context.Context, unit []Member, noResult in
 		if now.Sub(l.clock.notDone) < MergeCallWait {
 			return memberWait(top, mergeCallNotSent(top), nil)
 		}
-	case now.Sub(l.clock.notDone) < MergeCallWait, refusals > 1 && now.Sub(l.clock.notDone) < LandingWaitLimit:
+	case now.Sub(l.clock.notDone) < MergeCallWait:
 		return memberWait(top, last.refusal(), nil)
 	}
 	return nil
+}
+
+func refusalsOf(merges []MergeAction, unit []Member) (int, MergeAction) {
+	var last MergeAction
+	refusals := 0
+	for _, a := range merges {
+		if a.of(unit) && a.refusedByGitHub() {
+			last = a
+			refusals++
+		}
+	}
+	return refusals, last
 }
 
 func mergeCallNotSent(top Member) string {

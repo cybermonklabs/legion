@@ -73,20 +73,34 @@ func (w *waitingLanding) requireOpen(t *testing.T, when string) {
 	}
 }
 
-// requireLeft fails unless the landing ended for member number alone, as not ready with a reason
-// that starts with want.
+// requireLeft fails unless member number alone left the landing, as not ready with a reason that
+// starts with want, and every other member then merges from the same staging.
 func (w *waitingLanding) requireLeft(t *testing.T, number int, want string) {
 	t.Helper()
 	left := departures(t, w.stagingRig, w.staging)
-	if len(left) != 1 || left[number].reason != mergebot.LeftNotReady || !strings.HasPrefix(left[number].test, want) || w.open(t) {
-		t.Fatalf("left %+v, open %t; want #%d alone, not ready for %q\ncalls=%v\n%s", left, w.open(t), number, want, w.g.calls, w.logs.String())
+	if len(left) != 1 || left[number].reason != mergebot.LeftNotReady || !strings.HasPrefix(left[number].test, want) {
+		t.Fatalf("left %+v; want #%d alone, not ready for %q\ncalls=%v\n%s", left, number, want, w.g.calls, w.logs.String())
+	}
+	var others []int
+	for _, m := range w.first(t).Members {
+		if m.Number != number {
+			others = append(others, m.Number)
+		}
+	}
+	for range others {
+		if !landed(t, w.stagingRig) {
+			w.landSteps(t, w.g, 1)
+		}
+	}
+	if failure := landingFailureOf(t, w.stagingRig, w.staging); !landed(t, w.stagingRig) || failure != "" || !slices.Equal(w.g.applied, others) || len(w.all(t)) != 1 {
+		t.Fatalf("after #%d left, %v merged and %d stagings stand, failure %q; want %v merged from the one staging\ncalls=%v\n%s", number, w.g.applied, len(w.all(t)), failure, others, w.g.calls, w.logs.String())
 	}
 }
 
 // Whatever a landing waits for, it keeps its tested staging, and each LandingWaitLimit without a merge
-// it warns of the reason. It ends in one case: it waits for one member, and the bot's next group goes
-// on without that member. The member then leaves alone, and the others are staged at once.
-func TestALandingThatWaitsEndsOnlyWhereTheNextGroupGoesWithoutTheMember(t *testing.T) {
+// it warns of the reason. It goes on in one case: it waits for one member, and the bot's next group
+// goes on without that member. The member then leaves alone, and the others merge with no new test.
+func TestAMemberThatALandingWaitsForLeavesOnlyWhereTheNextGroupGoesWithoutIt(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		hold   func(*waitingLanding)
@@ -146,11 +160,6 @@ func TestALandingThatWaitsEndsOnlyWhereTheNextGroupGoesWithoutTheMember(t *testi
 			w.nextGroup(t, others...)
 			w.step(t)
 			w.requireLeft(t, row.member, "no merge for 10 minutes: "+row.reason)
-			w.step(t)
-			next := w.all(t)
-			if len(next) != 2 || !slices.EqualFunc(next[1].Members, others, func(m mergebot.Member, number int) bool { return m.Number == number }) {
-				t.Fatalf("the others were not staged at once: %+v\n%s", next, w.logs.String())
-			}
 		})
 	}
 }
@@ -200,23 +209,21 @@ func TestALandingShowsWhatItWaitsForAfterAMinute(t *testing.T) {
 	}
 }
 
-// The error of a failed step stays in the bot's log: the reason goes on the pull requests, where
-// anyone can read it.
-func TestALandingsEndShowsNoErrorOnThePullRequests(t *testing.T) {
+// The error of a failed read stays in the bot's log: a member's reason goes on its issue, and a
+// project's reader can miss what the error names.
+func TestAMemberThatLeavesShowsNoErrorOfAFailedRead(t *testing.T) {
 	w := newWaitingLanding(t, 2)
 	delete(w.g.pulls, 1)
 	w.step(t)
 	w.nextGroup(t, 2)
 	w.stepAfter(t, mergebot.LandingWaitLimit)
-	const cause, want = "no pull request #1", "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1"
-	w.requireLeft(t, 1, want)
-	for _, head := range []string{"head-1", "head-2"} {
-		if text := w.g.text(head); strings.Contains(text, cause) || !strings.Contains(text, want) {
-			t.Fatalf("the pull request at %s shows %q", head, text)
-		}
+	const cause = "no pull request #1"
+	w.requireLeft(t, 1, "no merge for 10 minutes: GitHub does not answer the merge bot's read of #1")
+	if text := departures(t, w.stagingRig, w.staging)[1].test; strings.Contains(text, cause) {
+		t.Fatalf("the departure shows the error: %q", text)
 	}
-	if len(logLines(w.logs.String(), "a landing waits past its limit and ends", cause)) != 1 {
-		t.Fatalf("the log does not name the error of the landing it ends:\n%s", w.logs.String())
+	if len(logLines(w.logs.String(), "goes on without the member that it waits for", cause)) != 1 {
+		t.Fatalf("the log does not name the error of the read:\n%s", w.logs.String())
 	}
 }
 
@@ -249,9 +256,7 @@ func TestALandingLeavesOutAMemberThatClosed(t *testing.T) {
 	w.readiness.Snapshot.PullRequests = slices.DeleteFunc(w.readiness.Snapshot.PullRequests,
 		func(p mergewindow.PullRequest) bool { return p.Number == 2 })
 	w.step(t)
-	if left := departures(t, w.stagingRig, w.staging); len(left) != 1 || left[2].reason != mergebot.LeftNotReady || w.open(t) {
-		t.Fatalf("a closed member did not leave alone at once: %+v, open=%t, failure=%q", left, w.open(t), landingFailureOf(t, w.stagingRig, w.staging))
-	}
+	w.requireLeft(t, 2, "member #2 is not among the open pull requests")
 }
 
 // A failed landing whose failure cannot be posted on a head holds the repository no longer than the
@@ -259,7 +264,7 @@ func TestALandingLeavesOutAMemberThatClosed(t *testing.T) {
 func TestAFailedLandingEndsWhereItsFailureCannotBePosted(t *testing.T) {
 	w := newWaitingLanding(t, 2)
 	w.g.failPostFor["failure"] = true
-	w.readiness.Snapshot.PullRequests = w.readiness.Snapshot.PullRequests[:1]
+	w.g.pushMain()
 	w.step(t)
 	failure := landingFailureOf(t, w.stagingRig, w.staging)
 	if failure == "" || !w.open(t) {

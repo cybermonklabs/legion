@@ -222,13 +222,8 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, kind, reason string) 
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	tag, err := s.pool.Exec(ctx, `update merge_bot_merges a set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end,
-		untold_layers=case when refused_reason<>'' or $2<>all($4::text[]) or exists (
-			select 1 from merge_bot_merges earlier where earlier.repo=a.repo and earlier.staging=a.staging and earlier.id<a.id
-			and earlier.refused_kind=any($4::text[]) and earlier.layers->0->>'number'=a.layers->0->>'number') then untold_layers
-			else array(select (l->>'number')::integer from jsonb_array_elements(a.layers) l
-				where l->>'commit'='' and not coalesce((l->>'observed_merged')::boolean,false)) end
-		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason, mergebot.GitHubRefusals)
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_kind=$2,refused_reason=$3,refused_at=case when refused_reason='' then clock_timestamp() else refused_at end
+		where id=$1 and confirmed_at is null and (refused_reason='' or (refused_reason=$3 and refused_kind in ('',$2)))`, id, kind, reason)
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
 }
 
@@ -572,26 +567,58 @@ func stopLandingTx(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUI
 	return true, revokeStagingTx(ctx, tx, repo, staging, reason)
 }
 
-func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
-	_, err := duty.ExecFenced(ctx, s.pool, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
-		select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
-		on conflict do nothing`, stagingLeftRow(left.Repo, left.Staging, left)...)
-	return err
+// RecordLandingDepartures records, in one transaction, that members left their landing: a member
+// and the stack layers above it leave together or not at all. When they are the last members to
+// settle, the main build intent of the merges already confirmed is due.
+func (s *Store) RecordLandingDepartures(ctx context.Context, left []mergebot.StagingLeft) error {
+	if len(left) == 0 {
+		return nil
+	}
+	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		for _, l := range left {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests)
+			select $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
+			on conflict do nothing`, stagingLeftRow(l.Repo, l.Staging, l)...); err != nil {
+				return err
+			}
+		}
+		return appendLandingMainIntent(ctx, tx, left[0].Repo, left[0].Staging)
+	})
 }
 
-const allStagingMembersConfirmed = `not exists (select 1 from jsonb_array_elements(s.members) m
+func (s *Store) LandingDepartures(ctx context.Context, repo string, staging uuid.UUID) (map[int]string, error) {
+	rows, err := s.pool.Query(ctx, `select number,head from merge_bot_staging_left where repo=$1 and staging=$2`, repo, staging)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]string{}
+	for rows.Next() {
+		var number int
+		var head string
+		if err := rows.Scan(&number, &head); err != nil {
+			return nil, err
+		}
+		out[number] = head
+	}
+	return out, rows.Err()
+}
+
+const everyStagingMemberSettled = `not exists (select 1 from jsonb_array_elements(s.members) m
 	where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null and l->>'commit'<>''
-		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`
+		and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head')
+	and not exists (select 1 from merge_bot_staging_left d
+		where (d.repo,d.staging)=(s.repo,s.id) and d.number=(m->>'number')::integer and d.head=m->>'head'))`
 
 const openSuccessfulLanding = `s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
-	and s.verdict in ('passed','lands') and ` + allStagingMembersConfirmed
+	and s.verdict in ('passed','lands') and ` + everyStagingMemberSettled
 
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
 	tag, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_stagings s set ended_at=clock_timestamp() where `+openSuccessfulLanding+`
-		and (not (`+landBuildStaging+`) or exists (
+		and (not (`+landBuildStaging+`) or not exists (`+confirmedLandingMerge+`) or exists (
 			select 1 from merge_bot_build_journal i cross join `+confirmedLastLayer+`
-			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+` and landed.tree=s.tree
+			where (i.repo,i.staging)=(s.repo,s.id) and `+boundMainBuildIntent+`
 		))`, repo, staging)
 	return tag.RowsAffected() == 1, err
 }

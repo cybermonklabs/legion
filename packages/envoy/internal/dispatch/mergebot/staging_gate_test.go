@@ -610,9 +610,9 @@ func testMergeBotLandingCIRead(t *testing.T, eventCI, fail bool) {
 	if merges := landing.merges(); len(merges) != 0 || landing.check(ciGateHead) == "success" {
 		t.Fatalf("the bot authorized a merge after the CI read became unavailable at %s: merges=%v check=%q", ciGateHead, merges, landing.check(ciGateHead))
 	}
-	if evidence.failures.Load() == 0 || !strings.Contains(landingFailure(t, r), mergebot.LeftOutFactIssueResults) {
-		t.Fatalf("the final gate did not block on the failed CI read: failed reads=%d landing failure=%q logs=%s",
-			evidence.failures.Load(), landingFailure(t, r), r.logs.String())
+	if d := departures(t, r, r.first(t).ID)[1]; evidence.failures.Load() == 0 || !strings.Contains(d.test, mergebot.LeftOutFactIssueResults) {
+		t.Fatalf("the final gate did not block on the failed CI read: failed reads=%d #1 departure=%+v logs=%s",
+			evidence.failures.Load(), d, r.logs.String())
 	}
 }
 

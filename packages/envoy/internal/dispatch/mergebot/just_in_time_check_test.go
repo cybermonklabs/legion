@@ -45,8 +45,10 @@ func TestMergeBotJustInTimeCheckPostsOnNoHeadTheGroupDidNotTest(t *testing.T) {
 	if c := g.check("head-2"); c == "success" {
 		t.Fatalf("head-2 holds merge-bot success though its pull request moved; calls=%v", g.calls)
 	}
-	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || landed(t, r) || landingFailure(t, r) == "" {
-		t.Fatalf("merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
+	r.landSteps(t, g, 2)
+	d := departures(t, r, r.first(t).ID)[2]
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) || d.reason != mergebot.LeftNotReady {
+		t.Fatalf("merges=%v staging=%+v #2 departure=%+v; want #2 gone and the others merged", got, r.first(t), d)
 	}
 }
 

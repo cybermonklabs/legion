@@ -105,7 +105,17 @@ func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
 			g.pulls[1].head = "head-1-pushed"
-		}, failed("member head, state or base changed")},
+		}, func(t *testing.T, r *stagingRig, g *landingGitHub) {
+			t.Helper()
+			r.landSteps(t, g, 2)
+			d := departures(t, r, r.first(t).ID)[1]
+			if got := g.merges(); !slices.Equal(got, []string{"merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) ||
+				d.reason != mergebot.LeftNotReady || d.test != "member head, state or base changed" || g.check("head-1") == "success" ||
+				!slices.Equal(g.workflows, []bool{false, false, false}) {
+				t.Fatalf("after #1's push: merges=%v workflows=%v #1 departure=%+v head-1 %q; want #1 gone and three plain merges; staging=%+v logs=%s",
+					got, g.workflows, d, g.check("head-1"), r.first(t), r.logs.String())
+			}
+		}},
 		{"control: nothing changed", func(*landingGitHub) {}, func(t *testing.T, r *stagingRig, g *landingGitHub) {
 			t.Helper()
 			if !landed(t, r) || !slices.Equal(g.workflows, []bool{true, false, false, false}) || !slices.Equal(g.prepared, g.workflows) {

@@ -922,8 +922,9 @@ test. A merge at another head or on another parent does not count as the bot's.
 
 ### Stops and the `merge-bot` failure
 
-A changed head, state or base, a member read not ready and a moved default branch can each stop the
-landing. GitHub's refusal of a merge does not (see "Waits" below).
+A changed head, state or base, a member read not ready, a moved default branch and a stack that
+GitHub merged only in part can each stop the landing. GitHub's refusal of a merge does not (see
+"Waits" below).
 The bot records the reason, waits while GitHub still runs a stack merge of the landing, sets
 `merge-bot` back to failure on each head where it posted success and that did not merge,
 and discards the staging. Members that merged stay merged, and the next staging builds on the

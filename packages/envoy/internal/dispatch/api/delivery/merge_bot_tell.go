@@ -77,20 +77,20 @@ func (t *MergeBotTeller) tellUnderSchema(ctx context.Context, left mergebot.Stag
 	})
 }
 
-// TellMerge tells the issue of n's pull request that GitHub refused the bot's merge, or that the
-// merge gave the default branch a tree that no staging tested.
+// TellMerge tells the issue of n's pull request that its merge did not give the default branch the
+// tested change.
 func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (bool, error) {
-		tx, err := t.s.Begin(ctx)
+		tx, err := t.s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			if n.IssueKey == "" {
+				return nil
+			}
+			return core.LockPatchOwners(ctx, tx, n.IssueKey)
+		})
 		if err != nil {
 			return false, err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if n.IssueKey != "" {
-			if err := core.LockPatchOwners(ctx, tx, n.IssueKey); err != nil {
-				return false, err
-			}
-		}
 		if owed, err := mergebotstore.TellMergeTx(ctx, tx, n); err != nil || !owed {
 			return false, err
 		}
@@ -103,16 +103,10 @@ func (t *MergeBotTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) 
 }
 
 func mergeNoticeBody(n mergebot.MergeNotice) string {
-	if n.TestedTree != "" && n.Tree != n.TestedTree {
-		return fmt.Sprintf("#%d at %.12s merged on %s as %.12s, and the default branch then held a tree that merge bot staging %s did not test.\n"+
-			"Tree: %s\nTested tree: %s\n"+
-			"The merge stands, and the merge bot goes on. Compare the two trees, since no test read the difference before the merge.\n",
-			n.Number, n.Head, n.Repo, n.Commit, n.Staging, n.Tree, n.TestedTree)
-	}
-	body := fmt.Sprintf("#%d at %.12s passed merge bot staging %s on %s, but GitHub refused its merge.\n"+
-		"While that landing is open, the merge bot sends the merge again after 1 minute and then every 10 minutes.\n"+
-		"GitHub's answer:\n", n.Number, n.Head, n.Staging, n.Repo)
-	return body + mergeBotTellEvidence([]string{n.Refused}, contracts.DispatchBlockUnits-text.Units16(body))
+	return fmt.Sprintf("#%d at %.12s merged on %s as %.12s, and that merge did not give the change that merge bot staging %s tested.\n"+
+		"Tree: %s\nExpected tree: %s\n"+
+		"The merge stands, and the merge bot goes on. Compare the two trees, since no test read the difference before the merge.\n",
+		n.Number, n.Head, n.Repo, n.Commit, n.Staging, n.Tree, n.TestedTree)
 }
 
 func (t *MergeBotTeller) comment(ctx context.Context, tx pgx.Tx, issueKey, body string, record func(b *store.WriteBatch, commentID string)) (bool, error) {

@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -62,5 +63,43 @@ func TestALandingComparesATreeOnceGitHubAnswersIt(t *testing.T) {
 	w.landSteps(t, w.g, 1)
 	if got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine, "number=1"); len(got) != 1 || !landed(t, w.stagingRig) {
 		t.Fatalf("landed=%t, %d errors name #1, want 1:\n%s", landed(t, w.stagingRig), len(got), w.logs.String())
+	}
+}
+
+// After a member left, the default branch never holds the tested trees. The bot then compares each
+// later merge with the member's tested change on the same parent, and one before the departed member
+// with its tested tree.
+func TestALandingComparesTheChangeOfAMergeAfterAMemberLeft(t *testing.T) {
+	for _, row := range []struct {
+		name, tree string
+		number     int
+	}{
+		{"the tested change", "partial-2", 0},
+		{"another change", "another-tree", 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newTreeLanding(t, "partial-1", "tested-2", "tree")
+			w.g.refuse[2] = notMergeable
+			w.landSteps(t, w.g, 2)
+			w.builder.changeTree = row.tree
+			w.stepAfter(t, mergebot.MergeCallWait)
+			w.requireLeft(t, 2, "GitHub refused the merge of #2: ")
+			w.step(t)
+			parent := w.g.pulls[1].mergeCommit
+			if last := w.builder.last; last.Push || last.Base != parent || len(last.Members) != 1 || last.Members[0].Number != 3 || last.Members[0].Head != "head-3" {
+				t.Fatalf("the bot compared %+v, want the tested head of #3 on %s with no push", last, parent)
+			}
+			got := logLines(w.logs.String(), "level=ERROR", untestedTreeLine)
+			if row.number == 0 {
+				if len(got) != 0 || len(w.told) != 0 {
+					t.Fatalf("the tested change counts as another: told=%+v\n%s", w.told, w.logs.String())
+				}
+				return
+			}
+			if len(got) != 1 || !strings.Contains(got[0], "number=3") || len(w.told) != 1 || w.told[0].Number != row.number || w.told[0].TestedTree != row.tree {
+				t.Fatalf("told=%+v, want one error and one notice of #3\n%s", w.told, w.logs.String())
+			}
+		})
 	}
 }

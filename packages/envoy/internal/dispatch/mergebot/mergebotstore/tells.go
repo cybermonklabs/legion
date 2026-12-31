@@ -31,7 +31,7 @@ func TellMergeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice) (bool, 
 const untoldMergesRead = 500
 
 var untoldMergesQuery = fmt.Sprintf(`select a.id,a.repo,a.staging,(l->>'number')::integer,l->>'head',coalesce(m->'rank'->>'issue_key',''),
-	a.refused_reason,l->>'commit',coalesce(l->>'tree',''),coalesce(l->>'tested_tree','')
+	l->>'commit',coalesce(l->>'tree',''),coalesce(l->>'tested_tree','')
 	from (select * from merge_bot_merges where repo=$1 order by id desc limit %d) a
 	join merge_bot_stagings s on (s.repo,s.id)=(a.repo,a.staging)
 	cross join lateral jsonb_array_elements(a.layers) l
@@ -46,7 +46,7 @@ func (s *Store) UntoldMerges(ctx context.Context, repo string, limit int) ([]mer
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MergeNotice, error) {
 		var n mergebot.MergeNotice
-		err := row.Scan(&n.Merge, &n.Repo, &n.Staging, &n.Number, &n.Head, &n.IssueKey, &n.Refused, &n.Commit, &n.Tree, &n.TestedTree)
+		err := row.Scan(&n.Merge, &n.Repo, &n.Staging, &n.Number, &n.Head, &n.IssueKey, &n.Commit, &n.Tree, &n.TestedTree)
 		return n, err
 	})
 }
