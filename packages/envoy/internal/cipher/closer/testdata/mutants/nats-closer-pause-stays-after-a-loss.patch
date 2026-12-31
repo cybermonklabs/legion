@@ -1,0 +1,14 @@
+# nats-closer-pause-stays-after-a-loss: a lost connection ends the pause, but the next one is as long as if none had been lost, so after an outage nothing is cut for up to half a minute.
+# package: ./internal/cipher/closer/
+# must fail: TestTheCloserDialsUntilItHoldsEachServerAndWorksWithWhatItHas
+--- a/packages/envoy/internal/cipher/closer/closer.go
++++ b/packages/envoy/internal/cipher/closer/closer.go
+@@ -136,7 +136,7 @@
+ 	case <-c.lost:
+ 	case <-ctx.Done():
+ 	}
+-	return redialWait
++	return min(2*pause, redialPause)
+ }
+ 
+ func (c *Closer) dial() {

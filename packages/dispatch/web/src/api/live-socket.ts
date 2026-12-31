@@ -76,8 +76,6 @@ export interface LiveSocketState {
 
 export interface EventsHandlers {
   since(): string | null;
-  /** Called once when the feed loses continuity, before a replacement feed starts. */
-  onGap?(): void;
   onStart(since: string, afterGap: boolean, replayComplete: boolean): void;
   onEvent(id: string, event: unknown): void;
 }
@@ -326,17 +324,11 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     }
   };
 
-  const markEventGap = (sub: EventsSubscription) => {
-    if (sub.gap) return;
-    sub.gap = true;
-    sub.handlers.onGap?.();
-  };
-
   const onEnded = (frame: LiveEnded) => {
     const sub = subs.get(frame.sub);
     if (sub === undefined) return;
     if (sub.kind === "events") {
-      markEventGap(sub);
+      sub.gap = true;
       if (!sub.started) return resendLater(sub);
     }
     if (sub.kind === "agent") sub.handlers.onEnded(frame.reason);
@@ -391,7 +383,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         break;
       case "events":
         console.error("live socket: Dispatch refused the event feed", frame);
-        markEventGap(sub);
+        sub.gap = true;
         resendLater(sub);
         break;
     }
@@ -454,7 +446,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   const markGap = () => {
-    for (const sub of subs.values()) if (sub.kind === "events") markEventGap(sub);
+    for (const sub of subs.values()) if (sub.kind === "events") sub.gap = true;
   };
 
   const checkSignIn = () => {

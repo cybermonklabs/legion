@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"slices"
 
@@ -15,13 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -368,112 +365,5 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	caller, _, admitted := core.AdmittedCallerOf(r)
-	if admitted && core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) == nil {
-		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), key, read.Tasks)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
 	core.WriteJSON(w, http.StatusOK, read)
 }
-
-func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks []model.StepTask) ([]string, error) {
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil || viewer.Restricted {
-		return nil, err
-	}
-	var sessions []string
-	for _, task := range tasks {
-		for _, run := range task.Steps {
-			if run.Session != "" {
-				sessions = append(sessions, run.Session)
-			}
-		}
-	}
-
-	q := s.Deps.Store.Pool
-	rows, err := q.Query(ctx, stepConversationRoots, sessions, access.VisibilityArgument(viewer), key)
-	if err != nil {
-		return nil, fmt.Errorf("read recorded conversations: %w", err)
-	}
-	recorded := make(map[string]struct{})
-	var historical []string
-	var id string
-	var hasRoot bool
-	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
-		if text.IsSessionID(id) && id != "." && id != ".." {
-			if hasRoot {
-				historical = append(historical, id)
-			} else {
-				recorded[id] = struct{}{}
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("collect recorded conversations: %w", err)
-	}
-	if len(recorded) == 0 {
-		slices.Sort(historical)
-		return historical, nil
-	}
-
-	roster := s.RouteRosterOrUnknown(ctx)
-	var listed []string
-	if roster.Answered {
-		for _, session := range roster.Sessions {
-			if _, matches := recorded[session.SessionID]; matches {
-				listed = append(listed, session.SessionID)
-			}
-		}
-	}
-	visible, err := s.AgentRosterVisibility(ctx, listed, false)
-	if err != nil {
-		return nil, err
-	}
-	readable, err := s.sessionsWithReadableContent(ctx, viewer, slices.Collect(maps.Keys(visible.Seen)))
-	if err != nil {
-		return nil, err
-	}
-	historical = append(historical, readable...)
-	slices.Sort(historical)
-	return historical, nil
-}
-
-// sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
-// readsSessionContent applies, so Steps links no session whose page would show nothing.
-func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.Viewer, ids []string) ([]string, error) {
-	if len(ids) == 0 || access.SeesEveryRow(viewer) {
-		return ids, nil
-	}
-	rows, err := s.Deps.Store.Pool.Query(ctx,
-		`select listed.id from unnest($1::text[]) as listed (id) where `+access.SessionContentClause("listed.id", "$2"),
-		ids, access.VisibilityArgument(viewer))
-	if err != nil {
-		return nil, fmt.Errorf("read which recorded sessions the reader may open: %w", err)
-	}
-	readable, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("collect the recorded sessions the reader may open: %w", err)
-	}
-	return readable, nil
-}
-
-// Match the two root sources and their project visibility in agentConversationRootsCTE.
-var stepConversationRoots = `
-	select session.id, exists (
-		select from messages m
-		where m.in_reply_to is null and m.target = 'session:' || session.id
-		  and (m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$2") + `)
-	) or exists (
-		select from message_deliveries d join messages m on m.id = d.message_id
-		where d.session_id = session.id and m.in_reply_to is null
-		  and (m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$2") + `)
-	)
-	from (
-		select unnest($1::text[]) as id
-		union
-		select h.step_session from handoffs h
-		where h.issue_key = $3 and h.step_session is not null and ` + access.IssueProjectClause("h.issue_key", "$2") + `
-	) session`
