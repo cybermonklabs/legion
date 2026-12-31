@@ -327,7 +327,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 	}
 	blockID := r.PathValue("block_id")
 	path, err := s.Deps.Docs.BlockPath(r.Context(), artifact.ID, blockID)
-	if errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.Is(err, docs.ErrServiceUnavailable) {
+	if errors.Is(err, pmdoc.ErrTargetNotFound) && (!errors.Is(err, docs.ErrServiceUnavailable) || blockID != "") {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.BlockNotFound, "the document holds no block %q", blockID))
 		return
 	}
@@ -378,7 +378,7 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		reader.Resolve()
 		return core.NewPage(reads, listed.Total, query), nil
 	}
-	if cut, atCut := asof.CutFrom(r.Context()); atCut {
+	if cut, atCut := asof.CutFrom(r.Context()); atCut && trees && !trees {
 		past, err := page()
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
