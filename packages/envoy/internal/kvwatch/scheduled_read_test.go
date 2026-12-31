@@ -11,7 +11,9 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -132,6 +134,87 @@ func (h *heldCreate) step() watchStep {
 	}
 }
 
+func TestARescanIsArmedAtEachCompletedReadAndNeverDuringOne(t *testing.T) {
+	t.Parallel()
+	t.Run("the default arms none", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		_, kv := bucket(t, uri)
+		putKeys(t, kv, "one")
+		arm := &armed{}
+		w := kvwatch.New("test cache", kv, newSeen(), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+			kvwatchtest.WithoutStreamProbe())
+		t.Cleanup(w.Stop)
+		w.Start()
+		eventually(t, "the first read's completion", w.Following)
+		if got := arm.waits(); got != 0 {
+			t.Fatalf("a watcher with no scheduled read armed %d waits besides its scan's idle wait, want none", got)
+		}
+	})
+
+	t.Run("each completed read arms it", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		conn, kv := bucket(t, uri)
+		putKeys(t, kv, "one", "two")
+		into := newSeen()
+		timers := &pending{}
+		first := newHeldEnd(t)
+		w := kvwatch.New("test cache", scripted(kv, first.step()).handle(), into, answeredRewatch(t), kvwatch.WithAfterFunc(timers.afterFunc()),
+			kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
+		t.Cleanup(w.Stop)
+		w.Start()
+
+		wait(t, first.reached, "the first read to deliver every record")
+		scheduledReadsAre(t, timers, 0, false, "while the first read is under way")
+		first.let()
+		eventually(t, "the first read's completion", w.Following)
+		scheduledReadsAre(t, timers, 1, true, "after the first read completed")
+
+		rewatched, scheduled := newHeldEnd(t), newHeldEnd(t)
+		if err := kvwatch.WatchOn(w, scripted(kv, rewatched.step(), scheduled.step()).handle()); err != nil {
+			t.Fatalf("the rewatch: %v", err)
+		}
+		wait(t, rewatched.reached, "the rewatch's read to deliver every record")
+		scheduledReadsAre(t, timers, 1, false, "while the rewatch's read is under way")
+		rewatched.let()
+		eventually(t, "the rewatch's read's completion", w.Following)
+		scheduledReadsAre(t, timers, 2, true, "after the rewatch's read completed")
+
+		timers.last(t, scheduledEvery).fire()
+		wait(t, scheduled.reached, "the scheduled read to deliver every record")
+		scheduledReadsAre(t, timers, 2, false, "while the scheduled read is under way")
+		scheduled.let()
+		eventually(t, "the scheduled read's completion", w.Following)
+		scheduledReadsAre(t, timers, 3, true, "after the scheduled read completed")
+		if reads := into.reads(); len(reads) != 3 || reads[2].Recreated || reads[2].Epoch != 0 {
+			t.Fatalf("reads begun %+v; want the start's, the rewatch's and the scheduled one, none of a recreated bucket", reads)
+		}
+
+		w.Disconnected()
+		scheduledReadsAre(t, timers, 3, false, "after a disconnect")
+		endingClient, _ := clientBucket(t, uri)
+		ending := endingClient.Connection()
+		if err := w.Rewatch(context.Background(), ending); err != nil {
+			t.Fatalf("the rewatch after the disconnect: %v", err)
+		}
+		eventually(t, "the read after the disconnect to complete", w.Following)
+		scheduledReadsAre(t, timers, 4, true, "after the read that followed the disconnect completed")
+
+		bustest.Close(t, endingClient)
+		eventually(t, "the watcher's own end", func() bool { return w.Err() != nil })
+		scheduledReadsAre(t, timers, 4, false, "after the watcher ended on its own")
+		if err := w.Rewatch(context.Background(), conn); err != nil {
+			t.Fatalf("the rewatch after the watcher's end: %v", err)
+		}
+		eventually(t, "the read after the watcher's end to complete", w.Following)
+		scheduledReadsAre(t, timers, 5, true, "after the read that repaired the watcher's end completed")
+
+		w.Stop()
+		scheduledReadsAre(t, timers, 5, false, "after Stop")
+	})
+}
+
 func TestARescanRepairsBothDirectionsOfTheCopy(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -140,7 +223,7 @@ func TestARescanRepairsBothDirectionsOfTheCopy(t *testing.T) {
 	into := newSeen()
 	timers := &pending{}
 	w := kvwatch.New("test cache", kv, into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -177,7 +260,7 @@ func TestARescanWhoseSetupFailsIsTriedAgainWhileTheOldWatcherFollows(t *testing.
 	logger, records := jsonLogger(t)
 	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
 	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -245,7 +328,7 @@ func TestARepairMidScanKeepsAKeyWrittenAfterTheScanPassedIt(t *testing.T) {
 	timers := &pending{}
 	held := newHeldEnd(t)
 	w := kvwatch.New("test cache", scripted(kv, nil, held.step()).handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -281,7 +364,7 @@ func TestARepairOneReaderLeavesEveryKeyWhenARewatchRacesTheScheduledRead(t *test
 		into := newSeen()
 		timers := &pending{}
 		w := kvwatch.New("test cache", scripted(kv, append([]watchStep{nil}, steps...)...).handle(), into,
-			kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery))
+			kvwatch.WithAfterFunc(timers.afterFunc()), kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery))
 		t.Cleanup(w.Stop)
 		w.Start()
 		eventually(t, "the first read's completion", w.Following)

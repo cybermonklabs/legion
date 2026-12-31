@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Session mail has pure rules for list changes and recovery, rights, moves, gaps,
+  pages, receipts, refusal reservations, handovers and operator reports.
+  Reconciliation separates adopting a stored list from answering a request.
+  Gaps have receipt ids, retain their loss ranges and appear before copies in a page.
+  Fan-out gap reasons determine whether their start is open. Replay skips copies
+  explicitly absent on all servers but waits for unanswered copies.
+  A whole list names the last entry that its program heard of, so a late one undoes no end.
+  A handover that goes back into the log keeps the number that orders it in its chain.
+  The rules take store facts and time as values; the read service does not use them yet.
+time: 2026-12-29T07:00:00Z
+custom:
+  Issue: INFRA-8632
