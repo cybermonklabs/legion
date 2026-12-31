@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"project, those its credential does not name and private ones it cannot see included, so topics can name " +
 			"such a project. Under a bearer credential, for the session itself alone: a credential that proves another " +
 			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the " +
-			"session the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential " +
+			"session the path names, sees only the requests of the projects it can see, and is 403 SESSION_SCOPE where " +
+			"session= names another. Where the credential " +
 			"proves the session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. limit 1 to 200 " +
 			"(default 50) and offset. A session_id that is no session id is 400 INVALID_SESSION_ID.",
 		Handler:  (&server{Server: s}).listUnsubscribeRequestsV2,

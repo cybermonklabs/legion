@@ -23,7 +23,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(dispatch://<issue_key>/comment/<thread_id>), next_due_at and now. Before the due time, 409 CHECK_IN_NOT_DUE, " +
 			"whose body has due_at and now as members: a second record at one due time is early. 409 CHECK_IN_REMOVED for " +
 			"a removed check-in, 409 ISSUE_CLOSED while its issue is closed, 409 CHECK_IN_PAUSED while it is paused. 404 " +
-			"CHECK_IN_NOT_FOUND for an id no check-in has.",
+			"CHECK_IN_NOT_FOUND for an id no check-in has, and the same 404 for a check-in of a project the caller " +
+			"cannot see, unless the credential proves the session the check-in names.",
 		Handler:  (&server{Server: s}).recordCheckInReminder,
 		Resource: "reminders", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},

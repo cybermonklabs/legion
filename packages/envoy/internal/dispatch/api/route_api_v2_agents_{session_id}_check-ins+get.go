@@ -18,7 +18,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and then records the reminder with POST /api/v2/check-ins/{id}/reminders. A session reads its own check-ins of " +
 			"every project. Under a bearer credential, for the session itself alone: a credential that proves another " +
 			"session and a person's cookie are 403 SESSION_SCOPE. A credential that proves no session reads as the session " +
-			"the path names, and is 403 SESSION_SCOPE where session= names another. Where the credential proves the " +
+			"the path names, sees only the check-ins of the projects it can see, and is 403 SESSION_SCOPE where session= " +
+			"names another. Where the credential proves the " +
 			"session, a session= that names another is 403 ACTOR_SESSION_MISMATCH. A session_id that is no session id " +
 			"is 400 INVALID_SESSION_ID.",
 		Handler:  (&server{Server: s}).listSessionCheckIns,
