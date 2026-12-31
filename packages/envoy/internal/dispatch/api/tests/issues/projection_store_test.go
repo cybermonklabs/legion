@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -936,7 +937,7 @@ func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *
 			graphstore.AttributeVisibility: graphstore.VisibilityProject,
 			graphstore.AttributeState:      graphstore.StateLive,
 		} {
-			value, held, err := graphstore.CurrentValue(ctx, run.database.Pool, graphstore.KindComment, comment, attribute)
+			value, held, err := graphstoretest.CurrentValue(ctx, run.database.Pool, graphstore.KindComment, comment, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of comment %s: %v", attribute, comment, err)
 			}

@@ -533,8 +533,8 @@ func TestAnAskThreadHoldingTheAnswerIsNotPostedAgain(t *testing.T) {
 	if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
 		t.Fatal(err)
 	}
-	r.ask["replies"] = []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "session", "id": "ses_tester"},
-		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"}}
+	r.ask["thread"] = map[string]any{"replies": []any{map[string]any{"id": "c-3", "author": map[string]any{"kind": "session", "id": "ses_tester"},
+		"body": "Because B.\n\n" + intake.AnswerMarker + q.ID + " -->"}}}
 	r.restart()
 	r.drain()
 	if posts := r.dispatch.posts(); len(posts) != 0 {

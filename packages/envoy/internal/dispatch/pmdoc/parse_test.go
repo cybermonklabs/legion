@@ -886,12 +886,12 @@ func TestAPieceKeepsItsLeadingByteOrderMark(t *testing.T) {
 		t.Fatalf("Parse(%q) reads a %s holding %q, want the heading `h` a whole text reads", piece, whole.Children[0].Type, TextContent(whole.Children[0]))
 	}
 	for _, opensDocument := range []bool{true, false} {
-		doc, err := ParseFragment(piece, opensDocument, NewWriteBudget())
+		doc, err := ParseFragmentHolding(piece, opensDocument, NewWriteBudget(), nil)
 		if err != nil {
-			t.Fatalf("ParseFragment(%q, %v): %v", piece, opensDocument, err)
+			t.Fatalf("ParseFragmentHolding(%q, %v): %v", piece, opensDocument, err)
 		}
 		if len(doc.Children) != 1 || doc.Children[0].Type != "paragraph" || TextContent(doc.Children[0]) != "\ufeff# h" {
-			t.Errorf("ParseFragment(%q, %v) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
+			t.Errorf("ParseFragmentHolding(%q, %v) reads %d blocks, the first a %s holding %q, want one paragraph holding %q",
 				piece, opensDocument, len(doc.Children), doc.Children[0].Type, TextContent(doc.Children[0]), "\ufeff# h")
 		}
 	}
