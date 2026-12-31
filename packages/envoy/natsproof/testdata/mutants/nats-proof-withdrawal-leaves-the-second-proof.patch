@@ -3,11 +3,11 @@
 # must fail: TestAccountGateCompareWithdrawalTakesBothProofsAndStopsARunInFlight
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -205,7 +205,7 @@
- 	if !touched {
+@@ -211,7 +211,7 @@
+ 	if _, began := object.Data[LayoutRunKey]; !began && !object.HoldsProof() {
  		return nil
  	}
--	if _, err := takeOut(ctx, proofs, object, LayoutKey, ApartKey); err != nil {
+-	if _, err := takeOut(ctx, proofs, object, proofKeys...); err != nil {
 +	if _, err := takeOut(ctx, proofs, object, LayoutKey); err != nil {
  		return fmt.Errorf("natsproof: withdraw the proofs from %s: %w", ProofsConfigMap, err)
  	}

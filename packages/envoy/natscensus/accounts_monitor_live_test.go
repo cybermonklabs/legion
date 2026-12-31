@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testport"
@@ -163,6 +165,39 @@ func TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor(t *test
 	_, err = readAccounts(t, c, names[:2], natscensus.Seam{})
 	requirePartial(t, err, "n-10")
 	require.ErrorContains(t, err, "is no declared server")
+}
+
+// A second server that runs under the name of a declared one is found by the routes to it, as the system
+// account finds it by the second answer. Each declared server still answers at its own address then.
+func TestLiveAccountsOfTheMonitoringPortsRefuseASecondServerOfOneName(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	port, ids := monitor(t, c), c.ids()
+	_, err := port.read(t)
+	require.NoError(t, err)
+
+	declared := c.member("n-2")
+	second := &member{name: declared.name, host: testport.LoopbackIP().String(), config: declared.config}
+	c.start(t, second)
+	c.members = append(c.members, second)
+	routed := func(from string) bool {
+		routes, err := c.member(from).srv.Routez(nil)
+		require.NoError(t, err)
+		return slices.ContainsFunc(routes.Routes, func(route *server.RouteInfo) bool { return route.RemoteID == second.srv.ID() })
+	}
+	testwait.Eventually(t, "a route from n-1 to the second n-2", func() bool { return routed("n-1") })
+	read, err := port.read(t)
+	requirePartial(t, err, "n-2")
+	require.ErrorContains(t, err, "runs under that name")
+	requireHeard(t, ids, read, names...)
+	_, err = readAccounts(t, c, names, natscensus.Seam{})
+	requirePartial(t, err, "n-2")
+	require.ErrorContains(t, err, "answered twice")
+
+	second.stop()
+	testwait.Eventually(t, "the routes to the second n-2 to end", func() bool { return !routed("n-1") && !routed("n-10") })
+	_, err = port.read(t)
+	require.NoError(t, err)
 }
 
 // A read from the monitoring port returns no accounts where a server has no address, does not answer,

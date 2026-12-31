@@ -1,6 +1,7 @@
 package natscensus
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,8 +29,9 @@ type MonitoredServer struct{ Name, URL string }
 // waits wait, bus.RequestTimeout where it is 0.
 //
 // It refuses a server that has no address or does not answer, a URL at which another server answers, an
-// answer that is an error, and a server that is none of servers and to which one of them has a route.
-// Beside a refusal, and beside the end of ctx, it gives what ReadAccounts gives there.
+// answer that is an error, and a server to which one of servers has a route and that is none of them: one
+// of another name, or a second one of the same name. Beside a refusal, and beside the end of ctx, it gives
+// what ReadAccounts gives there.
 //
 // On the monitoring port only /varz names the file, and it says when the server last loaded one. So it is
 // asked first and last, and a server that loaded a file between the two is read again, unless it names
@@ -47,7 +49,7 @@ func ReadMonitoredAccounts(ctx context.Context, servers []MonitoredServer, wait 
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	client := redirects.Refused(&http.Client{Transport: transport})
-	read, peers, errs := make([]ServerAccounts, len(servers)), make([][]string, len(servers)), make([]error, len(servers))
+	read, peers, errs := make([]ServerAccounts, len(servers)), make([][]peer, len(servers)), make([]error, len(servers))
 	var asks sync.WaitGroup
 	for i, server := range servers {
 		asks.Go(func() {
@@ -58,9 +60,12 @@ func ReadMonitoredAccounts(ctx context.Context, servers []MonitoredServer, wait 
 		})
 	}
 	asks.Wait()
-	for _, name := range slices.Compact(slices.Sorted(slices.Values(slices.Concat(peers...)))) {
-		if !slices.ContainsFunc(servers, func(server MonitoredServer) bool { return server.Name == name }) {
-			errs = append(errs, fmt.Errorf("%w: %q is no declared server", ErrPartial, name))
+	for _, found := range slices.Compact(slices.SortedFunc(slices.Values(slices.Concat(peers...)), peer.compare)) {
+		i := slices.IndexFunc(servers, func(server MonitoredServer) bool { return server.Name == found.Name })
+		if i < 0 {
+			errs = append(errs, fmt.Errorf("%w: %q is no declared server", ErrPartial, found.Name))
+		} else if id := read[i].After.ID; id != "" && id == read[i].Before.ID && id != found.ID {
+			errs = append(errs, fmt.Errorf("%w: another server than the one that answered as %q runs under that name", ErrPartial, found.Name))
 		}
 	}
 	if err := refusalOf(errs); err != nil {
@@ -145,15 +150,22 @@ func (m monitor) details(ctx context.Context) (map[string]json.RawMessage, error
 	return details, nil
 }
 
-func (m monitor) peers(ctx context.Context) ([]string, error) {
+type peer struct {
+	Name string `json:"remote_name"`
+	ID   string `json:"remote_id"`
+}
+
+func (p peer) compare(other peer) int {
+	return cmp.Or(cmp.Compare(p.Name, other.Name), cmp.Compare(p.ID, other.ID))
+}
+
+func (m monitor) peers(ctx context.Context) ([]peer, error) {
 	raw, err := m.get(ctx, "/routez", nil)
 	if err != nil {
 		return nil, err
 	}
 	var answer struct {
-		Routes []struct {
-			Name string `json:"remote_name"`
-		} `json:"routes"`
+		Routes []peer `json:"routes"`
 	}
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		return nil, fmt.Errorf("natscensus: %q's /routez: %w", m.Name, err)
@@ -161,11 +173,7 @@ func (m monitor) peers(ctx context.Context) ([]string, error) {
 	if answer.Routes == nil {
 		return nil, fmt.Errorf("%w: %q's /routez lists no routes", ErrPartial, m.Name)
 	}
-	names := make([]string, len(answer.Routes))
-	for i, route := range answer.Routes {
-		names[i] = route.Name
-	}
-	return names, nil
+	return answer.Routes, nil
 }
 
 func (m monitor) get(ctx context.Context, path string, query url.Values) ([]byte, error) {

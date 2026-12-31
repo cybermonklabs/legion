@@ -76,6 +76,16 @@ type ConfigMap struct {
 	Data    map[string]string
 }
 
+var proofKeys = []string{LayoutKey, ApartKey}
+
+// HoldsProof is whether LayoutKey or ApartKey stands in c.
+func (c ConfigMap) HoldsProof() bool {
+	return slices.ContainsFunc(proofKeys, func(key string) bool {
+		_, stands := c.Data[key]
+		return stands
+	})
+}
+
 const defaultPause = time.Second
 
 var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -198,14 +208,10 @@ func Withdraw(ctx context.Context, proofs Proofs) error {
 	if err != nil {
 		return fmt.Errorf("natsproof: withdraw the proofs: read %s: %w", ProofsConfigMap, err)
 	}
-	touched := slices.ContainsFunc([]string{LayoutKey, ApartKey, LayoutRunKey}, func(key string) bool {
-		_, stands := object.Data[key]
-		return stands
-	})
-	if !touched {
+	if _, began := object.Data[LayoutRunKey]; !began && !object.HoldsProof() {
 		return nil
 	}
-	if _, err := takeOut(ctx, proofs, object, LayoutKey, ApartKey); err != nil {
+	if _, err := takeOut(ctx, proofs, object, proofKeys...); err != nil {
 		return fmt.Errorf("natsproof: withdraw the proofs from %s: %w", ProofsConfigMap, err)
 	}
 	return nil
