@@ -34,9 +34,9 @@ Test prompt, skill and task-agent behavior, not their wording.
 - A control pull request is not meant to merge. When opening it, state its purpose after `Control:` in the body.
 
 - **CI lanes:** A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
-  See `docs/testing/running-tests-with-bazel.md` for selection and exclusions. The `private-names` job runs in a separate workflow.
+  See `docs/testing/running-tests-with-bazel.md` for selection and exclusions.
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
-  - For a `before_merge` `ci_check` in the issue's Verification document, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`), `private-names` and `ci-ok`.
+  - For a `before_merge` `ci_check` in the issue's Verification document, name a job that runs on that pull request. Exclude test jobs and legs (for example, `test-arm64 (3)`) and `ci-ok`.
   - If Verification needs a test result, use the Envoy CI exception above when it applies. Otherwise run `bazel test` on the test's label at the head. If the pod cannot run it, use `"$LEGION_REMOTE_TEST"` as described above.
 
 - **Architecture records:** purpose, boundaries and what crosses them, invariants and the decisions behind them, and how to build and run the component.
@@ -51,12 +51,14 @@ Test prompt, skill and task-agent behavior, not their wording.
 
   ```bash
   git fetch origin
-  landed=$(git commit-tree "$(git merge-tree --write-tree origin/main <first>)" -p origin/main -m first)
-  git merge-tree --write-tree "$landed" <second>
+  tree=$(git merge-tree --write-tree origin/main <first>) &&
+    landed=$(git commit-tree "$tree" -p origin/main -m first) &&
+    git merge-tree --write-tree "$landed" <second>
   ```
 
-  They conflict in that order when the last command exits 1, and it names the files.
-  When `git commit-tree` fails, `<first>` conflicts with `main` itself: solve that before you compare.
+  They conflict in that order when this exits 1 and names the files.
+  When it exits 1 and prints nothing, `<first>` conflicts with `main` itself, and `echo "$tree"` names the files: solve that before you compare.
+  When it prints an error, such as an unknown commit, it says nothing about a conflict.
   Run both orders, and answer from these results alone.
   A merge of one head into the other, or onto a commit that also has the first head as a parent, uses another merge base: it can name conflicts that never come, and miss conflicts that do.
 

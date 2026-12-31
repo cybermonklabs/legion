@@ -33,28 +33,12 @@ import {
   session,
 } from "./keyboard-inbox";
 import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
-import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
-
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/ec072540-1f4a-42b0-82cd-9c17785b1d8c",
-    row: "j from inside the reading pane leaves the focus on a row, not on the body",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/67c516e7-365e-4b68-80c7-9dfa30c949b7",
-    row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
-  }
-);
 
 const test = stubbed(async () => {
   await seedInbox();
   return { rows: 3 };
 });
-
-test.use({ abortsUnanswered });
 
 const twinsTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -128,14 +112,14 @@ test.describe("inbox selection", () => {
     const first = await askIdOf(page, 0);
     const second = await askIdOf(page, 1);
 
-    await page.route(`**/api/v1/me/asks/${first}/snooze`, (route) =>
+    await page.route(`**/api/v2/me/marks/ask/${first}`, (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
         contentType: "application/json",
         status: 400,
       })
     );
-    await page.route(`**/api/v1/me/asks/${second}/snooze`, (route) =>
+    await page.route(`**/api/v2/me/marks/ask/${second}`, (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "UNAUTHENTICATED", error: "sign in again" }),
         contentType: "application/json",
@@ -282,7 +266,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("1 selected");
 
       let wrote = false;
-      await page.route(`**/api/v1/me/asks/${scene.hiddenAskId}/snooze`, (route) => {
+      await page.route("**/api/v2/me/marks/ask/*", (route) => {
         wrote = true;
         return route.fallback();
       });
@@ -330,7 +314,7 @@ test.describe("inbox selection", () => {
 
   test("Escape dismisses a refusal the reader has already unticked", async ({ page, scene }) => {
     await openInbox(page, scene.rows);
-    await page.route("**/api/v1/me/asks/*/snooze", (route) =>
+    await page.route("**/api/v2/me/marks/ask/*", (route) =>
       route.fulfill({
         body: JSON.stringify({ code: "INVALID_SNOOZE", error: "snoozed_until must be a moment" }),
         contentType: "application/json",
@@ -402,7 +386,10 @@ paneTest(
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
 
     const scroller = paneScroller(page);
-    await expect(scroller.getByTestId(`ask-${scene.cardAskId}`)).toContainText(RETRY_QUESTION);
+    const card = inboxPane(page).getByTestId(`ask-${scene.cardAskId}`);
+    await expect(scroller).toHaveCount(1);
+    await expect(card.getByTestId("inbox-pane-scroller")).toHaveCount(1);
+    await expect(scroller.locator("[data-ask-question]")).toContainText(RETRY_QUESTION);
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await expect(inboxPane(page).getByRole("region", { name: "Question body" })).toBeFocused();

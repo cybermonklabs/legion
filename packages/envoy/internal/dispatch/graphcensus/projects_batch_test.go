@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -127,6 +128,7 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedIdentityIssue(t, database, created, alice)
 	insertIdentityDocument(t, database, "alice", created)
+	facts.LetRowsDiffer(t, database.Pool)
 	var bad, badRef string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (session_id, slug, name, kind, created_by, created_at)
@@ -147,6 +149,9 @@ func TestTheBackfillSkipsARowBetweenARefusedPartyAndWritesTheRest(t *testing.T) 
 	}
 	if done := reportedKind(t, report, graphstore.KindArtifact); done.Skipped != 1 || done.Nodes != 1 {
 		t.Errorf("the backfill reports %+v for documents, want one node written and one row skipped", done)
+	}
+	if done := reportedKind(t, report, graphstore.KindComment); done.Skipped != 1 || done.Nodes != 0 || done.Remaining != 1 {
+		t.Errorf("the backfill reports %+v for comments, want the one on the skipped file skipped with it", done)
 	}
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || !held || node.State != graphstore.StateLive {
 		t.Errorf("the issue's document's node is %+v (held %t, %v), want live: one bad row stops nothing else", node, held, err)

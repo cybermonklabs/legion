@@ -102,7 +102,7 @@ func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, 
 	header.Set(directSendAttemptHeader, strconv.Itoa(send.Attempt))
 	header.Set(directSendMessageHeader, send.MessageID)
 	header.Set(directSendEventHeader, item.EventID)
-	if err := c.sessionCopyTooLarge(item, withMsgID(header, msgID)); err != nil {
+	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
 		return StoredAck{}, err
 	}
 	return c.publishAckOnAs(ctx, subject, item, true, header, msgID)
@@ -164,7 +164,7 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 	}
 	writeCtx, cancel := clock.WithShownTimeout(c.ownClock(), ctx, 250*time.Millisecond)
 	header := expectLastSubjectSequence(0)
-	header.Set(nats.MsgIdHdr, subject)
+	header.Set(nats.MsgIdHdr, string(c.storageID("direct-record", subject)))
 	ack, err := c.publishStoredRaw(writeCtx, subject, data, header)
 	cancel()
 	if err == nil && !ack.Duplicate {
@@ -186,13 +186,13 @@ func writeDirectSendRecord[T comparable](ctx context.Context, c *Client, subject
 func readDirectSendRecord[T any](ctx context.Context, read func(context.Context, string) (StoredMessage, error), subject string) (T, bool, error) {
 	var value T
 	stored, err := read(ctx, subject)
-	if errors.Is(err, nats.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		return value, false, nil
 	}
 	if err != nil {
 		return value, false, err
 	}
-	if stored.Subject != subject || stored.MsgID != subject || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
+	if stored.Subject != subject || (stored.MsgID != subject && !KeyedMessageID(stored.MsgID)) || stored.serverWritten || stored.Sequence == 0 || json.Unmarshal(stored.Data, &value) != nil {
 		return value, false, fmt.Errorf("invalid direct Send record")
 	}
 	return value, true, nil

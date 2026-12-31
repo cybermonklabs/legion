@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -236,6 +237,7 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 			tie(graphstore.KindComment, id, graphstore.TupleDeliveredTo, graphstore.KindSession, "ses_of_"+login)
 		}
 	}
+	facts.LetRowsDiffer(t, rig.Database.Pool)
 	if held, err := rig.Database.Pool.Exec(t.Context(), `
 		update graph_nodes set made_by = '{"kind":"user","id":"alice"}' where kind = 'comment' and id = $1`, ids[1]); err != nil || held.RowsAffected() != 1 {
 		t.Fatalf("name another maker on the node of comment %s: %v, %v", ids[1], held, err)
@@ -389,16 +391,16 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 				return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, input, "", ""), login))
 			}
 			before := len(stand.Requests())
-			response := as(http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
+			response := as(http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}})
 			apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
 			id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
 			testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
-				read := as(http.MethodGet, "/api/v1/definitions/"+id, nil)
+				read := as(http.MethodGet, "/api/v2/definitions/"+id, nil)
 				apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
 				defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
 				return defined, defined.State != core.DefinitionDefiningForTest
 			})
-			rewrite := as(http.MethodPost, "/api/v1/asks/"+ask+"/rewrites", nil)
+			rewrite := as(http.MethodPost, "/api/v2/asks/"+ask+"/rewrites", nil)
 			apitest.RequireTaken(t, "rewrite the ask", rewrite, http.StatusAccepted)
 			apitest.WaitAskRewrite(t, rig.Database, ask, "rewritten")
 			calls := stand.Requests()[before:]
@@ -447,13 +449,13 @@ func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
 	token := apitest.MintListingToken(t, rig.Handler, apitest.AccessFull, "a token for one project", []string{apitest.PrivateTestProject})
 	finished := func(id string) core.DefinitionReadForTest {
 		return testwait.Until(t, "the definition to finish", func() (core.DefinitionReadForTest, bool) {
-			read := apitest.TokenRequest(t, rig.Handler, http.MethodGet, "/api/v1/definitions/"+id, nil, token, "")
+			read := apitest.TokenRequest(t, rig.Handler, http.MethodGet, "/api/v2/definitions/"+id, nil, token, "")
 			apitest.RequireTaken(t, "read the definition", read, http.StatusOK)
 			defined := apitest.DecodeBody[core.DefinitionReadForTest](t, read)
 			return defined, defined.State != core.DefinitionDefiningForTest
 		})
 	}
-	response := apitest.TokenRequest(t, rig.Handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}}, token, "")
+	response := apitest.TokenRequest(t, rig.Handler, http.MethodPost, "/api/v2/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}}, token, "")
 	apitest.RequireTaken(t, "define the ask's words", response, http.StatusCreated)
 	id := apitest.DecodeBody[core.DefinitionReadForTest](t, response).ID
 	finished(id)
