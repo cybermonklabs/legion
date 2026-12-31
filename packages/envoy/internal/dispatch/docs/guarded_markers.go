@@ -224,7 +224,9 @@ func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, upda
 		return 0, nil, err
 	}
 	var cut [][2]uint64
-	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{{Update: update, guarded: ranges, refusedCut: &cut}}, false)
+	guarded := unplacedUpdate(ctx, update)
+	guarded.guarded, guarded.refusedCut = ranges, &cut
+	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{guarded}, false)
 	return version, cut, err
 }
 

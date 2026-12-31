@@ -181,7 +181,7 @@ func (s *Server) CreateStoredMessage(
 			return message, plan.advice, nil
 		}
 		s.AwaitRelayOutcome(ctx, write, plan.intents, func(ctx context.Context) (bool, error) {
-			settled, err := LoadShownMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
+			settled, err := LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, plan.attempt.Attempt)
 			if err != nil {
 				return false, err
 			}

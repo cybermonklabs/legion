@@ -89,7 +89,7 @@ function outcomeOf(
     return names(details.added, topics) || names(details.already, topics) ? "followed" : "failed";
   }
   if (!names(details.removed, topics)) return "failed";
-  return details.registrationError === undefined ? "removed" : "owed";
+  return details.registration_error === undefined ? "removed" : "owed";
 }
 
 function openRun(run: number): ExploreRun {

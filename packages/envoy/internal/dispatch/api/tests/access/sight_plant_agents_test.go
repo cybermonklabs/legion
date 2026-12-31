@@ -33,27 +33,23 @@ const (
 	sightAskedSigns      = "session-that-the-outsider-asked-and-that-signs"
 )
 
-func (p sightPlanter) plantMembersAgents() {
+func (p sightPlanter) plantAgents() {
 	p.t.Helper()
-	for _, agent := range []struct {
-		session, project string
-		into             *testserver.TourCaller
-	}{
-		{testserver.SightHiddenAgentSession, apitest.SightHidden, &p.f.HiddenAgent},
-		{testserver.SightSeenAgentSession, apitest.SightSeen, &p.f.SeenAgent},
-	} {
-		*agent.into = sightAgentOf(p.t, p.tour, agent.session, apitest.SightControl, agent.project)
-	}
-	session := testserver.SightHiddenAgentSession
+	p.f.HiddenAgent = sightAgentOf(p.t, p.tour, testserver.SightHiddenAgentSession, apitest.SightControl, apitest.SightHidden)
+	p.f.SeenAgent = sightAgentOf(p.t, p.tour, testserver.SightSeenAgentSession, apitest.SightControl, apitest.SightSeen)
 	p.tour.Listener.Mu.Lock()
 	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-		"session_id": session, "title": testserver.SightHiddenAgentTitle, "dir": "/w/hidden", "machine_id": "m3", "roles": []string{},
+		"session_id": testserver.SightHiddenAgentSession, "title": testserver.SightHiddenAgentTitle, "dir": "/w/hidden", "machine_id": "m3", "roles": []string{},
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()
 	p.f.Plant("planted90sessiontitle", "the title of the session of the member's agent in HIDDEN", "the listener's session list")
-	p.keep("session", session)
+	p.keep("session", testserver.SightHiddenAgentSession)
+}
 
+func (p sightPlanter) plantMembersAgents() {
+	p.t.Helper()
+	session := testserver.SightHiddenAgentSession
 	issue := p.inHidden("planted90issue", "the hidden issue the member's agent works on", map[string]any{})
 	if issue.Key != "" {
 		p.plantAgentsWork(session, issue)
@@ -343,7 +339,7 @@ func (p sightPlanter) plantCommandBar(issue sightSeeded) {
 		"words": "What stands there?" + p.f.Plant("planted92request", "the words of the member's question to the command bar", "going_runs")}), http.StatusCreated, "planted92request")
 	if asked {
 		p.keep("run", request.ID)
-		testserver.AwaitBackgroundWrites(p.t, p.tour.Served)
+		p.delivered()
 		p.say("going_events", "request_id", request.ID, "planted92answer", "a word of the answer to that question")
 		p.call("GET /api/v2/going-requests/{id}/stream", "/api/v2/going-requests/"+request.ID+"/stream", nil)
 		p.call("GET /api/v2/going-runs/{id}", "/api/v2/going-runs/"+request.ID, nil)

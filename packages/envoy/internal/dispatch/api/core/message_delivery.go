@@ -147,8 +147,8 @@ func sightOfAttempt(ctx context.Context, q Queryer, messageID string, attempt in
 	return sight, err
 }
 
-// LoadShownMessageDeliveryAttempt is LoadMessageDeliveryAttempt for an answer to the caller (attemptSight).
-func LoadShownMessageDeliveryAttempt(ctx context.Context, q Queryer, messageID string, attempt int) (model.MessageDelivery, error) {
+// LoadReadersAttempt is LoadMessageDeliveryAttempt for an answer to the caller (attemptSight).
+func LoadReadersAttempt(ctx context.Context, q Queryer, messageID string, attempt int) (model.MessageDelivery, error) {
 	read, err := LoadMessageDeliveryAttempt(ctx, q, messageID, attempt)
 	if err != nil {
 		return model.MessageDelivery{}, err
@@ -214,7 +214,7 @@ func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) ([]byte, 
 	if !sight.withheld {
 		return sight.kept(stored)
 	}
-	first, err := LoadShownMessageDeliveryAttempt(ctx, q, attempt.MessageID, 1)
+	first, err := LoadReadersAttempt(ctx, q, attempt.MessageID, 1)
 	if err != nil {
 		return nil, err
 	}

@@ -68,11 +68,9 @@ type taskIssueQueue struct {
 	retryReads        map[string]int64
 	// bootPass is the boot whose first roster pass still owes its durable mark, and pass counts the
 	// reconciles that pass offers while it reads the roster.
-	bootPass     int64
-	pass         *rosterPass
-	retryReplays []listedReplay
-	// retryAdmissions are the issues whose admission the issue reconcile decides again once the paced
-	// retry is due (deferAdmissionRead).
+	bootPass        int64
+	pass            *rosterPass
+	retryReplays    []listedReplay
 	retryAdmissions map[string]bool
 
 	// The notice composition offers delivery only while this exact parent task owns the remedy.
@@ -324,7 +322,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		if hint.Revision > 0 && hint.Revision <= snapshot.Revision {
 			before = hint.Revision - 1
 		}
-		var scan missedStopScan
+		scan := missedStopScan{parentNotice: hint}
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
 				return err
@@ -383,8 +381,18 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 			}
 		}
 		if hint.ParentChanged {
-			if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
-				return err
+			parentChanged := scan.parentChanged
+			if !parentChanged {
+				change, _, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+				if err != nil {
+					return err
+				}
+				parentChanged = change.ParentChanged
+			}
+			if parentChanged {
+				if err := q.wakeQueuedRootsAfterParentChange(ctx, hint.Issue); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -534,7 +542,7 @@ func (q *taskIssueQueue) ownStopAfterTodo(ctx context.Context, key string, todo,
 	if err != nil || current == nil || current.StoppedBy != key || !claim.IsTreeRoot(current.Key, current.Tree) {
 		return 0, err
 	}
-	later, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, key, todo, through)
+	later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, key, todo, through, intake.IssueHint{})
 	if err != nil {
 		return 0, fmt.Errorf("read the event log of %s after its todo at %d for a stop that holds it again: %w", key, todo, err)
 	}
@@ -1152,10 +1160,7 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	if err != nil || issue == nil || issue.VerifiedClosedRoot() || !issue.TaskRootNeedsHistory(through) {
 		return nil, err
 	}
-	closed, err := intake.ReadUnobservedTaskClose(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
-	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
-		return nil, nil
-	}
+	closed, err := intake.ReadUnobservedTaskCloseBeforeStop(ctx, q.work.dispatch.EventsPage, issue.Key, issue.LastDispatchSeq, through)
 	if err != nil {
 		return nil, err
 	}
@@ -1168,9 +1173,6 @@ func (q *taskIssueQueue) recoverVerifiedCloseBeforeTaskStop(ctx context.Context,
 	}
 	fact := closed.Fact.(intake.DispatchIssue)
 	recovered, err := intake.ReadTaskReopenProgress(ctx, q.work.dispatch.EventsPage, issue.Key, fact.Seq, through, *fact.VerifiedCloseAt)
-	if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
-		return nil, nil
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -1206,9 +1208,11 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 }
 
 type missedStopScan struct {
-	through int64
-	took    bool
-	stopped bool
+	through       int64
+	took          bool
+	stopped       bool
+	parentNotice  intake.IssueHint
+	parentChanged bool
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
@@ -1219,10 +1223,11 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through)
+	missed, parentChanged, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through, scan.parentNotice)
 	if err != nil {
 		return err
 	}
+	scan.parentChanged = scan.parentChanged || parentChanged
 	scan.through = through
 	held, took := local.StoppedBy != "", scan.took
 	defer func() { scan.took = took }()
@@ -2224,10 +2229,6 @@ func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.Is
 	wake(q.work.issueReconcileWake)
 }
 
-// deferAdmissionRead owes the issue reconcile of issue (reconcileIssues), which reads its row and
-// decides its admission again, once the paced retry is due. It is for a listing that could not read
-// what admission needs: a snapshot reload does not decide admission for an issue whose stop is
-// recorded (applyTaskSnapshot).
 func (q *taskIssueQueue) deferAdmissionRead(issue string) {
 	q.mu.Lock()
 	if q.retryAdmissions == nil {

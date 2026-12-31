@@ -225,10 +225,16 @@ type roomCursor struct {
 	replaced, closeTaken bool
 	refusalDropped       atomic.Bool
 	deletes              int64
+	othersTaken          atomic.Int64
+	othersMeasured       atomic.Int64
 }
 
 func (cursor *roomCursor) outlivedDelete(deletes int64) bool {
 	return cursor != nil && cursor.deletes < deletes
+}
+
+func (cursor *roomCursor) tookOthersAfter(version int64) bool {
+	return cursor.othersTaken.Load() > version
 }
 
 func (cursor *roomCursor) dropRefused() {

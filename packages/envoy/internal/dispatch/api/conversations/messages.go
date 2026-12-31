@@ -147,7 +147,7 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	seen, err := s.seesAgent(r.Context(), session)
+	seen, err := s.SeesAgent(r.Context(), session)
 	if err == nil && messageInput.InReplyTo != nil {
 		err = s.requireReadReplyParent(r.Context(), *messageInput.InReplyTo)
 	}
@@ -171,11 +171,6 @@ func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		core.WithholdWriteRecipients(r.Context())
 	}
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
-}
-
-func (s *Server) seesAgent(ctx context.Context, session string) (bool, error) {
-	visibility, err := s.AgentRosterVisibility(ctx, []string{session}, false)
-	return visibility.Seen[session], err
 }
 
 func (s *Server) requireReadReplyParent(ctx context.Context, id string) error {
@@ -433,7 +428,7 @@ func (s *Server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			return messageRead{}, false
 		}
 	} else if session != "" {
-		if err := s.ReadThroughSession(r, session); err != nil {
+		if err := s.ReadThroughSession(r, session, nil); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return messageRead{}, false
 		}
@@ -577,7 +572,12 @@ func (s *Server) issueRootMessages(ctx context.Context, key string) ([]model.Mes
 	return roots, rows.Err()
 }
 
-func agentConversationRoots(readable, activity, viewer string) string {
+func agentConversationRoots(readable, viewer string) string {
+	written, read := "", ""
+	if viewer != "" {
+		written, read = ", reply.issue_key, reply.author", `
+			where reply.issue_key is not null or `+inboxsql.ReplyRead("reply", "$3::text", viewer)
+	}
 	return `
 		with recursive` + core.UnreadDirectRepliesCTE(viewer) + `,
 		-- Two indexed branches rather than one scan with an OR across two tables: the roots
@@ -603,13 +603,15 @@ func agentConversationRoots(readable, activity, viewer string) string {
 		-- a million units over jit_above_cost: on production's own data the read spent 780 ms
 		-- compiling and 3 ms running (LEGION-301).
 		descendants as (
-			select candidates.id as root_id, reply.id, reply.created_at
+			select candidates.id as root_id, reply.id, reply.created_at` + written + `
 			from messages reply join candidates on reply.in_reply_to = candidates.id
 			union all
-			select descendants.root_id, reply.id, reply.created_at
+			select descendants.root_id, reply.id, reply.created_at` + written + `
 			from messages reply join descendants on reply.in_reply_to = descendants.id
 		),
-		` + activity + `,
+		activity as (
+			select root_id, max(created_at) as latest from descendants reply` + read + ` group by root_id
+		),
 		roots as (
 			select c.id::text as id, c.issue_key, c.author, c.body, c.target,
 			       c.in_reply_to::text as in_reply_to, c.broadcast_id, c.created_at, c.replies_to_block,
@@ -624,28 +626,8 @@ func agentConversationRoots(readable, activity, viewer string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), `activity as (
-			select root_id, max(created_at) as latest from descendants group by root_id
-		)`, "")
-	seenConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), `newest_reply as materialized (
-			select distinct on (root_id) root_id, id, created_at from descendants order by root_id, created_at desc
-		),
-		-- The order of the conversations follows the answers that the reader may read. Most newest answers are readable, so the
-		-- others of a conversation are asked only where its newest one is not.
-		judged as materialized (
-			select newest_reply.root_id, newest_reply.created_at, `+seenConversationReply+` as readable
-			from newest_reply join messages reply on reply.id = newest_reply.id
-		),
-		activity as (
-			select root_id, created_at as latest from judged where readable
-			union all
-			select descendants.root_id, max(descendants.created_at)
-			from judged join descendants on descendants.root_id = judged.root_id join messages reply on reply.id = descendants.id
-			where not judged.readable and `+seenConversationReply+`
-			group by descendants.root_id
-		)`, "$4")
-
-	seenConversationReply = `(reply.issue_key is not null or ` + inboxsql.ReplyRead("reply", "$3::text", "$4") + `)`
+	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"), "")
+	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"), "$4")
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)

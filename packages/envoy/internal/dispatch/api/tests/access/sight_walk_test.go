@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -97,10 +98,12 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/server-processes":                             "the processes that serve Dispatch, no project's row",
 	"GET /api/v2/settings/credential-broker":                   "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
-	"GET /api/v2/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
-		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
+	"GET /api/v2/settings/delivery": "the delivery settings, whose last error can name an issue and whose last writer can be an agent, both of which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/settings/text-model": "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/signins":             "the caller's own sign-ins and devices, no project's row",
 	"GET /api/v2/source-maps/{file}":  "a source map of the page that the server hands out, no project's row",
@@ -108,7 +111,7 @@ var sightBlindExempt = map[string]string{
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
 	t.Helper()
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "EMPTY", "name": "Empty"}); created.Code != http.StatusCreated {
 		t.Fatalf("create EMPTY: %d %s", created.Code, created.Body.String())
 	}
 	empty := apitest.ProjectFixture{Key: "EMPTY", Ask: uuid.NewString(), Comment: uuid.NewString(), Message: uuid.NewString(), Result: uuid.NewString()}
@@ -206,8 +209,10 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 // The route list deals the rows to sightWalkParts parts, the longest by a table. All writes of one
 // route run in one part, and so do the reads of the caller's own rows and the writes that make
 // them, so that the part knows whether a known leak is gone; the searches have a part of their own,
-// and the parts with many writes take fewer rows (sightTurns). Reads go out three at a time: the
-// database gives the server four connections, and a handler that holds one may wait for a second.
+// and the parts with many writes take fewer rows (sightTurns). Every part seeds all the data, since a
+// hidden word may show in any row, and seeds side by side what needs no order (plantSight). Reads go
+// out six at a time, far fewer than the connections that the database gives the server, since a
+// handler that holds one may wait for a second.
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1(t *testing.T) { holdSightWalkPart(t) }
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart2(t *testing.T) { holdSightWalkPart(t) }
@@ -232,8 +237,6 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart11(t *testing.T) { hold
 
 func TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart12(t *testing.T) { holdSightWalkPart(t) }
 
-// sightWalkTests is the sight walk's parts in their order, which testPartOf holds to
-// sightWalkParts.
 func sightWalkTests() []func(*testing.T) {
 	return []func(*testing.T){
 		TestTheMountedServerHoldsAHiddenViewerOnEveryRowPart1,
@@ -251,52 +254,26 @@ func sightWalkTests() []func(*testing.T) {
 	}
 }
 
-// sightWorkflowRow is the row whose answer to the control viewer must name HIDDEN's seeded task
-// and attempt.
 const sightWorkflowRow = "GET /api/v2/issues/{key}/workflow"
 
-// sightRunReportRow reports whether route is one of the run report GET rows that
-// WitnessRunReportRead reads as HIDDEN's proven worker and the proven outsider: the launch, the
-// standing report and the exact receipt.
 func sightRunReportRow(route core.ApiRouteForTest) bool {
 	const run = "/api/v2/issues/{key}/runs/{run}"
 	return route.Method == http.MethodGet && slices.Contains([]string{run + "/launches/{number}", run + "/report", run + "/reports/{receipt}"}, route.Pattern)
 }
 
-// holdSightWalkPart takes its part's place from the running test's name among the parts
-// (sightWalkTests, testPartOf), seeds the walk's tour, server, database and fixture, deals every
-// row its server lists to the parts (sightWalkDeal), walks the rows dealt to its part in the order
-// the server lists them, and holds them to the deal: the server lists every row it mounts, the deal
-// deals each row to exactly one part and leaves no part empty (dealProblems), a row that has a part
-// of its own is in it, and each part holds its rows in the server's order and both versions of a
-// row (sightDealShape), each report row is a listed row, the server lists the three run report GET
-// rows and the workflow row, and the part walks or leaves out as a test hook every row dealt to it,
-// walks each report row dealt to it, witnesses each run report GET row dealt to it and reads
-// HIDDEN's workflow where that row is dealt to it.
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
-	part := testPartOf(t, sightWalkParts, sightWalkTests())
+	part, began := testPartOf(t, sightWalkParts, sightWalkTests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	planSightOnce(t, tour)
 	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, wrote: map[string]string{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
-	var seenChild, reportIssue, hiddenResult string
-	var seenHub apitest.ProjectFixture
-	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
-		seenHub, w.routed = plantSight(t, tour, f)
-		seedHiddenReads(t, tour, f)
-		seenChild = apitest.CreatedIssue(t, "file SEEN's child of HIDDEN's issue", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": apitest.SightSeen, "title": "Cross-project child", "parent": f.Hidden.Issue, "force": true})).Key
-		reportIssue = apitest.CreatedIssue(t, "file HIDDEN's issue for the report walk", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": apitest.SightHidden, "title": "Private report for the sight walk", "force": true})).Key
-		apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+f.Seen.Issue, "verification.md", apitest.TwoChecks)
-		seenCheck := "dispatch://" + f.Seen.Issue + "/artifact/verification-md#b-k1"
-		seenResult := apitest.RecordBranchResultAsPerson(t, f.Rig.Handler, f.Seen.Issue, apitest.SightControl, apitest.ResultBody(seenCheck, "pass", apitest.HeadCommit, nil))
-		hiddenResult = apitest.RecordBranchResultAsPerson(t, f.Rig.Handler, f.HiddenChild, apitest.SightControl, apitest.ResultBody(seenCheck, "pass", apitest.HeadCommit, nil)).ID
-		apitest.SeedExec(t, f.Rig.Database, "let SEEN's result replace HIDDEN's", hiddenSupersession, seenResult.ID, hiddenResult)
-		f.WalkMarkers = append(f.WalkMarkers, hiddenResult)
-	})
+	var seeds sightSeeds
+	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
+	seenChild, seenHub := seeds.seenChild, seeds.hub
+	w.routed = seeds.routed
 	const privateReportText = "private-report-body-for-the-sight-walk"
-	privateReport := testserver.SeedStepReportRead(t, f.Rig, reportIssue, apitest.SightControl, `{"summary":"`+privateReportText+`"}`)
+	privateReport := testserver.SeedStepReportRead(t, f.Rig, seeds.reportIssue, apitest.SightControl, `{"summary":"`+privateReportText+`"}`)
 	if _, err := legion.RaiseFence(t.Context(), tour.Database.Pool, apitest.SightHidden, 1, apitest.SightHiddenSession, legion.RaiseHooks{}); err != nil {
 		t.Fatalf("raise HIDDEN's fence to 1: %v", err)
 	}
@@ -304,12 +281,12 @@ func holdSightWalkPart(t *testing.T) {
 	otherWorker := testserver.NewReportReadWorker(t, f.Rig, apitest.SightSeen, apitest.SightOutsider)
 	reportMarkers := []string{apitest.SightHidden, privateReport.ID, privateReport.Run, privateReport.HandoffID, privateReport.Session, privateReport.Summary, privateReportText}
 	f.WalkMarkers = append(f.WalkMarkers, privateReport.ID, privateReport.HandoffID, privateReportText)
-	f.Empty = seedEmptyProject(t, f.Rig)
 	if searched := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/search-results?q=Hidden+work", nil, apitest.SightControl); searched.Code != http.StatusOK {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", apitest.SightControl, searched.Code, searched.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
 	embedSightMeaning(t, tour)
+	t.Logf("part %d of %d seeded in %.1f s, its server's start included", part+1, sightWalkParts, time.Since(began).Seconds())
 	if w.routed.visible.Key == "" || w.routed.above.Key == "" || w.routed.below.Key == "" || w.routed.waiting.Key == "" {
 		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)
 	}
@@ -327,7 +304,6 @@ func holdSightWalkPart(t *testing.T) {
 	}
 	mine := map[string]bool{}
 	w.mine = mine
-	// No part is dealt a composed route that the server's list lacks, so every part counts it as missed.
 	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool {
 		name := apptest.RouteName(route)
 		return (mine[name] || !slices.Contains(names, name)) &&

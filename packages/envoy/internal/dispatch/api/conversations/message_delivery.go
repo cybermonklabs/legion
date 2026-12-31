@@ -94,13 +94,13 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 	if withheld {
 		core.WithholdWriteRecipients(r.Context())
 		awaited = nil
-		if attempt, err = core.LoadShownMessageDeliveryAttempt(r.Context(), s.Deps.Store.Pool, message.ID, 1); err != nil {
+		if attempt, err = core.LoadReadersAttempt(r.Context(), s.Deps.Store.Pool, message.ID, 1); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 	}
 	s.AwaitRelayOutcome(r.Context(), committed.write, awaited, func(ctx context.Context) (bool, error) {
-		settled, err := core.LoadShownMessageDeliveryAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
+		settled, err := core.LoadReadersAttempt(ctx, s.Deps.Store.Pool, message.ID, attempt.Attempt)
 		if err != nil {
 			return false, err
 		}
@@ -926,7 +926,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			status = http.StatusCreated
 		}
 	case input.Error != nil && attempt.State == "failed":
-		failed, err := core.LoadShownMessageDeliveryAttempt(r.Context(), tx, message.ID, input.Attempt)
+		failed, err := core.LoadReadersAttempt(r.Context(), tx, message.ID, input.Attempt)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -1053,7 +1053,7 @@ const DeliveryAttemptSelect = `select ` + core.MessageDeliveryColumns + ` from m
 var errAttemptMissing = core.Errorf(apicode.MessageNotFound, "message delivery not found")
 
 func showsAttempt(ctx context.Context, q core.Queryer, messageID string, attempt int) (bool, error) {
-	_, err := core.LoadShownMessageDeliveryAttempt(ctx, q, messageID, attempt)
+	_, err := core.LoadReadersAttempt(ctx, q, messageID, attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

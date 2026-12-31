@@ -27,7 +27,7 @@ func seedProjectWith(t *testing.T, rig *BrokerTokenRig, key, name string, plant 
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", key, created.Code, created.Body.String())
 	}
-	issue := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": key, "title": name + " work" + plant("planted20title", "the title of an issue, the parent of a visible one and the blocker of another", "HIDDEN's first issue"),
 		"spec": "# Spec\n\nA passage." + plant("planted21spec", "the text of a spec", "HIDDEN's first issue, spec"),
 	})
