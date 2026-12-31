@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const personWaitPrefix = "person/"
@@ -160,7 +159,7 @@ func (r *outbox) personWaitDue(ctx context.Context, issue string, due record.Wai
 			continue
 		}
 		if p.source == 0 {
-			return wait.Until(*p.Deadline, "the person wait deadline has not arrived")
+			return nil
 		}
 		if r.readAffectedIssue == nil {
 			return fmt.Errorf("cannot reconcile the person wait %s of %s", due.ID, issue)
