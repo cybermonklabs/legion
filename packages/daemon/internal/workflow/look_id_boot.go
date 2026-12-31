@@ -70,6 +70,7 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 			return 0, 0, err
 		}
 		start.LookReissue = true
+		start.LookID += "-control" // control: the queued start names another look id than the check's
 		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 			return 0, 0, err
 		}
