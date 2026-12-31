@@ -150,9 +150,9 @@ func (kv KeyValue) askLeader(ctx context.Context, call, key string, ask, answer 
 }
 
 // DeleteThrough deletes the values of key up to a revision, in one step at the leader and without a marker.
-// It says whether key has none then: a newer value stays. It needs the right to ask STREAM.PURGE of the
-// stream, beside those of LastGood.
-func (kv KeyValue) DeleteThrough(ctx context.Context, key string, revision uint64) (gone bool, err error) {
+// It says whether this call deleted the last one: a newer value stays, and somebody else can have been faster. It
+// needs the right to ask STREAM.PURGE of the stream, beside those of LastGood.
+func (kv KeyValue) DeleteThrough(ctx context.Context, key string, revision uint64) (bool, error) {
 	if err := kv.deleteCheck(key); err != nil {
 		return false, err
 	}
@@ -163,7 +163,10 @@ func (kv KeyValue) DeleteThrough(ctx context.Context, key string, revision uint6
 		Subject string `json:"filter"`
 		Below   uint64 `json:"seq"`
 	}{subjectsPrefix(kv.Bucket()) + key, revision + 1}
-	if err := kv.askLeader(ctx, "STREAM.PURGE", key, purge, &struct{}{}); err != nil {
+	var answer struct {
+		Purged uint64 `json:"purged"`
+	}
+	if err := kv.askLeader(ctx, "STREAM.PURGE", key, purge, &answer); err != nil || answer.Purged == 0 {
 		return false, err
 	}
 	left, _, err := kv.valuesListed(ctx, key)
