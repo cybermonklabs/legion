@@ -388,6 +388,11 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "search_rerank_timeouts_test": _part(
+        ["search_rerank_timeouts"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "task_take_races_test": _part(
         ["task_take_races"],
         check = _SKIPS_CHECK,
