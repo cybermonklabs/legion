@@ -41,9 +41,6 @@ func WatchOwnerLocksForTest(report func(TurnSighting)) {
 	watchedTurns.Store(&turnWatch{report: report})
 }
 
-// watchedTx keeps the stack that opened its transaction and names the opener only when a fault asks
-// for it. Naming matches regular expressions against each frame, which every transaction of a test
-// would pay if it were done at the opening.
 type watchedTx struct {
 	pgx.Tx
 	watch   *turnWatch
@@ -206,7 +203,6 @@ var (
 
 var turnTestCode = regexp.MustCompile(`_test\.go$|test/[^/]+\.go$|/(storetest|apitest)/`)
 
-// turnCallers is the stack of the function that calls it, from that function outwards.
 func turnCallers() []uintptr {
 	callers := make([]uintptr, 64)
 	return callers[:runtime.Callers(2, callers)]
