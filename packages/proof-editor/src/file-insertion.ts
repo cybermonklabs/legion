@@ -98,23 +98,23 @@ function prefersClipboardHtml(html: string): boolean {
   );
 }
 
+export function takePastedFiles(view: EditorView, event: ClipboardEvent): boolean {
+  const files = event.clipboardData?.files;
+  if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) return false;
+  if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
+  const { $to } = view.state.selection;
+  if (!acceptsImage($to)) return false;
+  event.preventDefault();
+  insertPendingPictures(view, $to.pos, Array.from(files));
+  return true;
+}
+
 export const fileIntakePlugin = $prose(
   () =>
     new Plugin({
       props: {
         handleDOMEvents: {
-          paste(view, event) {
-            const files = event.clipboardData?.files;
-            if (!files?.length || view.isDestroyed || !view.editable || !insertHostOf(view)) {
-              return false;
-            }
-            if (prefersClipboardHtml(event.clipboardData?.getData("text/html") ?? "")) return false;
-            const { $to } = view.state.selection;
-            if (!acceptsImage($to)) return false;
-            event.preventDefault();
-            insertPendingPictures(view, $to.pos, Array.from(files));
-            return true;
-          },
+          paste: takePastedFiles,
           drop(view, event) {
             const files = event.dataTransfer?.files;
             if (
