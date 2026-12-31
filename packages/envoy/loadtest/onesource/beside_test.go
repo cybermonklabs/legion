@@ -174,6 +174,10 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	if err := onesource.Named(ctx, owner); err != nil {
 		t.Skip("PostgreSQL counts no statements here: ", err)
 	}
+	mustExec(t, owner, `create extension if not exists pg_stat_statements`)
+	if _, err := waiter.Prepare(ctx, "the count", `select count(*) from held`); err != nil {
+		t.Fatal(err)
+	}
 	var raw []byte
 	if err := owner.QueryRow(ctx, `explain (verbose, format json) select count(*) from held`).Scan(&raw); err != nil {
 		t.Fatal(err)
@@ -189,15 +193,15 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	time.AfterFunc(3500*time.Millisecond, func() { _, _ = owner.Exec(ctx, `commit`) })
 	waited := make(chan error, 1)
 	go func() {
-		_, err := waiter.Exec(ctx, `select count(*) from held`)
+		_, err := waiter.Exec(ctx, "the count")
 		waited <- err
 	}()
 	hour, err := b.Run(ctx, time.Now(), time.Now().Add(5*time.Second))
 	if err := errors.Join(err, <-waited); err != nil {
 		t.Fatal(err)
 	}
-	if use := hour.Statements["the count"][id[0]].Use; use.LockMs < 2000 || use.LockMs > 4500 || use.Calls != 1 {
-		t.Errorf("the statement counts %+v; want about 3 seconds of waiting and one call", use)
+	if use := hour.Statements["the count"][id[0]].Use; hour.Broken != "" || use.LockMs < 2000 || use.LockMs > 4500 || use.Calls != 1 {
+		t.Errorf("the statement counts %+v; want about 3 seconds of waiting and one call, and an hour that is not broken: %q", use, hour.Broken)
 	}
 }
 
