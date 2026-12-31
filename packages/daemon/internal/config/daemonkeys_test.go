@@ -257,6 +257,62 @@ func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	}
 }
 
+func TestDaemonKeyFilesIncludesSNSCredentials(t *testing.T) {
+	home := t.TempDir()
+	write := func(parts ...string) string {
+		t.Helper()
+		path := filepath.Join(append([]string{home}, parts...)...)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	credentials, config := write(".aws", "credentials"), write(".aws", "config")
+	customCredentials, customConfig := write("alert-credentials.ini"), write("alert-config.ini")
+	webToken, containerToken := write("workload-token"), write("container-token")
+	const topic = "arn:aws:sns:us-west-2:111122223333:alerts"
+
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want []string
+	}{
+		{name: "disabled alerts leave AWS files unused"},
+		{name: "default profile files", env: map[string]string{"LEGION_ALERT_SNS_TOPIC_ARN": topic},
+			want: []string{config, credentials}},
+		{name: "explicit file settings", env: map[string]string{
+			"LEGION_ALERT_SNS_TOPIC_ARN":             topic,
+			"AWS_SHARED_CREDENTIALS_FILE":            customCredentials,
+			"AWS_CONFIG_FILE":                        customConfig,
+			"AWS_WEB_IDENTITY_TOKEN_FILE":            webToken,
+			"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE": containerToken,
+		}, want: []string{customConfig, customCredentials, webToken, containerToken}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keys := DaemonKeyFiles(Config{DispatchURL: "https://dispatch.example.test"}, func(name string) (string, bool) {
+				if name == "HOME" {
+					return home, true
+				}
+				value, ok := tc.env[name]
+				return value, ok
+			})
+			var paths []string
+			for _, key := range keys {
+				if strings.HasPrefix(key.Path, home+string(filepath.Separator)) {
+					paths = append(paths, key.Path)
+				}
+			}
+			slices.Sort(paths)
+			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(paths, want) {
+				t.Fatalf("files presented to the pane-user probe = %q, want %q", paths, want)
+			}
+		})
+	}
+}
+
 func TestEachKeySaysWhenItIsRequiredInTheFormTheDocsSiteReads(t *testing.T) {
 	form := regexp.MustCompile(`^(yes|no|when [^\n\r\x{2028}\x{2029}]+)$`)
 	for _, key := range ConfigReference() {

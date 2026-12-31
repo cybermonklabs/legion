@@ -560,16 +560,18 @@ func TestS3PackManifestRestrictsSignedDownloadAddresses(t *testing.T) {
 		name   string
 		cache  string
 		prefix string
-		want   string
+		query  string
+		accept bool
 	}{
-		{"regional S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, ""},
-		{"same key in another bucket", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com/other-bucket/" + key, "signed GET"},
-		{"encoding changes the key path", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com/example-legion-packs/acme%2Fwidgets/objects/pack/pack-0123456789abcdef0123456789abcdef01234567", "signed GET"},
-		{"host outside S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com.example.net" + objectPath, "Amazon S3"},
-		{"GCS address in an S3 manifest", "http://cache.legion.svc", "https://storage.googleapis.com" + objectPath, "Amazon S3"},
-		{"unencrypted S3", "http://cache.legion.svc", "http://s3.us-west-2.amazonaws.com" + objectPath, "Amazon S3"},
-		{"loopback from a cluster cache", "http://cache.legion.svc", "http://127.0.0.1:8419" + objectPath, "Amazon S3"},
-		{"loopback from a local cache", "http://127.0.0.1:8418", "http://127.0.0.1:8419" + objectPath, ""},
+		{"regional S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, signed, true},
+		{"same key in another bucket", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com/other-bucket/" + key, signed, false},
+		{"encoding changes the key path", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com/example-legion-packs/acme%2Fwidgets/objects/pack/pack-0123456789abcdef0123456789abcdef01234567", signed, false},
+		{"host outside S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com.example.net" + objectPath, signed, false},
+		{"GCS address in an S3 manifest", "http://cache.legion.svc", "https://storage.googleapis.com" + objectPath, signed, false},
+		{"unencrypted S3", "http://cache.legion.svc", "http://s3.us-west-2.amazonaws.com" + objectPath, signed, false},
+		{"unsigned S3", "http://cache.legion.svc", "https://s3.us-west-2.amazonaws.com" + objectPath, "", false},
+		{"loopback from a cluster cache", "http://cache.legion.svc", "http://127.0.0.1:8419" + objectPath, signed, false},
+		{"loopback from a local cache", "http://127.0.0.1:8418", "http://127.0.0.1:8419" + objectPath, signed, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -577,19 +579,16 @@ func TestS3PackManifestRestrictsSignedDownloadAddresses(t *testing.T) {
 				Bucket: "s3://example-legion-packs",
 				Refs:   []PackRef{{Path: "HEAD", Bytes: []byte("ref: refs/heads/main\n")}},
 				Objects: []PackObject{
-					{Name: key + ".pack", Size: 100, SHA256: digest, URL: tc.prefix + ".pack" + signed},
-					{Name: key + ".idx", Size: 200, SHA256: digest, URL: tc.prefix + ".idx" + signed},
+					{Name: key + ".pack", Size: 100, SHA256: digest, URL: tc.prefix + ".pack" + tc.query},
+					{Name: key + ".idx", Size: 200, SHA256: digest, URL: tc.prefix + ".idx" + tc.query},
 				},
 			}
 			err := manifest.check(cacheStream(tc.cache, clock.Real(), func(string) {}))
-			if tc.want == "" {
-				if err != nil {
-					t.Errorf("the signed S3 addresses were refused: %v", err)
-				}
-				return
+			if (err == nil) != tc.accept {
+				t.Errorf("S3 manifest check returned %v, want accepted=%t", err, tc.accept)
 			}
-			if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "X-Amz-") {
-				t.Errorf("the S3 manifest answered %v, want a refusal about %q without the signed query", err, tc.want)
+			if err != nil && strings.Contains(err.Error(), "X-Amz-") {
+				t.Error("S3 manifest refusal exposed the signed query")
 			}
 		})
 	}

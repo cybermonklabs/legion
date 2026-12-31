@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -64,9 +63,6 @@ type sandboxReads struct {
 
 func readSandbox(cfg config.Config, project string, credential sandbox.DispatchCredential, paneNatsUser string, lookup func(string) (string, bool), log *slog.Logger) (sandboxReads, error) {
 	k := *cfg.Runtime.Kubernetes
-	if k.SessionStore.Kind == ompsessions.StoreRDSIAM {
-		return sandboxReads{}, errors.New("rds-iam requires the Agent Substrate runtime with a peer-admitted session proxy")
-	}
 	rc, err := kubeClient(k)
 	if err != nil {
 		return sandboxReads{}, err

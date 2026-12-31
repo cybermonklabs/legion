@@ -276,6 +276,17 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 	}
 	alerts := config.Config{DispatchURL: "https://dispatch.example.test"}
 	const alertTopic = "projects/scratch-project/topics/alerts"
+	const snsTopic = "arn:aws:sns:us-west-2:111122223333:alerts"
+	awsHome := filepath.Join(dir, "aws-home")
+	awsCredentials := filepath.Join(awsHome, ".aws", "credentials")
+	if err := os.MkdirAll(filepath.Dir(awsCredentials), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(awsCredentials, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	awsOverride := write("alert-credentials.ini")
+	awsWebToken := write("aws-web-token")
 	googleSubject := write("google-subject-token")
 	external := fmt.Sprintf(`{"type":"external_account","audience":"//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/test/providers/test","subject_token_type":"urn:ietf:params:oauth:token-type:jwt","token_url":"https://sts.googleapis.com/v1/token","credential_source":{"file":%q}}`, googleSubject)
 	adc := func(name, body string) string {
@@ -456,6 +467,15 @@ func TestTheDaemonRefusesThePaneUserItsOwnKeys(t *testing.T) {
 		{name: "with no workflow a readable Google credentials file is unused",
 			environ:  map[string]string{alertline.TopicVariable: alertTopic, "GOOGLE_APPLICATION_CREDENTIALS": google, "HOME": googleHome},
 			readable: []string{google, googleDefault}},
+		{name: "the pane user can read the selected SNS credentials",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_SNS_TOPIC_ARN": snsTopic, "HOME": awsHome},
+			readable: []string{awsCredentials}, says: []string{awsCredentials}},
+		{name: "a credentials override leaves the readable SNS default unused",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_SNS_TOPIC_ARN": snsTopic, "HOME": awsHome, "AWS_SHARED_CREDENTIALS_FILE": awsOverride},
+			readable: []string{awsCredentials}},
+		{name: "the pane user can read the SNS web identity token",
+			cfg: alerts, environ: map[string]string{"LEGION_ALERT_SNS_TOPIC_ARN": snsTopic, "HOME": awsHome, "AWS_WEB_IDENTITY_TOKEN_FILE": awsWebToken},
+			readable: []string{awsWebToken}, says: []string{awsWebToken}},
 		{name: "metadata authentication selects no credential file",
 			cfg: alerts, environ: map[string]string{alertline.TopicVariable: alertTopic, "HOME": filepath.Join(dir, "no-google-home")}},
 		{name: "the selected external-account subject-token file is readable",

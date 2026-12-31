@@ -68,6 +68,9 @@ func DaemonKeyFiles(cfg Config, lookup func(string) (string, bool)) []KeyFile {
 		alertCredentialSource(alertCredential.Path),
 		{"this daemon's own environment", fmt.Sprintf("/proc/%d/environ", os.Getpid())},
 	}
+	if cfg.DispatchURL != "" && value("LEGION_ALERT_SNS_TOPIC_ARN") != "" {
+		candidates = append(candidates, snsCredentialFiles(value)...)
+	}
 	var keys []KeyFile
 	seen := map[string]bool{}
 	for _, key := range candidates {
@@ -99,6 +102,28 @@ func alertCredentialsFile(cfg Config, lookup func(string) (string, bool)) KeyFil
 		}
 	}
 	return KeyFile{"the daemon user's Google application default credentials", filepath.Join(home, ".config", "gcloud", file)}
+}
+
+func snsCredentialFiles(value func(string) string) []KeyFile {
+	home := value("HOME")
+	if goruntime.GOOS == "windows" {
+		home = value("USERPROFILE")
+	}
+	if home == "" {
+		if account, err := user.Current(); err == nil {
+			home = account.HomeDir
+		}
+	}
+	return []KeyFile{
+		firstKeyFile(
+			KeyFile{"AWS_SHARED_CREDENTIALS_FILE", value("AWS_SHARED_CREDENTIALS_FILE")},
+			KeyFile{"the daemon user's ~/.aws/credentials", filepath.Join(home, ".aws", "credentials")}),
+		firstKeyFile(
+			KeyFile{"AWS_CONFIG_FILE", value("AWS_CONFIG_FILE")},
+			KeyFile{"the daemon user's ~/.aws/config", filepath.Join(home, ".aws", "config")}),
+		{"AWS_WEB_IDENTITY_TOKEN_FILE", value("AWS_WEB_IDENTITY_TOKEN_FILE")},
+		{"AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", value("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE")},
+	}
 }
 
 func alertCredentialSource(path string) KeyFile {

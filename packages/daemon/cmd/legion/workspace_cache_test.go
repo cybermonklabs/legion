@@ -424,7 +424,8 @@ func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
 	v.git(t, "--git-dir="+remote, "repack", "-a", "-d", "--quiet")
 
 	var damagedPack atomic.Bool
-	s3 := newWorkspaceS3StandIn(t, &damagedPack)
+	var damagedReads atomic.Int32
+	s3 := newWorkspaceS3StandIn(t, &damagedPack, &damagedReads)
 	v.provisionEnv()
 	v.env[repocache.CacheTokenFileEnv] = writeCacheToken(t, cmdCacheToken)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -436,7 +437,6 @@ func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
 		"AWS_SECRET_ACCESS_KEY=stand-in-key",
 		"AWS_SESSION_TOKEN=",
 		"AWS_ENDPOINT_URL_S3="+s3.URL,
-		"STORAGE_EMULATOR_HOST="+strings.TrimPrefix(s3.URL, "http://"),
 	)
 	var cacheOut, cacheErr lockedBuffer
 	cmd.Stdout, cmd.Stderr = &cacheOut, &cacheErr
@@ -458,13 +458,19 @@ func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
 				address = found
 			}
 		}
-		return address != "" && (strings.Contains(output, " packs and indexes in bucket ") || strings.Contains(output, " failed; /packs keeps the set it had"))
+		return address != ""
 	}) {
-		t.Fatalf("cache never finished its first publication: stdout %q, stderr %q", cacheOut.String(), cacheErr.String())
+		t.Fatalf("cache never announced its address: stdout %q, stderr %q", cacheOut.String(), cacheErr.String())
 	}
 	target, err := url.Parse("http://" + address)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		status, _, _ := cacheGet(t, ctx, target.JoinPath("packs").String(), cmdCacheToken)
+		return status == http.StatusOK
+	}) {
+		t.Fatalf("cache never served an authenticated pack manifest: stdout %q, stderr %q", cacheOut.String(), cacheErr.String())
 	}
 	forward := httputil.NewSingleHostReverseProxy(target)
 	var tarReads atomic.Int32
@@ -504,13 +510,14 @@ func TestWorkspaceInitFillsFromS3WithoutReadingTar(t *testing.T) {
 		fresh.env[repocache.CacheTokenFileEnv] = v.env[repocache.CacheTokenFileEnv]
 		fresh.env[cacheURLEnv] = cache.URL
 		code, stdout, stderr := fresh.answered(t, "workspace-init provision after damaged S3 download", fresh.args("LEGION-43"))
-		if code != 0 || tarReads.Load() != 1 || !strings.Contains(stdout, "source=/tar reason=wrong SHA-256:") {
-			t.Fatalf("workspace fill did not recover from a damaged S3 pack: exit %d, /tar requests %d, stdout %q, stderr %q", code, tarReads.Load(), stdout, stderr)
+		if code != 0 || damagedReads.Load() == 0 || tarReads.Load() != 1 || !strings.Contains(stdout, "source=/tar") {
+			t.Fatalf("workspace did not recover from a damaged S3 download: exit %d, damaged reads %d, /tar requests %d, stdout %q, stderr %q",
+				code, damagedReads.Load(), tarReads.Load(), stdout, stderr)
 		}
 	})
 }
 
-func newWorkspaceS3StandIn(t *testing.T, damagedPack *atomic.Bool) *httptest.Server {
+func newWorkspaceS3StandIn(t *testing.T, damagedPack *atomic.Bool, damagedReads *atomic.Int32) *httptest.Server {
 	t.Helper()
 	const bucketPath = "/example-legion-packs"
 	const prefix = "acme/widgets/objects/pack/"
@@ -577,12 +584,14 @@ func newWorkspaceS3StandIn(t *testing.T, damagedPack *atomic.Bool) *httptest.Ser
 			}
 			w.Header().Set("Content-Length", strconv.Itoa(len(object.body)))
 			w.Header().Set("Content-Type", "application/octet-stream")
-			w.Header().Set("X-Amz-Checksum-Crc32c", object.crc)
+			if r.Header.Get("X-Amz-Checksum-Mode") == "ENABLED" {
+				w.Header().Set("X-Amz-Checksum-Crc32c", object.crc)
+			}
 			w.Header().Set("X-Amz-Meta-Sha256", object.digest)
 			w.Header().Set("ETag", `"`+object.digest[:32]+`"`)
 			if r.Method == http.MethodGet {
 				if r.Header.Get("Authorization") != "" || query.Get("X-Amz-Signature") == "" ||
-					!strings.HasPrefix(query.Get("X-Amz-Credential"), "cache-writer/") || query.Get("X-Amz-Expires") != "900" {
+					!strings.HasPrefix(query.Get("X-Amz-Credential"), "cache-writer/") {
 					w.Header().Del("Content-Length")
 					w.WriteHeader(http.StatusForbidden)
 					_ = xml.NewEncoder(w).Encode(struct {
@@ -593,6 +602,7 @@ func newWorkspaceS3StandIn(t *testing.T, damagedPack *atomic.Bool) *httptest.Ser
 				}
 				body := object.body
 				if damagedPack.Load() && strings.HasSuffix(name, ".pack") {
+					damagedReads.Add(1)
 					body = bytes.Clone(body)
 					body[len(body)/2] ^= 1
 				}

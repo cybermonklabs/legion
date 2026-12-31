@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -45,6 +46,18 @@ func TestAProberNeedsNoSupervision(t *testing.T) {
 	}
 	if _, err := configureProber(proberOptions()); err != nil {
 		t.Fatalf("configureProber = %v, want the probe's options accepted", err)
+	}
+}
+
+func TestTheAgentSandboxRuntimeRefusesRDSSessions(t *testing.T) {
+	t.Parallel()
+	opts := proberOptions()
+	if _, err := configureProber(opts); err != nil {
+		t.Fatalf("the supported session store must work before exercising the RDS refusal: %v", err)
+	}
+	opts.SessionStore = ompsessions.Store{Kind: ompsessions.StoreRDSIAM}
+	if configured, err := configureProber(opts); err == nil || configured != nil {
+		t.Fatal("the Agent Sandbox runtime configured a pod with the RDS session store")
 	}
 }
 

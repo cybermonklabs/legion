@@ -25,13 +25,16 @@ Reference the existing roles by their full Amazon Resource Names (ARNs), includi
 | VPC Container Network Interface (CNI) | `pods.eks.amazonaws.com` | `AmazonEKS_CNI_Policy` |
 
 Allow each trusted service `sts:AssumeRole`.
-For the CNI role, also allow `sts:TagSession` and scope the trust to the cluster and the `kube-system/aws-node` service account. [EKS Pod Identity role trust](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-role.html)
+For the CNI role, also allow `sts:TagSession` and scope the trust to the cluster and the `kube-system/aws-node` service account.
+[EKS Pod Identity role trust](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-role.html)
 
 Save this as `eks.yaml` and substitute your role ARNs, region, availability zones, VPC address range, and operator network CIDR.
 The example creates a dedicated Virtual Private Cloud (VPC) with a private subnet and a NAT gateway in each selected availability zone.
 To use an existing VPC, omit `availabilityZones`, `vpc.cidr`, and `vpc.nat`.
-Set `vpc.id` and list the private subnet IDs by zone under `vpc.subnets.private`. [Existing VPC configuration](https://docs.aws.amazon.com/eks/latest/eksctl/vpc-configuration.html#_use_existing_vpc_other_custom_configuration)
-Use at least two zones, with outbound routes and enough addresses for the nodes, the pods, and the CNI add-on's pool of spare addresses. [VPC CNI subnet sizing](https://docs.aws.amazon.com/eks/latest/best-practices/vpc-cni.html)
+Set `vpc.id` and list the private subnet IDs by zone under `vpc.subnets.private`.
+[Existing VPC configuration](https://docs.aws.amazon.com/eks/latest/eksctl/vpc-configuration.html#_use_existing_vpc_other_custom_configuration)
+Use at least two zones, with outbound routes and enough addresses for the nodes, the pods, and the CNI add-on's pool of spare addresses.
+[VPC CNI subnet sizing](https://docs.aws.amazon.com/eks/latest/best-practices/vpc-cni.html)
 Allow the EKS API from the operator's network and keep the private endpoint available to nodes.
 Choose Kubernetes 1.37 or later and check that the cluster serves the certificate APIs that Agent Substrate uses.
 The `system` node group runs the daemon and Kubernetes add-ons.
@@ -110,7 +113,8 @@ Check that the last command lists `podcertificaterequests` and `clustertrustbund
 ## Add microVM worker nodes
 
 Use an EKS managed node group with a Linux Amazon EC2 instance type that exposes hardware virtualization to the instance.
-Check the instance type in your region before you make the group. [EC2 nested virtualization](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html)
+Check the instance type in your region before you make the group.
+[EC2 nested virtualization](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/amazon-ec2-nested-virtualization.html)
 
 ```sh
 aws ec2 describe-instance-types --region us-west-2 --instance-types m8i.2xlarge \
@@ -130,7 +134,8 @@ aws ec2 create-launch-template --region us-west-2 --launch-template-name legion-
 
 For a node role at the root IAM path, copy `eks.yaml` to `microvm-nodes.yaml`.
 Replace `managedNodeGroups` in the copy with the block below and supply the launch template ID from the command.
-Keep the cluster name, region, and VPC settings. Use the same node role ARN as the `system` group.
+Keep the cluster name, region, and VPC settings.
+Use the same node role ARN as the `system` group.
 
 ```yaml
 managedNodeGroups:
@@ -176,7 +181,8 @@ kubectl wait --for=condition=Ready node -l workload.example.com/pool=substrate-m
 kubectl get nodes -l workload.example.com/pool=substrate-microvm
 ```
 
-The Substrate node agent tolerates the `ate.dev/sandboxClass` taint. After installing it, check that the selected nodes advertise the `ate.dev/kvm` device.
+The Substrate node agent tolerates the `ate.dev/sandboxClass` taint.
+After installing it, check that the selected nodes advertise the `ate.dev/kvm` device.
 Set the matching node selector and taint toleration in `WorkerPool.spec.template` and select that worker pool from the Legion actor templates.
 
 ```yaml
@@ -201,13 +207,15 @@ If you use Karpenter for a worker pool, set `NodePool.spec.limits.cpu` and `Node
 Keep the label and taint on `spec.template` of the pool that supplies KVM-capable nodes.
 Choose limits that fit the instance sizes and allow at least one node for each zone that holds a workspace disk.
 For example, `cpu: '64'` and `memory: 256Gi` allow about eight of the example nodes.
-Karpenter counts whole nodes, and a rapid scale-out can briefly exceed a limit. [Karpenter NodePools](https://karpenter.sh/docs/concepts/nodepools/#speclimits)
+Karpenter counts whole nodes, and a rapid scale-out can briefly exceed a limit.
+[Karpenter NodePools](https://karpenter.sh/docs/concepts/nodepools/#speclimits)
 
 ## Provision workspace storage
 
 Create an EKS Pod Identity role for the Amazon Elastic Block Store (EBS) Container Storage Interface (CSI) add-on.
 Attach `AmazonEBSCSIDriverPolicyV2` to that role and associate it with `kube-system/ebs-csi-controller-sa`.
-Use the add-on settings that AWS documents for a cluster on EC2 managed nodes. [EBS CSI add-on](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html)
+Use the add-on settings that AWS documents for a cluster on EC2 managed nodes.
+[EBS CSI add-on](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html)
 
 ```sh
 aws eks create-addon --region us-west-2 --cluster-name legion --addon-name aws-ebs-csi-driver \
@@ -215,23 +223,33 @@ aws eks create-addon --region us-west-2 --cluster-name legion --addon-name aws-e
 aws eks wait addon-active --region us-west-2 --cluster-name legion --addon-name aws-ebs-csi-driver
 ```
 
-Create the StorageClass below with `kubectl apply -f legion-gp3.yaml`.
+Create the StorageClass below with `kubectl apply -f legion-workspace-gp3.yaml`.
 The volume binds after the first consumer has a node, so the disk and the worker are in the same availability zone.
-Use this class for Kubernetes-managed zonal workspace claims.
-A retained EBS volume stays in its original zone when a replacement starts.
-Actor snapshots use Amazon S3. A CSI volume attached directly to an actor also needs a driver configured for the [Substrate CSI interface](https://github.com/sjawhar/substrate/blob/7da0180f37a4180f529e90a0ab218760eef85259/docs/guides/csi-deployment.md).
+A replacement that keeps its claim uses the existing disk.
+When Legion deletes a workspace claim, the `Delete` reclaim policy deletes its EBS volume.
+Use a separate StorageClass with reclaim policy `Retain` for a PostgreSQL disk that must survive claim deletion.
+Actor snapshots use Amazon S3.
+A CSI volume attached directly to an actor also needs a driver configured for the [Substrate CSI interface](https://github.com/sjawhar/substrate/blob/7da0180f37a4180f529e90a0ab218760eef85259/docs/guides/csi-deployment.md).
 
 ```yaml
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: legion-gp3
+  name: legion-workspace-gp3
 provisioner: ebs.csi.aws.com
-reclaimPolicy: Retain
+reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 parameters:
   type: gp3
   encrypted: 'true'
+```
+
+Set the storage class in the Legion daemon's configuration.
+
+```yaml
+runtime:
+  kubernetes:
+    storage_class: legion-workspace-gp3
 ```
 
 ## Install Agent Sandbox where the release uses it
@@ -249,7 +267,10 @@ kubectl rollout status deployment/agent-sandbox-controller -n agent-sandbox-syst
 
 ## Install Agent Substrate
 
-Use the Agent Substrate source revision supported by your Legion build. For the revision below, publish its component images to a registry that your EKS nodes can pull from. Use the same source for the Helm chart and for `kubectl-ate`. [Build and release the Substrate images](https://github.com/sjawhar/substrate/blob/7da0180f37a4180f529e90a0ab218760eef85259/docs/dev/releasing.md#release-images)
+Use the Agent Substrate source revision supported by your Legion build.
+For the revision below, publish its component images to a registry that your EKS nodes can pull from.
+Use the same source for the Helm chart and for `kubectl-ate`.
+[Build and release the Substrate images](https://github.com/sjawhar/substrate/blob/7da0180f37a4180f529e90a0ab218760eef85259/docs/dev/releasing.md#release-images)
 
 ```sh
 git clone https://github.com/sjawhar/substrate.git
@@ -257,9 +278,13 @@ cd substrate
 git checkout --detach 7da0180f37a4180f529e90a0ab218760eef85259
 ```
 
-Create two private S3 buckets in the cluster's region. Reserve a prefix in one for snapshots and keep the guest assets in the other.
-Create separate EKS Pod Identity roles for `ate-system/ate-api-server` and `ate-system/atelet`. Allow both to list the snapshot prefix and read, write and delete its objects. Give `atelet` read access to `microvm-assets/` in the asset bucket and permission to abort incomplete snapshot uploads.
-Create the associations before starting the pods. [Associate roles with service accounts](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-association.html)
+Create two private S3 buckets in the cluster's region.
+Reserve a prefix in one for snapshots and keep the guest assets in the other.
+Create separate EKS Pod Identity roles for `ate-system/ate-api-server` and `ate-system/atelet`.
+Allow both to list the snapshot prefix and read, write and delete its objects.
+Give `atelet` read access to `microvm-assets/` in the asset bucket and permission to abort incomplete snapshot uploads.
+Create the associations before starting the pods.
+[Associate roles with service accounts](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-association.html)
 
 ```sh
 aws eks create-pod-identity-association --cluster-name legion --region us-west-2 \
@@ -268,7 +293,8 @@ aws eks create-pod-identity-association --cluster-name legion --region us-west-2
   --namespace ate-system --service-account atelet --role-arn "$SUBSTRATE_NODE_ROLE"
 ```
 
-Stage the four AMD64 guest files from the pinned Kata and Cloud Hypervisor releases before creating a WorkerPool. Run this in the Substrate checkout with `SUBSTRATE_ASSET_BUCKET` set to the asset bucket's name and `yq` v4 installed.
+Stage the four AMD64 guest files from the pinned Kata and Cloud Hypervisor releases before creating a WorkerPool.
+Run this in the Substrate checkout with `SUBSTRATE_ASSET_BUCKET` set to the asset bucket's name and `yq` v4 installed.
 
 ```bash
 set -euo pipefail
@@ -310,7 +336,10 @@ kubectl create namespace ate-system --dry-run=client -o yaml | kubectl apply -f 
 Provision a PostgreSQL database for the Substrate control plane and create the two connection Secrets following the [chart's PostgreSQL setup](https://github.com/sjawhar/substrate/blob/7da0180f37a4180f529e90a0ab218760eef85259/charts/substrate/README.md#postgresql-setup).
 Use `sslmode=verify-full` with PostgreSQL's native hostname and trusted CA for an external database.
 
-Save the following as `substrate-eks.yaml`. Use your published image repository and tag, S3 bucket names, region, and externally reachable HTTPS actor issuer. The snapshot location uses the chart's `gs://` spelling for both storage backends. `ATE_STORAGE_BACKEND` selects which service receives the snapshot operations.
+Save the following as `substrate-eks.yaml`.
+Use your published image repository and tag, S3 bucket names, region, and externally reachable HTTPS actor issuer.
+The snapshot location uses the chart's `gs://` spelling for both storage backends.
+`ATE_STORAGE_BACKEND` selects which service receives the snapshot operations.
 The router admits the `ate-system/atenet-client` service account used by the counter proxy.
 
 ```yaml
@@ -344,8 +373,10 @@ objectStorePlugin:
 
 For private Amazon Elastic Container Registry (ECR) actor images, configure the registry credential provider that `atelet` invokes when it prepares an actor's root filesystem.
 The kubelet's ability to pull the `atelet` and worker pod images covers a separate image pull.
-On the Amazon Linux 2023 EKS node image, use the node's `ecr-credential-provider` executable. Add this block to `substrate-eks.yaml` and set `matchImages` to your account's registry and actor image repository prefix.
-Grant the `atelet` Pod Identity role `ecr:GetAuthorizationToken` and grant `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` on the actor image repositories. [Using IAM with Amazon ECR](https://docs.aws.amazon.com/AmazonECR/latest/userguide/security-iam.html)
+On the Amazon Linux 2023 EKS node image, use the node's `ecr-credential-provider` executable.
+Add this block to `substrate-eks.yaml` and set `matchImages` to your account's registry and actor image repository prefix.
+Grant the `atelet` Pod Identity role `ecr:GetAuthorizationToken` and grant `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` on the actor image repositories.
+[Using IAM with Amazon ECR](https://docs.aws.amazon.com/AmazonECR/latest/userguide/security-iam.html)
 
 ```yaml
 atelet:
@@ -469,17 +500,11 @@ Set each audience to the value the clients request for that service.
 With both issuers configured and `BROKER_EXCHANGE_K8S_AUDIENCE` set, list the issuer names allowed to exchange tokens in `BROKER_EXCHANGE_K8S_ISSUER`.
 Use `<subject>=<issuer name>` entries for projected-token callers in `ENVOY_OIDC_ACCOUNTS` and in Dispatch's service-account route lists.
 
-For tokens that AWS Security Token Service signs for program roles, configure the AWS account issuer and each recipient's audience separately.
+Configure AWS program and machine identities using the broker documentation for the release that provides those Amazon components.
+[Operate the secrets broker](/legion/broker/operate/)
 
-| Service | AWS issuer and audience | AWS role allowlist |
-| --- | --- | --- |
-| Broker | `awsOidcIssuer` and `awsOidcAudience` (`BROKER_AWS_OIDC_ISSUER` and `BROKER_AWS_OIDC_AUDIENCE`) | `apiAccounts`, `apiAccountBindings`, or `awsMachineRoles`, according to the operation |
-| Listener | `ENVOY_OIDC_AWS_ISSUER` and `ENVOY_OIDC_AWS_AUDIENCE` | `ENVOY_OIDC_AWS_ROLES` |
-| Dispatch | `DISPATCH_OIDC_AWS_ISSUER` and `DISPATCH_OIDC_AWS_AUDIENCE` | The route's service account setting, such as `DISPATCH_ACCESS_ACCOUNTS` for project access |
-
-Use the full IAM role ARN, including its path, in AWS role lists.
-
-Allow the actor to reach Dispatch, the broker, the daemon's secure WebSocket launcher endpoint and the session service. Give only the runtime components that use the S3 snapshot or cache buckets access to those buckets.
+Allow the actor to reach Dispatch, the broker, the daemon's secure WebSocket launcher endpoint and the session service.
+Give only the runtime components that use the S3 snapshot or cache buckets access to those buckets.
 
 ## Send daemon alerts to Amazon SNS
 
@@ -492,10 +517,13 @@ aws sns create-topic --region us-west-2 --name legion-alerts --query TopicArn --
 
 If the subscriber is an Amazon Simple Queue Service (SQS) queue, allow `sqs:SendMessage` from `sns.amazonaws.com` in the queue policy and restrict `aws:SourceArn` to the topic ARN.
 If the subscriber reads `origin` at the top level of the queue message body, set the SNS subscription attribute `RawMessageDelivery` to `true`.
-With raw delivery, the queue body is the published alert JSON. With the default delivery format, the consumer reads the alert JSON from the SNS envelope's `Message` field. [SNS raw message delivery](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html)
+With raw delivery, the queue body is the published alert JSON.
+With the default delivery format, the consumer reads the alert JSON from the SNS envelope's `Message` field.
+[SNS raw message delivery](https://docs.aws.amazon.com/sns/latest/dg/sns-large-payload-raw-message-delivery.html)
 
 Set `LEGION_ALERT_SNS_TOPIC_ARN` in the daemon deployment to the returned ARN and leave `LEGION_ALERT_TOPIC` unset.
-Confirm that the receiver accepts messages with the `legion` origin. [Alerts](/legion/legion/running-legion/#alerts)
+Confirm that the receiver accepts messages with the `legion` origin.
+[Alerts](/legion/legion/running-legion/#alerts)
 
 ## Use a passwordless Amazon RDS session database
 
@@ -503,15 +531,21 @@ For a Legion runtime with RDS session proxy support, enable Identity and Access 
 Create a PostgreSQL login for the session store and grant `rds_iam` to it.
 Give the login `CONNECT` on the session database and `USAGE, CREATE` on its `public` schema.
 When switching an existing session database, grant the IAM login `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the existing session tables and any companion tables used by your release, or migrate ownership of those tables.
-The main session tables are `public.omp_session_files` and `public.omp_session_files_parts`. Include `public.omp_session_files_ids`, `public.omp_session_files_refs`, and `public.omp_session_files_blobs` if your release uses them.
+The main session tables are `public.omp_session_files` and `public.omp_session_files_parts`.
+Include `public.omp_session_files_ids`, `public.omp_session_files_refs`, and `public.omp_session_files_blobs` if your release uses them.
 For password rollback, keep a separate PostgreSQL login with its own grants on the same tables.
-Grant `rds_iam` only to the IAM login because RDS gives IAM authentication precedence over password authentication for members of that role. [RDS IAM database authentication](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html)
+Grant `rds_iam` only to the IAM login because RDS gives IAM authentication precedence over password authentication for members of that role.
+[RDS IAM database authentication](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html)
 
 Grant `rds-db:connect` on that database resource ID and login to the process that runs the session proxy.
-Keep that role on the proxy's workload identity. Give the agent access to its own admitted session socket.
+Keep that role on the proxy's workload identity.
+Give the agent access to its own admitted session socket.
 Mount the RDS CA bundle in the proxy and use the native writer hostname for both TLS verification and token generation.
-For an RDS PostgreSQL instance, use the primary instance endpoint. For Aurora, use the cluster writer endpoint. [Aurora writer endpoints](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Endpoints.Cluster.html)
-Leave `PGSERVICE` unset in the session proxy. If the daemon uses a PostgreSQL service file for its own database, set `service` in the daemon's connection string.
+For an RDS PostgreSQL instance, use the primary instance endpoint.
+For Aurora, use the cluster writer endpoint.
+[Aurora writer endpoints](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/Aurora.Endpoints.Cluster.html)
+Leave `PGSERVICE` unset in the session proxy.
+If the daemon uses a PostgreSQL service file for its own database, set `service` in the daemon's connection string.
 
 ```yaml
 runtime:
@@ -528,12 +562,17 @@ runtime:
 
 ## Serve repository cache packs from Amazon S3
 
-Create a private general-purpose S3 bucket in the EKS cluster's region. The cache uses the `AWS_REGION` that EKS Pod Identity injects to reach the regional S3 endpoint.
+Use this setup with a release whose repository cache can run on your EKS nodes.
+For a cache that selects the `gvisor` RuntimeClass, install that runtime handler on the nodes that run the cache.
+
+Create a private general-purpose S3 bucket in the EKS cluster's region.
+The cache uses the `AWS_REGION` that EKS Pod Identity injects to reach the regional S3 endpoint.
 Enable S3 Versioning for version-specific pack retirement.
 Give a separate Kubernetes cache service account an EKS Pod Identity role that can list the bucket, read and write cache objects, and use `s3:DeleteObjectVersion` for version-specific retirement.
 A release with version-specific retirement leaves packs without a version ID in place for reuse.
 Grant `s3:AbortMultipartUpload` for uploads the cache can clean up itself.
-Add a bucket lifecycle rule with `AbortIncompleteMultipartUpload` so S3 removes parts left by interrupted uploads after the grace period you set. [S3 multipart upload lifecycle](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)
+Add a bucket lifecycle rule with `AbortIncompleteMultipartUpload` so S3 removes parts left by interrupted uploads after the grace period you set.
+[S3 multipart upload lifecycle](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)
 Give agents only the signed pack addresses that the cache returns.
 
 ```yaml

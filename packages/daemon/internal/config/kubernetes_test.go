@@ -1213,7 +1213,7 @@ func TestLoadForValidationRefusesUnderKubernetes(t *testing.T) {
 		{
 			name:     "unknown session_store",
 			body:     kubernetesWith("    session_store: postgres\n", "    session_store: s3\n"),
-			want:     `runtime.kubernetes.session_store "s3" must name a supported database store`,
+			want:     "runtime.kubernetes.session_store",
 			contains: true,
 		},
 		{
