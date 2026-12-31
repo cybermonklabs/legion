@@ -116,7 +116,7 @@ func (loaded StoredLoad) loadResult() persistence.LoadResult {
 // returns once more, in the room's load hook (onLoadDocument).
 func (p *PgVersioned) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
 	var update []byte
-	stamp, generation, err := p.loadStored(ctx, room, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+	stamp, generation, err := p.loadStored(ctx, room, refuseUncutRows, func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
 		update, err = stateThrough(ctx, p.logger, room, head, updates, p.maxPendingItems)
 		if err != nil {
 			return err
@@ -152,14 +152,14 @@ func (p *PgVersioned) Load(ctx context.Context, room string) (persistence.LoadRe
 	return loaded.loadResult(), nil
 }
 
-func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStored(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	if err := ctx.Err(); err != nil {
 		return DocumentStamp{}, 0, err
 	}
 	var stamp DocumentStamp
 	var generation int64
 	err := store.Within(ctx, p.log(), coldReadTimeout, "a stored document's load", func(ctx context.Context) (err error) {
-		stamp, generation, err = p.loadStoredWithin(ctx, room, use)
+		stamp, generation, err = p.loadStoredWithin(ctx, room, uncut, use)
 		return err
 	})
 	return stamp, generation, loadTimedOut(err)
@@ -167,7 +167,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(ctx 
 
 const beginStoredRead = "begin isolation level repeatable read read only; "
 
-func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
+func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, uncut uncutRows, use func(ctx context.Context, head persistence.Version, updates updateSource, cuts *guardedCuts) error) (DocumentStamp, int64, error) {
 	rooms, err := p.store.Pool.Rooms()
 	if err != nil {
 		return DocumentStamp{}, 0, err
@@ -193,6 +193,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use fun
 		if cuts, err = readGuardedCuts(ctx, tx, room, int64(head)); err != nil {
 			return DocumentStamp{}, 0, err
 		}
+		cuts.uncut = uncut
 	}
 	if err := p.foldRead(ctx, tx, room, head, stored.rows, stored.bytes, "document load", cuts, func(updates updateSource) error {
 		return use(ctx, head, updates, cuts)

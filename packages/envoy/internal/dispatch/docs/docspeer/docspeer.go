@@ -125,15 +125,15 @@ func DialContext(ctx context.Context, url string, header http.Header, artifactID
 		peer.frameCode = code
 		return answerClose(code, text)
 	})
+	if err := peer.Write(ygsync.EncodeSyncStep1(doc)); err != nil {
+		connection.Close()
+		return nil, fmt.Errorf("ask document %s's room for the document: %w", artifactID, err)
+	}
 	go func() {
 		peer.read(answers, awareness, auth)
 		peer.endedAt = time.Now()
 		close(ended)
 	}()
-	if err := peer.Write(ygsync.EncodeSyncStep1(doc)); err != nil {
-		peer.Close()
-		return nil, fmt.Errorf("ask document %s's room for the document: %w", artifactID, err)
-	}
 	return peer, nil
 }
 
