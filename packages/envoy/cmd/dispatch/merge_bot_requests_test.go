@@ -169,7 +169,7 @@ func runRequestsCase(t *testing.T, kind string, stored, plant bool) []passCount 
 		t.Helper()
 		exec(`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, head_branch, status, conclusion,
 			run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-			values ($1, $2, $1 + 1000, $3, $4, '.github/workflows/ci.yaml', $5, $6, $7, $8, now() - interval '10 minutes',
+			values ($1::bigint, $2::int, $1::bigint + 1000, $3, $4, '.github/workflows/ci.yaml', $5, $6, $7, $8, now() - interval '10 minutes',
 			now() - interval '5 minutes', now(), now(), now(), now(), 1, 1, 'requests')`, run, attempt, requestsRepo, sha, event, branch, status, conclusion)
 	}
 	exec(`insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
