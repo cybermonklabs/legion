@@ -5,6 +5,7 @@ import (
 	"errors"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func (r *xpRig) exec(statement string, args ...any) {
@@ -156,6 +158,77 @@ func TestAStopTheDaemonHasNotTakenHoldsTheRootsStartUntilALaterTodo(t *testing.T
 			if err := r.startReadmittedArchitect(serving); err != nil {
 				t.Fatalf("the architect waits after the person's later todo: %v", err)
 			}
+		})
+	}
+}
+
+type silentBoard struct {
+	*xpBoard
+	root, log atomic.Bool
+}
+
+var errDispatchSilent = errors.New("Dispatch did not answer")
+
+func (b *silentBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	if b.root.Load() {
+		return dispatch.WorkflowSnapshot{}, errDispatchSilent
+	}
+	return b.xpBoard.WorkflowSnapshot(ctx, key)
+}
+
+func (b *silentBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	if b.log.Load() {
+		return dispatch.EventPage{}, errDispatchSilent
+	}
+	return b.xpBoard.EventsPage(ctx, key, after)
+}
+
+func TestAReadmittedRootsStartWaitsWhileDispatchIsSilentAndIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	for name, silent := range map[string]func(*silentBoard) *atomic.Bool{
+		"no answer to the read of the root":       func(b *silentBoard) *atomic.Bool { return &b.root },
+		"no answer to the read of the root's log": func(b *silentBoard) *atomic.Bool { return &b.log },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newXPRig(t, xpShape{})
+			r.stop(r.notice(), false)
+			serving := r.issue().Generation
+			r.read(r.todo())
+			board := &silentBoard{xpBoard: r.board}
+			r.w.dispatch, r.queue.client = board, board
+			unanswered := silent(board)
+			unanswered.Store(true)
+
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			clock := microClock()
+			const probe = 7 * time.Second
+			sup.deps.Clock, sup.deps.CheckProcessStart, sup.deps.Timeouts.Probe = clock, r.w.checkArchitectProcessStart, probe
+			token := mustClaimToken(t, xpRoot, claim.RoleArchitect)
+			machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{Token: token, Project: "legion", Tree: xpRoot, Issue: xpRoot,
+				Role: claim.RoleArchitect, Generation: r.issue().Generation, ServingGeneration: serving, State: supervise.StateQueued})
+			if err != nil {
+				t.Fatal(err)
+			}
+			starts := func() int { return len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")) }
+			waits := func(when string) {
+				t.Helper()
+				if got := machine.Claim(); starts() != 0 || got.State != supervise.StateLaunching || got.Budgets != (supervise.Budgets{}) {
+					t.Fatalf("%s: %d starts, the claim is %s with budgets %+v, want none, launching and nothing charged", when, starts(), got.State, got.Budgets)
+				}
+			}
+			if err := machine.Handle(t.Context(), supervise.RequestSpawn{Claim: token}); !errors.Is(err, supervise.ErrLaunchWaits) || !errors.Is(err, errDispatchSilent) {
+				t.Fatalf("the start while Dispatch is silent = %v, want a launch wait that names the read", err)
+			}
+			waits("the first try")
+			if fired := clock.fire(probe); fired != 1 {
+				t.Fatalf("%d tries are due after the first, want 1", fired)
+			}
+			testwait.Eventually(t, "the second try to wait again", func() bool { live, total := clock.armed(probe); return live == 1 && total == 2 })
+			waits("the second try")
+			unanswered.Store(false)
+			clock.fire(probe)
+			testwait.Eventually(t, "the architect to start once Dispatch answers", func() bool { return starts() == 1 })
 		})
 	}
 }
