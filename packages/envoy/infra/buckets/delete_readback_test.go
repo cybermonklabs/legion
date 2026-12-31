@@ -131,6 +131,58 @@ func TestARecreatesUnansweredDeleteIsJudgedByTheHubsNames(t *testing.T) {
 	}
 }
 
+// nats.go ends a request that is under way when its connection closes, as it does after two equal
+// refusals of the login, and when the command is stopped. The hub may have deleted the stream by then,
+// and no one can ask it, so either is UNKNOWN and no refusal. The relay holds the hub's answer until the
+// request has ended.
+func TestADeleteCutOffBeforeItsAnswerIsUnknown(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_" + bus.SessionBucket
+	for _, ending := range []struct {
+		name string
+		end  func(nc *natsgo.Conn, stop context.CancelFunc)
+	}{
+		{"its connection closes", func(nc *natsgo.Conn, _ context.CancelFunc) { nc.Close() }},
+		{"the command is stopped", func(_ *natsgo.Conn, stop context.CancelFunc) { stop() }},
+	} {
+		for _, command := range []struct {
+			name string
+			run  func(ctx context.Context, nc *natsgo.Conn) error
+		}{
+			{"a restore's", func(ctx context.Context, nc *natsgo.Conn) error {
+				return deleteNow(ctx, readBackWaits(), nc, stream, "delete "+stream+" before its restore")
+			}},
+			{"a recreate's", func(ctx context.Context, nc *natsgo.Conn) error {
+				_, _, err := recreate(ctx, readBackWaits(), nc, io.Discard, []string{bus.SessionBucket}, 1, 0)
+				return err
+			}},
+		} {
+			t.Run(command.name+", "+ending.name, func(t *testing.T) {
+				t.Parallel()
+				hold := make(chan struct{})
+				defer close(hold)
+				relay := &answerRelay{hold: hold}
+				relayed, direct := relayedStream(t, stream, relay)
+				ctx, stop := context.WithCancel(t.Context())
+				defer stop()
+				go func() {
+					<-relay.holding
+					ending.end(relayed, stop)
+				}()
+				err := command.run(ctx, relayed)
+				var unknown *writerhold.Unknown
+				var remains *leftoverRemains
+				if !errors.As(err, &unknown) || !errors.As(err, &remains) || !strings.Contains(err.Error(), "whether "+stream+" is still there is not known") {
+					t.Fatalf("a delete cut off before its answer = %v, want UNKNOWN naming %s as perhaps left", err, stream)
+				}
+				if streamThere(t, direct, stream) {
+					t.Fatalf("%s is still there: the relay kept the delete from the hub", stream)
+				}
+			})
+		}
+	}
+}
+
 // While a stream's group has no leader, a member without a copy answers `stream not found` of a
 // stream that is there, so that answer does not show that a delete landed. The hub here answers it to
 // the stream's first read and its info to the second, and never answers the delete: UNKNOWN, since

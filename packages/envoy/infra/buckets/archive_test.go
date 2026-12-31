@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/jsm.go"
 	"github.com/nats-io/jsm.go/api"
 	jsmbackup "github.com/nats-io/jsm.go/backup"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -209,28 +210,38 @@ func TestARestoreOfABackupOlderThanTheBucketsAgeMayMissOnlyExpiredMessages(t *te
 }
 
 // The hub leaves a record that it cannot read out of a snapshot, though the stream's state counts it,
-// and reports no error. Here the relay raises that count by one. A backup that holds fewer messages
-// than its stream writes no manifest, by which `buckets recreate` would delete the bucket, unless the
-// stream's oldest message has passed the bucket's age: the hub may then have removed it itself.
+// and reports no error. Here the relay raises that count in the hub's answer. A backup that holds fewer
+// messages than its stream writes no manifest, by which `buckets recreate` would delete the bucket,
+// unless the missing ones may have expired: the oldest had passed the bucket's age, and they lay before
+// the first message in the archive. A message that the hub cannot read has no time and never explains it.
 func TestABackupWithFewerMessagesThanItsStreamCountsWritesNoManifest(t *testing.T) {
 	t.Parallel()
 	const bucket = "backup_short"
-	oneMore, longAgo := [2]string{`"messages":3,`, `"messages":4,`}, [2]string{`"first_ts":"2`, `"first_ts":"1`}
-	const refusal = "the snapshot of KV_" + bucket + " holds 3 messages, and the stream's state counts 4"
+	const refusal = "the snapshot of KV_" + bucket + " holds 3 messages, and the stream's state counts "
+	expired := time.Now().Add(-2 * time.Hour)
+	// The stream's messages are 2 to 4. The state may name another first one and count more.
+	counts := func(first, messages uint64, oldest time.Time) func(*natsserver.StreamState) {
+		return func(state *natsserver.StreamState) {
+			state.FirstSeq, state.Msgs, state.FirstTime = first, messages, oldest
+		}
+	}
 	for _, row := range []struct {
-		name     string
-		age      time.Duration
-		rewrites [][2]string
-		refusal  string
+		name    string
+		age     time.Duration
+		state   func(*natsserver.StreamState)
+		refusal string
 	}{
-		{"the bucket has no age", 0, [][2]string{oneMore, longAgo}, refusal},
-		{"no message has passed the age", time.Hour, [][2]string{oneMore}, refusal},
-		{"the oldest message has passed the age", time.Hour, [][2]string{oneMore, longAgo}, ""},
+		{"the oldest message has expired", time.Hour, counts(1, 4, expired), ""},
+		{"the bucket has no age", 0, counts(1, 4, expired), refusal + "4"},
+		{"no message has passed the age", time.Hour, counts(1, 4, time.Now()), refusal + "4"},
+		{"the hub cannot read the oldest message", time.Hour, counts(1, 4, time.Time{}), refusal + "4"},
+		{"the oldest message has passed the age and is in the archive", time.Hour, counts(2, 4, expired), refusal + "4"},
+		{"more are missing than can have expired", time.Hour, counts(1, 5, expired), refusal + "5"},
 		{"control: every message is there", 0, nil, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			relayed, direct := relayedStream(t, "KV_"+bucket, &answerRelay{rewrites: row.rewrites})
+			relayed, direct := relayedStream(t, "KV_"+bucket, &answerRelay{state: row.state})
 			js, err := direct.JetStream()
 			if err != nil {
 				t.Fatal(err)
@@ -238,10 +249,13 @@ func TestABackupWithFewerMessagesThanItsStreamCountsWritesNoManifest(t *testing.
 			if _, err := js.UpdateStream(&natsgo.StreamConfig{Name: "KV_" + bucket, Subjects: []string{"$KV." + bucket + ".>"}, MaxAge: row.age}); err != nil {
 				t.Fatalf("set the bucket's age: %v", err)
 			}
-			for key := range 3 {
+			for key := range 4 {
 				if _, err := js.Publish(fmt.Sprintf("$KV.%s.%d", bucket, key), []byte("kept")); err != nil {
 					t.Fatalf("store a record: %v", err)
 				}
+			}
+			if err := js.DeleteMsg("KV_"+bucket, 1); err != nil {
+				t.Fatalf("remove the first record: %v", err)
 			}
 			dir := t.TempDir()
 			_, err = Backup(t.Context(), relayed, dir, []string{bucket}, io.Discard)

@@ -49,8 +49,12 @@ type Archive struct {
 	// ownLifetimes says the stream allows a message an age of its own, or the marker that the
 	// server writes when one expires.
 	ownLifetimes bool
-	// oldest is when the first of the messages that the stream's state counted was stored.
-	oldest time.Time
+	// firstSeq and oldest are the sequence and the time of the first message: the one that the
+	// stream's state names, with a zero time when the server could not read it, and after
+	// proveArchive the sequence of the first that the archive holds, or the one after its last when
+	// it holds none.
+	firstSeq uint64
+	oldest   time.Time
 }
 
 // snapshotMeta is the part of jsm.go's backup.json that a restore is judged by: the stream's name,
@@ -64,6 +68,7 @@ type snapshotMeta struct {
 	} `json:"config"`
 	State struct {
 		Msgs      uint64    `json:"messages"`
+		FirstSeq  uint64    `json:"first_seq"`
 		FirstTime time.Time `json:"first_ts"`
 		LastSeq   uint64    `json:"last_seq"`
 	} `json:"state"`
@@ -229,7 +234,8 @@ func readArchive(bucketDir string) (Archive, error) {
 		return Archive{}, fmt.Errorf("%s does not decode: %w", metaPath, err)
 	}
 	return Archive{Stream: meta.Config.Name, SHA256: sum, MetaSHA256: bytesSHA256(raw), LastSeq: meta.State.LastSeq, Messages: meta.State.Msgs,
-		maxAge: meta.Config.MaxAge, ownLifetimes: meta.Config.AllowMsgTTL || meta.Config.SubjectDeleteMarkerTTL > 0, oldest: meta.State.FirstTime}, nil
+		maxAge: meta.Config.MaxAge, ownLifetimes: meta.Config.AllowMsgTTL || meta.Config.SubjectDeleteMarkerTTL > 0,
+		firstSeq: meta.State.FirstSeq, oldest: meta.State.FirstTime}, nil
 }
 
 // bytesSHA256 is raw's sha256, in hex.
@@ -537,9 +543,10 @@ func deleteLeftover(ctx context.Context, w waits, nc *nats.Conn, stream string) 
 }
 
 // deleteNow deletes stream if it is there, what naming the delete in an error. The delete is sent
-// once, never again, and waited on for w.request. When no answer comes within it,
-// writerhold.AbsentStreams is asked, within w.request too: an absent stream is gone, by this delete
-// or another before it, and the command goes on. A stream that is there, or no whole answer, is
+// once, never again, and waited on for w.request. Only the hub's own answer refuses it. When none
+// comes, since that time is over, the connection closed or ctx ended, writerhold.AbsentStreams is
+// asked, within w.request too: an absent stream is gone, by this delete or another before it, and the
+// command goes on. A stream that is there, or no whole answer, is
 // UNKNOWN naming the stream (a leftoverRemains), since the command cannot say whether the delete
 // will still land.
 func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string) error {
@@ -551,10 +558,11 @@ func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string)
 	defer cancel()
 	// DeleteStream reads its bound from the call's own options alone, and else waits nats.go's 5 s.
 	err = js.DeleteStream(stream, nats.Context(within))
+	var refusal *nats.APIError
 	switch {
 	case err == nil, errors.Is(err, nats.ErrStreamNotFound):
 		return nil
-	case !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout):
+	case errors.As(err, &refusal):
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	reading, end := context.WithTimeout(ctx, w.request)
@@ -563,10 +571,10 @@ func deleteNow(ctx context.Context, w waits, nc *nats.Conn, stream, what string)
 	switch {
 	case readErr != nil:
 		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: errors.Join(err, readErr),
-			What: fmt.Sprintf("%s: the delete had no answer within %s, and whether %s is still there is not known", what, w.request, stream)})
+			What: fmt.Sprintf("%s: the delete had no answer, and whether %s is still there is not known", what, stream)})
 	case len(absent) == 0:
 		return remainsAfter(&writerhold.Unknown{Step: writerhold.StepPostcheck, Err: err,
-			What: fmt.Sprintf("%s: the delete had no answer within %s, and %s is still there", what, w.request, stream)})
+			What: fmt.Sprintf("%s: the delete had no answer, and %s is still there", what, stream)})
 	}
 	return nil
 }

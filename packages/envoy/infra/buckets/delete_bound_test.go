@@ -2,8 +2,8 @@ package buckets
 
 import (
 	"bufio"
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -25,10 +25,10 @@ import (
 // answerRelay relays a client's connections to a hub and acts on the client's requests on one
 // subject. Each such request is counted, and dropRequest keeps it from the hub. Of a stream's
 // snapshot, whatever the subject, it keeps the part that loses names from the client, and lost says
-// that it did. rewrites are pairs of an old and a new text of one length, replaced in each message to
-// the client. Each hub answer to one of them is held until hold is closed, when hold is set, before it is passed on, or kept from
-// the client for ever when dropAnswer is set; holding, which startAnswerRelay makes, is closed when
-// the relay first holds such an answer. Every publish the client sends is counted by its subject
+// that it did, and state, when set, changes the stream's state in the hub's answer to its request. Each
+// hub answer to a request on the subject is held until hold is closed, when hold is set, before it is
+// passed on, or kept from the client for ever when dropAnswer is set; holding, which startAnswerRelay
+// makes, is closed when the relay first holds such an answer. Every publish the client sends is counted by its subject
 // (sent). The client's side is read a protocol message at a time (CONNECT, SUB, UNSUB, PING, PONG
 // and publishes, each publish followed by its bytes and a CRLF), and so is the hub's (INFO, MSG,
 // HMSG, PING, PONG, +OK, -ERR, each message followed by its bytes and a CRLF).
@@ -42,12 +42,13 @@ type answerRelay struct {
 	dropRequest bool
 	requests    atomic.Int32
 
-	loses    snapshotPart
-	lost     atomic.Bool
-	rewrites [][2]string
+	loses snapshotPart
+	lost  atomic.Bool
+	state func(*natsserver.StreamState)
 
 	mu        sync.Mutex
 	replies   map[string]bool
+	snapshots map[string]bool
 	published map[string]int
 }
 
@@ -78,7 +79,7 @@ func startAnswerRelay(t *testing.T, target string, r *answerRelay) *answerRelay 
 	if err != nil {
 		t.Fatalf("listen for the answer relay: %v", err)
 	}
-	r.url, r.replies, r.published, r.holding = "nats://"+listener.Addr().String(), map[string]bool{}, map[string]int{}, make(chan struct{})
+	r.url, r.replies, r.snapshots, r.published, r.holding = "nats://"+listener.Addr().String(), map[string]bool{}, map[string]bool{}, map[string]int{}, make(chan struct{})
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
 		for {
@@ -126,6 +127,9 @@ func (r *answerRelay) requestsTo(hub, client net.Conn) {
 		}
 		r.mu.Lock()
 		r.published[fields[1]]++
+		if strings.HasPrefix(fields[1], "$JS.API.STREAM.SNAPSHOT.") {
+			r.snapshots[fields[2]] = true
+		}
 		r.mu.Unlock()
 		if fields[1] == r.subject {
 			r.requests.Add(1)
@@ -175,8 +179,21 @@ func (r *answerRelay) answersTo(client, hub net.Conn) {
 		if _, err := io.ReadFull(reader, body); err != nil {
 			return
 		}
-		for _, texts := range r.rewrites {
-			body = bytes.ReplaceAll(body, []byte(texts[0]), []byte(texts[1]))
+		r.mu.Lock()
+		noted, answersSnapshot := r.replies[fields[1]], r.snapshots[fields[1]]
+		r.mu.Unlock()
+		if answersSnapshot && r.state != nil {
+			var answer natsserver.JSApiStreamSnapshotResponse
+			if err := json.Unmarshal(body, &answer); err != nil || answer.State == nil {
+				return
+			}
+			r.state(answer.State)
+			changed, err := json.Marshal(answer)
+			if err != nil {
+				return
+			}
+			fields[len(fields)-1] = strconv.Itoa(len(changed))
+			line, body = strings.Join(fields, " ")+"\r\n", append(changed, "\r\n"...)
 		}
 		if len(fields) == 5 && strings.HasPrefix(fields[3], "$JS.SNAPSHOT.ACK.") {
 			snapshot = fields[1]
@@ -190,9 +207,6 @@ func (r *answerRelay) answersTo(client, hub net.Conn) {
 				continue
 			}
 		}
-		r.mu.Lock()
-		noted := r.replies[fields[1]]
-		r.mu.Unlock()
 		if noted {
 			if r.dropAnswer {
 				continue

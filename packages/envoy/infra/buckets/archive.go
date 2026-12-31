@@ -57,7 +57,7 @@ func proveArchive(bucketDir string, a Archive) (Archive, error) {
 		return Archive{}, err
 	}
 	defer func() { _ = f.Close() }()
-	a.Messages, a.expires = 0, nil
+	a.Messages, a.expires, a.firstSeq = 0, nil, a.LastSeq+1
 	var lastSeq uint64
 	decoder := jsmbackup.NewDecoder(f)
 	for {
@@ -69,6 +69,7 @@ func proveArchive(bucketDir string, a Archive) (Archive, error) {
 		case *jsmbackup.State:
 			lastSeq = item.State.LastSeq
 		case *jsmbackup.Message:
+			a.firstSeq = min(a.firstSeq, item.Seq)
 			a.Messages++
 			lastSeq = max(lastSeq, item.Seq)
 			if a.maxAge > 0 {
@@ -87,11 +88,14 @@ func proveArchive(bucketDir string, a Archive) (Archive, error) {
 // holdsItsStream is an error when proved, the archive as proveArchive returned it, holds another
 // number of messages than its stream's state counted, which is read's. The hub leaves a record that it
 // cannot read out of a snapshot and reports no error, and another server's copy may hold it. Fewer
-// messages are right only when the oldest of them had passed the bucket's age by now: the hub removes
-// expired messages oldest first.
+// messages are right only for a bucket whose oldest had passed the age by now, and only as many as lay
+// before the first that the archive holds: the hub removes expired messages oldest first.
 func holdsItsStream(read, proved Archive, now time.Time) error {
-	expiring := read.maxAge > 0 && read.oldest.Add(read.maxAge).Before(now.Add(clockAllowance))
-	if proved.Messages == read.Messages || expiring && proved.Messages < read.Messages {
+	var expired uint64
+	if read.maxAge > 0 && !read.oldest.IsZero() && read.oldest.Add(read.maxAge).Before(now.Add(clockAllowance)) {
+		expired = max(proved.firstSeq, read.firstSeq) - read.firstSeq
+	}
+	if proved.Messages <= read.Messages && read.Messages-proved.Messages <= expired {
 		return nil
 	}
 	return fmt.Errorf("holds %d messages, and the stream's state counts %d: the server that leads the stream may not be able to read one. The bucket is unchanged. Once every copy of the stream is current, delete the pod of the server that leads it, so that another server leads, then run the backup again into a new directory", proved.Messages, read.Messages)

@@ -120,7 +120,8 @@ The hold stays set until then: `envoy-infra hold release --hold ID --reason R --
 `backup` runs inside a hold, as the first command of a buckets-recreate or buckets-restore hold (`--workflow recreate|restore` sets one, or `--hold ID` runs in one): a snapshot names its own deliver subject, which the server publishes to without checking the requester's publish rights, so no snapshot runs under the released grant.
 It snapshots each bucket's stream through jsm.go into `DIR/<bucket>`, writes `DIR/manifest.json`, each archive's sha256, last sequence and number of messages, and names each archive's sha256, the manifest's path and the manifest's sha256 in its done entry.
 A directory that already holds a manifest is refused.
-A backup writes no manifest when the hub sends nothing more for 30 s, when an archive does not read to its end, or when an archive holds fewer messages than its stream, unless the stream's oldest message has passed the bucket's age.
+A backup writes no manifest when the hub sends nothing more for 30 s, when an archive does not read to its end, or when an archive holds fewer messages than its stream.
+The one exception is a message that expired while the backup ran: the stream's oldest had passed the bucket's age, and no more are missing than lay before the first message in the archive.
 An archive that holds fewer means that the server that leads the stream may not be able to read a message that another server still has.
 Once every copy of the stream is current, delete the pod of the server that leads it, so that another server leads, then run the backup again into a new directory with `--hold <id>`.
 The hold stays valid over that restart: the server asks the auth service for each new login.
@@ -129,7 +130,7 @@ A backup that fails leaves the hub unchanged.
 Then, for each bucket, `restore` deletes its stream and restores it; a restore cut part way runs once more from its first chunk after the cut's leftover stream is deleted, and a second cut stops the command, naming the bucket and both errors, with no partial stream left.
 Each delete of a stream (before its restore, and of a cut run's leftover) is sent once and waited on for the restore's request bound, 30 s.
 `recreate` sends its delete the same way.
-If no answer comes in that time, the command reads the hub's stream names: when they do not list the stream, the delete landed and the command continues.
+If no answer comes in that time, or the connection closes first, the command reads the hub's stream names: when they do not list the stream, the delete landed and the command continues.
 When they still list it, or are not read whole, the command stops UNKNOWN naming the stream, sends no further delete, and records the stream as perhaps left.
 After a restore, the hub removes each message that has passed the bucket's age, so the command allows as many as have passed it to be missing, and no more.
 
