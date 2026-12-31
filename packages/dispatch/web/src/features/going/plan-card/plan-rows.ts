@@ -550,7 +550,51 @@ interface CallDocument {
   readonly summary: string | undefined;
 }
 
-function callDocument(after: Values): CallDocument | undefined {
+function blockDiff(was: unknown, now: unknown): readonly DiffLine[] {
+  const old = typeof was === "string" && was !== "" ? was.split("\n") : [];
+  const made = typeof now === "string" && now !== "" ? now.split("\n") : [];
+  let head = 0;
+  while (head < old.length && head < made.length && old[head] === made[head]) head++;
+  let tail = 0;
+  while (
+    tail < old.length - head &&
+    tail < made.length - head &&
+    old[old.length - 1 - tail] === made[made.length - 1 - tail]
+  )
+    tail++;
+  const lines = (texts: readonly string[], kind: DiffLine["kind"]): readonly DiffLine[] =>
+    texts.map((text) => ({ kind, text }));
+  return [
+    ...lines(old.slice(0, head), "same"),
+    ...lines(old.slice(head, old.length - tail), "removed"),
+    ...lines(made.slice(head, made.length - tail), "added"),
+    ...lines(old.slice(old.length - tail), "same"),
+  ];
+}
+
+function blockText(edits: unknown): ReadonlyMap<unknown, unknown> {
+  return new Map(
+    (Array.isArray(edits) ? edits : []).map((edit: unknown) => {
+      const { block, markdown } = valuesOf(edit);
+      return [block, markdown];
+    })
+  );
+}
+
+function callDocument(after: Values, before: Values | null): CallDocument | undefined {
+  if (Array.isArray(after.edits) && typeof after.version === "number") {
+    const was = blockText(before?.edits);
+    return {
+      diff: after.edits.flatMap((edit: unknown, at: number) => {
+        const { block, markdown } = valuesOf(edit);
+        const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
+        return [...gap, ...blockDiff(was.get(block), markdown)];
+      }),
+      hidden: ["edits", "version", "delete_count"],
+      suggested: false,
+      summary: undefined,
+    };
+  }
   const anchor = valuesOf(after.anchor);
   const suggested = valuesOf(after.suggestion).replace_with;
   if (typeof suggested === "string" && typeof anchor.quote === "string") {
@@ -655,8 +699,11 @@ function classView(
               ? [text(target.shown)]
               : [];
       const edited = valueEdits[row.row] ?? {};
-      const document = callDocument(after);
-      const hidden = document?.summary === undefined ? [] : document.hidden;
+      const document = callDocument(after, before);
+      const hidden =
+        document === undefined || (document.suggested && document.summary === undefined)
+          ? []
+          : document.hidden;
       const verb =
         head !== undefined && document?.suggested === true
           ? row.issue === undefined

@@ -83,7 +83,7 @@ func (s *Server) goingLine(ctx context.Context, login, words string, chip *going
 	}
 	request := changeplan.Request{Words: words, Person: login, Now: s.Clock().Now()}
 	if chip != nil {
-		request.Issue, request.Project = chip.Issue, chip.Project
+		request.Issue, request.Project, request.Path, request.Block, request.Session = chip.Issue, chip.Project, chip.Path, chip.Block, chip.Session
 	}
 	return s.readFirstLine(ctx, decide, request)
 }
