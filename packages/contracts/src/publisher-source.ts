@@ -1,7 +1,8 @@
-export const PUBLISHER_SOURCE_TABLE_VERSION = 6;
+export const PUBLISHER_SOURCE_TABLE_VERSION = 7;
 
 export const FORGED_SOURCE_REASON = "forged_source" as const;
 
+const PROGRAM_TOPIC_PREFIX = "notifications.team.program.";
 export const PUBLISHER_SOURCE_LANES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   dispatch: Object.freeze(["notifications.dispatch.", "envoy.roles.v1.send.dispatch."]),
   github: Object.freeze(["notifications.github.", "notifications.ci."]),
@@ -14,12 +15,16 @@ export const PUBLISHER_SOURCE_LANES: Readonly<Record<string, readonly string[]>>
   slack: Object.freeze(["notifications.slack."]),
   whatsapp: Object.freeze(["notifications.whatsapp."]),
   ghostwispr: Object.freeze(["notifications.ghostwispr."]),
+  program: Object.freeze([PROGRAM_TOPIC_PREFIX]),
 });
 
 const SENDER_CLAIMED_SOURCE = "agent";
 
 export function publisherSourceAllowed(source: string, originSubject: string): boolean {
-  if (source === "" || source === SENDER_CLAIMED_SOURCE) return true;
-  if (!Object.hasOwn(PUBLISHER_SOURCE_LANES, source)) return false;
-  return (PUBLISHER_SOURCE_LANES[source] ?? []).some((prefix) => originSubject.startsWith(prefix));
+  const lanes = Object.hasOwn(PUBLISHER_SOURCE_LANES, source) ? PUBLISHER_SOURCE_LANES[source] : [];
+  if (lanes?.some((prefix) => originSubject.startsWith(prefix))) return true;
+  return (
+    (source === "" || source === SENDER_CLAIMED_SOURCE) &&
+    !originSubject.startsWith(PROGRAM_TOPIC_PREFIX)
+  );
 }
