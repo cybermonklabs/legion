@@ -48,7 +48,8 @@ func (s *server) refuseAnswersOfAnotherPerson(ctx context.Context, caller model.
 // of them came first, at its admission, and a project that the caller gained between the two would be
 // neither in the list at the horizon nor in an event that a later after read walks.
 func (s *server) answersCursorViewer(r *http.Request, caller model.Actor) (*http.Request, model.Viewer, error) {
-	ctx, viewer, err := core.SnapshotViewerOf(core.WithRequestViewer(r.Context(), caller), s.Deps.Store.Pool)
+	ctx := core.WithRequestViewer(r.Context(), caller)
+	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return r, model.Viewer{}, err
 	}
