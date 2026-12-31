@@ -52,7 +52,6 @@ type idleRigTaskGiven struct {
 	revision           int64
 	definition         dispatch.WorkflowTask
 	dependencies       []dispatch.WorkflowDependencyInput
-	receipt            *report.Receipt
 }
 
 type idleRigTaskTake struct {
@@ -691,7 +690,7 @@ func (w *idleRigTaskWork) foldTasks(key string, snapshot *dispatch.WorkflowSnaps
 		if task.attempt != "" {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt]), Report: task.receipt})
+				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
 			folded = append(folded, task.attempt)
 		}
 	}
@@ -763,28 +762,6 @@ func (w *idleRigTaskWork) renew(ctx context.Context, st *store.Store, issue stri
 	}
 	t.Fatalf("renew the %s task of %s, which the rig never gave it", role, issue)
 	return ""
-}
-
-func (w *idleRigTaskWork) report(issue string, role claim.Role) func() {
-	t := w.rig.t
-	t.Helper()
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	task := string(role)
-	at := slices.IndexFunc(w.held[issue], func(given idleRigTaskGiven) bool { return given.key == task && given.attempt != "" })
-	if at < 0 {
-		t.Fatalf("report the %s task of %s, which holds no attempt the rig gave it", role, issue)
-	}
-	given := w.held[issue][at]
-	rows := w.launches[issue+"/"+given.attempt]
-	if len(rows) == 0 || rows[len(rows)-1].Session == "" {
-		t.Fatalf("report the %s task of %s: its attempt %s holds no launch bound to a session: %+v", role, issue, given.attempt, rows)
-	}
-	launch := rows[len(rows)-1]
-	given.receipt = &report.Receipt{ID: uuid.NewString(), Issue: issue, Run: given.attempt, Launch: launch.Number, Session: launch.Session,
-		Status: report.Accepted, Facts: report.Facts{Summary: "the " + task + " task of " + issue + " is done"}}
-	w.held[issue][at] = given
-	return w.taskChangedLocked(issue, task, map[string]string{"kind": "session", "id": launch.Session})
 }
 
 func idleRigTaskChanged(project, issue string, seq int64, task string) map[string]any {
