@@ -15,8 +15,8 @@ const personPodOwner = "theorem-session"
 // one text of native.EncodeTokenAnswer. The answer of the token's trade and its introspection both
 // carry it, so that the session and the NATS auth service compute one context id from it for as long
 // as the token lives, whatever the broker's settings and rows say later. It fails for a login's own
-// token, which no exchange decided, and for an owner or an OnBehalfOf outside the form, whose text
-// the error does not hold.
+// token, which no exchange decided, and for an owner, an OnBehalfOf or a Member outside the form, whose
+// text the error does not hold.
 //
 // The scope is the token's project_scope without a narrowing: named for read-named and for a
 // delegated token, person for read-person and for consented, none for read-none. It is not the
@@ -41,5 +41,6 @@ func Authority(claims Claims, scopes []string) (json.RawMessage, error) {
 		Owner:             owner,
 		BindingGeneration: uint64(claims.BindingGeneration),
 		OnBehalfOf:        OnBehalfOf(claims.Person, claims.Service, claims.ProjectScope == ProjectScopeConsented, claims.CredentialID),
+		Member:            claims.Member,
 	})
 }

@@ -199,9 +199,7 @@ def main():
         description=__doc__,
         epilog='Without --private, --consumer is legion-go-<KEY>-wake-project, the reader of the project\'s public wakes, '
                'and the candidate is a Legion release whose daemon opens it at each start. '
-               'The candidate runs with consumer_names: fixed, '
-               'since with fresh a daemon opens a connection of its account for each generation of its consumers, '
-               'and is the only client of its account on the scratch hub. '
+               'The candidate is the only client of its account on the scratch hub. '
                'With --private, --consumer is legion-go-<KEY>-private-wake. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Give the scratch notification stream the wake subjects of both projects, public and private, '

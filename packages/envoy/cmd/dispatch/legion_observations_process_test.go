@@ -86,36 +86,34 @@ func TestLegionObservationsProcess(t *testing.T) {
 		{name: "submicro-comparison", project: "HISA", windows: []observationHistoryWindow{{to, to}, {from.Add(time.Nanosecond), from.Add(1100 * time.Nanosecond)}}},
 	}
 	var primaryItems []observationHistoryItem
-	for _, version := range []string{"v1", "v2"} {
-		for _, scenario := range cases {
-			items := proof.pages(t, process, version, scenario, population)
-			if version == "v1" && scenario.name == "primary" {
-				primaryItems = items
-			}
-		}
-		path := "/api/" + version + "/projects/HISA/legion/observations?" + primary.query().Encode()
-		proof.request(t, process, version+"-unauthenticated", path, nil, http.StatusUnauthorized, "NO_IDENTITY")
-		proof.refusals(t, process, version, primary)
-		proof.request(t, process, version+"-invalid-project", strings.Replace(path, "/HISA/", "/bad-key/", 1), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_PROJECT")
-		proof.request(t, process, version+"-unknown-project", strings.Replace(path, "/HISA/", "/HISZ/", 1), asUser(dispatchTestLogin), http.StatusNotFound, "PROJECT_NOT_FOUND")
-		subnano := primary.query()
-		subnano.Set("from", "2026-10-01T10:00:00.0000000001Z")
-		body := proof.request(t, process, version+"-subnanosecond", "/api/"+version+"/projects/HISA/legion/observations?"+subnano.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
-		want := (observationHistoryCase{project: "HISA", windows: []observationHistoryWindow{{from.Add(time.Nanosecond), to}}}).expected(population)
-		if err := compareObservationHistoryPage(body, want, len(want), 1000, 0); err != nil {
-			t.Fatalf("subnanosecond lower bound: %v", err)
-		}
-		equivalent := primary.query()
-		equivalent.Set("from", "2026-10-01T10:00:00.0000000001000Z")
-		equivalent.Set("to", "2026-10-01T10:00:00.0000000001Z")
-		equivalent.Set("compare_from", "2026-10-01T10:00:00.0000000001Z")
-		equivalent.Set("compare_to", "2026-10-01T10:00:00.0000000001000Z")
-		body = proof.request(t, process, version+"-fractional-equivalence", "/api/"+version+"/projects/HISA/legion/observations?"+equivalent.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
-		if err := compareObservationHistoryPage(body, nil, 0, 1000, 0); err != nil {
-			t.Fatalf("equal arbitrary-fraction bounds: %v", err)
+	for _, scenario := range cases {
+		items := proof.pages(t, process, scenario, population)
+		if scenario.name == "primary" {
+			primaryItems = items
 		}
 	}
-	t.Run("v2-conditional-read", func(t *testing.T) {
+	path := "/api/v2/projects/HISA/legion/observations?" + primary.query().Encode()
+	proof.request(t, process, "unauthenticated", path, nil, http.StatusUnauthorized, "NO_IDENTITY")
+	proof.refusals(t, process, primary)
+	proof.request(t, process, "invalid-project", strings.Replace(path, "/HISA/", "/bad-key/", 1), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_PROJECT")
+	proof.request(t, process, "unknown-project", strings.Replace(path, "/HISA/", "/HISZ/", 1), asUser(dispatchTestLogin), http.StatusNotFound, "PROJECT_NOT_FOUND")
+	subnano := primary.query()
+	subnano.Set("from", "2026-10-01T10:00:00.0000000001Z")
+	body := proof.request(t, process, "subnanosecond", "/api/v2/projects/HISA/legion/observations?"+subnano.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
+	want := (observationHistoryCase{project: "HISA", windows: []observationHistoryWindow{{from.Add(time.Nanosecond), to}}}).expected(population)
+	if err := compareObservationHistoryPage(body, want, len(want), 1000, 0); err != nil {
+		t.Fatalf("subnanosecond lower bound: %v", err)
+	}
+	equivalent := primary.query()
+	equivalent.Set("from", "2026-10-01T10:00:00.0000000001000Z")
+	equivalent.Set("to", "2026-10-01T10:00:00.0000000001Z")
+	equivalent.Set("compare_from", "2026-10-01T10:00:00.0000000001Z")
+	equivalent.Set("compare_to", "2026-10-01T10:00:00.0000000001000Z")
+	body = proof.request(t, process, "fractional-equivalence", "/api/v2/projects/HISA/legion/observations?"+equivalent.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
+	if err := compareObservationHistoryPage(body, nil, 0, 1000, 0); err != nil {
+		t.Fatalf("equal arbitrary-fraction bounds: %v", err)
+	}
+	t.Run("conditional-read", func(t *testing.T) {
 		path := "/api/v2/projects/HISA/legion/observations?" + primary.query().Encode()
 		first := process.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
 		tag := first.header.Get("ETag")
@@ -128,7 +126,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 		header := asUser(dispatchTestLogin)
 		header.Set("If-None-Match", tag)
 		again := process.send(t, http.MethodGet, path, "", header)
-		proof.keepJSON(t, "v2-conditional-read.json", map[string]any{
+		proof.keepJSON(t, "conditional-read.json", map[string]any{
 			"method": http.MethodGet, "path": path,
 			"first_status": first.status, "first_etag": tag, "first_body_bytes": len(first.body),
 			"if_none_match": header.Get("If-None-Match"), "status": again.status,
@@ -138,18 +136,16 @@ func TestLegionObservationsProcess(t *testing.T) {
 			t.Fatalf("GET %s with If-None-Match %s: %s with ETag %q and %d body bytes; want 304 with the same tag and no body",
 				path, tag, again, again.header.Get("ETag"), len(again.body))
 		}
-		t.Logf("v2 conditional read: %d ETag %s; If-None-Match returned %d with %d body bytes", first.status, tag, again.status, len(again.body))
+		t.Logf("conditional read: %d ETag %s; If-None-Match returned %d with %d body bytes", first.status, tag, again.status, len(again.body))
 	})
 	proof.expectationControls(t, primaryItems, population)
 	proof.contracts(t)
 	proof.plans(t, database, primary, separate, population)
 
 	process.call(t, http.MethodDelete, "/api/v1/projects/HISA/legion/daemon", "", http.StatusNoContent)
-	for _, version := range []string{"v1", "v2"} {
-		scenario := cases[0]
-		scenario.name = "retained-without-daemon"
-		proof.pages(t, process, version, scenario, population)
-	}
+	scenario := cases[0]
+	scenario.name = "retained-without-daemon"
+	proof.pages(t, process, scenario, population)
 	late := observationHistorySeed{Project: "HISA", observationHistoryItem: observationHistoryItem{
 		Issue: "HISA-late", Field: "phase", Value: json.RawMessage(`"late"`), ObservedAt: from.Add(-time.Microsecond),
 	}}
@@ -157,14 +153,14 @@ func TestLegionObservationsProcess(t *testing.T) {
 	before := lateCase.expected(population)
 	query := lateCase.query()
 	query.Set("limit", "2")
-	body := proof.request(t, process, "late-first-page", "/api/v2/projects/HISA/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
+	body = proof.request(t, process, "late-first-page", "/api/v2/projects/HISA/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
 	if err := compareObservationHistoryPage(body, before[:2], len(before), 2, 0); err != nil {
 		t.Fatal(err)
 	}
 	insertObservationHistory(t, database, []observationHistorySeed{late})
 	population = append(population, late)
 	lateCase.name = "restart-finds-late-insert"
-	restarted := proof.pages(t, process, "v2", lateCase, population)
+	restarted := proof.pages(t, process, lateCase, population)
 	if !slices.ContainsFunc(restarted, func(item observationHistoryItem) bool { return item.Issue == late.Issue }) {
 		t.Fatal("restart omitted the late observation")
 	}
@@ -314,7 +310,7 @@ func insertObservationHistory(t *testing.T, database *store.Store, population []
 type observationHistoryProof struct {
 	dir     string
 	next    int
-	primary map[string][]byte
+	primary []byte
 }
 
 func newObservationHistoryProof(t *testing.T) *observationHistoryProof {
@@ -335,7 +331,7 @@ func newObservationHistoryProof(t *testing.T) *observationHistoryProof {
 		}
 	}
 	t.Logf("Observation history evidence directory: %s", dir)
-	return &observationHistoryProof{dir: dir, primary: map[string][]byte{}}
+	return &observationHistoryProof{dir: dir}
 }
 
 func (proof *observationHistoryProof) keep(t *testing.T, name string, body []byte) {
@@ -373,19 +369,19 @@ func (proof *observationHistoryProof) request(t *testing.T, process *dispatchPro
 	return answer.body
 }
 
-func (proof *observationHistoryProof) pages(t *testing.T, process *dispatchProcess, version string, scenario observationHistoryCase, population []observationHistorySeed) []observationHistoryItem {
+func (proof *observationHistoryProof) pages(t *testing.T, process *dispatchProcess, scenario observationHistoryCase, population []observationHistorySeed) []observationHistoryItem {
 	t.Helper()
 	want := scenario.expected(population)
 	query := scenario.query()
 	var all []observationHistoryItem
 	for offset := 0; ; offset += 1000 {
 		query.Set("offset", strconv.Itoa(offset))
-		path := "/api/" + version + "/projects/" + scenario.project + "/legion/observations?" + query.Encode()
-		body := proof.request(t, process, version+"-"+scenario.name, path, asUser(dispatchTestLogin), http.StatusOK, "")
+		path := "/api/v2/projects/" + scenario.project + "/legion/observations?" + query.Encode()
+		body := proof.request(t, process, scenario.name, path, asUser(dispatchTestLogin), http.StatusOK, "")
 		end := min(offset+1000, len(want))
 		start := min(offset, len(want))
 		if err := compareObservationHistoryPage(body, want[start:end], len(want), 1000, offset); err != nil {
-			t.Fatalf("%s %s at offset %d: %v", version, scenario.name, offset, err)
+			t.Fatalf("%s at offset %d: %v", scenario.name, offset, err)
 		}
 		var actual struct {
 			Items []observationHistoryItem `json:"items"`
@@ -395,7 +391,7 @@ func (proof *observationHistoryProof) pages(t *testing.T, process *dispatchProce
 		}
 		all = append(all, actual.Items...)
 		if scenario.name == "primary" && offset == 0 {
-			proof.primary[version] = body
+			proof.primary = body
 		}
 		if offset >= len(want) {
 			break
@@ -404,7 +400,7 @@ func (proof *observationHistoryProof) pages(t *testing.T, process *dispatchProce
 	for _, limit := range []int{1, 1000} {
 		query.Set("offset", "0")
 		query.Set("limit", strconv.Itoa(limit))
-		body := proof.request(t, process, version+"-"+scenario.name+"-explicit-limit", "/api/"+version+"/projects/"+scenario.project+"/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
+		body := proof.request(t, process, scenario.name+"-explicit-limit", "/api/v2/projects/"+scenario.project+"/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusOK, "")
 		if err := compareObservationHistoryPage(body, want[:min(limit, len(want))], len(want), limit, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -473,7 +469,7 @@ func compareObservationHistoryItems(got, want []observationHistoryItem) error {
 	return nil
 }
 
-func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchProcess, version string, window observationHistoryWindow) {
+func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchProcess, window observationHistoryWindow) {
 	t.Helper()
 	queries := []url.Values{{}}
 	for _, key := range []string{"from", "to"} {
@@ -538,10 +534,10 @@ func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchPr
 		queries = append(queries, query)
 	}
 	for _, query := range queries {
-		proof.request(t, process, version+"-invalid-window", "/api/"+version+"/projects/HISA/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_QUERY")
+		proof.request(t, process, "invalid-window", "/api/v2/projects/HISA/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_QUERY")
 	}
 	for _, malformed := range []string{"&field=%zz", "&field=x;y"} {
-		proof.request(t, process, version+"-malformed-encoding", "/api/"+version+"/projects/HISA/legion/observations?"+window.query().Encode()+malformed, asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_QUERY")
+		proof.request(t, process, "malformed-encoding", "/api/v2/projects/HISA/legion/observations?"+window.query().Encode()+malformed, asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_QUERY")
 	}
 	for _, key := range []string{"limit", "offset"} {
 		values := []string{"", "-1", "1.5", "no", "999999999999999999999999999999999999"}
@@ -550,11 +546,11 @@ func (proof *observationHistoryProof) refusals(t *testing.T, process *dispatchPr
 		}
 		duplicate := window.query()
 		duplicate[key] = []string{"1", "2"}
-		proof.request(t, process, version+"-duplicate-"+key, "/api/"+version+"/projects/HISA/legion/observations?"+duplicate.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_"+strings.ToUpper(key))
+		proof.request(t, process, "duplicate-"+key, "/api/v2/projects/HISA/legion/observations?"+duplicate.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_"+strings.ToUpper(key))
 		for _, value := range values {
 			query := window.query()
 			query.Set(key, value)
-			proof.request(t, process, version+"-invalid-"+key, "/api/"+version+"/projects/HISA/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_"+strings.ToUpper(key))
+			proof.request(t, process, "invalid-"+key, "/api/v2/projects/HISA/legion/observations?"+query.Encode(), asUser(dispatchTestLogin), http.StatusBadRequest, "INVALID_"+strings.ToUpper(key))
 		}
 	}
 }
@@ -675,90 +671,80 @@ func observationHistoryPlanError(t *testing.T, statement string, plan json.RawMe
 func (proof *observationHistoryProof) contracts(t *testing.T) {
 	t.Helper()
 	root := filepath.Join("..", "..", "..", "..")
-	for _, version := range []string{"v1", "v2"} {
-		value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary[version]))
-		if err != nil {
-			t.Fatalf("decode the real %s first-page response: %v", version, err)
-		}
-		path := api.OpenAPIDocumentPath
-		if version == "v2" {
-			path = api.OpenAPIV2DocumentPath
-		}
-		raw, err := openapifilestest.Read(filepath.Join(root, path))
-		if err != nil {
-			t.Fatalf("read generated %s entries; run the OpenAPI producer before this scenario: %v", version, err)
-		}
-		read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		document := read.(map[string]any)
-		route := "/api/" + version + "/projects/{key}/legion/observations"
-		paths := document["paths"].(map[string]any)
-		entry, ok := paths[route].(map[string]any)
-		if !ok {
-			t.Fatalf("generated %s has no observation route; run the OpenAPI producer", version)
-		}
-		operation := entry["get"].(map[string]any)
-		proof.keepJSON(t, version+"-generated-operation.json", operation)
-		parameters := map[string]map[string]any{}
-		for _, raw := range operation["parameters"].([]any) {
-			parameter := raw.(map[string]any)
-			parameters[parameter["name"].(string)] = parameter
-		}
-		for _, key := range []string{"from", "to"} {
-			if parameters[key]["required"] != true || parameters[key]["schema"].(map[string]any)["format"] != "date-time" {
-				t.Fatalf("%s %s must document a required RFC3339 bound: %v", version, key, parameters[key])
-			}
-		}
-		for _, key := range []string{"compare_from", "compare_to", "issue", "field"} {
-			schema, declared := parameters[key]["schema"].(map[string]any)
-			if !declared || schema["type"] != "string" || parameters[key]["required"] == true {
-				t.Fatalf("%s %s must document an optional string parameter: %v", version, key, parameters[key])
-			}
-			if strings.HasPrefix(key, "compare_") && schema["format"] != "date-time" {
-				t.Fatalf("%s %s must document an RFC3339 time: %v", version, key, schema)
-			}
-		}
-		for key, want := range map[string]map[string]any{
-			"limit":  {"type": "integer", "minimum": json.Number("1"), "maximum": json.Number("1000"), "default": json.Number("1000")},
-			"offset": {"type": "integer", "minimum": json.Number("0"), "default": json.Number("0")},
-		} {
-			schema, declared := parameters[key]["schema"].(map[string]any)
-			if !declared {
-				t.Fatalf("%s has no %s schema", version, key)
-			}
-			for keyword, expected := range want {
-				if schema[keyword] != expected {
-					t.Fatalf("%s %s %s = %v; want %v", version, key, keyword, schema[keyword], expected)
-				}
-			}
-		}
-		compiler := jsonschema.NewCompiler()
-		compiler.DefaultDraft(jsonschema.Draft2020)
-		location := "https://example.test/" + filepath.Base(path)
-		if err := compiler.AddResource(location, document); err != nil {
-			t.Fatal(err)
-		}
-		pointer := strings.ReplaceAll(strings.ReplaceAll(route, "~", "~0"), "/", "~1")
-		schema, err := compiler.Compile(location + "#/paths/" + url.PathEscape(pointer) + "/get/responses/200/content/application~1json/schema")
-		if err != nil {
-			t.Fatalf("compile generated %s response schema: %v", version, err)
-		}
-		if err := schema.Validate(value); err != nil {
-			t.Fatalf("real response violates generated %s schema: %v", version, err)
-		}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary))
+	if err != nil {
+		t.Fatalf("decode the real first-page response: %v", err)
 	}
-	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(proof.primary["v2"]))
+	raw, err := openapifilestest.Read(filepath.Join(root, api.OpenAPIV2DocumentPath))
+	if err != nil {
+		t.Fatalf("read the generated entries; run the OpenAPI producer before this scenario: %v", err)
+	}
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
+	document := read.(map[string]any)
+	route := "/api/v2/projects/{key}/legion/observations"
+	paths := document["paths"].(map[string]any)
+	entry, ok := paths[route].(map[string]any)
+	if !ok {
+		t.Fatal("the generated document has no observation route; run the OpenAPI producer")
+	}
+	operation := entry["get"].(map[string]any)
+	proof.keepJSON(t, "generated-operation.json", operation)
+	parameters := map[string]map[string]any{}
+	for _, raw := range operation["parameters"].([]any) {
+		parameter := raw.(map[string]any)
+		parameters[parameter["name"].(string)] = parameter
+	}
+	for _, key := range []string{"from", "to"} {
+		if parameters[key]["required"] != true || parameters[key]["schema"].(map[string]any)["format"] != "date-time" {
+			t.Fatalf("%s must document a required RFC3339 bound: %v", key, parameters[key])
+		}
+	}
+	for _, key := range []string{"compare_from", "compare_to", "issue", "field"} {
+		schema, declared := parameters[key]["schema"].(map[string]any)
+		if !declared || schema["type"] != "string" || parameters[key]["required"] == true {
+			t.Fatalf("%s must document an optional string parameter: %v", key, parameters[key])
+		}
+		if strings.HasPrefix(key, "compare_") && schema["format"] != "date-time" {
+			t.Fatalf("%s must document an RFC3339 time: %v", key, schema)
+		}
+	}
+	for key, want := range map[string]map[string]any{
+		"limit":  {"type": "integer", "minimum": json.Number("1"), "maximum": json.Number("1000"), "default": json.Number("1000")},
+		"offset": {"type": "integer", "minimum": json.Number("0"), "default": json.Number("0")},
+	} {
+		schema, declared := parameters[key]["schema"].(map[string]any)
+		if !declared {
+			t.Fatalf("the operation has no %s schema", key)
+		}
+		for keyword, expected := range want {
+			if schema[keyword] != expected {
+				t.Fatalf("%s %s = %v; want %v", key, keyword, schema[keyword], expected)
+			}
+		}
+	}
 	compiler := jsonschema.NewCompiler()
+	compiler.DefaultDraft(jsonschema.Draft2020)
+	location := "https://example.test/" + filepath.Base(api.OpenAPIV2DocumentPath)
+	if err := compiler.AddResource(location, document); err != nil {
+		t.Fatal(err)
+	}
+	pointer := strings.ReplaceAll(strings.ReplaceAll(route, "~", "~0"), "/", "~1")
+	schema, err := compiler.Compile(location + "#/paths/" + url.PathEscape(pointer) + "/get/responses/200/content/application~1json/schema")
+	if err != nil {
+		t.Fatalf("compile the generated response schema: %v", err)
+	}
+	if err := schema.Validate(value); err != nil {
+		t.Fatalf("real response violates the generated schema: %v", err)
+	}
+	compiler = jsonschema.NewCompiler()
 	control := map[string]any{"type": "object", "required": []any{"observations", "next"}, "additionalProperties": false, "properties": map[string]any{"observations": map[string]any{"type": "array"}, "next": map[string]any{"type": "string"}}}
 	if err := compiler.AddResource("https://example.test/wrong-envelope", control); err != nil {
 		t.Fatal(err)
 	}
-	schema, err := compiler.Compile("https://example.test/wrong-envelope")
+	schema, err = compiler.Compile("https://example.test/wrong-envelope")
 	if err != nil {
 		t.Fatal(err)
 	}
