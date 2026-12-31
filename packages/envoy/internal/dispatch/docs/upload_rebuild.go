@@ -13,14 +13,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {
-		return nil, 0, s.refuseCapRebuild(ctx, op, roomOpenHere)
+		return nil, 0, op.rebuildRefused(roomOpenHere)
 	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName))
@@ -34,19 +33,19 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	waiting := readCapRebuildWaiting(ctx, op.tx, artifactID, stored.head, op.fork, op.write.rebuilt)
 	claim, cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld)
 	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, s.refuseCapRebuild(ctx, op, roomRebuilding)
+		return nil, 0, op.rebuildRefused(roomRebuilding)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	if cause != "" {
-		return nil, 0, s.refuseCapRebuild(ctx, op, cause)
+		return nil, 0, op.rebuildRefused(cause)
 	}
 	report, err := s.persistence.RebuildTx(ctx, op.tx, artifactID, persistence.Version(stored.head), stored.generation, seed, claim)
 	var refusal *liveRebuildError
 	if errors.As(err, &refusal) {
 		s.log().Warn("dispatch: refuse a write's rebuild of the document", "room", artifactID, "error", err)
-		return nil, 0, s.refuseCapRebuild(ctx, op, refusal.cause)
+		return nil, 0, op.rebuildRefused(refusal.cause)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -81,30 +80,18 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 }
 
 type capRebuildWords struct {
-	noun                                          string
-	closeThen, afterAnswer, afterDeploy, readThen string
+	noun                             string
+	closeThen, afterAnswer, readThen string
 }
 
 func (kind capRebuildKind) words() capRebuildWords {
 	if kind == capRebuildEdit {
-		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, editAfterDeploy, readThenEdit}
+		return capRebuildWords{"edit", closeThenEdit, editAfterAnswer, readThenEdit}
 	}
-	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, uploadAfterDeploy, readThenUpload}
+	return capRebuildWords{"upload", closeThenUpload, uploadAfterAnswer, readThenUpload}
 }
 
-func (s *Service) refuseCapRebuild(ctx context.Context, op *liveOperation, cause string) error {
-	deploying := cause == roomOtherBuild
-	if cause == roomOpenHere {
-		oneBuild, err := processes.EveryLiveServes(ctx, op.tx, s.buildCommit)
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
-		}
-		deploying = !oneBuild
-	}
-	return op.rebuildRefused(cause, deploying)
-}
-
-func capRebuildRefused(kind capRebuildKind, cause string, deploying bool) error {
+func capRebuildRefused(kind capRebuildKind, cause string) error {
 	words := kind.words()
 	next, refusal := words.readThen, ErrDocumentTooLarge
 	switch cause {
@@ -112,9 +99,6 @@ func capRebuildRefused(kind capRebuildKind, cause string, deploying bool) error 
 		next = words.closeThen
 	case roomOwnerUnanswered, roomOwnerCutOff:
 		next, refusal = words.afterAnswer, fmt.Errorf("%w: %w", ErrDocumentLive, ErrDocumentTooLarge)
-	}
-	if deploying {
-		next = words.afterDeploy
 	}
 	return fmt.Errorf("%w: this %s would leave the document's live state past the %d items ygo decodes in one update, because that state keeps every item the document's earlier versions deleted. An %s removes those items only while no Dispatch process may hold a room of the document, and the document %s. %s",
 		refusal, words.noun, maxUpdateItems, words.noun, cause, next)

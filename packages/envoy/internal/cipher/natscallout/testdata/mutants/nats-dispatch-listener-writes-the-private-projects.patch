@@ -1,0 +1,15 @@
+# nats-dispatch-listener-writes-the-private-projects: the listener beside Dispatch may write the list of private projects, of which Dispatch is the one writer.
+# package: ./internal/cipher/natscallout/
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-write-of-the-private-projects
+# must fail: TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket/dispatch-listener
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -196,7 +196,7 @@
+ 	case KindDispatch:
+ 		static, privateProjects = Dispatch(machineID, storeWords), PrivateProjectsWrite()
+ 	case KindDispatchListener:
+-		static, privateProjects = DispatchListener(machineID, storeWords), PrivateProjectsRead()
++		static, privateProjects = DispatchListener(machineID, storeWords), PrivateProjectsWrite()
+ 	case KindListener:
+ 		static, privateProjects = Listener(machineID, storeWords), PrivateProjectsRead()
+ 	case KindWebhookListener:
