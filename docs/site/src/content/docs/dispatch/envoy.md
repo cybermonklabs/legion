@@ -996,7 +996,10 @@ project only where the writer sees that project. A role of a project the writer 
 fails at once with `no holder for role <role>`, whether the listener would name a live,
 unresponsive, lapsed or gone holder or none, and Dispatch reads, sends and publishes nothing for
 it: the attempt names no session, no title and no holder state. A Legion role of a project
-Dispatch does not hold is no project's role, so it goes to the listener. An answer to an ask is
+Dispatch does not hold is no project's role, so it goes to the listener. The listener's refusal of
+a send of Dispatch's to a role name without a project names no topic on which a project's role of
+that name is held, since the listener does not know which projects the writer may see; its refusal
+of a session's publish names each such topic that the session may know of. An answer to an ask is
 sent to no role that its text names and the answerer may not reach: the answer is taken, and such
 a role is left out of its `named_targets`.
 

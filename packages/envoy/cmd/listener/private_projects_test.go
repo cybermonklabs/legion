@@ -432,6 +432,30 @@ func TestARefusedPublishToABareRoleNameNamesNoPrivateProjectsRole(t *testing.T) 
 	requireBareRoleRefusal(t, publish(), "; a role of this name is held as notifications.role.INFRA.reviewer")
 }
 
+// Dispatch sends for many writers and keeps the listener's refusal where each of them reads it, so a refusal to
+// Dispatch names no project's role: the listener does not know which projects Dispatch's writer may see.
+func TestARefusedPublishByDispatchToABareRoleNameNamesNoProjectsRole(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	const holder, role = "ses_priv_reviewer", "PRIV.reviewer"
+	requireStatus(t, rig.subscribe(t, rig.namedToken(holder, "PRIV"), holder), http.StatusOK, "the registration of "+holder)
+	if _, _, err := rig.deps.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		t.Fatalf("claim %s for %s: %v", role, holder, err)
+	}
+	awaitRoleInView(t, rig.deps, holder, role)
+	seesPRIV := rig.personToken(privIntruder, "INFRA", "PRIV")
+	publish := noSessionPublish("reviewer", "please review")
+	for _, state := range []string{"public", "private"} {
+		if state == "private" {
+			rig.makePrivate(t, "PRIV")
+		}
+		t.Logf("PRIV is %s", state)
+		requireBareRoleRefusal(t, rig.call(t, http.MethodPost, seesPRIV, "/v1/messages/publish", publish),
+			"; a role of this name is held as notifications.role.PRIV.reviewer")
+		requireBareRoleRefusal(t, rig.callDispatch(t, http.MethodPost, "/v1/messages/publish", publish), "")
+	}
+}
+
 func TestAPublishToAPrivateProjectsRoleLaneIsRefusedToATokenThatDoesNotNameIt(t *testing.T) {
 	t.Parallel()
 	lanes := []string{contracts.RoleSubject("PRIV", privRole), contracts.RoleTopicPrefix + privRole}
