@@ -1615,6 +1615,25 @@ test("a token that another person revoked is one line of a table the column hold
     await assertPageFits(page);
     await section.screenshot({ path: testInfo.outputPath(`revoked-by-another-${width}.png`) });
   }
+
+  await page.clock.setFixedTime(Date.parse(listed.expires_at) + 1_000);
+  await page.goto("/settings");
+  await expect(tokenList(page)).toBeVisible();
+  await setSettingsColumn(page, 896);
+  await page.getByRole("button", { name: "Ended tokens (1)" }).click();
+  await expect(card.locator(":scope > p"), "the card's facts after the expiry").toHaveText(
+    / · Expired$/,
+    { useInnerText: true }
+  );
+  expect((await revokedCard(card)).mark.text, "the revoke on the card after the expiry").toMatch(
+    /^Revoked \S+ \S+ by admin@example\.com$/
+  );
+  await page.setViewportSize({ height: 900, width: 1728 });
+  await setSettingsColumn(page, 1300);
+  await expect(row.locator("time").nth(1), "the row's expiry after it passed").toHaveText(
+    "Expired"
+  );
+  await expect(cells.last()).toHaveText(/^Revoked .+ by admin@example\.com$/);
 });
 
 test("at 390 px the card of a token that another person revoked keeps three lines, its three facts and a readable name, and a tap on its name shows the whole login and the time of the revoke @phone @phone-only", async ({
