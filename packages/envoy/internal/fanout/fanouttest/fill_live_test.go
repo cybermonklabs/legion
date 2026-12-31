@@ -160,7 +160,7 @@ func TestAFillingIsVoidOnceALeadLeftItsServer(t *testing.T) {
 	go func() {
 		js, err := conn.JetStream()
 		for err == nil {
-			if info, _ := js.StreamInfo(native.MailboxStream, nats.Context(ctx)); info != nil && info.State.LastSeq > 0 {
+			if info, _ := js.StreamInfo(native.MailboxStream, nats.MaxWait(time.Second)); info != nil && info.State.LastSeq > 0 {
 				break
 			}
 			err = ctx.Err()
