@@ -2334,6 +2334,8 @@ Where a machine holds the name, the trade and those tokens are held to the Dispa
 person that machine acts for: the person its exchange entry names or, for a name it took in a pane's
 trade, the person of the pane's registration, whatever becomes of the entry.
 Where that is nobody, the broker asks Dispatch nothing, and no hold reaches the trade or its tokens.
+The person whose hold counts is also the one whose member kind the word `member` in the rights of
+such a token states, where the trade asks for that word.
 All this keeps the name only for as long as its binding stands, which is until 90 days after the last
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
