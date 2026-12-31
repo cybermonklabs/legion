@@ -155,3 +155,4 @@
 20261231100032_direct_post_policy_comment_blocks.up.sql
 20261231100033_direct_post_policy_comment_block_texts.up.sql
 20261231100034_direct_post_policy_comment_block_state.up.sql
+20261231230000_comment_act_tables.up.sql

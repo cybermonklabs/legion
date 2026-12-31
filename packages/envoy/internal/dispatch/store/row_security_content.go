@@ -54,9 +54,9 @@ var contentRelations = []string{
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
 	"artifact_version_forms", "artifact_versions", "artifacts", "ask_block_state", "ask_block_texts",
 	"ask_blocks", "ask_followers", "ask_rewrites", "asks", "broadcasts", "check_result_retractions",
-	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_block_state",
+	"check_result_supersessions", "check_results", "check_state_serials", "check_state_sets", "check_states", "comment_acceptances", "comment_block_state",
 	"comment_block_texts", "comment_blocks", "comment_deliveries", "comment_fallback_copies",
-	"comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "comments",
+	"comment_list_marks", "comment_mentions", "comment_send_request_keys", "comment_thread_follows", "comment_watermarks", "comments",
 	"component_depends", "component_facts", "components", "decision_keeps", "definitions", "delivery_intents",
 	"doc_ask_block_authors", "doc_checkpoints", "doc_closed_edit_sources", "doc_conditional_edit_queue",
 	"doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", documentRoomState, "doc_snapshots",
@@ -73,7 +73,7 @@ var contentRelations = []string{
 	"reference_excerpt_freshness", "reference_excerpt_owed", "route_roster", "search_coverage_issues",
 	"search_opened_hits", "search_records", "search_term_queue", "search_term_stats", "search_term_totals",
 	"search_text_versions", "search_text_versions_spec", "session_owners", "session_titles", "spec_check_results",
-	"spec_check_run_reads", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
+	"spec_check_run_reads", "user_agent_comment_thread_dismissed", "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state",
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
 	"block_grammar_owed", "check_state_pull_scope_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending",
 	"going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
@@ -312,7 +312,10 @@ func init() {
 	}
 	contentInstalledRegistry = beforeLeftToFill(beforeNodeChanged(beforeCommentActs(beforeJoinedStage(RowSecurityClasses))))
 	narrowInserts(RowSecurityClasses)
+	beforeCommentActs(RowSecurityClasses)
 	placeDirectPosts(RowSecurityClasses)
+	contentWithDirectPosts = beforeJoinedStage(RowSecurityClasses)
+	placeCommentActs(RowSecurityClasses)
 	contentNewestInstalled = beforeJoinedStage(RowSecurityClasses)
 }
 

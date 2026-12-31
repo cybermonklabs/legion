@@ -90,7 +90,7 @@ ci_reconcile_passes server repositories
 ci_repair_needs asker repositories
 ci_workflow_jobs link repositories
 ci_workflow_runs link repositories
-comment_acceptances owned content
+comment_acceptances link content
 comment_block_refs link repositories
 comment_block_state link content
 comment_block_texts link content
@@ -101,7 +101,7 @@ comment_fallback_copies link content
 comment_list_marks project content
 comment_mentions link content
 comment_parties_cursor server content
-comment_send_request_keys owned content
+comment_send_request_keys link content
 comment_thread_follows link content
 comment_watermarks project content
 comments link content
@@ -427,7 +427,7 @@ text_tree_builds none content
 text_tree_rebuild server content
 text_trees server content
 text_trees_legacy server content
-user_agent_comment_thread_dismissed owned content
+user_agent_comment_thread_dismissed link content
 user_agent_pin owned content
 user_agent_read owned content
 user_agent_reply_read owned content

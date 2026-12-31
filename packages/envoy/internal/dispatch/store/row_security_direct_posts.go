@@ -77,7 +77,7 @@ func placeDirectPosts(classes RowSecurityList) {
 	change("events", func(table *RowSecurityTable) {
 		index := slices.IndexFunc(table.Parents, func(edge RowSecurityParent) bool { return edge.Table == "comments" })
 		table.Targets = append(table.Targets, secondProjectOf(table.Parents[index]))
-		table.EveryProjectWhen = eventsOfEveryProject(slices.Concat(ownerlessEventTypes, directPostEventTypes), judgedEventTypes)
+		table.EveryProjectWhen = eventsOfEveryProject(slices.Concat(ownerlessEventTypes, directPostEventTypes), judgedBeforeCommentActs())
 	})
 	change("going_request_posts", func(table *RowSecurityTable) {
 		post := secondProjectOf(commentOf("comment_id"))
@@ -111,7 +111,7 @@ var directPostEventArms = map[string]string{
 }
 
 func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
-	earlier := cloneRowSecurityClasses(classes)
+	earlier := beforeCommentActTables(classes)
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly
@@ -316,7 +316,7 @@ const directPostStampsHead = `-- 20261231100020_direct_post_stamps.up.sql: a dir
 
 // RowSecurityDirectPostStampsSQL renders the stamps and the propagations that direct posts change.
 func RowSecurityDirectPostStampsSQL() (string, error) {
-	changed, err := changedStatements(contentBeforeDirectPosts(), contentNewestRegistry())
+	changed, err := changedStatements(contentBeforeDirectPosts(), contentOnlyRegistry(contentWithDirectPosts))
 	if err != nil {
 		return "", err
 	}
@@ -392,7 +392,7 @@ var defaultsOfAWholeRow = map[string]string{
 // RowSecurityDirectPostMigrations renders one file a table, as far as the table is busy, for the columns and for the
 // policies that direct posts change.
 func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
-	earlier, later := contentBeforeDirectPosts(), contentNewestRegistry()
+	earlier, later := contentBeforeDirectPosts(), contentOnlyRegistry(contentWithDirectPosts)
 	columns, policies := map[string]string{}, map[string]string{}
 	for _, name := range contentSQLTables() {
 		relation := pgx.Identifier{"public", name}.Sanitize()
@@ -413,7 +413,7 @@ func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 			columns[name] = "alter table " + relation + " " + strings.Join(added, ", ") + ";\n" +
 				readerColumnGrantsSQL("    grant select ("+strings.Join(readable, ", ")+") on "+relation+" to dispatch_reader;\n")
 		}
-		if later[name].ClosedLater != "" {
+		if later[name].ClosedLater != "" || later[name].Class == RowSecurityOpen {
 			continue
 		}
 		before, err := rowSecurityPolicies(earlier, name)

@@ -123,7 +123,7 @@ func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
 	for _, name := range contentSQLTables() {
-		if classes[name].ClosedLater != "" {
+		if classes[name].ClosedLater != "" || classes[name].Class == RowSecurityOpen {
 			continue
 		}
 		policy, err := rowSecurityPolicySQL(classes, name)

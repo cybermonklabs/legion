@@ -15,7 +15,7 @@
 -- this one neither reads nor writes it, so the two builds roll together
 -- (internal/dispatch/store/README.md); rolling back past it is an image rollback alone.
 create table comment_parties_cursor (
-  singleton boolean primary key default true,
+  singleton boolean primary key default true check (singleton),
   direct_session_id text not null default '',
   created_at timestamptz not null default '-infinity',
   id uuid not null default '00000000-0000-0000-0000-000000000000'

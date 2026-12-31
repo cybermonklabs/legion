@@ -129,9 +129,10 @@ func copyMovedPostWriters(t *testing.T, database *Store, wantCopied int64, wantD
 	}
 }
 
+// recordMessagesCopied sets what the copy of the messages says of itself. A database that had no message when it was migrated
+// starts with a copy that is done.
 func recordMessagesCopied(t *testing.T, database *Store, done bool) {
 	t.Helper()
-	changeRow(t, database, `create table if not exists moved_posts_copy (singleton boolean primary key default true, done boolean not null)`)
 	changeRow(t, database, `insert into moved_posts_copy (done) values ($1) on conflict (singleton) do update set done = excluded.done`, done)
 }
 
@@ -141,6 +142,7 @@ func recordMessagesCopied(t *testing.T, database *Store, done bool) {
 func TestThePassBringsWhatMessagesKnowToTheCommentsFromBefore(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
+	recordMessagesCopied(t, database, false)
 	changeRow(t, database, `delete from key_fills`)
 	copyMovedPostWriters(t, database, 0, false)
 	if err := database.FillKeys(t.Context(), discardLog); err != nil {
@@ -355,6 +357,7 @@ func TestAPassLeavesACommentThatWaitsAsItStands(t *testing.T) {
 func TestTheStepOfDirectPostsWaitsForThePassOnlyWhereADirectPostStands(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	recordMessagesCopied(t, database, false)
 	requireDirectPostsStep(t, database, "after the migrations", false)
 	fill := func() {
 		t.Helper()
@@ -410,6 +413,7 @@ func TestTheReleaseBeginsTheStepsOfCommentsAgainWhereOneIsUnfinished(t *testing.
 func TestAnErrorKeepsItsAuthorWhenItsMessageBecomesAComment(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
+	recordMessagesCopied(t, database, false)
 	author := func(session string) string { return `{"kind":"session","id":"` + session + `"}` }
 	send := func(attempts ...string) string {
 		t.Helper()
@@ -492,6 +496,7 @@ func readsRow(t *testing.T, request *Pool, viewer Viewer, table, where, id strin
 func TestAnErrorOfAnUnknownAuthorStaysForReadersOfEveryProject(t *testing.T) {
 	t.Parallel()
 	database, request := openDirectPostStore(t)
+	recordMessagesCopied(t, database, false)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIROTHER', 'direct other', 'alice', 'private', 'alice')`)
 	failed := func(author string) string {
 		t.Helper()
@@ -676,6 +681,7 @@ func TestTheCopyOfMessagesLeavesNoPostWithoutItsKeys(t *testing.T) {
 		t.Run(fmt.Sprintf("the comment waits for its message %t", waits), func(t *testing.T) {
 			t.Parallel()
 			database, request := openDirectPostStore(t)
+			recordMessagesCopied(t, database, false)
 			if !waits {
 				editStoredFunction(t, database, "control: no comment waits", functionEdit{stamp, "if found and not exists (select from public.key_fills fill", "if false and not exists (select from public.key_fills fill"})
 			}
