@@ -18,7 +18,7 @@ import {
   renderInbound,
 } from "../delivery";
 import type { DispatchClientOptions } from "../dispatch-http";
-import { messageFor } from "../errors";
+import { LoggableError, messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
 import type { HostWord, MailStatus, RoleGiven, RoleName } from "../native/host";
 import type { TopicChange } from "../native/session-news";
@@ -33,7 +33,7 @@ import {
   owedAnswer,
   sendDispatchAnswer,
 } from "./dispatch-answer";
-import { isOwnSubject } from "./follows";
+import { isOtherSessionsSubject, isOwnSubject } from "./follows";
 import { frameIdentity } from "./frame-identity";
 import {
   attemptKey,
@@ -176,7 +176,6 @@ export interface SessionMailHarness {
   showsEveryEvent?(): boolean;
   handOn?(
     message: HostMessage & {
-      readonly recipient: string;
       readonly body: string;
       readonly storedAt: number;
     }
@@ -1019,10 +1018,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       entry.placed = placed;
       return placed;
     }
-    const { recipient, mail } = entry;
-    const { envelope, storedAt } = mail;
+    const { envelope, storedAt } = entry.mail;
     const body = JSON.stringify(envelope);
-    const handedOn = harness.handOn?.({ ...messageOf(entry), recipient, body, storedAt });
+    const handedOn = harness.handOn?.({ ...messageOf(entry), body, storedAt });
     if (handedOn === undefined) return placeHere(entry, begin);
     const { showsHere, taken } = handedOn;
     taken.catch(() => undefined);
@@ -1323,7 +1321,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   };
 
   const prepare = async (entry: OpenMail): Promise<HostWord | undefined> => {
-    const { identity, mail, person } = entry;
+    const { identity, mail, person, rendered } = entry;
     const isFirstCopy = !openBefore(entry).some((other) => isSameMessage(other.identity, identity));
     const { by, current, fate, owed, isUnfinished, mayHaveBeenSeen } = await standingOf(entry);
     if (by === "name") return "handled-before";
@@ -1334,6 +1332,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       entry.mayHaveBeenSeen = true;
       return undefined;
     }
+    if (
+      by === undefined &&
+      !rendered.skip &&
+      mail.role === undefined &&
+      !isOfReplaced(entry) &&
+      isOtherSessionsSubject(sessionId, mail.subject)
+    )
+      throw new LoggableError(`a message to ${mail.subject} waits for its own session`);
     const isNewRepeat =
       by === undefined &&
       mail.givenAt === undefined &&

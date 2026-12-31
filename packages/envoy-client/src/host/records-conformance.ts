@@ -92,6 +92,7 @@ export const RECORDS_CONFORMANCE_CASES = [
   "an end beside the library's own follow",
   "a host that ends beside a handled, a refused and an open message",
   "a host that ends inside a hand-over",
+  "mail to another session's own address",
   "a loss that is named again, also after a restart",
   "a message that was put off before its list was lost",
   "records that a fork copied",
@@ -1045,6 +1046,30 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         expect(handedOver).toEqual(["shown", "refused", "open", "open"]);
       }
     );
+    register("mail to another session's own address", async (harness) => {
+      const { sessionId } = harness.binding;
+      const handedOver: (string | undefined)[] = [];
+      const mail = await startMailHost(harness, {
+        async show(message) {
+          handedOver.push(message.rendered.delivery?.body);
+          return rowOf(harness, message);
+        },
+      });
+      const words: unknown[] = [];
+      for (const [index, { to, address }] of [
+        { to: "ses-other", address: "ses-other" },
+        { to: "ses-other", address: "ALPHA.ses-other" },
+        { to: sessionId, address: `ALPHA.${sessionId}` },
+      ].entries()) {
+        const name = `message-${index}`;
+        const item = { mail: { origin_subject: `notifications.agent.${address}` } };
+        const post = `019c0000-0000-7000-8000-00000000002${index}`;
+        words.push(await mail.give(personsMessage(name, name, item, { post, to })));
+      }
+      await mail.close();
+      expect(words).toEqual(["not-now", "not-now", "handled"]);
+      expect(handedOver).toEqual(["message-2"]);
+    });
     register("a host that ends inside a hand-over", async (harness) => {
       const item = messageTo(harness, "last", "019c0000-0000-7000-8000-000000000014");
       const saved = Promise.withResolvers<void>();

@@ -29,6 +29,8 @@ This package has no `AGENTS.md`.
   It settles each message by the rules that the relay's hosts use for a repeat, a command and a Stop, and the plugin's harness supplies what differs between the programs (`SessionMailHarness`): it shows a line, takes one back, runs a command, and speaks to Dispatch.
   Which messages the program carries out for Dispatch is one rule for every plugin (`isPersonsTurn` in `src/delivery.ts`): a person's direct message, and each side question, whoever asked it.
   A Stop takes back only those that a person wrote, so a side question of another session keeps its place and gets its answer.
+  Mail to the own address of a session that this one did not replace waits for that session, on every host and in both forms of the address (`isOtherSessionsSubject`).
+  It shows nowhere here, and Dispatch is not asked for it.
   Each `save` of the library is one record, so a crash keeps all of it or nothing, and a line that the agent is owed is shown from the record, also after a restart.
   An append that got no answer is looked for in the store by its record id before it is tried again, since what reads `view.records` in an older build applies the second copy too and could so follow an ended topic again.
   A record that its schema refuses never goes to the store: the call that wanted it fails, and a message that needs it is refused for good, so neither holds back other mail.
