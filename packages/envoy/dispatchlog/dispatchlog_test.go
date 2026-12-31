@@ -2,6 +2,7 @@ package dispatchlog_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -342,7 +343,14 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		last := strings.LastIndexByte(body, '\n') + 1
 		return body[:last+(len(body)-last)/2]
 	}
-	elsewhere := strings.Replace(cloud, `"time":"2026-12-18T23:34:38.789902917Z"`, `"time":"2026-12-19T00:34:38.789902917+01:00"`, 1)
+	timed := func(stamp string) (string, []wantLine) {
+		want := slices.Clone(cloudLines)
+		want[3].fields = maps.Clone(want[3].fields)
+		want[3].fields["time"] = stamp
+		return strings.Replace(cloud, `"time":"2026-12-18T23:34:38.789902917Z"`, `"time":"`+stamp+`"`, 1), want
+	}
+	elsewhere, elsewhereLines := timed("2026-12-19T00:34:38.789902917+01:00")
+	cloudUntimed, cloudUntimedLines := timed("2026-12-18 23:34:38")
 	untimed := strings.Replace(slogJSON, `"time":"2026-12-18T17:50:21.814Z"`, `"time":"2026-12-18 17:50:21.814"`, 1)
 	if untimed == slogJSON {
 		t.Fatal("the captured slog JSON lines hold no time to write outside RFC 3339")
@@ -353,17 +361,19 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 		output string
 		want   []wantLine
 	}{
-		{"the entry reads each line of slog's text handler and the line of a writer with a handler of its own in slog's JSON keys", dispatchlog.ServerLines, text, textLines},
-		{"the entry reads each line of slog's JSON handler", dispatchlog.ServerLines, slogJSON, slogLines},
+		{"the entry reads no line of slog's text handler, nor the line in slog's JSON keys beside them", dispatchlog.ServerLines, text, nil},
+		{"the entry reads no line of slog's JSON handler", dispatchlog.ServerLines, slogJSON, nil},
 		{"the entry reads each line of logging.NewCloudHandler", dispatchlog.ServerLines, cloud, cloudLines},
-		{"the entry reads a line in the Cloud form's keys whose time is in another zone", dispatchlog.ServerLines, elsewhere, cloudLines},
-		{"the entry reads a line in slog's JSON keys whose time is no RFC 3339 time", dispatchlog.ServerLines, untimed, slogLines},
-		{"the entry skips a last text line with no newline", dispatchlog.ServerLines, cut(text), textLines[:len(textLines)-1]},
-		{"the entry skips a last slog JSON line with no newline", dispatchlog.ServerLines, cut(slogJSON), slogLines[:len(slogLines)-1]},
+		{"the entry reads a line in the Cloud form's keys whose time is in another zone", dispatchlog.ServerLines, elsewhere, elsewhereLines},
+		{"the entry reads a line in the Cloud form's keys whose time is no RFC 3339 time", dispatchlog.ServerLines, cloudUntimed, cloudUntimedLines},
 		{"the entry skips a last Cloud JSON line with no newline", dispatchlog.ServerLines, cut(cloud), cloudLines[:len(cloudLines)-1]},
 		{"the either-form entry reads each line of slog's text handler and the line in slog's JSON keys", dispatchlog.ServerLinesEitherForm, text, textLines},
 		{"the either-form entry reads each line of slog's JSON handler", dispatchlog.ServerLinesEitherForm, slogJSON, slogLines},
 		{"the either-form entry reads each line of logging.NewCloudHandler", dispatchlog.ServerLinesEitherForm, cloud, cloudLines},
+		{"the either-form entry reads a line in slog's JSON keys whose time is no RFC 3339 time", dispatchlog.ServerLinesEitherForm, untimed, slogLines},
+		{"the either-form entry skips a last text line with no newline", dispatchlog.ServerLinesEitherForm, cut(text), textLines[:len(textLines)-1]},
+		{"the either-form entry skips a last slog JSON line with no newline", dispatchlog.ServerLinesEitherForm, cut(slogJSON), slogLines[:len(slogLines)-1]},
+		{"the either-form entry skips a last Cloud JSON line with no newline", dispatchlog.ServerLinesEitherForm, cut(cloud), cloudLines[:len(cloudLines)-1]},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -380,9 +390,6 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 					t.Errorf("line %d's Raw %q is no whole line of the output", i, line.Raw)
 				}
 				for name, value := range want.fields {
-					if name == "time" && row.output == elsewhere {
-						continue
-					}
 					if got, found := line.Field(name); !found || got != value {
 						t.Errorf("line %d (%q) has %s %q (found %t), want %q", i, line.Message, name, got, found, value)
 					}
@@ -394,21 +401,33 @@ func TestServerLinesReadsTheFormItsReaderTakes(t *testing.T) {
 
 func TestServerLinesPassesOverALineThatNamesAMemberTwice(t *testing.T) {
 	t.Parallel()
-	cloud, text, slogJSON := lines(t, "json.stderr")[3], lines(t, "text.stderr")[3], lines(t, "slog-json.stderr")[1]
-	for name, twice := range map[string]string{
-		"message":    strings.Replace(cloud, `"addr":`, `"message":"127.0.0.1:17491","addr":`, 1),
-		"addr":       strings.Replace(cloud, `"since_start_ms":`, `"addr":"127.0.0.2:17491","since_start_ms":`, 1),
-		"msg":        strings.Replace(text, ` addr=`, ` msg=127.0.0.1:17431 addr=`, 1),
-		"text addr":  text + " addr=127.0.0.2:17431",
-		"slog msg":   strings.Replace(slogJSON, `"entry":`, `"msg":"127.0.0.1","entry":`, 1),
-		"slog entry": strings.Replace(slogJSON, `"path":`, `"entry":3,"path":`, 1),
+	cloud, cloudWarning := lines(t, "json.stderr")[3], lines(t, "json.stderr")[9]
+	text, slogJSON := lines(t, "text.stderr")[3], lines(t, "slog-json.stderr")[1]
+	type reader = func(string) []dispatchlog.Line
+	either := []reader{dispatchlog.ServerLinesEitherForm}
+	both := []reader{dispatchlog.ServerLines, dispatchlog.ServerLinesEitherForm}
+	for _, row := range []struct {
+		name, line, old, new string
+		readers              []reader
+	}{
+		{"message", cloud, `"addr":`, `"message":"127.0.0.1:17491","addr":`, both},
+		{"addr", cloud, `"since_start_ms":`, `"addr":"127.0.0.2:17491","since_start_ms":`, both},
+		{"entry", cloudWarning, `"path":`, `"entry":3,"path":`, both},
+		{"msg", text, ` addr=`, ` msg=127.0.0.1:17431 addr=`, either},
+		{"text addr", text, ` since_start_ms=`, ` addr=127.0.0.2:17431 since_start_ms=`, either},
+		{"slog msg", slogJSON, `"entry":`, `"msg":"127.0.0.1","entry":`, either},
+		{"slog entry", slogJSON, `"path":`, `"entry":3,"path":`, either},
 	} {
-		if twice == cloud || twice == text || twice == slogJSON {
-			t.Fatalf("the captured line holds no member to write twice for %s", name)
+		twice := strings.Replace(row.line, row.old, row.new, 1)
+		if twice == row.line {
+			t.Fatalf("the captured line holds no member to write twice for %s", row.name)
 		}
-		for _, read := range []func(string) []dispatchlog.Line{dispatchlog.ServerLines, dispatchlog.ServerLinesEitherForm} {
+		for _, read := range row.readers {
+			if got := read(row.line + "\n"); len(got) != 1 {
+				t.Errorf("the captured line, which names %s once, reads as %+v: %s", row.name, got, row.line)
+			}
 			if got := read(twice + "\n"); len(got) != 0 {
-				t.Errorf("the line that names %s twice reads as %+v: %s", name, got, twice)
+				t.Errorf("the line that names %s twice reads as %+v: %s", row.name, got, twice)
 			}
 		}
 	}
@@ -447,11 +466,14 @@ func TestWithoutServerLinesAndEmbeddedServerLinesFindEachFormInAnotherWritersLin
 	}
 }
 
-func TestHasRawMessageAndHasRawField(t *testing.T) {
+func TestTheRawReadersFindAValueInADamagedLine(t *testing.T) {
 	t.Parallel()
 	text := `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} status=101`
 	cloud := `{"time":"2026-12-18T23:34:38.894189908Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/ws/doc/{room}","status":101}`
 	slogJSON := `{"time":"2026-12-18T17:50:21.603Z","level":"INFO","msg":"dispatch: request","method":"GET","route":"/ws/doc/{room}","status":101}`
+	const partial = "gc 52 @0.554s 28%: 0.18+6.1"
+	frontLost := func(line string) string { return line[strings.Index(line, "INFO")+2:] }
+	note := `{"time":"2026-12-18T23:34:38Z","severity":"INFO","message":"dispatch: note",`
 
 	for _, tc := range []struct {
 		name string
@@ -466,6 +488,12 @@ func TestHasRawMessageAndHasRawField(t *testing.T) {
 		{"cloud JSON duplicate message", strings.Replace(cloud, `"method":`, `"message":"dispatch: request","method":`, 1), true},
 		{"slog JSON cut at end", slogJSON[:strings.Index(slogJSON, `,"status"`)], true},
 		{"slog JSON spaced colon", strings.Replace(slogJSON, `"msg":"dispatch: request"`, `"msg": "dispatch: request"`, 1), true},
+		{"cloud JSON that lost its front", frontLost(cloud), true},
+		{"cloud JSON behind another writer's partial line", partial + cloud, true},
+		{"text behind another writer's partial JSON line", note[:40] + text, true},
+		{"another writer's line that mentions the message", `curl: (22) "dispatch: request" failed`, false},
+		{"cloud JSON that lost its front, prefix-sharing message", frontLost(strings.Replace(cloud, `dispatch: request"`, `dispatch: request authenticated with a previous shared agent token"`, 1)), false},
+		{"cloud JSON that lost its front, escaped message inside string", frontLost(note + `"detail":"\"message\":\"dispatch: request\""}`), false},
 		{"text prefix-sharing message", `level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2`, false},
 		{"cloud JSON prefix-sharing message", `{"time":"2026-12-18T23:34:38Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token"`, false},
 		{"slog JSON prefix-sharing message", `{"time":"2026-12-18T23:34:38Z","level":"WARN","msg":"dispatch: request authenticated with a previous shared agent token"`, false},
@@ -489,6 +517,12 @@ func TestHasRawMessageAndHasRawField(t *testing.T) {
 		{"cloud JSON unterminated string before route", strings.Replace(cloud, `"method":"GET",`, `"method":"GET,`, 1), true},
 		{"cloud JSON cut at end", cloud[:strings.Index(cloud, `,"status"`)], true},
 		{"slog JSON cut at end", slogJSON[:strings.Index(slogJSON, `,"status"`)], true},
+		{"cloud JSON that lost its front", frontLost(cloud), true},
+		{"cloud JSON behind another writer's partial line", partial + cloud, true},
+		{"text cut at end with a Cloud line behind it", strings.TrimSuffix(text, "tus=101") + note + `"detail":""}`, true},
+		{"text field inside a JSON string", note + `"detail":"about route=/ws/doc/{room} today"}`, false},
+		{"text field inside a JSON string that the cut left open", note + `"detail":"about route=/ws/doc/{room} to`, false},
+		{"text field inside another text value", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note" detail="about route=/ws/doc/{room} today" status=101`, false},
 		{"text different key suffix", strings.Replace(text, `route=/ws/doc/{room}`, `other_route=/ws/doc/{room}`, 1), false},
 		{"text longer route", strings.Replace(text, `route=/ws/doc/{room}`, `route=/ws/doc/{room}/extra`, 1), false},
 		{"text mention in detail", `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: note" detail="about /ws/doc/{room}"`, false},
@@ -497,6 +531,33 @@ func TestHasRawMessageAndHasRawField(t *testing.T) {
 	} {
 		if got := dispatchlog.HasRawField(tc.raw, "route", "/ws/doc/{room}"); got != tc.want {
 			t.Errorf("%s: HasRawField = %t, want %t: %s", tc.name, got, tc.want, tc.raw)
+		}
+	}
+
+	const absent = "no value"
+	for _, tc := range []struct {
+		name, raw, key, want string
+	}{
+		{"cloud JSON cut at end", cloud[:strings.Index(cloud, `,"status"`)], "time", "2026-12-18T23:34:38.894189908Z"},
+		{"cloud JSON that lost its front, a number", frontLost(cloud), "status", "101"},
+		{"cloud JSON that lost its front, a truth value", frontLost(strings.Replace(cloud, `"status":101`, `"aborted":true`, 1)), "aborted", "true"},
+		{"cloud JSON behind another writer's partial line", partial + cloud, "time", "2026-12-18T23:34:38.894189908Z"},
+		{"cloud JSON with a text field inside a string before it", frontLost(strings.Replace(cloud, `"method":"GET"`, `"method":"a status=5 b"`, 1)), "status", "101"},
+		{"text bare value", strings.Replace(text, "level=INFO", `level="INFO`, 1), "status", "101"},
+		{"text quoted value", strings.TrimPrefix(text, "time="), "msg", "dispatch: request"},
+		{"cloud JSON that lost the member", frontLost(cloud), "time", absent},
+		{"cloud JSON behind another writer's line, each with the member", note + `"roles":` + cloud, "time", absent},
+		{"cloud JSON cut inside the string", cloud[:len(`{"time":"2026-12-18T23:34`)], "time", absent},
+		{"cloud JSON cut inside the number", strings.TrimSuffix(cloud, "1}"), "status", absent},
+		{"text field inside a JSON string", frontLost(note + `"detail":"at time=2026-12-18T17:50:21.603Z today"}`), "time", absent},
+		{"JSON escaped member inside string", frontLost(note + `"detail":"\"time\":\"2026-12-18T17:50:21.603Z\""}`), "time", absent},
+	} {
+		got, found := dispatchlog.RawField(tc.raw, tc.key)
+		if !found {
+			got = absent
+		}
+		if got != tc.want {
+			t.Errorf("%s: RawField reads %s as %q, want %q: %s", tc.name, tc.key, got, tc.want, tc.raw)
 		}
 	}
 }
