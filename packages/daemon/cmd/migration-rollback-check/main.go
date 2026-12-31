@@ -163,12 +163,16 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	var problems []error
 	for _, m := range loaded {
 		for _, change := range m.changes {
-			source := reads[change.column]
-			if source != "" {
-				problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s (previous release uses it at %s)", m.path, change.description(), source)))
-			} else if change.risk != "" {
-				problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s", m.path, change.description())))
+			problem := change.description()
+			if source := reads[change.column]; source != "" {
+				problem += fmt.Sprintf(" (previous release uses it at %s)", source)
+			} else if change.risk == "" {
+				continue
 			}
+			if change.finding != "" {
+				problem += "\nrecord finding: " + change.finding
+			}
+			problems = append(problems, m.refuse(out, change.finding, fmt.Errorf("%s: %s", m.path, problem)))
 		}
 	}
 	return errors.Join(problems...)

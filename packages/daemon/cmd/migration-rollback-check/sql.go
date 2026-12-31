@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -124,9 +126,10 @@ func classifyMigration(sql string) (migration, error) {
 		}
 		text := strings.TrimSpace(sql[start:end])
 		if refusal != nil {
-			problem := fmt.Errorf("%w: %s", refusal, text)
+			finding := statementFinding(stmt, text)
+			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
 			problems = append(problems, problem)
-			result.refusals = append(result.refusals, statementRefusal{finding: triggerFinding(stmt), err: problem})
+			result.refusals = append(result.refusals, statementRefusal{finding: finding, err: problem})
 		}
 		for _, index := range part.indexes {
 			index.SQL = text
@@ -137,12 +140,30 @@ func classifyMigration(sql string) (migration, error) {
 	return result, errors.Join(problems...)
 }
 
-func triggerFinding(stmt *pgquery.Node) string {
-	trigger := stmt.GetCreateTrigStmt()
-	if trigger == nil {
-		return ""
+// statementFinding names a refused statement for a record: a trigger by its name and table, and any
+// other statement by its kind and the SHA-256 of its exact text, so that a record accepts only that
+// statement, and only once.
+func statementFinding(stmt *pgquery.Node, text string) string {
+	if trigger := stmt.GetCreateTrigStmt(); trigger != nil {
+		return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.GetTrigname(), column{relation: tableOf(trigger.GetRelation())})
 	}
-	return fmt.Sprintf("CREATE TRIGGER %s ON %s", trigger.GetTrigname(), column{relation: tableOf(trigger.GetRelation())})
+	sum := sha256.Sum256([]byte(text))
+	return fmt.Sprintf("%s sha256:%s", statementKind(stmt), hex.EncodeToString(sum[:]))
+}
+
+// statementKind is the SQL command of a statement, from the parse tree's node name: SET for
+// variable_set_stmt, DO for do_stmt, ALTER TABLE for alter_table_stmt.
+func statementKind(stmt *pgquery.Node) string {
+	message := stmt.ProtoReflect()
+	field := message.WhichOneof(message.Descriptor().Oneofs().ByName("node"))
+	if field == nil {
+		return "STATEMENT"
+	}
+	name := strings.TrimSuffix(string(field.Name()), "_stmt")
+	if name == "variable_set" {
+		return "SET"
+	}
+	return strings.ToUpper(strings.ReplaceAll(name, "_", " "))
 }
 
 func classifyStatement(node *pgquery.Node) (migration, error) {
