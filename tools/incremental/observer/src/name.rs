@@ -19,10 +19,10 @@
 //! at when a unit first comes there and once more when the unit ends.
 
 use crate::answer::{self, Directory};
+use crate::fast::{Map, Set};
 use crate::mem;
 use crate::own::{below, join, split, ups};
 use libc::*;
-use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 /// Where a path leads.
@@ -79,14 +79,14 @@ impl Place {
 /// The one text of each directory that was seen.
 #[derive(Default)]
 pub struct Names {
-    dirs: HashMap<Number, Vec<u8>>,
+    dirs: Map<Number, Vec<u8>>,
     now: Now,
     /// Those that are at their own text.
-    plain: HashMap<Vec<u8>, Kept>,
+    plain: Map<Vec<u8>, Kept>,
     /// Each directory at its own text as it was at the last look, and how many units had begun or ended then.
-    seen: HashMap<Vec<u8>, (Directory, usize)>,
+    seen: Map<Vec<u8>, (Directory, usize)>,
     /// Those to which the work gave other rights or another time, so that their times say nothing.
-    stamped: HashSet<Vec<u8>>,
+    stamped: Set<Vec<u8>>,
     /// How many units had begun or ended when the unit began that asks now.
     since: usize,
     /// Whether a look at a directory is good for as long as that unit runs, and not only for this tick.
@@ -94,7 +94,7 @@ pub struct Names {
     pub swapped: Vec<Swapped>,
     /// Where a call was to change that, and whether a link can be there since. The recorder sees a call before the kernel makes
     /// it, so what a look finds there can be what was there before, and no such place is ever among the others again.
-    turned: HashMap<Vec<u8>, bool>,
+    turned: Map<Vec<u8>, bool>,
 }
 
 /// What a look found, or its error.
