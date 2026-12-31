@@ -61,7 +61,7 @@ func (r rendering) size() pmdoc.DocumentSize {
 }
 
 func weigh(before, after rendering) error {
-	if after.bytes > pmdoc.MaxDocumentBytes && after.bytes > before.bytes {
+	if after.bytes > pmdoc.MaxDocumentBytes/2 && after.bytes > before.bytes {
 		return fmt.Errorf("%w: a markdown document is at most %s (%d bytes), and this change would make the document's markdown %d bytes (it was %d); shorten the change, or split the document",
 			ErrDocumentTooLarge, binarySize(pmdoc.MaxDocumentBytes), pmdoc.MaxDocumentBytes, after.bytes, before.bytes)
 	}
