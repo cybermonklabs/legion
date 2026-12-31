@@ -170,22 +170,23 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   that still waits in line only leaves the line.
   The stop reaches every issue beneath the stopped one that Dispatch shows open, at every depth and
   in every project, a child that runs as a tree of its own included; an issue Dispatch shows `done`
-  is passed over. Each issue it reaches stays stopped and holds no slot until its own move to
-  `todo`: yours, the controller's on a stopped child that is not a tree root, or the daemon's `todo`
-  when you approve a stopped root's current primary spec. A stop that arrives late, or again, does
-  not stop an issue that its own `todo` already resumed.
-- **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's
-  approval of a parked labelled issue's spec is queued by the daemon when the issue has no
-  parent or a parent of another project, and the issue moves to `todo` itself; an approval that
-  Dispatch carries in your name from
-  an earlier one does not queue it. An approval that Legion applies after the issue's status
-  changed again (it reached Legion late, or the operator replayed it) does not queue the issue
-  either: set it to `todo`. The tree starts over as a new generation, from its architect, whether
-  or not its work merged; Legion reads no merge from GitHub to decide it. The exceptions are a root
+  is passed over. Each issue it reaches stays stopped and holds no slot until its own authorized
+  move to `todo`. Only a person can move a stopped root to `todo` to resume it. The controller
+  can also resume a stopped child that is not a tree root. A stop that arrives late, or again,
+  does not stop an issue that its own `todo` already resumed.
+- **To run a stopped root again**, move it to `todo` in Dispatch with the `legion` label on.
+  You can approve its spec while it is stopped. The root waits for your `todo` move.
+  That move starts a new generation, from its architect, whether or not its work merged.
+  Legion reads no merge from GitHub to decide it. The exceptions are a root
   that Dispatch closed as verified, where your `todo`, also one after `backlog` or `icebox`, starts
   one [next change](/legion/legion/concepts/#the-next-change) of it, and a root whose verification
   the controller paused, where your `todo` resumes that verification (below). The `todo` resumes that
   issue only: each issue the stop reached beneath it waits for its own `todo`.
+- **For a spec approval to hand over a parked root**, keep the `legion` label on it.
+  Approval can move a root to `todo` for its first handover if it has no stop and either
+  has no parent or has a parent in another project. The daemon leaves the root parked if Dispatch
+  carries the approval from an earlier review or if the issue's status changes before the daemon
+  applies the approval.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 

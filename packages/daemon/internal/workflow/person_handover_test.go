@@ -32,7 +32,9 @@ func approvalOf(actor dispatch.Actor, view *dispatch.Issue) intake.DispatchArtif
 }
 
 func personHandoverWrite(status string) record.StatusWrite {
-	return record.PersonHandoverStatusWrite("todo", status)
+	write := record.PersonHandoverStatusWrite("todo", status)
+	write.ApprovalSeq = 9
+	return write
 }
 
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
@@ -408,10 +410,12 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 
 			applyMirrored(t, pool, engine, "late-approval", preparedApprovalOf(t, parkedRootView("icebox"), tc.log))
 
-			queued := slices.Contains(statusWrites(t, pool, "LEGION-208"), personHandoverWrite("icebox"))
-			if queued != tc.queued {
-				t.Fatalf("the approval at sequence 9 queued the person's handover = %v, want %v; status writes %#v",
-					queued, tc.queued, statusWrites(t, pool, "LEGION-208"))
+			var want []record.StatusWrite
+			if tc.queued {
+				want = []record.StatusWrite{personHandoverWrite("icebox")}
+			}
+			if got := statusWrites(t, pool, "LEGION-208"); !slices.Equal(got, want) {
+				t.Fatalf("the approval at sequence 9 queued status writes %#v, want %#v", got, want)
 			}
 		})
 	}
@@ -455,8 +459,12 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 
 			applyMirrored(t, pool, engine, "late-approval", preparedApprovalOf(t, parkedRootView("icebox"), tc.log))
 
-			if queued := slices.Contains(statusWrites(t, pool, "LEGION-208"), personHandoverWrite("icebox")); queued != tc.queued {
-				t.Fatalf("the approval at sequence 9 queued the person's handover = %v, want %v", queued, tc.queued)
+			var want []record.StatusWrite
+			if tc.queued {
+				want = []record.StatusWrite{personHandoverWrite("icebox")}
+			}
+			if got := statusWrites(t, pool, "LEGION-208"); !slices.Equal(got, want) {
+				t.Fatalf("the approval at sequence 9 queued status writes %#v, want %#v", got, want)
 			}
 			var warnings []map[string]any
 			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {

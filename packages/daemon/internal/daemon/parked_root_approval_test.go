@@ -206,8 +206,9 @@ func TestFreshSpecApprovalLeavesTheRootParkedUntilThePersonsTodo(t *testing.T) {
 				next := r.record(root.Key)
 				return next.Generation == generation+1 && next.StoppedBy == "" && next.LastDispatchSeq >= resume.Seq
 			})
+			daemon := scratchActor{Kind: "session", ID: dispatch.DaemonSession(root.Key)}
 			for _, event := range r.issueEvents(root.Key) {
-				if event.Seq > stop.Seq && event.Seq <= resume.Seq && daemonsTodo(event) {
+				if event.Seq > stop.Seq && event.Seq <= resume.Seq && event.Type == "issue.updated" && event.Actor == daemon && event.status() == "todo" {
 					t.Fatalf("unexpected daemon Todo between the park and the person's move: %+v", event)
 				}
 			}
