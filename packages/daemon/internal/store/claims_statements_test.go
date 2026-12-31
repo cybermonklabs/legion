@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -135,12 +136,75 @@ func newWriteFixture(t *testing.T, seeds ...string) *planFixture {
 	t.Helper()
 	template := migratedStoreTemplate.Clone(t, "legion_store_plan_writes")
 	seedDatabase(t, template, seeds...)
+	roomy(t, template)
+	return onCopiesOf(t, template)
+}
+
+func newRetireFixture(t *testing.T) *planFixture {
+	t.Helper()
+	template := migratedStoreTemplate.Clone(t, "legion_store_plan_writes")
+	seedDatabase(t, template, pgplan.ClaimsFixture)
+	holdTransaction(t, emptyDatabase(t), "select pg_current_xact_id()")
+	release := holdTransaction(t, template, "select pg_current_snapshot()")
+	seedDatabase(t, template, retireSeed)
+	roomy(t, template)
+	if kept, rewritten := keptClaimVersions(t, template); rewritten == 0 || kept != rewritten {
+		t.Fatalf("the template keeps %d replaced versions of claims after Roomy, and LEGION-7 has %d claims; want one replaced version "+
+			"of each of LEGION-7's claims, and at least one claim: the held transactions did not keep what retireSeed replaced", kept, rewritten)
+	}
+	release()
+	return onCopiesOf(t, template)
+}
+
+func roomy(t *testing.T, template string) {
+	t.Helper()
 	pool, err := pgxpool.New(context.Background(), template)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer pool.Close()
 	pgplan.Roomy(t, pool, "claims")
-	pool.Close()
+}
+
+func holdTransaction(t *testing.T, dsn, statement string) func() {
+	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		pool.Close()
+		t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() {
+		_ = tx.Rollback(ctx)
+		pool.Close()
+	})
+	t.Cleanup(release)
+	if _, err := tx.Exec(ctx, statement); err != nil {
+		t.Fatalf("%s in the held transaction: %v", statement, err)
+	}
+	return release
+}
+
+func keptClaimVersions(t *testing.T, dsn string) (kept, rewritten int64) {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := pool.QueryRow(context.Background(), `select pg_stat_get_dead_tuples('claims'::regclass),
+		(select count(*) from claims where issue = 'LEGION-7')`).Scan(&kept, &rewritten); err != nil {
+		t.Fatalf("read the dead versions of claims: %v", err)
+	}
+	return kept, rewritten
+}
+
+func onCopiesOf(t *testing.T, template string) *planFixture {
+	t.Helper()
 	meter := pgplan.New(t, "claims", writesOnCopiesOf(template))
 	return &planFixture{st: meteredStore(t, pgplan.Copy(t, template), meter), meter: meter}
 }
@@ -335,7 +399,7 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	})
 	// The close needs a seed of its own: planSeed pauses the project, and a paused project's bundles retire nothing.
 	t.Run("the boot's retirement", func(t *testing.T) {
-		keys = append(keys, runPlanRows(t, newWriteFixture(t, pgplan.ClaimsFixture, retireSeed), retireRows())...)
+		keys = append(keys, runPlanRows(t, newRetireFixture(t), retireRows())...)
 	})
 	if t.Failed() {
 		return
