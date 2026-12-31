@@ -176,6 +176,8 @@ func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
 		{"how many open bugs are there", []string{"asks"}, question.LineAsk},
 		{"close FERRY-1", []string{"op:status"}, question.LineDo},
 		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo},
+		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk},
+		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk},
 		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile},
 		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo},
 		{"FERRY-1", []string{"asks"}, question.LineSearch},
@@ -256,6 +258,22 @@ func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
 	w.Reaches(t, unasked, "done")
 	if got := w.Replies(t, unasked); !strings.HasPrefix(got, "I can create or split issues") {
 		t.Fatalf("words that ask nothing and change nothing replied %q, want the planner's offer of what it can change", got)
+	}
+}
+
+func TestADraftForThePersonToReadIsWrittenWithNoPlan(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+	writer := &apitest.RecordedWriter{Answer: "Release note: the ferry ramp no longer sticks in frost ([" + issue + "](1))."}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"beyond", question.Drafts}}, "",
+		func(a *core.AgentListener) { api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer })
+	path := w.Ask(t, api.GoingRunInputForTest{Words: "draft a release note for " + issue, Line: "do"})
+	if run := w.Reaches(t, path, "done"); run.Plan != nil {
+		t.Fatalf("a request for a draft made a plan: %+v", run.Plan)
+	}
+	if got, want := w.Replies(t, path), "Release note: the ferry ramp no longer sticks in frost (["+issue+"](dispatch://"+issue+"))."; got != want {
+		t.Fatalf("a request for a draft replied %q, want the draft, %q", got, want)
 	}
 }
 
