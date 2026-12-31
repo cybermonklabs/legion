@@ -1396,6 +1396,7 @@ A server of the release before this one records no session's use, and one of a l
 
 A request records its session's use before it writes anything, because a row that names the session takes its project from that record.
 A session that the caller's token proves is recorded before the route's own checks.
+Where a Legion daemon borrowed that token for a write, the record waits until the daemon's fence has let the write through.
 A session that the body names is recorded only where the request goes on as that session, so a check that still refuses it records none.
 A name longer than 1,024 bytes is no session that Dispatch records.
 While nobody is a limited member, a request whose session's use is not recorded within 200 ms of waiting for a lock, or within a second in all, goes on without the record, and the session's next use makes it.
@@ -1406,6 +1407,7 @@ Where the token is held to that one project, the record also has to place the se
 It is refused too where an agent of which Dispatch has no record reads its own answers with a personal token while a project is private: the record decides whether the agent finds its direct messages, and the cursor of a list that left one out would pass over it.
 The error says that a retry helps, and a later read with the same cursor gives the messages.
 Every other request goes on beside a private project, so a record that cannot be written holds up no agent of another project.
+Where the project's Legion fence holds up the record, the request does not go on without it: it waits within its transaction bound, because its own write needs the same gate.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
 After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.
