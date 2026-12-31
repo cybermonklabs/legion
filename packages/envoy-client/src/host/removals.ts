@@ -81,6 +81,7 @@ export interface TopicTurns {
   removeUnawaited(topics: readonly string[]): number;
   forgetFollowTimes(): void;
   isFollowedSince(topic: string, turn: number): boolean;
+  isFollowedAgain(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
@@ -224,6 +225,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       for (const [interest, { followedAt: _, ...wish }] of wishes) wishes.set(interest, wish);
     },
     isFollowedSince,
+    isFollowedAgain: (topic, asked) => wishFor(topic).followed > asked,
     isFollowedAfter(topic, askedAt) {
       const { followed, removed, followedAt = Number.NEGATIVE_INFINITY } = wishFor(topic);
       const newest = Math.max(
@@ -263,7 +265,7 @@ export async function removeTopics(
   if (went.length === 0 && shortKeys.length === 0) return { went, stayed, answer: "committed" };
   const answer = await send(went);
   if (answer === "committed") {
-    await cleared(went.filter((topic) => !turns.isFollowedSince(topic, turn)));
+    await cleared(went.filter((topic) => !turns.isFollowedAgain(topic, turn)));
   }
   return { went, stayed, answer };
 }

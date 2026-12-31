@@ -885,6 +885,29 @@ describe("a session's own removal", () => {
     expect(f.cleared).toEqual([[TEAM]]);
   });
 
+  test("clears the debt of a topic for which a newer follow only waits, also where that follow is given up", async () => {
+    for (const givesUp of [false, true]) {
+      const turns = createTopicTurns();
+      const f = ownRemoval(turns, [ISSUE, TEAM]);
+      const removing = f.ask();
+      const waiting = turns.wait([OTHER_ISSUE], ASKED);
+      if (givesUp) waiting.end();
+      f.answer.resolve("committed");
+      await removing;
+      expect(f.cleared).toEqual([[ISSUE, TEAM]]);
+    }
+  });
+
+  test("keeps the debt of a topic that the call left out for a follow that waits", async () => {
+    const turns = createTopicTurns();
+    const f = ownRemoval(turns, [ISSUE, TEAM]);
+    turns.wait([ISSUE], ASKED);
+    f.followed.add(ISSUE);
+    f.answer.resolve("committed");
+    expect(await f.ask()).toMatchObject({ went: [TEAM], stayed: [ISSUE] });
+    expect(f.cleared).toEqual([[TEAM]]);
+  });
+
   test("clears its debt though the same topic was removed once more before its answer", async () => {
     const turns = createTopicTurns();
     const f = ownRemoval(turns, [ISSUE, TEAM]);
