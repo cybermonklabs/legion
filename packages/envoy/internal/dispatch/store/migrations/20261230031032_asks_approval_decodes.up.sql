@@ -57,7 +57,7 @@ create function public.asks_approval_decodes(approval jsonb) returns boolean
   language sql immutable parallel safe set search_path = pg_catalog, pg_temp as $$
 select case when jsonb_typeof(approval) = 'object' then coalesce(
     -- The lead's keys.
-    (approval - '{artifact_id,name,version,requested_version,approved,documents}'::text[]) = '{}'::jsonb
+    (approval - '{artifact_id,name,version,requested_version,approved,documents,verſion}'::text[]) = '{}'::jsonb
     and case when jsonb_typeof(approval -> 'documents') = 'array' then
         -- Each document is an object, of model.AskApprovalDocument's keys, ...
         not jsonb_path_exists(approval -> 'documents', 'strict $[*] ? (@.type() != "object")')
