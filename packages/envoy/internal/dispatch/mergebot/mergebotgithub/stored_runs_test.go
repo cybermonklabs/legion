@@ -74,10 +74,11 @@ func runsGitHub(t *testing.T, counts *runReads) mergebotgithub.Reads {
 
 // OwnCI, MergeGroupRuns and EventRun take run state from a whole stored answer with no runs
 // listing and no attempt read, and give main's answer. A store that is not set, not whole, fails,
-// lacks a run's attempt 1, or (for EventRun) lacks the bound run or the head branch of its attempt
-// 1 reads GitHub as main does: one listing, with the same answer. Mutants: the store's answer taken
-// when not whole; attempt 1 not required; the bound run taken with no head branch; the store left
-// unread (each whole case lists).
+// lacks a run's attempt 1, (for MergeGroupRuns) holds a newest attempt not completed, or (for
+// EventRun) lacks the bound run or the head branch of its attempt 1 reads GitHub as main does: one
+// listing, with the same answer. Mutants: the store's answer taken when not whole; attempt 1 not
+// required; a merge group's running attempt taken; the bound run taken with no head branch; the
+// store left unread (each whole case lists).
 func TestRunStateReadsTakeAWholeStoredAnswerAndReadGitHubForAnyOther(t *testing.T) {
 	t.Parallel()
 	type answer func(held []cievents.StoredAttempt) (cievents.StoredRuns, error)
@@ -141,7 +142,18 @@ func TestRunStateReadsTakeAWholeStoredAnswerAndReadGitHubForAnyOther(t *testing.
 		}},
 	} {
 		cases := answers
-		if read.name == "EventRun" {
+		switch read.name {
+		case "MergeGroupRuns":
+			cases = append(slices.Clone(answers), struct {
+				name   string
+				answer answer
+				listed bool
+			}{"a whole answer whose newest attempt runs", func(held []cievents.StoredAttempt) (cievents.StoredRuns, error) {
+				held = slices.Clone(held)
+				held[1].Status, held[1].Conclusion = "in_progress", ""
+				return whole(held)
+			}, true})
+		case "EventRun":
 			cases = append(slices.Clone(answers), []struct {
 				name   string
 				answer answer
@@ -182,6 +194,42 @@ func TestRunStateReadsTakeAWholeStoredAnswerAndReadGitHubForAnyOther(t *testing.
 					t.Errorf("%s sent %d runs listings and %d attempt reads, want %d and %d", read.name, listings, attempts, wantListings, wantAttempts)
 				}
 			})
+		}
+	}
+}
+
+// A merge group's completed attempts taken from the store are kept as those GitHub answers are, so
+// a later pass that reads GitHub lists the runs and reads no attempt main would already hold.
+// Mutant: the stored attempts left out of the kept attempts (the second pass reads attempt 1).
+func TestMergeGroupRunsKeepTheStoredCompletedAttemptsForALaterGitHubRead(t *testing.T) {
+	t.Parallel()
+	var counts runReads
+	var storeDown atomic.Bool
+	held := []cievents.StoredAttempt{
+		storedAttempt(21, 1, "gh-readonly-queue/main/pr-7", "completed", "failure", 0, 10),
+		storedAttempt(21, 2, "gh-readonly-queue/main/pr-7", "completed", "success", 20, 30),
+	}
+	reads := runsGitHub(t, &counts).WithStoredRuns(func(context.Context, string, string, string) (cievents.StoredRuns, error) {
+		if storeDown.Load() {
+			return cievents.StoredRuns{}, errors.New("the database is unreachable")
+		}
+		return cievents.StoredRuns{Attempts: held, Whole: true}, nil
+	})
+	want := []mergebot.GroupRun{
+		{ID: 21, Attempt: 1, Completed: true, Conclusion: "failure", CompletedAt: nineAt(10)},
+		{ID: 21, Attempt: 2, Completed: true, Conclusion: "success", CompletedAt: nineAt(30)},
+	}
+	for pass, wantListings := range []int32{0, 1} {
+		storeDown.Store(pass == 1)
+		runs, err := reads.MergeGroupRuns(t.Context(), repo, group)
+		slices.SortFunc(runs, func(a, b mergebot.GroupRun) int {
+			return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.Attempt, b.Attempt))
+		})
+		if err != nil || !reflect.DeepEqual(runs, want) {
+			t.Errorf("pass %d answered %+v, %v; want %+v", pass+1, runs, err, want)
+		}
+		if listings, attempts := counts.listings.Swap(0), counts.attempts.Swap(0); listings != wantListings || attempts != 0 {
+			t.Errorf("pass %d sent %d runs listings and %d attempt reads, want %d and 0", pass+1, listings, attempts, wantListings)
 		}
 	}
 }

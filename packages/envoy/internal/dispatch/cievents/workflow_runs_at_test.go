@@ -58,9 +58,11 @@ func laneServing(t *testing.T, pool *store.Pool) {
 // WorkflowRunsAt answers every attempt the record holds of the workflow's runs that the event
 // started at the head, in (run, attempt) order, and reads them whole where nothing says the record
 // may lack a run or a newer state of one. Runs of another workflow or event at the head are left
-// out. Mutants: the path or event filter left out (the other rows join the answer); the repository
-// compared without lower() (no rows: no_run); the 30-minute evidence read from the run alone (the
-// job's delivery ignored: stale_unfinished).
+// out. A running attempt at an open pull request's head, which the repair lists as an open run to
+// read (need 9) but which the record does not lack, reads whole. Mutants: the path or event filter
+// left out (the other rows join the answer); the repository compared without lower() (no rows:
+// no_run); the 30-minute evidence read from the run alone (the job's delivery ignored:
+// stale_unfinished); every repair need counted (need 9: repair_owed).
 func TestWorkflowRunsAtAnswersTheHeadsAttemptsWhole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,6 +89,12 @@ func TestWorkflowRunsAtAnswersTheHeadsAttemptsWhole(t *testing.T) {
 		}, []string{
 			"9401/1 branch=feature status=completed conclusion=success started=2026-12-19T02:00:10Z updated=2026-12-19T02:01:10Z",
 			"9401/2 branch=feature status=in_progress conclusion= started=2026-12-19T02:01:40Z updated=2026-12-19T02:02:40Z",
+		}},
+		{"a running attempt at an open pull request's head", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			(&world{t: t, pool: pool}).openHead(testRepo, 1, sha)
+			applyEach(t, pool, deliveredNow(t, running(newTestAttempt(9401, 1, 8401, sha, stamp(10))), seq.take()))
+		}, []string{
+			"9401/1 branch=feature status=in_progress conclusion= started=2026-12-19T02:00:10Z updated=2026-12-19T02:01:10Z",
 		}},
 		{"a running attempt whose job was delivered within 30 minutes", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, running(newTestAttempt(9401, 1, 8401, sha, stamp(10))).delivery(t, seq.take()))
@@ -138,10 +146,11 @@ func TestWorkflowRunsAtReadsTheNewest100AttemptsWhole(t *testing.T) {
 // WorkflowRunsAt is not whole, with the first reason in this order, where the record may lack a run
 // of the head or a newer state of one: the lane's gap, the lane not serving, the head held before
 // the activation, no run held, a stub or gone row, a hole in a run's attempts, a newest attempt not
-// started after the activation, an attempt with no status, an uncovered workflow_run receipt, a
-// workflow-run repair that gave up at the head, and a running newest attempt with no evidence newer
-// than 30 minutes. A case of a later rule seeds a serving lane. Mutants: each rule left out (that
-// case reads whole; fails).
+// started after the activation, an attempt with no status or no update time, a completed attempt
+// with no conclusion, an earlier attempt not completed, an uncovered workflow_run receipt, a job of
+// an attempt the record lacks, a workflow-run repair at the head that gave up or is owed, and a
+// running newest attempt with no evidence newer than 30 minutes. A case of a later rule seeds a
+// serving lane. Mutants: each rule left out (that case reads whole; fails).
 func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 	t.Parallel()
 	exec := func(t *testing.T, pool *store.Pool, sql string, args ...any) {
@@ -211,12 +220,30 @@ func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()))
 			exec(t, pool, `update ci_workflow_runs set status = '' where run_id = 9401`)
 		}, "no_status"},
+		{"an attempt with no update time", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			applyEach(t, pool, one(sha).delivery(t, seq.take()))
+			exec(t, pool, `alter table ci_workflow_runs drop constraint ci_workflow_runs_whole`)
+			exec(t, pool, `update ci_workflow_runs set updated_at = null where run_id = 9401`)
+		}, "no_updated_at"},
+		{"a completed attempt with no conclusion", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			applyEach(t, pool, one(sha).delivery(t, seq.take()))
+			exec(t, pool, `update ci_workflow_runs set conclusion = '' where run_id = 9401`)
+		}, "no_conclusion"},
+		{"an earlier attempt not completed", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			applyEach(t, pool, running(one(sha)).delivery(t, seq.take()), newTestAttempt(9401, 2, 8411, sha, stamp(100)).delivery(t, seq.take()))
+		}, "attempt_unfinished"},
 		{"an uncovered workflow_run receipt", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()))
 			exec(t, pool, `insert into ci_receipt_debts
 				(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
 				values ($1, $2, $3, 'workflow_run', 9401, '', 2, 'missing-attempt', $4, 10, now())`, testRepo, testRepoID, sha, testEpoch)
 		}, GapCICopyNotApplied},
+		{"a job of an attempt the record lacks", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			applyEach(t, pool, one(sha).delivery(t, seq.take()))
+			exec(t, pool, `insert into ci_workflow_jobs (job_id, repo, head_sha, run_id, run_attempt, status,
+				first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+				values (84012, $1, $2, 9401, 2, 'queued', now(), now(), now(), now(), 99, $3, 'rerun-job')`, testRepo, sha, testEpoch)
+		}, "job_without_run"},
 		{"a workflow-run repair that gave up at the head", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()))
 			exec(t, pool, `insert into pull_request_heads (repo, number, head_sha, state) values ($1, 1, $2, 'open')`, testRepo, sha)
@@ -227,6 +254,14 @@ func TestWorkflowRunsAtIsNotWholeWhereTheRecordMayLackARun(t *testing.T) {
 				now() - interval '48 hours', now() - interval '48 hours', now() - interval '48 hours', now() - interval '48 hours',
 				now() - interval '47 hours', now() - interval '47 hours', 200, 'object', 50, $3, 'lint')`, testRepo, sha, testEpoch)
 		}, GapRepairGaveUp},
+		{"a workflow-run repair owed at the head", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			applyEach(t, pool, one(sha).delivery(t, seq.take()))
+			w := &world{t: t, pool: pool}
+			w.openHead(testRepo, 1, sha)
+			w.run(runRow{ID: 401, HeadSHA: sha, runState: runState{AppID: testApp, CheckSuiteID: 540, Status: "completed", Conclusion: "success",
+				HTMLURL: "https://github.com/" + testRepo + "/actions/runs/9777/job/401"}, FirstDeliveryAt: new(mins(0)), LastDeliveryAt: new(mins(0))})
+			w.doneSuite(540, sha, 1, 1, mins(10))
+		}, "repair_owed"},
 		{"a running attempt last delivered over 30 minutes ago", true, func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, one(sha).delivery(t, seq.take()), running(newTestAttempt(9401, 2, 8411, sha, stamp(30))).delivery(t, seq.take()))
 			exec(t, pool, `insert into ci_workflow_jobs (job_id, repo, head_sha, run_id, run_attempt, status,
