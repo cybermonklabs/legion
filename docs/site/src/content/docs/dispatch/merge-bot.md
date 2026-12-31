@@ -972,7 +972,11 @@ proxy refused before it forwarded the call, the bot first reads whether the merg
 and starts no other merge until it knows. A unit that did not merge is called again after a wait:
 15 seconds after the first such call, then twice as long after each later one, up to 16 minutes.
 The bot measures each wait from the database time at which the failed call returned, which its
-journal stores, against the database clock of the step, and sets no timer. A call that never
+journal stores, against the database clock of the step, and sets no timer. Where that time was not
+stored, the wait counts from the failure post. The journal row also records the kind of a call
+that never reached GitHub or that GitHub did not act on, and the wait reads that kind, never the
+words of the failure; a row an earlier release wrote holds only those words, and the bot reads them
+as before. A call that never
 reached GitHub posts no detail of the proxy on the head; the bot logs it. A call GitHub did not act
 on is logged as a warning with GitHub's reason and the pull request: a missing permission or bad
 credentials does not end by itself, so every landing waits and calls again, at most 16 minutes

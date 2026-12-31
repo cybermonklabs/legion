@@ -252,7 +252,7 @@ func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergeb
 	})
 }
 
-func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason, call string) (mergebot.MergeAction, error) {
 	if reason == "" {
 		return mergebot.MergeAction{}, errors.New("a merge failure plan needs its reason")
 	}
@@ -266,7 +266,7 @@ func (s *Store) PlanFailure(ctx context.Context, id int64, layers []mergebot.Mer
 			if !a.ConfirmedAt.IsZero() || a.Action == mergebot.MergeFailurePosted {
 				return fmt.Errorf("merge %d is already settled", id)
 			}
-			plan := mergebot.MergeFailurePlan{Reason: reason, CallEndedAt: a.FailurePlan.CallEndedAt}
+			plan := mergebot.MergeFailurePlan{Reason: reason, CallEndedAt: a.FailurePlan.CallEndedAt, CallKind: call}
 			for _, layer := range written {
 				if !layer.ObservedMerged && layer.Commit == "" {
 					plan.Heads = append(plan.Heads, layer.Head)

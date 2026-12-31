@@ -51,9 +51,9 @@ type planningThen struct {
 	before, after func()
 }
 
-func (s planningThen) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason string) (mergebot.MergeAction, error) {
+func (s planningThen) PlanFailure(ctx context.Context, id int64, layers []mergebot.MergeLayer, reason, call string) (mergebot.MergeAction, error) {
 	s.before()
-	saved, err := s.landingStore.PlanFailure(ctx, id, layers, reason)
+	saved, err := s.landingStore.PlanFailure(ctx, id, layers, reason, call)
 	s.after()
 	return saved, err
 }

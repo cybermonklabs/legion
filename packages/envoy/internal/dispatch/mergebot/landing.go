@@ -211,6 +211,8 @@ const (
 	landRetryWaitMax    = 16 * time.Minute
 	mergeCallNotSent    = "the merge call did not reach GitHub"
 	mergeCallNotApplied = "GitHub did not act on the merge call"
+	callNotSent         = "not_sent"
+	callNotApplied      = "not_applied"
 )
 
 func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
@@ -218,7 +220,7 @@ func (l *landing) retryDue(merges []MergeAction, unit []Member) bool {
 	wait := time.Duration(0)
 	for _, a := range merges {
 		if !a.of(unit) || a.Action != MergeFailurePosted || a.RefusedKind != "" || a.FailurePlan.CallEndedAt == nil &&
-			!a.directPending() && !a.StackCall && a.Request == "" && a.FailurePlan.Reason != mergeCallNotSent && a.FailurePlan.Reason != mergeCallNotApplied {
+			!a.directPending() && !a.StackCall && a.Request == "" && !a.FailurePlan.callNotTaken() {
 			continue
 		}
 		wait = min(max(2*wait, landRetryWait), landRetryWaitMax)
@@ -1025,15 +1027,15 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 		return false, "", nil
 	}
 	if refusal == nil {
-		log, reason, detail := l.b.log().Info, mergeCallNotSent, ""
+		log, reason, call, detail := l.b.log().Info, mergeCallNotSent, callNotSent, ""
 		if notSent != nil {
 			detail = notSent.Reason
 		} else {
-			log, reason, detail = l.b.log().Warn, mergeCallNotApplied, notApplied.Reason
+			log, reason, call, detail = l.b.log().Warn, mergeCallNotApplied, callNotApplied, notApplied.Reason
 		}
 		log("dispatch: merge bot: "+reason+"; the unit is called again after its wait",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", unit[len(unit)-1].Number, "reason", detail)
-		return false, "", l.revokeAfter(ctx, id, reason, nil)
+		return false, "", l.revoke(ctx, id, reason, call, nil)
 	}
 	if recordErr := l.store.RefuseMerge(ctx, id, RefusedByGitHub, refusal.Reason); recordErr != nil {
 		return false, "", recordErr
@@ -1054,6 +1056,10 @@ func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, main
 }
 
 func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, cause error) error {
+	return l.revoke(ctx, id, reason, "", cause)
+}
+
+func (l *landing) revoke(ctx context.Context, id int64, reason, call string, cause error) error {
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
@@ -1077,7 +1083,7 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return errors.Join(cause, err)
 	}
 	if len(unmerged) > 0 {
-		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass); err != nil {
+		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, call, sentByThisPass); err != nil {
 			return errors.Join(cause, err)
 		}
 	}
@@ -1262,7 +1268,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			a.Layers = layers
 			found.refused, reason = append(found.refused, a), stop
 		}
-		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, "", sentEarlier)
 		if err != nil {
 			return settlement{}, err
 		}
@@ -1351,8 +1357,8 @@ const (
 	sentEarlier
 )
 
-func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason string, success successSent) (bool, error) {
-	saved, err := store.PlanFailure(ctx, id, layers, reason)
+func (b *Bot) failUnmerged(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, id int64, layers []MergeLayer, reason, call string, success successSent) (bool, error) {
+	saved, err := store.PlanFailure(ctx, id, layers, reason, call)
 	if err != nil {
 		return false, err
 	}
