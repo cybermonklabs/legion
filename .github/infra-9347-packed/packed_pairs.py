@@ -33,8 +33,11 @@ import urllib.parse
 from pathlib import Path
 
 REPO_URL = "https://github.com/cybermonklabs/legion"
-PARENT = "ac73e0fc9fb350acfcbce07194f896843fa12278"
-HEAD = "f1b40165f3afbdfc7de052741b58958e9209f746"
+# full-margin-larger-packed-md v2 (INFRA-9347, token sha256:137e8293…): the update-branch merge's head
+# and its second parent, with LEGION_BASE_SNAPSHOTS staged from the parent's first parent.
+PARENT = "92451087c514bb92c0cb676206800bc73ef78b21"
+HEAD = "6860244cccc19184164fbbfff6ed2bd24e942148"
+BASE = "12fcc0b488b065c2243fc3776135201f7dfc75d0"
 SHAS = {"parent": PARENT, "head": HEAD}
 LABEL_FILES = {"parent": "parent-labels.txt", "head": "head-labels.txt"}
 LABEL_SHA256 = {
@@ -137,7 +140,10 @@ def cmd_checkout(args):
 
 
 def base_of(root):
-    return git(Path(root) / "arms" / "parent", "rev-parse", "--verify", f"{PARENT}^1")
+    base = git(Path(root) / "arms" / "parent", "rev-parse", "--verify", f"{PARENT}^1")
+    if base != BASE:
+        raise SystemExit(f"{PARENT}^1 is {base}, but the brief stages the comparison base from {BASE}")
+    return base
 
 
 def cmd_preflight(args):

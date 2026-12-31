@@ -30,8 +30,8 @@ jobs:
       deployment: false
     env:
       PACKED_MODE: ${{ github.ref_name == 'infra-9347/packed-pairs-15272' && 'measure' || 'dryrun' }}
-      PARENT_SHA: ac73e0fc9fb350acfcbce07194f896843fa12278
-      HEAD_SHA: f1b40165f3afbdfc7de052741b58958e9209f746
+      PARENT_SHA: 92451087c514bb92c0cb676206800bc73ef78b21
+      HEAD_SHA: 6860244cccc19184164fbbfff6ed2bd24e942148
     steps:
       - name: Name the directories
         run: |
