@@ -428,12 +428,6 @@ stand_in_flag() {
     return 0
   }
   while read -r key url; do
-    case $key in
-      merge_window) ;;
-      file_store) url=https://127.0.0.1:$STUB_FILE_STORE_PORT ;;
-      session_list) url=http://127.0.0.1:$SESSION_LIST_PORT ;;
-      *) url=${url%%://*}://127.0.0.1:${url##*:} ;;
-    esac
     at+=",$key=$url"
   done <<<"$rows"
   STAND_IN_FLAG=(-stand-ins "${at#,}")
