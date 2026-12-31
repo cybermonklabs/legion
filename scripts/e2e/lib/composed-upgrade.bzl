@@ -438,14 +438,14 @@ UPGRADE_WRITERS = [
         commit = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
         tree = "60d69bceeb87b719c7974917acf60bf62518b3a8",
         order = _V34_1_0_ORDER,
-        repository = "legion_v34_1_0_writer_source",
+        repository = "dispatch_upgrade_older_writer_source",
     ),
     struct(
         ref = "legion-v35.2.2",
         commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
         tree = "e63783ddd43d83223ac2a7487d637cf1d54175dd",
         order = _V35_2_2_ORDER,
-        repository = "legion_v35_2_2_writer_source",
+        repository = "dispatch_upgrade_newer_writer_source",
     ),
 ]
 

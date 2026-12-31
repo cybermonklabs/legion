@@ -175,7 +175,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		handler, database, deps := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A send that finds no session", "before")
 
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "Can this ship?\nThe canary is green.", "target": "session:s1", "delivery": "btw", "urgency": "high",
 		}, "alice")
 		message := requireCreatedMessage(t, created)
@@ -198,7 +198,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 				attempt.EnvelopeID, attempt.Duplicate, published[0].EventID)
 		}
 
-		retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message.ID+"/deliveries",
+		retry := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/messages/"+message.ID+"/deliveries",
 			map[string]any{"delivery": "btw"}, "alice")
 		if retry.Code != http.StatusCreated {
 			t.Fatalf("same-mode retry: status=%d body=%s", retry.Code, retry.Body.String())
@@ -224,7 +224,7 @@ func TestATargetedMessageWhoseSendFindsNoLiveSessionIsQueuedByDispatch(t *testin
 		})
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A queue that fails", "before")
 
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "Can this ship?", "target": "session:s1", "delivery": "steer",
 		}, "alice")
 		message := requireCreatedMessage(t, created)
@@ -402,7 +402,7 @@ func TestATargetedMessageAnsweredBetweenItsTriesIsNotQueued(t *testing.T) {
 			`).Scan(&messageID); err != nil {
 				t.Errorf("read the attempt the session was handed: %v", err)
 			} else {
-				replied = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+				replied = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/replies", map[string]any{
 					"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Already on it.",
 				})
 			}
@@ -474,7 +474,7 @@ func TestATargetedMessageDeletedDuringItsLastTryIsNotQueued(t *testing.T) {
 
 	created := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+		created <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "The text its author withdraws.", "target": "session:s1", "delivery": "btw",
 		}, "alice")
 	}()
@@ -540,7 +540,7 @@ func TestAMessageToARoleWhoseHolderIsGoneStillFails(t *testing.T) {
 
 			var created *httptest.ResponseRecorder
 			testwait.Returns(t, "the message's answer for a role whose holder is gone", func() {
-				created = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+				created = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
 					"body": "Who is planning?", "target": "role:legion-planner", "delivery": "steer",
 				}, "alice")
 			})
@@ -613,7 +613,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				}
 				observed = append(observed, destination)
 			},
-			OnAnswered: func() { answered++ },
+			FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 		}
 		outcome, err := api.ServerBackgroundForTest(served).RelayIntent(context.Background(), intents[0], nil, fence)
 		if err != nil || !outcome.Settled {
@@ -664,7 +664,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					t.Errorf("destination = %q, want session", destination)
 				}
 			},
-			OnAnswered: func() { answered++ },
+			FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 		})
 		if !errors.Is(err, refusal) || observations != 1 || answered != 1 {
 			t.Fatalf("RelayIntent: err=%v observations=%d answered=%d, want settlement refusal and one of each callback", err, observations, answered)
@@ -787,10 +787,10 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 					}
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() {
+				FenceHooks: model.FenceHooks{OnAnswered: func() {
 					answered++
 					fake.Set(intents[0].DayEnd().Add(time.Minute))
-				},
+				}},
 			}
 			fake.Set(intents[0].DayEnd().Add(-time.Minute))
 			if tc.settleErr != nil {
@@ -907,7 +907,7 @@ func TestRelayIntentReportsEachSuccessfulSend(t *testing.T) {
 				OnDelivered: func(destination string) {
 					observed = append(observed, destination)
 				},
-				OnAnswered: func() { answered++ },
+				FenceHooks: model.FenceHooks{OnAnswered: func() { answered++ }},
 			}
 			if _, err := api.ServerBackgroundForTest(served).RelayIntent(context.Background(), intents[0], nil, fence); err != nil {
 				t.Fatalf("%s: RelayIntent: %v", tc.name, err)
