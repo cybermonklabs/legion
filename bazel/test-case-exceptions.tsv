@@ -19956,7 +19956,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/lanerepair:lanerepair_test	go	["TestTheRepairPublisherPublishesEachReadUnderItsOwnID"]	300	-
 //packages/envoy/internal/dispatch/legion/legionbench:legionbench_test	go	["TestLoadWritesThePairsTheEventsHold"]	300	-
 //packages/envoy/internal/dispatch/legion/legiontest:legiontest_test	go	["TestTheKeywordFillReadsEveryEventOfTheSeededHistory"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestABoardEntrysRatesAreTheGrowthOfTheFactsItCarries"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInAPhaseFromPlanningToAwaitingMergeMakesItsRootWait"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildInDesignDoesNotMakeItsRootWaitOnChildren"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestAChildMakesItsRootWaitOnlyThroughItsOwnWorkTime"]	300	-
@@ -20020,8 +20019,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestEveryIssueWithPhaseWorkHasFactsWhateverItsHoursAre"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFactsClosedAtAnyMomentAreTheComputationAtThatMoment"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFactsGrownToAMomentAreTheComputationAtThatMomentToATenThousandthOfAnHour"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldIdleTimeAnswersEachRoleItsPartsHold"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestFoldSlotWaitMergesTheDaysSamplesOfItsCut"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestIdleByRoleCountsTheHoursAnIssueHeldItsOwnSlotInARolesBarWithThatRoleOutOfATurn"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestKeptForgetsTheIssuesUsedLongestAgo"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestNoQueueOrParkedHourEntersTheWorkTime"]	300	-
@@ -20034,7 +20031,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestReviewRoundsAndSendBacksComeFromThePhaseTimeline"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestReviewRoundsStillCountStatusEntriesWhenTheOnlyObservationFollowsTheClose"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestSlotWaitCountsTheObservedAdmittedHoursWithNoSlotOverTheWholeLife"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestSplittingDayBuildsEachRootFigureInTheAllAndRootsCuts"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheDepthOfAnIssueCountsAParentOutsideItsTree"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheFactsCountTheSlotHoursAndTheDepthInTheTree"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheFactsNameWhenAnIssueOpenedClosedAndWasWorked"]	300	-
@@ -20043,7 +20039,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheFactsShareOutEachIssuesBarHours"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheFallbackTimelineFollowsTheStepsOfTheIssuesPlan"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheHoursAfterTheFirstReviewReadTheStatusHistoryBeforeObservations"]	300	-
-//packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheIdleAndSlotWaitBuildersCutEachIssueByItsRoot"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheIntakeRecordsAReportedTreeOfAnyLength"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheKeptInputsCostWhatTheBudgetSays"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTheLegionFoldsAnswerTheBaseHeadsReports"]	300	-
@@ -20063,7 +20058,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestTimeInIceboxIsParkedAndOutOfTheWorkTime"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstObservedMarkAreOnThatPhasesBar"]	300	-
 //packages/envoy/internal/dispatch/legion/metrics:metrics_test	go	["TestWorkHoursBeforeTheFirstPhaseMarkAreOnThatPhasesBar"]	300	-
-//packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestFormatRoundTripsThroughParse"]	300	-
 //packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestParseTakesOnlyProjectKeysAndStateURLs"]	300	-
 //packages/envoy/internal/dispatch/legion/statetoken:statetoken_test	go	["TestStateURLRefusesAHostHoldingTheBindingsSeparators"]	300	-
 //packages/envoy/internal/dispatch/legion:legion_test	go	["TestABodyCutShortPastTheCapStopsAtTheCap"]	3600	-
@@ -20277,7 +20271,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestARunWriteRecomputesItsIssuesRowAndALostSignalIsFoundLater"]]
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestASessionsEventOnTheProjectTakesTheRowOfAClosedIssueItLeftAndKeepsTheWorkedOnes"]	300	-
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestASlowPassReadsTheObservationsThatArrivedWhileItRanAndStampsTheCursor"]]
-//packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestAStoredObjectOfNumbersDecodesAsEncodingJSONDecodesIt"]	300	-
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestAStoredRowGrownToAMomentIsTheComputationAtThatMomentToATenThousandthOfAnHour"]	300	-
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestAStoredRowsGrowthNamesTheBacklogOrIceboxHoursByTheirOwnKey"]	300	-
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestATreeObservationMovesAChildAndRecomputesBothRoots"]	300	-
@@ -20324,11 +20317,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestOneFactsWriteLogsOneIssueFactsChange"]	300	-
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestOneFilingsWriteLogsOneIssueFilingsChange"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestOneFilingsWriteLogsOneIssueFilingsChange"]]
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestOnePassWritesEveryIssueWithPhaseWorkAndAdvancesEveryCursor"]	300	-
-//packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestReadClosedInReadsTheClosedFactsIndex"]	300	-
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestSessionIssuesAnswersTheBasesIssuesAndFilings"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestSessionIssuesAnswersTheBasesIssuesAndFilings"]]
-//packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestTheBoardsReadLeavesTheColumnsItDoesNotReadAtZero"]]
-//packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestTheBoardsReadReadsItsRowsByKeyAndByRootAlone"]]
-//packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestTheBoardsTwoReadsJoinedKeepEachIssuesRowWrittenLast"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestTheBoardsTwoReadsJoinedKeepEachIssuesRowWrittenLast"]]
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestTheChangedPullRequestsReadProbesThePrimaryKey"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestTheChangedPullRequestsReadProbesThePrimaryKey"]]
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestTheConsumerStoresEachLegionFilingAsMetricsClassesItAndMovesItsRootWithItsTree"]	300	-
 //packages/envoy/internal/dispatch/legionfacts:legionfacts_test	go	["TestTheDaemonsFirstReportOfAParentMovesEveryIssueBeneathIt"]	300	["//packages/envoy/internal/dispatch/legionfacts:legionfacts_test_shard_2","go",["TestTheDaemonsFirstReportOfAParentMovesEveryIssueBeneathIt"]]

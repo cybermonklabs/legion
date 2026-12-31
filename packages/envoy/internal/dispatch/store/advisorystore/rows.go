@@ -543,7 +543,7 @@ var (
 	}
 	ProcessRegistry = Row{
 		Name: "process-registry", Key: single(literal(ProcessRegistryKey)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
-		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the reads that must see them: the dashboard prune's read of the live builds (dashboard.Prune) and of the live command-bar run capability (processes.LiveGoingRunShape).",
+		Guards:     "Admission of a process into the live registry and return of a lapsed heartbeat, against the read that must see them: the dashboard prune's read of the live builds (dashboard.Prune).",
 		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
