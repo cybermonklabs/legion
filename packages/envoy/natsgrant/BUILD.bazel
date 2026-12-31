@@ -11,6 +11,7 @@ go_library(
         "daemon.go",
         "families.go",
         "fanout.go",
+        "fanout_calls.go",
         "flow_control.go",
         "grants.go",
         "held_rows.go",

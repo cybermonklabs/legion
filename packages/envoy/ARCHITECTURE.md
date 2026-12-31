@@ -1941,6 +1941,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - At the first hold and at the containment cut no client of `CLIENTS`, a session included, publishes on catch-up's session subjects, `envoy.catchup.v1.*.session.>`.
   The verifier refuses a static user there that does, and an import of these subjects into any other account, under their own name or another.
 
+- At the first hold and at the containment cut no static user changes one of fan-out's two stores or 24 readers, or takes a message from a reader.
+  The verifier's rule `fanout-static-user` refuses each whose publish rules, less their denies, admit one of the calls of `natsgrant.FanoutCalls`.
+  A login of the auth service gets the denies of the readers from the owner of its kind (`natsgrant.ProtectedConsumers`), and no grant but those of fan-out, topology and the operator reaches a store.
+
 - ENVOY_CONTROL, a store today's clients do not reach, sits in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports of it only Dispatch's two leader reads, `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.

@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/images:oci_files.bzl", "oci_file")
@@ -995,4 +996,63 @@ go_tagged_test(
     services = [],
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_login_with_a_nameless_create",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoLoginReachesFanoutButItsOwners",
+    library = ":natscallout",
+    message = "reaches what fan-out keeps by 16 calls, the first $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS",
+    patch = "faults/login-with-a-nameless-create.patch",
+    services = [],
+    tags = ["resources:memory:1800"],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":natscallout_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_placement_of_an_unknown_kind",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoLoginReachesFanoutButItsOwners",
+    library = "//packages/envoy/natslayout",
+    message = "the test cannot get the rights of the login fanout-watch/service, while the hold is released: ",
+    patch = "faults/placement-of-an-unknown-kind.patch",
+    services = [],
+    tags = ["resources:memory:1800"],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":natscallout_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_service_with_fanouts_owner",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoLoginReachesFanoutButItsOwners",
+    library = ":natscallout",
+    message = "the login capture-read/capture-read, while the hold is released, reaches what fan-out keeps by 16 calls",
+    patch = "faults/service-with-fanouts-owner.patch",
+    services = [],
+    tags = ["resources:memory:1800"],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":natscallout_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/cipher/natscallout/faults/"],
+    runs = [
+        ":control_login_with_a_nameless_create",
+        ":control_placement_of_an_unknown_kind",
+        ":control_service_with_fanouts_owner",
+    ],
 )

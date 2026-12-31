@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags gcpautomation
@@ -109,6 +110,7 @@ go_test(
         "clusteredhub_config_test.go",
         "clusteredhub_construct_test.go",
         "clusteredhub_exporter_live_test.go",
+        "clusteredhub_fanout_test.go",
         "clusteredhub_held_render_test.go",
         "clusteredhub_kube_test.go",
         "clusteredhub_layout_test.go",
@@ -446,4 +448,41 @@ go_tagged_test(
         "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
+)
+
+# keep
+go_test_part(
+    name = "gcp_control_test",
+    of = "gcp_test",
+    args = [
+        "-test.run",
+        anchored(["TestNoStaticUserReachesFanout"]),
+    ],
+    env = {},
+    shared = True,
+    tags = ["manual"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_static_user_without_denies",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoStaticUserReachesFanout",
+    library = ":gcp",
+    message = "fanout-static-user: CLIENTS: static/example-watcher: a static user may change what fan-out keeps",
+    patch = "faults/static-user-without-denies.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":gcp_control_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/infra/gcp/faults/"],
+    runs = [":control_static_user_without_denies"],
 )

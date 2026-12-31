@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "topology",
@@ -188,4 +189,41 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_test_part(
+    name = "topology_control_test",
+    of = "topology_test",
+    args = [
+        "-test.run",
+        anchored(["TestTopologyListPrintsTheTableAsJSON"]),
+    ],
+    env = {},
+    shared = True,
+    tags = ["manual"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_list_without_log_readers",
+    size = "small",
+    timeout = "short",
+    filter = "TestTopologyListPrintsTheTableAsJSON",
+    library = ":topology",
+    message = "the listing's consumers are not those that apply makes",
+    patch = "faults/list-without-log-readers.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_control_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/infra/topology/faults/"],
+    runs = [":control_list_without_log_readers"],
 )

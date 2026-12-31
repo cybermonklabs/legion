@@ -28,12 +28,17 @@ type listing struct {
 		Replicas  int      `json:"replicas"`
 		Consumers []string `json:"consumers"`
 	} `json:"stores"`
+	Readers []struct {
+		Stream    string   `json:"stream"`
+		Consumers []string `json:"consumers"`
+	} `json:"readers"`
 }
 
 // `list --json` prints, with no hub, the file store a hub member needs for every row's byte limit
 // with its Raft room, and every row in order with its kind, owner, limits, copies and durables;
 // the CI events row comes out with its 72-hour age, three copies, its byte limit and ClickHouse's
-// durable.
+// durable. The consumers of the stores and of readers together are every consumer that apply makes, and
+// readers names no stream of stores.
 func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
@@ -55,6 +60,22 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 			t.Errorf("topology list includes an unmanaged stream: %s", listed.Stores[i].Name)
 		}
 	}
+	var made, consumers []string
+	for _, reader := range topology.FixedReaders() {
+		made = append(made, reader.Stream+"."+reader.Consumer.Config.Durable)
+	}
+	for _, store := range listed.Stores {
+		for _, consumer := range store.Consumers {
+			consumers = append(consumers, store.Name+"."+consumer)
+		}
+	}
+	for _, readers := range listed.Readers {
+		require.False(t, slices.ContainsFunc(declared, func(store topology.Store) bool { return store.Name() == readers.Stream }), "readers names %s, a stream of stores", readers.Stream)
+		for _, consumer := range readers.Consumers {
+			consumers = append(consumers, readers.Stream+"."+consumer)
+		}
+	}
+	require.Equal(t, made, consumers, "the listing's consumers are not those that apply makes")
 	privateProjects := listed.Stores[3]
 	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
 	require.Equal(t, "bucket", privateProjects.Kind)

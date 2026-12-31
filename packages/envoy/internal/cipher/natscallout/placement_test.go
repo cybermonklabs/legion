@@ -159,7 +159,12 @@ func (r *placementRig) request(t *testing.T, occupant natslayout.Occupant, tags 
 // the user the answer encodes, placed in the account its audience names, or the refusal.
 func (r *placementRig) placed(t *testing.T, occupant natslayout.Occupant, tags ...string) (Decision, *jwt.UserClaims, *Refusal) {
 	t.Helper()
-	req := r.request(t, occupant, tags)
+	return r.answered(t, r.request(t, occupant, tags))
+}
+
+// answered is the answer to req: the decision, and the user the answer encodes, or the refusal.
+func (r *placementRig) answered(t *testing.T, req Request) (Decision, *jwt.UserClaims, *Refusal) {
+	t.Helper()
 	decision, err := Decide(t.Context(), r.deps, r.services, req)
 	user, refused := admit(placementAccount, fixtureInventory(t), natslevel.Newest(), req, decision, asRefusal(err), r.deps.now())
 	return decision, user, refused
@@ -284,9 +289,9 @@ func TestWithNoTagEveryUserIsPlacedAsOnMain(t *testing.T) {
 }
 
 // undecidedPlacements are the kinds of the reviewed placements that this auth service decides no
-// client of: the static users, which the hub's render places, and fan-out's kind and catch-up's
-// census kind, which it does not admit.
-var undecidedPlacements = []string{"static", "fanout", "catchup-census"}
+// client of: the static users, which the hub's render places, and catch-up's census kind, which it
+// does not admit.
+var undecidedPlacements = []string{"static", "catchup-census"}
 
 // At each step, the auth service places every occupant it decides where the reviewed list of
 // placements (natslayout/reviewed, written apart from the declaration) says: each kind config
