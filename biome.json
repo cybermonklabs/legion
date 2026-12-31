@@ -150,6 +150,7 @@
     {
       "includes": [
         "packages/envoy-client/src/native/actor.ts",
+        "packages/envoy-client/src/native/call-bound.ts",
         "packages/envoy-client/src/native/follows.ts",
         "packages/envoy-client/src/native/hand-over.ts",
         "packages/envoy-client/src/native/heartbeat.ts",

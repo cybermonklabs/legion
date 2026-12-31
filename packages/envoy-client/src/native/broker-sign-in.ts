@@ -25,7 +25,7 @@ import {
   TRADE_DEADLINE_MS,
 } from "../nats-credential";
 import { type NativeClock, systemClock } from "./clock";
-import type { SignedIn } from "./role-links";
+import type { SignedIn } from "./mail-connection";
 
 export interface BrokerSignInOptions {
   readonly env: BrokerEnvironment;
@@ -85,7 +85,7 @@ export function brokerSignIn(
     for (;;) {
       signal?.throwIfAborted();
       let isOpen = false;
-      const own = tokensOfOneRights(shared, (token) => {
+      const own = tokensOfOneRights(shared, sessionName(session), (token) => {
         if (!isOpen && hasDropped) return;
         if (!isOpen) hasDropped = true;
         shared.drop(token);
@@ -105,7 +105,9 @@ export function brokerSignIn(
       return {
         connection,
         rights: own.rights(),
+        pathChange: own.pathChange,
         current,
+        refresh: own.refresh,
         follow: (changed) => {
           own.onOthers(changed);
           return keepNatsCredential(connection, credential, warn);
@@ -117,21 +119,36 @@ export function brokerSignIn(
 
 function tokensOfOneRights(
   shared: NatsTokenFunctions,
+  session: string,
   drop: NatsTokenFunctions["drop"]
 ): {
   readonly tokens: NatsTokenFunctions;
   readonly rights: () => CanonicalScope | undefined;
+  readonly pathChange: () => bigint | undefined;
   readonly areStill: (token: NatsToken | undefined) => boolean;
   readonly onOthers: (tell: () => void) => void;
+  readonly refresh: (signal: AbortSignal) => Promise<boolean>;
 } {
   let first: { readonly rights: Rights | undefined } | undefined;
   let onOthers: (() => void) | undefined;
+  let pending: Promise<NatsToken> | undefined;
+  let newest: NatsToken | undefined;
+  const trade = async (signal?: AbortSignal, waitForReady?: boolean): Promise<NatsToken> => {
+    const request = shared.trade(signal, waitForReady);
+    pending = request;
+    try {
+      newest = await request;
+      return newest;
+    } finally {
+      if (pending === request) pending = undefined;
+    }
+  };
   const areStill = (token: NatsToken | undefined) =>
     token === undefined || first === undefined || rightsOf(token)?.text === first.rights?.text;
   return {
     tokens: {
       trade: async (signal, waitForReady) => {
-        const token = await shared.trade(signal, waitForReady);
+        const token = await trade(signal, waitForReady);
         if (!areStill(token)) {
           const tell = onOthers;
           onOthers = undefined;
@@ -148,7 +165,26 @@ function tokensOfOneRights(
       drop,
     },
     rights: () => first?.rights?.scope,
+    pathChange: () => {
+      const place = (shared.held(session) ?? newest)?.token.pathPlace ?? undefined;
+      return place === undefined ? undefined : BigInt(place);
+    },
     areStill,
+    refresh: async (signal) => {
+      if (pending !== undefined) {
+        try {
+          await pending;
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+      signal.throwIfAborted();
+      const held = shared.held(session);
+      if (held !== undefined) shared.drop(held);
+      const token = await trade(signal, true);
+      signal.throwIfAborted();
+      return areStill(token);
+    },
     onOthers: (tell) => {
       onOthers = tell;
     },

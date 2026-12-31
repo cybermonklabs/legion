@@ -15,12 +15,12 @@ import {
   encodeRoleRefuseRequest,
   encodeRoleReleaseRequest,
   encodeRoleRequestAuthority,
+  type HeartbeatMailRequest,
   ROLE_AUTHORITY_HEADER,
   roleCallSubject,
   roleServiceReplyPrefix,
   sessionLiveSubject,
   sessionServiceReplyPrefix,
-  sessionServiceSubject,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import {
@@ -32,42 +32,44 @@ import {
 } from "@nats-io/nats-core";
 import { natsFailureReason } from "../errors";
 import type { HeartbeatAnswer } from "./heartbeat";
+import { MailCalls, sessionCallAnswer, sessionCallBody } from "./mail-calls";
+import { liveEvent } from "./mail-live";
 import type { FittedPresence } from "./presence";
 import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
 import type { RoleAnswer, RoleRequest } from "./role";
-import type { RoleMailOptions } from "./role-mail";
+import type { SessionAnswer, SessionEvent, SessionRequest } from "./session";
 
-const FRAME_HEADER = "Nats-Stream";
-
-type RoleWire = RoleMailOptions["wire"];
-
-interface RoleLinkEvents {
+export interface MailLinkEvents {
   readonly up: () => void;
   readonly down: () => void;
   readonly push: (role: string, epoch: bigint) => void;
   readonly warn: (text: string) => void;
+  readonly live?: (event: Extract<SessionEvent, { kind: "live" | "live-unreadable" }>) => void;
 }
 
-export interface RoleLinkOptions extends RoleLinkEvents {
+export interface MailLinkOptions extends MailLinkEvents {
   readonly connection: NatsConnection;
   readonly rights: CanonicalScope;
   readonly session: string;
   readonly process: string;
   readonly presence: () => FittedPresence;
   readonly written: (capabilities: readonly string[]) => void;
+  readonly pathChange?: () => bigint | undefined;
 }
 
-export class RoleLink implements Omit<RoleWire, "close"> {
-  readonly #options: RoleLinkOptions;
+export class MailLink {
+  readonly #options: MailLinkOptions;
   readonly #context: string;
   readonly #authority: MsgHdrs;
   readonly #roles: ReplyInbox;
   readonly #catchup: ReplyInbox;
-  readonly #pushes: Listener;
+  readonly #calls: MailCalls;
+  readonly #listeners: Listener[] = [];
   readonly #refused = new Set<string>();
+  #isUp = true;
   #isOver = false;
 
-  constructor(options: RoleLinkOptions) {
+  constructor(options: MailLinkOptions) {
     const { connection, rights, session } = options;
     this.#options = options;
     this.#context = tokenAnswerContextId(rights, session);
@@ -78,9 +80,8 @@ export class RoleLink implements Omit<RoleWire, "close"> {
       `${roleServiceReplyPrefix("session", session, this.#context)}.${randomToken()}`
     );
     this.#catchup = new ReplyInbox(connection, sessionServiceReplyPrefix(session, this.#context));
-    this.#pushes = new Listener(connection, sessionLiveSubject(session, this.#context), (message) =>
-      this.#takePush(message)
-    );
+    this.#calls = new MailCalls(connection, this.#catchup, session, this.#context, options.warn);
+    this.listen(sessionLiveSubject(session, this.#context), (message) => this.#takePush(message));
     void this.#watch();
   }
 
@@ -102,45 +103,93 @@ export class RoleLink implements Omit<RoleWire, "close"> {
     );
   }
 
-  beat(end: boolean, answer: (answer: HeartbeatAnswer) => void): () => void {
-    const { connection, session, process, presence } = this.#options;
+  ask(
+    call: SessionRequest,
+    answer: (answer: SessionAnswer) => void,
+    malformed: () => void
+  ): () => void {
+    const said =
+      call.verb === "list" && "start" in call.request && call.request.start
+        ? this.#options.presence()
+        : undefined;
+    if (said !== undefined && "unfit" in said) return () => {};
+    const presence = said?.presence;
+    return this.#calls.request({
+      verb: call.verb,
+      encode: (id) => sessionCallBody(call, id, presence, this.#options.pathChange?.()),
+      decode: (body) => sessionCallAnswer(call.verb, body),
+      answer,
+      malformed,
+      authority: this.#authority,
+      ...(presence === undefined
+        ? {}
+        : { written: () => this.#options.written([...presence.capabilities]) }),
+    });
+  }
+
+  beat(
+    end: boolean,
+    answer: (answer: HeartbeatAnswer) => void,
+    mail?: HeartbeatMailRequest
+  ): () => void {
+    const { process, presence } = this.#options;
     const said = end ? { end: process } : presence();
     if ("unfit" in said) {
-      let isDropped = false;
+      let dropped = false;
       queueMicrotask(() => {
-        if (!isDropped) answer({ result: "unfit", field: said.unfit });
+        if (!dropped) answer({ result: "unfit", field: said.unfit });
       });
       return () => {
-        isDropped = true;
+        dropped = true;
       };
     }
-    const request_id = randomToken();
-    return this.#catchup.request(
-      request_id,
-      (body) => {
-        const read = this.#read("a heartbeat", () => decodeHeartbeatAnswer(body));
-        if (read === undefined || read.request_id !== request_id) return false;
-        if ("result" in read) answer({ result: read.result.presence });
-        else if (read.refusal.code === "unavailable") {
+    return this.#calls.request({
+      verb: ENVOY_HEARTBEAT_VERB,
+      encode: (request_id) =>
+        encodeHeartbeatRequest({
+          request_id,
+          ...said,
+          ...("presence" in said && mail !== undefined ? { mail } : {}),
+        }),
+      decode: decodeHeartbeatAnswer,
+      answer: (read) => {
+        if ("result" in read)
+          answer({
+            result: read.result.presence,
+            ...(mail === undefined || read.result.mail === undefined
+              ? {}
+              : { mail: read.result.mail }),
+          });
+        else if (read.refusal.code === "unavailable")
           answer({ result: "unavailable", retry_after_ms: read.refusal.retry_after_ms ?? 0 });
-        } else answer({ result: "refused", code: read.refusal.code });
-        return true;
+        else answer({ result: "refused", code: read.refusal.code });
       },
-      () => {
-        connection.publish(
-          sessionServiceSubject(ENVOY_HEARTBEAT_VERB, session, this.#context),
-          encodeHeartbeatRequest({ request_id, ...said })
-        );
-        if ("presence" in said) this.#options.written([...said.presence.capabilities]);
-      }
-    );
+      ...("presence" in said
+        ? { written: () => this.#options.written([...said.presence.capabilities]) }
+        : {}),
+    });
+  }
+
+  listen(subject: string, take: (message: Msg) => void): void {
+    this.#listeners.push(new Listener(this.#options.connection, subject, take));
+  }
+
+  /** False where nothing went out: the client would keep a message until the connection is back. */
+  publish(subject: string, data: Uint8Array): boolean {
+    if (!this.#isUp || this.#isOver) return false;
+    try {
+      this.#options.connection.publish(subject, data);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async close(): Promise<void> {
     this.#isOver = true;
     this.#roles.close();
     this.#catchup.close();
-    this.#pushes.close();
+    for (const listener of this.#listeners) listener.close();
     await this.#options.connection.close();
   }
 
@@ -154,7 +203,10 @@ export class RoleLink implements Omit<RoleWire, "close"> {
   }
 
   #takePush(message: Msg): void {
-    if (message.headers?.has(FRAME_HEADER)) return;
+    if (message.headers?.has("Nats-Stream")) {
+      this.#options.live?.(liveEvent(this.#options.session, this.#context, message));
+      return;
+    }
     const push = this.#read("a push", () => decodeRolePush(message.data));
     if (push !== undefined) this.#options.push(push.role, BigInt(push.holder_epoch));
   }
@@ -162,9 +214,12 @@ export class RoleLink implements Omit<RoleWire, "close"> {
   async #watch(): Promise<void> {
     for await (const status of this.#options.connection.status()) {
       if (this.#isOver) return;
-      if (status.type === "disconnect") this.#options.down();
-      else if (status.type === "reconnect") {
-        for (const heard of [this.#roles, this.#catchup, this.#pushes]) heard.listen();
+      if (status.type === "disconnect") {
+        this.#isUp = false;
+        this.#options.down();
+      } else if (status.type === "reconnect") {
+        this.#isUp = true;
+        for (const heard of [this.#roles, this.#catchup, ...this.#listeners]) heard.listen();
         this.#options.up();
       } else if (status.type === "error") this.#warnOf(status.error);
     }
