@@ -31,8 +31,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"SEARCH_COVERAGE_NOT_FILLED while the new counts have not " +
 			"activated and no kept schema is available. More than 100,000 relevant unapplied marks or unfolded " +
 			"deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
-			"The report counts the items of every project, so it is answered only to a caller that may read every " +
-			"project; any other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
+			"The report counts the items of every project, so it is answered only to an open caller that may read " +
+			"every project: an open member, or the deployment's shared token, and never a restricted member; any " +
+			"other caller is answered 404 NOT_FOUND, as a read nobody holds, and counts nothing.",
 		Handler:  (&server{Server: s}).searchCoverage,
 		Resource: "search-coverage", Kind: core.KindReportForAPI,
 		Shape: core.RouteShape{

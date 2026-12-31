@@ -20,10 +20,11 @@ var (
 	// SearchCoverageCountsBehind is a search coverage asked while more writes wait to be folded
 	// into the counts it reads than the read reads.
 	SearchCoverageCountsBehind = Condition{"search coverage counts behind"}
-	// SearchCoverageOutOfReach is a search coverage asked by a caller that may not read every
-	// project: the report counts the items of every project, so it is answered only to a caller
-	// that may read them all, and refused as a read nobody holds, 404 NOT_FOUND.
-	SearchCoverageOutOfReach = Condition{"search coverage of a caller that may not read every project"}
+	// SearchCoverageOutOfReach is a search coverage asked by a restricted member, or by a caller
+	// that may not read every project: the report counts the items of every project, so it is
+	// answered only to an open caller that may read them all, and refused as a read nobody holds,
+	// 404 NOT_FOUND.
+	SearchCoverageOutOfReach = Condition{"search coverage of a restricted member or of a caller that may not read every project"}
 	// SearchAtCapacity is a search that waited for a meaning slot, found none free, and whose
 	// keyword search alone found nothing, so its result is unknown.
 	SearchAtCapacity = Condition{"meaning search at capacity"}

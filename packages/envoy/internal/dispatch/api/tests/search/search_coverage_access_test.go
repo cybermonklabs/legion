@@ -3,12 +3,17 @@
 package search_test
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -103,12 +108,118 @@ func requireTheOwnersReport(t *testing.T, stage string, owners, requests http.Ha
 	}
 }
 
-func requireNoReport(t *testing.T, stage string, requests http.Handler, login string) {
+const noCoverageText = "it answers only an open caller who may read every project, and never a restricted member"
+
+var coverageSnapshotBegin = regexp.MustCompile(`(?i)^\s*begin\b.*\brepeatable read\b`)
+
+func requireNotFound(t *testing.T, stage string, handler http.Handler, path, login string) {
+	t.Helper()
+	refused := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+	if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), noCoverageText) {
+		t.Errorf("%s, %s as %s: status=%d body=%s, want 404 NOT_FOUND", stage, path, login, refused.Code, refused.Body.String())
+	}
+}
+
+func requireNoReport(t *testing.T, stage string, sent *storetest.SentStatements, owners, requests http.Handler, login string) {
 	t.Helper()
 	for _, path := range coveragePaths {
-		refused := apitest.DispatchRequest(t, requests, http.MethodGet, path, nil, login)
-		if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), "this credential may not read every project") {
-			t.Errorf("%s, %s as %s: status=%d body=%s, want 404 NOT_FOUND", stage, path, login, refused.Code, refused.Body.String())
+		requireNotFound(t, stage+", the owner pool", owners, path, login)
+		from := sent.StatementCount()
+		requireNotFound(t, stage+", the request role", requests, path, login)
+		for _, statement := range sent.StatementsSince(from) {
+			if coverageSnapshotBegin.MatchString(statement.SQL) {
+				t.Errorf("%s, %s as %s on the request role opened the coverage snapshot, want the route to refuse before it", stage, path, login)
+				break
+			}
+		}
+	}
+}
+
+var coverageEarlyCheck = "select " + access.EveryProjectClause("$1")
+
+type accessChangeBeforeTheSnapshot struct {
+	database *store.Store
+	mu       sync.Mutex
+	checked  bool
+	project  string
+	made     string
+	err      error
+}
+
+func (change *accessChangeBeforeTheSnapshot) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	change.mu.Lock()
+	defer change.mu.Unlock()
+	switch {
+	case data.SQL == coverageEarlyCheck:
+		change.checked = true
+	case change.checked && change.project != "" && coverageSnapshotBegin.MatchString(data.SQL):
+		_, change.err = change.database.Pool.Exec(context.WithoutCancel(ctx),
+			`insert into projects (key, name, default_assignee, visibility) values ($1, $1, 'alice', 'public')`, change.project)
+		change.made, change.project = change.project, ""
+	}
+	return ctx
+}
+
+func (*accessChangeBeforeTheSnapshot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func (change *accessChangeBeforeTheSnapshot) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	change.mu.Lock()
+	defer change.mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		if queued.SQL == coverageEarlyCheck {
+			change.checked = true
+		}
+	}
+	return ctx
+}
+
+func (*accessChangeBeforeTheSnapshot) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {
+}
+
+func (*accessChangeBeforeTheSnapshot) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {
+}
+
+func (change *accessChangeBeforeTheSnapshot) arm(project string) {
+	change.mu.Lock()
+	defer change.mu.Unlock()
+	change.checked, change.project, change.made, change.err = false, project, "", nil
+}
+
+func (change *accessChangeBeforeTheSnapshot) disarm() (string, error) {
+	change.mu.Lock()
+	defer change.mu.Unlock()
+	change.project = ""
+	return change.made, change.err
+}
+
+func requireAnAccessChangeBeforeTheSnapshotRefused(t *testing.T, stage string, f testserver.AccessFixture, served *api.ServerForTest, login string) {
+	t.Helper()
+	change := &accessChangeBeforeTheSnapshot{database: f.Database}
+	requestStore := storetest.Request(t, storetest.TracedStore(t, f.Database, change))
+	storetest.RequireRoleOf(t, requestStore, stage, store.RequestRole)
+	projects := []string{"RACEA", "RACEB", "RACEC", "RACED"}
+	for _, pool := range []struct {
+		name    string
+		handler http.Handler
+	}{
+		{"the owner pool", coverageOnRequests(t, f, served, storetest.TracedStore(t, f.Database, change))},
+		{"the request role", coverageOnRequests(t, f, served, requestStore)},
+	} {
+		for _, path := range coveragePaths {
+			coverageBody(t, pool.handler, path, login)
+			project := projects[0]
+			projects = projects[1:]
+			change.arm(project)
+			refused := apitest.DispatchRequest(t, pool.handler, http.MethodGet, path, nil, login)
+			if made, err := change.disarm(); err != nil || made != project {
+				t.Fatalf("%s, %s on %s as %s: project %s was not made between the route's check and the snapshot (made %q, %v)",
+					stage, path, pool.name, login, project, made, err)
+			}
+			if refused.Code != http.StatusNotFound || !strings.Contains(refused.Body.String(), noCoverageText) {
+				t.Errorf("%s, %s on %s as %s, project %s made after the route's check: status=%d body=%s, want 404 NOT_FOUND",
+					stage, path, pool.name, login, project, refused.Code, refused.Body.String())
+			}
 		}
 	}
 }
@@ -153,18 +264,20 @@ func TestSearchCoverageAnswersThroughTheRequestRoleUnderItsOwnerRule(t *testing.
 	for _, login := range []string{apitest.AccessOwner, apitest.AccessFull} {
 		requireTheOwnersReport(t, "every project public", handler, requests, login)
 	}
-	requireNoReport(t, "every project public, a restricted member who sees every project", requests, apitest.AccessRestricted)
+	requireNoReport(t, "every project public, a restricted member who sees every project", sent, handler, requests, apitest.AccessRestricted)
 	f.MakePrivate(t, "HIDDEN")
 	requireTheOwnersReport(t, "HIDDEN private", handler, requests, apitest.AccessOwner)
 	requireTheKeptReadAlone(t, sent, requests, apitest.AccessOwner)
-	requireNoReport(t, "HIDDEN private, a member who does not see HIDDEN", requests, apitest.AccessFull)
-	requireNoReport(t, "HIDDEN private, a restricted member who sees every project", requests, apitest.AccessRestricted)
+	requireNoReport(t, "HIDDEN private, a member who does not see HIDDEN", sent, handler, requests, apitest.AccessFull)
+	requireNoReport(t, "HIDDEN private, a restricted member who sees every project", sent, handler, requests, apitest.AccessRestricted)
+	requireAnAccessChangeBeforeTheSnapshotRefused(t, "HIDDEN private", f, served, apitest.AccessOwner)
 
 	apitest.SeedExec(t, database, "drop the kept count triggers", kepttriggers.DropSQL)
 	apitest.ApplySearchUpkeep(t, database)
 	requireTheOwnersReport(t, "the search upkeep, HIDDEN private", handler, requests, apitest.AccessOwner)
-	requireNoReport(t, "the search upkeep, a restricted member who sees every project", requests, apitest.AccessRestricted)
+	requireNoReport(t, "the search upkeep, a member who does not see HIDDEN", sent, handler, requests, apitest.AccessFull)
+	requireNoReport(t, "the search upkeep, a restricted member who sees every project", sent, handler, requests, apitest.AccessRestricted)
 	f.Project(t, "LATER")
 	testserver.MakeProjectPrivate(t, database, deps, "LATER")
-	requireNoReport(t, "the search upkeep, LATER private, which the owner of SHOWN and HIDDEN does not see", requests, apitest.AccessOwner)
+	requireNoReport(t, "the search upkeep, LATER private, which the owner of SHOWN and HIDDEN does not see", sent, handler, requests, apitest.AccessOwner)
 }

@@ -14,7 +14,7 @@ var searchCoverageReaderSQL = `select ` + access.EveryProjectClause("$1")
 
 func writeNoSearchCoverage(w http.ResponseWriter, r *http.Request) {
 	core.WriteError(w, r, apicode.NotFound,
-		"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project")
+		"no search coverage report is this credential's to read: the report counts the items of every project, so it answers only an open caller who may read every project, and never a restricted member")
 }
 
 func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if s.Deps.Embedder != nil {
 		identity = s.Deps.Embedder.Identity()
 	}
-	report, err := embedqueue.Coverage(r.Context(), s.Deps.Store, identity)
+	report, err := embedqueue.CoverageFor(r.Context(), s.Deps.Store, identity, viewer)
 	switch {
 	case errors.Is(err, embedqueue.ErrCoverageNotForCaller):
 		writeNoSearchCoverage(w, r)
