@@ -10,13 +10,14 @@ import (
 type Basis struct {
 	repository, commit, kind, project string
 	repositoryID, repositoryOwnerID   int64
-	runID                             int64
+	runID, pullRequest                int64
 	attempt                           int
 	branchApplies                     func(string) bool
 }
 
-func PullRequestHead(repository, head string) Basis {
-	return Basis{repository: repository, commit: head, kind: "pull_request"}
+// PullRequestHead is the basis of pull request number at its head commit.
+func PullRequestHead(repository string, number int64, head string) Basis {
+	return Basis{repository: repository, commit: head, kind: "pull_request", pullRequest: number}
 }
 
 func Staging(repository, commit string, runID int64, attempt int) Basis {

@@ -35,7 +35,7 @@ func TestOneReportPassesACheckOnlyWhenEveryDeclaringTestPassed(t *testing.T) {
 			t.Parallel()
 			db := storetest.Open(t)
 			insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), binding(testB, row.outcome, revision))
-			answer := wantState(t, db, PullRequestHead(repo, head), row.state)
+			answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), row.state)
 			if answer.RunID != 10 || answer.RunAttempt != 1 || answer.RunKind != "pull_request" || !slices.Equal(answer.Tests, []Test{
 				{TestID: testA, Outcome: "pass", Revision: revision, Freshness: "fresh"},
 				{TestID: testB, Outcome: row.outcome, Revision: revision, Freshness: "fresh"},
@@ -51,7 +51,7 @@ func TestPartialReportsAreNeverJoined(t *testing.T) {
 	db := storetest.Open(t)
 	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), binding(testB, "not_run", revision))
 	insert(t, db, report(head, "pull_request", 10, 2), binding(testA, "not_run", revision), binding(testB, "pass", revision))
-	wantState(t, db, PullRequestHead(repo, head), "not_run")
+	wantState(t, db, PullRequestHead(repo, pullRequest, head), "not_run")
 }
 
 func TestAnIncompleteInventoryGivesNoPass(t *testing.T) {
@@ -59,19 +59,19 @@ func TestAnIncompleteInventoryGivesNoPass(t *testing.T) {
 	db := storetest.Open(t)
 	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision))
 	insert(t, db, report(head, "pull_request", 10, 2), binding(testB, "pass", revision))
-	wantState(t, db, PullRequestHead(repo, head), "not_run")
+	wantState(t, db, PullRequestHead(repo, pullRequest, head), "not_run")
 	insert(t, db, report(head, "pull_request", 10, 3), binding(testA, "pass", revision), binding(testB, "pass", revision))
-	wantState(t, db, PullRequestHead(repo, head), "pass")
+	wantState(t, db, PullRequestHead(repo, pullRequest, head), "pass")
 }
 
 func TestAFailureThenAPassAtOneCommitIsUnknown(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "fail", revision))
-	wantState(t, db, PullRequestHead(repo, head), "fail")
+	wantState(t, db, PullRequestHead(repo, pullRequest, head), "fail")
 	for attempt := 2; attempt <= 3; attempt++ {
 		insert(t, db, report(head, "pull_request", 10, attempt), binding(testA, "pass", revision))
-		wantState(t, db, PullRequestHead(repo, head), "unknown")
+		wantState(t, db, PullRequestHead(repo, pullRequest, head), "unknown")
 	}
 }
 
@@ -85,13 +85,13 @@ func TestConflictingPayloadsOfOneAttemptGiveNoPass(t *testing.T) {
 	if !added || first == second {
 		t.Fatal("different payloads of the same attempt must be stored separately")
 	}
-	answer := wantState(t, db, PullRequestHead(repo, head), "unknown")
+	answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), "unknown")
 	if len(answer.Observations) != 2 || answer.Observations[0].ReportID != second || answer.Observations[1].ReportID != first ||
 		!answer.Observations[0].AttemptConflict || !answer.Observations[1].AttemptConflict {
 		t.Fatalf("observations = %+v, want two conflicting rows", answer.Observations)
 	}
 	insert(t, db, report(head, "pull_request", 10, 2), binding(testA, "pass", revision))
-	if answer := wantState(t, db, PullRequestHead(repo, head), "pass"); answer.RunAttempt != 2 {
+	if answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), "pass"); answer.RunAttempt != 2 {
 		t.Fatalf("answer = %+v; want the independent second attempt", answer)
 	}
 }
@@ -110,7 +110,7 @@ func TestTwoCallingWorkflowsKeepTheirAttemptsSeparate(t *testing.T) {
 	second.PayloadSHA256 = strings.Repeat("e", 64)
 	insert(t, db, second, binding(testA, "not_run", revision))
 
-	answer := wantState(t, db, PullRequestHead(repo, head), "pass")
+	answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), "pass")
 	if answer.TestedCommit != testMerge || answer.Workflow != workflow || answer.Publisher != publisher {
 		t.Fatalf("decision provenance = %+v, want %s tested by %s and reported by %s", answer, testMerge, workflow, publisher)
 	}
@@ -124,14 +124,14 @@ func TestAnAttemptConflictHoldsEvenWhereOnePayloadOmitsTheCheck(t *testing.T) {
 	db := storetest.Open(t)
 	r := report(head, "pull_request", 10, 3)
 	insert(t, db, r, binding(testA, "pass", revision))
-	wantState(t, db, PullRequestHead(repo, head), "pass")
+	wantState(t, db, PullRequestHead(repo, pullRequest, head), "pass")
 	r.PayloadSHA256 = strings.Repeat("b", 64)
 	insert(t, db, r)
-	answer := wantState(t, db, PullRequestHead(repo, head), "unknown")
+	answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), "unknown")
 	if len(answer.Observations) != 2 || len(answer.Observations[0].Tests) != 0 {
 		t.Fatalf("observations = %+v; want the payload omitting the check too", answer.Observations)
 	}
-	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{PullRequestHead(repo, head)})
+	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{PullRequestHead(repo, pullRequest, head)})
 	if err != nil || !slices.Equal(declarations[block], []string{testA}) {
 		t.Fatalf("a conflicting omission returned the check to agent evidence: %v, %v", declarations, err)
 	}
@@ -143,7 +143,7 @@ func TestTwoIssuesSharingABlockIdStayApart(t *testing.T) {
 	other := binding(testB, "fail", revision)
 	other.Issue = "ACME-2"
 	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), other)
-	basis := PullRequestHead(repo, head)
+	basis := PullRequestHead(repo, pullRequest, head)
 	wantState(t, db, basis, "pass")
 	answer, err := Decide(t.Context(), db.Pool, other.Issue, block, revision, basis)
 	if err != nil || answer.State != "fail" || len(answer.Tests) != 1 || answer.Tests[0].TestID != testB {
@@ -155,7 +155,7 @@ func TestAStaleBindingWithholdsThePassBesideAPassingSibling(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	insert(t, db, report(head, "pull_request", 10, 1), binding(testA, "pass", revision), binding(testB, "pass", revision-1))
-	answer := wantState(t, db, PullRequestHead(repo, head), "stale")
+	answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), "stale")
 	if len(answer.Tests) != 2 || answer.Tests[1] != (Test{TestID: testB, Outcome: "pass", Revision: 17, Freshness: "stale"}) {
 		t.Fatalf("tests = %+v; want test B's stale passing observation", answer.Tests)
 	}
@@ -164,7 +164,7 @@ func TestAStaleBindingWithholdsThePassBesideAPassingSibling(t *testing.T) {
 func TestTheDeclarationListFollowsTheMergeThenGroupThenNewestHead(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	basis := []Basis{MainAt(repo, merge), Staging(repo, group, 40, 2), PullRequestHead(repo, head), PullRequestHead(repo, oldHead)}
+	basis := []Basis{MainAt(repo, merge), Staging(repo, group, 40, 2), PullRequestHead(repo, pullRequest, head), PullRequestHead(repo, pullRequest, oldHead)}
 	want := func(testIDs ...string) {
 		t.Helper()
 		declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, basis)
@@ -206,7 +206,7 @@ func TestAnUnrelatedAttemptAtTheSameCommitCannotDecideAnotherBasis(t *testing.T)
 	wantState(t, db, Staging(repo, group, 11, 2), "none")
 	insert(t, db, report(merge, "pull_request", 20, 1), binding(testA, "pass", revision))
 	wantState(t, db, MainAt(repo, merge), "none")
-	wantState(t, db, PullRequestHead(repo, merge), "pass")
+	wantState(t, db, PullRequestHead(repo, pullRequest, merge), "pass")
 }
 
 func TestAStagingAttemptCannotPassByOmittingAnotherAttemptsDeclaration(t *testing.T) {
@@ -313,7 +313,7 @@ func TestDeclarationScopeDoesNotRestoreAnOlderInventory(t *testing.T) {
 	old.Branch = "release"
 	insert(t, db, report(oldHead, "pull_request", 10, 1), old)
 	scope := func(branch string) bool { return branch == "release" }
-	candidates := []Basis{PullRequestHead(repo, head).WithBranchScope(scope), PullRequestHead(repo, oldHead).WithBranchScope(scope)}
+	candidates := []Basis{PullRequestHead(repo, pullRequest, head).WithBranchScope(scope), PullRequestHead(repo, pullRequest, oldHead).WithBranchScope(scope)}
 	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, candidates)
 	if err != nil || !slices.Equal(inventory[block], []string{testA}) {
 		t.Fatalf("before the new report: declarations = %v, %v; want the older declaration", inventory, err)
@@ -334,9 +334,9 @@ func TestAReportAnswersOnlyForItsExactCommitAndRepository(t *testing.T) {
 	other := report(head, "pull_request", 20, 1)
 	other.Repository, other.RepositoryID = "other/widgets", 2
 	insert(t, db, other, binding(testA, "pass", revision))
-	wantState(t, db, PullRequestHead(repo, head), "none")
-	wantState(t, db, PullRequestHead("ACME/Widgets", oldHead), "pass")
-	wantState(t, db, PullRequestHead(other.Repository, head), "pass")
+	wantState(t, db, PullRequestHead(repo, pullRequest, head), "none")
+	wantState(t, db, PullRequestHead("ACME/Widgets", pullRequest, oldHead), "pass")
+	wantState(t, db, PullRequestHead(other.Repository, pullRequest, head), "pass")
 }
 
 func TestAReportOfAnotherProjectCannotReplaceADeclarationOrVetoAPass(t *testing.T) {
@@ -350,7 +350,7 @@ func TestAReportOfAnotherProjectCannotReplaceADeclarationOrVetoAPass(t *testing.
 	empty.Project = private.Project
 	insert(t, db, empty)
 
-	unscoped := PullRequestHead(repo, head)
+	unscoped := PullRequestHead(repo, pullRequest, head)
 	scoped := unscoped.WithProject("ACME")
 	wantState(t, db, unscoped, "unknown")
 	answer := wantState(t, db, scoped, "pass")
@@ -461,7 +461,7 @@ func TestAnEmptyInventoryOfAFormerRepositoryIDDoesNotRemoveADeclaration(t *testi
 	insert(t, db, current, binding(testA, "pass", revision))
 	insert(t, db, report(merge, "main", 20, 1))
 
-	bases := []Basis{MainAt(repo, merge).WithRepositoryIdentity(repinnedRepositoryID, 10), PullRequestHead(repo, head).WithRepositoryIdentity(repinnedRepositoryID, 10)}
+	bases := []Basis{MainAt(repo, merge).WithRepositoryIdentity(repinnedRepositoryID, 10), PullRequestHead(repo, pullRequest, head).WithRepositoryIdentity(repinnedRepositoryID, 10)}
 	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, bases)
 	if err != nil || !slices.Equal(inventory[block], []string{"//checks:a_test"}) {
 		t.Fatalf("declarations = %v, %v; want the pull request declaration, not the old repository's empty inventory", inventory, err)
@@ -507,10 +507,10 @@ func TestAnOmissionAtTheSameTreeIsAConflict(t *testing.T) {
 
 	insert(t, db, withInventory(report(head, "pull_request", 60, 1), "tree-1", "blob-1", true), binding(testA, "pass", revision))
 	insert(t, db, withInventory(report(head, "pull_request", 61, 1), "tree-3", "blob-1", false))
-	declared([]Basis{PullRequestHead(repo, head)}, testA)
-	wantState(t, db, PullRequestHead(repo, head), "unknown")
+	declared([]Basis{PullRequestHead(repo, pullRequest, head)}, testA)
+	wantState(t, db, PullRequestHead(repo, pullRequest, head), "unknown")
 	insert(t, db, withInventory(report(head, "pull_request", 62, 1), "tree-2", "blob-2", false))
-	declared([]Basis{PullRequestHead(repo, head)})
+	declared([]Basis{PullRequestHead(repo, pullRequest, head)})
 }
 
 // A later complete list that holds one of a check's two declaring tests is a conflict on the other,
@@ -528,5 +528,24 @@ func TestALaterListThatOmitsOneTestOfTheCheckWithholdsThePass(t *testing.T) {
 	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{MainAt(repo, merge)})
 	if err != nil || !slices.Equal(declarations[block], []string{testA, testB}) {
 		t.Fatalf("declarations = %v, %v; want check %s with both tests", declarations, err, block)
+	}
+}
+
+// Two pull requests with one head and different bases have different merge commits, and so
+// different runs: a report of one counts for nothing in the other, neither as a pass nor as its
+// declaration list.
+func TestAReportCountsOnlyForItsOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	other := report(head, "pull_request", 70, 1)
+	other.PullRequest, other.Ref = pullRequest+1, fmt.Sprintf("refs/pull/%d/merge", pullRequest+1)
+	insert(t, db, other, binding(testA, "pass", revision))
+	wantState(t, db, PullRequestHead(repo, pullRequest+1, head), "pass")
+	if answer := wantState(t, db, PullRequestHead(repo, pullRequest, head), "none"); len(answer.Observations) != 0 {
+		t.Fatalf("pull request %d's answer = %+v; want no observation of pull request %d's report", pullRequest, answer, other.PullRequest)
+	}
+	declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{PullRequestHead(repo, pullRequest, head)})
+	if err != nil || declarations != nil {
+		t.Fatalf("pull request %d's declarations = %v, %v; want none from pull request %d's report", pullRequest, declarations, err, other.PullRequest)
 	}
 }
