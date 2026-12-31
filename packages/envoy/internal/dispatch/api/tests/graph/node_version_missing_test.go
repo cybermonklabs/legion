@@ -34,8 +34,8 @@ type apiRead struct {
 
 func changesAtBothAPIs(artifactID string, from, to int) []apiRead {
 	return []apiRead{
-		{api: "/api/v1", path: apitest.ChangesPath(artifactID, from, to)},
-		{api: "/api/v2", path: fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=%d&version_to=%d", artifactID, from, to)},
+		{api: "/api/v1", path: fmt.Sprintf("/api/v1/artifacts/%s/changes?from=%d&to=%d", artifactID, from, to)},
+		{api: "/api/v2", path: apitest.ChangesPath(artifactID, from, to)},
 	}
 }
 

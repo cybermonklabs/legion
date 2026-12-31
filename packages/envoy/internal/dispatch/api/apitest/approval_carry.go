@@ -35,7 +35,7 @@ func ReviewDocument(t *testing.T, handler http.Handler, artifactID, login, state
 	if reason != "" {
 		body["reason"] = reason
 	}
-	reviewed := DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews", body, login)
+	reviewed := DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews", body, login)
 	if reviewed.Code != http.StatusCreated {
 		t.Fatalf("%s reviews %s: status=%d body=%s", login, state, reviewed.Code, reviewed.Body.String())
 	}
@@ -44,7 +44,7 @@ func ReviewDocument(t *testing.T, handler http.Handler, artifactID, login, state
 
 func ReviseDocument(t *testing.T, handler http.Handler, artifactID, find, with string, number int) {
 	t.Helper()
-	edited := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": find, "with": with}},
 		"actor": SessionActor(),
 	})
@@ -56,7 +56,7 @@ func ReviseDocument(t *testing.T, handler http.Handler, artifactID, find, with s
 
 func RequestApproval(t *testing.T, handler http.Handler, artifactID string) CarriedAsk {
 	t.Helper()
-	requested := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": SessionActor()})
+	requested := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests", map[string]any{"actor": SessionActor()})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval: status=%d body=%s", requested.Code, requested.Body.String())
 	}
@@ -88,7 +88,7 @@ func InsertDecisionBlocks(t *testing.T, handler http.Handler, issueKey, artifact
 
 func InsertDecisionMarkdown(t *testing.T, handler http.Handler, artifactID, markdown string, number int) {
 	t.Helper()
-	inserted := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	inserted := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": SessionActor(),
 		"ops":   []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}},
 	})
@@ -135,11 +135,7 @@ type ServedReview struct {
 
 func DocumentReviews(t *testing.T, handler http.Handler, artifactID string) []ServedReview {
 	t.Helper()
-	listed := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list reviews: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	return DecodeBody[[]ServedReview](t, listed)
+	return EveryRow[ServedReview](t, handler, "/api/v2/artifacts/"+artifactID+"/reviews", "alice")
 }
 
 func RequireReviewCarriedWith(t *testing.T, handler http.Handler, artifactID string, version, from int, reason string, askID *string) ServedReview {
@@ -288,7 +284,7 @@ func SettledDecisionBlocks(t *testing.T, handler http.Handler, documents *docs.S
 
 func RequestApprovalWithVerification(t *testing.T, handler http.Handler, artifactID string) CarriedAsk {
 	t.Helper()
-	requested := SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
+	requested := SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/approval-requests",
 		map[string]any{"actor": SessionActor(), "include_verification": true})
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval of both documents: status=%d body=%s", requested.Code, requested.Body.String())
