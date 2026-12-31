@@ -160,7 +160,7 @@ func readingsOf(keywords, graphs []standbyIndex) (byIndex, state []standbyReadin
 	return byIndex, state
 }
 
-func searchAnswer(t *testing.T, handler http.Handler, target, reader string) []string {
+func standbySearchAnswer(t *testing.T, handler http.Handler, target, reader string) []string {
 	t.Helper()
 	response := apitest.ServeSearch(handler, apitest.SearchAs(target, reader, ""))
 	if response.Code != http.StatusOK {
@@ -190,10 +190,10 @@ func (s *standbyStates) read(t *testing.T, database *store.Store) standbyReading
 	s.served.Deps.Store = database
 	for _, reader := range []string{"alice", standbyReader} {
 		words := url.QueryEscape("aurora tidewater")
-		read["a search under row security for "+reader] = searchAnswer(t, s.limited[database], target+words, reader)
+		read["a search under row security for "+reader] = standbySearchAnswer(t, s.limited[database], target+words, reader)
 		for _, lists := range []bool{false, true} {
 			s.served.Deps.SearchOneKeywordList, s.served.Deps.SearchOneListRestricted = lists, lists
-			read[fmt.Sprintf("a search for %s, one keyword list %t", reader, lists)] = searchAnswer(t, s.handler, target+words, reader)
+			read[fmt.Sprintf("a search for %s, one keyword list %t", reader, lists)] = standbySearchAnswer(t, s.handler, target+words, reader)
 		}
 	}
 	s.served.Deps.SearchOneKeywordList, s.served.Deps.SearchOneListRestricted = false, false

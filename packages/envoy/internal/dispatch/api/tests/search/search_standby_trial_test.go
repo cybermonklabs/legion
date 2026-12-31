@@ -231,7 +231,7 @@ func trialOfColdReads(t *testing.T, notes *trialNotes) {
 		for _, try := range []string{"cold", "again"} {
 			s.served.Deps.SearchOneKeywordList, s.served.Deps.SearchOneListRestricted, s.served.Deps.Store = lists, lists, opened
 			began := time.Now()
-			answer := searchAnswer(t, s.handler, "/api/v1/search?keywords_only=true&limit=50&q=aurora+tidewater", "alice")
+			answer := standbySearchAnswer(t, s.handler, "/api/v1/search?keywords_only=true&limit=50&q=aurora+tidewater", "alice")
 			took := time.Since(began)
 			api.ServerDetachedForTest(s.served).Wait()
 			s.served.Deps.SearchOneKeywordList, s.served.Deps.SearchOneListRestricted, s.served.Deps.Store = false, false, s.database
