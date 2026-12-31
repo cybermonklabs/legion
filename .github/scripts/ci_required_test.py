@@ -1777,28 +1777,48 @@ sh_test rule //pkg/new:moved
         for label in listed:
             self.assertIn(f'Omitted from required check (fails on main): {label}\n', stderr)
 
-    def test_the_change_that_lists_such_a_check_omits_it_from_its_own_run(self):
-        labels, stderr = self.select_in_workflow(secret='a secret value', token=True,
+    def test_a_change_that_only_adds_such_a_check_to_known_failures_omits_it(self):
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
                                                  head_failures=('//docs/site:build',))
         self.assert_runs(labels, (*self.MIGRATION_CHECKS, '//docs/site:typecheck',
-                                  '//docs/site:build_keeps_no_remote_test', self.STORE_TEST),
-                         skips=('//docs/site:build',))
-        self.assertIn('Omitted from required check (this change lists it in KNOWN_FAILURES): //docs/site:build\n',
+                                  '//docs/site:build_keeps_no_remote_test'), skips=('//docs/site:build',))
+        self.assertIn('Omitted from required check (this change only adds it to KNOWN_FAILURES): //docs/site:build\n',
                       stderr)
 
-    def test_the_changed_list_omits_no_test_that_the_change_selects(self):
-        listed = ('//packages/envoy:edited_migrations', self.STORE_TEST)
-        labels, stderr = self.select_in_workflow(change_envoy=True, head_failures=listed)
-        self.assert_runs(labels, (*self.MIGRATION_CHECKS, self.STORE_TEST))
+    def test_a_change_that_lists_such_a_check_and_changes_more_still_runs_it(self):
+        listed = ('//docs/site:build', '//packages/envoy:edited_migrations', self.STORE_TEST)
+        labels, stderr = self.select_in_workflow(change_envoy=True, secret='a secret value', token=True,
+                                                 head_failures=listed)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS, self.STORE_TEST))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_a_selector_change_beyond_known_failures_still_runs_such_a_check(self):
+        selector = selector_text('//docs/site:build', always_required=True) + 'BEYOND_KNOWN_FAILURES = True\n'
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector)
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS))
         self.assertNotIn('Omitted from required check', stderr)
 
     def test_a_changed_list_that_the_selector_cannot_read_stops_the_selection(self):
         selector, count = re.subn(r"(?m)^KNOWN_FAILURES = \{\n(?:    '//.*',\n)*}\n",
                                   "KNOWN_FAILURES = set(['//docs/site:build'])\n", SCRIPT.read_text())
         self.assertEqual(1, count)
-        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, head_selector=selector)
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector)
         self.assertIsNone(labels)
         self.assertIn('KNOWN_FAILURES', stderr)
+
+    def test_the_selector_reads_its_own_known_failures_without_running_them(self):
+        selector = runpy.run_path(str(SCRIPT))
+        self.assertEqual(set(selector['KNOWN_FAILURES']), selector['listed_failures'](ast.parse(SCRIPT.read_bytes())))
+
+    def test_the_known_failures_reader_takes_the_last_assignment_with_a_value(self):
+        listed = runpy.run_path(str(SCRIPT))['listed_failures']
+        source = ("# -*- coding: latin-1 -*-\nNOTE = '\xe9'\nKNOWN_FAILURES = {'//a:first'}\n"
+                  "KNOWN_FAILURES: set[str] = {'//a:second'}\nKNOWN_FAILURES: set[str]\n").encode('latin-1')
+        self.assertEqual({'//a:second'}, listed(ast.parse(source)))
+        self.assertEqual(set(), listed(ast.parse(b'KNOWN_FAILURES = {}\n')))
+        self.assertEqual(set(), listed(ast.parse(b'OTHER = 1\n')))
 
     def assert_runs(self, labels, runs, skips=()):
         for label in runs:
@@ -1806,8 +1826,8 @@ sh_test rule //pkg/new:moved
         for label in skips:
             self.assertNotIn(label, labels)
 
-    def select_in_workflow(self, *, change_envoy=False, secret='', token=False, base_failures=(), head_failures=None,
-                           head_selector=None):
+    def select_in_workflow(self, *, change_envoy=False, edit_migration=True, secret='', token=False, base_failures=(),
+                           head_failures=None, head_selector=None):
         self.write('.github/scripts/ci-package-parts.py', SCRIPT.with_name('ci-package-parts.py').read_text())
         base_selector = selector_text('//scripts:known_failure', *base_failures, always_required=True)
         self.write('.github/scripts/ci-required.py', base_selector)
@@ -1817,12 +1837,14 @@ sh_test rule //pkg/new:moved
         self.write(f'{store}/BUILD.bazel')
         self.write(migration, 'SELECT 1;\n')
         self.base = self.commit()
-        self.write(migration, '-- edited\nSELECT 1;\n')
+        if edit_migration:
+            self.write(migration, '-- edited\nSELECT 1;\n')
         if head_failures is not None:
-            head_selector = selector_text(*head_failures, always_required=True)
+            head_selector = selector_text('//scripts:known_failure', *base_failures, *head_failures,
+                                          always_required=True)
         if head_selector is not None:
             self.write('.github/scripts/ci-required.py', head_selector)
-        rows = f'source file //{store}:BUILD.bazel\ngo_test rule //{store}:store_test\n'
+        rows = f'source file //{store}:BUILD.bazel\ngo_test rule //{store}:store_test\n' if edit_migration else ''
         if head_selector is not None:
             rows += 'source file //:BUILD.bazel\n'
         if change_envoy:
