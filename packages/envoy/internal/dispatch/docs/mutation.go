@@ -379,7 +379,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		}
 	}
 	if opts.stamp != nil {
-		*opts.stamp = renderStampOf(s.logger, write.artifactID, written.tree)
+		*opts.stamp = renderStampOf(s.logger, write.artifactID, written.tree, schema)
 	}
 	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
 	if op.read.warm() {
@@ -783,6 +783,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		if held && overtaken {
 			return seedWrite{}, ErrSeedOvertaken
 		}
+		schema := pmdoc.ServedSchema()
 		seeded, read, err := seedRendering(markdown, working)
 		if err != nil {
 			return seedWrite{}, err
@@ -803,7 +804,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		return seedWrite{
 			rendered: seeded, read: read, update: update, askBlocks: askBlockIDs(seeded.tree),
 			owes:  !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree),
-			whole: wholeText{markdown: seeded.markdown, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded.tree)},
+			whole: wholeText{markdown: seeded.markdown, schemaVersion: pmdoc.DocumentSince(seeded.tree), stamp: renderStampOf(s.logger, artifactID, seeded.tree, schema)},
 		}, nil
 	})
 	if err != nil {
@@ -2446,14 +2447,15 @@ func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func
 	if err != nil {
 		return renderedTree{}, err
 	}
-	if tree, err = storableVersionTree(ctx, tx, artifactID, tree); err != nil {
-		return renderedTree{}, err
-	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
+	storable, err := storableVersionTree(ctx, tx, artifactID, tree)
 	if err != nil {
 		return renderedTree{}, err
 	}
-	return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, nil
+	markdown, offsets, err := documentMarkdownWithOffsets(storable)
+	if err != nil {
+		return renderedTree{}, err
+	}
+	return renderedTree{tree: storable, markdown: markdown, offsets: offsets, otherTree: storable != tree}, nil
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
@@ -2530,7 +2532,7 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 			if err != nil {
 				return renderedTree{}, authorCapture{}, err
 			}
-			rendered = renderedTree{tree: tree, markdown: markdown, offsets: offsets}
+			rendered = renderedTree{tree: tree, markdown: markdown, offsets: offsets, otherTree: true}
 		}
 	} else if rendered, err = render(); err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2578,7 +2580,6 @@ type latestVersionRow struct {
 	rendererVersion  *int
 	schemaVersion    int
 	taskRunStarts    map[string]int
-	proved           *provedVersion
 }
 
 func (v latestVersionRow) holds(rendering string) bool {
@@ -2673,6 +2674,7 @@ type renderedTree struct {
 	head     *int64
 	again    func() (renderedTree, error)
 
+	otherTree    bool
 	droppedLinks int
 }
 
@@ -2724,6 +2726,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 
 func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered renderedTree, removals func(tree *pmdoc.Node) error) (stagedVersion, error) {
 	return repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (stagedVersion, error) {
+		schema := pmdoc.ServedSchema()
 		made := rendered
 		if overtaken {
 			var err error
@@ -2737,12 +2740,14 @@ func (s *Service) stageVersion(ctx context.Context, artifactID string, rendered 
 				return stagedVersion{}, err
 			}
 		}
-		return s.stampedVersion(artifactID, made), nil
+		return s.stampedVersion(artifactID, made, schema), nil
 	})
 }
 
-func (s *Service) stampedVersion(artifactID string, rendered renderedTree) stagedVersion {
-	return stagedVersion{rendered: rendered, stamp: renderStampOf(s.logger, artifactID, rendered.tree), since: pmdoc.DocumentSince(rendered.tree)}
+func (s *Service) stampedVersion(artifactID string, rendered renderedTree, schema pmdoc.Schema) stagedVersion {
+	stamp := renderStampOf(s.logger, artifactID, rendered.tree, schema)
+	stamp.otherTree = rendered.otherTree
+	return stagedVersion{rendered: rendered, stamp: stamp, since: pmdoc.DocumentSince(rendered.tree)}
 }
 
 func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown string, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int) (model.Version, error) {
@@ -2779,14 +2784,10 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID, markdown str
 		return model.Version{}, err
 	}
 	if ledger != nil {
-		queued := latestVersionRow{
+		ledger.queuedVersion(artifactID, latestVersionRow{
 			Version: version, markdown: markdown, docUpdateVersion: cursor, rendererVersion: stamp.Renderer,
 			schemaVersion: schemaVersion, taskRunStarts: starts,
-		}
-		if stamp.Token != nil {
-			queued.proved = provedVersionOf(number, stamp.schema, markdown, *stamp.Token)
-		}
-		ledger.queuedVersion(artifactID, queued)
+		})
 	}
 	return version, nil
 }
@@ -2805,9 +2806,10 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 		With:          RenderStampHead,
 		Columns:       `artifact_id, number, authors, named, summary, doc_update_version, created_at, ` + RenderStampColumns,
 		Values:        `$1, $2, $3, $4, $5, $6, $7, ` + RenderStampValues + `, $8, $9`,
-		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer},
+		Args:          []any{artifactID, number, encodedAuthors, named, summary, docUpdateVersion, createdAt, stamp.Token, stamp.Renderer, stamp.otherTree},
 		Markdown:      markdown,
 		SchemaVersion: schemaVersion,
+		SchemaDigest:  stamp.schema,
 		TaskRunStarts: taskRunStarts,
 	})
 	if err != nil {
