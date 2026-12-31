@@ -7,9 +7,12 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -70,6 +73,30 @@ func openBroker(boot bootConfig, log *slog.Logger) (*brokertokens.Client, error)
 	return brokertokens.New(cfg)
 }
 
+const (
+	brokerWaitFirst = time.Second
+	brokerWaitMost  = time.Minute
+)
+
+var errStartStopped = errors.New("the start stopped while it asked the secrets broker")
+
+func askProfile(ctx context.Context, broker *brokertokens.Client, apiBase string, repos []string, profile string, wait bool, log *slog.Logger) error {
+	backoff := duty.Backoff{First: brokerWaitFirst, Max: brokerWaitMost}
+	for {
+		err := broker.Probe(ctx, apiBase, repos, []string{profile})[profile]
+		if ctx.Err() != nil {
+			return fmt.Errorf("%w for %s: %w", errStartStopped, profile, ctx.Err())
+		}
+		if !wait || !brokertokens.Unanswered(err) {
+			return err
+		}
+		pause := duty.JitteredWithin(backoff.Next())
+		log.WarnContext(ctx, "dispatch: the secrets broker does not answer; the start waits and asks again",
+			"repositories", repos, "profile", profile, "retry_in", pause, "error", err)
+		_ = clock.Real().Sleep(ctx, pause)
+	}
+}
+
 func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
 	var writing []string
 	for _, repo := range repos {
@@ -86,15 +113,18 @@ func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfi
 	var refusals []string
 	for _, repo := range writing {
 		mode := boot.MergeBotModes.Of(repo)
-		failed := broker.Probe(ctx, boot.GitHubAPIBase, []string{repo}, brokertokens.Profiles)
 		for _, profile := range brokertokens.Profiles {
-			err, refused := failed[profile]
-			if !refused {
+			needed := slices.Contains(mergeBotModeProfiles(mode), profile)
+			err := askProfile(ctx, broker, boot.GitHubAPIBase, []string{repo}, profile, needed && len(refusals) == 0, log)
+			if errors.Is(err, errStartStopped) {
+				return mergeBotWriter{}, err
+			}
+			if err == nil {
 				log.InfoContext(ctx, "dispatch: merge bot profile served", "repository", repo, "profile", profile)
 				continue
 			}
 			log.WarnContext(ctx, "dispatch: merge bot profile refused", "repository", repo, "profile", profile, "error", err)
-			if slices.Contains(mergeBotModeProfiles(mode), profile) {
+			if needed {
 				refusals = append(refusals, fmt.Sprintf("%s in %s mode needs %s: %v", repo, mode, profile, err))
 			}
 		}

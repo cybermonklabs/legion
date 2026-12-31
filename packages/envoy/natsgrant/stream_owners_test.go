@@ -128,7 +128,7 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 		"edge listener": edge(t, "edge-a", "PRIV"),
 		"daemon":        natsgrant.Daemon(),
 		"jsread":        natsgrant.JSRead(),
-		"listener":      natsgrant.Listener("box-a"),
+		"listener":      natsgrant.Listener("box-a", storeWords),
 	})
 	calls := 0
 	call := func(role, inbox string, conn *natsgo.Conn, refusals <-chan error, subject string, body []byte) streamCall {
@@ -427,12 +427,12 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 	t.Parallel()
 	grants := map[string]natsgrant.Permissions{
 		"host":             natsgrant.Host("box-c"),
-		"dispatch":         natsgrant.Dispatch("example-dispatch"),
-		"webhook listener": natsgrant.WebhookListener("hook-a"),
+		"dispatch":         natsgrant.Dispatch("example-dispatch", storeWords),
+		"webhook listener": natsgrant.WebhookListener("hook-a", storeWords),
 		"edge":             edge(t, "edge-a", "PRIV"),
 		"daemon":           natsgrant.Daemon(),
 		"clickhouse":       natsgrant.ClickHouse(),
-		"listener":         natsgrant.Listener("hub-a"),
+		"listener":         natsgrant.Listener("hub-a", storeWords),
 	}
 	hub := startProbeHub(t, grants)
 	for _, store := range topology.Declared() {
@@ -564,7 +564,7 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing.T) {
 	t.Parallel()
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{
-		"host": natsgrant.Host("box-c"), "dispatch": natsgrant.Dispatch("dispatch-a"),
+		"host": natsgrant.Host("box-c"), "dispatch": natsgrant.Dispatch("dispatch-a", storeWords),
 		"edge": edge(t, "edge-a", "PRIV"),
 	})
 	info, err := hub.js.StreamInfo(bus.Stream)
@@ -689,7 +689,7 @@ func requireSubscribeRefused(t *testing.T, role string, conn *natsgo.Conn, refus
 
 func TestNoPushConsumerAHostMakesIsStoredOnTheCILaneWithoutAnExactSubscriber(t *testing.T) {
 	t.Parallel()
-	hub := startProbeHub(t, map[string]natsgrant.Permissions{"host": natsgrant.Host("box-c"), "listener host": natsgrant.ListenerHost("hub-a")})
+	hub := startProbeHub(t, map[string]natsgrant.Permissions{"host": natsgrant.Host("box-c"), "listener host": natsgrant.ListenerHost("hub-a", storeWords)})
 	conn, refusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["host"], "host")
 	interests := "KV_" + bus.InterestBucket
 	const value = "written-by-host"
