@@ -113,6 +113,7 @@ func mailGrant(session string) natsgrant.Permissions {
 		Publish: []string{
 			native.CatchupPrefix + native.HeartbeatVerb + ".session." + session + ".*",
 			native.CatchupPrefix + native.SessionCallVerbList + ".session." + session + ".*",
+			native.CatchupPrefix + native.SessionCallVerbRead + ".session." + session + ".*",
 		},
 		Subscribe: []string{native.SessionInboxPrefix + session + ".*." + native.CatchupReplyToken + ".>"},
 	}

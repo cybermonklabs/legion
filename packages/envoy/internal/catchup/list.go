@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsversion"
@@ -31,21 +32,25 @@ type sessionCalls interface {
 	Mail(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionMailRequest) (native.SessionMailPage, error)
 	Receipt(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionReceiptRequest) (native.SessionPlaces, error)
 	Refuse(ctx context.Context, conn *nats.Conn, caller calls.Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error)
+	ReadPage(ctx context.Context, conn *nats.Conn, searcher calls.Searcher, caller calls.Caller, request native.SessionReadRequest) (calls.StoredPage, search.Cleanup, error)
+	ReadOne(ctx context.Context, conn *nats.Conn, caller calls.Caller, asked native.SessionReadOne) (calls.StoredOne, error)
 	MailStands(ctx context.Context, conn *nats.Conn, session string) (native.HeartbeatMail, error)
 }
 
 type servedCall struct {
 	verb   string
+	limit  time.Duration
 	places chan struct{}
 	serve  func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)
 }
 
 func (s *Service) servedCalls() []servedCall {
 	return []servedCall{
-		{native.SessionCallVerbList, make(chan struct{}, 2048), s.serveList},
-		{native.SessionCallVerbMail, make(chan struct{}, 2048), s.serveMail},
-		{native.SessionCallVerbReceipt, make(chan struct{}, 2048), s.serveReceipt},
-		{native.SessionCallVerbRefuse, make(chan struct{}, 256), s.serveRefuse},
+		{native.SessionCallVerbList, callLimit, make(chan struct{}, 2048), s.serveList},
+		{native.SessionCallVerbMail, callLimit, make(chan struct{}, 2048), s.serveMail},
+		{native.SessionCallVerbReceipt, callLimit, make(chan struct{}, 2048), s.serveReceipt},
+		{native.SessionCallVerbRefuse, callLimit, make(chan struct{}, 256), s.serveRefuse},
+		{native.SessionCallVerbRead, readLimit, make(chan struct{}, 256), s.serveRead},
 	}
 }
 
@@ -78,7 +83,7 @@ func refusesHeartbeats(err error) bool {
 }
 
 func (s *Service) takeCall(p *logins, call servedCall, msg *nats.Msg) {
-	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
+	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), call.limit)
 	s.countDroppedCalls(p, msg.Sub)
 	call.places <- struct{}{}
 	p.underWay.Go(func() {
@@ -169,6 +174,8 @@ func refusalOf(verb string, err error) (refusal *native.SessionCallRefusal, outc
 		return refusal, outcomeNoKnownEnd
 	case errors.Is(err, calls.ErrPlaceTooHigh):
 		return refusal, outcomeTooHigh
+	case errors.Is(err, search.ErrBusy):
+		return refusal, outcomeBusy
 	case refusal.GapsFull && verb != native.SessionCallVerbList:
 		return refusal, outcomeGapsFull
 	}

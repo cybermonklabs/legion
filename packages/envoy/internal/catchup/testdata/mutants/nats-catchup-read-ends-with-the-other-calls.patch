@@ -1,0 +1,14 @@
+# nats-catchup-read-ends-with-the-other-calls: a read ends after 9 seconds, before its page can.
+# package: ./internal/catchup/
+# must fail: TestAReadHasLongerThanTheOtherCalls
+--- a/packages/envoy/internal/catchup/list.go
++++ b/packages/envoy/internal/catchup/list.go
+@@ -50,7 +50,7 @@
+ 		{native.SessionCallVerbMail, callLimit, make(chan struct{}, 2048), s.serveMail},
+ 		{native.SessionCallVerbReceipt, callLimit, make(chan struct{}, 2048), s.serveReceipt},
+ 		{native.SessionCallVerbRefuse, callLimit, make(chan struct{}, 256), s.serveRefuse},
+-		{native.SessionCallVerbRead, readLimit, make(chan struct{}, 256), s.serveRead},
++		{native.SessionCallVerbRead, callLimit, make(chan struct{}, 256), s.serveRead},
+ 	}
+ }
+ 

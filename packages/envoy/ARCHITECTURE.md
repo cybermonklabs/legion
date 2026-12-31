@@ -14,7 +14,7 @@ The three share one module, which pins their dependency versions, and one image;
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
 - The read service (`cmd/catchup`, `internal/catchup`) takes the heartbeats of the sessions of the native path, which store nothing themselves, and writes each process's presence.
-  It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`) and turns down a copy that its host can never take (`refuse`).
+  It also takes the calls by which a session says what it follows (`list`), gets the mail that it lacks (`mail`), says up to where it has handled all (`receipt`), turns down a copy that its host can never take (`refuse`) and looks at stored messages that it need not follow (`read`).
   It tells a heartbeat that carries a `mail` part how the session's list and its newest copy stand.
   Several replicas share the heartbeats through one queue group.
   For 91 seconds after its start and after each loss of its connection, a replica takes every heartbeat instead, since the hub gives a connection that has died its share of the queue for up to 80 seconds.
@@ -43,6 +43,7 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/catchup/copies` reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
   `internal/catchup/search` looks through the log for the stored messages of a topic, page by page, and never says that it has looked further than it has.
+  Its readers have twelve fixed names (`topology.CatchupTopicDurables`), so the server itself keeps all replicas together to twelve searches, and no login needs a right on readers of any other name.
   `internal/catchup/duties` does what one replica at a time does for all sessions.
   `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.

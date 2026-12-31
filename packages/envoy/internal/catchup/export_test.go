@@ -150,7 +150,7 @@ func (s *Service) HoldAttendance() (release func()) {
 	return s.attendance.asking.Unlock
 }
 
-func (s *Service) Stopping() bool { return s.stopping.Load() }
+func (s *Service) Stopping() bool { return s.running.Err() != nil }
 
 func (s *Service) Attending() bool {
 	s.attendance.mu.Lock()

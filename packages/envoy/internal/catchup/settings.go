@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natscred"
@@ -17,6 +18,7 @@ const (
 	healthPortSetting = "ENVOY_CATCHUP_HEALTH_PORT"
 
 	markOwnersSetting = "ENVOY_MARK_OWNERS"
+	renamesSetting    = "ENVOY_GITHUB_REPOSITORY_RENAMES"
 
 	defaultHealthPort = 8080
 )
@@ -27,6 +29,7 @@ func Settings() []serviceboot.Setting {
 		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs without a credential", Required: "always", Description: "the NATS servers that both logins dial"},
 		{Name: tokenFileSetting, Type: "file", Default: "none", RuleText: "readable file holding a nonblank token", Required: "always", Description: "the service token that both logins present, read again at each sign-in"},
 		{Name: markOwnersSetting, Type: "list", Default: "none", RuleText: "comma-separated owner tokens, each named once", Description: "the owners whose hosts mark each running session, as fan-out has them"},
+		{Name: renamesSetting, Type: "list", Default: "none", RuleText: "comma-separated `<former owner>/<name>=<current owner>/<name>`", Description: "the former names of GitHub's repositories, as the listeners have them"},
 		{Name: healthPortSetting, Type: "port", Default: strconv.Itoa(defaultHealthPort), RuleText: "decimal port from 1 to 65535", Description: "the port of /healthz, /readyz and /metrics"},
 	}
 }
@@ -37,6 +40,8 @@ type Values struct {
 	TokenFile  string
 	HealthPort uint16
 	MarkOwners marks.Owners
+	// RepositoryRenames are the former names of GitHub's repositories, under which references to CI events can lie.
+	RepositoryRenames ghrename.Renames
 }
 
 // ReadSettings takes the settings from environ, the process environment as os.Environ writes it. An
@@ -73,6 +78,10 @@ func ReadSettings(environ []string) (Values, error) {
 		if values.MarkOwners, err = marks.ParseOwners(owners); err != nil {
 			return Values{}, fmt.Errorf("invalid %s: %w", markOwnersSetting, err)
 		}
+	}
+	var err error
+	if values.RepositoryRenames, err = ghrename.Parse(set[renamesSetting]); err != nil {
+		return Values{}, fmt.Errorf("invalid %s: %w", renamesSetting, err)
 	}
 	if port, ok := set[healthPortSetting]; ok {
 		var err error

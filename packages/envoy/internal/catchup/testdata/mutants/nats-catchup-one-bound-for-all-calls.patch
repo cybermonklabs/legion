@@ -3,20 +3,22 @@
 # must fail: TestEachVerbHasItsOwnBound
 --- a/packages/envoy/internal/catchup/list.go
 +++ b/packages/envoy/internal/catchup/list.go
-@@ -41,11 +41,12 @@
+@@ -45,12 +45,13 @@
  }
  
  func (s *Service) servedCalls() []servedCall {
 +	places := make(chan struct{}, 2048)
  	return []servedCall{
--		{native.SessionCallVerbList, make(chan struct{}, 2048), s.serveList},
--		{native.SessionCallVerbMail, make(chan struct{}, 2048), s.serveMail},
--		{native.SessionCallVerbReceipt, make(chan struct{}, 2048), s.serveReceipt},
--		{native.SessionCallVerbRefuse, make(chan struct{}, 256), s.serveRefuse},
-+		{native.SessionCallVerbList, places, s.serveList},
-+		{native.SessionCallVerbMail, places, s.serveMail},
-+		{native.SessionCallVerbReceipt, places, s.serveReceipt},
-+		{native.SessionCallVerbRefuse, places, s.serveRefuse},
+-		{native.SessionCallVerbList, callLimit, make(chan struct{}, 2048), s.serveList},
+-		{native.SessionCallVerbMail, callLimit, make(chan struct{}, 2048), s.serveMail},
+-		{native.SessionCallVerbReceipt, callLimit, make(chan struct{}, 2048), s.serveReceipt},
+-		{native.SessionCallVerbRefuse, callLimit, make(chan struct{}, 256), s.serveRefuse},
+-		{native.SessionCallVerbRead, readLimit, make(chan struct{}, 256), s.serveRead},
++		{native.SessionCallVerbList, callLimit, places, s.serveList},
++		{native.SessionCallVerbMail, callLimit, places, s.serveMail},
++		{native.SessionCallVerbReceipt, callLimit, places, s.serveReceipt},
++		{native.SessionCallVerbRefuse, callLimit, places, s.serveRefuse},
++		{native.SessionCallVerbRead, readLimit, places, s.serveRead},
  	}
  }
  

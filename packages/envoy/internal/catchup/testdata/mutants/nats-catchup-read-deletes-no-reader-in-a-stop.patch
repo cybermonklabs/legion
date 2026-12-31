@@ -1,0 +1,21 @@
+# nats-catchup-read-deletes-no-reader-in-a-stop: a stop leaves the readers of its searches to the server.
+# package: ./internal/catchup/
+# must fail: TestAStopEndsASearchAndDeletesItsReaders
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -77,12 +77,13 @@
+ 	go func() {
+ 		select {
+ 		case <-p.leaving:
+-			_ = s.clock.Sleep(ctx, cleanUpOnly)
+ 			cancel()
+ 		case <-ctx.Done():
+ 		}
+ 	}()
+-	cleanup(ctx)
++	if s.running.Err() == nil {
++		cleanup(ctx)
++	}
+ }
+ 
+ func encodeRead(answer native.SessionCallAnswer[readAnswer]) ([]byte, error) {

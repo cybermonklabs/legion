@@ -1,0 +1,13 @@
+# nats-catchup-read-goes-on-in-a-stop: a stop waits for each search, and ends without its answer.
+# package: ./internal/catchup/
+# must fail: TestAStopEndsASearchAndDeletesItsReaders
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -25,7 +25,6 @@
+ func (s *Service) serveRead(ctx context.Context, p *logins, msg *nats.Msg) (outcome string) {
+ 	ctx, end := context.WithCancel(ctx)
+ 	defer end()
+-	defer context.AfterFunc(s.running, end)()
+ 	judged := p.connections()
+ 	var searched sync.Once
+ 	cleanup := search.Cleanup(func(context.Context) {})

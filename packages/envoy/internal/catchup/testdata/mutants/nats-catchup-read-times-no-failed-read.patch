@@ -1,0 +1,16 @@
+# nats-catchup-read-times-no-failed-read: the slow texts of a call that failed do not show.
+# package: ./internal/catchup/
+# must fail: TestAReadCountsWhatItPassesOverAndTimesItsTexts
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -67,7 +67,9 @@
+ 
+ func (s *Service) readOne(ctx context.Context, p *logins, caller calls.Caller, asked native.SessionReadOne) (readAnswer, error) {
+ 	one, err := s.calls.ReadOne(ctx, p.store.Conn, caller, asked)
+-	s.series.readTexts(one.Texts)
++	if err == nil {
++		s.series.readTexts(one.Texts)
++	}
+ 	return readAnswer{one: &one.Result}, err
+ }
+ 

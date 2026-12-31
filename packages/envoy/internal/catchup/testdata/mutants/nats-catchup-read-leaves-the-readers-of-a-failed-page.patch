@@ -1,0 +1,17 @@
+# nats-catchup-read-leaves-the-readers-of-a-failed-page: the readers of a page that failed stay until the server lets them go.
+# package: ./internal/catchup/
+# must fail: TestTheReadersOfAPageGoOnceItsAnswerIsOut/after_an_error
+# must fail: TestTheReadersOfAPageGoOnceItsAnswerIsOut/after_its_time_is_over
+--- a/packages/envoy/internal/catchup/read.go
++++ b/packages/envoy/internal/catchup/read.go
+@@ -49,7 +49,9 @@
+ 		send:    func(reply string, text []byte) bool { return s.sendText(p, reply, text, judged) },
+ 	})
+ 	searched.Do(func() {})
+-	s.cleanUp(p, cleanup)
++	if outcome == outcomePage {
++		s.cleanUp(p, cleanup)
++	}
+ 	return outcome
+ }
+ 

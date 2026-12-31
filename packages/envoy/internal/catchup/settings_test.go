@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/marks"
 )
 
@@ -35,6 +36,20 @@ func TestTheMarkOwnersAreRead(t *testing.T) {
 		_, err = read("ENVOY_MARK_OWNERS=" + wrong)
 		require.ErrorContains(t, err, "ENVOY_MARK_OWNERS", wrong)
 	}
+}
+
+func TestTheRenamedRepositoriesAreRead(t *testing.T) {
+	t.Parallel()
+	read := func(renames ...string) (catchup.Values, error) {
+		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token")}, renames...))
+	}
+	values, err := read("ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old=acme/new")
+	require.NoError(t, err)
+	want, err := ghrename.Parse("acme/old=acme/new")
+	require.NoError(t, err)
+	require.Equal(t, want, values.RepositoryRenames)
+	_, err = read("ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old")
+	require.ErrorContains(t, err, "ENVOY_GITHUB_REPOSITORY_RENAMES")
 }
 
 func TestReadSettings(t *testing.T) {

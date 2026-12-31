@@ -13,6 +13,8 @@
 # TYPE envoy_catchup_own_record_since_timestamp_seconds gauge
 # TYPE envoy_catchup_own_record_timestamp_seconds gauge
 # TYPE envoy_catchup_own_record_try_timestamp_seconds gauge
+# TYPE envoy_catchup_stored_left_out_total counter
+# TYPE envoy_catchup_text_seconds histogram
 # TYPE envoy_catchup_write_seconds histogram
 # TYPE envoy_catchup_writes_under_way gauge
 envoy_catchup_calls_total{call="list",outcome="bad_request"}
@@ -35,6 +37,20 @@ envoy_catchup_calls_total{call="mail",outcome="page"}
 envoy_catchup_calls_total{call="mail",outcome="page_waits_for_old"}
 envoy_catchup_calls_total{call="mail",outcome="page_waits_for_row"}
 envoy_catchup_calls_total{call="mail",outcome="unavailable"}
+envoy_catchup_calls_total{call="read",outcome="bad_request"}
+envoy_catchup_calls_total{call="read",outcome="busy"}
+envoy_catchup_calls_total{call="read",outcome="ended"}
+envoy_catchup_calls_total{call="read",outcome="message"}
+envoy_catchup_calls_total{call="read",outcome="no_known_end"}
+envoy_catchup_calls_total{call="read",outcome="no_request_id"}
+envoy_catchup_calls_total{call="read",outcome="not_for_you"}
+envoy_catchup_calls_total{call="read",outcome="not_sent"}
+envoy_catchup_calls_total{call="read",outcome="other_log"}
+envoy_catchup_calls_total{call="read",outcome="other_mailbox"}
+envoy_catchup_calls_total{call="read",outcome="page"}
+envoy_catchup_calls_total{call="read",outcome="refused"}
+envoy_catchup_calls_total{call="read",outcome="too_large"}
+envoy_catchup_calls_total{call="read",outcome="unavailable"}
 envoy_catchup_calls_total{call="receipt",outcome="bad_request"}
 envoy_catchup_calls_total{call="receipt",outcome="gaps_full"}
 envoy_catchup_calls_total{call="receipt",outcome="no_request_id"}
