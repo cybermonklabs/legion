@@ -96,6 +96,10 @@ all below it counts as changed by what belongs to no unit. It looks at each begi
 work that can move or replace the directory, and else where a unit asks for something below it that it had not asked for, once in
 each tick of the kernel's clock (1 to 10 ms).
 
+A directory that was moved away and is back by then is the same one, and its two times say so. A move changes the time of its last
+change and leaves that of its last write, while a name that comes there or goes changes both to the same time. So each directory on
+the way to what a unit uses, and each one above it, is looked at when the unit first comes there and once more when the unit ends.
+
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
@@ -319,9 +323,12 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   something else or was another one for a while, are other ones at the end, by their time, and the record is incomplete also where they
   say what they said. So it is where a stranger only gave the file another name or other rights meanwhile, and the unit runs again
   without need.
-  - A directory on the way that was moved away, had another one in its place and was moved back is seen only where a unit asked in
-    between for something below it that it had not asked for, in a later tick of the clock than the change. A unit that only uses the
-    same things again meanwhile can get them from the other directory, and its record does not say so.
+  - A directory on the way that was moved away, had another one in its place and was moved back is seen by its times. So it is where a
+    stranger only gave it other rights or another time (`chmod`, `touch -r`, `rsync -a`), and the unit runs again without need.
+    Three cases say nothing by the times: a stranger makes or removes a name in the directory once it is back, and the recorder looks
+    only after that; the work itself gave the directory other rights or another time; and the file system does not say when a
+    directory last changed. Then it is seen only where a unit asked in between for something below it that it had not asked for, in a
+    later tick of the clock than the change.
   - A directory in which the work is, or that it has open, is still the same one for the work after somebody moved it or took it away. A
     new run looks for it by its name and can find another one. So the record is incomplete where a call goes from such a directory.
   - Goes unnoticed: a name that came to a listed directory and went, or went and came back; and something that was there for a while

@@ -651,6 +651,11 @@ impl Spans {
         }
     }
 
+    /// When a unit began, by the count of the begins and ends.
+    pub fn began(&self, target: usize) -> usize {
+        self.targets[target].began
+    }
+
     /// Where what a unit looked at is: with it, and with those that were open together with it.
     pub fn looks_of(&self, target: usize) -> impl Iterator<Item = &Target> {
         let with = self.targets.iter().filter(move |one| one.units.contains(&target));
@@ -1257,6 +1262,13 @@ impl Spans {
         let (mut counts, more): (Vec<usize>, Vec<usize>) = families.partition(|one| self.reaches(*one, target));
         counts.insert(0, SHARED);
         (counts, more.into_iter().any(|one| self.is_family(one)))
+    }
+
+    /// What is in a list of uses outside the units, each with when it was used first, by the count of the begins and ends.
+    pub fn listed(&self, shared: usize, name: &str) -> impl Iterator<Item = (&Item, usize)> {
+        let target = &self.targets[shared];
+        let (from, end) = target.lists.iter().find(|one| one.0 == name).map_or((0, 0), |(_, from, end)| (*from, *end));
+        target.items[from..end].iter().zip(target.used_at[from..end].iter().copied())
     }
 
     /// Whether something that was used outside the units is in a list already, and so in records.

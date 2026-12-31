@@ -13,7 +13,7 @@
 //!    gap; so is every call whose effect is not known here. A gap that nobody accepted makes the record incomplete.
 
 use crate::accept;
-use crate::answer::{self, Stamp};
+use crate::answer::{self, Directory, Stamp};
 use crate::cache::Cache;
 use crate::doings::{Doing, Doings};
 use crate::filter::ARCH_X86_64;
@@ -557,8 +557,12 @@ impl State {
     fn mark(&mut self, tid: i32, path: &[u8]) -> Option<crate::span::Look> {
         let look = self.spans.look(tid, path);
         for target in std::mem::take(&mut self.spans.over) {
-            let places = self.spans.looks_of(target).flat_map(|one| one.own_places.keys());
-            self.owned.look_again(places.map(|(place, _)| &**place));
+            let own = self.spans.looks_of(target).flat_map(|one| one.own_places.keys()).map(|(place, _)| place);
+            let asked = self.spans.looks_of(target).flat_map(|one| &one.items).filter_map(|item| match item {
+                Item::Path(place, kind) => self.answers[*place].leads[usize::from(*kind != LINK)].as_ref(),
+                _ => None,
+            });
+            self.owned.look_again(own.chain(asked).map(|place| &**place));
         }
         look
     }
@@ -676,6 +680,8 @@ impl World {
             let what = "a process that took rights from itself asked for a path, and the client has these rights";
             state.spans.gap(target, "identity", b"", what.to_owned());
         }
+        let State { owned, spans, .. } = &mut *state;
+        owned.asks_since(spans.began(target));
         let mut waited_for = None;
         let (known, to) = loop {
             let mut known = state.places.get(&*key(path, kind)).copied();
@@ -758,6 +764,9 @@ impl World {
             } else {
                 self.is_another_now(&mut state, place);
             }
+        }
+        if kind == NAMES {
+            state.owned.lists(&to.name); // so that a look at the end can say whether it was away
         }
         self.first.fetch_add(1, Relaxed);
         let place = state.place(path, kind);
@@ -1331,8 +1340,10 @@ impl World {
         self.means(tid, path, true);
         self.look(tid, path);
         // A directory keeps its names, whatever its mode and its times are.
-        if !answer::stat(path, true).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
-            return;
+        match answer::stat(path, true).map(|there| there.st_mode & S_IFMT) {
+            Ok(S_IFREG) => {}
+            Ok(S_IFDIR) => return self.state().owned.stamps_dir(path),
+            _ => return,
         }
         // The file can be read by its real name afterwards, so by what the path leads there is asked for too.
         let (mut state, Place { name, .. }) = self.way_with(tid, path, true);
@@ -1364,6 +1375,15 @@ impl World {
         self.moves_link(path);
     }
 
+    /// The call gives what is behind a descriptor other rights or another time.
+    fn stamps_held(&self, tid: i32, fd: u64) {
+        if let Ok(path) = mem::fd_path(tid, fd as i32)
+            && answer::directory(&path).is_some()
+        {
+            self.state().owned.stamps_dir(&path);
+        }
+    }
+
     /// The call can be of a link itself.
     fn moves_link(&self, path: &[u8]) {
         if let Some(there) = file_at(path) {
@@ -1375,11 +1395,15 @@ impl World {
     fn write_at(&self, tid: i32, path: &[u8]) {
         self.look_at(tid, path);
         // A link still leads where it led.
-        if answer::stat(path, false).is_ok_and(|there| there.st_mode & S_IFMT == S_IFREG) {
+        let kind = answer::stat(path, false).map(|there| there.st_mode & S_IFMT);
+        if kind == Ok(S_IFREG) {
             self.write(tid, path);
         } else {
             self.means(tid, path, false);
             self.moves_file(&mut self.state(), tid, path);
+        }
+        if kind == Ok(S_IFDIR) {
+            self.state().owned.stamps_dir(path);
         }
     }
 
@@ -2000,7 +2024,7 @@ impl World {
 
     /// The work comes to a directory by this path.
     pub fn meets(&self, path: &[u8]) {
-        let Some((number, born)) = answer::directory(path) else { return };
+        let Some(Directory { number, born, .. }) = answer::directory(path) else { return };
         if self
             .met()
             .dirs
@@ -2012,7 +2036,7 @@ impl World {
         let Some(name) = mem::realpath(path) else { return };
         let mut met = self.met();
         let known = met.dirs.entry(number).or_insert_with(|| Known { born, names: vec![name.clone()] });
-        let is_there = |had: &Vec<u8>| answer::directory(had).is_some_and(|(there, _)| there == number);
+        let is_there = |had: &Vec<u8>| answer::directory(had).is_some_and(|there| there.number == number);
         if !known.names.contains(&name) {
             // Under a second name it was moved, unless one that it had still leads there too.
             if known.names.iter().any(is_there) {
@@ -2038,7 +2062,7 @@ impl World {
                 continue;
             }
             drop(state);
-            let number = answer::directory(name).map(|(number, _)| number);
+            let number = answer::directory(name).map(|there| there.number);
             let is_right = number
                 .is_some_and(|number| self.met().dirs.get(&number).is_some_and(|known| known.names.contains(name)));
             let mut state = self.state();
@@ -2063,12 +2087,32 @@ impl World {
         }
     }
 
+    /// The directories on the way to what is in a list of uses outside the units. For a unit, [`Races`] says who changed one.
+    fn were_away(&self, whose: usize, list: &str) {
+        let state = &mut *self.state();
+        let State { owned, spans, answers, .. } = state;
+        let uses: Vec<(&Arc<Place>, usize)> = spans
+            .listed(whose, list)
+            .filter_map(|(item, at)| match item {
+                Item::Path(place, kind) => Some((answers[*place].leads[usize::from(*kind != LINK)].as_ref()?, at)),
+                _ => None,
+            })
+            .collect();
+        owned.look_again(uses.iter().map(|(place, _)| &***place));
+        let gone = owned.were_away(&uses);
+        for dir in gone {
+            let what = "somebody else moved this directory or gave it other rights, or did so for a while, while the work used it";
+            let what = format!("{}: {what}", self.named(&dir));
+            spans.gap(whose, "moved", b"", what);
+        }
+    }
+
     /// A unit is over, and its answers are looked at once more after this. Each directory from which it went has to be at its name
     /// still. Else what they rest on can be of the one that is there now.
     fn left(&self, target: usize) {
         let held = std::mem::take(&mut self.state().spans.targets[target].held);
         for (name, number) in held.into_iter().filter(|(_, number)| number.is_some()) {
-            if answer::directory(&name).map(|(number, _)| number) != number {
+            if answer::directory(&name).map(|there| there.number) != number {
                 self.was_moved(&mut self.state(), target, &name);
             }
         }
@@ -2460,8 +2504,9 @@ impl World {
                 self.write_at(tid, path);
             }),
             SYS_utime | SYS_utimes => to_end(cwd, args[0], &|path| self.sets_times(tid, path)),
-            // A null path changes the descriptor's own file, whose opening was seen.
-            SYS_utimensat | SYS_futimesat if args[1] == 0 => {}
+            // These change the descriptor's own file, whose opening was seen. A directory has no such opening.
+            SYS_fchmod | SYS_fchown | SYS_fsetxattr | SYS_fremovexattr => self.stamps_held(tid, args[0]),
+            SYS_utimensat | SYS_futimesat if args[1] == 0 => self.stamps_held(tid, args[0]),
             SYS_utimensat if !follows(args[3]) => with(args[0], args[1], &|path| {
                 self.write_at(tid, path);
             }),
@@ -3437,6 +3482,7 @@ impl World {
         lost.into_iter().for_each(|one| self.was_not_made(one));
         shared.iter().chain((target != SHARED).then_some(&target)).for_each(|whose| self.left(*whose));
         for (whose, name, items) in new {
+            self.were_away(whose, &name);
             seen.knows_root.extend(programs(&items));
             let (facts, moved) = self.facts(&items, whose, if target == SHARED { results } else { &[] });
             // What moved in a shared list counts for every unit that has the list, and not only for this one.

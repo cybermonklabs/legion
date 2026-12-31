@@ -853,6 +853,75 @@ fn a_unit_is_not_kept_where_a_stranger_swapped_a_directory_for_a_while_that_it_o
     assert!(wrong.is_empty(), "{} of 6: {wrong:#?}", wrong.len());
 }
 
+/// The same where the unit asks for nothing new in between: it only uses again what it used before. So no look comes from its calls, and
+/// what lies there at the end is what lay there at first. Only the time of the last change says that it was away, at whatever is on
+/// the way: the file, its directory, and each one above.
+fn put_there_for_a_while(name: &str, looks: &[&str], swap: &str, back: &str) {
+    let mut cases = Cases::new(name);
+    let start = "out mkdir r/w; out write r/w/n 1; out new r/w/none; out mkdir r/v; out mkdir r/v/s; out write r/v/s/n 1; \
+                 out new r/v/s/none; out mkdir q; out mkdir q/d1; out mkdir q/d1/s; out write q/d1/s/n 1; out new q/d1/s/none; \
+                 out symlink d1 q/l; out write r/was n; out timed r/d1/s/n r/was; a sleep 15";
+    // What the work itself, or another unit, makes in the directory gives it another time too.
+    let besides = [
+        ("", ""),
+        ("a new r/d1/s/own;", ""),
+        ("", "; a new r/d1/s/own"),
+        ("", "; b new r/d1/s/own"),
+        ("", "; b new r/d1/own"),
+    ];
+    let mut wrong = Vec::new();
+    for look in looks {
+        let again = format!("a {look}; a sleep 15");
+        let [a, _] = cases.case(&lines(&format!("{start}; {again}; {again}; a {look}")), true);
+        assert!(a.is_kept(0), "with nothing swapped it is not kept, so the rest shows nothing: {look}: {:?}", a.gaps);
+        let all =
+            besides.iter().map(|(before, after)| format!("{start}; {before} {again}; {swap}; {again}; {back}{after}"));
+        wrong.extend(kept_wrongly(&mut cases, all).into_iter().map(|one| one.replace(start, "...")));
+    }
+    assert!(wrong.is_empty(), "{} of {}: {wrong:#?}", wrong.len(), looks.len() * besides.len());
+}
+
+/// All that a unit can ask of a directory, and the same by a link to one above.
+const ASKED_BELOW: [&str; 4] = ["read r/d1/s/n", "stat r/d1/s/none", "list r/d1/s", "read r/l/s/n"];
+
+#[test]
+fn a_unit_is_not_kept_where_a_file_was_moved_away_for_a_while() {
+    let (swap, back) =
+        ("out rename r/d1/s/n r/old; out write r/d1/s/n 1", "out remove r/d1/s/n; out rename r/old r/d1/s/n");
+    put_there_for_a_while("pairs-back-file", &["read r/d1/s/n", "read r/l/s/n"], swap, back);
+}
+
+#[test]
+fn a_unit_is_not_kept_where_a_file_had_another_content_for_a_while() {
+    let (swap, back) = ("out write r/d1/s/n 1", "out write r/d1/s/n n; out timed r/was r/d1/s/n");
+    put_there_for_a_while("pairs-back-content", &["read r/d1/s/n", "read r/l/s/n"], swap, back);
+}
+
+#[test]
+fn a_unit_is_not_kept_where_a_link_was_moved_away_for_a_while() {
+    let (swap, back) = ("out rename r/l r/old; out symlink v r/l", "out remove r/l; out rename r/old r/l");
+    put_there_for_a_while("pairs-back-link", &["read r/l/s/n"], swap, back);
+}
+
+#[test]
+fn a_unit_is_not_kept_where_a_directory_was_moved_away_for_a_while() {
+    let (swap, back) =
+        ("out rename r/d1/s r/old; out rename r/w r/d1/s", "out rename r/d1/s r/w; out rename r/old r/d1/s");
+    put_there_for_a_while("pairs-back-directory", &ASKED_BELOW, swap, back);
+}
+
+#[test]
+fn a_unit_is_not_kept_where_the_directory_above_was_moved_away_for_a_while() {
+    let (swap, back) = ("out rename r/d1 r/old; out rename r/v r/d1", "out rename r/d1 r/v; out rename r/old r/d1");
+    put_there_for_a_while("pairs-back-above", &ASKED_BELOW, swap, back);
+}
+
+#[test]
+fn a_unit_is_not_kept_where_a_directory_far_above_was_moved_away_for_a_while() {
+    let (swap, back) = ("out rename r old; out rename q r", "out rename r q; out rename old r");
+    put_there_for_a_while("pairs-back-far-above", &ASKED_BELOW, swap, back);
+}
+
 #[test]
 fn a_directory_that_a_stranger_swaps_within_one_tick_is_found_at_the_end_of_the_unit() {
     let mut cases = Cases::new("pairs-at-once");
