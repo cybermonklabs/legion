@@ -56,30 +56,34 @@ func lingeringRoot(status string) record.Issue {
 
 func TestAPersonsApprovalOfARecordedParkedRootsSpecOpensItsGateWithoutQueuingIt(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
-	gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
-	seedGate(t, pool, gate)
-	var logged bytes.Buffer
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, lingeringRoot(status), phase.Done)
+			gate := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2}
+			seedGate(t, pool, gate)
+			var logged bytes.Buffer
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil))))
 
-	apply("approval", approvalOf(askPerson))
+			apply("approval", approvalOf(askPerson))
 
-	assertOutboxKinds(t, pool, []string{"design_gates_publish"})
-	if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
-		t.Fatalf("the parked root's gate = %#v, want the person's approval of version 2 recorded", got)
-	}
-	if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
-		t.Fatalf("notices for a parked root with no architect = %v, want none", kinds)
-	}
-	var opened []string
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		if strings.Contains(line, `msg="workflow: design gate opened"`) {
-			opened = append(opened, line[strings.Index(line, "msg="):])
-		}
-	}
-	if want := []string{`msg="workflow: design gate opened" issue=LEGION-208 artifact=artifact-208 event=approved version=2 seq=9`}; !slices.Equal(opened, want) {
-		t.Fatalf("design gate opened lines = %q, want %q; the engine logged:\n%s", opened, want, logged.String())
+			assertOutboxKinds(t, pool, []string{"design_gates_publish"})
+			if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
+				t.Fatalf("the parked root's gate = %#v, want the person's approval of version 2 recorded", got)
+			}
+			if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
+				t.Fatalf("notices for a parked root with no architect = %v, want none", kinds)
+			}
+			var opened []string
+			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+				if strings.Contains(line, `msg="workflow: design gate opened"`) {
+					opened = append(opened, line[strings.Index(line, "msg="):])
+				}
+			}
+			if want := []string{`msg="workflow: design gate opened" issue=LEGION-208 artifact=artifact-208 event=approved version=2 seq=9`}; !slices.Equal(opened, want) {
+				t.Fatalf("design gate opened lines = %q, want %q; the engine logged:\n%s", opened, want, logged.String())
+			}
+		})
 	}
 }
 
@@ -99,21 +103,23 @@ func TestAParkedApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 		{name: "an approval under gates.design off", policy: config.DesignGateOff,
 			gate: record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208", LatestVersion: 2}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
-			seedGate(t, pool, tc.gate)
-			apply := applyFacts(t, pool, testEngine(tc.policy, nil))
+		for _, status := range []string{"backlog", "icebox"} {
+			t.Run(tc.name+"/"+status, func(t *testing.T) {
+				pool := migratedPool(t)
+				seedAt(t, pool, lingeringRoot(status), phase.Done)
+				seedGate(t, pool, tc.gate)
+				apply := applyFacts(t, pool, testEngine(tc.policy, nil))
 
-			apply("approval", approvalOf(askPerson))
+				apply("approval", approvalOf(askPerson))
 
-			if got := statusWrites(t, pool, "LEGION-208"); len(got) != 0 {
-				t.Fatalf("status writes = %#v, want none", got)
-			}
-			if got := gateState(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.gate) {
-				t.Fatalf("the parked root's gate = %#v, want it left as %#v", got, tc.gate)
-			}
-		})
+				if got := statusWrites(t, pool, "LEGION-208"); len(got) != 0 {
+					t.Fatalf("status writes = %#v, want none", got)
+				}
+				if got := gateState(t, pool, "LEGION-208"); !reflect.DeepEqual(got, tc.gate) {
+					t.Fatalf("the parked root's gate = %#v, want it left as %#v", got, tc.gate)
+				}
+			})
+		}
 	}
 }
 
@@ -155,34 +161,38 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 
 func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWithoutQueuingTheOwner(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, lingeringRoot("backlog"), phase.Done)
-	parent := "LEGION-208"
-	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
-		Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
-	owner := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)}
-	seedGate(t, pool, owner)
-	seedGate(t, pool, record.DesignGate{Issue: "LEGION-209", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)})
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, lingeringRoot(status), phase.Done)
+			parent := "LEGION-208"
+			seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-209", Project: "LEGION",
+				Title: "carried child", Parent: &parent, Phase: phase.Merging, Generation: 2, Status: "retro", Rank: "V", HandedOver: true}, phase.Merging)
+			owner := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)}
+			seedGate(t, pool, owner)
+			seedGate(t, pool, record.DesignGate{Issue: "LEGION-209", ArtifactID: "artifact-208", LatestVersion: 2, ApprovedVersion: new(1)})
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
 
-	apply("approval", approvalOf(askPerson))
+			apply("approval", approvalOf(askPerson))
 
-	if got := statusWrites(t, pool, "LEGION-208"); len(got) != 0 {
-		t.Fatalf("the owner's status writes = %#v, want none", got)
-	}
-	if writes := statusWrites(t, pool, "LEGION-209"); len(writes) != 0 {
-		t.Fatalf("the carried root's status writes = %#v, want none", writes)
-	}
-	if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
-		t.Fatalf("the owner's gate = %#v, want the person's approval of version 2 recorded", got)
-	}
-	if copied := gateState(t, pool, "LEGION-209"); copied.ApprovedVersion == nil || *copied.ApprovedVersion != 2 {
-		t.Fatalf("the carried copy = %#v, want it opened at version 2", copied)
-	}
-	if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
-		t.Fatalf("the owner's notices = %v, want none", kinds)
-	}
-	if kinds := noticeKinds(t, pool, "LEGION-209"); !slices.Equal(kinds, []record.NoticeKind{"carried-gate-opened"}) {
-		t.Fatalf("the carried root's notices = %v, want carried-gate-opened once", kinds)
+			if got := statusWrites(t, pool, "LEGION-208"); len(got) != 0 {
+				t.Fatalf("the owner's status writes = %#v, want none", got)
+			}
+			if writes := statusWrites(t, pool, "LEGION-209"); len(writes) != 0 {
+				t.Fatalf("the carried root's status writes = %#v, want none", writes)
+			}
+			if got := gateState(t, pool, "LEGION-208"); got.ApprovedVersion == nil || *got.ApprovedVersion != 2 || got.LatestVersion != 2 {
+				t.Fatalf("the owner's gate = %#v, want the person's approval of version 2 recorded", got)
+			}
+			if copied := gateState(t, pool, "LEGION-209"); copied.ApprovedVersion == nil || *copied.ApprovedVersion != 2 {
+				t.Fatalf("the carried copy = %#v, want it opened at version 2", copied)
+			}
+			if kinds := noticeKinds(t, pool, "LEGION-208"); len(kinds) != 0 {
+				t.Fatalf("the owner's notices = %v, want none", kinds)
+			}
+			if kinds := noticeKinds(t, pool, "LEGION-209"); !slices.Equal(kinds, []record.NoticeKind{"carried-gate-opened"}) {
+				t.Fatalf("the carried root's notices = %v, want carried-gate-opened once", kinds)
+			}
+		})
 	}
 }
