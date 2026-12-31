@@ -1779,6 +1779,7 @@ confirmed
 confirms
 conflict
 conflicts
+conn
 connect
 connected
 connection
@@ -2352,6 +2353,7 @@ issues
 item
 items
 jetstream
+jitter
 jkt
 job
 jobComplete

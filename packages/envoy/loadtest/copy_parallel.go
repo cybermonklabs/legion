@@ -202,11 +202,12 @@ func setKeyTriggers(ctx context.Context, db interface {
 	})
 }
 
-// keyTriggersAmiss names each key trigger that is off or in another mode than the normal one.
+// keyTriggersAmiss names each key trigger that is off or in another mode than the normal one, and each such
+// trigger that counts the writes of embeddings, which the fill of the stored keys turns off and on.
 func keyTriggersAmiss(ctx context.Context, pool *store.Pool) (string, error) {
 	var amiss string
 	if err := pool.QueryRow(ctx, `select coalesce(string_agg(table_name || '.' || name, ', ' order by table_name, name), '')
-		from (`+copyKeyTriggersSQL+`) t where enabled <> 'O'`).Scan(&amiss); err != nil {
+		from (select table_name, name, enabled from (`+copyKeyTriggersSQL+`) k union all `+copyWriteCountTriggersSQL+`) t where enabled <> 'O'`).Scan(&amiss); err != nil {
 		return "", fmt.Errorf("read the modes of the triggers that fill stored keys: %w", err)
 	}
 	return amiss, nil
