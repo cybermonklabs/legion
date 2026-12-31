@@ -22,16 +22,14 @@ func TestAPlanChangeAndTheSettlementOfAPullRequestWithSeveralCarriedHeadsBothFin
 			t.Fatal(err)
 		}
 	}
-	exec(`insert into projects (key, name, default_assignee, default_repo) values ('GDGT', 'Gadgets', 'alice', 'acme/gadgets')`)
+	exec(`insert into projects (key, name, default_assignee, default_repo) values ('GDGT', 'Gadgets', 'alice', 'acme/gadgets'), ('TOOL', 'Tools', 'alice', 'acme/tools')`)
 	exec(`insert into project_repository_ids (project, repo, repository_id) values ('GDGT', 'acme/gadgets', 41)`)
-	const storeIssue = `insert into issues (key, project_key, number, title, status, created_by, rank)
-		select 'GDGT-' || number, 'GDGT', number, 'Work', 'todo', '{"kind":"system","id":"test"}', number::text from (values ($1::integer)) given(number)`
-	exec(storeIssue, 1)
-	exec(storeIssue, 90)
+	exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+		select project || '-1', project, 1, 'Work', 'todo', '{"kind":"system","id":"test"}', project from unnest(array['GDGT', 'TOOL']) project`)
 	exec(`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key, attribution_title_keys,
 			attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
 			attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-		values ('acme/gadgets', 701, 'Work', 'https://github.com/acme/gadgets/pull/701', 'octocat', now(), 'GDGT-90',
+		values ('acme/gadgets', 701, 'Work', 'https://github.com/acme/gadgets/pull/701', 'octocat', now(), 'TOOL-1',
 			'{}', '{}', '{}', '{}', '{}', '{}', '{}', 'acme/gadgets')`)
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
