@@ -214,6 +214,9 @@ test("a populated root shows each recorded number in the singular where it is 1"
   expect(figures.shouldMove).toBe("1 critical or high issue nobody moves");
   expect(figures.series).toMatch(/^Scope and completions1 done of \d+ in scope at /);
   expect(figures.done).toBe("1 issue done");
+  expect(container.querySelector("[data-unknown-states]")?.textContent).toMatch(
+    /^State unknown for 1 issue\. The list leaves out those with no Dispatch record by /
+  );
   // "State unknown for 1" in the chart is one issue's state, not a figure without a receipt.
   for (const figure of Object.values(figures)) expect(figure).not.toMatch(/Unknown|count unknown/);
 });

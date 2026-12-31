@@ -259,8 +259,8 @@ function NoStatus({ rows }: { rows: readonly WorkRow[] }) {
   if (missing === 0) return null;
   return (
     <p className="overview-muted" data-no-status={missing}>
-      No status is recorded for {formatCount(missing)} of the {formatCount(rows.length)} issues
-      shown.
+      No status is recorded for {formatCount(missing)} of the {formatCount(rows.length)}{" "}
+      {rows.length === 1 ? "issue" : "issues"} shown.
     </p>
   );
 }
@@ -325,8 +325,9 @@ export function WorkCards({
                   className="overview-section-note overview-muted"
                   data-unknown-states={counts.unknown}
                 >
-                  State unknown for {formatCount(counts.unknown)} issues. The list leaves out those
-                  with no Dispatch record by <Timestamp at={work.asOf} />.
+                  State unknown for {formatCount(counts.unknown)}{" "}
+                  {counts.unknown === 1 ? "issue" : "issues"}. The list leaves out those with no
+                  Dispatch record by <Timestamp at={work.asOf} />.
                 </p>
               )}
             </>

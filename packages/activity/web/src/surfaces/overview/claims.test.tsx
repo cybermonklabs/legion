@@ -871,7 +871,7 @@ test("Overview can reveal a recorded issue without a status even when the open c
   await waitFor(() => expect(openWork.querySelector('[data-work-issue="DEMO-6"]')).not.toBeNull());
   const statusNote = openWork.querySelector("[data-no-status]");
   expect(statusNote?.getAttribute("data-no-status")).toBe("1");
-  expect(statusNote?.textContent).toMatch(/\bno status\b/i);
+  expect(statusNote?.textContent).toBe("No status is recorded for 1 of the 1 issue shown.");
 });
 
 test("Overview renders a proved zero and an empty open list when snapshots were read", () => {
