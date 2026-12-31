@@ -236,6 +236,29 @@ func rebuildJoined(ctx context.Context, service *Service, artifactID string, kin
 	return op.write.loss, err
 }
 
+func TestAWriteThatRebuildsItsDocumentOwesItASettlement(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []capRebuildKind{capRebuildUpload, capRebuildEdit} {
+		t.Run(kind.words().noun, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "Text.\n")
+			if err := service.Evict(t.Context(), artifactID); err != nil {
+				t.Fatalf("close the document's room: %v", err)
+			}
+			settle(t, service.store, artifactID)
+
+			if _, err := attemptRebuild(service, artifactID, kind, func() {}); err != nil {
+				t.Fatalf("rebuild the document: %v", err)
+			}
+			if owed, err := settlementPending(t.Context(), service.store.Pool, artifactID); err != nil || !owed {
+				t.Errorf("after the rebuild the document owes a settlement: %t (%v), want one: no other process would settle its new block IDs", owed, err)
+			}
+		})
+	}
+}
+
 func TestARebuildIsLoggedOnlyWhereItsTransactionCommits(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An upload or an edit that rebuilds a document's stored history, because the history had passed the size that Dispatch can decode, now records that the document owes a settlement. Before, a restart right after such a write could leave the document without one, so its new block IDs did not reach meaning search until the next edit.
+time: 2026-12-31T20:00:00Z
+custom:
+  Issue: INFRA-7301
