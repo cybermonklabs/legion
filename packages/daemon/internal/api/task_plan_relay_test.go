@@ -271,7 +271,11 @@ func TestRegisterTaskPlanOnOriginalIssueRequiresHeldOutsidePlan(t *testing.T) {
 				t.Error("Dispatch did not get the executing project's daemon as the relay actor")
 			}
 			if tc.project == "LEGION" {
-				refused(t, stopTask(h, grant, tc.issue, "work"), http.StatusForbidden, "ISSUE_OUTSIDE_TREE")
+				response := h.request(http.MethodPost, "/legion/v1/tasks/stop", TaskStopRequest{
+					GrantID: grant, Issue: tc.issue, Task: "work",
+				}, nil)
+				refused(t, response, http.StatusGone, "ROUTE_REMOVED")
+				requireNoTaskPlanWrite(t, writes)
 			}
 		})
 	}
