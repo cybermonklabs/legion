@@ -13,8 +13,8 @@ func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMes
 	var facts session.ExpiryAccessFacts
 	var text frameprojects.Text
 	var err error
-	if project, verdict, record := privateRecordFrame(scope); record {
-		facts, text = privateRecordFacts(project, verdict), scope.readableText()
+	if _, verdict, record := privateRecordFrame(scope); record {
+		facts, text = privateRecordFacts(scope, verdict), scope.readableText()
 		if facts.Unread != "" {
 			return facts
 		}
@@ -106,13 +106,13 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 	return read
 }
 
-func privateRecordFacts(project string, verdict frameVerdict) session.ExpiryAccessFacts {
+func privateRecordFacts(scope copyScope, verdict frameVerdict) session.ExpiryAccessFacts {
 	if verdict.action != framePass {
 		return session.ExpiryAccessFacts{PrivateRecord: true, Unread: verdict.reason,
 			EdgeRules: []session.ExpiryAccessRule{{Reason: verdict.reason}}}
 	}
-	return session.ExpiryAccessFacts{PrivateRecord: true, Projects: []string{project},
-		EdgeRules: []session.ExpiryAccessRule{{Project: project}}}
+	projects, _ := scope.readableText().EventProjects()
+	return session.ExpiryAccessFacts{PrivateRecord: true, Projects: projects, EdgeRules: privateRecordRules(scope)}
 }
 
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
@@ -131,10 +131,10 @@ func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAcce
 		verdict := framePasses()
 		if facts.Unread != "" {
 			verdict = frameDrops(facts.Unread)
-		} else if !slices.ContainsFunc(facts.Projects, func(project string) bool { return slices.Contains(held.receives, project) }) {
+		} else if len(facts.Projects) == 0 || !slices.Contains(held.receives, facts.Projects[0]) {
 			verdict = frameDrops(withheldPrivateProject)
 		}
-		return m.privateRecordAccess(held, verdict, recordedAsks(facts))
+		return m.privateRecordAccess(held, verdict, facts.Projects, recordedAsks(facts))
 	}
 	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, recordedAsks(facts))
 }

@@ -2403,6 +2403,10 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   so one consumer's read that does not answer leaves the others' as they are. `read the consumer's
   info: …` leaves `waiting` 0 and `stalled` false, since neither is known: check that the daemon
   reaches NATS and that the consumer exists (`nats consumer info ENVOY_NOTIFICATIONS <name>`).
+  NATS refuses a request the daemon's user has no grant for without answering it, so a missing
+  grant shows as `context deadline exceeded`, with the daemon's error line `NATS refused the daemon
+  a permission: its NATS user lacks that grant` naming the subject
+  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
   `the age of the oldest waiting message is not known: …` is no failure of NATS: `waiting` and
   `stalled` are right, and the daemon is still to receive the oldest of those messages. After a
   restart it ends once JetStream delivers again what the daemon before had put back: within five
@@ -2410,15 +2414,6 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   through a backlog, a reading taken between two messages can show it too: read again. When it
   stays, the daemon takes no messages from that consumer: read its `STALLED` entry and the daemon's
   log.
-  `read the oldest waiting message: …` leaves `waiting` and `stalled` standing and the oldest
-  unknown (`oldest unknown` on the text line); that read has one second of its own, and the daemon
-  makes it only when it does not hold the oldest message itself, and never with
-  `scoped_nats_intake`. NATS refuses a
-  request the daemon's user has no grant for without answering it, so a missing grant shows as
-  `context deadline exceeded`, with the daemon's error line `NATS refused the daemon a permission:
-  its NATS user lacks that grant` naming the subject. With subject
-  `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
-  ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
 
 While NATS does not confirm the last matching Dispatch event, recovery changes nothing and tries
 again. The `error` of its line then holds `read notification stream target`. The line is `workflow:

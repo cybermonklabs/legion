@@ -154,6 +154,7 @@ _DELIVERY_TESTS = [
     "src/__tests__/consumer-delivery-gap.test.ts",
     "src/__tests__/consumer-delivery.test.ts",
     "src/__tests__/delivery.test.ts",
+    "src/__tests__/private-issue-delivery.test.ts",
 ]
 
 _DEVICE_LOGIN = ["src/__tests__/device-login.test.ts"]

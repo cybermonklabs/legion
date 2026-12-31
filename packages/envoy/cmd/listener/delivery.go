@@ -74,6 +74,7 @@ type listenerDeliveryHandlerConfig struct {
 	reports                    *reportKeeper
 	undecided                  *undecidedMessages
 	wakesWithoutProject        *metrics.Counter
+	privateWakesUnsent         *metrics.FixedCounter
 	known                      *session.KnownSessions
 	machineID                  string
 	dedupeCache                *dedupe.Cache[bus.MsgKey]
@@ -342,6 +343,10 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
+			if strings.HasPrefix(msg.Subject, contracts.PrivatePrefix) {
+				endPrivateEvent(cfg, message, msg.Subject)
+				return
+			}
 			message.finalize(false)
 			return
 		case durableHoldForConsumer:
@@ -570,6 +575,8 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			roleTopicDelivery(cfg, message, item)
 		case strings.HasPrefix(item.Topic, contracts.AgentTopicPrefix):
 			agentSubjectDelivery(cfg, message, item, agentSubjectSession(item.Topic))
+		case strings.HasPrefix(item.Topic, contracts.PrivatePrefix):
+			endPrivateEvent(cfg, message, item.Topic)
 		default:
 			fanoutDelivery(cfg, message, item)
 		}

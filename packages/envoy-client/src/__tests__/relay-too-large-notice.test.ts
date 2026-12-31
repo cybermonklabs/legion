@@ -34,10 +34,12 @@ const fixture = JSON.parse(
 ) as { readonly cases: readonly NoticeCase[] };
 
 describe("the relay's notice of a message too large to relay", () => {
-  test("the fixture holds the full notice and the bare one", () => {
+  test("the fixture holds the full notice and the bare one of a public message and of a private one", () => {
     expect(fixture.cases.map((notice) => `${notice.name}:${notice.bare}`).sort()).toEqual([
       "bare:true",
       "full:false",
+      "private bare:true",
+      "private full:false",
     ]);
   });
 
@@ -63,7 +65,7 @@ describe("the relay's notice of a message too large to relay", () => {
       } else {
         expect(message?.original_topic).toBe(notice.topic);
         expect(message?.event_id).toBe(notice.event_id);
-        expect(message?.repo).toBe(notice.repo);
+        expect(message?.repo ?? "").toBe(notice.repo);
         expect(String(card.envoy.summary)).toContain(notice.event_id);
       }
     });

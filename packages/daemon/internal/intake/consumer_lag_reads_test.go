@@ -9,46 +9,45 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const unrelatedLagSubject = "notifications.unrelated.intake.lag"
 
-func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
+func TestTheLagReadsNoMessageOfTheStream(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	js, stream := testJetStream(t)
+	js := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	consumers, err := OpenConsumers(ctx, js, testpg.ForProject(migratedPool(t)), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	dispatch := dispatchConsumerName(spec.Project)
-	const subject = "notifications.dispatch.issue.CAPTURE-3.issue.updated"
-	filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects
-	if len(filters) < 2 || !filtersTake(filters, subject) || filtersTake(filters, unrelatedLagSubject) {
-		t.Fatalf("control: the Dispatch consumer filters %q must take %s, ignore %s, and include several filters", filters, subject, unrelatedLagSubject)
+	const own, others = "notifications.dispatch.issue.CAPTURE-3.issue.updated", "private.OTHER.notifications.dispatch.issue.OTHER.OTHER-1.issue.updated"
+	if filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects; !filtersTake(filters, own) || filtersTake(filters, others) {
+		t.Fatalf("control: the Dispatch consumer filters %q must take %s and ignore %s", filters, own, others)
 	}
 	reads := watchMessageReads(t, js.Conn())
 
-	stored := storedMessage(t, stream, publish(t, js, subject, capturedIssueUpdatedEnvelope(t)).Sequence)
-	for range 20 {
-		publish(t, js, unrelatedLagSubject, []byte(`{}`))
+	publish(t, js, others, []byte(`{}`))
+	stored := storedMessage(t, stream, publish(t, js, own, capturedIssueUpdatedEnvelope(t)).Sequence)
+	if sent := reads.taken(t); len(sent) != 1 || sent[0].Seq != stored.Sequence {
+		t.Fatalf("control: the watch saw the message reads %+v, want the test's own of sequence %d", sent, stored.Sequence)
 	}
 	awaitWaiting(t, stream, dispatch, 1)
-	reads.taken(t)
-	if names := lagNames(consumers.Lag(ctx)); !slices.Equal(names, fixedNames(spec.Project)) {
+	lags := consumers.Lag(ctx)
+	if names := lagNames(lags); !slices.Equal(names, fixedNames(spec.Project)) {
 		t.Fatalf("Lag names %q, want every consumer the daemon opens, %q", names, fixedNames(spec.Project))
 	}
-	undelivered := reads.taken(t)
-	if len(undelivered) != 1 || undelivered[0].NextFor != "" || undelivered[0].Seq != stored.Sequence {
-		t.Errorf("the lag with a message no consumer delivered sent the message reads %+v, want only sequence %d", undelivered, stored.Sequence)
+	wantOldestUnknown(t, lagNamed(t, lags, dispatch), 1, "with a message no consumer delivered, behind another project's private one")
+	if sent := reads.taken(t); len(sent) != 0 {
+		t.Errorf("the lag with a message no consumer delivered sent the message reads %+v, want none", sent)
 	}
 
 	entered := make(chan struct{}, 1)
@@ -66,8 +65,8 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 	if got.Waiting != 1 || !got.OldestAt.Equal(stored.Time) || got.OldestAge != clock.Now().Sub(stored.Time) || got.Unavailable != "" {
 		t.Errorf("Dispatch consumer with one message in its handler for %s = %+v, want it waiting since %s, %s", waited, got, stored.Time, clock.Now().Sub(stored.Time))
 	}
-	if held := reads.taken(t); len(held) != 0 {
-		t.Errorf("the lag with the one waiting message in its handler sent the message reads %+v, want none", held)
+	if sent := reads.taken(t); len(sent) != 0 {
+		t.Errorf("the lag with the one waiting message in its handler sent the message reads %+v, want none", sent)
 	}
 }
 

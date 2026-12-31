@@ -40,6 +40,14 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 	}
 }
 
+// DurablePrivateFilters is the filters of config that take some subject under
+// contracts.PrivatePrefix, and ">" for a config with no filter, which takes its whole stream.
+func DurablePrivateFilters(config nats.ConsumerConfig) []string {
+	return slices.DeleteFunc(consumerFilters(config), func(filter string) bool {
+		return !subjectsOverlap(filter, contracts.PrivatePrefix+">")
+	})
+}
+
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()

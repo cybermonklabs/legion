@@ -33,8 +33,8 @@ const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 var daemonGrantCalls = []daemonGrantCall{
 	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "none: the intake asks for the info of no stream",
 		"TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo"},
-	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg by sequence)",
-		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "no call of this daemon, only the release before's Lag",
+		"no test here"},
 	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "reopen, Lag, DispatchTarget, and Dispatch position",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer, and direct leader probes for Dispatch target and coverage",
@@ -192,13 +192,9 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 		t.Fatalf("Lag read %v, want %v", got, names)
 	}
 	for _, lag := range lags {
-		first, unavailable := lag.Name == names[0], OldestNotHeld
-		if first {
-			unavailable = ""
-		}
-		if lag.Waiting != 1 || lag.OldestAt.IsZero() == first || lag.Unavailable != unavailable {
-			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting, with its time for %s, whose event is the stream's first, and %q for the others\n%s",
-				lag.Name, lag, names[0], OldestNotHeld, refusals())
+		if lag.Waiting != 1 || !lag.OldestAt.IsZero() || lag.Unavailable != OldestNotHeld {
+			t.Errorf("the lag of %s under the auth service's daemon grant = %+v, want its one event waiting, no time, and %q\n%s",
+				lag.Name, lag, OldestNotHeld, refusals())
 		}
 	}
 	target, err := consumers.DispatchTarget(ctx)
