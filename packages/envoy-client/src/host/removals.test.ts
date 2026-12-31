@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { DispatchServiceError, type UnsubscribeRequest } from "../dispatch-http";
 import { EnvoyApiError } from "../transport";
+import { FollowedTopics } from "./followed-topics";
 import { type HostRecord, hostRecord, projectRecords, type RecordView } from "./records";
 import { BINDING, T0 } from "./records-test-fixtures";
 import {
@@ -37,8 +38,8 @@ function viewOf(records: readonly HostRecord[]): RecordView {
   if (view.kind !== "found") throw new Error(`no records: ${view.kind}`);
   return view.value;
 }
-const followRecord = (topics: readonly string[]) => {
-  const change = { operation: "change", added: { topics }, removed: {} } as const;
+const followRecord = (topics: readonly string[], asked: readonly string[] = []) => {
+  const change = { operation: "change", added: { topics, asked }, removed: {} } as const;
   return hostRecord(BINDING, "follow-change", change, T0);
 };
 
@@ -50,7 +51,8 @@ function removalHost(
 ) {
   const steps: string[] = [];
   const store = new Map(saved);
-  const followed = new Set<string>();
+  const topicsOfAgent = new FollowedTopics();
+  const followed: Set<string> = topicsOfAgent;
   const pauses: { readonly ms: number; readonly end: () => void }[] = [];
   const stopping = new AbortController();
   const answers = {
@@ -79,6 +81,7 @@ function removalHost(
         await answers.report();
       },
     }),
+    followed: topicsOfAgent,
     isFollowed: (topic) => followed.has(topic),
     async claim(removal) {
       const claim = removalClaim(BINDING, removal, T0);
@@ -120,7 +123,26 @@ function removalHost(
     followed.add(topic);
     records.push(followRecord([topic]));
   };
-  return { host, steps, store, records, followed, follow, pauses, answers, clock, stopping };
+  const ask = (topic: string): void => {
+    follow(topic);
+    topicsOfAgent.ask([topic]);
+    records.push(followRecord([], [topic]));
+  };
+  const asked = () => topicsOfAgent.asked();
+  return {
+    host,
+    steps,
+    store,
+    records,
+    followed,
+    follow,
+    ask,
+    asked,
+    pauses,
+    answers,
+    clock,
+    stopping,
+  };
 }
 
 const settled = async (): Promise<void> => {
@@ -214,6 +236,48 @@ describe("an unsubscribe request", () => {
     expect(f.followed).toEqual(new Set());
     expect(savedFollows(viewOf(f.records)).state?.topics).toEqual([]);
     expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+  });
+
+  test.each([
+    ["the same", ISSUE],
+    ["the other", OTHER_ISSUE],
+  ] as const)(
+    "of the wide form leaves a topic that the agent asked for by its own name in %s spelling",
+    async (_, topic) => {
+      const f = removalHost();
+      for (const each of [topic, TOPIC]) f.ask(each);
+      await createRemovals(f.host).carryOut(REQUEST);
+      await settled();
+      expect(f.followed).toEqual(new Set([topic]));
+      expect(f.asked()).toEqual([topic]);
+      expect(savedFollows(viewOf(f.records)).state).toMatchObject({
+        topics: [topic],
+        asked: [topic],
+      });
+      expect(f.steps).toContain(`unfollow ${TOPIC} ${OTHER_TOPIC}`);
+      expect(reports(f.steps)).toEqual(["report dispatch-7"]);
+    }
+  );
+
+  test("of a topic by its own name ends it in either spelling, and its wide form stays", async () => {
+    const f = removalHost();
+    for (const each of [ISSUE, TOPIC]) f.ask(each);
+    await createRemovals(f.host).carryOut({ ...REQUEST, topics: [OTHER_ISSUE] });
+    await settled();
+    expect(f.followed).toEqual(new Set([TOPIC]));
+    expect(f.steps).toContain(`unfollow ${OTHER_ISSUE} ${ISSUE}`);
+  });
+
+  test("leaves in another process of the session what the first one kept for its name", async () => {
+    const first = removalHost();
+    const second = removalHost(undefined, first.records);
+    for (const { follow } of [first, second]) for (const topic of [ISSUE, TOPIC]) follow(topic);
+    first.ask(ISSUE);
+    await createRemovals(first.host).carryOut(REQUEST);
+    await settled();
+    await createRemovals(second.host).carryOut(REQUEST);
+    expect(second.followed).toEqual(new Set([ISSUE]));
+    expect(savedFollows(viewOf(first.records)).state?.topics).toEqual([ISSUE]);
   });
 
   test("that comes again leaves a follow made since, also after a restart", async () => {

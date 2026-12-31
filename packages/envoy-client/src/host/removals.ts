@@ -4,7 +4,8 @@ import type { LedgerState } from "../delivery-ledger";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { subscriptionRemovedTopics } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
-import { EnvoyApiError, expandSubscriptionTopics } from "../transport";
+import { EnvoyApiError } from "../transport";
+import type { FollowedTopics } from "./followed-topics";
 import {
   type Binding,
   type FollowPayload,
@@ -32,9 +33,10 @@ export interface RemovalHost {
   readonly signal: AbortSignal;
   readonly followsBack?: Promise<void>;
   dispatch(timeoutMs: number): Promise<RemovalDispatch | undefined>;
+  readonly followed: Pick<FollowedTopics, "endedBy">;
   isFollowed(topic: string): boolean;
   claim(removal: Removal): Promise<RecordView | undefined>;
-  takeOut(topics: readonly string[]): Promise<void>;
+  takeOut(topics: readonly string[], named: readonly string[]): Promise<void>;
   save(removal: Removal): Promise<void>;
   inTurn<T>(topics: readonly string[], ask: () => Promise<T>): Promise<T>;
   unfollow(topics: readonly string[]): Promise<UnfollowAnswer>;
@@ -298,14 +300,19 @@ export function createRemovals(
     inBackground(settle(removal).finally(() => running.delete(removal.eventId)));
   };
 
-  const takeOut = async (removal: Removal): Promise<void> => {
+  const takeOut = async (eventId: string, named: readonly string[]): Promise<void> => {
     await host.followsBack;
     host.signal.throwIfAborted();
+    const topics = host.followed.endedBy(named);
+    const removal: Removal = { eventId, topics, state: "taken-out" };
     const records = await host.claim(removal);
     host.signal.throwIfAborted();
     const claimed = records === undefined ? removal : claimedBefore(records, removal);
     known.set(claimed.eventId, claimed);
-    const dropped = host.takeOut(claimed.topics);
+    const dropped = host.takeOut(
+      claimed.topics,
+      named.filter((topic) => claimed.topics.includes(topic))
+    );
     if (claimed.state !== "reported") run(claimed);
     await dropped;
   };
@@ -318,12 +325,8 @@ export function createRemovals(
       if (named.length === 0) return;
     }
     if (!known.has(eventId) && !takenOut.has(eventId)) {
-      const removal: Removal = {
-        eventId,
-        topics: expandSubscriptionTopics(named.map(normalizeSubscriptionTopic).flatMap(topicForms)),
-        state: "taken-out",
-      };
-      takenOut.set(eventId, takeOut(removal));
+      const spellings = named.map(normalizeSubscriptionTopic).flatMap(topicForms);
+      takenOut.set(eventId, takeOut(eventId, spellings));
     }
     try {
       await takenOut.get(eventId);
