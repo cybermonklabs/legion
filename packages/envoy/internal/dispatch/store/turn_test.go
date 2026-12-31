@@ -252,9 +252,9 @@ func TestBusyOwnersShareEightPlacesAndANinthStillGetsItsTurn(t *testing.T) {
 		waiting := process.pool.turns.byLock[turnLock{owner: issues[8]}]
 		return len(waiting) == 1 && waiting[0].waits[turnLock{owner: issues[8]}]
 	})
-	if got := backendsAtAnAdvisoryLock(t, database, process.name); got != 8 {
-		t.Errorf("%d backends of the process wait at a lock, want 8", got)
-	}
+	testwait.Eventually(t, "eight backends of the process to wait at a lock", func() bool {
+		return backendsAtAnAdvisoryLock(t, database, process.name) == 8
+	})
 	requireTurnCommit(t, process.begin(turnRequestContext(t), "a write to a free issue", issues[9]))
 	releaseNinth()
 	requireTurnCommit(t, process.granted(ninth, "the writer of the ninth issue"))

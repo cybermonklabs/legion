@@ -717,7 +717,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-five names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -824,7 +824,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill and the search word counts' walk one more, the anchor artifact spelling
 // fill one more, the meaning vector fill one more, the key fill one more, the check states settler
-// one more, the HNSW freeze one more, the delivery resume one more, the four sequential boot repairs
+// one more, the HNSW freeze one more, the delivery resume one more, the three sequential boot repairs
 // one more, the three CI intake holds and renewals six more, the push sender's hold and renewal two
 // more, and the search coverage report one more. The search upkeep (upkeep.LeaseCallers) and the
 // embedding queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the
