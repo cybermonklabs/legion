@@ -532,7 +532,8 @@ stop. While you hold it, a person's answers, comments and messages on the issue 
 ([What reaches you](#what-reaches-you)). A refusal that names another holder means someone else is
 working on it; do not work it in parallel. Move the issue's status as the work moves, with
 `dispatch issue-update`. When an issue, or an issue above it, carries the `legion` label, Legion
-moves its status, and an agent never writes it.
+moves its status, and an agent never writes it. The one exception is an architect's close of work
+that ended without delivery, below.
 
 An issue with a merged pull request stays open until every check in its Verification document
 passes, including checks that run after the merge. Use `dispatch results --issue <KEY>` to see
@@ -547,10 +548,18 @@ Run `dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' 
 from the proven session of the architect of the issue's current parent.
 When the issue has no other proven architect,
 the proven architect of the nearest issue above it in its Legion tree that has one can run it too.
-That walk up stops at the Legion-labelled root,
-at an issue that the Legion daemon reports as its own tree root,
-and before an issue that reports a tree other than the issue's own.
+The issue's tree is the one the Legion daemon reports for it or,
+where it reports none, for its nearest ancestor that reports one.
+The walk up stops at the Legion-labelled root,
+at an issue that reports itself as its tree's root,
+and before an ancestor that reports another tree;
+an ancestor that reports no tree does not stop it.
+The parent's architect may not cancel an issue that reports itself as a tree root,
+or one whose tree differs from the tree the parent reports.
+The reason needs at least one visible character: a letter, digit, punctuation mark or symbol.
 The command sends one reasoned close request to `POST /api/v2/issues/{key}/close`.
+Each run sends a new request ID. If the reply is lost, read the issue,
+and run the command again only if the issue is not closed.
 Dispatch refuses it with `409 CLOSE_CHILD_OPEN` while a direct child of the issue is not done.
 When nothing blocks a verified close, Dispatch closes the issue as verified.
 Otherwise Dispatch records a cancelled close with the request ID and the reason, never a pass,
@@ -558,7 +567,7 @@ and the checks keep their results.
 
 Do not end delivered work whose checks fail or have not run: fix the work or the checks.
 Say in the reason why the work was abandoned or superseded.
-Dispatch counts a cancelled blocker as met,
+Dispatch counts a cancelled blocker as met, but Legion's daemon keeps an issue that waits on it waiting,
 so before the close, move or remove the link of each issue that waits on the cancelled issue.
 
 ## References

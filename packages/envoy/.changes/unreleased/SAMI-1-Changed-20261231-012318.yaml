@@ -1,8 +1,10 @@
 kind: Changed
 body: |-
-  A reasoned close request (`POST /api/v2/issues/{key}/close` with a reason) now also takes the proven architect of the nearest issue above the child, in its Legion tree, that has a proven architect, when the child has no other proven architect and its parent has none.
-  The walk up stops at the Legion-labelled root, at an issue that the Legion daemon reports as its own tree root, and before an issue that reports a tree other than the child's own. The current managing parent's proven architect keeps its right.
-  The capability check now judges that close route, and `dispatch_issue_update` with `ended` reaches it: it answers `CLOSE_CHILD_OPEN`, `CLOSE_CALLER_FORBIDDEN` and `CLOSE_REVISION_STALE` as the call does.
+  A reasoned close request (`POST /api/v2/issues/{key}/close` with a reason) now also takes the proven architect of the nearest issue above the child, in its Legion tree, that has a proven architect, when the child has no other proven architect.
+  The child's tree is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor that reports another tree; an ancestor that reports no tree does not stop it.
+  The current managing parent's proven architect keeps its right to a reasoned close, except for a child that reports itself as a tree root or reports a tree other than the parent's.
+  A reason must now hold a visible character (a letter, digit, punctuation mark or symbol); a reason of spaces, zero-width or control characters alone gets 400 `CLOSE_INPUT`.
+  The capability check now judges that close route as the call does, also for a personal token with no session, which closes as its person. `dispatch_issue_update` with `ended` reaches it: it answers `CLOSE_CHILD_OPEN`, `CLOSE_CALLER_FORBIDDEN` and `CLOSE_REVISION_STALE` as the call does, and refuses 400 `INVALID_BODY` an ended close the command does not send.
 time: 2026-12-31T01:23:18Z
 custom:
     Issue: SAMI-1

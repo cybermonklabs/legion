@@ -559,10 +559,13 @@ const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same command with the original value.";
+  "A fold or an ended close requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If a fold's reply is lost, repeat the same command with the original value. If an ended close's reply is lost, read the issue and run the command again only if it is not closed: each run sends a new request_id, so Dispatch answers a repeat of a close that took effect with CLOSE_REVISION_STALE.";
 const ISSUE_UPDATE_ENDED_RULE =
   "ended goes with status done, reason and expected_sequence alone, and without folded_into";
 const ISSUE_UPDATE_ENDED_REFUSAL = `${ISSUE_UPDATE_ENDED_RULE}: an ended close sends one close request to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own.`;
+const VISIBLE_CHARACTER = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const ISSUE_UPDATE_ENDED_REASON_REFUSAL =
+  "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: Dispatch records it on the cancelled close for the person who reads why the work ended.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -670,9 +673,9 @@ function issueUpdateProblem(value: unknown): string | undefined {
   const optionsProblem = issueStatusOptionsProblem(value as Readonly<Record<string, unknown>>);
   const ended = input.ended === true;
   const fields = value as Readonly<Record<string, unknown>>;
-  const endedAlone = ISSUE_UPDATE_PATCH_FIELDS.every(
-    (field) => field === "ended" || fields[field] === undefined
-  );
+  const endedAlone =
+    ISSUE_UPDATE_PATCH_FIELDS.every((field) => field === "ended" || fields[field] === undefined) &&
+    issueStatusOptionsOf(fields).length === 0;
   const broken = brokenParts([
     [reasonProblem === undefined, reasonProblem ?? ""],
     [
@@ -680,6 +683,10 @@ function issueUpdateProblem(value: unknown): string | undefined {
       "folded_into goes only with status done.",
     ],
     [!ended || (input.status === "done" && endedAlone), ISSUE_UPDATE_ENDED_REFUSAL],
+    [
+      !ended || typeof input.reason !== "string" || VISIBLE_CHARACTER.test(input.reason),
+      ISSUE_UPDATE_ENDED_REASON_REFUSAL,
+    ],
     [
       (input.folded_into === undefined && !ended) || input.expected_sequence !== undefined,
       ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL,

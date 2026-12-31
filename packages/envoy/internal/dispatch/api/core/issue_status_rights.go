@@ -127,19 +127,20 @@ func provesManagingCloseSession(writer IssueWriter, project string) bool {
 // which this guard never reads.
 const closeGuardProvenSessions = false
 
-var treeArchitectCloseSQL = `with recursive ` + issueChainSQL(`
+var treeCloseBoundsSQL = `with recursive ` + issueChainSQL(`
 	select i.key, $2::text as parent_key, i.labels, i.project_key, 0 as depth
 	from issues i where i.key = $1
 `) + `, reported as (
 	select c.depth, c.key, case when jsonb_typeof(r.value) = 'string' then r.value #>> '{}' end as tree
 	from chain c left join legion_current r on r.project = c.project_key and r.issue_key = c.key and r.field = $5
+), own as (
+	select tree from reported where tree is not null order by depth limit 1
 ), root as (
 	select max(c.depth) as depth from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 ), tree_root as (
 	select min(depth) as depth from reported where tree = key
 ), other_tree as (
-	select min(a.depth) as depth from reported a, reported own
-	where own.depth = 0 and own.tree is not null and a.depth >= 1 and a.tree is not null and a.tree <> own.tree
+	select min(a.depth) as depth from reported a, own where a.tree is not null and a.tree <> own.tree
 ), reach as (
 	select least(root.depth, coalesce((select depth from tree_root), root.depth),
 		coalesce((select depth from other_tree) - 1, root.depth)) as depth
@@ -152,21 +153,31 @@ var treeArchitectCloseSQL = `with recursive ` + issueChainSQL(`
 	select a.depth, a.session from architects a, reach where a.depth between 1 and reach.depth
 )
 select exists (select 1 from managing m where m.session = $3 and m.depth = (select min(depth) from managing))
-	and not exists (select 1 from architects a where a.depth = 0 and a.session <> $3)`
+		and not exists (select 1 from architects a where a.depth = 0 and a.session <> $3),
+	exists (select 1 from reported where depth = 0 and tree = key)
+		or exists (select 1 from reported p, own where p.depth = 1 and p.tree is not null and p.tree <> own.tree)`
 
-func nearestTreeArchitect(ctx context.Context, q Queryer, key string, parent *string, session string) (bool, error) {
-	var nearest bool
-	if err := q.QueryRow(ctx, treeArchitectCloseSQL, key, parent, session, SpecWriterArchitectRole, legion.FieldTree).Scan(&nearest); err != nil {
-		return false, fmt.Errorf("read the nearest Legion architect above %s: %w", key, err)
+type treeCloseBounds struct {
+	nearest, parentOutside bool
+}
+
+func readTreeCloseBounds(ctx context.Context, q Queryer, key string, parent *string, session string) (treeCloseBounds, error) {
+	var bounds treeCloseBounds
+	if err := q.QueryRow(ctx, treeCloseBoundsSQL, key, parent, session, SpecWriterArchitectRole, legion.FieldTree).
+		Scan(&bounds.nearest, &bounds.parentOutside); err != nil {
+		return treeCloseBounds{}, fmt.Errorf("read the Legion tree that bounds a reasoned close of %s: %w", key, err)
 	}
-	return nearest, nil
+	return bounds, nil
 }
 
 func authorizeManagingParentClose(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string, reasoned bool) error {
 	refuse := func() error {
-		return Errorf(apicode.CloseCallerForbidden, "closing %s on behalf of its parent requires the current managing parent's proven architect session; "+
-			"a close with a reason also takes the proven architect of the nearest ancestor in the issue's Legion tree that has one, "+
-			"when the issue has no other proven architect and reports no other tree", key)
+		return Errorf(apicode.CloseCallerForbidden, "closing %s on behalf of its parent requires the current managing parent's proven architect session. "+
+			"A close with a reason also takes the proven architect of the nearest issue above %s in its Legion tree that has one, when %s has no other proven architect. "+
+			"Its tree is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. "+
+			"The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor that reports another tree; "+
+			"an ancestor that reports no tree does not stop it. The parent's architect may not cancel an issue that reports itself as a tree root, "+
+			"or one whose tree differs from the tree the parent reports", key, key, key)
 	}
 	if parent == nil || !provesManagingCloseSession(writer, project) {
 		return refuse()
@@ -175,20 +186,20 @@ func authorizeManagingParentClose(ctx context.Context, q Queryer, writer IssueWr
 	if err != nil {
 		return err
 	}
-	if scope.provenParent {
-		return nil
-	}
 	if !reasoned {
+		if scope.provenParent {
+			return nil
+		}
 		return refuse()
 	}
-	nearest, err := nearestTreeArchitect(ctx, q, key, parent, writer.Actor.ID)
+	bounds, err := readTreeCloseBounds(ctx, q, key, parent, writer.Actor.ID)
 	if err != nil {
 		return err
 	}
-	if !nearest {
-		return refuse()
+	if (scope.provenParent && !bounds.parentOutside) || bounds.nearest {
+		return nil
 	}
-	return nil
+	return refuse()
 }
 
 func authorizeRootDisplayStatus(ctx context.Context, q Queryer, writer IssueWriter, step IssueWriteStep, session, status string) error {

@@ -1,6 +1,0 @@
-kind: Changed
-body: |-
-  A child architect's role text now says that the architect above it folds its issue into the issue that carries its work, or asks Dispatch to cancel it, and that the issue closes by verified close when its work is delivered.
-time: 2026-12-31T01:23:18Z
-custom:
-    Issue: SAMI-1

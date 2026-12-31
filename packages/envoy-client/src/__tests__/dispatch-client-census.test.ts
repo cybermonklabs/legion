@@ -13,7 +13,11 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
   deliveryRank: NO_REQUEST_KEY_REASON,
   sendRoute:
     "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
+  closeIssue:
+    "its route declares NoRequestKey and replays a repeat of the body's request_id, so the body carries the key and the header none",
 };
+const BODY_KEYED: readonly string[] = ["closeIssue"] satisfies ClientMethod[];
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const KEYED_PUTS: readonly string[] = [
   "acceptCommentDelivery",
   "reportWorkflowRun",
@@ -27,10 +31,21 @@ test("every DispatchClient method reaches Dispatch through its one request funct
   const unanswered: { readonly name: string; readonly error: string }[] = [];
   try {
     for (const [name, call] of Object.entries(CALLS)) {
-      const requests: { readonly method: string; readonly key: string | null }[] = [];
+      const requests: {
+        readonly method: string;
+        readonly key: string | null;
+        readonly body: unknown;
+      }[] = [];
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
-        requests.push({ method, key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER) });
+        requests.push({
+          method,
+          key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+          body:
+            BODY_KEYED.includes(name) && typeof init?.body === "string"
+              ? JSON.parse(init.body)
+              : undefined,
+        });
         const written =
           method === "POST" || method === "PATCH"
             ? leastAnswerFor(method, new URL(String(url)).pathname)
@@ -54,7 +69,13 @@ test("every DispatchClient method reaches Dispatch through its one request funct
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });
-      for (const { method, key } of requests) {
+      for (const { method, key, body } of requests) {
+        if (BODY_KEYED.includes(name) && method === "POST") {
+          expect({ name, request_id: (body as { request_id?: unknown })?.request_id }).toEqual({
+            name,
+            request_id: expect.stringMatching(REQUEST_ID),
+          });
+        }
         if (
           (method === "PUT" && KEYED_PUTS.includes(name)) ||
           ((method === "POST" || method === "PATCH") && UNKEYED[name as ClientMethod] === undefined)

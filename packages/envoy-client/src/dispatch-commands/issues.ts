@@ -524,6 +524,13 @@ async function endedCloseCommand(
       reason,
     });
   } catch (error) {
+    if (error instanceof DispatchWriteLandedError) throw error;
+    if (error instanceof DispatchWriteUnsettledError) {
+      throw unsettledWithAccount(
+        error,
+        `the close of ${issueKey} may already have taken effect. Read the issue: if it is not closed, run the command again, which sends a new request_id`
+      );
+    }
     throw refusalWithCode(error, `${issueKey} was not closed`);
   }
   let disposition: "verified" | "cancelled" | undefined;

@@ -36,9 +36,15 @@ const refusalCode = /* @__PURE__ */ lazySchema("verifiedCloseRefusalCode", () =>
 /**
  * The body of `POST /api/v2/issues/{key}/close`. One request ID names one request at one
  * expected revision: a repeat of the ID replays its first answer, and a request at a new
- * revision takes a new ID. A `reason` asks to cancel work that was abandoned or superseded. It
- * takes the proven architect of the issue's current managing parent or, when the issue has no
- * other proven architect, of the nearest issue above it in its Legion tree that has one. Dispatch
+ * revision takes a new ID. A `reason` asks to cancel work that was abandoned or superseded, and
+ * needs at least one visible character. It takes the proven architect of the issue's current
+ * managing parent or, when the issue has no other proven architect, of the nearest issue above it
+ * in its Legion tree that has one. The issue's tree is the one the Legion daemon reports for the
+ * issue or, where it reports none, for its nearest ancestor that reports one. The walk stops at
+ * the Legion-labelled root, at an issue that reports itself as its tree's root, and before an
+ * ancestor that reports another tree; an ancestor that reports no tree does not stop it. The
+ * parent's architect may not cancel an issue that reports itself as a tree root, or one whose tree
+ * differs from the tree the parent reports. Dispatch
  * refuses it with `CLOSE_CHILD_OPEN` while a child is open and closes the issue as verified when
  * nothing blocks. Otherwise it records a cancelled close with the request ID and the reason,
  * never a pass, and keeps the check results.

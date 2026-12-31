@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -34,7 +33,7 @@ func IssueWriterOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *
 }
 
 func issueCloseWriterOf(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (IssueWriter, error) {
-	if caller.Human || CredentialProvesSession(caller.Actor) {
+	if !closesAsItsPerson(caller.Human, caller.Actor) {
 		return IssueWriterOf(ctx, q, caller, nil)
 	}
 	person, err := ActingPersonOf(ctx, q, caller.Actor, step.Decoded.SessionSent())
@@ -45,41 +44,23 @@ func issueCloseWriterOf(ctx context.Context, q Queryer, caller RuleCaller, step 
 }
 
 func (s *Server) judgeIssueClose(ctx context.Context, q Queryer, caller RuleCaller, step RuleStep) (*RuleAtCall, error) {
-	input := step.Decoded.Body.(IssueCloseInput)
 	key := step.Path.PathValue("key")
-	var project string
-	var parent *string
-	if err := q.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
-		return nil, Errorf(apicode.IssueNotFound, "issue not found")
-	} else if err != nil {
-		return nil, err
-	}
-	if err := closeInputProblem(input); err != nil {
-		return nil, err
-	}
 	writer, err := issueCloseWriterOf(ctx, q, caller, step)
 	if err != nil {
 		return nil, err
 	}
-	request := newIssueCloseRequest(ctx, input, writer, project)
-	held, found, err := request.readHeld(ctx, q, key)
+	request, err := admitIssueClose(ctx, q, key, step.Decoded.Body.(IssueCloseInput), writer)
 	if err != nil {
 		return nil, err
 	}
-	if err := request.authorize(ctx, q, writer, key, project, parent, held, found); err != nil {
-		return nil, err
-	}
-	if found {
-		if err := request.refuseChangedRequest(held); err != nil {
-			return nil, err
-		}
+	if request.Record != nil {
 		return RuleAtCallOf(apicode.CloseRequestReused, "a repeated request_id answers the record of its first close, which the call returns"), nil
 	}
 	before, err := s.LoadIssue(ctx, q, key)
 	if err != nil {
 		return nil, err
 	}
-	if before.Status == "done" && (request.reason == "" || request.Expected == int64(before.LastSeq)) {
+	if request.alreadyClosed(before) {
 		return nil, nil
 	}
 	if request.Expected != int64(before.LastSeq) {

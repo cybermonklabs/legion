@@ -1147,6 +1147,31 @@ describe("dispatchToolSpecs", () => {
     ).toBe(true);
   });
 
+  test("dispatch_issue_update ends work only with a reason that shows a character, and only alone", () => {
+    const schema = schemaFor("dispatch_issue_update");
+    const ended = {
+      issue: "DSP-1",
+      status: "done",
+      ended: true,
+      reason: "The work was superseded.",
+      expected_sequence: 4,
+    };
+    expect(schema.safeParse(ended).success).toBe(true);
+    for (const reason of ["\u200b", "\u00ad\u2060", "\u0007\u001b", "\u200b \u00ad"]) {
+      const refused = schema.safeParse({ ...ended, reason });
+      expect(refused.success, JSON.stringify(reason)).toBe(false);
+      expect(
+        refused.error?.issues.map((issue) => issue.message),
+        JSON.stringify(reason)
+      ).toEqual([expect.stringContaining("an ended close's reason needs a visible character")]);
+    }
+    const withOption = schema.safeParse({ ...ended, include_children: true });
+    expect(withOption.success).toBe(false);
+    expect(withOption.error?.issues.map((issue) => issue.message)).toEqual([
+      expect.stringContaining("ended goes with status done, reason and expected_sequence alone"),
+    ]);
+  });
+
   // If this test fails because it is brittle, delete it.
   test("dispatch_issue_update takes labels_add, which adds labels, and never with labels", () => {
     const schema = schemaFor("dispatch_issue_update");

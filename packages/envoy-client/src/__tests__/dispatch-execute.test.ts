@@ -6672,6 +6672,23 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("an ended close with no definitive reply tells the caller to read the issue before a new close", async () => {
+    const server = closeServer(() => {
+      throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
+    });
+    const refused = await endedCall(server.fetchImpl).then(
+      () => "",
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    expect(refused).toContain(
+      "the close of ACME-175 may already have taken effect. Read the issue: if it is not closed, run the command again"
+    );
+    expect(refused).not.toContain("was not closed");
+    expect(
+      new Set(server.requests.map(({ method, pathname }) => `${method} ${pathname}`))
+    ).toEqual(new Set(["POST /api/v2/issues/ACME-175/close"]));
+  });
+
   test("ended is refused before any request with folded_into, another field, or without status done, a reason or an expected sequence", async () => {
     for (const [change, refusal] of [
       [
@@ -6684,6 +6701,11 @@ describe("executeDispatchTool", () => {
         /ended goes with status done, reason and expected_sequence alone/,
       ],
       [{ reason: undefined }, /status done requires a nonblank reason/],
+      [{ reason: "\u200b\u00ad\u2060" }, /an ended close's reason needs a visible character/],
+      [
+        { include_children: true },
+        /ended goes with status done, reason and expected_sequence alone/,
+      ],
       [{ expected_sequence: undefined }, /A fold or an ended close requires --expected-sequence/],
     ] as const) {
       const server = closeServer(() => {
@@ -21336,6 +21358,69 @@ describe("executeDispatchTool", () => {
         "- #1 issue.created · session s1 (Legion implementer · INFRA-1160) · 2026-09-09T00:01:00Z · status triage · forced past DSP-7, DSP-9",
       ].join("\n")
     );
+  });
+
+  test("names a cancelled close and its reason, and a fold's carrier, on the issue.closed line", async () => {
+    const closed = (seq: number, close: Record<string, unknown>) => ({
+      seq,
+      type: "issue.closed",
+      issue_key: "DSP-42",
+      actor: { kind: "session", id: "s1" },
+      created_at: `2026-09-09T00:0${seq}:00Z`,
+      payload: {
+        key: "DSP-42",
+        status: "done",
+        close: { actor: { kind: "session", id: "s1" }, ...close },
+      },
+    });
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42") {
+        return response({
+          key: "DSP-42",
+          title: "Dispatch issue",
+          status: "done",
+          route: null,
+          open_asks: [],
+          children: [],
+          last_seq: 3,
+        });
+      }
+      if (target.pathname === "/api/v1/issues/DSP-42/events") {
+        return response([
+          closed(1, {
+            disposition: "cancelled",
+            request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e93",
+            reason: "The work was superseded.",
+          }),
+          closed(2, {
+            disposition: "cancelled",
+            request_id: null,
+            folded_into: "DSP-7",
+            reason: "DSP-7 carries the work.",
+          }),
+          closed(3, { disposition: "verified", request_id: "3f9d1c52-8a4e-4b7a-9f0e-2d6c1b5a7e94" }),
+        ]);
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const result = await executeDispatchTool({
+      tool: "dispatch_read",
+      args: { ref: "dispatch://DSP-42/log" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    const lines = result.text.split("\n").filter((line) => line.startsWith("- #"));
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toEndWith(" · status done · closed as cancelled: The work was superseded.");
+    expect(lines[1]).toEndWith(" · status done · folded into dispatch://DSP-7");
+    expect(lines[2]).toEndWith(" · status done");
   });
 
   test("tells a forced create whose near-copy check did not answer from an unforced one", async () => {

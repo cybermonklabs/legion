@@ -5,11 +5,13 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type AdmittedIssueCloseKey struct{}
@@ -30,37 +32,34 @@ func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key s
 		s.WriteHandlerError(w, r, err)
 		return nil
 	}
-	var project string
-	var parent *string
-	if err := pool.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
-		WriteError(w, r, apicode.IssueNotFound, "issue not found")
-		return nil
-	} else if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil
-	}
-	if err := closeInputProblem(input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil
-	}
-	request := newIssueCloseRequest(ctx, input, writer, project)
-	held, found, err := request.readHeld(ctx, pool, key)
+	request, err := admitIssueClose(ctx, pool, key, input, writer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return nil
 	}
-	if err := request.authorize(ctx, pool, writer, key, project, parent, held, found); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil
-	}
-	if found {
-		if err := request.refuseChangedRequest(held); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return nil
-		}
-		request.Record = &held
-	}
 	return request
+}
+
+func admitIssueClose(ctx context.Context, q Queryer, key string, input IssueCloseInput, writer IssueWriter) (*issueCloseRequest, error) {
+	var project string
+	var parent *string
+	if err := q.QueryRow(ctx, `select project_key, parent_key from issues where key = $1`, key).Scan(&project, &parent); errors.Is(err, pgx.ErrNoRows) {
+		return nil, Errorf(apicode.IssueNotFound, "issue not found")
+	} else if err != nil {
+		return nil, err
+	}
+	if err := closeInputProblem(input); err != nil {
+		return nil, err
+	}
+	request := newIssueCloseRequest(ctx, input, writer, project)
+	if _, err := request.admit(ctx, q, writer, key, project, parent); err != nil {
+		return nil, err
+	}
+	return request, nil
+}
+
+func closesAsItsPerson(human bool, caller model.Actor) bool {
+	return !human && !CredentialProvesSession(caller)
 }
 
 func closeInputProblem(input IssueCloseInput) error {
@@ -70,8 +69,9 @@ func closeInputProblem(input IssueCloseInput) error {
 	if input.ExpectedRevision == nil || *input.ExpectedRevision < 0 {
 		return InputErrorf("expected_revision", apicode.CloseInput, "expected_revision is required: the issue's revision (its last_seq) the caller read, zero or more")
 	}
-	if input.Reason != nil && (strings.TrimSpace(*input.Reason) == "" || strings.ContainsRune(*input.Reason, 0)) {
-		return InputErrorf("reason", apicode.CloseInput, "reason must contain text without a NUL character")
+	if input.Reason != nil && (!visibleText(*input.Reason) || strings.ContainsRune(*input.Reason, 0)) {
+		return InputErrorf("reason", apicode.CloseInput, "reason must hold at least one visible character, a letter, digit, punctuation mark or symbol, "+
+			"and no NUL character: a reason of spaces, zero-width or control characters alone shows nothing to the person who reads the close")
 	}
 	return nil
 }
@@ -97,4 +97,8 @@ func IssueCloserRefuses(caller RuleCaller, key string, input IssueCloseInput) bo
 	person := caller.Credential.IsPerson()
 	return !person && !CredentialProvesSession(caller.Actor) ||
 		!issueCloserAdmits(person, caller.Writing(caller.Actor.Recorded()), LegionProjectOf(key), input.Reason)
+}
+
+func visibleText(text string) bool {
+	return strings.IndexFunc(text, func(r rune) bool { return unicode.In(r, unicode.L, unicode.N, unicode.P, unicode.S) }) >= 0
 }

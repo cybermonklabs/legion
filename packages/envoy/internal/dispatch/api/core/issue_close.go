@@ -166,6 +166,28 @@ func (c *issueCloseRequest) needsManagingParent() bool {
 	return c != nil && c.parentOnly
 }
 
+func (c *issueCloseRequest) admit(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string) (bool, error) {
+	held, found, err := c.readHeld(ctx, q, key)
+	if err != nil {
+		return false, err
+	}
+	if err := c.authorize(ctx, q, writer, key, project, parent, held, found); err != nil {
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	if err := c.refuseChangedRequest(held); err != nil {
+		return false, err
+	}
+	c.Record = &held
+	return true, nil
+}
+
+func (c *issueCloseRequest) alreadyClosed(before model.Issue) bool {
+	return before.Status == "done" && (c.reason == "" || c.Expected == int64(before.LastSeq))
+}
+
 func (c *issueCloseRequest) authorize(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string, held IssueCloseRecord, found bool) error {
 	if !c.parentOnly || found && held.Actor == c.actor && provesManagingCloseSession(writer, project) {
 		return nil
@@ -186,24 +208,13 @@ func (c *issueCloseRequest) mark(actor model.Actor) *model.IssueCloseMark {
 func (s *Server) judgeVerifiedClose(ctx context.Context, tx pgx.Tx, before model.Issue, c *issueCloseRequest,
 	read *verifiedCloseCheckRead, writer IssueWriter,
 ) (bool, error) {
-	held, found, err := c.readHeld(ctx, tx, before.Key)
-	if err != nil {
-		return false, err
-	}
-	if err := c.authorize(ctx, tx, writer, before.Key, before.Project, before.Parent, held, found); err != nil {
-		return false, err
-	}
-	if found {
-		if err := c.refuseChangedRequest(held); err != nil {
-			return false, err
-		}
-		c.Record = &held
-		return true, nil
+	if found, err := c.admit(ctx, tx, writer, before.Key, before.Project, before.Parent); err != nil || found {
+		return found, err
 	}
 	record := IssueCloseRecord{Issue: before.Key, RequestID: c.requestID, ExpectedRevision: c.Expected, Actor: c.actor,
 		Revision: int64(before.LastSeq), requestReason: c.reason}
 	switch {
-	case before.Status == "done" && (c.reason == "" || c.Expected == record.Revision):
+	case c.alreadyClosed(before):
 		record.Outcome = closeOutcomeAlreadyClosed
 	case c.Expected != record.Revision:
 		record.refuse(apicode.CloseRevisionStale, closeRevisionStaleReason(before, c.Expected))

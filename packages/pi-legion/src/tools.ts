@@ -873,6 +873,9 @@ export function createLegionTool(deps: {
         "To request verified close for a child you own, use `close_root`.\n" +
         "  - If the child's work was abandoned or superseded, close it as ended. " +
         "Use the proven session of the architect of its current parent, or of the nearest issue above it in its tree that has a proven architect when the child has no other proven architect. " +
+        "The child's tree is the one the daemon reports for it or, where it reports none, for its nearest ancestor that reports one. " +
+        "The walk stops at the Legion-labelled root, at an issue that reports itself as its tree's root, and before an ancestor that reports another tree. " +
+        "The parent's architect may not end a child that reports itself as a tree root, or one whose tree differs from the parent's. " +
         "Read the child's `last_seq` with `dispatch api --path /api/v1/issues/<child>`, then run " +
         "`dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>`. " +
         "Say in the reason why the work was abandoned or superseded. The CLI sends one reasoned close request to Dispatch. " +
@@ -886,7 +889,7 @@ export function createLegionTool(deps: {
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
         "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
-        "Dispatch counts a cancelled blocker as met, so before an ended close move or remove the link of each issue that waits on the child: " +
+        "Dispatch counts a cancelled blocker as met, but the daemon keeps an issue that waits on it waiting, so before an ended close move or remove the link of each issue that waits on the child: " +
         "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
         "Have the worker push any work the carrier needs before you message the child's architect.\n" +

@@ -197,7 +197,7 @@ func (s *Server) gateProjectController(route ApiRoute, next http.HandlerFunc) ht
 }
 
 func (s *Server) issueCloseWriter(r *http.Request, caller model.Actor, human bool) (IssueWriter, error) {
-	if human || CredentialProvesSession(caller) {
+	if !closesAsItsPerson(human, caller) {
 		return s.RequestWriter(r, nil)
 	}
 	person, err := s.actingPersonFrom(r, caller)

@@ -189,6 +189,31 @@ func CheckGoingOneOf(action string, arguments goingtools.Arguments) string {
 	return fmt.Sprintf("name exactly one of %s; this call names %d", strings.Join(set, " and "), named)
 }
 
+var endedCloseArguments = []string{"issue", "ended", "status", "reason", "expected_sequence"}
+
+// CheckGoingEndedClose is the dispatch command's refusal of an ended close whose arguments it does
+// not send, or "" where the call keeps the command's rule.
+func CheckGoingEndedClose(action string, arguments goingtools.Arguments) string {
+	if action != "dispatch_issue_update" || !arguments.Picks("ended", goingtools.GuardTrue{}) {
+		return ""
+	}
+	_, sequenced := arguments["expected_sequence"]
+	alone := true
+	for name := range arguments {
+		alone = alone && slices.Contains(endedCloseArguments, name)
+	}
+	_, reasoned := arguments["reason"]
+	switch {
+	case arguments.Text("status") != "done" || !reasoned || !sequenced || !alone:
+		return "ended goes with status done, reason and expected_sequence alone, and without folded_into: an ended close sends one close request " +
+			"to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own."
+	case !visibleText(arguments.Text("reason")):
+		return "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: " +
+			"Dispatch records it on the cancelled close for the person who reads why the work ended."
+	}
+	return ""
+}
+
 func ChooseGoingRoute(entry GoingAction, arguments goingtools.Arguments, session string) (GoingRoute, string, bool) {
 	for _, route := range entry.Routes {
 		if route.WhenArgument != "" && !arguments.Picks(route.WhenArgument, route.WhenValue) {

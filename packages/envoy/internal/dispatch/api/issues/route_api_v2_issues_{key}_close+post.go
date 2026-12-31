@@ -17,10 +17,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
-			"A nonblank reason asks to cancel unfinished work. It takes the proven architect session of the current managing parent or, when the issue " +
-			"has no other proven architect, of the nearest issue above it in its Legion tree that has one. That walk stops at the Legion-labelled root, " +
-			"at an issue that the daemon reports as its own tree's root, and before an issue that reports a tree other than the issue's own. An unauthorized caller " +
-			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
+			"A reason asks to cancel unfinished work. It takes the proven architect session of the current managing parent or, when the issue " +
+			"has no other proven architect, of the nearest issue above it in its Legion tree that has one. The issue's tree is the one the Legion daemon " +
+			"reports for the issue or, where it reports none, for its nearest ancestor that reports one. The walk stops at the Legion-labelled root, " +
+			"at an issue that reports itself as its tree's root, and before an ancestor that reports another tree; an ancestor that reports no tree " +
+			"does not stop it. The parent's architect may not cancel an issue that reports itself as a tree root, or one whose tree differs from the tree " +
+			"the parent reports. An unauthorized caller gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, a missing or negative revision, or a reason " +
+			"with no visible character (a letter, digit, punctuation mark or symbol) gives 400 CLOSE_INPUT. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and to a personal token its reason names only what that token may read. Changing the actor, revision, or reason " +
 			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
