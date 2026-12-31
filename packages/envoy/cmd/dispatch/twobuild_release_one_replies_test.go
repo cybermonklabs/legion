@@ -20,10 +20,7 @@ import (
 // all the same, as a mention: below a New thread of release 1, to a session or to a role, and below an
 // old message, before the agent's first answer and after it. A reply that names nobody goes in the
 // thread's newest mode. One that names another agent goes to both, in the mode its writer chose. The
-// base holds the publisher, beside release 1 and then alone, after a rollback. A reply that names the
-// thread's agent itself, one below a post that was sent to nobody, one below a comment that only names
-// an agent, an agent's own and one of release 1 with an empty list keep the mentions they were written
-// with.
+// base holds the publisher, beside release 1.
 //
 // Production change that fails it: no name_recipient_of_older_reply on events, and an agent that has
 // not answered yet gets nothing; one that acts only where the reply names nobody, and a reply that
@@ -34,19 +31,54 @@ func TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce(t *testing.T) {
 	roll := newReleaseOneRoll(t, true)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	head := roll.startHead(t)
-	issue := roll.makeIssue(t, base, "RPR")
-	threads := releaseOneAgentThreads(t, roll, base, head, issue)
-	roll.markPhase(t, "the threads")
-	beside := requireReleaseOneRepliesReachTheirAgents(t, roll, base, issue, releaseOneBaseSender, "beside release 1", threads)
-	requireReleaseOneReplyRecipients(t, roll, base, head, issue, threads[0], threads[1])
-	roll.markPhase(t, "the replies beside release 1")
-	stop(t, head)
-	alone := requireReleaseOneRepliesReachTheirAgents(t, roll, base, issue, releaseOneBaseSender, "after the rollback", threads)
-	requireReleaseOneRepliesSentOnce(t, roll, append(beside, alone...))
+	base, _, issue, threads := startReleaseOneReplies(t, roll, "RPR")
+	replies := requireReleaseOneRepliesReachTheirAgents(t, roll, base, issue, releaseOneBaseSender, "beside release 1", threads)
+	roll.markPhase(t, "the replies")
+	requireReleaseOneRepliesSentOnce(t, roll, replies)
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// TestAPersonsReplyAfterARollbackReachesItsThreadsAgentOnce: the base alone, after a rollback, takes
+// the same replies the same way below the threads that release 1 left.
+//
+// Production change that fails it: a recipient that a process of release 1 adds, and not the database.
+func TestAPersonsReplyAfterARollbackReachesItsThreadsAgentOnce(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	dispatchSlots.reserve(t, 2)
+	base, head, issue, threads := startReleaseOneReplies(t, roll, "RAR")
+	stop(t, head)
+	replies := requireReleaseOneRepliesReachTheirAgents(t, roll, base, issue, releaseOneBaseSender, "after the rollback", threads)
+	roll.markPhase(t, "the replies")
+	requireReleaseOneRepliesSentOnce(t, roll, replies)
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// TestAPersonsReplyGoesToTheSameAgentsOnTheBaseAndOnReleaseOne: a reply that names the thread's agent
+// itself, one below a post that was sent to nobody, one below a comment that only names an agent, an
+// agent's own and one of release 1 with an empty list keep the mentions they were written with.
+//
+// Production change that fails it: a trigger that acts below any comment with a mention, or on any
+// writer's reply, and an agent that nobody wrote to gets the reply.
+func TestAPersonsReplyGoesToTheSameAgentsOnTheBaseAndOnReleaseOne(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	dispatchSlots.reserve(t, 2)
+	base, head, issue, threads := startReleaseOneReplies(t, roll, "RGW")
+	requireReleaseOneReplyRecipients(t, roll, base, head, issue, threads[0], threads[1])
+}
+
+func startReleaseOneReplies(t *testing.T, roll *releaseOneRoll, project string) (base, head *dispatchProcess, issue string, threads []releaseOneAgentThread) {
+	t.Helper()
+	base = roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
+	head = roll.startHead(t)
+	issue = roll.makeIssue(t, base, project)
+	threads = releaseOneAgentThreads(t, roll, base, head, issue)
+	roll.markPhase(t, "the threads")
+	return base, head, issue, threads
 }
 
 // TestReleaseOneSendsAPersonsReplyOfTheBaseOnce: the base stores the same replies while release 1
