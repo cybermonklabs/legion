@@ -1419,11 +1419,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only the first restriction has no such bound: if its notice is lost while each check fails, no earlier answer says that anything is restricted, and the view waits for the next check that gets an answer.
   A view that has ended asks nothing more, so however it ends, it first keeps back its frames that still wait for the socket's writer, and the page's next view gives the new answer.
 
-- The merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/merge_bot_sight.go`).
+- Four of the merge bot's pages judge each pull request by `core.PullRequestSights` and by the rank that the merge bot recorded for it (`internal/dispatch/api/merge_bot_sight.go`); the fifth, `tree-checks`, holds numbers and heads alone.
   A hidden one keeps its number, head, reason and state, and loses its issue key, its checks and its tests.
-  What the merge bot records once for a whole batch, such as the tests that ran again or a run's failed tests, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
+  What the merge bot records once for a whole batch, such as the tests that ran again, tells of each of its pull requests, so it goes where the batch holds a hidden one, also beside a visible one.
+  A departure keeps its words where they speak of the departed one alone: its own failure, its conflict, or the layer below it.
   An entry with number 0 is a pull request that GitHub did not name: it counts as hidden for a reader who does not see every project.
-  The merge window's line on a pull request that was not ready can name any other one and its issue, so such a reader never gets it.
+  What the merge bot writes on a pull request that was not ready can name any other one and its issue, so such a reader gets no word of it.
+  `shadow` gives such a reader no test at all: a landing in front of a group shortens its batch in the later queue reads, and the reads are deleted after 30 days, so no record proves which pull requests a run tested.
   A withheld refusal is a fixed sentence and not empty: `merge-bot-check` reports a refusal without a kind by its words.
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).

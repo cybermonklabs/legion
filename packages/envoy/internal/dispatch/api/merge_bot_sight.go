@@ -82,17 +82,6 @@ func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot
 	return mergeBotSight{viewer: viewer, hidden: hidden}
 }
 
-func (s mergeBotSight) hidesInBatch(number int) bool {
-	return s.hidden[number] || number <= 0 && s.missesProject
-}
-
-func (s mergeBotSight) hidesTests(named []int, batch []mergeBotShadowMemberV2) bool {
-	if len(batch) == 0 {
-		return s.missesProject
-	}
-	return slices.ContainsFunc(named, s.hidesInBatch) || slices.ContainsFunc(batch, func(member mergeBotShadowMemberV2) bool { return s.hidesInBatch(member.Number) })
-}
-
 func (s mergeBotSight) hidesBranch(branch string) bool {
 	return s.missesProject && !conflicts.IsStagingRef(branch)
 }
@@ -105,7 +94,9 @@ func (s mergeBotSight) refusal(merge mergebot.MergeAction) string {
 }
 
 func (s mergeBotSight) blankStaging(staging *mergeBotStagingV2) {
-	batchHidden := slices.ContainsFunc(staging.Members, func(member mergeBotMemberV2) bool { return s.hidesInBatch(member.Number) })
+	batchHidden := slices.ContainsFunc(staging.Members, func(member mergeBotMemberV2) bool {
+		return s.hidden[member.Number] || member.Number <= 0 && s.missesProject
+	})
 	if batchHidden {
 		staging.Retried = []string{}
 		for _, push := range staging.Pushes {
