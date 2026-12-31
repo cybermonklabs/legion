@@ -70,6 +70,7 @@ type bootConfig struct {
 	HTTPDrain                     time.Duration
 	ShutdownProbe                 time.Duration
 	BootProbe                     time.Duration
+	StopGrace                     time.Duration
 	SearchFillReleaseTimeout      time.Duration
 	RateReadingBeforeReset        time.Duration
 	GitHubRatePublishPeriod       time.Duration
