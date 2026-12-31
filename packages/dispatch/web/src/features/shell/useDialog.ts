@@ -21,7 +21,14 @@ import {
 } from "../../components/focus-place";
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { PanelShown } from "./KeptPanel";
-import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import {
+  DIALOG_SCOPE,
+  type KeyBinding,
+  LIST_TRIGGER,
+  takesText,
+  useKeymap,
+  useKeymapScope,
+} from "./keymap";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -38,7 +45,7 @@ function isTextField(element: HTMLElement): boolean {
 }
 
 function takesLetters(element: HTMLElement): boolean {
-  return isTextField(element) || element.matches('[aria-haspopup="listbox"]');
+  return isTextField(element) || element.matches(LIST_TRIGGER);
 }
 
 export function dialogOpen(): boolean {
