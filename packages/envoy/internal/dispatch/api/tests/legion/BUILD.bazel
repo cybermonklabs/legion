@@ -100,6 +100,7 @@ go_test(
         "workflow_prepared_placement_test.go",
         "workflow_prepared_pull_commit_evidence_test.go",
         "workflow_prepared_pull_test.go",
+        "workflow_production_check_after_close_test.go",
         "workflow_production_delivery_test.go",
         "workflow_report_authority_race_test.go",
         "workflow_report_refusal_replay_test.go",
