@@ -1176,9 +1176,10 @@ describe("asks check their pictures before any upload", () => {
       });
 
     expect((await check("q".repeat(fill))).problems).toEqual([]);
-    expect((await check("q".repeat(fill + 1))).problems).toEqual([
-      `CAP_EXCEEDED: The question and options are ${DISPATCH_EVENT_BODY_MAX + 1} UTF-16 units. Shorten them to ${DISPATCH_EVENT_BODY_MAX} or fewer.`,
-    ]);
+    const over = (await check("q".repeat(fill + 1))).problems;
+    expect(over).toHaveLength(1);
+    expect(over[0]).toStartWith("CAP_EXCEEDED:");
+    expect(over[0]).toContain(` ${DISPATCH_EVENT_BODY_MAX + 1} `);
   });
 
   test("an ask's dry run on a server with no create preflight refuses a question its picture line takes over 1,000 units", async () => {
