@@ -190,7 +190,7 @@ func Start(t testing.TB, options Options) *Store {
 			return fmt.Sprint(ready), ready
 		})
 		t.Logf("took the prebuilt store that %s restored when it started", servers[0].Name)
-	} else if options.KeepSchema && (options.prebuilt || replicated && liveMigrated.Load()) {
+	} else if options.KeepSchema && (options.prebuilt || replicated && liveMigrated.Swap(false)) {
 		if err := emptyStore(ctx, admin, servers); err != nil {
 			t.Fatal(err)
 		}
@@ -224,8 +224,10 @@ var prebuiltLeased atomic.Bool
 // liveMigrated holds whether, since this process last reset a store, a Start reset the two replicas
 // and its first migration applied Options.Migrations migrations while each replica ran: MigrateSchema
 // checks the count, each replica's ledger and each replica's uptime before and after the migration,
-// and fails the case when one differs. A later Start of the two replicas with KeepSchema then keeps
-// that schema, emptied of rows, rather than reset it.
+// and fails the case when one differs. The next Start of the two replicas with KeepSchema then keeps
+// that schema, emptied of rows, rather than reset it, and clears liveMigrated, so a second such Start
+// resets. A stop or a kill of a replica clears it too, so no Start keeps a pair one of whose replicas
+// was stopped or killed after the migration.
 var liveMigrated atomic.Bool
 
 func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, error) {
@@ -499,6 +501,7 @@ func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	if s.down[name] {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
+	liveMigrated.Store(false)
 	serviceReplicaRequest(t, name, "kill", signal)
 	s.down[name] = true
 }

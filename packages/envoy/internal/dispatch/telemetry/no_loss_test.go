@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,8 +74,9 @@ const (
 	// liveMigration resets the store and applies every migration to the two live replicas.
 	liveMigration storeFixture = iota
 	// keptLiveMigration keeps, with every row but the migration ledger removed, the two replicas
-	// an earlier case of this process migrated live; when no earlier case did, it migrates the two
-	// live replicas itself, as liveMigration does.
+	// an earlier case of this process migrated live, when no other case kept them and no replica was
+	// stopped or killed since; otherwise it migrates the two live replicas itself, as liveMigration
+	// does.
 	keptLiveMigration
 )
 
@@ -115,26 +117,53 @@ func twoReplicaStore(t *testing.T, fixture storeFixture) *telemetrytest.Store {
 	return store
 }
 
-// eventsTables is the number of tables of events, but the migration ledger, that the migrations
-// make. A migration that adds or drops a table changes it.
-const eventsTables = 43
+// tableStatement matches a statement of a migration that makes or drops a table of events, at the
+// start of a line, so not in a comment.
+var tableStatement = regexp.MustCompile(`(?im)^\s*(CREATE|DROP)\s+TABLE\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?events\.([A-Za-z0-9_]+)`)
+
+// migratedTables is the sorted names of the tables of events, but the migration ledger, that the
+// migrations make: each table a CREATE TABLE names, unless a later DROP TABLE drops it.
+func migratedTables(t *testing.T) []string {
+	t.Helper()
+	migrations, err := telemetry.EmbeddedSchema()
+	if err != nil {
+		t.Fatalf("load the schema's migrations: %v", err)
+	}
+	made := map[string]bool{}
+	for _, migration := range migrations {
+		for _, statement := range tableStatement.FindAllStringSubmatch(migration.SQL, -1) {
+			made[statement[2]] = strings.EqualFold(statement[1], "CREATE")
+		}
+	}
+	var tables []string
+	for _, table := range slices.Sorted(maps.Keys(made)) {
+		if made[table] && table != "legion_schema_versions" {
+			tables = append(tables, table)
+		}
+	}
+	if !slices.Contains(tables, "bus") {
+		t.Fatalf("control: the migrations make no events.bus as read here, so which tables of events they make is unknown: %v", tables)
+	}
+	return tables
+}
 
 // requireCleanStart fails the case unless each replica, read on its own before the reader starts,
-// holds no control database, eventsTables tables of events but the migration ledger, the same names
-// as the other replica, and no row in them other than empty snapshots a refresh writes of an empty
-// store: each one row, not deleted, of snapshot_rows 1 whose every other column but snapshot_at and
-// snapshot_id is empty, zero or NULL, as the refresh's header row writes it, and the only such row of
-// its snapshot (snapshot_at, snapshot_id). A case that keeps the pair empties it table by table on
-// each server, so a row that emptying missed is counted on the replica that holds it, once, with
-// nothing that waits for it to go. A deleted row that no merge has removed yet counts as a row.
+// holds no control database, exactly the tables of events but the migration ledger that the
+// migrations make (migratedTables), and no row in them other than empty snapshots a refresh writes
+// of an empty store: each one row, not deleted, of snapshot_rows 1 whose every other column but
+// snapshot_at and snapshot_id is empty, zero or NULL, as the refresh's header row writes it, and the
+// only such row of its snapshot (snapshot_at, snapshot_id). A case that keeps the pair empties it
+// table by table on each server, so a row that emptying missed is counted on the replica that holds
+// it, once, with nothing that waits for it to go. A deleted row that no merge has removed yet counts
+// as a row.
 func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
+	want := migratedTables(t)
 	const listed = "WITH (SELECT groupArray(extract(create_table_query, 'APPEND TO events[.]([A-Za-z0-9_]+)')) FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY')) AS refreshed " +
 		"SELECT name, has(refreshed, name) AND name IN (SELECT table FROM system.columns WHERE database = 'events' AND name = 'snapshot_rows') FROM system.tables " +
 		"WHERE database = 'events' AND engine NOT IN ('View', 'MaterializedView') AND name != 'legion_schema_versions' ORDER BY name"
 	const header = "SELECT name FROM system.columns WHERE database = 'events' AND table = '%s' AND name NOT IN ('snapshot_at', 'snapshot_id', 'snapshot_rows') AND default_kind NOT IN ('ALIAS', 'EPHEMERAL') ORDER BY position"
 	const physical = " SETTINGS apply_deleted_mask = 0, optimize_use_projections = 0"
-	var first []string
 	for _, server := range store.Servers() {
 		if control := store.QueryOn(t, server, telemetrytest.Admin, "SELECT count() FROM system.databases WHERE name = 'control'"); control != "0" {
 			t.Fatalf("%s starts with a control database (%s), which an earlier case of this process left", server, control)
@@ -160,14 +189,9 @@ func requireCleanStart(t *testing.T, store *telemetrytest.Store) {
 			tables = append(tables, table)
 			counts = append(counts, "SELECT '"+table+"', "+rows+" FROM events.`"+table+"`"+physical)
 		}
-		if !slices.Contains(tables, "bus") || len(tables) != eventsTables {
-			t.Fatalf("control: %s lists %d tables of events but the migration ledger, want %d with events.bus, so the rows it holds are unknown: %v", server, len(tables), eventsTables, tables)
-		}
 		slices.Sort(tables)
-		if first == nil {
-			first = tables
-		} else if !slices.Equal(tables, first) {
-			t.Fatalf("control: %s lists the tables of events as %v, unlike the first replica's %v", server, tables, first)
+		if !slices.Equal(tables, want) {
+			t.Fatalf("control: %s lists the tables of events but the migration ledger as %v, but the migrations make %v, so the rows it holds are unknown", server, tables, want)
 		}
 		var read, held []string
 		for line := range strings.Lines(store.QueryOn(t, server, telemetrytest.Admin, strings.Join(counts, " UNION ALL "))) {

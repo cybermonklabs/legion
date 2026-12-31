@@ -135,7 +135,6 @@ The `state_before_*` targets apply only the migrations older than their cutoff, 
 Each service that restores a state sets `TELEMETRY_CLICKHOUSE_STATE` so the first `telemetrytest.Start` keeps the restored store and `Migrate` skips migrations already applied.
 A later `Start` in the same binary, for example under `-test.count` or in a second top-level test, clears the store, and the test applies the migrations that it needs again, unless it sets `KeepSchema`, or its service also names the state in `TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE` (with the state in the service's `data`).
 Then a later `Start` on one server clears the store and restores the same backup and startup file (`telemetrytest.RestoreStore`), so each test of the target starts from the store the first one got; `clickhouse_volume_timeline` and `clickhouse_volume_timeline_held` do this.
-A store on two replicas is always cleared and migrated again.
 The two tests of the later migrations fail at a later `Start` instead, because they need the prepared store: repeat them with `--runs_per_test`.
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
@@ -144,7 +143,7 @@ After eight seconds the launcher tells the readers to stop and gives them one se
 The server starts even if a reader fails or the launcher cannot write the warning.
 The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.
-The two replicas start empty too; a later `Start` that sets `KeepSchema` keeps their schema only when an earlier test of the same binary reset both replicas and its first migration then applied as many migrations as `Options.Migrations` gives, each replica's ledger held exactly those versions, and each replica's uptime, read before and after the migration, showed no start again; `MigrateSchema` fails the test when one of those checks fails.
+The two replicas start empty too; a later `Start` that sets `KeepSchema` keeps their schema only when an earlier test of the same binary reset both replicas and its first migration then applied as many migrations as `Options.Migrations` gives, each replica's ledger held exactly those versions, and each replica's uptime, read before and after the migration, showed no start again, and `MigrateSchema` fails the test when one of those checks fails; a second such `Start`, or one after a store was reset or a replica stopped or killed, clears both replicas, and the test migrates them again.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
 Four tests apply all of them on purpose.
 `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView` each ask what the newest public views show of a row stored earlier.
