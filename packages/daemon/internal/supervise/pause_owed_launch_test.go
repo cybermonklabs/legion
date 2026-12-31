@@ -35,7 +35,7 @@ func (o *owedLaunches) stands(_ context.Context, _ int64) error {
 	return refuse
 }
 
-func (o *owedLaunches) record(ctx context.Context, _ Claim, pause int64, write func(context.Context) error) error {
+func (o *owedLaunches) record(ctx context.Context, _ Claim, pause int64, _ bool, write func(context.Context) error) error {
 	o.mu.Lock()
 	refuse := o.refuse
 	o.mu.Unlock()
@@ -182,11 +182,11 @@ func TestAPausesEndThatCutAStartShortAndFailedEndsTheStartAgainAtTheProbe(t *tes
 				}
 				return owed.stands(ctx, p)
 			}
-			h.deps.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, write func(context.Context) error) error {
+			h.deps.PauseLaunchOwed = func(ctx context.Context, c Claim, p int64, stopped bool, write func(context.Context) error) error {
 				if !tc.readFails && faulted() {
 					return brokenConnection()
 				}
-				return owed.record(ctx, c, p, write)
+				return owed.record(ctx, c, p, stopped, write)
 			}
 			if _, err := h.store.PutClaim(h.ctx, queuedClaim()); err != nil {
 				t.Fatal(err)

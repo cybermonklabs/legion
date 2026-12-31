@@ -202,7 +202,7 @@ func TestALatePauseStopReplayKeepsTheNewerClaimDelivery(t *testing.T) {
 	}
 	stopped.BootRelaunchOwed, stopped.BootRelaunchCancelled = false, true
 	oldWork := supervise.Delivery{ID: "old-delivery", Task: "finish the old work", QueuedAt: newWork.QueuedAt}
-	if err := r.pauses.launchOwed(r.ctx, stopped, w.held.ID, func(ctx context.Context) error {
+	if err := r.pauses.launchOwed(r.ctx, stopped, w.held.ID, false, func(ctx context.Context) error {
 		_, err := r.st.PutClaimAndDelivery(ctx, stopped, oldWork)
 		return err
 	}); err != nil {
@@ -693,7 +693,7 @@ func newParkedPauseWakeWithStore(t *testing.T, configure func(*pauseRig, *superv
 	release := sync.OnceFunc(func() { close(allowStopWrite) })
 	writeResult := make(chan error, 1)
 	sup.deps.PauseStands = r.pauses.pauseStands
-	sup.deps.PauseLaunchOwed = func(ctx context.Context, c supervise.Claim, id int64, write func(context.Context) error) error {
+	sup.deps.PauseLaunchOwed = func(ctx context.Context, c supervise.Claim, id int64, stopped bool, write func(context.Context) error) error {
 		select {
 		case atStopWrite <- struct{}{}:
 		default:
@@ -703,7 +703,7 @@ func newParkedPauseWakeWithStore(t *testing.T, configure func(*pauseRig, *superv
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		err := r.pauses.launchOwed(ctx, c, id, write)
+		err := r.pauses.launchOwed(ctx, c, id, stopped, write)
 		select {
 		case writeResult <- err:
 		default:

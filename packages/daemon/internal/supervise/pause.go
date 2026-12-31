@@ -118,6 +118,12 @@ func (m *Machine) owePauseLaunch(ctx context.Context, pause int64) error {
 			return fmt.Errorf("record that pause %d owes %s its launch: %w", pause, m.claim.Token, err)
 		}
 	}
+	// The end that owes the launch reports whether it stops a running process: the claim's own record at the end,
+	// under the machine, not a view read before it. An end decided again for the same pause before its write commits
+	// keeps a process that the earlier decision reported, which that decision may have stopped. The rebuild after a
+	// refused write keeps both fields (rebuildFields), so the end decided again for the pause reports it too.
+	live := m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() && !m.processGone
+	m.pauseOwedProcess = live || m.pauseOwedProcess && m.pauseOwed == pause
 	m.pauseOwed = pause
 	return nil
 }
@@ -127,12 +133,12 @@ func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.
 	if pause == 0 || m.claim.State != StateQueued || m.deps.PauseLaunchOwed == nil {
 		return write
 	}
-	c := StoredClaim(m.claim)
+	c, process := StoredClaim(m.claim), m.pauseOwedProcess
 	return func(ctx context.Context) error {
-		if err := m.deps.PauseLaunchOwed(ctx, c, pause, write); err != nil {
+		if err := m.deps.PauseLaunchOwed(ctx, c, pause, process, write); err != nil {
 			return err
 		}
-		m.pauseOwed = 0
+		m.pauseOwed, m.pauseOwedProcess = 0, false
 		m.log.Info("supervise: the launch owed by the pause was recorded with the claim's end", "pause", pause)
 		return nil
 	}

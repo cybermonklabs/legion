@@ -450,7 +450,8 @@ var rebuildFields = map[string]string{
 	"admitted":              built,
 	"stale":                 built,
 	"endRetires":            built,
-	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
+	"pauseOwed":             "kept: the pause whose end armed it; build() does not clear it, and the end that asks again for that pause arms it again until the end is written",
+	"pauseOwedProcess":      "kept with pauseOwed: whether the end that armed it stopped a running process; the end decided again for the same pause after a refused write still reports a process the earlier decision may have stopped",
 	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
 	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
 }

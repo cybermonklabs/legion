@@ -99,35 +99,39 @@ func (s *Store) EndPauseStop(ctx context.Context, pause int64, token claim.Token
 }
 
 // OwePauseLaunchTx records a launch owed by a pause's stop and reports whether it added the obligation.
-// It ends the open stop, marks the stopped stop, or records a stopped stop when the pause holds none.
-func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time) (bool, error) {
+// It ends the open stop, marks the stopped stop, or records a stopped stop when the pause holds no open or
+// stopped stop of the claim. It also reports whether it ended a stop here: the open stop it ends, or the stopped
+// stop it records. It locks the stop it reads, so the stop's executor (EndPauseStop) and this end do not both end it.
+func OwePauseLaunchTx(ctx context.Context, tx pgx.Tx, held Pause, stop PauseStopClaim, at time.Time) (added, ended bool, err error) {
 	if err := validPauseStopClaim(stop); err != nil {
-		return false, err
+		return false, false, err
 	}
 	var id int64
 	var end string
 	var owed bool
-	err := tx.QueryRow(ctx, `select id, coalesce(ended_as, ''), launch_owed from project_pause_stops
-		where pause_id = $1 and claim = $2 order by id desc limit 1`, held.ID, string(stop.Claim)).Scan(&id, &end, &owed)
+	err = tx.QueryRow(ctx, `select id, coalesce(ended_as, ''), launch_owed from project_pause_stops
+		where pause_id = $1 and claim = $2 order by id desc limit 1 for update`, held.ID, string(stop.Claim)).Scan(&id, &end, &owed)
 	switch {
 	case err != nil && !errors.Is(err, pgx.ErrNoRows):
 	case err == nil && end == "":
+		ended = true
 		_, err = tx.Exec(ctx, `update project_pause_stops set ended_at = $2, ended_as = $3, launch_owed = true where id = $1`,
 			id, at, string(PauseStopStopped))
 	case err == nil && PauseStopEnd(end) == PauseStopStopped:
 		if owed {
-			return false, nil
+			return false, false, nil
 		}
 		_, err = tx.Exec(ctx, `update project_pause_stops set launch_owed = true where id = $1`, id)
 	default:
+		ended = true
 		_, err = tx.Exec(ctx, `insert into project_pause_stops (pause_id, project, claim, issue, role, asked_at, ended_at, ended_as, launch_owed)
 			values ($1, $2, $3, $4, $5, $6, $6, $7, true)`,
 			held.ID, held.Project, string(stop.Claim), stop.Issue, string(stop.Role), at, string(PauseStopStopped))
 	}
 	if err != nil {
-		return false, fmt.Errorf("record that pause %d owes %s its launch: %w", held.ID, stop.Claim, err)
+		return false, false, fmt.Errorf("record that pause %d owes %s its launch: %w", held.ID, stop.Claim, err)
 	}
-	return true, nil
+	return true, ended, nil
 }
 
 type pauseStopReplay struct {

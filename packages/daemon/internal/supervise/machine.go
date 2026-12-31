@@ -464,7 +464,7 @@ type Deps struct {
 	Paused                  func() (int64, bool)
 	PausedController        func() (int64, bool)
 	PauseStands             func(ctx context.Context, pause int64) error
-	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, write func(context.Context) error) error
+	PauseLaunchOwed         func(ctx context.Context, c Claim, pause int64, stoppedProcess bool, write func(context.Context) error) error
 	Worker                  func(context.Context) context.Context
 	BoundWrite              func(ctx context.Context, acquire, write time.Duration) (context.Context, context.CancelFunc)
 	// StopRow reads the outbox's last row id when a person or the controller stops a claim. The stop writes it
@@ -667,6 +667,7 @@ type Machine struct {
 	stale                 map[string]bool
 	endRetires            string
 	pauseOwed             int64
+	pauseOwedProcess      bool
 	cutShortEnd           *RequestEnd
 	goroutines            int
 	idle                  *sync.Cond

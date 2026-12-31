@@ -47,7 +47,7 @@ func TestALatePauseStopQueuesOnlyItsOwnRecordedStart(t *testing.T) {
 	stop := func(c supervise.Claim) {
 		t.Helper()
 		c.State = supervise.StateQueued
-		if err := r.pauses.launchOwed(r.ctx, c, held.ID, func(ctx context.Context) error {
+		if err := r.pauses.launchOwed(r.ctx, c, held.ID, false, func(ctx context.Context) error {
 			_, err := r.st.PutClaim(ctx, c)
 			return err
 		}); err != nil {
@@ -136,7 +136,7 @@ func TestALatePauseStopQueuesOnlyItsOwnRecordedStart(t *testing.T) {
 	}
 
 	claimB.State = supervise.StateQueued
-	if err := r.pauses.launchOwed(r.ctx, claimB, held.ID, func(context.Context) error { return nil }); err != nil {
+	if err := r.pauses.launchOwed(r.ctx, claimB, held.ID, false, func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("repeat the delivered launch obligation of %s: %v", claimB.Token, err)
 	}
 	if repeated := assertStarts("after repeating the delivered obligation", claimA.Token); !slices.Equal(repeated, resumed) {
@@ -159,7 +159,7 @@ func TestARecordedPauseWakeRetriesAdmissionAfterTheWriteHold(t *testing.T) {
 	worker := r.claim(claim.RoleTester, supervise.StateQueued)
 	openTree(t, r.pool, worker.Project, worker.Tree)
 	held := r.pauseLegion()
-	if err := r.pauses.launchOwed(r.ctx, worker, held.ID, func(ctx context.Context) error {
+	if err := r.pauses.launchOwed(r.ctx, worker, held.ID, false, func(ctx context.Context) error {
 		_, err := r.st.PutClaim(ctx, worker)
 		return err
 	}); err != nil {

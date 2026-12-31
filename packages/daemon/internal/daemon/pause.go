@@ -134,22 +134,36 @@ func (p *projectPause) pauseStands(ctx context.Context, pauseID int64) error {
 	return nil
 }
 
-func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64, write func(context.Context) error) error {
+// launchOwed writes the claim's end with the launch the pause owes it. Where that end stopped a running process, a
+// booting worker's among them, and ended the claim's stop of the pause, the stop line is logged when the transaction
+// commits (pg.OnCommit), also where a lost commit reply is settled later: the stop's outbox executor then finds no
+// open stop to end and logs nothing, and a commit the machine retries after a failed write logs the line too. An end
+// that stops no running process logs no line.
+func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64, stoppedProcess bool, write func(context.Context) error) error {
 	return store.TransactKept(ctx, p.store.Pool(), "write a claim and the launch a pause owes it", func(ctx context.Context, tx pgx.Tx) error {
 		held, err := store.LockPauseTx(ctx, tx, pauseID)
 		if err != nil {
 			return err
 		}
 		stop := pauseStopClaimOf(c)
-		added, err := store.OwePauseLaunchTx(ctx, tx, held, stop, p.now().UTC())
+		added, endedHere, err := store.OwePauseLaunchTx(ctx, tx, held, stop, p.now().UTC())
 		if err != nil {
 			return err
 		}
 		if held.Ended() && !added {
 			return store.ReplayPauseStopWrite(ctx, stop, write)
 		}
-		if err := write(ctx); err != nil || !held.Ended() {
+		if err := write(ctx); err != nil {
 			return err
+		}
+		if endedHere && stoppedProcess {
+			pg.OnCommit(ctx, func() {
+				p.log.Info("outbox pause stop ended its stop row", "issue", c.Issue, "claim", string(c.Token), "pause", pauseID,
+					"end", string(store.PauseStopStopped), "why", "the claim's end stopped its running process, and the pause owes the claim its launch at the pause's end")
+			})
+		}
+		if !held.Ended() {
+			return nil
 		}
 		late, err := store.QueueLatePauseLaunchTx(ctx, tx, held, c.Token, pause.OwedStartRow)
 		if err != nil || late == nil {

@@ -147,7 +147,10 @@ The daemon logs four messages, each with the claim it is about where it has one:
 
 - `pause: the project is paused`, with the pause, who paused, the reason and the claims asked to stop;
 
-- `outbox pause stop ended its stop row`, once for each stop, with the row, the issue, the claim, the pause, how the stop ended and why;
+- `outbox pause stop ended its stop row`, with the issue, the claim, the pause, how the stop ended and why, and the outbox row where the stop's executor ended the stop.
+  The executor logs it for each stop it ends.
+  Where the claim's end ends the stop with the launch the pause owes the claim, or records a stopped stop for a claim the pause holds no open or stopped stop of, and that end stopped a running process (a booting worker's among them), `projectPause.launchOwed` logs it, with no row, once that end commits, also when the machine retries a failed write.
+  Such an end that stops no running process logs no line: a parked launch, a start the stop cancels before it records a process, and a claim whose process is already gone; its row in `project_pause_stops` records `launch_owed`;
 
 - `pause: the project is resumed`, with the pause, who ended it and how many rows it held;
 

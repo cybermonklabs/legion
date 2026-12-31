@@ -303,7 +303,7 @@ func TestAResumeWhoseCommitReplyIsLostKeepsItsSuccessWork(t *testing.T) {
 		r, pause := pausedFaultedRig(t)
 		owed := store.PauseStopClaim{Claim: implementer, Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}
 		if err := store.Transact(ctx, r.direct.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			if _, err := store.OwePauseLaunchTx(ctx, tx, pause, owed, pausedAt.Add(time.Minute)); err != nil {
+			if _, _, err := store.OwePauseLaunchTx(ctx, tx, pause, owed, pausedAt.Add(time.Minute)); err != nil {
 				return err
 			}
 			_, err := r.direct.PutClaim(ctx, supervise.Claim{Token: owed.Claim, Project: "legion",
