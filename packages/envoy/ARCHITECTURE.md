@@ -857,6 +857,10 @@ The four share one module, which pins their dependency versions, and one image; 
   the listener records the statuses its App's webhook delivers, the terminal ones, onto the records it holds of their commit, since a status names no pull request, and with `ENVOY_GITHUB_CI_COPIES=on` it publishes those statuses' copies.
   A commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
+- A CI test report and its bindings to checks are append-only (`test_reports` and `test_report_bindings`): a trigger refuses each delete and each change of a stored row.
+  The one exception is a binding's row security keys (`project_key` and the target columns), which a later write may fill.
+  So a report that is sent again finds the row that its first send stored, and nothing that reads a report or a binding has to handle one that changed.
+
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction that takes none of the close action's commit hooks but the fence's check of a daemon's close, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
