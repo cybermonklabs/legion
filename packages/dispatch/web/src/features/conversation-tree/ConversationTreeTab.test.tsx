@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { askPage, askWithThread } from "../../__tests__/ask-answers";
 import { displayTree } from "../../__tests__/display-trees";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
@@ -132,15 +133,15 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", async () => {
+    http.get("/api/v2/issues/:key/asks", async ({ request }) => {
       await given.asksHeld;
-      return Response.json(asks());
+      return askPage(request, asks());
     }),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v2/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
-        : Response.json(read);
+        : askWithThread(read);
     })
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -2407,4 +2408,22 @@ test("a row above that grows outside the tree's commits moves no row in the wind
   });
   expect(before).toBe(0);
   expect(after).toBe(before);
+});
+
+test("a question draws its options when more questions than one page holds stand before it", async () => {
+  const given = server();
+  const own = sampleAsks(given.page.nodes);
+  const [first] = own;
+  if (first === undefined) throw new Error("the sample tree holds no question");
+  given.asks = [
+    ...Array.from({ length: 200 }, (_, index) => ({ ...first, id: `earlier-${index}` })),
+    ...own,
+  ];
+  await withTree(given, async ({ row }) => {
+    const options = (own.find(({ id }) => id === IDS.q2)?.options ?? []).map(({ label }) => label);
+    expect(options.length).toBeGreaterThan(0);
+    for (const name of options) {
+      expect(await within(row(`ask/${IDS.q2}`)).findByRole("radio", { name })).toBeVisible();
+    }
+  });
 });

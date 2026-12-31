@@ -19,7 +19,6 @@ import {
   getAsk,
   getIssueEvents,
   handAskOn,
-  listAskFollowers,
   rejectSuggestion,
   requestApproval,
   withOpenedAsk,
@@ -638,8 +637,8 @@ async function deferAskQuote(
   recoveryReleased: Promise<void>,
   activateRetry: (retry: Locator) => Promise<void> = (retry) => retry.click()
 ) {
-  const targetPath = `/api/v1/asks/${seed.askId}`;
-  const asksPath = `/api/v1/issues/${seed.issueKey}/asks`;
+  const targetPath = `/api/v2/asks/${seed.askId}`;
+  const asksPath = `/api/v2/issues/${seed.issueKey}/asks`;
   const followerId = `e2e-quote-recovery-${randomUUID()}`;
   let phase: "pass" | "fail" | "hold" = "pass";
   let failedReads = 0;
@@ -704,9 +703,9 @@ async function deferAskQuote(
     "SETUP: the Conversation asks read count settles",
     async () => asksReads
   );
-  const followers = await listAskFollowers(seed.askId);
+  const { followers } = await getAsk(seed.askId);
   expect(
-    (followers.followers ?? []).some((row) => row.session_id === followerId),
+    (followers ?? []).some((row) => row.session_id === followerId),
     "SETUP: the new follower must not already follow the target ask"
   ).toBe(false);
 
@@ -718,7 +717,7 @@ async function deferAskQuote(
   expect(
     followed.status(),
     "SETUP: alice's person-authenticated request must add the new follower"
-  ).toBe(204);
+  ).toBe(200);
   expect(
     (await getIssueEvents(seed.issueKey)).some(
       (event) =>
@@ -781,8 +780,9 @@ async function deferAskQuote(
     recoveryBody,
     "SETUP: recovery must retain the answered ask and its actual reply"
   ).toMatchObject({
-    ask: { id: seed.askId, state: "answered" },
-    replies: [expect.objectContaining({ body: CACHED_REPLY })],
+    id: seed.askId,
+    state: "answered",
+    thread: { replies: [expect.objectContaining({ body: CACHED_REPLY })] },
   });
   await nextFrames(page);
   await frameAndTask(page);

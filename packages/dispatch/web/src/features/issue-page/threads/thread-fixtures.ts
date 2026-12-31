@@ -1,5 +1,6 @@
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 
+import type { AskThreadPage } from "../../../api/types";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";

@@ -34,7 +34,12 @@ async function copy(
     "/api/v1/projects": [{ key: "DEMO", name: "Demo" }],
     [`/api/v1/issues/${KEY}`]: { created_by: SESSION, key: KEY, status: "triage", title: "Demo" },
     [`/api/v1/issues/${KEY}/artifacts`]: [],
-    [`/api/v1/issues/${KEY}/asks?thread=1`]: source.asks ?? [],
+    [`/api/v2/issues/${KEY}/asks?include=thread&limit=20&offset=0`]: {
+      items: source.asks ?? [],
+      limit: 20,
+      offset: 0,
+      total: source.asks?.length ?? 0,
+    },
     [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
     [`/api/v1/issues/${KEY}/messages`]: [],
   };
@@ -86,8 +91,8 @@ async function copy(
           return json({ id: "ask-copy" });
         case "PATCH /api/v2/asks/ask-copy":
           return failEdit ? json({ code: "EDIT_FAILED" }, 500) : json({ id: "ask-copy" });
-        case "GET /api/v1/asks/ask-copy":
-          return json({ ask: { answer: null, edited_at: null } });
+        case "GET /api/v2/asks/ask-copy":
+          return json({ answer: null, edited_at: null, thread: { answers: null } });
         case `POST /api/v1/issues/${KEY}/comments`:
           return json({ id: "comment-copy" });
       }

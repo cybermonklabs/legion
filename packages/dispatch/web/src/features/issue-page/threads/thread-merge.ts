@@ -1,5 +1,6 @@
-import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type { CommentThreadRow, MessageThreadRow } from "@legion/contracts";
 
+import type { AskThreadRow } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
 import { THREADS_PAGE } from "./thread-reads";

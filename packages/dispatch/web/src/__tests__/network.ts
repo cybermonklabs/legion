@@ -54,7 +54,6 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects", () => Response.json([])),
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
-  http.get("/api/v1/inbox", () => Response.json([])),
   http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
@@ -231,7 +230,7 @@ async function answerMyInbox(
   const items: MeInboxEntry[] = [
     ...asks.map(
       (ask): MeInboxEntry => ({
-        ask: ask as unknown as MeInboxEntry["ask"],
+        ask: ask as MeInboxEntry["ask"],
         at: ask.created_at,
         kind: "ask",
         type: ask.kind === "approval" ? "approval" : ask.block_id == null ? "question" : "decision",
@@ -250,6 +249,7 @@ async function answerMyInbox(
 }
 
 api.getMyInbox = answerMyInbox;
+api.getInbox = async () => [];
 
 const network = defineNetwork({
   sources: [

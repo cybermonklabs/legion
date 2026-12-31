@@ -517,7 +517,7 @@ describe("live updates (R14)", () => {
     );
     let messageReads = 0;
     answerRequests(
-      http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+      http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
       http.get("/api/v1/comments/:id", ({ params }) =>
         params.id === AGENTS ? Response.json(comment404Body, { status: 404 }) : undefined
       ),

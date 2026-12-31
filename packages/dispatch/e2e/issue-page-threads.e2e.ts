@@ -357,7 +357,7 @@ function threadReads(
     .map((sent) => new URL(sent.path, "http://dispatch").pathname)
     .filter((path) => {
       const id =
-        /^\/api\/v1\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1] ??
+        /^\/api\/v[12]\/(?:asks|comments)\/([^/]+)$/.exec(path)?.[1] ??
         new RegExp(`^/api/v1/issues/${literal(key)}/messages/([^/]+)$`).exec(path)?.[1];
       return id !== undefined && ids.has(id);
     });
@@ -1203,9 +1203,9 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
       reads.requests.filter(
         (sent) =>
           sent.method === "GET" &&
-          new URL(sent.path, "http://dispatch").pathname === `/api/v1/asks/${ask}`
+          new URL(sent.path, "http://dispatch").pathname === `/api/v2/asks/${ask}`
       ),
-      "the open ask's replies are read through GET /api/v1/asks/{id}"
+      "the open ask's replies are read through GET /api/v2/asks/{id}"
     ).toEqual([]);
 
     await body.locator("[data-ask-answer]").fill("Yes, leave them out.");
@@ -2277,7 +2277,7 @@ test("a cold load of /threads/<id> stays within 40 requests, for a record past A
         .filter((sent) => sent.method === "GET")
         .map((sent) => new URL(sent.path, "http://dispatch").pathname);
       for (const lookup of [
-        `/api/v1/asks/${load.id}`,
+        `/api/v2/asks/${load.id}`,
         `/api/v1/comments/${load.id}`,
         `/api/v1/messages/${load.id}`,
       ]) {
@@ -2676,7 +2676,6 @@ test("an opened record drawn again after the shell's fallback focuses the addres
         "the shell took the page away rather than hiding it under its fallback"
       ).toHaveCount(1);
       await page.goBack();
-      // The page replaces a message's address with its record's own (`issue-page/address-target.ts`).
       await expect(openedRecord(page), "Back opened no record again").toHaveAttribute(
         "data-thread-record",
         seed.messages.agents

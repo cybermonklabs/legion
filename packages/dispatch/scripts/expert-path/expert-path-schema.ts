@@ -1,5 +1,4 @@
-import type { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
+import { PRESS_LIMIT_MS, type TIMED_READ_ROUTES } from "../../web/src/lib/timing-contract";
 import {
   type JournalEvent,
   type ListenerRow,
@@ -44,10 +43,7 @@ export const PRESS_SERVER_PARTS = {
     [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
     [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
     [ROUTES.live]: `Server GET ${ROUTES.live}`,
-  } satisfies Record<
-    (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES],
-    string
-  >,
+  } satisfies Record<(typeof TIMED_READ_ROUTES)[keyof typeof TIMED_READ_ROUTES], string>,
   "issue-a-answer": ASK_ANSWER_PARTS,
   "issue-a-comment": ISSUE_COMMENT_PARTS,
   "issue-b-answer": ASK_ANSWER_PARTS,

@@ -24,7 +24,8 @@ async function seedConversation(title: string) {
 
 function asksThreadRead(issueKey: string): (url: URL) => boolean {
   return (url) =>
-    url.pathname === `/api/v1/issues/${issueKey}/asks` && url.searchParams.get("thread") === "1";
+    url.pathname === `/api/v2/issues/${issueKey}/asks` &&
+    url.searchParams.get("include") === "thread";
 }
 
 function newestTurn(page: Page, messageId: string): Locator {

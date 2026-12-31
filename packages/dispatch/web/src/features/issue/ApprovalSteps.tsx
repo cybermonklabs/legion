@@ -19,12 +19,17 @@ import type { StepEntry } from "./gated-steps";
 
 const VALUE_WRAPS = "max-w-full [overflow-wrap:anywhere]";
 
+type RequestingAsk = Pick<Ask, "approval" | "kind"> & { readonly state: string };
+
 export interface ApprovalVersions {
-  readonly asks: readonly Ask[];
+  readonly asks: readonly RequestingAsk[];
   readonly issueKey: string;
 }
 
-function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number | undefined {
+function approvalLinkVersion(
+  document: Artifact,
+  asks: readonly RequestingAsk[]
+): number | undefined {
   const approval = document.approval;
   if (approval === undefined || approval.state === "draft") return undefined;
   if (approval.state !== "awaiting") return approvalVersion(approval);

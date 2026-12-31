@@ -7,6 +7,7 @@ import {
   type InboxThreadKind,
 } from "@legion/contracts";
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
+import type { AskV2, PageOfAskV2 } from "@legion/contracts/dispatch-api-v2";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
 import type { DeclineAskInput } from "../web/src/api/client";
@@ -26,6 +27,8 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, AnswerAskInput, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
+import { wholeList } from "../web/src/api/whole-list";
+import { INBOX_WAITING_ON_ANYONE, inboxAsksOf } from "../web/src/features/inbox/one-read";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -560,8 +563,10 @@ export function getPriorityHistory(id: string, options: ApiOptions = {}) {
   return get("/api/v1/priorities/{id}/history", { params: { id } }, options);
 }
 
-export function getInbox(options: ApiOptions = {}) {
-  return get("/api/v1/inbox", {}, options);
+export async function getInbox(options: ApiOptions = {}) {
+  return inboxAsksOf(
+    await get("/api/v2/me/inbox", { query: { waiting_on: INBOX_WAITING_ON_ANYONE } }, options)
+  );
 }
 
 export function search(query: string, options: ApiOptions = {}) {
@@ -659,14 +664,17 @@ export async function seedAskWithQuestion(
   return editAsk(ask.id, { question: input.question }, options);
 }
 
-export async function listIssueAsks(issue: string, options: ApiOptions = {}) {
-  const answered = await get("/api/v1/issues/{key}/asks", { params: { key: issue } }, options);
-  if (!Array.isArray(answered)) {
-    throw new Error(
-      "GET /api/v1/issues/{key}/asks answered a page where the whole list was asked for"
-    );
-  }
-  return answered;
+const everyAsk = wholeList<PageOfAskV2, AskV2>({
+  keptChanging: "The issue's asks kept changing while they were read",
+  keyOf: ({ id }) => id,
+  limit: 200,
+  rowsOf: ({ items }) => items,
+});
+
+export function listIssueAsks(issue: string, options: ApiOptions = {}) {
+  return everyAsk((page) =>
+    get("/api/v2/issues/{key}/asks", { params: { key: issue }, query: page }, options)
+  );
 }
 
 export function createProjectDocument(
@@ -940,8 +948,14 @@ export function replyToCommentBlock(
   return createComment(issue, { ...input, reply_to: comment, reply_to_block: block }, options);
 }
 
-export function getAsk(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}", { params: { id } }, options);
+export async function getAsk(id: string, options: ApiOptions = {}) {
+  const { thread, ...ask } = await get(
+    "/api/v2/asks/{id}",
+    { params: { id }, query: { include: ["thread"] } },
+    options
+  );
+  if (thread === undefined) throw new Error(`GET /api/v2/asks/${id} answered no thread`);
+  return { ask, ...thread };
 }
 
 export function listMyDefinitions(
@@ -968,10 +982,6 @@ export function getEventLog(
     { query },
     options
   );
-}
-
-export function listAskFollowers(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/asks/{id}/followers", { params: { id } }, options);
 }
 
 export function followAsk(id: string, sessionID: string, actor: Actor) {

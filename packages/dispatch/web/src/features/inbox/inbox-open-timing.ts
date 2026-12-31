@@ -1,4 +1,3 @@
-import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, type RefObject, use, useLayoutEffect, useRef } from "react";
 
@@ -12,7 +11,7 @@ import {
   type InboxPressRoute,
   type NamedInboxPress,
 } from "../../lib/browser-timings";
-import { TIMING_MARK } from "../../lib/timing-contract";
+import { TIMED_READ_ROUTES, TIMING_MARK } from "../../lib/timing-contract";
 
 export interface InboxOpenTiming {
   readonly press: NamedInboxPress;
@@ -153,7 +152,7 @@ export function useInboxOpenRead(queryKey: QueryKey, route: InboxPressRoute) {
 
 export function useInboxAskRead(threadId: string) {
   const options = askThreadQuery(threadId);
-  const { open, read } = useInboxOpenRead(options.queryKey, DISPATCH_TIMING_GET_ROUTES.ask);
+  const { open, read } = useInboxOpenRead(options.queryKey, TIMED_READ_ROUTES.ask);
   const thread = useQuery({
     ...options,
     queryFn: () => read((press) => api.getAsk(threadId, press)),

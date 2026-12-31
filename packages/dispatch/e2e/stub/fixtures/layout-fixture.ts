@@ -289,19 +289,32 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
     {
       answer: (_world, ask) => {
         if (
-          !matchesQuery(ask, { state: "all" }) &&
-          !matchesQuery(ask, { state: "all", thread: "1" }) &&
-          !matchesQuery(ask, { document, include_issue_open: "1", state: "all" })
+          !matchesQuery(ask, { limit: "200", offset: "0", state: "all" }) &&
+          !matchesQuery(ask, { include: "thread", limit: "20", offset: "0", state: "all" })
         ) {
-          throw new UnmodelledQuery(
-            "expected all issue asks, their threads or the spec's asks with open issue asks"
-          );
+          throw new UnmodelledQuery("expected all issue asks or their threads");
+        }
+        return answers({
+          items: [],
+          limit: Number(ask.query.get("limit")),
+          offset: 0,
+          total: 0,
+        } satisfies Result<"/api/v2/issues/{key}/asks", "get">);
+      },
+      method: "GET",
+      path: `/api/v2/issues/${issueKey}/asks`,
+      queries: ["include", "limit", "offset", "state"],
+    },
+    {
+      answer: (_world, ask) => {
+        if (!matchesQuery(ask, { document, include_issue_open: "1", state: "all" })) {
+          throw new UnmodelledQuery("expected the spec's asks with open issue asks");
         }
         return answers([] satisfies Result<"/api/v1/issues/{key}/asks", "get">);
       },
       method: "GET",
       path: `${issuePath}/asks`,
-      queries: ["document", "include_issue_open", "state", "thread"],
+      queries: ["document", "include_issue_open", "state"],
     },
     {
       answer: (world, ask) => {

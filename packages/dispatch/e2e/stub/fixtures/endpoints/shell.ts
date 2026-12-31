@@ -58,5 +58,4 @@ export const shellEndpoints: readonly Endpoint[] = [
     },
     ["summary"]
   ),
-  getEndpoint("/api/v1/inbox", (world) => [...world.inbox]),
 ];

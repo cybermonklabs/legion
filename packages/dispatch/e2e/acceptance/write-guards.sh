@@ -208,9 +208,9 @@ pass setup "signed $dev_login in at the dev sign-in route"
 
 
 ask_settled() {
-  get "/api/v1/issues/$1/asks"
+  get "/api/v2/issues/$1/asks"
   [[ "$status" == 200 ]] || return 1
-  [[ "$(jq -c '[.[] | select(.block_id == "transport")] | length' "$work/body")" == 1 ]]
+  [[ "$(jq -c '[.items[] | select(.block_id == "transport")] | length' "$work/body")" == 1 ]]
 }
 
 block_answered() {
@@ -223,9 +223,9 @@ block_answered() {
 
 carry_decided() {
   block_answered "$1" && return 0
-  get "/api/v1/issues/$1/asks"
+  get "/api/v2/issues/$1/asks"
   [[ "$status" == 200 ]] || return 1
-  [[ "$(jq -c 'length' "$work/body")" != 1 ]]
+  [[ "$(jq -c '.total' "$work/body")" != 1 ]]
 }
 
 cat >"$work/identity-spec.md" <<'SPEC'
@@ -276,14 +276,14 @@ read_token identity "$carry" design.md
 upload identity "$carry" design.md "$work/identity-composed.md" "$doc_token"
 wait_until identity "the upload's question block is decided" carry_decided "$carry"
 
-get "/api/v1/issues/$carry/asks"
+get "/api/v2/issues/$carry/asks"
 want_status 200 identity "the issue's asks after the upload answer"
 
-expect identity "the issue still holds one ask" 1 'length'
-expect identity "that ask is the row the person answered" "\"$answered_ask\"" '.[0].id'
-expect identity "the row is still on the block it was answered on" '"transport"' '.[0].block_id'
+expect identity "the issue still holds one ask" 1 '.total'
+expect identity "that ask is the row the person answered" "\"$answered_ask\"" '.items[0].id'
+expect identity "the row is still on the block it was answered on" '"transport"' '.items[0].block_id'
 expect identity "the row still asks the question the agent composed again" \
-  '"Which transport should the gateway expose to the ledger service?"' '.[0].question'
+  '"Which transport should the gateway expose to the ledger service?"' '.items[0].question'
 expect identity "the row still carries the person's answer" \
   "[\"answered\",\"$dev_login\",[\"REST\"]]" '[.[0].state, .[0].answer.user, .[0].answer.selected]'
 

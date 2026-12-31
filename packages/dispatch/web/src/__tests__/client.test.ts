@@ -1636,8 +1636,8 @@ test("a search carrying a member everyBuildReadsSearch drops goes to /api/v1/sea
 });
 test("API client reaches project artifact and owner-scoped document endpoints", async () => {
   const stub = stubFetch((request) =>
-    request.path.startsWith("/api/v1/artifacts/artifact-1/asks?")
-      ? Response.json([])
+    request.path.startsWith("/api/v2/artifacts/artifact-1/asks?")
+      ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
       : Response.json({})
   );
   const api = createApiClient(stub.fetch);
@@ -1673,7 +1673,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
-    ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
+    ["GET", "/api/v2/artifacts/artifact-1/asks?limit=200&offset=0&state=open"],
     ["POST", "/api/v2/artifacts/artifact-1/asks"],
     ["GET", "/api/v1/artifacts/artifact-1/comments"],
     ["POST", "/api/v1/artifacts/artifact-1/comments"],
@@ -2010,31 +2010,17 @@ test(
 );
 test("API client reaches every remaining documented endpoint", async () => {
   const stub = stubFetch((request) => {
-    if (
-      request.path.startsWith("/api/v1/inbox") ||
-      request.path.startsWith("/api/v1/issues/CORE-1/asks?")
-    ) {
-      return Response.json([]);
+    if (request.path === "/api/v2/me/inbox") {
+      return Response.json(
+        { counts: {}, items: [], total: 0 },
+        { headers: { "Dispatch-As-Of": "2026-09-09T00:00:00Z" } }
+      );
     }
-    if (request.path === "/api/v1/asks/ask-1") {
-      return Response.json({
-        ask: {
-          anchor: null,
-          answer: null,
-          author: { id: "session-1", kind: "session" },
-          created_at: "2026-09-09T00:00:00Z",
-          custom: false,
-          id: "ask-1",
-          issue_key: "CORE-1",
-          multiple: false,
-          opened_event_id: 1,
-          options: [],
-          question: "Ship?",
-          state: "open",
-          urgency: "med",
-        },
-        replies: [],
-      });
+    if (request.path.startsWith("/api/v2/issues/CORE-1/asks?")) {
+      return Response.json({ items: [], limit: 20, offset: 0, total: 0 });
+    }
+    if (request.path.startsWith("/api/v2/asks/ask-1?")) {
+      return Response.json({ id: "ask-1", thread: { replies: [] } });
     }
     return Response.json({});
   });
@@ -2131,14 +2117,14 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/search?q=astrolabe"],
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
-    ["GET", "/api/v1/inbox"],
+    ["GET", "/api/v2/me/inbox"],
     ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v2/issues/CORE-1/asks"],
-    ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
-    ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
-    ["GET", "/api/v1/asks/ask-1"],
+    ["GET", "/api/v2/issues/CORE-1/asks?limit=200&offset=0&state=all"],
+    ["GET", "/api/v2/issues/CORE-1/asks?limit=20&offset=0&include=thread&state=all"],
+    ["GET", "/api/v2/asks/ask-1?include=thread"],
     ["GET", "/api/v1/me/answers?limit=50&offset=100"],
     [
       "GET",

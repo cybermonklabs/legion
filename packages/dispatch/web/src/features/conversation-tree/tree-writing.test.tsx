@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
+import { askPage, askWithThread } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -125,8 +126,8 @@ async function withTree(
   });
   store.client = client;
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () =>
-      Response.json(store.asks ?? sampleAsks(store.nodes))
+    http.get("/api/v2/issues/:key/asks", ({ request }) =>
+      askPage(request, store.asks ?? sampleAsks(store.nodes))
     ),
     http.get("/api/v1/comments/:id", ({ params }) => {
       const comment = store.comments?.[String(params.id)];
@@ -139,11 +140,11 @@ async function withTree(
     http.get("/api/v2/projects/:project/architecture", () =>
       Response.json({ components: [], edges: [] })
     ),
-    http.get("/api/v1/asks/:id", ({ params }) => {
+    http.get("/api/v2/asks/:id", ({ params }) => {
       const read = askReadOf(store.asks ?? sampleAsks(store.nodes), String(params.id));
       return read === undefined
         ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
-        : Response.json(read);
+        : askWithThread(read);
     })
   );
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });

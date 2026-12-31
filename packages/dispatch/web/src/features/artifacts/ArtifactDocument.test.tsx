@@ -9,6 +9,7 @@ import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
+import { askPage } from "../../__tests__/ask-answers";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -19,7 +20,7 @@ import {
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "../../api/types";
+import type { Artifact, Ask, AskRead, Comment, IssueAskRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
@@ -37,8 +38,7 @@ answerTextReadsWithTheSeededText();
 beforeEach(() => {
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () => Response.json([] satisfies IssueAskRow[])),
-    http.get("/api/v1/artifacts/:id/asks", () => Response.json([] satisfies Ask[])),
-    http.get("/api/v1/inbox", () => Response.json([] satisfies InboxRow[])),
+    http.get("/api/v2/artifacts/:id/asks", ({ request }) => askPage(request, [])),
     ...decisionsAndReadMarkHandlers()
   );
 });
@@ -373,3 +373,39 @@ test.each([
     }
   }
 );
+
+test("a project document's margin holds a question that more questions than one page holds stand before", async () => {
+  const ask = documentAsk(WHOLE_ASK);
+  const asks: IssueAskRow[] = [
+    ...Array.from({ length: 200 }, (_, index) => ({
+      ...ask,
+      anchor: null,
+      answer: { at: "2026-09-10T01:00:00Z", selected: [], text: "Yes", user: "alice" },
+      id: `earlier-${index}`,
+      last_reply: null,
+      state: "answered" as const,
+    })),
+    { ...ask, last_reply: null },
+  ];
+  answerRequests(http.get("/api/v2/artifacts/:id/asks", ({ request }) => askPage(request, asks)));
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ask));
+  const comments = spyOn(api, "listArtifactComments").mockResolvedValue([]);
+  const queryClient = documentClient(projectDocument);
+  queryClient.setQueryData(["artifact-ref", "CORE/plan-md"], projectDocument);
+  const { view } = renderDocument({
+    document: projectDocument,
+    margin: true,
+    owner: documentOwner,
+    path: "/projects/CORE/documents/plan-md",
+    queryClient,
+  });
+  try {
+    await waitFor(() =>
+      expect(document.querySelector(`[data-margin-item="${WHOLE_ASK}"]`)).not.toBeNull()
+    );
+  } finally {
+    view.unmount();
+    getAsk.mockRestore();
+    comments.mockRestore();
+  }
+});

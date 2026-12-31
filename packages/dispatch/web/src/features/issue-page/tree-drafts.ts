@@ -283,7 +283,8 @@ function addAsks(
   context: TreeContext
 ): ReadonlyMap<string, string> {
   const asks = new Map<string, TreeAsk>();
-  for (const ask of [...(reads.issue.open_asks ?? []), ...(reads.asks ?? [])]) {
+  const open = (reads.issue.open_asks ?? []) as readonly TreeAsk[];
+  for (const ask of [...open, ...(reads.asks ?? [])]) {
     if (ask.kind === "question") asks.set(ask.id, ask);
   }
   const placed = new Map<string, string>();

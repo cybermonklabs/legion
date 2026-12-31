@@ -274,8 +274,8 @@ written() {
 
 asks_path() {
   case "$1" in
-    issue:*) printf '/api/v1/issues/%s/asks' "${1#issue:}" ;;
-    project:*) printf '/api/v1/artifacts/%s/asks' "$2" ;;
+    issue:*) printf '/api/v2/issues/%s/asks?limit=200' "${1#issue:}" ;;
+    project:*) printf '/api/v2/artifacts/%s/asks?limit=200' "$2" ;;
   esac
 }
 
@@ -283,7 +283,7 @@ indexed() {
   get "$(asks_path "$1" "$2")"
   [[ "$status" == 200 ]] || return 1
   ask="$(jq -r --arg d "$2" --arg b "$3" \
-    'first(.[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
+    'first(.items[] | select(.block_id == $b and .block_artifact.id == $d) | .id) // ""' "$work/body")"
   [[ -n "$ask" ]]
 }
 
@@ -292,9 +292,9 @@ ask_of() {
 }
 
 ask_reads() {
-  get "/api/v1/asks/$1"
+  get "/api/v2/asks/$1"
   want_status 200 "$row" "$3"
-  expect "$row" "$3" "$2" '[.ask.state, .ask.resolution.kind]'
+  expect "$row" "$3" "$2" '[.state, .resolution.kind]'
 }
 
 linked() {

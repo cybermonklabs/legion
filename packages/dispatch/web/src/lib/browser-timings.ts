@@ -1,6 +1,5 @@
 import { IDEMPOTENCY_REPLAYED_HEADER } from "@legion/contracts/dispatch-api-constants";
 import {
-  type DISPATCH_TIMING_GET_ROUTES,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
@@ -31,6 +30,7 @@ import {
   type NamedPressName,
   PRESS_LIMIT_MS,
   type PressEventTiming,
+  type TIMED_READ_ROUTES,
   TIMED_WRITE_ROUTES,
   TIMING_MARK,
   type WritePressName,
@@ -43,8 +43,7 @@ export const FIRST_SCREEN_TARGETS = {
   live: `#main-content ${LIVE_FRONT} ${LIVE_TURN_CONTENT}`,
 } as const;
 
-export type InboxPressRoute =
-  (typeof DISPATCH_TIMING_GET_ROUTES)[keyof typeof DISPATCH_TIMING_GET_ROUTES];
+export type InboxPressRoute = (typeof TIMED_READ_ROUTES)[keyof typeof TIMED_READ_ROUTES];
 
 export type WritePressRoute = (typeof TIMED_WRITE_ROUTES)[WritePressName];
 type PressRoute = InboxPressRoute | WritePressRoute;

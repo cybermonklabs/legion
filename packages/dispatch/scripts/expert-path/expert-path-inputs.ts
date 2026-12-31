@@ -1,4 +1,3 @@
-import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import {
   AGENT_LIVE_PATH,
   CREDENTIALS_PATH,
@@ -15,6 +14,7 @@ import {
   RENDER_SOURCE,
   type RenderSource,
   RUM_MARKS,
+  TIMED_READ_ROUTES,
   TIMED_WRITE_ROUTES,
   TIMING_MARK,
   type TimingMarkName,
@@ -33,14 +33,14 @@ export const ROUTES = {
   inbox: "/api/v1/inbox",
   replies: "/api/v1/me/replies",
   issue: "/api/v1/issues/{key}",
-  ...DISPATCH_TIMING_GET_ROUTES,
+  ...TIMED_READ_ROUTES,
   askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer],
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
 } as const;
 
-const inboxPressRoutes = Object.values(DISPATCH_TIMING_GET_ROUTES);
+const inboxPressRoutes = Object.values(TIMED_READ_ROUTES);
 
 function isInboxPressRoute(route: unknown): route is (typeof inboxPressRoutes)[number] {
   return inboxPressRoutes.some((allowed) => route === allowed);
@@ -158,8 +158,9 @@ export function addIssueAskAttribution(
   issue: string,
   askIssues: Map<string, string>
 ): void {
-  if (!Array.isArray(response)) throw new TimingError("Dispatch did not return an issue ask list.");
-  for (const raw of response) {
+  const items = record(response)?.items;
+  if (!Array.isArray(items)) throw new TimingError("Dispatch did not return an issue ask list.");
+  for (const raw of items) {
     const row = record(raw);
     const id = text(row?.id, uuidPattern)?.toLowerCase();
     if (id === undefined || row?.issue_key !== issue) {
@@ -341,7 +342,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/messages$/.exec(path)?.[1])) return;
         break;
       case ROUTES.ask:
-        if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
+        if (!text(/^\/api\/v2\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
         break;
       case ROUTES.comment:
         if (!text(/^\/api\/v1\/comments\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;

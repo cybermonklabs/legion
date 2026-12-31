@@ -757,7 +757,9 @@ test("a first load of the Threads tab reads one page of each kind of thread, no 
     });
     const threadReads = traffic.requests
       .map((sent) => new URL(sent.path, "http://dispatch"))
-      .filter((url) => /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/u.test(url.pathname));
+      .filter((url) =>
+        /^\/api\/v[12]\/issues\/[^/]+\/(asks|comments|messages)$/u.test(url.pathname)
+      );
     expect
       .soft(
         threadReads.filter((url) => url.searchParams.has("before")).map(String),

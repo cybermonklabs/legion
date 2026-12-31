@@ -1300,7 +1300,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
-      const allAsks = `/api/v1/issues/${data.key}/asks?state=all`;
+      const allAsks = `/api/v2/issues/${data.key}/asks?limit=200&offset=0&state=all`;
       if (where === "spec") {
         const cold = new Set(getPaths(traffic));
         const before = traffic.requests.length;
@@ -1407,7 +1407,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
   const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
-  const askRead = (id: string) => `${api}/asks/${id}`;
+  const askRead = (id: string) => `/api/v2/asks/${id}?include=thread`;
+  const sentAlone = (named: string) =>
+    named.startsWith(`${api}/asks/`) ? askRead(named.slice(`${api}/asks/`.length)) : named;
   const shell = new Set([
     `${api}/agents`,
     `${api}/agents/states`,
@@ -1473,7 +1475,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (shell.has(sent.pathname)) return true;
     if (sent.pathname === referenceReads) {
       const reads = sent.searchParams.getAll("read");
-      return reads.length > 0 && reads.every((read) => allowed(read));
+      return reads.length > 0 && reads.every((read) => allowed(sentAlone(read)));
     }
     if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
@@ -1529,7 +1531,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     if (conversationTab && citedByPersonAnswer(sent, path)) return true;
     return (
       conversationTab &&
-      (path === `${issue}/asks?state=all&thread=1` ||
+      (path === `/api/v2/issues/${data.key}/asks?limit=20&offset=0&include=thread&state=all` ||
         path === `${issue}/comments?limit=100&order=activity` ||
         [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))

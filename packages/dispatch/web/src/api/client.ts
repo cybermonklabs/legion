@@ -1,8 +1,6 @@
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import type {
   AgentInterruptNoAnswerCause,
-  AskThreadPage,
-  AskThreadRow,
   CommentThreadPage,
   GitHubSnippetRead,
   IdempotencyLandedCode,
@@ -47,12 +45,15 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type {
+  AskV2,
   CommentBodyInput,
   CommentBodyV2,
   DeclineAskStateInput,
   MeInbox,
+  PageOfAskV2,
 } from "@legion/contracts/dispatch-api-v2";
 
+import { inboxAsksOf } from "../features/inbox/one-read";
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -62,7 +63,7 @@ import {
   type WritePressRoute,
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
-import { TIMED_WRITE_ROUTES, TIMING_MARK } from "../lib/timing-contract";
+import { TIMED_READ_ROUTES, TIMED_WRITE_ROUTES, TIMING_MARK } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
 import { noteEndedRoute } from "./event-compatibility";
@@ -93,7 +94,11 @@ import type {
   AnswerAskInput,
   ArtifactVersionContent,
   ArtifactVersionText,
+  AskRead,
   AskRewriteAnswer,
+  AskThread,
+  AskThreadPage,
+  AskThreadRow,
   AuthenticatedUser,
   CommentWithTrees,
   CreateArtifactInput,
@@ -101,6 +106,7 @@ import type {
   DispatchUser,
   DuplicateCandidate,
   IDCandidate,
+  InboxRow,
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
@@ -113,6 +119,7 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
+import { wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -480,7 +487,7 @@ export function isNotOfferedYet(error: unknown): boolean {
 type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
 
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
-  threads: (AskThreadRow & IssueAskThreadRow)[] | null;
+  readonly threads: (AskThreadRow & IssueAskThreadRow)[] | null;
 };
 
 export const AGENT_LIST_REFILLING = "The agent list is refilling. Try again in a moment.";
@@ -1063,6 +1070,31 @@ function statesOfList(
         title: agent.title,
       };
     });
+}
+
+const askPages = {
+  keptChanging: "The questions kept changing while they were read. Try again.",
+  keyOf: ({ id }: AskV2) => id,
+  rowsOf: ({ items }: PageOfAskV2) => items,
+};
+
+const wholeAskList = wholeList<PageOfAskV2, AskV2>({ ...askPages, limit: 200 });
+
+const wholeAskThreadList = wholeList<PageOfAskV2, AskV2>({ ...askPages, limit: 20 });
+
+function askRow({
+  document: _document,
+  issue: _issue,
+  priority: _priority,
+  ref: _ref,
+  ...row
+}: AskV2): IssueAskRow {
+  return row;
+}
+
+function threadOf({ id, thread }: AskV2): AskThread {
+  if (thread === undefined) throw new Error(`Dispatch answered question ${id} without its thread`);
+  return thread;
 }
 
 export interface MyInboxRead {
@@ -1673,8 +1705,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/priorities/{id}/history", { id });
   }
 
-  getInbox() {
-    return this.read("/api/v1/inbox", {});
+  async getInbox(): Promise<InboxRow[]> {
+    return inboxAsksOf((await this.getMyInbox()).answer);
   }
 
   getMyInbox(
@@ -1767,25 +1799,32 @@ export class DispatchApiClient {
     document?: string,
     withOpen = false
   ): Promise<IssueAskRow[]> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/asks",
-      { key },
-      {
-        state,
-        document,
-        include_issue_open: withOpen ? "1" : undefined,
-      }
+    if (document !== undefined) {
+      const answer = await this.read(
+        "/api/v1/issues/{key}/asks",
+        { key },
+        {
+          state,
+          document,
+          include_issue_open: withOpen ? "1" : undefined,
+        }
+      );
+      return (Array.isArray(answer) ? answer : (answer.threads ?? [])) as IssueAskRow[];
+    }
+    const rows = await wholeAskList((page) =>
+      this.read("/api/v2/issues/{key}/asks", { key }, { ...page, state })
     );
-    return Array.isArray(answer) ? answer : (answer.threads ?? []);
+    return rows.map(askRow);
   }
 
   async listIssueAskThreads(
     key: string,
     state: "all" | "open" | "answered" = "all"
   ): Promise<IssueAskThreadRow[]> {
-    return this.json<IssueAskThreadRow[]>(
-      routeUrl("/api/v1/issues/{key}/asks", { key }, { state, thread: "1" })
+    const rows = await wholeAskThreadList((page) =>
+      this.read("/api/v2/issues/{key}/asks", { key }, { ...page, include: ["thread"], state })
     );
+    return rows.map((ask) => ({ ...askRow(ask), thread: threadOf(ask) }));
   }
 
   listAskThreads(
@@ -1806,7 +1845,7 @@ export class DispatchApiClient {
       { ...query, order: "activity" }
     );
     if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
+    return answer as AskThreadPage;
   }
 
   answerAsk(id: string, input: AnswerAskInput, bounds: WriteBounds) {
@@ -1838,8 +1877,15 @@ export class DispatchApiClient {
     );
   }
 
-  getAsk(id: string, press?: NamedPress) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
+  async getAsk(id: string, press?: NamedPress): Promise<AskRead> {
+    const answer = await this.#inboxRead(
+      TIMED_READ_ROUTES.ask,
+      { id },
+      { include: ["thread"] },
+      press
+    );
+    const { last_reply: _lastReply, thread: _thread, ...ask } = askRow(answer);
+    return { ask, ...threadOf(answer) };
   }
 
   listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
@@ -2257,8 +2303,14 @@ export class DispatchApiClient {
     return this.send(createArtifactReviewRequest(id, input), bounds);
   }
 
-  listArtifactAsks(id: string, state: "all" | "open" | "answered" = "all") {
-    return this.read("/api/v1/artifacts/{id}/asks", { id }, { state });
+  async listArtifactAsks(
+    id: string,
+    state: "all" | "open" | "answered" = "all"
+  ): Promise<IssueAskRow[]> {
+    const rows = await wholeAskList((page) =>
+      this.read("/api/v2/artifacts/{id}/asks", { id }, { ...page, state })
+    );
+    return rows.map(askRow);
   }
 
   createArtifactAsk(

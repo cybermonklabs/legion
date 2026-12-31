@@ -18,7 +18,6 @@ import {
   type UploadImplementation,
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
-import type { CommentRead, MessageRead } from "./types";
 
 function noRoute(method: string, path: string): Response {
   return Response.json(
@@ -472,32 +471,32 @@ test("a page with no build names none, and still names its capabilities", async 
   expect(headers.get("Dispatch-Web-Capabilities")).toBe(CAPABILITIES);
 });
 
-for (const kind of ["comment", "message"] as const) {
+for (const kind of ["ask", "comment", "message"] as const) {
   test(`the Inbox's ${kind} thread read times only an Inbox press and preserves its answer`, async () => {
     const rumSpies = spyOnRum("changed");
     const originalURL = location.href;
     const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    const answer: CommentRead | MessageRead =
-      kind === "comment"
-        ? ({ comment: { id: "root" }, replies: [] } as unknown as CommentRead)
-        : ({ message: { id: "root" }, replies: [] } as unknown as MessageRead);
+    const answer = { [kind]: { id: "root" }, replies: [] };
+    const sent = kind === "ask" ? { id: "root", thread: { replies: [] } } : answer;
     const stub = scriptedFetch([
-      () => Response.json(answer),
+      () => Response.json(sent),
       () =>
-        Response.json(answer, {
+        Response.json(sent, {
           headers: { "Dispatch-Timing-Id": "6b8adbc8-9422-4055-9250-4d858c646d17" },
         }),
-      () => Response.json(answer),
+      () => Response.json(sent),
     ]);
     const client = createApiClient(stub.fetch);
     try {
       history.replaceState(null, "", "/");
       startBrowserVisit("/", "/", "inbox", undefined);
       const read = (press?: NamedPress): Promise<unknown> =>
-        kind === "comment"
-          ? client.getComment("root", press)
-          : client.getMessage("CORE-1", "root", press);
+        kind === "ask"
+          ? client.getAsk("root", press)
+          : kind === "comment"
+            ? client.getComment("root", press)
+            : client.getMessage("CORE-1", "root", press);
       expect(await read()).toEqual(answer);
       const press = beginNamedPress("dispatch.inbox.open", {
         isTrusted: true,
@@ -509,16 +508,19 @@ for (const kind of ["comment", "message"] as const) {
       expect(await read(press)).toEqual(answer);
       expect(press?.request?.fields.request_id).toBe("6b8adbc8-9422-4055-9250-4d858c646d17");
       const params: Readonly<Record<string, string>> =
-        kind === "comment" ? { id: "root" } : { id: "root", key: "CORE-1" };
+        kind === "message" ? { id: "root", key: "CORE-1" } : { id: "root" };
       const route = press?.request?.fields.request_route ?? "";
       const filled = route.replace(/\{(\w+)\}/g, (_, name: string) => params[name] ?? "");
-      expect(filled).toBe(stub.requests[1]?.path);
+      expect(filled).toBe(stub.requests[1]?.path.split("?")[0]);
       expect(await read()).toEqual(answer);
       expect(
         stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
       ).toEqual([null, "1", null]);
-      const path =
-        kind === "comment" ? "/api/v1/comments/root" : "/api/v1/issues/CORE-1/messages/root";
+      const path = {
+        ask: "/api/v2/asks/root?include=thread",
+        comment: "/api/v1/comments/root",
+        message: "/api/v1/issues/CORE-1/messages/root",
+      }[kind];
       expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
     } finally {
       identifyBrowserUser(undefined);

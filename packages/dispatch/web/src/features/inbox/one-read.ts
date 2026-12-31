@@ -11,7 +11,7 @@ export const INBOX_WAITING_ON_ANYONE = "anyone";
 export function inboxAsksOf(answer: MeInbox): InboxRow[] {
   const asks: InboxRow[] = [];
   for (const entry of answer.items ?? []) {
-    if (entry.kind === "ask" && entry.ask != null) asks.push(entry.ask as unknown as InboxRow);
+    if (entry.kind === "ask" && entry.ask != null) asks.push(entry.ask);
   }
   return asks;
 }

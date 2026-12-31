@@ -1,9 +1,4 @@
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  MessageThreadPage,
-} from "@legion/contracts";
+import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 import type { ReferencedByRowsV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type InfiniteData,
@@ -27,6 +22,8 @@ import type {
   Artifact,
   ArtifactVersionContent,
   AskThread,
+  AskThreadPage,
+  AskThreadRow,
   CommentEventPayload,
   CommentRead,
   CommentWithTrees,

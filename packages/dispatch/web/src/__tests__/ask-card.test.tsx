@@ -13,7 +13,6 @@ import type {
   Artifact,
   ArtifactApproval,
   Ask,
-  AskEdit,
   AskRead,
   Comment,
   CreateCommentInput,
@@ -548,7 +547,7 @@ test("AskCard shows every previous version of an edited question, oldest first",
     options: [{ label: "SSE" }],
     question: "Should we use SSE?",
   });
-  const edits: AskEdit[] = [
+  const edits: NonNullable<AskRead["edits"]> = [
     {
       at: "2026-09-10T00:00:00Z",
       edited_by: { id: "session-1", kind: "session" },

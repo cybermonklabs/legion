@@ -284,10 +284,15 @@ const askDetail: Endpoint = {
     const { id } = named(askDetail, ask);
     const thread = world.threads.find((held) => held.id === id);
     if (thread === undefined) throw new UnmodelledRequest("ask absent from the fixture");
-    return answers(detail(thread, world));
+    if (singleQuery(ask, "include") !== "thread") {
+      throw new UnmodelledQuery("expected include=thread");
+    }
+    const { ask: held, ...conversation } = detail(thread, world);
+    return answers({ ...held, thread: conversation });
   },
   method: "GET",
-  path: "/api/v1/asks/{id}",
+  path: "/api/v2/asks/{id}",
+  queries: ["include"],
 };
 
 const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {

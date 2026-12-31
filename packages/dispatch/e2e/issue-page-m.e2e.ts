@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { HANDOFF_BODIES_MAX_IDS, type LegionRole } from "@legion/contracts";
+import type { PageOfAskV2 } from "@legion/contracts/dispatch-api-v2";
 
-import type { DispatchEvent, IssueAskThreadRow } from "../web/src/api/types";
+import type { DispatchEvent } from "../web/src/api/types";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { KEY_REPORTS } from "../web/src/features/issue-page/page-structure";
 import {
@@ -1102,7 +1103,6 @@ test("the history has one line per recorded handoff version", async ({ browser }
 });
 
 // SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
-// the issue page, which the press squares are read from
 test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
   browser,
 }) => {
@@ -2164,7 +2164,7 @@ test("the first new history entry keeps focus when its focused reference turns o
   try {
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
-    for (const read of ["**/api/v1/reference-targets?**", `**/api/v1/asks/${missing}`]) {
+    for (const read of ["**/api/v1/reference-targets?**", `**/api/v2/asks/${missing}?**`]) {
       await page.route(read, async (route) => {
         await target.promise;
         await route.continue();
@@ -5488,7 +5488,7 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       const askReads: string[] = [];
       page.on("request", (request) => {
         const url = new URL(request.url());
-        if (request.method() === "GET" && url.pathname === `/api/v1/asks/${seeded.ask}`) {
+        if (request.method() === "GET" && url.pathname === `/api/v2/asks/${seeded.ask}`) {
           askReads.push(url.pathname);
         }
       });
@@ -5497,14 +5497,14 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
         const url = new URL(response.url());
         if (
           response.request().method() === "GET" &&
-          url.pathname === `/api/v1/issues/${seeded.key}/asks` &&
-          url.searchParams.get("thread") === "1"
+          url.pathname === `/api/v2/issues/${seeded.key}/asks` &&
+          url.searchParams.get("include") === "thread"
         ) {
           threadReads.push(
             response
               .json()
-              .then((rows: IssueAskThreadRow[]) =>
-                rows.some((row) => row.id === seeded.ask && row.thread != null)
+              .then(({ items }: PageOfAskV2) =>
+                (items ?? []).some((row) => row.id === seeded.ask && row.thread != null)
               )
           );
         }

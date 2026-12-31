@@ -4,7 +4,6 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
-  InboxRow,
   IssueSummary,
 } from "../../../web/src/api/types";
 
@@ -57,7 +56,6 @@ export interface World {
   readonly projects: readonly Project[];
   readonly pinnedIssues: readonly IssueSummary[];
   readonly asksWaiting: number;
-  readonly inbox: readonly InboxRow[];
   readonly credentialRequests: readonly CredentialRequest[];
   readonly threads: readonly AskThread[];
   readonly at: string;
@@ -80,7 +78,6 @@ export function world(given: WorldInput = {}): World {
     asksWaiting: 0,
     at: "2026-01-01T00:00:10.000Z",
     credentialRequests: [],
-    inbox: [],
     pinnedIssues: [],
     pods: [],
     projects: [],

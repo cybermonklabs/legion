@@ -134,10 +134,10 @@ seed_edit() {
 seed_ask() {
   local waited=0 id=""
   while true; do
-    seed_request agent GET "/api/v1/issues/$2/asks"
+    seed_request agent GET "/api/v2/issues/$2/asks?limit=200"
     seed_want 200 "read the asks of $2"
     id="$(jq -r --arg b "$4" --arg d "$3" \
-      '[.[] | select(.block_id == $b and .block_artifact.id == $d) | .id] | if length == 1 then .[0] else "" end' \
+      '[.items[] | select(.block_id == $b and .block_artifact.id == $d) | .id] | if length == 1 then .[0] else "" end' \
       "$seed_dir/body")" || id=""
     [[ -z "$id" ]] || break
     [[ "$waited" -lt "$seed_wait_limit" ]] ||
@@ -362,11 +362,11 @@ MD
   local copies_a="${seed_ids[copies_a]}"
   seed_wait_block "$copies_a" q-kept answered "the copy of q-kept in copies.md shows its source answered"
   seed_wait_settled "copies.md settles"
-  seed_request agent GET "/api/v1/issues/$a/asks?state=all"
+  seed_request agent GET "/api/v2/issues/$a/asks?limit=200"
   seed_want 200 "read the asks of $a"
-  jq -e --arg d "$copies_a" '[.[] | select(.block_artifact.id == $d)] | length == 0' "$seed_dir/body" >/dev/null ||
+  jq -e --arg d "$copies_a" '[.items[] | select(.block_artifact.id == $d)] | length == 0' "$seed_dir/body" >/dev/null ||
     fail seed "the block q-kept of copies.md is a copy no row names" \
-      "$(jq -c --arg d "$copies_a" '[.[] | select(.block_artifact.id == $d) | {id, block_id}]' "$seed_dir/body")"
+      "$(jq -c --arg d "$copies_a" '[.items[] | select(.block_artifact.id == $d) | {id, block_id}]' "$seed_dir/body")"
   seed_request agent GET "/api/v1/artifacts/$copies_a/text"
   seed_want 200 "read copies.md"
   jq -e --arg c "copied_from=\"${seed_ids[ask_kept]}\"" \

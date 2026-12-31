@@ -23,7 +23,6 @@ export type {
   ArtifactVersionContent,
   ArtifactVersionText,
   ArtifactWithTrees,
-  Ask,
   AskAnchorArtifact,
   AskAnswer,
   AskAnswerWithTrees,
@@ -38,14 +37,11 @@ export type {
   AskLastReply,
   AskOption,
   AskOptionWithTrees,
-  AskRead,
   AskResolution,
   AskResolutionWithTrees,
   AskRewriteAnswer,
-  AskThread,
   AskTurn,
   AskUrgency,
-  AskWithTrees,
   AuthenticatedUser,
   BlockAttributeKind,
   BlockAttributeSchema,
@@ -160,13 +156,10 @@ export type {
   InboxListState,
   InboxReadRequest,
   InboxReadResponse,
-  InboxRow,
   InboxThreadType,
   InboxTypedDismissRequest,
   InboxTypedReadRequest,
   Issue,
-  IssueAskRow,
-  IssueAskThreadRow,
   IssueCheckResults,
   IssueChild,
   IssueClaim,
@@ -314,7 +307,14 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
-import type { AnswerAskStateInput } from "@legion/contracts/dispatch-api-v2";
+import type {
+  AnswerAskStateInput,
+  AskThread,
+  AskV2,
+  MeInboxAsk,
+} from "@legion/contracts/dispatch-api-v2";
+
+export type { AskThread };
 
 export type AnswerAskInput = Omit<AnswerAskStateInput, "state">;
 
@@ -322,6 +322,31 @@ export interface ProjectDefaultAssignee {
   readonly assignee: string;
   readonly project: string;
 }
+
+export type IssueAskRow = Omit<
+  AskV2,
+  "document" | "issue" | "opened_event_id" | "priority" | "ref"
+> &
+  Partial<Pick<AskV2, "opened_event_id">>;
+
+export type Ask = Omit<IssueAskRow, "last_reply" | "thread">;
+
+export type AskWithTrees = Ask;
+
+export type IssueAskThreadRow = IssueAskRow & { readonly thread: AskThread };
+
+export type AskRead = AskThread & { readonly ask: Ask };
+
+export type AskThreadRow = IssueAskRow & { readonly last_activity_at: string };
+
+export interface AskThreadPage {
+  readonly before: string | null;
+  readonly remaining: number;
+  readonly threads: AskThreadRow[] | null;
+}
+
+export type InboxRow = Omit<MeInboxAsk, "opened_event_id"> &
+  Partial<Pick<MeInboxAsk, "opened_event_id">>;
 
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;

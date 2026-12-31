@@ -1,4 +1,4 @@
-import type { Decision, DecisionEntry, IssueAskRow, IssueDecisions } from "../../api/types";
+import type { Decision, DecisionEntry, IssueDecisions } from "../../api/types";
 import { buildDispatchReference } from "../refs/routes";
 import { documentSourceOf, type TextSource, textSourceOf } from "../refs/text-references";
 
@@ -53,7 +53,10 @@ export function withEntries(read: DecisionsRead, issueKey: string): IssueDecisio
 /**
  * kept for one release: compat-objects
  */
-function openQuestionEntry(ask: IssueAskRow, issueKey: string): DecisionEntry {
+function openQuestionEntry(
+  ask: NonNullable<DecisionsRead["open_questions"]>[number],
+  issueKey: string
+): DecisionEntry {
   return {
     answer: null,
     answer_state: "open",

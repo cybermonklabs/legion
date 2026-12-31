@@ -37,7 +37,7 @@ const MISSING_ASK = "00000000-0000-4000-8000-000000000000";
 interface Missing {
   readonly label: string;
   readonly address: string;
-  readonly path: string;
+  readonly path: RegExp;
 }
 
 interface Written {
@@ -67,12 +67,12 @@ async function seedTitles(): Promise<Seeded> {
     {
       address: `dispatch://${world.host.project}-999999`,
       label: "Missing issue",
-      path: `/api/v1/issues/${world.host.project}-999999/summary`,
+      path: new RegExp(`^/api/v1/issues/${world.host.project}-999999/summary$`),
     },
     {
       address: `dispatch://${world.target.key}/ask/${MISSING_ASK}`,
       label: "Missing question",
-      path: `/api/v1/asks/${MISSING_ASK}`,
+      path: new RegExp(`^/api/v[12]/asks/${MISSING_ASK}$`),
     },
   ];
   const lines = [
@@ -178,7 +178,7 @@ async function expectDrawnTitles(
 
 function missingAnswered(page: Page, seeded: Seeded): Promise<unknown> {
   return Promise.all(
-    seeded.missing.map(({ path }) => readAnswered(page, (read) => read.pathname === path, 404))
+    seeded.missing.map(({ path }) => readAnswered(page, (read) => path.test(read.pathname), 404))
   );
 }
 

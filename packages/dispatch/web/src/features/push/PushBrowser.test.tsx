@@ -1,7 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, createApiClient } from "../../api/client";
 import { myInboxCountQuery } from "../../api/queries";
 import type { InboxRow } from "../../api/types";
 import { renderApp } from "../../app-sign-out-fixture";
@@ -111,6 +111,53 @@ test("an Inbox read cannot close a notification shown after that read started", 
     expect(read).toHaveBeenCalledTimes(2);
     expect(closeOld).not.toHaveBeenCalled();
     expect(closeNew).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    inbox.mockRestore();
+    client.clear();
+  }
+});
+
+test("the notification of an ask far down a long Inbox stays while the ask waits on the reader", async () => {
+  const closeWaiting = mock(() => {});
+  const closeAnswered = mock(() => {});
+  const registration = {
+    getNotifications: async () => [
+      { close: closeWaiting, tag: "ask-229" },
+      { close: closeAnswered, tag: "ask-gone" },
+    ],
+  } as unknown as ServiceWorkerRegistration;
+  const items = Array.from({ length: 230 }, (_, index) => [
+    { ask: { id: String(index), waiting_on: "human", waiting_on_person: "alice" }, kind: "ask" },
+    { kind: "thread", thread: { id: `thread-${index}` } },
+  ]).flat();
+  const paths: string[] = [];
+  const served = createApiClient(async (input) => {
+    paths.push(input.toString());
+    return Response.json({ items }, { headers: { "Dispatch-As-Of": "2026-12-30T10:00:00Z" } });
+  });
+  const inbox = spyOn(api, "getInbox").mockImplementation(() => served.getInbox());
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(pushDeviceQuery("alice").queryKey, {
+    on: false,
+    registration,
+    subscription: null,
+  });
+  client.setQueryData(myInboxCountQuery().queryKey, {
+    asks_waiting: 230,
+    by_type: {},
+    needs_you: 460,
+    threads_unread: 230,
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <PushBrowser login="alice" />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(closeAnswered).toHaveBeenCalledTimes(1));
+    expect(closeWaiting).not.toHaveBeenCalled();
+    expect(paths).toEqual(["/api/v2/me/inbox"]);
   } finally {
     view.unmount();
     inbox.mockRestore();

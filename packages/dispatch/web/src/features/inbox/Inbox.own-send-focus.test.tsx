@@ -373,7 +373,7 @@ test.each(["column", "view"] as const)(
 
       act(() => {
         queryClient.setQueryData(askThreadQuery("ask-done").queryKey, (read) =>
-          read === undefined ? read : { ...read, ask: { ...read.ask, state: "open" } }
+          read === undefined ? read : { ...read, ask: { ...read.ask, state: "open" as const } }
         );
       });
       await waitFor(() => expect(pane.queryByRole("textbox", { name: "Reply" })).toBeNull());

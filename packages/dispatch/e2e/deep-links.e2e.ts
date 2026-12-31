@@ -316,7 +316,7 @@ test("a linked card the margin's later cards push down is scrolled back into vie
   try {
     const page = await context.newPage();
     const asksHeld = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
+    await page.route(/\/api\/v[12]\/issues\/[^/]+\/asks/, async (route) => {
       await asksHeld.promise;
       await route.continue();
     });
@@ -408,7 +408,7 @@ test("a press in the document while a comment link is still landing does not end
     const page = await context.newPage();
     const transport = await documentTransport(page, { holding: true });
     const asksHeld = Promise.withResolvers<void>();
-    await page.route(/\/api\/v1\/(inbox|issues\/[^/]+\/asks)/, async (route) => {
+    await page.route(/\/api\/v[12]\/issues\/[^/]+\/asks/, async (route) => {
       await asksHeld.promise;
       await route.continue();
     });

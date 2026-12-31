@@ -3130,8 +3130,8 @@ test("Back to a document margin cannot restore an answered ask from a read that 
   }
   client.setQueryData(["artifact", other.id, "asks"], []);
   client.setQueryData(key, [question, pending]);
-  const stale = Promise.withResolvers<Ask[]>();
-  const fresh = Promise.withResolvers<Ask[]>();
+  const stale = Promise.withResolvers<IssueAskRow[]>();
+  const fresh = Promise.withResolvers<IssueAskRow[]>();
   let reads = 0;
   const lists = spyOn(api, "listArtifactAsks").mockImplementation((id) => {
     if (id !== documentArtifact.id) return Promise.resolve([]);
@@ -3165,7 +3165,7 @@ test("Back to a document margin cannot restore an answered ask from a read that 
     await waitFor(() => expect(client.isMutating()).toBe(0));
     await user.click(screen.getByRole("link", { name: "Read the other document" }));
     expect(screen.getByLabelText("Current path").textContent).toBe(otherPath);
-    await act(async () => stale.resolve([question, pending]));
+    await act(async () => stale.resolve([question, pending].map(askRow)));
     await waitFor(() =>
       expect(client.getQueryState(key)?.dataUpdateCount).toBeGreaterThan(updates)
     );
@@ -3176,8 +3176,8 @@ test("Back to a document margin cannot restore an answered ask from a read that 
       document.querySelector(`[data-margin-item="${question.id}"][data-margin-section="needs-you"]`)
     ).toBeNull();
   } finally {
-    stale.resolve([answered, pending]);
-    fresh.resolve([answered, pending]);
+    stale.resolve([answered, pending].map(askRow));
+    fresh.resolve([answered, pending].map(askRow));
     view.unmount();
     client.clear();
     for (const spy of [write, getAsk, comments, lists]) spy.mockRestore();

@@ -611,7 +611,7 @@ test("a handoff's address opens it from the list, or from its own record when th
   const other = handoff("handoff-other", "2026-11-26T10:00:00Z", "CORE-2");
   const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
   answerRequests(
-    http.get("/api/v1/asks/:id", absent),
+    http.get("/api/v2/asks/:id", absent),
     http.get("/api/v1/comments/:id", absent),
     http.get("/api/v1/issues/:key/messages/:id", absent)
   );

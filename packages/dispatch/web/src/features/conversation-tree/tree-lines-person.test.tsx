@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type ReactNode, StrictMode } from "react";
 
+import { askPage } from "../../__tests__/ask-answers";
 import { answerRequests } from "../../__tests__/network";
 import { AnswerNotKeptError, ApiError, api } from "../../api/client";
 import { draftStoresSignedOut } from "../conversation/unsent-drafts";
@@ -1976,7 +1977,7 @@ for (const kept of [undefined, "Words from before."]) {
       const line = { after: null, key: "line:kept", kind: "post", parent: null, text: kept };
       window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify([line]));
     }
-    answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+    answerRequests(http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, [])));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const known = Promise.withResolvers<void>();
     const who = spyOn(api, "whoAmI").mockImplementation(async () => {

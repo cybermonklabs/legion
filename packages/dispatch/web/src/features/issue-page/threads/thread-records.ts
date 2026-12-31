@@ -1,5 +1,4 @@
 import type {
-  AskThreadRow,
   CommentRead,
   CommentThreadRow,
   MessageRead,
@@ -9,6 +8,7 @@ import type {
 import type {
   Actor,
   AskRead,
+  AskThreadRow,
   AskWithTrees,
   CommentWithTrees,
   MessageWithTrees,

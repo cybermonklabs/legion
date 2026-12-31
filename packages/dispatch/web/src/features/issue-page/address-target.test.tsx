@@ -90,7 +90,7 @@ function drawMessage(
   answerThreads();
   const agents = messagesNoneBody as unknown as MessageThreadPage;
   answerRequests(
-    http.get("/api/v1/asks/:id", () => Response.json(ask404Body, { status: 404 })),
+    http.get("/api/v2/asks/:id", () => Response.json(ask404Body, { status: 404 })),
     http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 })),
     http.get("/api/v1/messages/:id", () =>
       Response.json({ message: BETWEEN_AGENTS.message, replies: BETWEEN_AGENTS.replies })

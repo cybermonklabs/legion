@@ -10,7 +10,7 @@ import {
   type WebSocketRoute,
 } from "@playwright/test";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
-import type { Ask } from "../web/src/api/types";
+import type { IssueDetails } from "../web/src/api/types";
 import type { EditorHandle } from "../web/src/features/doc/editor";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
@@ -185,7 +185,6 @@ export function markTexts(spans: Locator): Promise<Record<string, string>> {
     for (const element of elements) {
       const id = element.getAttribute("data-id") ?? "";
       const copy = element.cloneNode(true) as Element;
-      // Another reader's caret in the marked text draws their name inside the mark.
       for (const cursor of copy.querySelectorAll(".proof-collab-cursor")) cursor.remove();
       texts[id] = (texts[id] ?? "") + (copy.textContent ?? "");
     }
@@ -740,8 +739,6 @@ export async function holdFirstRequest(
     }
     await route.continue();
   });
-  // A loaded page can send its next request around a route that was just set. One that is not
-  // loaded yet takes its routes with its first document.
   if (page.url() !== "about:blank") await untilRoutesSeeRequests(page);
   return { held: first.promise };
 }
@@ -792,8 +789,10 @@ export async function blockId(artifactId: string, text: string): Promise<string>
   return block.id;
 }
 
-export async function indexedBlockAsk(issueKey: string, block: string): Promise<Ask> {
-  let blockAsk: Ask | undefined;
+type OpenAsk = NonNullable<IssueDetails["open_asks"]>[number];
+
+export async function indexedBlockAsk(issueKey: string, block: string): Promise<OpenAsk> {
+  let blockAsk: OpenAsk | undefined;
   await expect
     .poll(
       async () => {

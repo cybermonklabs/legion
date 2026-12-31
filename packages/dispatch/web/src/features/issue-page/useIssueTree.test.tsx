@@ -1381,7 +1381,7 @@ test("what a declined ask's note cites is asked for in the one names read", asyn
       reason: `Ask about ${cited} first.`,
     },
     state: "resolved",
-    urgency: "normal",
+    urgency: "med",
   } satisfies IssueAskRow;
   const stubs = stubTreeReads(
     async (refs) => {

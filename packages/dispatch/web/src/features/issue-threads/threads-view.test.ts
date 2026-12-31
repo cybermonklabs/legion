@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import type { AskThreadPage } from "@legion/contracts";
 
-import type { HandoffSummary, MyReplyThreadRow } from "../../api/types";
+import type { AskThreadPage, AskUrgency, HandoffSummary, MyReplyThreadRow } from "../../api/types";
 import { rowId, rowLastActivityAt } from "../inbox/list-row";
 import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
 import { type HandoffRow, type ThreadsRow, threadsRowId } from "./handoff-rows";
@@ -41,7 +40,7 @@ function thread(id: string, subject: string): MyReplyThreadRow {
   };
 }
 
-function ask(index: number, urgency: string, question: string) {
+function ask(index: number, urgency: AskUrgency, question: string) {
   const row = ASKS[index];
   if (row === undefined) throw new Error(`the recorded page holds no ask ${index}`);
   return { ask: issueAskRow(ISSUE, { ...row, question, urgency }), kind: "ask" as const };
@@ -153,7 +152,9 @@ test("a row whose own record is known is filtered, counted as closed and sorted 
     kind: "thread" as const,
     thread: thread(known.ask.id, "Ship the retry budget today?"),
   };
-  const facts = new Map([[rowId(row), { ...known, ask: { ...known.ask, state: "answered" } }]]);
+  const facts = new Map([
+    [rowId(row), { ...known, ask: { ...known.ask, state: "answered" as const } }],
+  ]);
   const shown = (view: ThreadsView) =>
     shownThreads(
       [ROWS[0], row],

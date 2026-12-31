@@ -46,7 +46,7 @@ async function unsubscribePlatformPo(user: UserEvent) {
 test("AskRecipients says an unfollow the reader stopped may have been made, not that it failed", async () => {
   const page = await renderRecipients({
     removeFollower: () =>
-      Promise.reject(new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))),
+      Promise.reject(new NetworkError("/api/v2/asks/ask-1", new TypeError("Failed to fetch"))),
   });
   try {
     await unfollowFirst(page.user, true);
@@ -72,7 +72,7 @@ test("AskRecipients and Pending changes say that an unfollow whose repeat was re
       sends += 1;
       return Promise.reject(
         sends === 1
-          ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
+          ? new NetworkError("/api/v2/asks/ask-1", new TypeError("Failed to fetch"))
           : new ApiError(403, { code: "SESSION_SCOPE", error: "not yours to unfollow" })
       );
     },
@@ -274,7 +274,7 @@ test("AskRecipients and Pending changes keep an unfollow that got no answer when
         sends += 1;
         return Promise.reject(
           sends === 1
-            ? new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"))
+            ? new NetworkError("/api/v2/asks/ask-1", new TypeError("Failed to fetch"))
             : new ApiError(404, { code: "ASK_NOT_FOUND", error: "ask not found" })
         );
       },
@@ -384,7 +384,7 @@ async function retryTheRefusal(queryClient: QueryClient) {
 
 test("AskRecipients says what became of an unfollow only on the ask it was pressed on, and retries it there", async () => {
   const removeFollower = mock((_askId: string, _sessionId: string, _bounds: WriteBounds) =>
-    Promise.reject<void>(new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch")))
+    Promise.reject<void>(new NetworkError("/api/v2/asks/ask-1", new TypeError("Failed to fetch")))
   );
   const page = await renderRecipients({ removeFollower });
   try {

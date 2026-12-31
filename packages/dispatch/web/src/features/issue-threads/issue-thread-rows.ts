@@ -1,8 +1,9 @@
-import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type { CommentThreadRow, MessageThreadRow } from "@legion/contracts";
 
 import type {
   AskRead,
   AskThread,
+  AskThreadRow,
   CommentWithTrees,
   DispatchEvent,
   InboxRow,

@@ -20,6 +20,7 @@ import { DocumentRuntime } from "../features/doc/runtime";
 import { MarginProvider, useMargin, useMarginHover } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
+import { askPage } from "./ask-answers";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
 import { onRealTurns } from "./fake-clock";
 
@@ -98,6 +99,7 @@ export function documentSurfaceHandlers({
       Response.json({ items: [], limit: 50, offset: 0, total: 0 } satisfies PageOfDashboardBuildV2)
     ),
     http.get("/api/v1/issues/:key/asks", () => Response.json(asks())),
+    http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, asks())),
     ...decisionsAndReadMarkHandlers(),
   ];
 }

@@ -34,7 +34,7 @@ const ISSUE: WaitingIssue = {
     approval: { ...artifact.approval, carries_version: null },
   })),
 };
-const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => {
+const ASKS = asksOpenBody.map(({ approval, ...ask }) => {
   if (approval === undefined) return ask;
   const { approved, ...request } = approval;
   return {
@@ -44,7 +44,7 @@ const ASKS: readonly IssueAskRow[] = asksOpenBody.map(({ approval, ...ask }) => 
       ...(approved === undefined ? {} : { approved: { ...approved, carries_version: null } }),
     },
   };
-});
+}) as readonly IssueAskRow[];
 const DECISIONS = decisionsBody as IssueDecisions;
 const CHANGES: readonly Comment[] = changesBody;
 const COVERAGE: IssueCoverage = coverageBody;

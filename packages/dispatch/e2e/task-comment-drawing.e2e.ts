@@ -119,9 +119,8 @@ import {
 import { htmlOccurrences, treeDifferences } from "./task-drawing/trees";
 import { type Browser, expect, type TestInfo, test } from "./test";
 import { asUser } from "./users";
-import { INBOX } from "./wire-reads";
 
-const inboxPageRead = (path: string): boolean => path.startsWith("/api/v1/") || path === INBOX;
+const inboxPageRead = (path: string): boolean => /^\/api\/v[12]\//.test(path);
 
 // SLOW(>=2s): fourteen documents written through the published write or the test hook, each
 test("task drawing/live: the live editor hides only the task form's comment and keeps its box, state, block, tree and selection", async ({

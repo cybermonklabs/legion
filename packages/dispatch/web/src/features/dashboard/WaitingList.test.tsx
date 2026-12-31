@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
-import { act, render, screen, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { askPage } from "../../__tests__/ask-answers";
 import { displayTree } from "../../__tests__/display-trees";
+import { answerRequests } from "../../__tests__/network";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -24,7 +27,7 @@ import { buildDispatchReference } from "../refs/routes";
 import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import type { DashboardNames } from "./useDashboardNames";
-import type { WaitingItem } from "./useWaitingItems";
+import { useWaitingRequests, type WaitingItem } from "./useWaitingItems";
 import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
@@ -330,5 +333,45 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
     expect(within(first).queryByText("Decision 1 says why.")).toBeNull();
   } finally {
     view.unmount();
+  }
+});
+
+test("an approval that waits on the reader is listed when more open questions than one page holds stand before it", async () => {
+  const [open] = asksOpenBody as unknown as IssueAskRow[];
+  if (open === undefined) throw new Error("the fixture holds no open question");
+  const asks: IssueAskRow[] = [
+    ...Array.from({ length: 200 }, (_, index) => ({
+      ...open,
+      id: `earlier-${index}`,
+      kind: "question" as const,
+    })),
+    {
+      ...open,
+      id: "approval-last",
+      kind: "approval",
+      waiting_on: "human",
+      waiting_on_person: "alice",
+    },
+  ];
+  const states: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v2/issues/:key/asks", ({ request }) => {
+      states.push(new URL(request.url).searchParams.get("state"));
+      return askPage(request, asks);
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  const view = renderHook(() => useWaitingRequests(ISSUE.key), {
+    wrapper: ({ children }: { readonly children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    await waitFor(() => expect(view.result.current.map(({ id }) => id)).toEqual(["approval-last"]));
+    expect(new Set(states)).toEqual(new Set(["open"]));
+  } finally {
+    view.unmount();
+    client.clear();
   }
 });

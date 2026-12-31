@@ -20,6 +20,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { askPage } from "../../__tests__/ask-answers";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
@@ -4979,3 +4980,19 @@ for (const point of ["button", "textbox"] as const) {
     })
   );
 }
+
+test("the timeline draws every question of an issue whose questions fill more than one page", async () => {
+  const stub = stubLists();
+  (api.listIssueAskThreads as Mock<typeof api.listIssueAskThreads>).mockRestore();
+  const asks = Array.from({ length: 25 }, (_, index) =>
+    askRow({ id: `ask-${index}`, question: `Question number ${index}?` })
+  );
+  answerRequests(http.get("/api/v2/issues/CORE-1/asks", ({ request }) => askPage(request, asks)));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    for (const { question } of asks) expect(await screen.findByText(question)).toBeVisible();
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});

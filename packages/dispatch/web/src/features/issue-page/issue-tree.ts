@@ -2,7 +2,6 @@ import type {
   Actor,
   ArtifactBlock,
   Ask,
-  AskWithTrees,
   Comment,
   CommentWithTrees,
   DisplayTree,
@@ -142,8 +141,7 @@ export interface DocumentBlocks {
   readonly blocks: readonly ArtifactBlock[];
 }
 
-export type TreeAsk = Omit<Ask, "answer" | "options" | "resolution"> &
-  Pick<AskWithTrees, "answer" | "options" | "question_tree" | "resolution">;
+export type TreeAsk = Ask;
 
 export interface IssueTreeReads {
   readonly asks?: readonly TreeAsk[];

@@ -1,4 +1,7 @@
-import { DISPATCH_TIMING_POST_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import {
+  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_POST_ROUTES,
+} from "@legion/contracts/dispatch-api-limits";
 
 export const TIMING_MARK = {
   firstScreen: "dispatch.first-screen",
@@ -21,6 +24,11 @@ export const TIMING_ACTION = {
 
 export const RUM_MARKS = Object.values(TIMING_MARK);
 export type TimingMarkName = (typeof RUM_MARKS)[number];
+
+export const TIMED_READ_ROUTES = {
+  ...DISPATCH_TIMING_GET_ROUTES,
+  ask: "/api/v2/asks/{id}",
+} as const;
 
 export const TIMED_WRITE_ROUTES = {
   [TIMING_MARK.liveSend]: DISPATCH_TIMING_POST_ROUTES.live,

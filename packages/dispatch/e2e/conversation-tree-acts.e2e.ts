@@ -629,11 +629,11 @@ interface StoredAsk {
 }
 
 async function storedAsks(key: string): Promise<readonly StoredAsk[]> {
-  const response = await fetch(new URL(`/api/v1/issues/${key}/asks`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/issues/${key}/asks?limit=200`, baseUrl), {
     headers: await userHeaders("alice"),
   });
   expect(response.status, `the asks of ${key}: ${await response.clone().text()}`).toBe(200);
-  return (await response.json()) as readonly StoredAsk[];
+  return ((await response.json()) as { readonly items: readonly StoredAsk[] }).items;
 }
 
 async function storedComment(id: string): Promise<Record<string, unknown>> {

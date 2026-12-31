@@ -8,9 +8,8 @@ import {
   statSync,
 } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 import { shellQuote } from "@legion/envoy-client/shell-quote";
-import { RUM_MARKS } from "../../web/src/lib/timing-contract";
+import { RUM_MARKS, TIMED_READ_ROUTES } from "../../web/src/lib/timing-contract";
 import { matchDeliveryRequests } from "./expert-path-delivery";
 import {
   ACCEPT_WINDOW,
@@ -289,6 +288,7 @@ const LISTENER_READ_CAP = 128;
 const LISTENER_FORMAT =
   "--format=json(timestamp,insertId,jsonPayload.time,jsonPayload.msg,jsonPayload.event_id,jsonPayload.target_session,jsonPayload.source,jsonPayload.outcome,jsonPayload.status)";
 const PAGE = 1000;
+const ASK_PAGE = 200;
 const OVERLAP = 600_000;
 function logWindow({ from, to }: Window): string {
   return `timestamp >= ${JSON.stringify(stamp(from))} AND timestamp < ${JSON.stringify(stamp(to))}`;
@@ -338,7 +338,7 @@ function accessFilter(
     for (const key of issues) reads.push(logField("path", `/api/v1/issues/${key}`, true));
     return `${prefix} AND ((${requestMatch(reads, "GET", "user", 200)}))`;
   }
-  const timedReads = Object.values(DISPATCH_TIMING_GET_ROUTES);
+  const timedReads = Object.values(TIMED_READ_ROUTES);
   const groups = [
     requestMatch(
       timedReads.filter((route) => route !== ROUTES.live).map(logRoute),
@@ -563,13 +563,17 @@ async function readAskIssues(
 ): Promise<ReadonlyMap<string, string>> {
   const askIssues = new Map<string, string>();
   for (const issue of issues) {
-    const url = new URL(`/api/v1/issues/${issue}/asks?state=all`, origin);
-    addIssueAskAttribution(
-      await readAPI(url, request, "Dispatch issue ask list"),
-      issue,
-      askIssues
-    );
-    queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+    for (let offset = 0, total = 1; offset < total; offset += ASK_PAGE) {
+      const url = new URL(
+        `/api/v2/issues/${issue}/asks?limit=${ASK_PAGE}&offset=${offset}&state=all`,
+        origin
+      );
+      const answer = await readAPI(url, request, "Dispatch issue ask list");
+      addIssueAskAttribution(answer, issue, askIssues);
+      total = Number(record(answer)?.total);
+      if (!Number.isInteger(total)) fail("Dispatch issue ask list has no total.");
+      queries.push(`- Issue ask attribution: GET ${url.href}. Used only \`id\` and \`issue_key\`.`);
+    }
   }
   return askIssues;
 }

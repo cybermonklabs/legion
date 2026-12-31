@@ -134,7 +134,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
       const path = new URL(request.url()).pathname;
       if (request.method() !== "GET" || !path.startsWith("/api/")) return;
       pending.add(request);
-      if (collecting && /^\/api\/v1\/asks\/[0-9a-f-]{36}$/.test(path)) reads.push(path);
+      if (collecting && /^\/api\/v2\/asks\/[0-9a-f-]{36}$/.test(path)) reads.push(path);
     });
     page.on("requestfinished", (request) => pending.delete(request));
     page.on("requestfailed", (request) => pending.delete(request));
@@ -210,7 +210,7 @@ test("showing a conversation loaded hidden reads only nearby ask threads after a
     ).toBeLessThanOrEqual(near.length);
     expect(reads.length).toBeLessThan(askCount);
     expect(
-      visible.some((card) => reads.includes(`/api/v1/asks/${card.id}`)),
+      visible.some((card) => reads.includes(`/api/v2/asks/${card.id}`)),
       "a card in view read its thread"
     ).toBe(true);
   } finally {

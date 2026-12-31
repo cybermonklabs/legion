@@ -625,10 +625,12 @@ async function uncachedQuestionMaps(page: Page): Promise<void> {
   await page.route("**/api/v1/references/questions?*", (route) => route.continue());
 }
 
+const SOURCE_READS = /\/api\/(?:v1\/|v2\/(?:(?:artifacts|issues)\/[^/]+\/)?asks\b)/;
+
 async function stripQuestionDocuments(page: Page, kinds: readonly SourceKind[]) {
   const removed = { fields: 0 };
   if (kinds.length === 0) return removed;
-  await page.route("**/api/v1/**", async (route) => {
+  await page.route(SOURCE_READS, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const selected =

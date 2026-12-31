@@ -61,7 +61,10 @@ export function inboxIssue(
   });
 }
 
-export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
+export function narrowIssueOf(
+  row: InboxRow,
+  assignee: string | null
+): Issue & Pick<NonNullable<InboxRow["issue"]>, "status"> {
   return {
     advances: [],
     advances_revision: 0,

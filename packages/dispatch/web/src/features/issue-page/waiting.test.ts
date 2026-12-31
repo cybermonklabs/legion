@@ -7,6 +7,7 @@ import type {
   Decision,
   DecisionEntry,
   DisplayTree,
+  IssueAskRow,
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
@@ -273,7 +274,7 @@ function waitingOf(
   changes: readonly Comment[]
 ): string[] {
   return waitingItems({
-    asks: over.open_asks ?? [],
+    asks: (over.open_asks ?? []) as IssueAskRow[],
     changes,
     coverage: statements,
     decisions: read,

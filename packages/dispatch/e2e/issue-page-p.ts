@@ -295,6 +295,7 @@ export async function holdReviewReads(
       pathname === issue ||
       pathname === `${issue}/artifacts` ||
       pathname === `${issue}/asks` ||
+      pathname === `/api/v2/issues/${key}/asks` ||
       pathname === artifact ||
       pathname.startsWith(`${artifact}/`),
     async (route) => {
