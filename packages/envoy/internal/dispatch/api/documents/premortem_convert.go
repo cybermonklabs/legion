@@ -429,31 +429,13 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	}
 	checks := make(map[string]premortemCheck, len(named))
 	owed := map[string]error{}
-	owing, err := owedDocuments(ctx, q, targets)
+	indexed, read, err := core.SplitOwedBlocks(ctx, q, who, targets)
 	if err != nil {
 		return nil, nil, err
 	}
-	refusals := map[refs.Target]error{}
-	indexed := make([]refs.Target, 0, len(targets))
-	for _, target := range targets {
-		if document, _, addressed := strings.Cut(target.ID, "#"); !addressed || !slices.Contains(owing, document) {
-			indexed = append(indexed, target)
-			continue
-		}
-		_, _, isOwed, err := core.OwedBlock(ctx, q, who, "", target.ID)
-		var refusal *apicode.Refused
-		switch {
-		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
-			refusals[target] = refusal
-		case err != nil:
-			return nil, nil, err
-		case !isOwed:
-			indexed = append(indexed, target)
-		}
-	}
 	for address, target := range named {
-		if refusal, refused := refusals[target]; refused {
-			owed[address] = refusal
+		if block, isOwed := read[target]; isOwed && block.Refused != nil {
+			owed[address] = block.Refused
 		}
 	}
 	if len(indexed) == 0 {
