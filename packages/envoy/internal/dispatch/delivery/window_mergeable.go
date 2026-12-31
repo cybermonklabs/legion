@@ -14,15 +14,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, base, answer string, started time.Time) error {
-	_, err := tx.Exec(ctx, `
+const writeWindowMergeableReadSQL = `
 		update pull_request_window_facts
 		set conflicting_head = case $5::text when 'CONFLICTING' then $3 when 'MERGEABLE' then null else conflicting_head end,
 			conflicting_base_ref = case $5::text when 'CONFLICTING' then $4 when 'MERGEABLE' then null else conflicting_base_ref end,
 			mergeable_head = case $5::text when 'MERGEABLE' then $3 else null end,
 			mergeable_base_ref = case $5::text when 'MERGEABLE' then $4 else null end,
 			mergeable_read_at = $6
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, base, answer, started)
+		where repo = $1 and number = $2 and head_sha = $3`
+
+func writeWindowMergeableRead(ctx context.Context, tx pgx.Tx, repo string, number int, head, base, answer string, started time.Time) error {
+	_, err := tx.Exec(ctx, writeWindowMergeableReadSQL, repo, number, head, base, answer, started)
 	return err
 }
 
