@@ -87,12 +87,15 @@ func (s *Server) mutateRunReport(w http.ResponseWriter, r *http.Request, daemonO
 }
 
 func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request, daemonOnly bool, prepare func(*runReportWrite) error, run func(*runReportWrite) (any, error)) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 			s.mutateRunReportPrepared(w, r, daemonOnly, prepare, run)
 		})
 		return
 	}
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	writer, err := s.RequestWriter(r, nil)
 	if err != nil {
 		s.WriteAuthenticationError(w, r, err)

@@ -62,12 +62,18 @@ func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	run := issueStateRun{
 		server: s, key: r.PathValue("key"), change: change, writer: writer,
+=======
+	run := &issueStateRun{
+		server: s, key: r.PathValue("key"), change: change, reason: reason, writer: writer,
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 		callerName:  apiissues.StatusChangeCallerName(writer.Actor),
 		outliving:   core.OutlivingTheClient(r),
 		adviceRoute: core.RouteName(r.Context()),
 	}
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	r = r.WithContext(core.ShareGitHubFacts(r.Context()))
 	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 		attempt := run
@@ -83,6 +89,14 @@ func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 		}
 		(&apiissues.Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, answer)
 	})
+=======
+	answer, err := run.write(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	(&apiissues.Server{Server: s.Server}).WriteStatusChangeAnswer(w, r, answer)
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 }
 
 func issueStateActor(sent *issues.Actor) *model.Actor {

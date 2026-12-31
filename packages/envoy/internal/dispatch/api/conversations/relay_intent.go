@@ -401,6 +401,7 @@ type settledAttempt struct {
 
 func (s *Server) SettleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 ) (model.IntentOutcome, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.IntentOutcome, error) {
 		return s.settleRelayIntentAttempt(ctx, intent, attempt, in, fence)
@@ -409,6 +410,8 @@ func (s *Server) SettleRelayIntent(
 
 func (s *Server) settleRelayIntentAttempt(
 	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 ) (model.IntentOutcome, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {

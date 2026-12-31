@@ -130,12 +130,15 @@ func (s *Server) reopenComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 			s.reopenCommentAs(w, r, actor)
 		})
 		return
 	}
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -238,12 +241,15 @@ func (s *Server) editComment(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input EditCommentInput, match *ifMatch) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 			s.editCommentAs(w, r, actor, input, match)
 		})
 		return
 	}
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if err := EditCommentRefusal(input, match != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -519,12 +525,15 @@ func (s *Server) commentAction(w http.ResponseWriter, r *http.Request, action st
 }
 
 func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor model.Actor, action string) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 			s.commentActionAs(w, r, actor, action)
 		})
 		return
 	}
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	if !s.requireCommentReads(w, r) {
 		return
 	}
@@ -561,13 +570,20 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			s.WriteHandlerError(w, r, core.ErrGoingMutation)
 			return
 		}
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 		mutation.MarkRejection(false)
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 		keep = func(ctx context.Context, tx pgx.Tx) error {
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
 			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 			mutation.MarkRejection(true)
+=======
+			mutation.KeptRejection()
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 			if err := ledger.CommitReading(r.Context(), keep); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -648,7 +664,11 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			}
 			if markErr != nil {
 				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 					mutation.MarkRejection(true)
+=======
+					mutation.KeptRejection()
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 					if err := ledger.CommitReading(r.Context(), keep); err != nil {
 						s.WriteHandlerError(w, r, err)
 						return
@@ -661,7 +681,11 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 					return
 				}
 				if mutation != nil {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 					mutation.MarkRejection(true)
+=======
+					mutation.KeptRejection()
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 				}
 				orphanedBefore := comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {

@@ -80,12 +80,15 @@ func (s *Server) editMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor model.Actor, input EditMessageInput) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 			s.editMessageAs(w, r, actor, input)
 		})
 		return
 	}
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	body, err := core.MessageBody(input.Body, apicode.InvalidMessage)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

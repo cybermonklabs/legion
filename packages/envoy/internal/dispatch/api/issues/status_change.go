@@ -431,6 +431,7 @@ func (run *StatusChangeRun) NamedComment() string {
 }
 
 func (run *StatusChangeRun) finish(issue model.Issue) error {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	_, err := docs.UnderTransactionSchema(run.Outliving, func(ctx context.Context) (struct{}, error) {
 		return struct{}{}, run.finishUnderSchema(ctx, issue)
 	})
@@ -439,6 +440,9 @@ func (run *StatusChangeRun) finish(issue model.Issue) error {
 
 func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.Issue) error {
 	s := run.Server
+=======
+	s, ctx := run.Server, run.Outliving
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	body := run.NamedComment()
 	if body == "" && !run.pointed {
 		return nil

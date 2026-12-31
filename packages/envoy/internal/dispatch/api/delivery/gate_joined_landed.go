@@ -104,6 +104,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 	if err != nil {
 		return err
 	}
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	return UnderBackgroundWriteSchema(ctx, func(ctx context.Context) error {
 		err := g.recordLandedTaskCarry(ctx, prior, pull, source, tree, nil)
 		var live *joinedLiveVerification
@@ -116,6 +117,18 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 		}
 		return g.recordLandedTaskCarry(ctx, prior, pull, source, tree, live)
 	})
+=======
+	err = g.recordLandedTaskCarry(ctx, prior, pull, source, tree, nil)
+	var live *joinedLiveVerification
+	if !errors.As(err, &live) {
+		return err
+	}
+	live.checks, err = core.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
+	if err != nil {
+		return err
+	}
+	return g.recordLandedTaskCarry(ctx, prior, pull, source, tree, live)
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 }
 
 func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, source *workflowstore.TaskAttempt, tree string, live *joinedLiveVerification) error {

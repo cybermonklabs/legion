@@ -20,24 +20,38 @@ internal/dispatch/api/checks.(*Server).putArchitectureSourceFrom
 internal/dispatch/api/checks.(*Server).putSpecSource
 internal/dispatch/api/checks.(*Server).recordResultSupersession
 internal/dispatch/api/checks.(*Server).retractCheckResultAs
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 internal/dispatch/api/conversations.(*Server).beginDeliverySettlement
 internal/dispatch/api/conversations.(*Server).settleRelayIntentAttempt
+=======
+internal/dispatch/api/conversations.(*Server).SettleRelayIntent
+internal/dispatch/api/conversations.(*Server).beginDeliverySettlement
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 internal/dispatch/api/core.(*Server).ApplyEdits
 internal/dispatch/api/core.(*Server).CreateIssueFrom
 internal/dispatch/api/core.(*Server).NameVersion
+internal/dispatch/api/core.(*Server).RepairIssueAsksOf
 internal/dispatch/api/core.(*Server).UnsubscribeSession
 internal/dispatch/api/core.(*Server).WriteDecisionKeep
 internal/dispatch/api/core.(*Server).recordUnsubscribeRequest
 internal/dispatch/api/core.(*Server).repairIssueAsksUnderSchema
 internal/dispatch/api/core.(*Server).respondWithExistingExternalIssue
 internal/dispatch/api/core.(*Server).storeArtifact
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 internal/dispatch/api/core.(*Server).writeIssueTransaction
+=======
+internal/dispatch/api/core.(*Server).writeIssueAttempt
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 internal/dispatch/api/delivery.(*GateReader).confirmJoinedApproval
 internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
 internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 internal/dispatch/api/delivery.(*MergeBotTeller).tellUnderSchema
+=======
+internal/dispatch/api/delivery.(*MergeBotTeller).Tell
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 internal/dispatch/api/delivery.(*checkStatesSettler).publish
 internal/dispatch/api/documents.(*Server).convertPremortemRoute
 internal/dispatch/api/documents.(*Server).openArtifactWrite
@@ -56,7 +70,11 @@ internal/dispatch/api/issues.(*Server).invokeLensFrom
 internal/dispatch/api/issues.(*Server).planStatusChangeUnderLocks
 internal/dispatch/api/issues.(*Server).publishPendingRankOrder
 internal/dispatch/api/issues.(*Server).putIssueDesignGates
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 internal/dispatch/api/issues.(*Server).putIssuePlanUnderSchema
+=======
+internal/dispatch/api/issues.(*Server).putIssuePlanFrom
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 internal/dispatch/api/issues.(*Server).recordHandoff
 internal/dispatch/api/issues.(*Server).recordIssueAttestation
 internal/dispatch/api/issues.(*Server).recordResultUnderOwnerLocks
@@ -65,7 +83,11 @@ internal/dispatch/api/issues.(*Server).writeIssueStep
 internal/dispatch/api/issues.(*Server).writeNodeStateAs
 internal/dispatch/api/issues.(*Server).writePointer
 internal/dispatch/api/issues.(*Server).writeRisk
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 internal/dispatch/api/issues.(*StatusChangeRun).finishUnderSchema
+=======
+internal/dispatch/api/issues.(*StatusChangeRun).finish
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 internal/dispatch/api/issues.putIssueRoleHoldersFrom[...]
 internal/dispatch/api/legion.(*Server).joinExistingOutage
 internal/dispatch/api/legion.(*Server).mutateTeamTask

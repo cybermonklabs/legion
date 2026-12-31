@@ -55,6 +55,7 @@ func normalizeTaskPullRequests(ctx context.Context, q store.Queryer, issue strin
 	return inherited, len(tasks), nil
 }
 
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 type originalTaskPulls map[report.ResultPullRequest]originalTaskPull
 
 type originalTaskPull struct {
@@ -73,6 +74,10 @@ func (pulls originalTaskPulls) read(ctx context.Context, s *apiMoveCore.Server, 
 
 func (s *Server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
 	pulls originalTaskPulls, prepareSlots func([]workflowstore.PlanTask),
+=======
+func (s *Server) prepareTaskPullRequests(ctx context.Context, issue, callerProject string, tasks []workflowstore.PlanTask,
+	prepareSlots func([]workflowstore.PlanTask),
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 ) (taskPullReads, error) {
 	pool := s.Deps.Store.Pool
 	inherited, until, normalizeErr := normalizeTaskPullRequests(ctx, pool, issue, tasks)

@@ -120,10 +120,13 @@ func (d parentApprovalDocument) named() model.AskApprovalDocument {
 }
 
 func (s *Server) recordParentApproval(w http.ResponseWriter, r *http.Request) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, s.recordParentApproval)
 		return
 	}
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	input := core.V2Body[parentApprovalInput](r)
 	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {

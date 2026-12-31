@@ -5,8 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 )
 
 type keepDecisionInput struct {
@@ -28,6 +31,7 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 			"text_sha256 is the text_sha256 the decision was read at")
 		return
 	}
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
 			s.keepDecisionFrom(w, r, actor, input)
@@ -38,6 +42,8 @@ func (s *Server) keepDecision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) keepDecisionFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input keepDecisionInput) {
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	document, err := s.LoadArtifactForRequest(r.Context(), s.Deps.Store.Pool, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

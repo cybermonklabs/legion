@@ -57,7 +57,10 @@ go_library(
         "server_embedding.go",
         "settings_delivery.go",
         "settings_delivery_refusals.go",
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
         "transaction_schema.go",
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
         "v2_misc.go",
         "workflow_tasks.go",
     ],

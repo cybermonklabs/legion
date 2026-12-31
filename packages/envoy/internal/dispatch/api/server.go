@@ -420,7 +420,11 @@ func (s *server) background() Background {
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 		Undelivered:               undeliveredWriter{server: s},
+=======
+		QueueUndelivered:          (&conversations.Server{Server: s.Server}).QueueUndelivered,
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  s.timeAuth,
 		AskAtCommit:               s.askAtLinkCommit,

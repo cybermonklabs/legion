@@ -63,6 +63,7 @@ func (s *Server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool) {
+<<<<<<< b86e09e82618e3839f598441cf0f87a484c09efa
 	gitHub := planGitHubReads{
 		archives: sync.OnceValues(func() (map[string]workflowstore.TaskArchive, error) {
 			return s.verifyTaskArchives(r.Context(), input.Archives)
@@ -80,6 +81,8 @@ type planGitHubReads struct {
 }
 
 func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request, input core.PlanRecordInput, unchanged func(workflowstore.Plan) bool, gitHub planGitHubReads) {
+=======
+>>>>>>> 60dcc7f305138591654a6d5aa5f90b5c68417fc6
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
