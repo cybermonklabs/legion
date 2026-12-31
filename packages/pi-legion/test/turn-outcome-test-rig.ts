@@ -27,6 +27,7 @@ interface Rig {
   readonly runStarted: TurnOutcomeReporter["runStarted"];
   readonly stopPassed: TurnOutcomeReporter["stopPassed"];
   readonly requestSent: TurnOutcomeReporter["requestSent"];
+  readonly runReply: TurnOutcomeReporter["runReply"];
   readonly posted: Record<string, unknown>[];
   readonly debugged: string[];
   readonly warned: string[];
@@ -39,6 +40,7 @@ export function rig(
     readonly answer?: (attempt: number) => Response;
     readonly cyberPolicyRefusal?: (message: unknown) => Promise<boolean>;
     readonly carried?: () => string | undefined;
+    readonly launched?: boolean;
   } = {}
 ): Rig {
   const classified: unknown[] = [];
@@ -65,6 +67,7 @@ export function rig(
     daemon: () => client,
     claim: options.claim ?? ((sessionID) => (sessionID === SESSION ? implementer : undefined)),
     log,
+    launched: options.launched ?? false,
     cyberPolicyRefusal: async (message) => {
       classified.push(message);
       return options.cyberPolicyRefusal === undefined ? false : options.cyberPolicyRefusal(message);
@@ -77,6 +80,7 @@ export function rig(
     runStarted: reporter.runStarted,
     stopPassed: reporter.stopPassed,
     requestSent: reporter.requestSent,
+    runReply: reporter.runReply,
     posted,
     debugged,
     warned,

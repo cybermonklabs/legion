@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { daemonContract } from "@legion/contracts/daemon-contract";
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher";
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory as dispatchSessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -358,6 +359,7 @@ export default function legionExtension(pi: PiApi): void {
     log: logger,
     cyberPolicyRefusal,
     carried: () => phaseReminder.turnCarried(),
+    launched: Boolean(process.env[LAUNCHER_SOCKET_VARIABLE]),
   });
 
   const tellAgent = (content: string): void | Promise<void> =>

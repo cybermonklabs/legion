@@ -20,6 +20,8 @@ export interface TurnOutcomeReporterDeps {
   readonly log: TurnOutcomeLog;
   readonly cyberPolicyRefusal: (message: unknown) => Promise<boolean>;
   readonly carried?: () => string | undefined;
+  /** The launcher runs the agent. It tells the daemon each turn's end itself, and tries again after a model error. */
+  readonly launched: boolean;
 }
 
 export interface TurnOutcomeReporter {
@@ -96,6 +98,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
       }
       const last = end === "no-reply" ? undefined : lastAssistantMessage(event);
       lastReply = last;
+      if (deps.launched) return;
       const tail = event.messages?.at(-1);
       const stopWithToolCall = tail?.stopReason === "stop" && assistantRanTool(tail);
       const owed =

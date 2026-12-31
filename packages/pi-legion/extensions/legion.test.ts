@@ -2145,7 +2145,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         daemonRequests(pane.requests)
           .filter((request) => request.path === "/legion/v1/claims/register")
           .map((request) => (request.body as { readonly sessionId: string }).sessionId)
-      ).toEqual(registered);
+      ).toEqual([...registered]);
       expect(pane.exits).toEqual([]);
     }
   );
@@ -3099,6 +3099,30 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         },
       ]);
     });
+
+    test.each([
+      { launched: true, reported: 0 },
+      { launched: false, reported: 1 },
+    ])(
+      "a model error is the launcher's to tell the daemon where it runs the agent: $launched",
+      async ({ launched, reported }) => {
+        if (launched) process.env.ENVOY_LAUNCHER_SOCKET = "/tmp/launcher.sock";
+        const worker = await bootStalling({});
+        await worker.starts();
+        await worker.ends({
+          messages: [
+            {
+              role: "assistant",
+              stopReason: "error",
+              errorMessage: "invalid x-api-key",
+              errorStatus: 401,
+            },
+          ],
+        });
+
+        expect(turnOutcomes(worker)).toHaveLength(reported);
+      }
+    );
 
     test("a stop pass with no reply reports refused with no request, and clean after one, despite a restored refusal", async () => {
       const worker = await bootStalling({});

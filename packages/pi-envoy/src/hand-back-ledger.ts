@@ -33,6 +33,8 @@ export interface Hold {
 export interface HandBackLedgerDeps {
   readonly client: () => EnvoyClient;
   readonly clientInstanceID: string;
+  /** Envoy's program beside the agent holds the role at the listener, so nothing is this process's to give back. */
+  readonly programBeside: boolean;
   readonly warn: (message: string, context: Record<string, unknown>) => void;
 }
 
@@ -43,6 +45,7 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
   const keyOf = (topic: string, id: string): string => `${topic}@${id}`;
 
   const handBack = async (topic: string, id: string): Promise<void> => {
+    if (deps.programBeside) return;
     await deps
       .client()
       .unsubscribe({ sessionID: id, topics: [topic], clientInstanceID: deps.clientInstanceID });
@@ -129,6 +132,7 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
     },
 
     handBackAll: async (held, warn) => {
+      if (deps.programBeside) return;
       const owed = new Map<string, Hold>();
       if (held !== undefined) owed.set(keyOf(held.topic, held.id), held);
       for (const [key, hold] of pending) owed.set(key, hold);

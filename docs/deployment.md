@@ -1607,7 +1607,7 @@ Oh My Pi keeps the conversation in the session database (`session_store`), as it
 Where the database does not have the conversation, the implementer does not start, and Legion never replaces the conversation on its own.
 The claim then fails, and `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new conversation.
 Envoy's program beside the agent receives its messages, so its Envoy extension receives none (`ENVOY_INBOUND=off`).
-The extension claims the role once that program has registered the session. When it has not done so in 310 seconds, the agent ends and the daemon starts it again.
+That program also holds the implementer's role at Envoy, from the agent's first turn on.
 
 ## No limit on a session's GitHub REST calls
 
