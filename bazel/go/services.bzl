@@ -172,6 +172,15 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_volume_held": struct(
+        label = "//bazel/clickhouse:server_volume_held",
+        env = {
+            "TELEMETRY_CLICKHOUSE_HOLDS_VIEWS": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_volume_held.native}",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_volume_held.http}",
+        },
+        data = [],
+    ),
     "clickhouse_claims": struct(
         label = "//bazel/clickhouse:server_claims",
         env = {
@@ -189,6 +198,17 @@ SERVICES = {
             "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated.http}",
         },
         data = [],
+    ),
+    "clickhouse_migrated_held": struct(
+        label = "//bazel/clickhouse:server_migrated_held",
+        env = {
+            "TELEMETRY_CLICKHOUSE_BACKUP_RUNFILE": "$(rlocationpath //bazel/clickhouse:state_migrated)",
+            "TELEMETRY_CLICKHOUSE_HOLDS_VIEWS": "1",
+            "TELEMETRY_CLICKHOUSE_NATIVE": "127.0.0.1:$${@@//bazel/clickhouse:server_migrated_held.native}",
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_CLICKHOUSE_URL": "http://127.0.0.1:$${@@//bazel/clickhouse:server_migrated_held.http}",
+        },
+        data = ["//bazel/clickhouse:state_migrated"],
     ),
     "clickhouse_migrated_in_memory": struct(
         label = "//bazel/clickhouse:server_migrated_in_memory",

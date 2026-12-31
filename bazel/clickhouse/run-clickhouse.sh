@@ -68,19 +68,19 @@ cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_BASE_USERS" "$dir/users.xml
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_CONFIG" "$dir/config.d/legion.xml"
 cp -T --remove-destination -- "$runfiles/$CLICKHOUSE_FIXTURE_USERS" "$dir/users.d/legion.xml"
 hold=()
+if [[ ${CLICKHOUSE_HOLD_VIEWS:-0} == 1 ]]; then
+  export CLICKHOUSE_PAUSE_VIEWS=1
+  hold=(-hold-views)
+fi
 if [[ -n ${CLICKHOUSE_BACKUP_ROOT:-} ]]; then
-  export CLICKHOUSE_PAUSE_VIEWS=${CLICKHOUSE_PAUSE_VIEWS:-0}
-  if [[ ${CLICKHOUSE_HOLD_VIEWS:-0} == 1 ]]; then
-    # Hold every refreshable view from the server's start, through each restore, until a test
-    # starts it (telemetrytest.RestoreHeldFixture).
-    CLICKHOUSE_PAUSE_VIEWS=1
-    hold=(-hold-views)
-  fi
   cat > "$dir/config.d/fixture-backup.xml" <<'XML'
 <clickhouse>
     <backups><allowed_path from_env="CLICKHOUSE_BACKUP_ROOT"/></backups>
 </clickhouse>
 XML
+fi
+if [[ -n ${CLICKHOUSE_BACKUP_ROOT:-} || ${CLICKHOUSE_HOLD_VIEWS:-0} == 1 ]]; then
+  export CLICKHOUSE_PAUSE_VIEWS=${CLICKHOUSE_PAUSE_VIEWS:-0}
   cat > "$dir/users.d/fixture-backup.xml" <<'XML'
 <clickhouse>
     <profiles>

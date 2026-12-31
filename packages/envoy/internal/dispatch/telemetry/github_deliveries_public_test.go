@@ -132,6 +132,7 @@ func TestLegionReaderReadsNoCICopyOfAPrivateRepository(t *testing.T) {
 		t.Fatalf("the fix's run applied %v, want %d first", applied, namedRepositoryVersion)
 	}
 	phase("apply remaining migrations and start reader")
+	requirePrivacyRefreshesHeld(t, store)
 	insert(telemetrytest.Connect, ciCopyOf(t, "check_suite", "Acme/Private", "private-copy-after", false), ciCopyOf(t, "check_run", "Acme/Private", "private-marker-after", true),
 		ciCopyOf(t, "check_suite", "acme/public", "public-copy-after", false), ciCopyOf(t, "check_run", "acme/public", "public-marker-after", true))
 
@@ -200,11 +201,21 @@ func TestAStoreWithoutASnapshotShowsNoPrivateRowWhileItsMigrationsWait(t *testin
 	phase("read public view without and with first snapshot")
 	store.Migrate(t)
 	phase("apply remaining migrations and start reader")
+	requirePrivacyRefreshesHeld(t, store)
 	pass("on a store that holds a snapshot", false, 0)
 	if got := seen(); got != "['public-pr']" {
 		t.Errorf("after the migrations legion_reader reads %s, want the public repository's row alone", got)
 	}
 	phase("read public view at current schema")
+}
+
+func requirePrivacyRefreshesHeld(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	const sql = "SELECT toUInt8(count() > 0 AND countIf(status != 'Disabled') = 0)" +
+		" FROM system.view_refreshes WHERE database = 'events'"
+	if got := store.Query(t, telemetrytest.Admin, sql); got != "1" {
+		t.Fatalf("the private repository fixture must hold the scheduled refreshes, got %q", got)
+	}
 }
 
 func privacyMigrationPhase(t *testing.T) func(string) {

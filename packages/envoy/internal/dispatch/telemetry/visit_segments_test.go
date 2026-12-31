@@ -79,7 +79,10 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	fmt.Println("TELEMETRY_STAGE_BEGIN open migrated store")
 	store := migratedStore(t)
 	phase("restore store and start reader")
-	holdTimelineRefreshes(t, store)
+	if !store.HoldsViews() {
+		t.Fatal("the stage segments fixture must hold scheduled refreshes at startup")
+	}
+	needViews(t, store, timelineRefresh, ciRefresh, segmentsRefresh)
 	phase("hold scheduled refreshes")
 	f, inserts := visitSegmentsFixture(t)
 	fmt.Println("TELEMETRY_STAGE_BEGIN publish fixture")
@@ -94,9 +97,9 @@ func TestStageVisitSegmentsAddUpToTheVisit(t *testing.T) {
 	phase("send fixture and insert CI rows")
 	refreshTimeline(t, store)
 	phase("refresh timeline")
-	refreshCI(t, store)
+	refreshView(t, store, ciRefresh)
 	phase("refresh CI")
-	refreshSegments(t, store)
+	refreshView(t, store, segmentsRefresh)
 	phase("refresh visit segments")
 
 	want := strings.Join([]string{
