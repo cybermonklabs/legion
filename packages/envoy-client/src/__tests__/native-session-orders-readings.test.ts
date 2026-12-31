@@ -196,6 +196,42 @@ const orders = [
     order:
       "a copy comes live → a copy comes live → mail is answered with more → the host handles the oldest → the host handles the oldest → the host handles the oldest → receipt is answered → mail is answered → receipt is answered with a lower place → all is healed",
   },
+  {
+    name: "an end waits on a new connection for the receipt of an empty page that had no answer",
+    start: "a place whose tries before the last are answered lower",
+    order:
+      "receipt is answered late → the host ends the session → the mailboxes are restored → heartbeat is answered → mail is answered late → receipt gets its late answer → mail gets its late answer → a new connection takes the place of the old one → all is healed",
+  },
+  {
+    name: "a late answer to a receipt that names the mailbox of its own call asks for no read",
+    start: "a read for a gap",
+    order:
+      "the host handles the oldest → receipt is answered late → the mailboxes are restored → time passes → mail is answered → receipt is answered → receipt gets its late answer → all is healed",
+  },
+  {
+    name: "an end may wait for a receipt that the service calls malformed, though the pause of a lower place is longer",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "the log and the records are restored → mail is answered from behind → list is answered, and its topics have to wait → list is answered late → list gets its late answer → receipt is refused as malformed → the host ends the session → all is healed",
+  },
+  {
+    name: "a follow made once more waits out the time that `later` named, also where a whole list has taken the topic",
+    start: "idle",
+    order:
+      "the host follows its topic once more → list is answered, and its topics have to wait → the newest list in both are restored → heartbeat is answered by another copy of the service → list is answered → all is healed",
+  },
+  {
+    name: "a copy waits behind a put-off one that another program of the host has handled",
+    start: "a handled copy beside two open ones",
+    order:
+      "heartbeat is answered by another copy of the service → the host puts off the newest → another program has handled a copy → time passes → the host puts off the oldest → the records are restored → receipt is answered late → all is healed",
+  },
+  {
+    name: "a gap that a receipt called malformed has named goes again at once after the regular heartbeat",
+    start: "reads without an answer beside a place that is answered lower",
+    order:
+      "the log and the records are restored → mail is answered from behind → list is answered, and its topics have to wait → list is answered late → list gets its late answer → receipt is refused as malformed → heartbeat is answered → the host ends the session → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {

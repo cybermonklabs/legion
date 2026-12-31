@@ -9,6 +9,7 @@ import type { SessionRequest } from "../../test/native/session-judge/types";
 const owed = "receipts: a gap that the host has saved does not go at once";
 const early = "receipts: a place that an answer showed lower goes again before its pause";
 const lower = "receipts: a place that an answer showed lower never goes again";
+const idle = "end: the end of the list waits for something else than a sign-in that is out";
 const place = (seq: number) => ({ seq: BigInt(seq), log_id: "log-1", log_seq: BigInt(seq + 1) });
 
 const readFrom = (seq: number): SessionRequest => ({
@@ -80,7 +81,6 @@ test("a gap that no receipt has named goes at once, also during that pause", () 
 });
 
 test("the end waits for the repeat of such a gap only if its pause is over before the bound", () => {
-  const idle = "end: the end of the list waits for something else than a sign-in that is out";
   for (const [bound, isIdle] of [
     [10_000, false],
     [4_000, true],
@@ -121,4 +121,58 @@ test("such a gap waits too where the lower answer came to a receipt that named n
   b.now += 6_250;
   b.judge.rests(b.seen);
   expect(b.judge.faults).toEqual([owed]);
+});
+
+test("the end waits for a receipt that the service calls malformed, and for no pause that is longer", () => {
+  for (const isMalformed of [false, true]) {
+    const b = repeats();
+    b.answer(b.send(readFrom(1)), {
+      ...page(),
+      through: new Map([[SESSION, place(1)]]),
+      gaps: [gap(), gap(20)],
+    });
+    saves(b, gap(20));
+    const call = b.send(confirms(gap(20)));
+    if (isMalformed) b.refuse(call, "bad_request");
+    else
+      b.answer(call, {
+        mailbox_id: "mailbox-1",
+        log_id: "log-1",
+        places: new Map([[SESSION, place(0)]]),
+      });
+    b.judge.ends(b.now, b.now + 4_000);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults).toEqual(isMalformed ? [] : [idle]);
+  }
+});
+
+test("a receipt called malformed goes again at once after the regular heartbeat, and waits after the next lower answer", () => {
+  const answer = {
+    mailbox_id: "mailbox-1",
+    log_id: "log-1",
+    places: new Map([[SESSION, place(0)]]),
+  };
+  for (const [isMalformed, isLower] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ] as const) {
+    const b = repeats();
+    b.answer(b.send(readFrom(1)), {
+      ...page(),
+      through: new Map([[SESSION, place(1)]]),
+      gaps: [gap(), gap(20)],
+    });
+    saves(b, gap(20));
+    const call = b.send(confirms(gap(20)));
+    if (isMalformed) b.refuse(call, "bad_request");
+    else b.answer(call, answer);
+    b.judge.beaten(undefined, undefined, b.now);
+    const again = b.send(confirms(gap(20)));
+    if (isLower) {
+      b.answer(again, answer);
+      b.send(confirms(gap(20)));
+    }
+    expect(b.judge.faults).toEqual(isMalformed && !isLower ? [] : [early]);
+  }
 });

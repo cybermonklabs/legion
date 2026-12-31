@@ -2142,6 +2142,54 @@
       "status": "found",
       "statement": "receipts: a gap that the host has saved does not go at once",
       "order": "mail is answered → the host handles the oldest → receipt is answered with a lower place → the host handles the oldest"
+    },
+    {
+      "id": "283",
+      "depth": 9,
+      "start": "idle",
+      "status": "found",
+      "statement": "end: the end of the list waits for something else than a sign-in that is out",
+      "order": "the mailboxes are restored → heartbeat is answered → mail is answered → receipt is answered → the host handles the oldest → receipt is answered → the connection breaks → the host ends the session → a connection stands"
+    },
+    {
+      "id": "284",
+      "depth": 7,
+      "start": "a read for a gap",
+      "status": "found",
+      "statement": "calls: a read asks which mailbox stands, and no other one has been named",
+      "order": "the host handles the oldest → receipt is answered late → the mailboxes are restored → time passes → mail is answered → receipt is answered → receipt gets its late answer"
+    },
+    {
+      "id": "285",
+      "depth": 1,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "end: the end of the list waits for something else than a sign-in that is out",
+      "order": "the host ends the session"
+    },
+    {
+      "id": "286",
+      "depth": 6,
+      "start": "idle",
+      "status": "found",
+      "statement": "calls: a list that another program has overtaken again goes later than its pause",
+      "order": "the host follows its topic once more → list is answered, and its topics have to wait → the newest list in both are restored → heartbeat is answered by another copy of the service → list is answered → time passes"
+    },
+    {
+      "id": "287",
+      "depth": 11,
+      "start": "a handled copy beside two open ones",
+      "status": "found",
+      "statement": "2: what the host put off does not come again when its 5 seconds are over",
+      "order": "heartbeat is answered by another copy of the service → the host puts off the newest → another program has handled a copy → time passes → the host puts off the oldest → the records are restored → receipt is answered late → mail is answered → mail is answered → the host handles the oldest → time passes"
+    },
+    {
+      "id": "288",
+      "depth": 9,
+      "start": "reads without an answer beside a place that is answered lower",
+      "status": "found",
+      "statement": "receipts: a place that an answer showed lower goes again before its pause",
+      "order": "the log and the records are restored → mail is answered from behind → list is answered, and its topics have to wait → list is answered late → list gets its late answer → receipt is refused as malformed → heartbeat is answered → mail is answered → receipt is answered with a lower place"
     }
   ]
 }
