@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -407,12 +410,55 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	}
 }
 
+type deliveryOutcome struct {
+	call     string
+	response *httptest.ResponseRecorder
+}
+
+var (
+	attemptRowLocks = map[string]string{
+		"reply":  "select " + core.MessageDeliveryColumnsForTest + " from message_deliveries where message_id = $1 and attempt = $2 for update",
+		"accept": core.MessageThreadCTE + " select session_id, delivery, state,",
+		"claim":  "select attempt, delivery, session_id, urgency,",
+	}
+	messageRowLocks = map[string]string{
+		"accept": "select 1 from messages where id = $1 for no key update",
+		"claim":  "select target from messages where id = $1 for no key update",
+	}
+)
+
+func waitForDeliveryCall(t *testing.T, database *store.Store, holder pgx.Tx, outcomes <-chan deliveryOutcome, call string, waitsIn ...string) {
+	t.Helper()
+	ctx := context.Background()
+	testwait.UntilBeforeAnswer(t, fmt.Sprintf("the %s to wait behind the held attempt in %q (the backends that run it)", call, waitsIn), "a call", outcomes, func() ([]uint32, bool) {
+		rows, err := database.Pool.Query(ctx, `
+			select pid from pg_stat_activity where datname = current_database() and exists (
+				select from unnest($1::text[]) part where strpos(regexp_replace(query, '\s+', ' ', 'g'), regexp_replace(part, '\s+', ' ', 'g')) > 0)
+		`, waitsIn)
+		if err != nil {
+			t.Fatalf("read the sessions of the %s: %v", call, err)
+		}
+		running, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			t.Fatalf("read the sessions of the %s: %v", call, err)
+		}
+		queued, err := storetest.QueuedAmong(ctx, holder, running)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return running, len(queued) > 0
+	})
+}
+
 // The accept, a claim of the message's next attempt and the session's reply to the same attempt
 // take the message row and the attempt row in two orders. The accept and the claim take the
 // message row and then the attempt row; the reply takes the attempt row and then, through its
 // insert's foreign key, the message row FOR KEY SHARE. So the accept and the claim take the message
 // row FOR NO KEY UPDATE, which that key share does not wait for: whichever of the two holds the
 // message row while the reply holds the attempt, all three land and none deadlocks.
+// A call that waits for the attempt row holds the message row, so the third call starts only then. The
+// count of the waiting sessions does not say so: another session can wait for the attempt row too. Each call is
+// known by how its statement begins, because PostgreSQL shows only the first kilobyte of one.
 func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -440,20 +486,19 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 			`, root.ID); err != nil {
 				t.Fatalf("hold the attempt row: %v", err)
 			}
-			type outcome struct {
-				call     string
-				response *httptest.ResponseRecorder
-			}
-			outcomes := make(chan outcome, 3)
+			outcomes := make(chan deliveryOutcome, 3)
 			calls := map[string]func() *httptest.ResponseRecorder{
 				"reply":  func() *httptest.ResponseRecorder { return reply("On it.") },
 				"accept": func() *httptest.ResponseRecorder { return apitest.AcceptDelivery(t, handler, root.ID, 1, "s1") },
 				"claim":  func() *httptest.ResponseRecorder { return apitest.RetryDelivery(t, handler, root.ID, "steer", "alice") },
 			}
-			for queued, call := range []string{"reply", test.first, test.second} {
-				go func() { outcomes <- outcome{call: call, response: calls[call]()} }()
-				apitest.WaitForDatabaseLocks(t, holder, queued+1)
+			start := func(call string, waitsIn ...string) {
+				go func() { outcomes <- deliveryOutcome{call: call, response: calls[call]()} }()
+				waitForDeliveryCall(t, database, holder, outcomes, call, waitsIn...)
 			}
+			start("reply", attemptRowLocks["reply"])
+			start(test.first, attemptRowLocks[test.first])
+			start(test.second, attemptRowLocks[test.second], messageRowLocks[test.second])
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the attempt row: %v", err)
 			}
