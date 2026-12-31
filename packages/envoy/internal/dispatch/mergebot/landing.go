@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -152,21 +153,20 @@ func (l *landing) step(ctx context.Context) error {
 
 // proveTested answers why the staging's test does not let its group merge, or "" when it does.
 // The build tester's proof is its accepted result with complete reports. GitHub's verdict reads the
-// bot's own run at the staging commit, so the GitHub tester's proof also holds the checks of the
-// rules the bot judged with to spec R21 at the staging commit (passedAtStaging).
+// bot's own run at the staging commit, so the GitHub tester's proof also holds each required check
+// of the rules the bot judged with, less the window's own (mergewindow.RequiredHeadChecks), at the
+// staging commit to the window's rule for a head (mergewindow.FirstUnsuccessfulCheck): a success
+// from each App the rules take the check from, else a strict success.
 func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot) (string, error) {
 	if l.s.Tester != TesterBuild {
-		list := stagingCheckList(snapshot.RequiredChecks, snapshot.Rules.CheckApps)
-		runs, statuses, err := l.reads.ChecksAt(ctx, l.s.Repo, l.s.SHA, list)
+		required := mergewindow.RequiredHeadChecks(snapshot.RequiredChecks)
+		runs, statuses, err := l.reads.ChecksAt(ctx, l.s.Repo, l.s.SHA, required)
 		if err != nil {
 			return "", err
 		}
-		failed, succeeded := passedAtStaging(list, snapshot.Rules.CheckApps, runs, statuses)
-		switch {
-		case failed != "":
-			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", failed, l.s.SHA), nil
-		case !succeeded:
-			return fmt.Sprintf("no required check ended with success at the staging commit %s", l.s.SHA), nil
+		at := mergewindow.PullRequest{CheckRuns: runs, Statuses: statuses, SuccessfulChecks: strictSuccesses(runs, statuses)}
+		if name, failed := mergewindow.FirstUnsuccessfulCheck(at, required, snapshot.Rules.CheckApps); failed {
+			return fmt.Sprintf("the required check %s did not pass at the staging commit %s", name, l.s.SHA), nil
 		}
 		return "", nil
 	}
@@ -188,66 +188,28 @@ func (l *landing) proveTested(ctx context.Context, snapshot mergewindow.Snapshot
 	return "", nil
 }
 
-// stagingCheckList is the list of checks that must pass at a staging commit (spec R21): the checks
-// that the rules require, less those Dispatch posts itself. mergewindow.RequiredHeadChecks leaves
-// out the window's; merge-bot stays only where the rules also take it from an App other than the
-// bot's own (MergeBotApp), which posts it on no staging commit.
-func stagingCheckList(required []string, apps map[string][]int64) []string {
-	return slices.DeleteFunc(mergewindow.RequiredHeadChecks(required), func(name string) bool {
-		return name == checknames.MergeBotCheck && len(otherAppsThanTheBots(apps[name])) == 0
-	})
-}
-
-func otherAppsThanTheBots(apps []int64) []int64 {
-	return slices.DeleteFunc(slices.Clone(apps), func(app int64) bool { return app == mergewindow.MergeBotApp })
-}
-
-// passedAtStaging answers the first check of list that did not pass at a staging commit with runs
-// and statuses, and whether a check of list ended with success there. A check passed when it ended
-// success, neutral or skipped: where the rules take it from Apps (apps), the newest run of each of
-// those Apps but the bot's own; else each run and status of its name, of which there is one at
-// least. A run still going, a pending status, and a failure or a cancel do not pass.
-func passedAtStaging(list []string, apps map[string][]int64, runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus) (string, bool) {
-	succeeded := false
-	for _, name := range list {
-		var ended []cievidence.Conclusion
-		if pins := otherAppsThanTheBots(apps[name]); len(pins) > 0 {
-			for _, app := range pins {
-				at := slices.IndexFunc(runs, func(run mergewindow.CheckRun) bool { return run.Name == name && run.App == app })
-				if at < 0 || runs[at].Running || runs[at].Failed {
-					return name, succeeded
-				}
-				ended = append(ended, cievidence.Conclusion(runs[at].Conclusion))
-			}
-		} else {
-			for _, run := range runs {
-				if run.Name == name {
-					if run.Running || run.Failed {
-						return name, succeeded
-					}
-					ended = append(ended, cievidence.Conclusion(run.Conclusion))
-				}
-			}
-			for _, status := range statuses {
-				if status.Context == name {
-					ended = append(ended, cievidence.Conclusion(status.State))
-				}
-			}
-		}
-		if len(ended) == 0 {
-			return name, succeeded
-		}
-		for _, conclusion := range ended {
-			switch conclusion.Class() {
-			case cievidence.ClassPass:
-				succeeded = true
-			case cievidence.ClassNoResult:
-			default:
-				return name, succeeded
-			}
+// strictSuccesses names each check whose every run and status at a commit succeeded strictly, as
+// the window's view counts one (delivery's windowCheckResults): a neutral, skipped, running or
+// failed one is not a success.
+func strictSuccesses(runs []mergewindow.CheckRun, statuses []mergewindow.CommitStatus) []string {
+	passed := map[string]bool{}
+	pass := func(name string, ok bool) {
+		earlier, seen := passed[name]
+		passed[name] = ok && (earlier || !seen)
+	}
+	for _, run := range runs {
+		pass(run.Name, cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass)
+	}
+	for _, status := range statuses {
+		pass(status.Context, status.State == "success")
+	}
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(passed)) {
+		if passed[name] {
+			names = append(names, name)
 		}
 	}
-	return "", succeeded
+	return names
 }
 
 const drainReason = "drain: the merge bot merges nothing new"
