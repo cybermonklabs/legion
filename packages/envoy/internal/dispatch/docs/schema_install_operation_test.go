@@ -30,21 +30,23 @@ func useCalloutKindUncreatable(t *testing.T) {
 
 func installRespellingSchema(t *testing.T) {
 	t.Helper()
-	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
+	if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, "note")); err != nil {
 		t.Errorf("install the schema that makes a callout's kind creatable: %v", err)
 	}
 }
 
 func installEarlierSchemaAgain(t *testing.T) {
 	t.Helper()
-	if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+	if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, pmdoc.BuiltSchemaVersion()+1, "note")); err != nil {
 		t.Errorf("install the schema that makes a callout's kind not creatable: %v", err)
 	}
 }
 
 func installThirdSpellingSchema(t *testing.T) {
 	t.Helper()
-	installCalloutDefaults(t, "warning", nil)
+	if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, 1, "warning")); err != nil {
+		t.Errorf("install the schema whose callouts are warnings by default: %v", err)
+	}
 }
 
 func installAtFirstTwoWriteChecks(t *testing.T, service *Service) *int {
