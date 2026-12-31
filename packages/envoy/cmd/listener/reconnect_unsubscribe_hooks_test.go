@@ -39,17 +39,32 @@ func TestARegistrationJudgesItsExpiredMailInsideItsTime(t *testing.T) {
 			fake := clocktest.New(time.Now())
 			start := fake.Now()
 			rig.deps.clock = fake
+			spend := func() { fake.Advance(knownRecordWriteTimeout - 100*time.Millisecond) }
 			rig.deps.afterRegistrationUnlock = func(string) {
 				fake.Advance(sendRequestBudget - time.Millisecond)
-				fake.Advance(knownRecordWriteTimeout - 100*time.Millisecond)
+				if path.unchanged {
+					spend()
+				}
+			}
+			holdRecordRead := func() *testnats.Withheld {
+				return proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.KnownSessionBucket, `"last_by_subj":"`+testnats.KVSubject(bus.KnownSessionBucket, rig.sessionID)+`"`)
+			}
+			records := make(chan *testnats.Withheld, 1)
+			if !path.unchanged {
+				rig.deps.consumers.beforeAnswer = func() { records <- holdRecordRead() }
 			}
 			judgments := make(chan *testnats.Withheld, 1)
-			rig.relays.beforeExpiryNotice = func(string) {
-				judgments <- proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.KnownSessionBucket, `"last_by_subj":"`+testnats.KVSubject(bus.KnownSessionBucket, rig.sessionID)+`"`)
-			}
+			rig.relays.beforeExpiryNotice = func(string) { judgments <- holdRecordRead() }
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			body := rig.registration(t, expiryReturn{})
 			go func() { answered <- rig.send(t, body) }()
+			if !path.unchanged {
+				record := testwait.Receive(t, "the registration to begin its record's write", records)
+				t.Cleanup(record.Release)
+				testwait.Receive(t, "the registration's first read of its record", record.Held())
+				spend()
+				record.Release()
+			}
 			judged := testwait.Receive(t, "the registration to judge its expired mail", judgments)
 			t.Cleanup(judged.Release)
 			testwait.Receive(t, "the read of what the session is owed", judged.Held())
@@ -58,6 +73,7 @@ func TestARegistrationJudgesItsExpiredMailInsideItsTime(t *testing.T) {
 			requireStatus(t, testwait.Receive(t, "the registration to answer", answered), http.StatusOK, "the registration whose expired mail was not judged in time")
 			judged.Release()
 			rig.deps.afterRegistrationUnlock = nil
+			rig.deps.consumers.beforeAnswer = nil
 			rig.relays.beforeExpiryNotice = nil
 			rig.deps.clock = clocktest.WithNow(clocktest.New(time.Now()), time.Now)
 			rig.requireGaps(t, "at the next registration", expiryReturn{}, true, false)
