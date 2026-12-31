@@ -3,6 +3,7 @@
 package launcher
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -431,4 +433,131 @@ func waitForGroup(cmd *exec.Cmd) error {
 // number of the group until the group is gone, so one that has it shows that the number was given again.
 func groupLeft(group int) bool {
 	return !errors.Is(syscall.Kill(-group, 0), syscall.ESRCH) && errors.Is(syscall.Kill(group, 0), syscall.ESRCH)
+}
+
+func (c Config) recordedHelper() string { return cmp.Or(c.recordedHelperPath, launchSessionHelper) }
+
+// isolateControllerShim makes a reporting controller's worker shim start in a fresh user namespace of
+// its generation, mapping uid and gid one to one with setgroups disabled, as role-init maps the user
+// namespace of a role's shim. The shim keeps the container's PID namespace and mounts.
+func isolateControllerShim(attr *syscall.SysProcAttr, uid, gid int) error {
+	switch {
+	case attr == nil:
+		return errors.New("the shim has no process attributes to isolate")
+	case attr.Cloneflags&syscall.CLONE_NEWUSER != 0:
+		return errors.New("the shim already starts in a user namespace of its own")
+	case uid < 0 || gid < 0:
+		return fmt.Errorf("uid %d and gid %d map to no user namespace", uid, gid)
+	}
+	attr.Cloneflags |= syscall.CLONE_NEWUSER
+	attr.UidMappings = []syscall.SysProcIDMap{{ContainerID: uid, HostID: uid, Size: 1}}
+	attr.GidMappings = []syscall.SysProcIDMap{{ContainerID: gid, HostID: gid, Size: 1}}
+	attr.GidMappingsEnableSetgroups = false
+	return nil
+}
+
+// holdControllerIsolation binds the started controller shim to its user namespace before the
+// generation is published: it holds the namespace, refuses one that is the launcher's own, and on
+// gVisor checks that the shim leads a POSIX session apart from the launcher's and from each held
+// auxiliary's. A native microVM ends the generation by that namespace; gVisor keeps it only as the
+// signer's and drains its own PID namespace.
+func (m *manager) holdControllerIsolation(active *child) error {
+	hold := m.cfg.holdShim
+	if hold == nil {
+		hold = holdRoleNamespace
+	}
+	user, err := hold(active.pid)
+	if err != nil {
+		return fmt.Errorf("hold the shim's user namespace: %w", err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = user.Close()
+		}
+	}()
+	var held, own unix.Stat_t
+	if err := unix.Fstat(int(user.Fd()), &held); err != nil {
+		return fmt.Errorf("read the shim's user namespace: %w", err)
+	}
+	if err := unix.Stat("/proc/self/ns/user", &own); err != nil {
+		return fmt.Errorf("read the launcher's user namespace: %w", err)
+	}
+	if sameStat(held, own) {
+		return errors.New("the shim runs in the launcher's own user namespace")
+	}
+	if !m.cfg.MicroVM {
+		var auxiliaries []int
+		if m.guard != nil {
+			m.guard.mu.Lock()
+			auxiliaries = m.guard.held()
+			m.guard.mu.Unlock()
+		}
+		if err := checkControllerSession("/proc", active.pid, auxiliaries); err != nil {
+			return err
+		}
+		active.signer = user
+	} else {
+		active.user = user
+	}
+	active.isolated, keep = true, true
+	return nil
+}
+
+// checkControllerSession requires shim to lead its own process group and POSIX session, apart from the
+// launcher's session and from the session of each auxiliary.
+func checkControllerSession(root string, shim int, auxiliaries []int) error {
+	group, session, err := readGroupAndSession(root, shim)
+	if err != nil {
+		return fmt.Errorf("read the shim's session: %w", err)
+	}
+	if group != shim || session != shim {
+		return fmt.Errorf("the shim %d runs in process group %d and session %d, not one of its own", shim, group, session)
+	}
+	own, err := unix.Getsid(0)
+	if err != nil {
+		return fmt.Errorf("read the launcher's session: %w", err)
+	}
+	if own == session {
+		return fmt.Errorf("the shim %d runs in the launcher's session %d", shim, own)
+	}
+	for _, pid := range auxiliaries {
+		_, theirs, err := readGroupAndSession(root, pid)
+		if err != nil {
+			continue
+		}
+		if theirs == session {
+			return fmt.Errorf("the launcher's auxiliary %d runs in the shim's session %d", pid, session)
+		}
+	}
+	return nil
+}
+
+func readGroupAndSession(root string, pid int) (group, session int, err error) {
+	stat, err := os.ReadFile(root + "/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return 0, 0, err
+	}
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return 0, 0, fmt.Errorf("process %d has an unreadable stat", pid)
+	}
+	fields := strings.Fields(string(stat[end+1:]))
+	if len(fields) < 4 {
+		return 0, 0, fmt.Errorf("process %d has a short stat", pid)
+	}
+	group, errGroup := strconv.Atoi(fields[2])
+	session, errSession := strconv.Atoi(fields[3])
+	if errGroup != nil || errSession != nil {
+		return 0, 0, fmt.Errorf("process %d has an unreadable group or session", pid)
+	}
+	return group, session, nil
+}
+
+// endUnisolatedShim ends a controller shim whose isolation could not be held, with its process group,
+// and waits for it.
+func endUnisolatedShim(cmd *exec.Cmd) {
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
 }

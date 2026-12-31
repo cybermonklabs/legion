@@ -52,3 +52,16 @@ func containWorkspaceRead(RoleCover, string, bool) (string, func(), error) {
 func mountEmptyReadOnlyDir(string) error { return errRoleNamespacesNeedLinux }
 
 func nestedReadStarter(*exec.Cmd) (func(), error) { return nil, errRoleNamespacesNeedLinux }
+
+func (c Config) recordedHelper() string { return c.recordedHelperPath }
+
+var errIsolationNeedsLinux = errors.New("a controller's own user namespace needs Linux")
+
+func isolateControllerShim(*syscall.SysProcAttr, int, int) error { return errIsolationNeedsLinux }
+
+func (m *manager) holdControllerIsolation(*child) error { return errIsolationNeedsLinux }
+
+func endUnisolatedShim(cmd *exec.Cmd) {
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+}

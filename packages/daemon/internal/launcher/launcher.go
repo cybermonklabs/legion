@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launchreport"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -92,6 +93,20 @@ type Config struct {
 	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                                 time.Duration
 	testPG                                               testPGConfig
+
+	// Bootstrap is the installed agent-start's hand-off, which the launcher's entry takes from its
+	// environment.
+	Bootstrap Bootstrap
+	// reporter decides whether an agent entry has the installed launch reporting files, and returns
+	// the verified outer wrapper. Tests set it; the default checks the root-owned installation.
+	reporter                               func(entry string) (outer string, ok bool, err error)
+	recordedHelperPath, recordedReaderPath string
+	// isolateShim puts a reporting controller's shim in a user namespace of its generation.
+	isolateShim func(attr *syscall.SysProcAttr) error
+	// holdShim opens the user namespace of an isolated controller's shim.
+	holdShim func(pid int) (*os.File, error)
+	// launchReceiveGate runs in a reporting generation's receiver before its first read.
+	launchReceiveGate func(generation uint64)
 }
 
 func (c Config) cover() RoleCover {
@@ -380,6 +395,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
 		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		RecordedStarts: true,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -751,6 +767,12 @@ type child struct {
 	unheld       bool
 	unproven     chan struct{}
 	done         chan struct{}
+	// report is a reporting generation's receive end. isolated says that the launcher started the
+	// generation's direct shim in a user namespace of its own, which signer holds on gVisor, and
+	// whose process group or session every signal of the generation goes to.
+	report   *launchReceiver
+	isolated bool
+	signer   *os.File
 }
 
 // A roleSpace is the user namespace of a role-init in a microVM, and so of every process that came from
@@ -800,6 +822,10 @@ func (m *manager) awaitHold(space *roleSpace) {
 			return
 		}
 		_ = m.endSpaces(space)
+	}
+	if c.signer != nil {
+		_ = c.signer.Close()
+		c.signer = nil
 	}
 }
 
@@ -852,6 +878,11 @@ type manager struct {
 	commandsLeft       atomic.Int64
 	declaredWaits      bool
 	agentCalls         *agentCalls
+
+	// recordedLookupStarting and reportSocketMade let tests observe a recorded look-up and a
+	// generation's report socket.
+	recordedLookupStarting func()
+	reportSocketMade       func(generation uint64, receiver, sender *os.File)
 
 	// scope is the generation begun last. Only it can have a process below a launcher with
 	// Config.ReapOrphans. Both locks are held to change it.
@@ -1025,7 +1056,22 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		// end of the run is proved, and tmux then takes the server of the user.
 		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
 	}
-	agent, agentErr := resolveAgentExecutable(command, env)
+	env = shimwire.WithoutEnv(env, launchChainNames()...)
+	plan, err := m.planLaunch(ctx, command, env, mark)
+	if err != nil {
+		endSession(nil, dir)
+		return refuse(errors.Join(err, m.endScope(command.Generation)))
+	}
+	if plan.reporting {
+		env = shimwire.WithoutReserved(env)
+	}
+	if plan.recorded != nil {
+		if err := m.recordedEnded(ctx, command.Generation, mark); err != nil {
+			endSession(nil, dir)
+			return refuse(errors.Join(err, m.endScope(command.Generation)))
+		}
+	}
+	agent, agentErr := plan.agent, plan.agentErr
 	proxy, clientURL, err := m.startSessionWithAgent(ctx, command, dir, agent, agentErr)
 	var keeper *claudeKeeper
 	var login *AgentLogin
@@ -1138,7 +1184,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		_ = m.state()
 		return result
 	}
-	process, err := m.command(command, env)
+	process, err := m.commandWith(command, env, plan)
 	if err != nil {
 		return abandon(err)
 	}
@@ -1160,14 +1206,29 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			_ = process.status.Close()
 			_ = process.write.Close()
 		}
+		process.closeReport()
 		return abandon(refusal)
 	}
 	if err := process.start(); err != nil {
 		m.mu.Unlock()
+		process.closeReport()
 		return abandon(fmt.Errorf("start child: %w", err))
 	}
 	active := &child{generation: command.Generation, pid: process.cmd.Process.Pid, agent: agent, process: process.cmd.Process, dir: dir, status: process.status, output: process.output, proxy: proxy, keeper: keeper,
 		unproven: make(chan struct{}), done: make(chan struct{}), taskScope: command.TaskScope}
+	if process.receiver != nil {
+		active.report = newLaunchReceiver(command.Generation, process.receiver, active.pid, !m.namespaced, m.cfg.launchReceiveGate)
+		process.receiver = nil
+	}
+	if plan.reporting && !m.namespaced {
+		if err := m.holdControllerIsolation(active); err != nil {
+			endUnisolatedShim(process.cmd)
+			active.report.close()
+			flushRoleOutput(process.output)
+			m.mu.Unlock()
+			return abandon(fmt.Errorf("isolate the controller's shim in a user namespace of its generation: %w", err))
+		}
+	}
 	if m.namespaced && m.cfg.MicroVM {
 		if active.space, err = m.holdLocked(active.pid); err != nil {
 			active.cmd, active.unheld = process.cmd, true
@@ -1180,6 +1241,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	result := shimwire.LauncherStartResult{ID: command.ID, OK: true, RunningGeneration: command.Generation}
 	m.requests[command.ID] = request{body: body, result: result}
 	m.mu.Unlock()
+	active.report.start()
 	go keeper.run()
 	go m.wait(process.cmd, active)
 	_ = m.state()
@@ -1295,25 +1357,70 @@ func (m *manager) remember(id string, body []byte, result shimwire.Frame) {
 }
 
 func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProcess, error) {
+	return m.commandWith(start, env, launchPlan{})
+}
+
+// commandWith is the generation's process for plan. A reporting plan gets the generation's report
+// socket: the shim's end goes to role-init, which hands it on, or straight to the controller's shim,
+// at a descriptor that the private flag names, and the launcher keeps the receive end.
+func (m *manager) commandWith(start shimwire.LauncherStart, env []string, plan launchPlan) (*roleProcess, error) {
+	var receiver, sender *os.File
+	if plan.reporting {
+		var err error
+		if receiver, sender, err = launchreport.Socketpair(); err != nil {
+			return nil, fmt.Errorf("make the generation's launch report socket: %w", err)
+		}
+		if m.reportSocketMade != nil {
+			m.reportSocketMade(start.Generation, receiver, sender)
+		}
+	}
+	argv := withShimFlags(start.Argv, plan.shimFlags(start.Generation)...)
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
-		process, err := newRoleProcess(RoleInitConfig{
-			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
+		process, err := newRoleProcessWith(RoleInitConfig{
+			RoleCover: m.cfg.cover(), Role: m.role, Generation: start.Generation, Argv: argv,
 			launch:  m.cfg.roleInitLaunch,
 			MicroVM: m.cfg.MicroVM,
-		}, env, stdout, stderr)
+		}, env, stdout, stderr, sender)
 		if err != nil {
+			closeFiles(receiver, sender)
 			return nil, err
 		}
 		process.output = []io.Writer{stdout, stderr}
+		process.receiver = receiver
 		return process, nil
 	}
-	argv := reapingShim(start.Argv)
+	argv = reapingShim(argv)
+	process := &roleProcess{}
+	attr := &syscall.SysProcAttr{Setpgid: true}
+	if plan.reporting {
+		argv = withShimFlags(argv, launchReportFlag(shimReportFD))
+		process.report, process.receiver = sender, receiver
+		if err := m.isolateShim(attr); err != nil {
+			process.closeReport()
+			return nil, err
+		}
+	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = m.cfg.Stdout, m.cfg.Stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	return &roleProcess{cmd: cmd}, nil
+	cmd.SysProcAttr = attr
+	if sender != nil {
+		cmd.ExtraFiles = []*os.File{sender}
+	}
+	process.cmd = cmd
+	return process, nil
+}
+
+// shimReportFD is the descriptor of the report endpoint in a worker shim: the first one past stdio.
+const shimReportFD = 3
+
+func closeFiles(files ...*os.File) {
+	for _, file := range files {
+		if file != nil {
+			_ = file.Close()
+		}
+	}
 }
 
 const reapOrphansFlag = "--" + shimwire.ReapOrphansFlag
@@ -1349,7 +1456,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.logf("launcher: wait for generation %d: %v", active.generation, waitErr)
 	}
 	flushRoleOutput(active.output)
-	if !m.namespaced {
+	if !m.namespaced && !(active.isolated && m.cfg.MicroVM) {
 		m.cleanExitedGeneration()
 	}
 	if m.namespaced {
@@ -1379,7 +1486,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if forced != nil {
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: *forced}
 	}
-	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans) && cmd.ProcessState != nil
+	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans || active.isolated) && cmd.ProcessState != nil
 	exit.ScopeEnded = seesScope && sweepErr == nil
 	m.mu.Lock()
 	end := active.stopBy
@@ -1388,6 +1495,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		end = time.Now().Add(m.cfg.StopGrace)
 	}
 	active.keeper.finish(end.Add(-sessionDrain))
+	active.report.close()
 	if active.proxy != nil {
 		_ = active.proxy.Close()
 	}
