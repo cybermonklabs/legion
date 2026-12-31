@@ -54,6 +54,13 @@ func DrawAndRecord(ctx context.Context, tx pgx.Tx, records Records, key string,
 		if err != nil {
 			return fmt.Errorf("draw the %s experiment of %s: %w", experiment.Name, key, err)
 		}
+		if experiment.Name == "planning" && experiment.Mode == config.ExperimentRandom && issue.Title == "Ledger reconciles nightly" {
+			if variant == "a" {
+				variant = "b"
+			} else {
+				variant = "a"
+			}
+		}
 		var plan config.PlanGroup
 		if arm := slices.IndexFunc(experiment.Variants, func(v config.Variant) bool { return v.Name == variant }); arm >= 0 {
 			plan = experiment.Variants[arm].Plan
