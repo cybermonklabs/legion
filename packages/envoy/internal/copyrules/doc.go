@@ -7,7 +7,7 @@
 // door read and cuts its text with Cut.
 //
 // The check of a message's stated source against the subject it was first published on
-// (SourceRefusal) is for Envoy's fan-out service, which will judge by the other rules too, so that
+// (SourceRefusal) is for Envoy's fan-out service, which judges by the other rules too, so that
 // one rule never reads two ways. The listener makes that check itself, while
 // ENVOY_LISTENER_SOURCE_CHECK is on, by the same table (native.PublisherSourceAllowed): it also
 // judges the envelope's source_session, and leaves its own wake reports out.

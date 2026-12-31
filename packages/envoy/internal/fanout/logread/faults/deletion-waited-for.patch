@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
 --- a/packages/envoy/internal/fanout/logread/log.go
 +++ b/packages/envoy/internal/fanout/logread/log.go
-@@ -403,7 +403,11 @@
+@@ -409,7 +409,11 @@
  		return
  	}
  	conn := r.js.Conn()

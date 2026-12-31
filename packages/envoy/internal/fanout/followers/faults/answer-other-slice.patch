@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/followers/server.go b/packages/envoy/internal/fanout/followers/server.go
 --- a/packages/envoy/internal/fanout/followers/server.go
 +++ b/packages/envoy/internal/fanout/followers/server.go
-@@ -78,7 +78,7 @@
+@@ -79,7 +79,7 @@
  }
  
  func (s *Server) answerOf(slice int, question Question, sees map[string]bool) Answer {

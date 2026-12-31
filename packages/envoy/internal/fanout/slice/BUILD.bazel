@@ -14,6 +14,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude new_session_live_test.go
 # gazelle:exclude recovery_live_test.go
 # gazelle:exclude rig_live_test.go
+# gazelle:exclude rights_live_test.go
 # gazelle:exclude row_test.go
 # gazelle:exclude slice_live_test.go
 # gazelle:exclude subagent_live_test.go
@@ -335,6 +336,40 @@ go_test(
 
 # keep
 go_test(
+    name = "rights_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "rig_live_test.go",
+        "rights_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":slice"],
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/copywrite",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/fanout/logread",
+        "//packages/envoy/internal/fanout/look",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/state",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
     name = "new_session_live_test",
     size = "small",
     timeout = "short",
@@ -466,9 +501,11 @@ _CONTROLS = [
     ("late-word-hides-copy", ":list_chain_live_test", "TestTheNextOwnerFindsWhatStandsBelowALateWord", "copies of the message below it, want one", ":slice"),
     ("late-word-lowers-number", ":slice_live_test", "TestALateWordLeavesTheRowAtTheHigherNumber", "want the word's entry 5 with number 12 of", ":slice"),
     ("later-resume-wins", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "under the new identities", ":slice"),
+    ("list-seq-from-newest", ":rights_live_test", "TestACopyThatWaitsKeepsTheListThatJudgedIt", "a copy that waited over a narrower list: the mailbox holds", ":slice"),
     ("literal-old-mark-position", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want the resume point", ":slice"),
     ("log-later-resume-wins", ":recovery_live_test", "TestTheLowerResumePointOfTheTwoKeysWins", "want the log's own point", ":slice"),
     ("log-place-kept", ":recovery_live_test", "TestTheLowerResumePointOfTheTwoKeysWins", "want the log's own point", ":slice"),
+    ("mailbox-name-from-newest", ":rights_live_test", "TestACopyThatWaitsKeepsTheListThatJudgedIt", "a copy that waited over a narrower list: the mailbox holds", ":slice"),
     ("mailbox-resume-kept", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "under the new identities", ":slice"),
     ("mark-before-place", ":handover_live_test", "TestAMarkThatComesBetweenTheTwoReadsLeavesTheSessionUnfinished", "a mark and a later place that came between the two reads gave waiting mail = false", ":slice"),
     ("mark-kept-above-through", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want the resume point", ":slice"),
@@ -480,6 +517,7 @@ _CONTROLS = [
     ("newest-copy-decides", ":move_live_test", "TestATakenMoveDoesNotStartAgain", "a start that was taken was taken again", ":slice"),
     ("no-chain-compare", ":list_chain_live_test", "TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies", "a list that names a lost one before it gave the mailbox", "//packages/envoy/internal/fanout/route"),
     ("no-draw-after-recovery", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want two new ones", ":slice"),
+    ("no-project-removed", ":rights_live_test", "TestARemovedProjectIsToldOnceBeforeLaterCopies", "after a project was taken away the mailbox holds", "//packages/envoy/internal/fanout/route"),
     ("no-subagent-note", ":subagent_live_test", "TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail", "the place passed a reply from before the parent's list, and the row notes", ":slice"),
     ("no-takeover-list-sign", ":list_chain_live_test", "TestARowsListThatNobodyHoldsStopsTheTakeover", "ended with <nil>, want it to wait for a note", ":slice"),
     ("no-takeover-row-read", ":takeover_live_test", "TestANewOwnerReadsEachRowsNewestCopyOnceBeforeItsFirstWrite", "the new owner read the newest copy of [] before its first row writes", ":slice"),
@@ -497,6 +535,7 @@ _CONTROLS = [
     ("recovery-keeps-stream-id", ":recovery_live_test", "TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain", "want the values before them and the present streams", ":slice"),
     ("redraw-on-bucket-loss", ":recovery_live_test", "TestALostBucketKeepsTheValuesThatItsCopiesName", "a lost bucket changed the identities to", ":slice"),
     ("refusal-takes-list", ":late_copy_live_test", "TestARefusedRowTakesTheLaterCopyAndKeepsItsOwnList", "while the row names", ":slice"),
+    ("removal-number-before-word", ":rights_live_test", "TestAStopBeforeTheWordOfARemovedProjectLeavesItOwed", "before the mailbox holds one", ":slice"),
     ("route-by-present-chain", ":handover_live_test", "TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber", "the end of the chain at the owed mail's own number holds", "//packages/envoy/internal/fanout/oldlog"),
     ("row-before-copy", ":slice_live_test", "TestEveryMessageIsCopiedOnceThenItsRowThenThePlace", "before its copy was answered, want", ":slice"),
     ("row-lost-keeps-mark", ":late_copy_live_test", "TestALostRowTakesTheNumberOfACopyThatLandedLate", "its message was not known as copied for the session with an old list in its row and with its row gone", ":slice"),

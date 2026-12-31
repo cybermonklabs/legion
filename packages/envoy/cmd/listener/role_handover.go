@@ -528,15 +528,13 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return nil
 }
 
-const handedOverMark = ":handover:"
-
 func handedOverMsgID(successor, eventID string) string {
-	return contracts.LegacyAgentSubject(successor) + handedOverMark + eventID
+	return contracts.LegacyAgentSubject(successor) + bus.HandedOverMark + eventID
 }
 
 func addressedSubject(message bus.StoredMessage) string {
 	origin := message.Keep.Origin
-	handedOn := strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
+	handedOn := strings.HasPrefix(message.MsgID, message.Subject+bus.HandedOverMark)
 	if handedOn && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
 		return ""
 	}

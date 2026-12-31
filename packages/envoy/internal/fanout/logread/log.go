@@ -307,11 +307,17 @@ func (r *Reader) Get(ctx context.Context, seq uint64) (route.Message, error) {
 			return route.Message{}, fmt.Errorf("%w of %d: %w", errStoredHeader, seq, err)
 		}
 	}
-	m := route.Message{LogID: r.logID, Seq: raw.Sequence, StoredAt: raw.Time.UnixNano(), Subject: raw.Subject, Header: header, Data: raw.Data}
+	m := withHeaderFacts(route.Message{LogID: r.logID, Seq: raw.Sequence, StoredAt: raw.Time.UnixNano(), Subject: raw.Subject, Header: header, Data: raw.Data})
 	if copyrules.OnEnvoyLane(m.Subject) {
 		m.HeaderBlock = raw.Header
 	}
 	return m, nil
+}
+
+func withHeaderFacts(m route.Message) route.Message {
+	m.First, _ = bus.FirstSubject(m.Subject, m.Header)
+	_, m.RoleCopy = m.Header[bus.RoleCopyHeader]
+	return m
 }
 
 var (

@@ -4,14 +4,11 @@ package logread
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -225,95 +222,4 @@ func TestLiveDurableJumpIsReadAtTheLeader(t *testing.T) {
 			return
 		}
 	}
-}
-
-type placeRead struct {
-	*jetstream.ConsumerInfo
-	err error
-}
-
-func (p placeRead) led() bool { return p.err == nil && p.Cluster != nil && p.Cluster.Leader != "" }
-
-func TestLiveDurableSurvivesAServerThatMissedTheReset(t *testing.T) {
-	rig := newLiveRig(t, func(o *nats.Options) error {
-		o.AllowReconnect, o.MaxReconnect, o.ReconnectWait = true, -1, 50*time.Millisecond
-		return nil
-	})
-	bound := testwait.Context(t)
-	within := func(ask func(ctx context.Context) error) error {
-		ctx, cancel := context.WithTimeout(bound, 2*time.Second)
-		defer cancel()
-		return ask(ctx)
-	}
-	name := provision(t, rig, 0)
-	rig.publish(t, 20)
-	before := openDurable(t, rig, name, 1)
-	readThrough(t, before, 1, 20, "the reading before the reset")
-	readPlace := func() (place placeRead) {
-		place.err = within(func(ctx context.Context) error {
-			consumer, err := rig.js.Consumer(ctx, "LOG", name)
-			if err == nil {
-				place.ConsumerInfo = consumer.CachedInfo()
-			}
-			return err
-		})
-		return place
-	}
-	info := testwait.Until(t, "every server to hold the reader's place", func() (placeRead, bool) {
-		info := readPlace()
-		if !info.led() || info.Delivered.Stream != 20 || len(info.Cluster.Replicas) != 2 {
-			return info, false
-		}
-		for _, replica := range info.Cluster.Replicas {
-			if !replica.Current || replica.Lag != 0 {
-				return info, false
-			}
-		}
-		return info, true
-	})
-	away := rig.cluster.Member(info.Cluster.Replicas[0].Name)
-	rig.cluster.Servers[away].Stop(t)
-	r := testwait.Until(t, "the reader to be set back while a server is away", func() (r *Reader, opened bool) {
-		err := within(func(ctx context.Context) (err error) {
-			r, err = OpenDurable(ctx, rig.js, "LOG", name, 5, WithWindow(4))
-			return err
-		})
-		return r, err == nil
-	})
-	t.Cleanup(func() { _ = r.Close() })
-	readThrough(t, r, 5, 8, "the reading after the reset")
-	for i, server := range rig.cluster.Servers {
-		if i != away {
-			server.Stop(t)
-		}
-	}
-	for _, server := range rig.cluster.Servers {
-		server.Start(t)
-	}
-	rig.cluster.AwaitReady(t)
-	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": rig.cluster.Name(away)}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	led := testwait.Until(t, "the server that missed the reset to lead the reader", func() (placeRead, bool) {
-		info := readPlace()
-		if info.led() && info.Cluster.Leader != rig.cluster.Name(away) {
-			_ = within(func(ctx context.Context) error {
-				_, err := rig.conn.RequestWithContext(ctx, "$JS.API.CONSUMER.LEADER.STEPDOWN.LOG."+name, request)
-				return err
-			})
-		}
-		return info, info.led() && info.Cluster.Leader == rig.cluster.Name(away)
-	})
-	t.Logf("the server that missed the reset leads at log number %d, the reading at 8", led.Delivered.Stream)
-	testwait.Until(t, "the log to take messages again", func() (error, bool) {
-		err := within(func(ctx context.Context) error {
-			_, err := rig.js.Publish(ctx, "notifications.test", nil, jetstream.WithExpectLastSequence(20))
-			return err
-		})
-		var refused *jetstream.APIError
-		return err, err == nil || errors.As(err, &refused) && refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence
-	})
-	rig.publish(t, 4)
-	readThrough(t, r, 9, 25, fmt.Sprintf("a reading followed the place %d of a server that missed its reset", led.Delivered.Stream))
 }

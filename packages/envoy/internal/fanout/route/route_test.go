@@ -10,11 +10,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var start = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+
+const maxFinishedBody = copyrules.MaxFinishedBody
 
 const nonce = "0123456789abcdef0123456789abcdef"
 
@@ -94,7 +97,7 @@ func newWorld(t *testing.T, opts ...Option) *world {
 func (w *world) message(subject string, data []byte) Message {
 	w.seq++
 	w.at += int64(time.Second)
-	return Message{LogID: w.logID, Seq: w.seq, StoredAt: w.at, Subject: subject, Header: map[string][]string{}, Data: data}
+	return Message{LogID: w.logID, Seq: w.seq, StoredAt: w.at, Subject: subject, First: subject, Header: map[string][]string{}, Data: data}
 }
 
 func (w *world) apply(m Message) Verdict {
@@ -252,7 +255,7 @@ func TestDirectMailOfEachLaneReachesTheSessionItNames(t *testing.T) {
 			if got := copied(v); !slices.Equal(got, []string{"ses_a"}) {
 				t.Fatalf("copies for %v, want ses_a alone (verdict %+v)", got, v)
 			}
-			if c := v.Copies[0]; c.Kind != KindMessage || c.Context != "ctx-ses_a" || c.MessageID != idOf(t, m, "evt-1") || c.ListSeq != 1 {
+			if c := v.Copies[0]; c.Kind != KindMessage || c.Context != "ctx-ses_a" || c.MessageID != idOf(t, m) || c.ListSeq != 1 {
 				t.Errorf("copy = %+v, want a message judged by ses_a's list at 1 with the message's id", c)
 			}
 		})
@@ -689,7 +692,7 @@ func TestAnyEventIDGivesAMessageWithTheMessagesID(t *testing.T) {
 			if len(v.Copies) != 1 {
 				t.Fatalf("copies %+v, want one", v.Copies)
 			}
-			if c := v.Copies[0]; c.Kind != KindMessage || c.MessageID != idOf(t, m, row.id) {
+			if c := v.Copies[0]; c.Kind != KindMessage || c.MessageID != idOf(t, m) {
 				t.Errorf("copy %+v, want a message with the message's id", c)
 			}
 		})
@@ -698,7 +701,7 @@ func TestAnyEventIDGivesAMessageWithTheMessagesID(t *testing.T) {
 
 func TestAMessageWhoseEnvelopeDoesNotReadIsDropped(t *testing.T) {
 	t.Parallel()
-	const subject = "notifications.team.alpha"
+	const subject = "notifications.github.acme.widgets.push"
 	for _, row := range []struct {
 		name string
 		data []byte
@@ -874,28 +877,6 @@ func TestAnEntryThatDropsAProjectGivesAProjectRemovedWord(t *testing.T) {
 	})
 }
 
-func TestPublisherOfEachSubject(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ subject, publisher string }{
-		{dispatchA, "dispatch"},
-		{"notifications.dispatch.issue.ACME.ACME-1", "dispatch"},
-		{"envoy.roles.v1.send.dispatch.ses_a", "dispatch"},
-		{"notifications.github.acme.widgets.push", "github"},
-		{mergeA, "github"},
-		{"notifications.ci.acme", "github"},
-		{noticeA, "envoy"},
-		{wakeA, "envoy"},
-		{instructionA, "legion-daemon"},
-		{"notifications.team.alpha", "agent"},
-		{contracts.LegacyAgentSubject("ses_a"), "agent"},
-		{"notifications.legion.acme.ACME-1", "agent"},
-	} {
-		if got := publisherOf(row.subject); got != row.publisher {
-			t.Errorf("publisherOf(%s) = %q, want %q", row.subject, got, row.publisher)
-		}
-	}
-}
-
 func TestTheCopyBodyHoldsTheMessagesFields(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.project.ACME.updated"
@@ -947,38 +928,6 @@ func kinds(v Verdict) []string {
 	return kinds
 }
 
-func TestGitHubsBodyDoesNotCountInTheSize(t *testing.T) {
-	t.Parallel()
-	subject := "notifications.github.acme.widgets.pull_request"
-	w := newWorld(t)
-	w.list("ses_a", subject)
-	alone := `{"text":"` + strings.Repeat("x", 1_000_000) + `"}`
-	v := w.apply(w.message(subject, envelope(subject, "github_body", alone, "github_event", "pull_request")))
-	if len(v.Copies) != 1 || v.Copies[0].Kind != KindMessage {
-		t.Fatalf("a github_body of %d bytes alone became %v, want one message", len(alone), kinds(v))
-	}
-	if got, want := bodyOf(t, v.Copies[0]).Body, string(envelope(subject, "github_event", "pull_request")); got != want {
-		t.Errorf("body holds %d bytes, want the %d of the event without github_body", len(got), len(want))
-	}
-}
-
-func TestMentionKeysPastTheirBoundLeaveTheObjectEmpty(t *testing.T) {
-	t.Parallel()
-	mentions := map[string]string{}
-	for i := range 300 {
-		mentions[fmt.Sprintf("ses_%03d", i)] = strings.Repeat("k", 64)
-	}
-	w := newWorld(t)
-	w.list("ses_a", "notifications.team.alpha")
-	v := w.apply(w.message("notifications.team.alpha", envelope("notifications.team.alpha", "mention_dedupe_keys", mentions)))
-	if len(v.Copies) != 1 || v.Copies[0].Kind != KindMessage {
-		t.Fatalf("copies %+v, want one message", v.Copies)
-	}
-	if got := bodyOf(t, v.Copies[0]).MentionDedupeKeys; got == nil || len(got) != 0 {
-		t.Errorf("mention_dedupe_keys = %v, want an empty object", got)
-	}
-}
-
 func paddedTo(t *testing.T, subject string, size int64, set ...any) []byte {
 	t.Helper()
 	measured := func(data []byte) int64 {
@@ -986,7 +935,7 @@ func paddedTo(t *testing.T, subject string, size int64, set ...any) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		n, _, err := measure(item)
+		n, _, err := copyrules.FinishedBody(item)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1019,7 +968,7 @@ func TestTheSizeBoundMakesAWordInPlaceOfTheText(t *testing.T) {
 		data := paddedTo(t, subject, maxFinishedBody+1)
 		m := w.message(subject, data)
 		v := w.apply(m)
-		if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge || v.Copies[0].MessageID != idOf(t, m, "evt-1") {
+		if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge || v.Copies[0].MessageID != idOf(t, m) {
 			t.Fatalf("copies %+v, want one too_large word with the message's id", v.Copies)
 		}
 		body := bodyOf(t, v.Copies[0])
