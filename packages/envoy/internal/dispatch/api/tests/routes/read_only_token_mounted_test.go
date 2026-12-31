@@ -61,12 +61,41 @@ func tokensOfEveryRow(t *testing.T, tokens []testserver.ReadOnlyWalkToken) map[s
 	return every
 }
 
-// TestTheMountedServerAnswersEachReadOnlyTokenByItsClass sends the tokens of tokensOfEveryRow to
-// every row. The answer follows from the token's scopes and cut and from the row's class and caller
-// rule, so each other token is sent to one row of each answer and kind of caller, and to the rows
-// that answer who the caller is.
-func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
+// readOnlyWalkParts is the tests that divide walkReadOnlyTokens.
+func readOnlyWalkParts() []func(*testing.T) {
+	return []func(*testing.T){
+		TestTheMountedServerAnswersEachReadOnlyTokenByItsClass1,
+		TestTheMountedServerAnswersEachReadOnlyTokenByItsClass2,
+		TestTheMountedServerAnswersEachReadOnlyTokenByItsClass3,
+	}
+}
+
+func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass1(t *testing.T) {
 	t.Parallel()
+	walkReadOnlyTokens(t)
+}
+
+func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass2(t *testing.T) {
+	t.Parallel()
+	walkReadOnlyTokens(t)
+}
+
+func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass3(t *testing.T) {
+	t.Parallel()
+	walkReadOnlyTokens(t)
+}
+
+// walkReadOnlyTokens sends the tokens of tokensOfEveryRow to every row. The answer follows from the
+// token's scopes and cut and from the row's class and caller rule, so each other token is sent to
+// one row of each answer and kind of caller, and to the rows that answer who the caller is. The
+// parts take the requests in turn, so each request is sent by exactly one of them.
+func walkReadOnlyTokens(t *testing.T) {
+	t.Helper()
+	parts := readOnlyWalkParts()
+	part := slices.IndexFunc(parts, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
+	if part < 0 {
+		t.Fatalf("readOnlyWalkParts does not list %s, so nothing says which requests it sends", t.Name())
+	}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
@@ -74,7 +103,8 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	process := documentProcessOf(t, rig.Deps.Docs)
 
 	everyRow := tokensOfEveryRow(t, tokens)
-	for _, token := range tokens {
+	requests := 0
+	for at, token := range tokens {
 		met := map[string]bool{}
 		for _, route := range table {
 			name := route.Method + " " + route.Pattern
@@ -85,6 +115,10 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				continue
 			}
 			met[class] = true
+			requests++
+			if requests%len(parts) != part {
+				continue
+			}
 			response := rig.Serve(token.Probe(t, caller, route))
 			switch want {
 			case "":
@@ -128,6 +162,12 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				}
 			}
 		}
+		if len(met) == 0 {
+			t.Fatalf("%s: walked no row", token.Name)
+		}
+		if at%len(parts) != part {
+			continue
+		}
 
 		live := rig.Serve(token.Presenting(t, caller, http.MethodGet, core.LiveSocketPatternForTest, nil))
 		liveWant := liveSocketAnswer(token)
@@ -155,9 +195,6 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		}
 		if named := document.Header().Get(docs.ProcessHeader); named != process {
 			t.Errorf("%s: GET %s names the process %q in %s, want %q, the one the document service names", token.Name, room, named, docs.ProcessHeader, process)
-		}
-		if len(met) == 0 {
-			t.Fatalf("%s: walked no row", token.Name)
 		}
 	}
 }
