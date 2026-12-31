@@ -3,6 +3,7 @@ package textversions
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"testing"
@@ -154,8 +155,8 @@ func TestAPauseThatItsDeadlineCutsGoesOnAtTheNextCall(t *testing.T) {
 		deadline bool
 		want     []string
 	}{
-		{"cut by its deadline", true, []string{"paused", "continues"}},
-		{"cancelled", false, []string{"paused", "paused", "continues"}},
+		{"cut by its deadline", true, []string{"paused", "continues after 3000 ms"}},
+		{"cancelled", false, []string{"paused", "paused", "continues after 1000 ms"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -175,7 +176,7 @@ func TestAPauseThatItsDeadlineCutsGoesOnAtTheNextCall(t *testing.T) {
 				return ctx.Err()
 			}}
 			busy := loadSignalFunc(func(context.Context) (int, error) {
-				if fake.Now().Before(fakeStart.Add(3 * time.Second)) {
+				if fake.Now().Before(fakeStart.Add(time.Minute + 3*time.Second)) {
 					return 3, nil
 				}
 				return 0, nil
@@ -185,12 +186,17 @@ func TestAPauseThatItsDeadlineCutsGoesOnAtTheNextCall(t *testing.T) {
 			if err := pause(ctx); err == nil {
 				t.Fatal("the cut wait took its batch under load")
 			}
+			fake.Set(fake.Now().Add(time.Minute))
 			if err := pause(t.Context()); err != nil {
 				t.Fatalf("the wait after the cut one: %v", err)
 			}
 			var said []string
 			for _, line := range logtest.JSONLines(t, logs.String()) {
-				said = append(said, line["msg"].(string))
+				words := line["msg"].(string)
+				if took, ends := line["paused_ms"]; ends {
+					words += fmt.Sprintf(" after %v ms", took)
+				}
+				said = append(said, words)
 			}
 			if !slices.Equal(said, row.want) {
 				t.Errorf("the two waits wrote %q, want %q", said, row.want)

@@ -267,7 +267,7 @@ type relatedTerms struct {
 	Items       int
 	NoLexemes   bool
 	TextLexemes int
-	Uncounted   int
+	Cut         bool
 }
 
 const relatedTermsSQL = `
@@ -450,7 +450,9 @@ func (s *Server) PickRelatedTerms(
 		count, counted := counts.df[candidates[index].Lexeme]
 		candidates[index].DF, candidates[index].uncounted = count, counts.cut && !counted
 	}
-	return chooseRelatedTerms(candidates, counts.items, drop), nil
+	picked := chooseRelatedTerms(candidates, counts.items, drop)
+	picked.Cut = counts.cut
+	return picked, nil
 }
 
 func readRelatedTermCounts(
@@ -584,8 +586,7 @@ func chooseRelatedTerms(candidates []relatedCandidate, items int, drop bool) rel
 			room = relatedSearchQueryTerms
 		}
 	}
-	picked.Uncounted = min(len(uncounted), room)
-	for _, candidate := range uncounted[:picked.Uncounted] {
+	for _, candidate := range uncounted[:min(len(uncounted), room)] {
 		candidate.weigh(items)
 		picked.Terms = append(picked.Terms, candidate.relatedTerm)
 		quoted = append(quoted, candidate.quoted)
