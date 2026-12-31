@@ -41,6 +41,7 @@ import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
 import type { Thread } from "./useMarginItems";
+import { useMarginReply } from "./useMarginReply";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -434,6 +435,71 @@ test("an expanded text thread can keep its posts visible with Reply closed", asy
     view.unmount();
   }
 });
+
+const NO_HELD_REPLIES: ReadonlySet<string> = new Set();
+
+function AgentThreadCard({ agentThread }: { agentThread: Thread }) {
+  const reply = useMarginReply(agentThread, {
+    expanded: true,
+    held: NO_HELD_REPLIES,
+    named: agentThread.key,
+  });
+  return (
+    <EditableCard
+      actionFailure={undefined}
+      artifactSlug="spec"
+      expanded
+      hovered={false}
+      isClosed={false}
+      onAction={() => {}}
+      onEdit={async () => undefined}
+      onOpenReply={() => reply.open(agentThread.key, { mentionAgent: true })}
+      onRetryAction={() => {}}
+      onToggle={reply.close}
+      owner={{ key: "CORE-1", kind: "issue" }}
+      pendingAction={false}
+      reply={reply}
+      thread={agentThread}
+      viewerLogin="alice"
+    />
+  );
+}
+
+for (const { kept, name, typed } of [
+  { kept: false, name: "that holds only the agent's mention is not kept", typed: "" },
+  { kept: true, name: "with words after the agent's mention is kept", typed: "go on" },
+]) {
+  test(`a cancelled reply ${name}`, async () => {
+    const user = userEvent.setup();
+    const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const agentRoot = comment("root-1", "Root comment", root.created_at, {
+      author: { id: "agent-1", kind: "session", origin: { session_title: "Reviewer" } },
+    });
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider client={newQueryClient()}>
+          <AgentThreadCard
+            agentThread={thread({ replies: [], root: { comment: agentRoot, kind: "comment" } })}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Reply" }));
+      const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+      expect(field.value).toBe("[@Reviewer](dispatch://agent/agent-1) ");
+      if (typed !== "") await user.type(field, typed);
+      await user.click(screen.getByRole("button", { name: "Cancel reply" }));
+      expect(screen.queryByRole("textbox", { name: "Reply" })).toBeNull();
+      expect(/is kept/.test(screen.getByTestId("margin-comment-root-1").textContent ?? "")).toBe(
+        kept
+      );
+    } finally {
+      view.unmount();
+      listAgents.mockRestore();
+    }
+  });
+}
 
 test("a press begun on a held Resolve and let go after the thread is resolved does not reopen it", async () => {
   const user = userEvent.setup();

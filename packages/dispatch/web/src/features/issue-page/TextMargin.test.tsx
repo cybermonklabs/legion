@@ -1,0 +1,120 @@
+import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useRef } from "react";
+import { MemoryRouter } from "react-router-dom";
+
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { api } from "../../api/client";
+import type { Comment } from "../../api/types";
+import { TextMargin } from "./TextMargin";
+import type { AddressedTextThread } from "./text-comment-landing";
+
+let whoAmI: Mock<typeof api.whoAmI>;
+
+beforeEach(() => {
+  whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+});
+
+afterEach(() => {
+  whoAmI.mockRestore();
+});
+
+function comment(id: string, body: string, overrides: Partial<Comment> = {}): Comment {
+  return {
+    anchor: null,
+    ask_id: null,
+    author: { id: "bob", kind: "user" },
+    body,
+    created_at: "2026-09-10T00:00:00Z",
+    edited_at: null,
+    id,
+    issue_key: "CORE-1",
+    reply_to: null,
+    resolved: false,
+    resolved_at: null,
+    resolved_by: null,
+    suggestion: null,
+    turn: null,
+    ...commentDeliveryFields(),
+    ...overrides,
+  };
+}
+
+const root = comment("root-1", "Which ledger does this name?");
+
+function landingOn(reply: Comment): AddressedTextThread {
+  return {
+    artifactSlug: "spec",
+    issueKey: "CORE-1",
+    named: reply.id,
+    reveal: [],
+    thread: {
+      anchor: null,
+      key: root.id,
+      lastReplyAt: reply.created_at,
+      replies: [reply],
+      resolved: false,
+      root: { comment: root, kind: "comment" },
+    },
+  };
+}
+
+function Margin({ landing }: { landing: AddressedTextThread }) {
+  const row = useRef<HTMLDivElement>(null);
+  const words = useRef<HTMLDivElement>(null);
+  return (
+    <div ref={row}>
+      <div ref={words} />
+      <TextMargin isClosed={false} landing={landing} row={row} words={words} />
+    </div>
+  );
+}
+
+for (const { answered, name, reply } of [
+  {
+    answered: "reply-1",
+    name: "the reply that the address names",
+    reply: comment("reply-1", "The export ledger.", { reply_to: root.id }),
+  },
+  {
+    answered: "root-1",
+    name: "the root when the address names a deleted reply",
+    reply: comment("reply-1", "", {
+      deleted_at: "2026-09-10T00:05:00Z",
+      deleted_by: { id: "bob", kind: "user" },
+      reply_to: root.id,
+    }),
+  },
+]) {
+  test(`Reply beside the quoted text answers ${name}`, async () => {
+    const user = userEvent.setup();
+    const view = render(
+      <MemoryRouter>
+        <QueryClientProvider
+          client={
+            new QueryClient({
+              defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+            })
+          }
+        >
+          <Margin landing={landingOn(reply)} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await user.click(screen.getByRole("button", { name: "Reply" }));
+      const field = await screen.findByRole("textbox", { name: "Reply" });
+      expect(
+        field.closest("[data-thread-reply-editor]")?.getAttribute("data-thread-reply-editor")
+      ).toBe(answered);
+    } finally {
+      view.unmount();
+    }
+  });
+}

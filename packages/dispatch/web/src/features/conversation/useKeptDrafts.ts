@@ -466,7 +466,7 @@ export function useKeptDrafts({
     }
     replaceDraft({ body: editBody });
   }, [editBody]);
-  const keepsUnsent = wroteOver("");
+  const keepsUnsent = wroteOver(replyTo === null ? "" : replyPrefill(replyTo).body);
   useEffect(() => {
     if (unsentName === undefined || (holdsSend && !refusedElsewhere)) return;
     unsent.write(unsentName, keepsUnsent ? { body, replacement } : undefined);

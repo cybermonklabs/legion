@@ -134,7 +134,9 @@ export function TextMargin({
       field?.focus();
       return reply.mutationKey;
     }
-    return reply.open(target, { mentionAgent });
+    return (
+      reply.open(target, { mentionAgent }) ?? reply.open(thread.root.comment.id, { mentionAgent })
+    );
   };
   const quoteReply = (blocks: readonly string[]) => {
     const key = reply.isOpen ? reply.mutationKey : openReply(false);
