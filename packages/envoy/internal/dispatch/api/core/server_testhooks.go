@@ -39,12 +39,14 @@ type TestHooks struct {
 	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
 	// which takes the transaction too.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
-	// Routes are the route hooks of a load test's process (cmd/dispatch: DISPATCH_TEST_ROUTE_DELAY,
-	// DISPATCH_TEST_PLANT_ITEM): a delay before one route's handler and an item planted in another's
-	// answers. Register refuses, by panicking, a hook on a route its table does not mount. The zero
-	// value sets none, and register then mounts every route's handler as it is.
-	Routes TestRouteHooks
+	// ProcessID returns the process's serving registration ID, by which each process acknowledges
+	// the forget hook (HookForgetDatabase). nil acknowledges by the listener's backend PID, as the
+	// other hooks do (cmd/dispatch: processIDTestHook).
+	ProcessID              func() string
+	ListenerRosterUncached bool
 }
+
+func (h TestHooks) skipsStoredRoster() bool { return h.ListenerRosterUncached }
 
 type ServerHooks struct {
 	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`

@@ -8,21 +8,20 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const (
 	latencyP95LimitMs = 300
 	latencyP99LimitMs = 1000
 	slowRequestMs     = 1000
-)
-
-const (
-	requestLineMarker     = `msg="dispatch: request"`
-	jsonRequestLineMarker = `"message":"dispatch: request"`
 )
 
 const unmatchedRoute = "unmatched"
@@ -44,51 +43,11 @@ type latencyLine struct {
 }
 
 func isRequestLine(line string) bool {
-	if isJSONLine(line) {
-		return strings.Contains(line, jsonRequestLineMarker)
+	if !dispatchlog.HasRawMessage(line, accesslog.Message) {
+		return false
 	}
-	for rest := line; ; {
-		i := strings.Index(rest, requestLineMarker)
-		if i < 0 {
-			return false
-		}
-		end := i + len(requestLineMarker)
-		if (i == 0 || rest[i-1] == ' ') && (end == len(rest) || rest[end] == ' ') {
-			return true
-		}
-		rest = rest[end:]
-	}
-}
-
-func eachField(line string, fn func(key, value string, quoted bool) error) error {
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
-			return fmt.Errorf("%q is no key=value field", clipField(rest))
-		}
-		key, value := rest[:eq], rest[eq+1:]
-		var raw string
-		quoted := strings.HasPrefix(value, `"`)
-		if quoted {
-			q, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				return fmt.Errorf("field %s has an unterminated quoted value", key)
-			}
-			raw = q
-		} else {
-			raw, _, _ = strings.Cut(value, " ")
-		}
-		rest = value[len(raw):]
-		if rest != "" && rest[0] != ' ' {
-			return fmt.Errorf("field %s runs into the next one", key)
-		}
-		if err := fn(key, raw, quoted); err != nil {
-			return err
-		}
-		rest = strings.TrimLeft(rest, " ")
-	}
-	return nil
+	fields, err := lineFields(line, accesslog.Message)
+	return err != nil || fields["msg"] == accesslog.Message
 }
 
 func clipField(s string) string {
@@ -107,9 +66,11 @@ var latencyLineFields = [...]latencyLineField{{key: "time"}, {key: "method"}, {k
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
 	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
 
-func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
-	if !isJSONLine(line) {
-		return eachField(line, fn)
+var writtenTime = regexp.MustCompile(`(?:time=|"time":")\d{4}-`)
+
+func damagedLineTime(line string) time.Time {
+	if len(writtenTime.FindAllString(line, 2)) > 1 {
+		return time.Time{}
 	}
 	fields, err := jsonFields(line)
 	if err != nil {
@@ -138,10 +99,10 @@ func parseLatencyLine(line string) (latencyLine, error) {
 			if err != nil {
 				return fmt.Errorf("field %s: %w", key, err)
 			}
-			value = unquoted
+			continue
 		}
 		var err error
-		switch key {
+		switch field.key {
 		case "time":
 			r.at, err = time.Parse(time.RFC3339Nano, value)
 		case "method":

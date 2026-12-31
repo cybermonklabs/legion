@@ -70,7 +70,7 @@ The completion barrier requires all of these facts:
     That row's immutable instance ID, commit and `StartedAt` identify the server; the database's clock need not match the process clock.
     Registry `StartedAt` is not the facts loop's private `schedule.started`, and neither registration nor private startup is assumed to happen first.
     Warm captures the first complete actual `dispatch: Legion facts pass started` row from that process's own `Process.Logs` once.
-    It parses the `started` field, not the header's `time`, and adds one millisecond because the real text handler floors time values to milliseconds.
+    It parses the `started` field, not the header's `time`, and adds one millisecond because the text log of an older build floors time values to milliseconds.
     It retains the raw field as `facts_pass_started_raw` and the result as `facts_loop_start_upper_bound`; it stops reading the growing log after capture.
     The pass is logged after the loop captures its private start, so the result bounds that private start from above rather than revealing it exactly.
     Until a complete first pass appears, Warm records not-quiet evidence with `facts_loop_start_missing`, no facts snapshot, and every other completion probe, then keeps polling.

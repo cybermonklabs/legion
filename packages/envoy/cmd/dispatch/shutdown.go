@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -63,9 +64,7 @@ type silenceBounds struct {
 }
 
 func shutdownProbes(probe time.Duration) silenceBounds {
-	if probe <= 0 {
-		return silenceBounds{clock: clock.Real(), probeTimeout: store.HealthProbeTimeout, pause: drainPollInterval}
-	}
+	probe = cmp.Or(probe, store.HealthProbeTimeout)
 	return silenceBounds{clock: clock.Real(), probeTimeout: probe, pause: min(probe/8, drainPollInterval)}
 }
 
@@ -82,7 +81,7 @@ const logExitMargin = 500 * time.Millisecond
 
 const diagnosticLinesMetric = "envoy_dispatch_diagnostic_lines_total"
 
-const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the GitHub rate reading and the event log go through neither),"
+const diagnosticLinesHelp = "Writes to the diagnostic queue and the stop-report queue, each of one or more log lines (the event log goes through neither),"
 
 type switchedLines struct {
 	direct io.Writer
@@ -195,9 +194,9 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	return serveErr
 }
 
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
-	lines *accesslog.Lines, final func(complete bool)) (time.Time, error) {
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, progress *stopProgress, server *http.Server, serveErr <-chan error,
+	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waits []stopStep, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain time.Duration, probes silenceBounds,
+	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
 	case <-ctx.Done():
@@ -209,7 +208,7 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	complete := shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
+	shutdown(progress, server, documentService, pool, waits, deregister, outboxStopped, httpDrain, exitDeadline, probes)
 	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
 	if final != nil {
 		final(complete)
@@ -222,7 +221,10 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 	}
 }
 
-func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service, pool *store.Pool, waitBackground, waitIntakes, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) bool {
+func shutdown(progress *stopProgress, server *http.Server, documentService *docs.Service, pool *store.Pool, waits []stopStep, deregister func(), outboxStopped <-chan struct{}, httpDrain time.Duration, exitDeadline time.Time, probes silenceBounds) {
+	c := progress.clock
+	progress.begin("requests in flight")
+	progress.reportPast(exitDeadline, pool)
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
@@ -235,15 +237,22 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	case <-c.After(httpDrain):
 		slog.Warn("dispatch: settle documents with requests still in flight")
 	}
+	progress.begin("document service")
 	documentCtx, cancelDocuments := c.WithTimeout(context.Background(), documentShutdownTimeout)
 	defer cancelDocuments()
 	if err := documentService.Shutdown(documentCtx); err != nil {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
-	waitBackground()
-	waitIntakes()
-	if !waitUntilIdle(drained, pool, probes) {
-		return false
+	for _, step := range waits {
+		progress.wait(step.name, step.wait)
+	}
+	progress.beginNamed(func() string { return stillOpen(drained, pool) })
+	if waitUntilIdle(drained, pool, probes) {
+		progress.begin("events outbox")
+		waitForOutbox(c, outboxStopped, exitDeadline)
+		progress.wait("registry entry", deregister)
+		progress.begin("close of the connection pools")
+		closePool(pool, probes)
 	}
 	stopped := waitForOutbox(c, outboxStopped, exitDeadline)
 	deregister()
@@ -251,7 +260,18 @@ func shutdown(c clock.Clock, server *http.Server, documentService *docs.Service,
 	return stopped
 }
 
-func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) bool {
+type stopStep struct {
+	name string
+	wait func()
+}
+
+func waitAll(steps []stopStep) {
+	for _, step := range steps {
+		step.wait()
+	}
+}
+
+func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {
 	if outboxStopped == nil {
 		return true
 	}

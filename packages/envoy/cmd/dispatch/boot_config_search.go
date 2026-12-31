@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,7 +20,9 @@ type searchBootConfig struct {
 	MeaningSlots             int
 	SearchAddedIssues        bool
 	FileSearch               store.FileSearch
-	MeaningVectorsFillPacing api.FillPacing
+	SearchOneKeywordList     bool
+	SearchOneListRestricted  bool
+	MeaningVectorsFillPacing search.FillPacing
 	MeaningGraphBuild        store.GraphBuildBudget
 	MeaningVectorPrewarm     core.MeaningVectorPrewarm
 	SearchCoverageWindow     embedqueue.CoverageWindow
@@ -52,6 +55,10 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid("DISPATCH_SEARCH_ADDED_ISSUES", err)
 	boot.FileSearch, err = fileSearch(env)
 	problems.invalid("DISPATCH_FILE_SEARCH", err)
+	boot.SearchOneKeywordList, err = searchOneKeywordList(env, searchKeywordListSetting)
+	problems.invalid(searchKeywordListSetting, err)
+	boot.SearchOneListRestricted, err = searchOneKeywordList(env, searchKeywordListRestrictedSetting)
+	problems.invalid(searchKeywordListRestrictedSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
@@ -84,8 +91,8 @@ func fileSearch(env settingValues) (store.FileSearch, error) {
 	}
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.FillPacing {
-	pacing := api.DefaultMeaningVectorsPacing
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) search.FillPacing {
+	pacing := search.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
 		if err != nil || !(duty >= api.FillMinDuty && duty <= 1) {

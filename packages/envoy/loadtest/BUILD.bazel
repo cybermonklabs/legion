@@ -157,6 +157,7 @@ _COPY_MARKED_SEED_CASES = [
 DISPATCH_DB = [
     "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
     "TestTheReadLimitsPreflightPassesOnARealDispatch",
+    "TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs",
 ]
 
 LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
@@ -1051,6 +1052,7 @@ go_test(
     size = "small",
     srcs = [
         "accesslog_issuelist_test.go",
+        "accesslog_streams_cost_hooks_test.go",
         "accesslog_test.go",
         "accesslog_v1forms_test.go",
         "afterhour_test.go",
@@ -1130,8 +1132,12 @@ go_test(
         "mix_week_test.go",
         "oidc_subjects_test.go",
         "oidcmint_test.go",
+        "opendocs_copies_test.go",
         "opendocs_day_test.go",
+        "opendocs_dispatch_db_test.go",
+        "opendocs_handover_test.go",
         "opendocs_lines_test.go",
+        "opendocs_markers_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "opendocs_pick_test.go",
@@ -1239,6 +1245,7 @@ go_test(
         "//packages/envoy/infra/core:go_files",  # keep
         "//packages/envoy/infra/gcp:go_files",  # keep
     ],
+    deadline = 60,
     embed = [":loadtest_lib"],
     env = {
         "LOADTEST_PG_POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
@@ -1298,6 +1305,8 @@ go_test(
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/events",
@@ -1315,7 +1324,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
@@ -1325,6 +1334,7 @@ go_test(
         "//packages/envoy/internal/mergestate",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
@@ -1398,7 +1408,7 @@ go_test_part(
         "-test.run",
         anchored(LISTSEED_DB),
     ],
-    env = {},
+    shared = True,
 )
 
 # gazelle:exclude copied_fixture_test.go
@@ -3685,8 +3695,9 @@ go_test_part(
         "-test.run",
         anchored(_DURABLE_PROBE_CASES),
     ],
-    env = {"LOADTEST_PG_TESTS": "required"},
+    env = LOADTEST_ENV | {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
+    shared = True,
 )
 
 # keep
@@ -3698,6 +3709,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -3709,6 +3721,7 @@ go_test_part(
         "-test.run",
         anchored([V2_FORMS_JUDGE[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -3720,6 +3733,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_COST),
     ],
+    shared = True,
 )
 
 # keep
@@ -3731,6 +3745,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_PAGES),
     ],
+    shared = True,
 )
 
 # keep
@@ -3742,6 +3757,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_WRONG_LISTS),
     ],
+    shared = True,
 )
 
 # keep
@@ -3753,6 +3769,7 @@ go_test_part(
         "-test.run",
         anchored(CONTINUATION_REST),
     ],
+    shared = True,
 )
 
 # keep
@@ -3764,6 +3781,7 @@ go_test_part(
         "-test.run",
         anchored(SEED_PROFILE),
     ],
+    shared = True,
 )
 
 # keep
@@ -3775,6 +3793,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[0]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -3786,6 +3805,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[1]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -3797,6 +3817,7 @@ go_test_part(
         "-test.run",
         anchored([TENTH_CORPUS[2]]),
     ],
+    shared = True,
 )
 
 # keep
@@ -3860,6 +3881,7 @@ go_test_part(
         anchored(DISPATCH_DB),
     ],
     services = ["postgres_dispatch"],
+    shared = True,
 )
 
 # gazelle:exclude ref_seed_cases_test.go
@@ -4965,6 +4987,12 @@ exports_files(
         "cluster/standins.sh",
     ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["cluster/manifests/dispatch.yaml"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # gazelle:exclude cgroup_test.go

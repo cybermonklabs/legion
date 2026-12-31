@@ -4,9 +4,10 @@ parent: dispatch-server
 depends_on:
   clock: build
   contracts: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
-  dispatch-checks: build
+  dispatch-auth: build
   dispatch-corpora: build
   dispatch-delivery: build
   dispatch-docs: build
@@ -24,7 +25,6 @@ depends_on:
   dispatch-pmdoc: build
   dispatch-projects: build
   dispatch-refs: build
-  dispatch-search: build
   dispatch-store: build
   dispatch-text: build
   dispatch-usecases: build

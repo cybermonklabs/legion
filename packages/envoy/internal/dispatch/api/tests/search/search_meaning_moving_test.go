@@ -22,7 +22,8 @@ import (
 // answered marked meaning_partial by each search that reaches a slice of VAULT the move takes
 // apart, byte for byte as before the move by every other search, and unmarked once the move has
 // ended. A search at a past time is of the other kind: its arms read embeddings, which no move
-// touches.
+// touches. A search that names VAULT for a reader who may not read it is answered by keywords
+// alone, so it runs no arm.
 //
 // rita may read OPEN alone, so VAULT stays hidden from her when it is public again; bob may read
 // every public project; alice owns VAULT.
@@ -56,7 +57,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	}
 	took := regexp.MustCompile(`"took_ms":[0-9]+`)
 	type answer struct{ body, degraded string }
-	read := func(login string) []answer {
+	read := func(login string, readsVault bool) []answer {
 		t.Helper()
 		answers := make([]answer, len(forms))
 		for index, form := range forms {
@@ -68,7 +69,12 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 			}](t, response)
 			answers[index] = answer{strings.Replace(body, id, "", 1), mark.Degraded}
 			api.ServerDetachedForTest(f.Served).Wait()
-			if shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape; !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
+			shape := oneSearchRecord(t, f.Database, "id = $1::uuid", id).Shape
+			if !readsVault && strings.HasSuffix(form.target, "&project=VAULT") {
+				if shape != core.SearchShapeKeywordForTest {
+					t.Fatalf("%s as %s, who may not read VAULT, ran as %q, want %q", form.target, login, shape, core.SearchShapeKeywordForTest)
+				}
+			} else if !strings.HasSuffix(shape, core.SearchShapeVectorsForTest) {
 				t.Fatalf("%s as %s ran as %q, want the arms over meaning_vectors", form.target, login, shape)
 			}
 		}
@@ -77,7 +83,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	before := map[string][]answer{}
 	unchanged := func(stage, login string) {
 		t.Helper()
-		for index, got := range read(login) {
+		for index, got := range read(login, false) {
 			if want := before[login][index]; got != want {
 				t.Errorf("%s: %s as %s, who may not read VAULT, is answered\n%s\nwhere before the move it was\n%s", stage, forms[index].target, login, got.body, want.body)
 			}
@@ -85,7 +91,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	}
 	marked := func(stage, login string, moving bool) {
 		t.Helper()
-		for index, got := range read(login) {
+		for index, got := range read(login, true) {
 			want := ""
 			if moving && forms[index].marked {
 				want = "meaning_partial"
@@ -112,7 +118,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 
 	testserver.SetVaultVisibility(t, f, model.ProjectPrivate)
 	for _, login := range []string{alice, bob, rita} {
-		before[login] = read(login)
+		before[login] = read(login, login == alice)
 		for index, got := range before[login] {
 			if got.degraded != "" {
 				t.Fatalf("control: before the move %s as %s is marked %q", forms[index].target, login, got.degraded)
