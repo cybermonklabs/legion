@@ -2188,7 +2188,7 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
   const body = '{ "schemaVersion": 1,\n  "b": 2, "a": 1 }\n';
   const { fetchImpl, requests } = fakeFetch([
     jsonResponse(summary, 201),
-    jsonResponse([summary]),
+    jsonResponse({ items: [summary], total: 1, limit: 200, offset: 0 }),
     jsonResponse({ ...summary, body }),
     jsonResponse({ ...summary, body }),
   ]);
@@ -2199,12 +2199,98 @@ test("maps handoff writes and reads to the handoff routes, the body sent as its 
   expect((await client.latestHandoff("DSP-1", "implement")).body).toBe(body);
   expect((await client.handoff(summary.id)).body).toBe(body);
   expect(requests.map((request) => [request.init.method, new URL(request.url).pathname])).toEqual([
-    ["POST", "/api/v1/issues/DSP-1/handoffs/implement"],
-    ["GET", "/api/v1/issues/DSP-1/handoffs"],
+    ["POST", "/api/v2/issues/DSP-1/handoffs"],
+    ["GET", "/api/v2/issues/DSP-1/handoffs"],
     ["GET", "/api/v1/issues/DSP-1/handoffs/implement/latest"],
-    ["GET", `/api/v1/handoffs/${summary.id}`],
+    ["GET", `/api/v2/handoffs/${summary.id}`],
   ]);
-  expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body });
+  expect(requestBody(requests[0] as RecordedRequest)).toEqual({ actor, body, phase: "implement" });
+});
+
+interface ListedRow {
+  readonly id: string;
+  readonly session_id: string;
+  readonly program: string;
+}
+
+const listedRows = (count: number): ListedRow[] =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `handoff-${index}`,
+    session_id: `session-${index}`,
+    program: `program-${index}`,
+  }));
+
+function servedInPages(lists: readonly (readonly ListedRow[])[]) {
+  const asked: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const { pathname, searchParams } = new URL(String(input));
+    const limit = Number(searchParams.get("limit") ?? 50);
+    const offset = Number(searchParams.get("offset") ?? 0);
+    const list = lists[Math.min(asked.length, lists.length - 1)] ?? [];
+    asked.push(`${pathname} ${searchParams.get("repo") ?? ""} ${limit} ${offset}`);
+    return jsonResponse({
+      items: list.slice(offset, offset + limit),
+      total: list.length,
+      limit,
+      offset,
+    });
+  }) as typeof fetch;
+  return {
+    asked,
+    client: new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl),
+  };
+}
+
+test("reads an issue's handoffs and subscribers and a repository's deploys to their last page", async () => {
+  const rows = listedRows(401);
+  const { asked, client } = servedInPages([rows]);
+
+  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(rows);
+  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(rows);
+  expect((await client.deploys("Acme/Widgets")) as unknown).toEqual({
+    repo: "acme/widgets",
+    deploys: rows,
+  });
+  expect(asked).toEqual(
+    [
+      "/api/v2/issues/DSP-1/handoffs ",
+      "/api/v2/issues/DSP-1/subscribers ",
+      "/api/v2/deploys Acme/Widgets",
+    ].flatMap((read) => [0, 199, 398].map((offset) => `${read} 200 ${offset}`))
+  );
+});
+
+test.each([
+  ["leaves", (rows: ListedRow[]) => rows.slice(1)],
+  [
+    "leaves as another joins at the end",
+    (rows: ListedRow[]) => [
+      ...rows.slice(1),
+      { id: "handoff-new", session_id: "session-new", program: "program-new" },
+    ],
+  ],
+  [
+    "changes places with a row of the next page",
+    (rows: ListedRow[]) => [rows.at(-1) as ListedRow, ...rows.slice(1, -1), rows[0] as ListedRow],
+  ],
+])("a row that %s between two pages makes the list's read begin again", async (_, change) => {
+  const before = listedRows(202);
+  const after = change(before);
+  const { asked, client } = servedInPages([before, after]);
+
+  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(after);
+  expect(asked.map((read) => read.split(" ").at(-1))).toEqual(["0", "199", "0", "199"]);
+});
+
+test("a list that changes during every reading is refused, not answered short", async () => {
+  const { asked, client } = servedInPages(
+    Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
+  );
+
+  await expect(client.listIssueSubscribers("DSP-1")).rejects.toThrow(
+    "The list /api/v2/issues/DSP-1/subscribers changed during each of 3 readings"
+  );
+  expect(asked).toHaveLength(6);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -3644,7 +3730,7 @@ describe("a path value that is empty", () => {
       [() => client.resolveComment("", actor), "/api/v1/comments/{empty}/resolve"],
       [
         () => client.retractResult("", { actor, reason: "Wrong commit." }),
-        "/api/v1/results/{empty}/retract",
+        "/api/v2/results/{empty}/state",
       ],
     ] as const) {
       const refusal = await call().then(
@@ -3672,7 +3758,7 @@ describe("a path value that is empty", () => {
       [() => client.resolveComment(".", actor), '/api/v1/comments/{"."}/resolve'],
       [
         () => client.retractResult("..", { actor, reason: "Wrong commit." }),
-        '/api/v1/results/{".."}/retract',
+        '/api/v2/results/{".."}/state',
       ],
       [() => client.sessionAnswers(" \t"), '/api/v1/agents/{" \\t"}/answers'],
     ] as const) {
@@ -3701,7 +3787,7 @@ describe("a path value that is empty", () => {
       [() => client.resolveComment("./", actor), '/api/v1/comments/{"./"}/resolve'],
       [
         () => client.retractResult("../", { actor, reason: "Wrong commit." }),
-        '/api/v1/results/{"../"}/retract',
+        '/api/v2/results/{"../"}/state',
       ],
       [() => client.sessionAnswers(".//"), '/api/v1/agents/{".//"}/answers'],
       [() => client.sessionAnswers("\u0085"), '/api/v1/agents/{"\u0085"}/answers'],

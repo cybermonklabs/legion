@@ -23,7 +23,7 @@ import type {
   CarryCheckResultInput,
   CheckResultDryRun,
   CheckResultRecorded,
-  CheckResultRetraction,
+  CheckResultRetracted,
   CheckResultRetractionInput,
   ClaimedIssue,
   Comment,
@@ -48,6 +48,7 @@ import type {
   DeliveryRankOrderUnread,
   DeliveryRankRequest,
   DeliveryRankUnread,
+  Deploy,
   DeployInput,
   DeployResponse,
   DeploysResponse,
@@ -586,6 +587,10 @@ export class DispatchUnreachableError extends Error {
     this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
   }
 }
+
+const LIST_PAGE = 200;
+
+const LIST_READINGS = 3;
 
 const PROJECT_DOCUMENT_PAGE = 200;
 
@@ -2042,7 +2047,7 @@ export class DispatchClient {
   }
 
   async limits(): Promise<DispatchLimits> {
-    return this.#json("GET", ["api", "v1", "limits"]);
+    return this.#json("GET", ["api", "v2", "limit-set"]);
   }
 
   async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
@@ -2223,14 +2228,14 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<CheckResultRecorded>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "results"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "results"],
       WRITE_ROWS.recordResult,
       input
     );
   }
 
   async dryRunResult(issue: string, input: RecordCheckResultInput): Promise<CheckResultDryRun> {
-    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "results", "dry-run"];
+    const path = ["api", "v2", "issues", await this.#resolveIssue(issue), "results", "dry-run"];
     try {
       return await this.#writingNothing<CheckResultDryRun>(path, WRITE_ROWS.dryRunResult, input);
     } catch (error) {
@@ -2244,14 +2249,14 @@ export class DispatchClient {
     issue: string,
     input: CarryCheckResultInput
   ): Promise<WithWriteRecipients<CheckResultRecorded>> {
-    const path = ["api", "v1", "issues", await this.#resolveIssue(issue), "result-carries"];
+    const path = ["api", "v2", "issues", await this.#resolveIssue(issue), "result-carries"];
     return this.#write("POST", path, WRITE_ROWS.carryResult, input);
   }
 
   async dryRunCarryResult(issue: string, input: CarryCheckResultInput): Promise<CheckResultDryRun> {
     const path = [
       "api",
-      "v1",
+      "v2",
       "issues",
       await this.#resolveIssue(issue),
       "result-carries",
@@ -2269,11 +2274,22 @@ export class DispatchClient {
   }
 
   async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
-    return this.#write("POST", ["api", "v1", "deploys"], WRITE_ROWS.recordDeploy, input);
+    const { write_recipients, ...deploy } = await this.#write<WithWriteRecipients<Deploy>>(
+      "POST",
+      ["api", "v2", "deploys"],
+      WRITE_ROWS.recordDeploy,
+      input
+    );
+    return write_recipients === undefined ? { deploy } : { deploy, write_recipients };
   }
 
   async deploys(repo: string): Promise<DeploysResponse> {
-    return this.#json("GET", ["api", "v1", "deploys"], undefined, { repo });
+    const deploys = await this.#everyRow<Deploy>(
+      ["api", "v2", "deploys"],
+      ({ program }) => program,
+      { repo }
+    );
+    return { repo: repo.toLowerCase(), deploys };
   }
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
@@ -2298,13 +2314,18 @@ export class DispatchClient {
   async retractResult(
     resultID: string,
     input: CheckResultRetractionInput
-  ): Promise<WithWriteRecipients<CheckResultRetraction>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "results", resultID, "retract"],
-      WRITE_ROWS.retractResult,
-      input
-    );
+  ): Promise<WithWriteRecipients<CheckResultRetracted & { readonly result_id: string }>> {
+    const { id, retracted, write_recipients } = await this.#write<
+      WithWriteRecipients<{ readonly id: string; readonly retracted: CheckResultRetracted }>
+    >("PUT", ["api", "v2", "results", resultID, "state"], WRITE_ROWS.retractResult, {
+      ...input,
+      state: "retracted",
+    });
+    return {
+      result_id: id,
+      ...retracted,
+      ...(write_recipients === undefined ? {} : { write_recipients }),
+    };
   }
 
   async editAsk(id: string, input: EditAskInput): Promise<WithWriteRecipients<AskWithTrees>> {
@@ -3125,14 +3146,17 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<HandoffSummary>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs", phase],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
       WRITE_ROWS.writeHandoff,
-      input
+      { ...input, phase }
     );
   }
 
   async listHandoffs(issue: string): Promise<HandoffSummary[]> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "handoffs"]);
+    return this.#everyRow<HandoffSummary>(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
+      ({ id }) => id
+    );
   }
 
   async latestHandoff(issue: string, phase: string): Promise<Handoff> {
@@ -3148,7 +3172,7 @@ export class DispatchClient {
   }
 
   async handoff(id: string): Promise<Handoff> {
-    return this.#json("GET", ["api", "v1", "handoffs", id]);
+    return this.#json("GET", ["api", "v2", "handoffs", id]);
   }
 
   async invokeLens(
@@ -3292,13 +3316,10 @@ export class DispatchClient {
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "subscribers",
-    ]);
+    return this.#everyRow<Subscriber>(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "subscribers"],
+      ({ session_id }) => session_id
+    );
   }
 
   async listProjectPlans(
@@ -3429,6 +3450,50 @@ export class DispatchClient {
     options: WriteOptions = {}
   ): Promise<T> {
     return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
+  }
+
+  async #everyRow<T>(
+    path: readonly string[],
+    keyOf: (row: T) => string,
+    query: Readonly<Record<string, string>> = {}
+  ): Promise<T[]> {
+    for (let reading = 1; reading <= LIST_READINGS; reading++) {
+      const rows = await this.#readRows(path, keyOf, query);
+      if (rows !== undefined) return rows;
+    }
+    throw new Error(
+      `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
+        "so this command did not read all of it. Run the command again."
+    );
+  }
+
+  async #readRows<T>(
+    path: readonly string[],
+    keyOf: (row: T) => string,
+    query: Readonly<Record<string, string>>
+  ): Promise<T[] | undefined> {
+    const rows: T[] = [];
+    let listed: number | undefined;
+    for (;;) {
+      const last = rows.at(-1);
+      const offset = last === undefined ? 0 : rows.length - 1;
+      const { items, total } = await this.#json<{
+        readonly items: readonly T[] | null;
+        readonly total: number;
+      }>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
+      listed ??= total;
+      if (total !== listed) return undefined;
+      const page = items ?? [];
+      if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
+        return undefined;
+      }
+      const added = last === undefined ? page : page.slice(1);
+      rows.push(...added);
+      if (rows.length === total) {
+        return new Set(rows.map(keyOf)).size === total ? rows : undefined;
+      }
+      if (added.length === 0 || rows.length > total) return undefined;
+    }
   }
 
   async specCheckResults(

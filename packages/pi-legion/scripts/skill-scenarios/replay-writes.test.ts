@@ -302,6 +302,11 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     });
   for (const path of [`${child}/comments`, `${child}/messages`])
     expect(served(writes, path).status).toBe(200);
+  expect(served(writes, `${child}/handoffs`)).toEqual({ status: 200, body: [] });
+  expect(served(writes, "/api/v2/issues/DEMO-30/handoffs?limit=200&offset=0")).toEqual({
+    status: 200,
+    body: { items: [], total: 0, limit: 200, offset: 0 },
+  });
   for (const path of [
     `${version}?download=true`,
     `${version}?blocks=true&download=true`,

@@ -380,6 +380,7 @@ const handoffs: {
   body: string;
   step_session?: string;
 }[] = [];
+const retractions = new Map<string, { reason: string; actor: unknown; created_at: string }>();
 const keptText = (markdown: string): Response =>
   Response.json({ markdown: markdown.endsWith("\n") ? markdown : `${markdown}\n` });
 let roundTrip: (
@@ -481,10 +482,10 @@ const server = Bun.serve({
         },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/results/dry-run" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/results/dry-run" && request.method === "POST") {
       return Response.json({ line: RESULT_DRY_RUN_LINE });
     }
-    if (pathname === "/api/v1/issues/DSP-1/results" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/results" && request.method === "POST") {
       return Response.json(
         {
           line: RESULT_DRY_RUN_LINE,
@@ -619,9 +620,25 @@ const server = Bun.serve({
         ],
       });
     }
-    const handoffWrite = pathname.match(/^\/api\/v1\/issues\/DSP-1\/handoffs\/([a-z-]+)$/);
-    if (handoffWrite !== null && request.method === "POST") {
-      const phase = handoffWrite[1] ?? "";
+    const retracting = pathname.match(/^\/api\/v2\/results\/([^/]+)\/state$/)?.[1];
+    if (retracting !== undefined && request.method === "PUT") {
+      const { reason, actor } = body;
+      const standing = retractions.get(retracting);
+      if (standing !== undefined && standing.reason !== reason) {
+        return Response.json(
+          { code: "RESULT_RETRACTED", error: `result ${retracting} was retracted already.` },
+          { status: 409 }
+        );
+      }
+      const created_at = `2026-10-26T00:00:0${retractions.size + 1}Z`;
+      const retracted = standing ?? { reason, actor, created_at };
+      retractions.set(retracting, retracted);
+      return Response.json(
+        routeAnswer("PUT /api/v2/results/{id}/state", { id: retracting, retracted })
+      );
+    }
+    if (pathname === "/api/v2/issues/DSP-1/handoffs" && request.method === "POST") {
+      const { phase } = body;
       const record = {
         id: `00000000-0000-4000-8000-00000000000${handoffs.length + 1}`,
         issue_key: "DSP-1",
@@ -645,10 +662,11 @@ const server = Bun.serve({
           )
         : Response.json(latest);
     }
-    if (pathname === "/api/v1/issues/DSP-1/handoffs") {
-      return Response.json(handoffs.map(({ body: _, ...summary }) => summary).reverse());
+    if (pathname === "/api/v2/issues/DSP-1/handoffs") {
+      const items = handoffs.map(({ body: _, ...summary }) => summary).reverse();
+      return Response.json({ items, total: items.length, limit: 200, offset: 0 });
     }
-    const byId = handoffs.find((handoff) => pathname === `/api/v1/handoffs/${handoff.id}`);
+    const byId = handoffs.find((handoff) => pathname === `/api/v2/handoffs/${handoff.id}`);
     if (byId !== undefined) return Response.json(byId);
     if (pathname === "/v1/interests/ses-1") return interests();
     if (pathname.endsWith("/answers")) {
@@ -680,6 +698,7 @@ beforeEach(() => {
   blocksServer = { tableRows: true };
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
+  retractions.clear();
   specResultQueries.length = 0;
   specRunReads = storedRunReads;
   searchQueries.length = 0;
@@ -1193,7 +1212,7 @@ describe("the dispatch CLI", () => {
   });
 
   test("handoff-write reports 503 CHECK_STATES_UNSETTLED without retrying into a later settle", async () => {
-    const path = "/api/v1/issues/DSP-1/handoffs/test";
+    const path = "/api/v2/issues/DSP-1/handoffs";
     const argv = ["handoff-write", "DSP-1", "--phase", "test", "--body-file", "-"];
     const keys: string[] = [];
     const inFlight = {
@@ -1450,7 +1469,7 @@ describe("the dispatch CLI", () => {
       `${JSON.stringify(args, null, 2)}\n\nNothing was recorded: this is a dry run.\n\nResult line:\n${RESULT_DRY_RUN_LINE}\n\n${RESULT_BODY_NOTE}\n`
     );
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "POST /api/v1/issues/DSP-1/results/dry-run",
+      "POST /api/v2/issues/DSP-1/results/dry-run",
     ]);
     const { issue: _, ...body } = args;
     expect(requests[0]?.body).toMatchObject(body);
@@ -1481,9 +1500,9 @@ describe("the dispatch CLI", () => {
     expect({ code: dry.code, stderr: dry.stderr }).toEqual({ code: 0, stderr: unsent });
 
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
-      "POST /api/v1/issues/DSP-1/results",
-      "POST /api/v1/issues/DSP-1/results",
-      "POST /api/v1/issues/DSP-1/results/dry-run",
+      "POST /api/v2/issues/DSP-1/results",
+      "POST /api/v2/issues/DSP-1/results",
+      "POST /api/v2/issues/DSP-1/results/dry-run",
     ]);
     const { issue: _, ...fields } = RESULT_ARGS;
     for (const request of requests) {
@@ -1501,6 +1520,30 @@ describe("the dispatch CLI", () => {
     expect(record.stderr).toStartWith("dispatch: ");
     expect(dry).toEqual(record);
     expect(requests).toEqual([]);
+  });
+
+  test("dispatch result --retract sent again with the same reason prints the retraction that stands, exit 0", async () => {
+    const retract = (reason: string) =>
+      run(["result", "--retract", "res-2", "--reason", reason], omp);
+    const first = await retract("The run was wrong.");
+    expect(first).toEqual({
+      code: 0,
+      stdout:
+        "Retracted result res-2. session ses-1 retracted it at 2026-10-26T00:00:01Z. The reason: The run was wrong.\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.\n",
+      stderr: "",
+    });
+    expect(await retract("The run was wrong.")).toEqual(first);
+    const other = await retract("The run read another head.");
+    expect(other.code).toBe(1);
+    expect(other.stdout).toContain("RESULT_RETRACTED: result res-2 was retracted already.");
+    expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual(
+      Array.from({ length: 3 }, () => "PUT /api/v2/results/res-2/state")
+    );
+    expect(requests[0]?.body).toMatchObject({
+      state: "retracted",
+      reason: "The run was wrong.",
+      actor: { kind: "session", id: "ses-1" },
+    });
   });
 
   test("dispatch result --retract --dry-run prints the arguments and sends nothing", async () => {

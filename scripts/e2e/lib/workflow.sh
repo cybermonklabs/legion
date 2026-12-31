@@ -3,7 +3,7 @@
 
 dispatch_url() { printf '%s' "$dispatch_base"; }
 dispatch_get() {
-  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/$1"
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/${2:-v1}/$1"
 }
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
@@ -250,7 +250,7 @@ assert_handoff_record() {
   read -r id version <<<"$handoff"
   session=$(issue_worker_session "$issue" "$role") && [ -n "$session" ] ||
     fail "the daemon's state names no session for $issue's $role"
-  record=$(dispatch_get "handoffs/$id") || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
+  record=$(dispatch_get "handoffs/$id" v2) || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
   daemon="legion-daemon:$project"
   jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" --arg daemon "$daemon" \
     '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $daemon and .step_session == $session' <<<"$record" >/dev/null ||

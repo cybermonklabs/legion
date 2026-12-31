@@ -623,8 +623,22 @@ export class RunMemory {
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
     if (segments === undefined) return undefined;
-    const [api, v1, kind, id, sub, name, part, ...rest] = segments;
-    if (api !== "api" || v1 !== "v1" || id === undefined || rest.length > 0) return undefined;
+    const [api, version, kind, id, sub, name, part, ...rest] = segments;
+    if (api !== "api" || id === undefined || rest.length > 0) return undefined;
+    if (version === "v2") {
+      return kind === "issues" &&
+        sub === "handoffs" &&
+        name === undefined &&
+        this.#issues.get(id)?.filed !== undefined
+        ? jsonRead({
+            items: [],
+            total: 0,
+            limit: Number(query.get("limit") ?? 50),
+            offset: Number(query.get("offset") ?? 0),
+          })
+        : undefined;
+    }
+    if (version !== "v1") return undefined;
     if (kind === "issues") {
       const state = this.#issues.get(id);
       const filed = state?.filed !== undefined;

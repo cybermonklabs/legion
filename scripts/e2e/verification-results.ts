@@ -161,7 +161,7 @@ async function awaitCommitStands(
 }
 
 async function record(key: string, input: Json): Promise<CheckResultRecorded> {
-  return (await asSession("POST", issuePath(key, "/results"), {
+  return (await asSession("POST", `/api/v2/issues/${encodeURIComponent(key)}/results`, {
     negative_control: "Broke what the check proves and the run failed.",
     role: "tester",
     verdict: "pass",

@@ -722,7 +722,7 @@ async function seed(stack: Stack): Promise<void> {
   for (const [index, result] of planned.entries()) {
     const answer = await asSession(
       "POST",
-      issuePath(result.issue === "main" ? key : mergedOnlyKey, "/results"),
+      `/api/v2/issues/${encodeURIComponent(result.issue === "main" ? key : mergedOnlyKey)}/results`,
       {
         check: result.check,
         commit: result.commit,
@@ -738,8 +738,9 @@ async function seed(stack: Stack): Promise<void> {
   }
   for (const [index, result] of planned.entries()) {
     if (result.retract !== true) continue;
-    await asSession("POST", `/api/v1/results/${encodeURIComponent(ids[index] ?? "")}/retract`, {
+    await asSession("PUT", `/api/v2/results/${encodeURIComponent(ids[index] ?? "")}/state`, {
       reason: "The run it records read the wrong head.",
+      state: "retracted",
     });
   }
   for (const pull of pulls.filter((each) => !each.announced)) {
