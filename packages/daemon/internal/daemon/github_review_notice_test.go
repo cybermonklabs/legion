@@ -309,6 +309,19 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			t.Fatalf("erased history left %d pending rows (%s), %d direct attempts, %d resolutions and %d architect publications, recipients %v",
 				pending, lastError, directAttempt.Load(), resolutionAttempt.Load(), fallbackAttempt.Load(), sent)
 		}
+		const ordinary = "An ordinary notice queued after the unsettled review."
+		enqueueOutbox(t, st.Pool(), runtime.records, mustOutboxRow(t, custodyTestIssue, record.Notice{
+			Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: ordinary,
+		}, time.Now()))
+		_, _ = runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindNotice})
+		if len(sent) != 1 || sent[0] != ordinary || directAttempt.Load() != 0 || resolutionAttempt.Load() != 1 {
+			t.Fatalf("the later architect notice must publish once while the original direct attempt remains unresolved: sent %v, direct %d, resolved %d",
+				sent, directAttempt.Load(), resolutionAttempt.Load())
+		}
+		if err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from outbox where issue=$1 and kind=$2`,
+			custodyTestIssue, record.OutboxKindNotice).Scan(&pending, &lastError); err != nil || pending != 1 || lastError != notify.ErrReviewSendUncertain.Error() {
+			t.Fatalf("the original unresolved review must remain pending after the ordinary notice: %d rows, %q, %v", pending, lastError, err)
+		}
 		return
 	}
 	if pending != 0 {
