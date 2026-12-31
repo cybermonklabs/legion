@@ -1445,13 +1445,14 @@ const dispatchTestAgentToken = "shutdown-test-token"
 
 type dispatchProcess struct {
 	*cmdtest.Process
-	host         string
-	port         int
-	database     string
-	databaseURL  string
-	budget       int
-	earlierBuild bool
-	requests     context.Context
+	host          string
+	port          int
+	database      string
+	databaseURL   string
+	budget        int
+	earlierBuild  bool
+	requests      context.Context
+	startupTiming *dispatchStartupTiming
 }
 
 type outputs []labelledProcess
@@ -1512,19 +1513,20 @@ func failOnAnswer(t *testing.T, err error) {
 }
 
 type dispatchOptions struct {
-	NATSURL         string
-	SkipProvision   bool
-	BindPort        int
-	SigningKey      string
-	SettleDelay     time.Duration
-	Binary          string
-	EarlierBuild    bool
-	Env             map[string]string
-	WebDist         string
-	OwnProcessGroup bool
-	Without         []string
-	HeldStderr      *os.File
-	Stderr          *os.File
+	NATSURL            string
+	SkipProvision      bool
+	BindPort           int
+	SigningKey         string
+	SettleDelay        time.Duration
+	Binary             string
+	EarlierBuild       bool
+	Env                map[string]string
+	WebDist            string
+	OwnProcessGroup    bool
+	Without            []string
+	HeldStderr         *os.File
+	Stderr             *os.File
+	StartupMeasurement string
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1554,8 +1556,25 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 
 func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatchOptions) *dispatchProcess {
 	t.Helper()
+	startupKind := options.StartupMeasurement
+	if startupKind == "" {
+		switch t.Name() {
+		case "TestEachBuildAloneAnswersTheReferencesRoutesAlike",
+			"TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold",
+			"TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk",
+			"TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole":
+			startupKind = "live"
+		}
+	}
+	var timing *dispatchStartupTiming
+	if startupKind != "" {
+		timing = &dispatchStartupTiming{kind: startupKind, requested: time.Now()}
+	}
 	releaseSlot := dispatchSlots.take(t)
 	releaseConnections, budget := requireConnectionCeiling(t, databaseURL, options.Binary)
+	if timing != nil {
+		timing.admitted = time.Now()
+	}
 	config, err := pgx.ParseConfig(databaseURL)
 	if err != nil {
 		t.Fatalf("parse the database URL the process is given: %v", err)
@@ -1663,12 +1682,16 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 			process.requireListedOutsideTurn(t)
 		}
 	})
+	if timing != nil {
+		timing.exec = time.Now()
+	}
 	process = startJudged(t, cmd, options.EarlierBuild, func() {
 		releaseConnections()
 		releaseSlot()
 	})
 	process.host = environment["DISPATCH_LISTEN_HOST"]
 	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
+	process.startupTiming = timing
 	return process
 }
 
@@ -1912,11 +1935,20 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		}
 	}
 	ctx := testwait.ReadingContext(t)
+	var gateReturned time.Time
+	if p.startupTiming != nil {
+		waiting := time.Now()
+		end, bounded := testwait.GiveUpAt(t)
+		defer func() { p.logStartupTiming(t, waiting, gateReturned, end, bounded) }()
+	}
 	var failed error
 	testwait.UntilChanged(t, "Dispatch to log "+listening.String(), func() (*cmdtest.LockedBuffer, bool, <-chan struct{}) {
 		output, changed := p.Output.Snapshot()
 		return p.Output, exited() || slices.ContainsFunc(dispatchlog.ServerLinesEitherForm(output), listening.holds), changed
 	})
+	if p.startupTiming != nil {
+		gateReturned = time.Now()
+	}
 	testwait.Until(t, "Dispatch to serve on its own port", func() (withOutput[string], bool) {
 		if exited() {
 			failed = fmt.Errorf("Dispatch exited before it became healthy. %s\n%s\n%s", p.exitCause(ctx), dispatchOutputHeading, p.Output.String())
@@ -1936,6 +1968,72 @@ func (p *dispatchProcess) healthy(t *testing.T) error {
 		return readWith("/healthz answered "+response.Status, p.Output), response.StatusCode == http.StatusOK && !exited()
 	})
 	return failed
+}
+
+type dispatchStartupTiming struct {
+	kind                      string
+	requested, admitted, exec time.Time
+}
+
+func (p *dispatchProcess) logStartupTiming(t *testing.T, waiting, gateReturned, end time.Time, bounded bool) {
+	t.Helper()
+	observed := time.Now()
+	timing := p.startupTiming
+	process := fmt.Sprintf("%s/%d", p.address(), p.Cmd.Process.Pid)
+	var initialBudget, waitBudget string
+	if bounded {
+		initialBudget = end.Sub(timing.exec).String()
+		waitBudget = end.Sub(waiting).String()
+	}
+	t.Logf("Listening trace process %s kind=%q earlier=%t admission=%s prepare=%s exec_at=%q exec_to_wait=%s exec_budget=%q wait_budget=%q",
+		process, timing.kind, p.earlierBuild, timing.admitted.Sub(timing.requested), timing.exec.Sub(timing.admitted), timing.exec.UTC().Format(time.RFC3339Nano), waiting.Sub(timing.exec), initialBudget, waitBudget)
+	listening := p.listeningWant()
+	var first, last time.Time
+	found := false
+	for _, line := range dispatchlog.ServerLinesEitherForm(p.Output.String()) {
+		rawTime, _ := line.Field("time")
+		stamp, err := time.Parse(time.RFC3339Nano, rawTime)
+		if err != nil {
+			continue
+		}
+		if first.IsZero() {
+			first = stamp
+		}
+		last = stamp
+		matches := listening.holds(line)
+		switch line.Message {
+		case "dispatch: starting", "dispatch: no connection budget is set", "envoy nats connected",
+			"dispatch: keyword search ranks with BM25", "dispatch: pg_textsearch",
+			"dispatch: published dashboard assets", "dispatch: roles",
+			"dispatch: starting the meaning vector index build", "dispatch: starting the display tree fill",
+			"dispatch: compared the list of private projects with the database before serving",
+			"dispatch: serving without having compared the list of private projects with the database",
+			"dispatch: jobs", "dispatch: readiness gate opened":
+		default:
+			if !matches {
+				continue
+			}
+		}
+		name, _ := line.Field("name")
+		waited, _ := line.Field("waited_ms")
+		sinceStart, _ := line.Field("since_start_ms")
+		t.Logf("Listening trace event %s %q after_exec=%s name=%q waited_ms=%q since_start_ms=%q",
+			process, line.Message, stamp.Sub(timing.exec), name, waited, sinceStart)
+		if matches {
+			found = true
+			break
+		}
+	}
+	var firstElapsed, lastElapsed string
+	if !first.IsZero() {
+		firstElapsed, lastElapsed = first.Sub(timing.exec).String(), last.Sub(timing.exec).String()
+	}
+	var gateElapsed string
+	if !gateReturned.IsZero() {
+		gateElapsed = gateReturned.Sub(timing.exec).String()
+	}
+	t.Logf("Listening trace result %s listened=%t exec_to_gate_return=%q exec_to_result=%s first_log=%q last_log=%q",
+		process, found, gateElapsed, observed.Sub(timing.exec), firstElapsed, lastElapsed)
 }
 
 func (p *dispatchProcess) exitCause(ctx context.Context) string {
