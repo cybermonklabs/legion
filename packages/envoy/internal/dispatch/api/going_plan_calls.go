@@ -81,6 +81,9 @@ func (s *server) undoGoingCall(ctx context.Context, id string, person model.Acto
 	if err != nil {
 		return line, false, err
 	}
+	if err := s.confirmGoingSignInOn(ctx, s.Deps.Store.Pool, signIn); err != nil {
+		return line, false, err
+	}
 	answer, code, passes, err := s.ServeGoingCallReversal(ctx, core.GoingBarCaller(person, true, id), call, fmt.Sprintf("going.%s.undo.%d.%d", id, l.Plan, l.Row))
 	if err != nil {
 		return line, false, err
