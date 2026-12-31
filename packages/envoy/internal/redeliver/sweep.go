@@ -670,7 +670,8 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 		unsent.Awaiting, unsent.Unanswered = since, markedAt
 	}
 	if err := ctx.Err(); err != nil {
-		return decision, false, errors.Join(err, s.giveBackClaim(guid, unsent, claim, claimRevision))
+		s.giveBackClaim(guid, unsent, claim, claimRevision)
+		return decision, false, err
 	}
 	if err := s.owe(ctx, guid, claim.ClaimedAt); err != nil {
 		s.undoClaim(guid, unsent, claim, claimRevision, decision)
@@ -688,7 +689,8 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 			decision.Outcome = RateLimited
 			return decision, false, err
 		}
-		return decision, false, errors.Join(err, s.giveBackClaim(guid, unsent, claim, claimRevision))
+		s.giveBackClaim(guid, unsent, claim, claimRevision)
+		return decision, false, err
 	}
 	if !s.now().Before(first.Add(retention)) {
 		s.paid(ctx, guid)
@@ -710,7 +712,8 @@ func (s *Sweeper) decide(ctx context.Context, candidate deliveryCandidate, deliv
 		// Stopped while its request was open, with no answer of GitHub's read: GitHub refused
 		// nothing, so the delivery goes back to the next sweep at once, not after a back-off
 		// (INFRA-7885).
-		return decision, true, errors.Join(err, s.giveBackClaim(guid, unsent, claim, claimRevision))
+		s.giveBackClaim(guid, unsent, claim, claimRevision)
+		return decision, true, err
 	}
 	answered := current
 	answered.LastAttemptAt = claim.ClaimedAt
@@ -803,10 +806,12 @@ func (s *Sweeper) outcomeNotRecorded(claimedAt time.Time, decision Decision) {
 		append(s.attrs(decision), "outcome", string(decision.Outcome), "claim_expires_at", claimEndsAt(claimedAt).Format(time.RFC3339))...)
 }
 
-func (s *Sweeper) giveBackClaim(guid string, before, claim record, revision uint64) error {
+// giveBackClaim writes the record as it was before the claim. Its error is not returned: writeRecord
+// logs it, and a joined errNotWritten would let the sweep claim the next delivery after its context
+// ended (INFRA-7885).
+func (s *Sweeper) giveBackClaim(guid string, before, claim record, revision uint64) {
 	before.Pending = claim.Pending
-	_, _, err := s.writeRecord(guid, &before, revision, s.now())
-	return err
+	_, _, _ = s.writeRecord(guid, &before, revision, s.now())
 }
 
 func (s *Sweeper) undoClaim(guid string, before record, claim record, claimRevision uint64, decision Decision) {

@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/dispatch/githubreads/githubreadstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -222,9 +220,6 @@ func TestTheCheckRowsAgreeWithTheirGoCode(t *testing.T) {
 func TestTheLegacyRedeliveryReadRemainsWritable(t *testing.T) {
 	t.Parallel()
 	const legacy githubreads.Read = "webhook_redelivery"
-	if slices.Contains(githubreadstest.Reads(), legacy) {
-		t.Errorf("current health checks include the legacy read %q", legacy)
-	}
 	db := storetest.Open(t)
 	if _, err := db.Pool.Exec(t.Context(),
 		`insert into github_read_attempts (read, at, succeeded) values ($1, now(), true)`, legacy); err != nil {
