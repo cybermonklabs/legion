@@ -79,6 +79,27 @@ hold() {
   done
 }
 
+walsenders_on() { admin_psql -v "database=$1" -f - <<<"select count(*) from pg_stat_activity where datname = :'database' and backend_type = 'walsender'"; }
+hold_walsender() {
+  local waited=0
+  PGAPPNAME=vm_sql_hold psql_on "$1" replication=database -c 'select pg_sleep(600)' >/dev/null 2>&1 &
+  holders+=("$!")
+  until [ "$(walsenders_on "$1")" = 1 ]; do
+    ((waited < 20)) || { fail "no walsender on the database '$1' after 20 s: the test holds none to read"; exit 1; }
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+end_walsenders() {
+  local waited=0
+  admin_psql -v "database=$1" -f - <<<"select pg_terminate_backend(pid) from pg_stat_activity where datname = :'database' and backend_type = 'walsender'" >/dev/null
+  until [ "$(walsenders_on "$1")" = 0 ]; do
+    ((waited < 20)) || { fail "the walsender on the database '$1' was still there 20 s after its end"; exit 1; }
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
 outcome() {
   rc=0
   ("$@") 2>"$tmp/said" || rc=$?
@@ -181,8 +202,10 @@ arm() {
   mark=$failures
   hold "$plain"
   hold "$escaped"
+  hold_walsender "$escaped"
   db_sessions "$escaped" || true
-  [ "$DB_SESSIONS_SEEN" = 1 ] || fail "$setting: db_sessions '$escaped' saw $DB_SESSIONS_SEEN sessions, want 1"
+  [ "$DB_SESSIONS_SEEN" = 1 ] || fail "$setting: db_sessions '$escaped' saw $DB_SESSIONS_SEEN sessions, want 1: the client session, and not the walsender on it"
+  end_walsenders "$escaped"
   for probe in "$probe_any" "$probe_escape"; do
     db_sessions "$probe" || true
     [ "$DB_SESSIONS_SEEN" = 0 ] || fail "$setting: db_sessions '$probe' saw $DB_SESSIONS_SEEN sessions, want 0 (no such database)"

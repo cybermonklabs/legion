@@ -69,6 +69,12 @@ repo_root=$(cd -- "$here/../../../.." && pwd)
 # shellcheck source=bazel/sh/load-function.sh
 source "$repo_root/bazel/sh/load-function.sh"
 load_function "$here/load.sh" sample
+unset -f live_snapshot
+# shellcheck disable=SC2034 # read by the line of load.sh that sources live.sh
+HERE=$here
+live_line=$(grep -E '^(\.|source) .*live\.sh"?$' "$here/load.sh") || true
+eval "$live_line"
+declare -F live_snapshot >/dev/null || fail "load.sh does not source live.sh, so its sample has no live_snapshot"
 # shellcheck disable=SC2034 # read by load.sh's sample
 DISPATCH_URL=http://dispatch.invalid DATABASE=$url
 curl() { printf 'dispatch_metric 1\n'; }
