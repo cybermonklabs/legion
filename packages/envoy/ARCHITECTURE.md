@@ -811,10 +811,17 @@ The four share one module, which pins their dependency versions, and one image; 
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A merger that the import converted from the older workflow takes no new place: the launch right after an ended one, also after a checkout mismatch, keeps the ended launch's workspace and place key, and takes only the pull request's present head.
   It moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report.
-  At each of its launches that producer's pass must stand, and no newer attempt of that producer's task may be under way: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
+  With no such producer, or with more than one, it moves to no new head, but its first launch and a launch at the head of its latest launch are allowed.
+  At each of its launches that producer's pass must stand, and no newer attempt of a task whose result binds the pull request may be under way: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
+  While that is not so, the merger's task says that it cannot launch, so the daemon waits for the producer and does not launch the merger again.
   While its task is open and its launch is live, a converted merger holds that producer's work as a generated merger does, so a required check that fails starts no separate fix of that work until the launch ends or the merger returns the work.
-  It reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
+  When a write retires the launch of a generated or a converted merger, the failure that the merger held starts its fix: the retirement of the launch itself, or the open of the merger's closed task with the launch's end proof.
+  A converted merger reports the merge commit of its pull request as a generated merger does, and its failing report for a required check that failed returns that producer's work once, as a generated merger's does.
+  When that producer's launch recorded no GitHub ids of the pull request, as the daemon's import writes it, no observation delivers the producer; the merger's report of the merge commit stands when the merged head holds the producer's report, and the producer stays undelivered.
+  A converted merger with no such producer has no work to return, and Dispatch refuses its failing report with that reason.
+  The import decides an undecided failing report of a live converted merger by the same rule: when the rule refuses the return, only the merger's own attempt fails, and the producer keeps its pass.
   A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import that holds its attempt, not by its id.
+  An attempt that follows a converted merger's attempt of the same task, after a return, a retake or a release, is a converted merger too.
   At the imported launch's revision the daemon opens the imported worktree again.
   At any other head the daemon makes a merger in a worktree a copy of its own, since it opens an imported worktree only at the imported launch's place key and revision.
   The copy's name comes from the place key alone, so a later launch opens the same copy again.
