@@ -64,7 +64,11 @@ func (r *runner) tellOnce(ctx context.Context) (all bool) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.free() || len(r.journal.Unconfirmed()) > 0 {
+	unsent := len(r.journal.Unconfirmed()) > 0
+	if r.conversation != "" && r.endsUnsent != unsent {
+		r.announce()
+	}
+	if !r.free() || unsent {
 		return all
 	}
 	r.mu.Unlock()

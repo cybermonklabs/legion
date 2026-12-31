@@ -277,6 +277,31 @@ func TestAStateToldBeforeTheMachinesAreThereIsToldAgainWhenThePumpStarts(t *test
 	}
 }
 
+// A daemon that restarted after a turn ended knows of that turn's end only from what the launcher says.
+func TestARestartedDaemonLearnsFromTheLaunchersStateThatAnEndIsNotSent(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	registry := taskway.NewRegistry()
+	registry.Ordered(token, taskway.Run{Generation: 7, PodUID: "pod-1"})
+	runs := newTaskwayRuns()
+	runs.serve(taskway.NewAgents(), registry, newToldEvents(true).post, recordsRuns{}, time.Now, quietLogger())
+	child := agentChild(7, "")
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher holds no end owes one")
+	}
+	child.Agent.EndsUnsent = true
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if !runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher says it holds an end not sent owes nothing; its pod could go with the report")
+	}
+	child.Agent.EndsUnsent = false
+	runs.AgentStateTold(token, "pod-1", 3, child)
+	if runs.owesTurnEnd(token, 7) {
+		t.Fatal("a run whose launcher sent its end still owes one")
+	}
+}
+
 type keptTaskwayRuns map[claim.Token]store.TaskwayRun
 
 func (r keptTaskwayRuns) RecordTaskwayRun(_ context.Context, run store.TaskwayRun, _ time.Time) error {

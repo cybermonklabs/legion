@@ -74,6 +74,34 @@ func TestALaunchThatFailsBeforeSuspensionLetsTheRoundReplaceItsPod(t *testing.T)
 	}
 }
 
+// A launch into the pod of an update round leaves the pod in place while the launching claim's last run
+// owes the end of a turn there: its launcher keeps that turn's report on the pod's disk.
+func TestALaunchKeepsThePodWhileItsOwnLastRunOwesTheEndOfATurn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		owes bool
+	}{{name: "the last run owes no end", owes: false}, {name: "the last run owes the end of a turn", owes: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, podUpdateRole{role: claim.RoleImplementer, state: supervise.StateQueued, session: true, inPod: true,
+				contract: api.DaemonAPIVersion(), round: podUpdateRound, reasons: roundBreakingDrift, unasked: true})
+			rig.drifts(roundBreakingDrift)
+			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+			launching := rig.claimOf(claim.RoleImplementer)
+			var owing []supervise.Claim
+			if tc.owes {
+				owing = append(owing, launching)
+			}
+			rig.s.plan.agentRuns = launcherRuns([]supervise.Claim{launching}, owing...)
+			ends, err := rig.s.roundPodEndsAtLaunch(rig.ctx, launching.Token, podUpdatePod, roundTestRepository)
+			if err != nil || ends == tc.owes {
+				t.Fatalf("the launch's reading of the round = %t, %v; want the pod replaced: %t", ends, err, !tc.owes)
+			}
+		})
+	}
+}
+
 func TestTwoLaunchesThatDeleteOneRetainedVolumeSettleBothRecords(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))

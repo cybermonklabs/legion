@@ -405,8 +405,10 @@ type replacementReading struct {
 // that uses the plugin keeps it while its task is unfinished, between turns and in a declared wait
 // too; a turn, a machine's decision and the background work such a role reports keep it as well. An
 // agent that the launcher runs keeps it in a turn and until the end of its last turn has come, which
-// the launcher sends only after Dispatch answered each report that the turn saved. Until its launcher
-// has said its state to this daemon, as after a restart, such an agent keeps it as a turn would.
+// the launcher sends only after Dispatch answered each report that the turn saved; a launcher says in
+// its state whether it still holds such an end, so a daemon that restarted keeps the pod for it too.
+// Until its launcher has said its state to this daemon, as after a restart, such an agent keeps it as
+// a turn would.
 type roundHolds struct {
 	tasks      []string
 	deciding   []string
@@ -449,7 +451,8 @@ func (h roundHolds) refusal() string {
 		named = append(named, "the launcher of "+strings.Join(h.unread, ", ")+" has not said to this daemon whether a turn runs")
 	}
 	if len(h.reports) > 0 {
-		named = append(named, strings.Join(h.reports, ", ")+" waits for Dispatch's answer to a report that it saved")
+		named = append(named, "the launcher of "+strings.Join(h.reports, ", ")+" holds the end of a turn that this daemon has not saved, "+
+			"which waits for Dispatch's answer to a report that the turn saved")
 	}
 	if h.background.holds() {
 		named = append(named, h.background.refusal())
@@ -953,10 +956,12 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if s.sweepEnded(issue, round) {
 		return s.keepAtLaunch(issue, round, token, "the sweep has ended the round, and its end has not reached every member yet")
 	}
+	var launching []supervise.Claim
 	for _, c := range group {
 		m, held := s.supervisor.Machine(c.Token)
 		switch {
 		case c.Token == token:
+			launching = append(launching, c)
 		case inRoundPod(c, round):
 			return s.keepAtLaunch(issue, round, token, fmt.Sprintf("the claim %s records a process in the pod", roundClaimName(c.Role, c.Token)))
 		case held && m.Deciding() != nil && s.launchKept(issue, round, c.Token):
@@ -966,6 +971,14 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	clock := s.roundClockNow()
 	if clock.held() {
 		return s.keepAtLaunch(issue, round, token, "a project's pause holds the pod")
+	}
+	// Each other claim that records a process in the pod keeps it above. What the launching claim's own
+	// run left there keeps it as at a sweep, as the end of a turn that its launcher still holds for a
+	// report with no final answer; its decision is this launch and holds nothing.
+	held := s.readRoundHolds(launching, round, clock)
+	held.deciding = nil
+	if held.hold() {
+		return s.keepAtLaunch(issue, round, token, held.refusal())
 	}
 	reasons := s.roundTerms(group, round)
 	caches, _ := s.runtime.(runtime.RepositoryCacheGate)

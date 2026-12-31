@@ -346,6 +346,38 @@ func TestReportWithoutAnAnswerComesAgain(t *testing.T) {
 	})
 }
 
+// A daemon that restarts has no record of an end that the launcher holds back, and the pod holds the
+// report of that end on its disk. The state says that the launcher holds such an end until the daemon
+// has it.
+func TestTheStateSaysThatTheLauncherHoldsAnEndUntilTheDaemonHasIt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.save(report())
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		if got := r.daemon.last(); got.Conversation == "" || got.EndsUnsent {
+			t.Fatalf("the state of a run that ended no turn is %+v, want the conversation and no end held", got)
+		}
+		r.daemon.dispatchAway(true)
+		r.turn("m1", "Do it.").next()
+		pass(time.Hour)
+		wantReasons(t, r)
+		if got := r.daemon.last(); got.Turn != "" || !got.EndsUnsent {
+			t.Fatalf("the state after a turn whose report has no answer is %+v, want no turn and an end held", got)
+		}
+		r.daemon.dispatchAway(false)
+		pass(5 * time.Minute)
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		if got := r.daemon.last(); got.Turn != "" || got.EndsUnsent {
+			t.Fatalf("the state after the daemon took the end is %+v, want no turn and no end held", got)
+		}
+	})
+}
+
 func TestEndWaitsUntilItsReportIsTaken(t *testing.T) {
 	t.Parallel()
 	for name, saved := range map[string]func() launcherwire.SavedRequest{

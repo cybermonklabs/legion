@@ -389,6 +389,43 @@ func TestPodUpdateHoldsOfEachClaimOfTheRound(t *testing.T) {
 			now:  later,
 			wait: replacementReady,
 		},
+		{
+			name: "an agent the launcher runs holds the round after the daemon's restart while its launcher says it holds the end of a turn not sent",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := unreadLauncherRuns(group[:1])
+				runs.agents.Took(group[0].Token, taskway.AgentState{Connection: 1, Generation: group[0].Generation, EndsUnsent: true})
+				return runs
+			},
+			now:   later,
+			wait:  waitsForHolds,
+			holds: roundHolds{reports: []string{holdName(t, claim.RoleImplementer)}},
+		},
+		{
+			name: "the launcher's state after it sent that end ends the hold",
+			group: func(t *testing.T) []supervise.Claim {
+				return []supervise.Claim{
+					reportedAt(roundMember(t, claim.RoleImplementer, podUpdatePod), time.Time{}),
+					roundMember(t, claim.RoleTester, podUpdatePod),
+				}
+			},
+			runs: func(group []supervise.Claim) *taskwayRuns {
+				runs := unreadLauncherRuns(group[:1])
+				said := taskway.AgentState{Connection: 1, Generation: group[0].Generation, EndsUnsent: true}
+				runs.agents.Took(group[0].Token, said)
+				runs.agents.Ended(group[0].Token, group[0].Generation, "turn-before-the-restart")
+				said.EndsUnsent = false
+				runs.agents.Took(group[0].Token, said)
+				return runs
+			},
+			now:  later,
+			wait: replacementReady,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

@@ -141,6 +141,7 @@ type runner struct {
 	calls        calls
 	owed         string
 	wantsTask    bool
+	endsUnsent   bool
 	closing      bool
 	turn         *turn
 	queue        []*turn
@@ -377,12 +378,14 @@ func (r *runner) notify() {
 	r.changed = make(chan struct{})
 }
 
+// announce tells the daemon the state of the run. It is called with mu held.
 func (r *runner) announce() {
 	r.notify()
 	if r.conversation == "" {
 		return
 	}
-	state := State{Conversation: r.conversation, WantsTask: r.wantsTask}
+	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
+	state := State{Conversation: r.conversation, WantsTask: r.wantsTask, EndsUnsent: r.endsUnsent}
 	if r.turn != nil {
 		state.Turn = r.turn.id
 	}

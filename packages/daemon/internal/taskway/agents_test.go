@@ -108,6 +108,7 @@ func TestATurnWhoseEndTheLauncherHoldsBackIsOwedUntilTheEndComes(t *testing.T) {
 	t.Parallel()
 	idle := AgentState{Connection: 3, Generation: 7}
 	in := func(turn string) AgentState { s := idle; s.Turn = turn; return s }
+	unsent := func(s AgentState) AgentState { s.EndsUnsent = true; return s }
 	for _, tc := range []struct {
 		name  string
 		steps func(a *Agents)
@@ -161,6 +162,25 @@ func TestATurnWhoseEndTheLauncherHoldsBackIsOwedUntilTheEndComes(t *testing.T) {
 		{name: "a report of an earlier run with no final answer owes nothing", steps: func(a *Agents) {
 			a.Took(agentToken, idle)
 			a.Undelivered(agentToken, 6)
+		}},
+		{name: "a restarted daemon learns from the launcher's state that it holds an end not sent", owes: true, steps: func(a *Agents) {
+			a.Took(agentToken, unsent(idle))
+		}},
+		{name: "the launcher's state after it sent that end owes nothing", steps: func(a *Agents) {
+			a.Took(agentToken, unsent(idle))
+			a.Ended(agentToken, 7, "turn-1")
+			a.Took(agentToken, idle)
+		}},
+		{name: "the end alone, before the launcher's next state, leaves the state's word standing", owes: true, steps: func(a *Agents) {
+			a.Took(agentToken, unsent(idle))
+			a.Ended(agentToken, 7, "turn-1")
+		}},
+		{name: "an end not sent of an earlier run owes nothing for this one", steps: func(a *Agents) {
+			a.Took(agentToken, unsent(AgentState{Connection: 3, Generation: 6}))
+		}},
+		{name: "a state read late from an earlier connection says nothing of an end not sent", steps: func(a *Agents) {
+			a.Took(agentToken, idle)
+			a.Took(agentToken, unsent(AgentState{Connection: 2, Generation: 7}))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
