@@ -848,8 +848,8 @@ func TestOutboxRetakesAnUnkeyedWriteTheReleaseBeforeRecordedAtItsReading(t *test
 
 // When Dispatch committed a person's keyed handover write and lost its answer, the retry settles the
 // write at the first issue event past its reading, and it reads no event after that one: an issue
-// event after it that does not decode, or a page after it that Dispatch cannot answer, fails no
-// recovery of the write's own sequence.
+// event after it whose payload or whose envelope does not decode, or a page after it that Dispatch
+// cannot answer, fails no recovery of the write's own sequence.
 func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *testing.T) {
 	t.Parallel()
 	const issueKey = "LEGION-208"
@@ -858,8 +858,21 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 		map[string]any{"key": issueKey, "status": "todo", "changed": []string{"status"}})
 	asker := record.OwnWriteAsker{Issue: issueKey, ReadingSeq: 3, Status: "todo", Operation: operation}
 
-	for _, name := range []string{"an issue event after the write's own that does not decode", "a page after the write's own that Dispatch cannot answer"} {
-		t.Run(name, func(t *testing.T) {
+	comments := make([]json.RawMessage, 0, 199)
+	for seq := int64(5); seq <= 203; seq++ {
+		comments = append(comments, issueEvent(issueKey, seq, "comment.created", dispatch.Actor{Kind: "user", ID: "smoke"}, map[string]any{}))
+	}
+	for _, tc := range []struct {
+		name  string
+		after []json.RawMessage
+	}{
+		{name: "an issue event after the write's own whose payload does not decode",
+			after: []json.RawMessage{json.RawMessage(`{"id":1005,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","notify":true,"payload":"not an object"}`)}},
+		{name: "an event after the write's own whose envelope does not decode",
+			after: []json.RawMessage{json.RawMessage(`{"id":1005,"issue_key":"LEGION-208","seq":5,"type":17,"payload":{}}`)}},
+		{name: "a page after the write's own that Dispatch cannot answer", after: comments},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var asked []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -885,14 +898,7 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 					mu.Unlock()
 					switch r.URL.Query().Get("after") {
 					case "3":
-						items := []json.RawMessage{written}
-						if name == "an issue event after the write's own that does not decode" {
-							items = append(items, json.RawMessage(`{"id":1005,"issue_key":"LEGION-208","seq":5,"type":"issue.updated","notify":true,"payload":"not an object"}`))
-						} else {
-							for seq := int64(5); seq <= 203; seq++ {
-								items = append(items, issueEvent(issueKey, seq, "comment.created", dispatch.Actor{Kind: "user", ID: "smoke"}, map[string]any{}))
-							}
-						}
+						items := slices.Concat([]json.RawMessage{written}, tc.after)
 						if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), items)); err != nil {
 							t.Errorf("write the event page: %v", err)
 						}
