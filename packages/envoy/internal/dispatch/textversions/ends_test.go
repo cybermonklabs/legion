@@ -508,7 +508,7 @@ func TestTheFillOfTheEndsGivesWayToAWriterBeforeTheServerLooksForADeadlock(t *te
 		  insert into public.lock_waits values (current_setting('lock_timeout')::interval, current_setting('deadlock_timeout')::interval);
 		  return null;
 		end $$;
-		create trigger note_lock_wait after update on public.search_text_versions
+		create trigger note_lock_wait after update of ended_at on public.search_text_versions
 		  for each statement execute function public.note_lock_wait()`); err != nil {
 		t.Fatal(err)
 	}
