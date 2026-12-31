@@ -345,7 +345,7 @@ func refusalAnswer(refusal *agentwire.Error) agentwire.CallAnswer {
 }
 
 func (w questionWork) unread(ctx context.Context, read heldRead, answer agentwire.CallAnswer, why string) (question.Read, error) {
-	read.answer = answer
+	read.answer, read.why = answer, why
 	if w.holding {
 		w.held = append(w.held, read)
 		return question.Read{Status: answer.Status, Unread: why}, nil
@@ -358,11 +358,11 @@ func (w questionWork) unread(ctx context.Context, read heldRead, answer agentwir
 }
 
 type heldRead struct {
-	label, tool string
-	arguments   json.RawMessage
-	answer      agentwire.CallAnswer
-	step, call  int
-	shown       bool
+	label, tool, why string
+	arguments        json.RawMessage
+	answer           agentwire.CallAnswer
+	step, call       int
+	shown            bool
 }
 
 func (w questionWork) starts(ctx context.Context, label string) (int, error) {
@@ -375,7 +375,12 @@ func (w questionWork) starts(ctx context.Context, label string) (int, error) {
 
 func (w questionWork) ended(ctx context.Context, read heldRead, err error) (question.Read, error) {
 	if read.shown && ctx.Err() == nil {
-		if shown := w.Show(ctx, question.FrameStep, question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone}); shown != nil {
+		frame := question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone}
+		var unread question.OutsideUnread
+		if errors.As(err, &unread) {
+			frame = question.EndedStep(read.label, read.step, read.call, question.Read{Unread: unread.Reason})
+		}
+		if shown := w.Show(ctx, question.FrameStep, frame); shown != nil {
 			return question.Read{}, shown
 		}
 	}
@@ -469,7 +474,8 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 	if err != nil {
 		return question.Read{}, err
 	}
-	frame, err := json.Marshal(question.StepData{Label: read.label, Step: read.step, Call: read.call, State: question.StepDone})
+	frame, err := json.Marshal(question.EndedStep(read.label, read.step, read.call,
+		question.Read{Status: read.answer.Status, Body: read.answer.Body, Unread: read.why}))
 	if err != nil {
 		return question.Read{}, err
 	}
