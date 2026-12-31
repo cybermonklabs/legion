@@ -69,6 +69,9 @@ func TestAScanLeavesOutAListedKeyTheLeaderDoesNotFind(t *testing.T) {
 		{name: "deleted since the listing", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }},
 		{name: "deleted since the listing, a scan that fails on an unread key", beforeRead: func(kv bus.KeyValue) error { return kv.Delete(omitted) }, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
 		{name: "still listed", beforeRead: func(bus.KeyValue) error { return natsgo.ErrKeyNotFound }},
+		{name: "still listed, and its store cannot read the message", beforeRead: func(bus.KeyValue) error {
+			return &natsgo.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -104,6 +107,7 @@ func TestAScanWhoseLeaderReadFailsNamesTheKey(t *testing.T) {
 		{name: "leader read fails"},
 		{name: "legacy key is refused", legacy: true},
 		{name: "leader lists the key and does not find it", answers: natsgo.ErrKeyNotFound, want: bus.ErrUnreadableSubject, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
+		{name: "leader lists the key and its store cannot read the message", answers: &natsgo.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}, want: bus.ErrUnreadableSubject, opts: []kvwatch.ScanOption{kvwatch.ScanFailOnUnread()}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

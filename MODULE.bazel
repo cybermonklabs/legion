@@ -546,6 +546,7 @@ change_base(
 change_base(
     name = "login_level_records_base",
     archive = True,
+    names = ["1.json"],
     paths = ["packages/envoy/natslevel/records/"],
 )
 
@@ -679,6 +680,14 @@ dispatch_release_sources.release(
     commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
     include_pi_shared = True,
 )
+dispatch_release_sources.release(
+    name = "dispatch_upgrade_older_writer_source",
+    commit = "6ca8f1c4c98f4547a9dddac43fe78d7b6ea19865",
+)
+dispatch_release_sources.release(
+    name = "dispatch_upgrade_newer_writer_source",
+    commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
+)
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
@@ -688,6 +697,8 @@ use_repo(
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
+    "dispatch_upgrade_older_writer_source",
+    "dispatch_upgrade_newer_writer_source",
 )
 
 workspace_packages_repository = use_repo_rule("//bazel/go:workspace_packages_repository.bzl", "workspace_packages_repository")
@@ -733,4 +744,14 @@ go_module_cache_repository(
     build_file = "//bazel/go:legion_release_modules.BUILD",
     platform_key = "legion",
     platform_manifest = "//:.github/go-release-targets.json",
+)
+
+go_release_platforms_repository = use_repo_rule("//bazel/go:release_platforms.bzl", "go_release_platforms_repository")
+
+go_release_platforms_repository(
+    name = "envoy_release_platforms",
+    manifests = {
+        "//:.github/agent-secrets-client-targets.json": "agent-secrets-client",
+        "//:.github/go-release-targets.json": "envoy",
+    },
 )
