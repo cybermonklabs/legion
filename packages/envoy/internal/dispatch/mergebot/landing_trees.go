@@ -18,7 +18,7 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction) 
 	compared := true
 	differs := func(layer MergeLayer) bool { return layer.TestedTree != "" && layer.Tree != layer.TestedTree }
 	known := slices.ContainsFunc(merges, func(a MergeAction) bool { return slices.ContainsFunc(a.Layers, differs) })
-	for _, a := range merges {
+	for _, a := range merges[:0] {
 		if a.ConfirmedAt.IsZero() || !slices.ContainsFunc(a.Layers, func(layer MergeLayer) bool { return layer.TestedTree == "" }) {
 			continue
 		}

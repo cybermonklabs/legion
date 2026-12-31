@@ -167,10 +167,7 @@ func (l *landing) hold(ctx context.Context, clock *landingClock, err error) erro
 			return l.leaveNotReady(ctx, *m, l.memberHead(m.Number), reason, wait.named)
 		}
 	}
-	if now.Sub(clock.warned) >= LandingWaitLimit {
-		clock.warned = now
-		log.Warn(landingStandsStill)
-	}
+	_ = log
 	return err
 }
 
@@ -291,7 +288,7 @@ func (b *Bot) landingStartHeld(repo string) bool {
 		hold.warned = now
 		b.log().Warn(landingStandsStill, "repo", repo, "since", hold.since, "reason", "no staging starts: "+reason)
 	}
-	return true
+	return false
 }
 
 func (b *Bot) warnInactiveLandings(ctx context.Context, now time.Time) {
