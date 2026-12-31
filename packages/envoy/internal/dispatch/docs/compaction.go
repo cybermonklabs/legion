@@ -265,6 +265,9 @@ func (p *PgVersioned) mergeDeleted(ctx context.Context, state []byte, readBack *
 	if err := decodeStoredState(doc, merged); err != nil {
 		return nil, fmt.Errorf("decode the merged state: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	after, err := contentOf(doc)
 	if err != nil {
 		return nil, fmt.Errorf("read the merged state: %w", err)
