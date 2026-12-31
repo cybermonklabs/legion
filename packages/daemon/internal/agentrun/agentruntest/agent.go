@@ -34,7 +34,11 @@ const Model = "claude-scripted-1"
 // Settings are the values of the settings at the start, by their IDs. A setting then takes each value,
 // and is said again as Claude Code says it: a change of effort comes in the answer only, and one of the
 // mode with session/set_mode says nothing of the current mode. Copies offers session/fork, and is called
-// for each prompt to a copy and with an empty Prompt before the answer to session/fork.
+// for each prompt to a copy and with an empty Prompt before the answer to session/fork. Rewinds offers
+// _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
+// runs. It can give a reason or an error in the agent's place. As with Claude Code the first prompt of the
+// conversation has no cursor, a prompt that the turn did not show cannot be taken back, and what was taken
+// back stays in the file.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -50,6 +54,7 @@ type Agent struct {
 	Answer    func() *acp.RequestError
 	Settings  map[string]string
 	Copies    func(*Copy)
+	Rewinds   func(cursor string) (reason string, refusal *acp.RequestError)
 
 	mu       sync.Mutex
 	requests []Request
@@ -207,6 +212,7 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	cursors     bool
 	set         map[string]string
 	turn        *Turn
 	idle        chan struct{}
@@ -343,8 +349,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 		Client struct {
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
+				Cursors    *struct{} `json:"cursors"`
 			} `json:"session"`
 		} `json:"clientCapabilities"`
+		Cursor string `json:"cursorId"`
 	}
 	if err := json.Unmarshal(params, &asked); err != nil {
 		l.refuse(id, &acp.RequestError{Code: -32602, Message: err.Error()})
@@ -357,6 +365,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodInitialize:
 		l.mu.Lock()
 		l.compactions = asked.Client.Session.Compaction != nil
+		l.cursors = l.agent.Rewinds != nil && asked.Client.Session.Cursors != nil
 		l.mu.Unlock()
 		initialized := map[string]any{
 			"protocolVersion": 1,
@@ -467,8 +476,48 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			return
 		}
 		l.steer(id, asked.Prompt)
+	case legionacp.MethodRewind:
+		l.rewind(id, asked.Cursor)
 	default:
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
+	}
+}
+
+func (l *live) rewind(id json.RawMessage, cursor string) {
+	l.mu.Lock()
+	busy := l.turn != nil
+	l.mu.Unlock()
+	if busy {
+		l.reply(id, legionacp.RewindResult{Reason: "busy"})
+		return
+	}
+	reason, refusal := l.agent.Rewinds(cursor)
+	rows, _ := l.store.rows()
+	message := strings.TrimPrefix(cursor, "before:")
+	switch {
+	case refusal != nil:
+		l.refuse(id, refusal)
+	case reason != "":
+		l.reply(id, legionacp.RewindResult{Reason: reason})
+	case !slices.ContainsFunc(rows, func(row row) bool { return row.ID == message }):
+		l.refuse(id, &acp.RequestError{Code: -32602, Message: "Invalid params: Cursor " + cursor + " is not a rewind position"})
+	default:
+		l.store.write(map[string]any{"type": "rewound", "from": message})
+		l.reply(id, legionacp.RewindResult{Rewound: true})
+	}
+}
+
+func (l *live) cursor(message string, anchor map[string]any) {
+	l.mu.Lock()
+	reads := l.cursors
+	l.mu.Unlock()
+	rows, _ := l.store.rows()
+	first := slices.IndexFunc(rows, func(row row) bool { return row.Type == "assistant" || row.ID == message })
+	if reads && first >= 0 && rows[first].ID != message {
+		l.update(map[string]any{
+			"sessionUpdate": "cursor_update", "cursorId": "before:" + message,
+			"capabilities": map[string]any{"fork": map[string]any{}, "rewind": map[string]any{}}, "anchor": anchor,
+		})
 	}
 }
 
@@ -485,6 +534,7 @@ func (l *live) replay(row row) {
 				l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
 			}
 		}
+		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": row.ID, "position": "before"})
 	case row.Attachment.Type == "queued_command":
 		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
 	case row.Type == "user":
@@ -567,6 +617,7 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 		if t.Prompt != nil {
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "queued"})
 			t.live.raw(map[string]any{"type": "command_lifecycle", "command_uuid": t.id, "state": "started"})
+			t.live.cursor(t.id, map[string]any{"type": "agent_message", "messageId": "the one before", "position": "after"})
 		}
 		outcome := play(t)
 		if t.live.ctx.Err() != nil {

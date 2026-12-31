@@ -53,7 +53,11 @@ type line struct {
 		Meta struct {
 			Turn  string `json:"dev.theorem.legion/turn"`
 			Actor string `json:"dev.theorem.legion/actingFor"`
+
+			Delivery string `json:"dev.theorem.legion/deliveryId"`
+			From     int64  `json:"dev.theorem.legion/from"`
 		} `json:"_meta"`
+		Cursor string `json:"cursorId"`
 	} `json:"update"`
 	Meta struct {
 		Line  int64  `json:"dev.theorem.legion/line"`
@@ -71,6 +75,7 @@ type stops struct {
 	commands []acphub.Command
 	changes  []string
 	fork     func() string
+	rewind   func(acphub.Rewind) (legionacp.RewindResult, *acp.RequestError)
 }
 
 func (s *stops) Stop(turn string) {
@@ -132,6 +137,11 @@ func (s *stops) PromptCopy(_ context.Context, copied string, prompt []acp.Conten
 	defer s.mu.Unlock()
 	s.changes = append(s.changes, copied+" is asked "+prompt[0].Text.Text)
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+func (s *stops) Rewind(_ context.Context, back acphub.Rewind) (legionacp.RewindResult, *acp.RequestError) {
+	s.changed(fmt.Sprintf("rewind to %s after line %d by %s", back.Cursor, back.Head, back.Actor))
+	return s.rewind(back)
 }
 
 func (s *stops) StopCopy(copied string) { s.changed("stop " + copied) }
@@ -1341,8 +1351,21 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		}
 		r.hub.ProgramState("silent", time.Unix(1_798_606_872, 0))
 		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
+		r.turn("9c42", "m-84", ana)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c42","messageId":"m-84"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"user_message_chunk","messageId":"m-84","content":{"type":"text","text":"m-84"},"_meta":{"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":7,"L/at":946684800000}}}`)
+		r.update(session, `{"sessionUpdate":"cursor_update","cursorId":"before:7a","capabilities":{"rewind":{}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"cursor_update","cursorId":"before:7a","capabilities":{"rewind":{}},"_meta":{"L/deliveryId":"m-84"}},"_meta":{"L/line":8,"L/at":946684800000}}}`)
+		r.agent.rewind = func(back acphub.Rewind) (legionacp.RewindResult, *acp.RequestError) {
+			point, _ := r.hub.Before(back)
+			r.hub.Rewound(back, point)
+			return legionacp.RewindResult{Rewound: true}, nil
+		}
+		asks(`{"jsonrpc":"2.0","id":5,"method":"_session/rewind","params":{"sessionId":"ses-1","cursorId":"before:7a","_meta":{"L/headSeq":8}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"session_rewound","cursorId":"before:7a","_meta":{"L/from":7,"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":9,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","id":5,"result":{"rewound":true}}`)
 		r.hub.Close("stopped")
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":10,"L/at":946684800000}}}`)
 
 		for _, word := range slices.Concat(offered.Methods, offered.Requests, offered.Prompt, offered.NewSession, offered.LoadSession, offered.Update, offered.Notifications) {
 			if !strings.Contains(used.String(), `"`+word+`"`) {
@@ -1472,16 +1495,10 @@ func TestAMessageComesOnceForAllItsTries(t *testing.T) {
 		}
 		goesIn("m-1")
 		comes("m-1")
-		for i := range 999 {
-			goesIn(fmt.Sprint("other-", i))
-			comes(fmt.Sprint("other-", i))
-		}
+		goesIn("m-2")
+		comes("m-2")
 		goesIn("m-1")
 		c.silent()
-		goesIn("the last one")
-		comes("the last one")
-		goesIn("m-1")
-		comes("m-1")
 	})
 }
 

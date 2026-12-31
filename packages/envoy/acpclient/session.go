@@ -254,6 +254,20 @@ func (s *Session) Delete(ctx context.Context) error {
 	return reopenError(err)
 }
 
+// Rewind takes everything from this cursor on out of the conversation with _session/rewind, and gives the
+// agent's answer. The agent named the cursor in a cursor_update (Options.Cursors).
+func (s *Session) Rewind(ctx context.Context, cursor string) (legionacp.RewindResult, error) {
+	var result legionacp.RewindResult
+	raw, err := s.c.Call(ctx, legionacp.MethodRewind, legionacp.RewindParams{SessionID: string(s.id), Cursor: cursor})
+	if err == nil {
+		err = json.Unmarshal(raw, &result)
+	}
+	if err != nil {
+		return result, err
+	}
+	return result, s.c.settle(ctx)
+}
+
 // SetOption sets one of the session's configuration options, such as its model.
 func (s *Session) SetOption(ctx context.Context, id acp.SessionConfigId, value string) error {
 	_, err := s.Configure(ctx, acp.SetSessionConfigOptionRequest{

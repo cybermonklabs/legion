@@ -137,7 +137,7 @@ func (c *client) handle(ctx context.Context, asked request) {
 		c.history(asked)
 	case acp.AgentMethodSessionCancel:
 		c.cancel(asked)
-	case legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodShell,
+	case legionacp.MethodSteering, acp.AgentMethodSessionPrompt, legionacp.MethodShell, legionacp.MethodRewind,
 		acp.AgentMethodSessionSetConfigOption, acp.AgentMethodSessionSetMode:
 		c.works(1)
 		c.asking.Go(func() {
@@ -172,9 +172,9 @@ func (h *Hub) hello() acp.InitializeResponse {
 			SessionCapabilities: acp.SessionCapabilities{Fork: h.program.AgentCapabilities.SessionCapabilities.Fork},
 			Meta: metaOf(legionacp.KeyExtensions, legionacp.ExtensionSet{
 				Version:  legionacp.Version,
-				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess},
-				Update:   []string{legionacp.KeyLine, legionacp.KeyAt, legionacp.KeyTurn, legionacp.KeyActingFor},
-				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory, legionacp.MethodSteering, legionacp.MethodShell},
+				Requests: []string{legionacp.KeyActingFor, legionacp.KeyAccess, legionacp.KeyHeadSeq},
+				Update:   []string{legionacp.KeyLine, legionacp.KeyAt, legionacp.KeyTurn, legionacp.KeyActingFor, legionacp.KeyDeliveryID, legionacp.KeyFrom},
+				Methods:  []string{legionacp.MethodAttach, legionacp.MethodSessionHistory, legionacp.MethodSteering, legionacp.MethodShell, legionacp.MethodRewind},
 				Prompt:   []string{legionacp.KeyDeliveryID}, NewSession: []string{}, LoadSession: []string{}, Notifications: []string{},
 			}),
 		},
@@ -290,6 +290,8 @@ func (c *client) act(ctx context.Context, asked request) (any, *acp.RequestError
 	switch asked.Method {
 	case legionacp.MethodShell:
 		return c.shell(ctx, asked)
+	case legionacp.MethodRewind:
+		return c.rewind(ctx, asked)
 	case acp.AgentMethodSessionSetConfigOption:
 		return c.setOption(ctx, asked)
 	case acp.AgentMethodSessionSetMode:

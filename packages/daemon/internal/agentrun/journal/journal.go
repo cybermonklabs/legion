@@ -265,14 +265,16 @@ const (
 // proof. For another one, it is the last turn that was started for the message, if there was one, and
 // Window is where the conversation can show the prompt of that turn. Dropped says that no turn starts for
 // it by itself: a person stopped a turn, or one ended with CodeContextOverflow or CodeModelRefused, and
-// no turn completed since. Went is when a message without a proof went to the program first.
+// no turn completed since. Went is when a message without a proof went to the program first. TakenBack is a
+// started message that TakeBack got.
 type Message struct {
-	State   MessageState
-	Turn    string
-	Proof   launcherwire.Proof
-	Window  Window
-	Dropped bool
-	Went    time.Time
+	State     MessageState
+	Turn      string
+	Proof     launcherwire.Proof
+	Window    Window
+	Dropped   bool
+	Went      time.Time
+	TakenBack bool
 }
 
 // Window is the part of a conversation that can hold the prompt of a turn: after Since, the end of the
@@ -589,6 +591,22 @@ func (j *Journal) Read(turn, message string) error {
 	})
 }
 
+// TakeBack records that these messages, the last ones of the conversation, are out of it again and never
+// come in again. Each one counts as started, also one that the journal does not know. The launcher then
+// owes nothing for a turn, because the last one went with them.
+func (j *Journal) TakeBack(messages ...string) error {
+	return j.change(func(s *state, now time.Time) error {
+		for _, message := range messages {
+			s.prove(message, launcherwire.ProofTurn, cmp.Or(s.Messages[message].Turn, message), now)
+			m := s.Messages[message]
+			m.TakenBack, m.At = true, now
+			s.Messages[message] = m
+		}
+		s.Owed, s.Retry = nil, Retry{}
+		return nil
+	})
+}
+
 // WaitsSince gives the start of the turn that was open, or that was started for the message, when the
 // launcher first recorded a message that has no proof yet. No earlier part of the conversation can
 // show that message. It returns false for a message with a proof and for one that the journal does not
@@ -831,7 +849,7 @@ func (j *Journal) Message(id string) Message {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof}
+		return Message{State: MessageStarted, Turn: m.ProofTurn, Proof: m.Proof, TakenBack: m.TakenBack}
 	case m.Stopped:
 		return Message{State: MessageStopped, Turn: m.Turn, Window: m.Window, Dropped: m.Dropped, Went: m.Went}
 	default:

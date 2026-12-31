@@ -445,7 +445,7 @@ func (r *runner) watchForPrompt(t *turn) {
 func (r *runner) watchPrompt(t *turn) {
 	missed := 0
 	for wait := firstLook; ; wait = min(2*wait, slowestLook) {
-		over := !t.runs()
+		over := r.over(t)
 		shown, read := r.lookForPrompt(t)
 		if shown {
 			return
@@ -473,6 +473,12 @@ func (r *runner) watchPrompt(t *turn) {
 			return
 		}
 	}
+}
+
+func (r *runner) over(t *turn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !t.runs() && !r.rewinding
 }
 
 func (t *turn) runs() bool {

@@ -90,6 +90,57 @@ func TestInitializeCarriesTheCallersNameAndCapabilities(t *testing.T) {
 	}
 }
 
+// The SDK has no field for session.cursors, so Connect adds it to the line itself, and changes nothing else.
+func TestInitializeAsksForCursorsOnlyWhenTheCallerDoes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		session *acp.ClientSessionCapabilities
+		cursors bool
+		want    string
+	}{
+		"with other capabilities": {&acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}, true, `{"compaction":{},"cursors":{}}`},
+		"alone":                   {nil, true, `{"cursors":{}}`},
+		"not at all":              {&acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}, false, `{"compaction":{}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, clientEnd := startAgent(t, resumeAndLoad, nil)
+			c, err := Connect(t.Context(), clientEnd, Options{
+				Client:       acp.Implementation{Name: "legion", Version: "1"},
+				Capabilities: acp.ClientCapabilities{Subagents: &acp.SubagentCapabilities{}, Session: tc.session},
+				Cursors:      tc.cursors,
+				Handler:      newRecorder(),
+			})
+			if err != nil {
+				t.Fatalf("Connect = %v", err)
+			}
+			t.Cleanup(func() { _ = c.Close() })
+			var sent struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params struct {
+					Version int `json:"protocolVersion"`
+					Client  struct {
+						Name string `json:"name"`
+					} `json:"clientInfo"`
+					Capabilities struct {
+						Subagents *struct{}       `json:"subagents"`
+						Session   json.RawMessage `json:"session"`
+					} `json:"clientCapabilities"`
+				} `json:"params"`
+			}
+			lines := sentLines(a)
+			if err := json.Unmarshal([]byte(lines[0]), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if params := sent.Params; len(lines) != 1 || sent.ID == nil || sent.Method != "initialize" || params.Version != 1 || params.Client.Name != "legion" ||
+				params.Capabilities.Subagents == nil || string(params.Capabilities.Session) != tc.want {
+				t.Fatalf("the agent got %q, want the capabilities %s for the session", lines, tc.want)
+			}
+		})
+	}
+}
+
 // Agent is the agent's own answer, which a caller reads to know what the agent offers.
 func TestAgentIsTheAgentsOwnAnswer(t *testing.T) {
 	t.Parallel()
@@ -532,6 +583,56 @@ func TestAChangeOfASettingWaitsForTheUpdatesBeforeItsAnswer(t *testing.T) {
 	}
 }
 
+// Rewind gives the agent's answer as it is, after the updates that came before it.
+func TestRewindGivesTheAgentsAnswer(t *testing.T) {
+	t.Parallel()
+	for answer, want := range map[string]legionacp.RewindResult{
+		`"result":{"rewound":true}`:                          {Rewound: true},
+		`"result":{"rewound":false,"reason":"busy"}`:         {Reason: "busy"},
+		`"error":{"code":-32602,"message":"Invalid params"}`: {},
+	} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			h := newRecorder()
+			h.holdAt(1)
+			c, a := connect(t, resumeAndLoad, nil, h)
+			s := newSession(t, c, a, "ses-1", "")
+			type answered struct {
+				result legionacp.RewindResult
+				err    error
+			}
+			done := make(chan answered, 1)
+			go func() {
+				result, err := s.Rewind(t.Context(), "before:7a")
+				done <- answered{result, err}
+			}()
+			m := a.next(legionacp.MethodRewind)
+			if string(m.Params) != `{"sessionId":"ses-1","cursorId":"before:7a"}` {
+				t.Errorf("the agent got %s", m.Params)
+			}
+			a.update(`{"sessionId":"ses-1","update":{"sessionUpdate":"config_option_update","configOptions":[]}}`)
+			a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%s}`, string(*m.ID), answer))
+			if strings.Contains(answer, "error") {
+				h.release()
+				var refused *acp.RequestError
+				if got := <-done; !errors.As(got.err, &refused) || refused.Code != -32602 {
+					t.Fatalf("Rewind = %+v, want the agent's own error", got)
+				}
+				return
+			}
+			select {
+			case got := <-done:
+				t.Errorf("Rewind returned %+v before the handler had the update", got)
+			case <-time.After(100 * time.Millisecond):
+			}
+			h.release()
+			if got := <-done; got.err != nil || got.result != want {
+				t.Fatalf("Rewind = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // Close ends the connection, and Err says who ended it.
 func TestCloseEndsTheConnection(t *testing.T) {
 	t.Parallel()
@@ -957,6 +1058,13 @@ func TestAMethodNotOfferedSendsNothing(t *testing.T) {
 		}},
 		{"Session.Close", ErrNotOffered, func(ctx context.Context, c *Conn) error {
 			return (&Session{c: c, id: "ses-1"}).Close(ctx)
+		}},
+		{"Session.Fork", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			_, _, err := (&Session{c: c, id: "ses-1"}).Fork(ctx, acp.UnstableForkSessionRequest{Cwd: "/w"})
+			return err
+		}},
+		{"Session.Delete", ErrNotOffered, func(ctx context.Context, c *Conn) error {
+			return (&Session{c: c, id: "ses-1"}).Delete(ctx)
 		}},
 		{"Steer", ErrNoSteering, func(ctx context.Context, c *Conn) error {
 			return (&Session{c: c, id: "ses-1"}).Steer(ctx, []acp.ContentBlock{acp.TextBlock("x")}, nil)

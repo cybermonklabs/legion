@@ -165,6 +165,20 @@ func (r *runner) readShellsIn(turn string) {
 	}
 }
 
+func (r *runner) unreadShells(turns []string) {
+	for _, run := range r.shells {
+		told := len(run.Turns)
+		run.Turns = slices.DeleteFunc(run.Turns, func(turn string) bool { return slices.Contains(turns, turn) })
+		if len(run.Turns) == told {
+			continue
+		}
+		run.Read = false
+		if err := r.saveShell(run); err != nil {
+			r.log.Error("after a new start the agent does not read of a shell command again", "message", run.ID, "error", err)
+		}
+	}
+}
+
 func (r *runner) shellFile() string {
 	return filepath.Join(filepath.Dir(r.settings.Journal), "shell.jsonl")
 }
