@@ -1553,10 +1553,15 @@ func closeCheckArmOverlay(t *testing.T, database *store.Store, served *api.Serve
 
 func closeCheckRefuseWrites(t *testing.T, database *store.Store, table, when string) {
 	t.Helper()
+	closeCheckLoseWrites(t, database, table, when, `raise exception 'this test refuses the write';`)
+}
+
+func closeCheckLoseWrites(t *testing.T, database *store.Store, table, when, effect string) {
+	t.Helper()
 	for _, statement := range []string{
 		`create function refuse_` + table + `_write() returns trigger language plpgsql as $$
 		begin
-			raise exception 'this test refuses the write';
+			` + effect + `
 		end $$`,
 		`create trigger refuse_` + table + `_write before insert or update on ` + table + `
 			for each row when (` + when + `) execute function refuse_` + table + `_write()`,

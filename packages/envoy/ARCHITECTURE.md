@@ -884,8 +884,9 @@ The four share one module, which pins their dependency versions, and one image; 
   A close that is refused after it keeps what it stored.
   A status change of a group confirms every member before its first commit.
 
-- A close answers 503 `ISSUE_CHECKS_CHANGED` when, in each of its attempts, an input changed or the answers could not be confirmed against what is stored.
+- A close answers 503 `ISSUE_CHECKS_CHANGED` when, in each of its attempts, an input changed or answers that all pass could not be confirmed against what is stored.
   It leaves the issue open, and a retry reads the facts again.
+  A check that refuses the close on a fact of GitHub's that storage does not keep refuses it all the same.
   A status change that its first read of the checks refuses, and that no later read lets pass, answers its last refusal instead.
   A dry run stores nothing and decides no check again over the stored facts, so it can answer 200 where the close answers 503.
 

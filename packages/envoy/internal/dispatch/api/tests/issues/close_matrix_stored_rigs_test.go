@@ -4,6 +4,7 @@ package issues_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -556,6 +557,104 @@ func closeRefusedBranchRig(turns bool) func(t *testing.T, path closePath) closeR
 				t.Errorf("the %s confirmed no read: the branch answer never turned", path)
 			}
 		}
+		return rig
+	}
+}
+
+const (
+	closeWriteFails     = "raise exception 'this test refuses the write';"
+	closeWriteKeepsNone = "return null;"
+)
+
+func closeRefusedUnstoredCases() []closeCase {
+	refused := closeNotPassing("k1 (no")
+	refusedOnce := map[closePath]closeWant{
+		closeByPatch: refused.confirmedIn(1), closeByStatusChange: refused.confirmedIn(1), closeByDryRun: refused, closeByState: refused,
+	}
+	return []closeCase{
+		{name: "merge_store_fails", want: refusedOnce, build: closeRefusedUnstoredRig("merge", closeWriteFails, false)},
+		{name: "credit_store_fails", want: refusedOnce, build: closeRefusedUnstoredRig("credit", closeWriteFails, false)},
+		{name: "branch_store_fails", want: refusedOnce, build: closeRefusedUnstoredRig("branch", closeWriteFails, false)},
+		{name: "hold_store_fails", want: refusedOnce, build: closeRefusedUnstoredRig("hold", closeWriteFails, false)},
+		{name: "branch_store_keeps_none", want: map[closePath]closeWant{closeByPatch: closeInputsMoved, closeByStatusChange: refused, closeByDryRun: refused, closeByState: closeInputsMoved},
+			build: closeRefusedUnstoredRig("branch", closeWriteKeepsNone, false)},
+		{name: "merge_store_fails_and_a_branch_turns", want: map[closePath]closeWant{closeByPatch: refused.confirmedIn(2)},
+			build: closeRefusedUnstoredRig("merge", closeWriteFails, true)},
+	}
+}
+
+func closeRefusedUnstoredRig(fact, effect string, branchTurns bool) func(t *testing.T, path closePath) closeRig {
+	return func(t *testing.T, _ closePath) closeRig {
+		const (
+			head      = "7a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a"
+			merge     = "7a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a"
+			earlier   = "7a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+			newest    = "7a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a"
+			newMerge  = "7a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+			failed    = "7a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a"
+			deployed  = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+			afterward = ` when="after_merge"`
+		)
+		var issue string
+		var merged atomic.Bool
+		rig := closeCompareRig(t, map[string]bool{apitest.CloseCheckRepo: true}, closeBehind([2]string{"main", failed}, [2]string{failed, merge}),
+			apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", Handler: func(w http.ResponseWriter, r *http.Request) {
+				pulls := []any{}
+				if merged.Load() && r.PathValue("sha") == earlier {
+					pulls = append(pulls, apitest.AfterMergePull(issue, 91, newest, "legion/x", "main", newMerge, "2026-11-21T12:00:00Z"))
+				}
+				if err := json.NewEncoder(w).Encode(pulls); err != nil {
+					t.Error(err)
+				}
+			}})
+		moment, table, lost := "", "pull_request_heads", "new.number = 91"
+		switch fact {
+		case "branch":
+			moment, table, lost = afterward, "branch_commits", "new.sha = '"+failed+"'"
+		case "hold":
+			moment, table, lost = afterward, "commit_holds", "new.commit_sha = '"+failed+"'"
+		}
+		document := apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+moment)
+		if branchTurns {
+			document += "\n" + apitest.CiCheckBlock("k9", apitest.CiCheckOrdinary+afterward)
+		}
+		rig.open(t, "A refused close rests on a fact storage does not keep", document)
+		issue = rig.issue
+		apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 12, head, rig.issue, "main", merge)
+		apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", merge, true)
+		switch fact {
+		case "credit":
+			apitest.WriteKnownMergeOnBase(t, rig.database, apitest.CloseCheckRepo, 91, newest, "", "main", newMerge)
+			apitest.SeedExec(t, rig.database, "leave the credit of pull request 91 to GitHub's answer", `
+				update pull_request_heads set attribution_complete = false, attribution_rule = 0, event_at = null where repo = $1 and number = 91
+			`, apitest.CloseCheckRepo)
+			fallthrough
+		case "merge":
+			testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", earlier)
+			testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", head)
+		case "branch":
+			closeHolds(t, rig.database, apitest.CloseCheckRepo, failed, merge, true)
+			testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", merge)
+			testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "fail", failed)
+		case "hold":
+			apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", failed, true)
+			testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "pass", merge)
+			testserver.CloseCheckResult(t, rig.handler, rig.issue, "k1", "fail", failed)
+		}
+		if branchTurns {
+			closeHolds(t, rig.database, apitest.CloseCheckRepo, deployed, merge, true)
+			apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", deployed, false)
+			testserver.CloseCheckResult(t, rig.handler, rig.issue, "k9", "pass", deployed)
+			rig.atFirstConfirmation(func() { apitest.WriteBranchAnswer(t, rig.database, apitest.CloseCheckRepo, "main", deployed, true) })
+		}
+		closeCheckLoseWrites(t, rig.database, table, lost, effect)
+		merged.Store(true)
+		testserver.ForgetCommitPullReads(t, rig.served)
+		rig.expect(t, map[string]string{"k1": model.PassStandsNo})
+		if moment == "" {
+			closeUnstoredPredicate(t, rig.database, apitest.CloseCheckRepo, earlier, rig.issue)
+		}
+		testserver.ForgetCommitPullReads(t, rig.served)
 		return rig
 	}
 }

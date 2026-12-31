@@ -836,8 +836,8 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 		if err != nil {
 			return err
 		}
-		if !stored.decidesAs(read.run.answers, read.run.reasons) {
-			return stored.stale(read.run.answers)
+		if !stored.decidesAs(read.run.answers, read.run.reasons) && !stored.unread(read.run.answers) {
+			return ErrStaleCloseChecks
 		}
 		return nil
 	}
