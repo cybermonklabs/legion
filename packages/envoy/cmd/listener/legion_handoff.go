@@ -35,16 +35,17 @@ func isLegionHandoffSubject(subject string) bool {
 }
 
 type legionHandoffTarget struct {
-	envelope     contracts.Envelope
-	session      string
-	roleToken    string
-	stampSender  bool
-	reduceSender func(*contracts.EnvelopeSender, string) *contracts.EnvelopeSender
-	optedOut     bool
-	confirmMiss  func() bool
-	read         *legionEntryRead
-	hold         *privateHold
-	unseen       error
+	envelope          contracts.Envelope
+	session           string
+	roleToken         string
+	stampSender       bool
+	reduceSender      func(*contracts.EnvelopeSender, string) *contracts.EnvelopeSender
+	checkFinishedBody func(contracts.Envelope) error
+	optedOut          bool
+	confirmMiss       func() bool
+	read              *legionEntryRead
+	hold              *privateHold
+	unseen            error
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
@@ -123,6 +124,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	subject := listenerwire.LegionHandoffSubject(agent.LegionProject, agent.SessionID)
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession, contracts.SubjectProjects(subject)...)
+		if target.checkFinishedBody != nil {
+			if err := target.checkFinishedBody(handoff.Envelope); err != nil {
+				return nil, err
+			}
+		}
 	} else if target.reduceSender != nil {
 		handoff.Envelope.Sender = target.reduceSender(handoff.Envelope.Sender, subject)
 	}
@@ -216,8 +222,8 @@ func answerHandedOff(ctx context.Context, reader copyReader, record *requestReco
 
 type handoffCopies struct{ copyReader }
 
-func (r handoffCopies) NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
-	stored, err := r.copyReader.NextStoredMessage(ctx, subject, seq)
+func (r handoffCopies) StoredMessageAt(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	stored, err := r.copyReader.StoredMessageAt(ctx, subject, seq)
 	if err != nil {
 		return stored, err
 	}
