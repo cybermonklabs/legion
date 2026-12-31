@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-agent` serves viewers of its agent over NATS (package `acprelay`) and registers the ability `acp`. When a person's message is in the conversation, or never goes in, it reports that to Dispatch, and confirms the message to the listener only after Dispatch took the report. It answers a side question (`btw`) from a copy of the conversation, and runs a person's `!` command through the launcher, once for each message; both replies go to Dispatch. No image runs the program yet.
+time: 2026-12-30T09:52:59Z
+custom:
+  Issue: INFRA-8609

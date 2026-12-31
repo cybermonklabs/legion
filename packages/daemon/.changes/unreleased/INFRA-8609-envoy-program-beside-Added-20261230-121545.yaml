@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  An agent that the launcher runs over ACP gets its Envoy messages from Envoy's own program, `envoy-agent`, which starts beside it.
+  The worker image has the program. The launcher refuses a start whose image lacks it.
+  The agent finds the program's socket in `ENVOY_AGENT_SOCKET`. A deployment without Envoy starts no such program.
+time: 2026-12-30T12:15:46Z
+custom:
+  Issue: INFRA-8609
