@@ -4,7 +4,6 @@ import {
   askBlockPill,
   pageComposer,
   pageComposerControl,
-  pageFailedText,
   pageHairBg,
   pageHairBorder,
   pageInkBorder,
@@ -15,7 +14,6 @@ import {
   borderDefault,
   borderStrong,
   borderTransparent,
-  dangerText,
   pageInkFill,
   pageMutedText,
   secondaryButtonHoverBorder,
@@ -29,25 +27,15 @@ import { useTooltips } from "./tooltips";
 
 type ChipTone = "neutral" | keyof typeof askBlockPill;
 
-type ChipSize = ControlSize | "narrow-or-short";
-
 type ChipPageShape = { readonly composerKind: keyof typeof pageComposer.chipOn };
 
-type ChipLook = ChipTone | "resting" | "warning";
+type ChipLook = ChipTone | "resting";
 
-const chipFrame =
-  "inline-flex max-w-full items-center gap-1 rounded-full border text-xs font-medium";
-const chipShape = `${chipFrame} shrink-0 whitespace-nowrap`;
-const wrappingChipShape = `${chipFrame} min-w-0 text-left`;
-
-const chipPadding: Record<ChipSize, string> = {
-  ...controlPadding,
-  "narrow-or-short": "min-h-8 px-2 py-1 narrow-or-short:min-h-11 narrow-or-short:max-w-40",
-};
+const chipShape =
+  "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap";
 
 const chipColours: Record<ChipLook, string> = {
   resting: `${borderDefault} ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`,
-  warning: `${borderDefault} ${surfaceMutedBg} ${dangerText}`,
   neutral: `${borderStrong} ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`,
   blocking: `${borderTransparent} ${askBlockPill.blocking.bg} ${askBlockPill.blocking.text}`,
   high: `${borderTransparent} ${askBlockPill.high.bg} ${askBlockPill.high.text}`,
@@ -57,7 +45,6 @@ const chipColours: Record<ChipLook, string> = {
 
 const pageChipColours: Record<ChipLook, string> = {
   resting: `${pageHairBorder} ${pagePaperBg} ${pageMutedText}`,
-  warning: `${pageHairBorder} ${pagePaperBg} ${pageFailedText}`,
   neutral: `${pageInkFill} ${pageInkBorder}`,
   blocking: "border-page-failed bg-page-failed text-page-paper",
   high: `${pageHairBorder} ${pageHairBg} ${pageMutedText}`,
@@ -85,8 +72,6 @@ export function Chip({
   size = "comfortable",
   title,
   tone = "neutral",
-  warns = false,
-  wraps = false,
 }: {
   "aria-disabled"?: boolean;
   "aria-expanded"?: boolean;
@@ -97,25 +82,15 @@ export function Chip({
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   pageShape?: ChipPageShape;
   ref?: Ref<HTMLButtonElement>;
-  removable?: boolean | { readonly title: string };
+  removable?: boolean;
   selected?: boolean;
-  size?: ChipSize;
+  size?: ControlSize;
   title?: string;
   tone?: ChipTone;
-  warns?: boolean;
-  wraps?: boolean;
 }): ReactNode {
   const tooltips = useTooltips();
-  const named = typeof removable === "object" ? removable : undefined;
   const texts = Children.toArray(children);
-  if (
-    tooltips &&
-    size !== "narrow-or-short" &&
-    named === undefined &&
-    !warns &&
-    !wraps &&
-    texts.every((part) => typeof part === "string" || typeof part === "number")
-  ) {
+  if (tooltips && texts.every((part) => typeof part === "string" || typeof part === "number")) {
     return (
       <DesignChip
         {...hooks}
@@ -127,7 +102,7 @@ export function Chip({
         label={texts.join("")}
         onClick={onClick}
         ref={ref}
-        removable={removable === true}
+        removable={removable}
         selected={selected}
         size={size}
         title={title}
@@ -136,13 +111,13 @@ export function Chip({
     );
   }
   const shape = tooltips ? undefined : pageShape;
-  const look: ChipLook = selected === true ? tone : warns ? "warning" : "resting";
+  const look: ChipLook = selected === true ? tone : "resting";
   const colours = tooltips
     ? `${secondaryButtonHoverBorder} ${chipColours[look]}`
     : pageChipColours[look];
   const className =
     shape === undefined
-      ? `${wraps ? wrappingChipShape : chipShape} ${chipPadding[size]} ${colours}`
+      ? `${chipShape} ${controlPadding[size]} ${colours}`
       : pageShapeClass(shape, selected === true);
   return (
     <button
@@ -156,17 +131,14 @@ export function Chip({
       data-control={CONTROL.chip}
       onClick={onClick}
       ref={ref}
-      title={tooltips ? named?.title : undefined}
       type="button"
     >
-      {shape === undefined && !wraps ? (
+      {shape === undefined ? (
         <TruncatedText title={tooltips ? title : undefined}>{children}</TruncatedText>
-      ) : shape !== undefined ? (
-        children
       ) : (
-        <span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+        children
       )}
-      {named !== undefined ? " ✕" : removable ? <span aria-hidden="true">×</span> : null}
+      {removable ? <span aria-hidden="true">×</span> : null}
     </button>
   );
 }

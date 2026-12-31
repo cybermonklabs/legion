@@ -52,6 +52,27 @@ test("a chip takes the palette and the tooltips of the page around it", () => {
   expect(screen.queryByTitle("Threads that you wrote in")).toBeNull();
 });
 
+test("a chip that a press takes away says so, with and without tooltips, and draws its cross as a shape", () => {
+  const chip = (
+    <Chip
+      label="Planner"
+      removable={{ title: "Remove Planner from this broadcast" }}
+      size="page"
+      title="Planner"
+      tone="muted"
+    />
+  );
+  const { rerender } = render(chip);
+  const drawn = () => screen.getByRole("button", { name: "Planner" });
+  expect(drawn().textContent).toBe("Planner");
+  expect(drawn().querySelector('[data-icon="close"]')?.getAttribute("aria-hidden")).toBe("true");
+  expect(drawn().getAttribute("title")).toBe("Remove Planner from this broadcast");
+  expect(drawn().getAttribute("aria-description")).toBe("Remove Planner from this broadcast");
+  rerender(<TooltipsOff>{chip}</TooltipsOff>);
+  expect(drawn().hasAttribute("title")).toBe(false);
+  expect(drawn().getAttribute("aria-description")).toBe("Remove Planner from this broadcast");
+});
+
 test("a held chip stays reachable, sends no press, and passes its caller's attributes on", () => {
   const press = mock(() => {});
   render(
