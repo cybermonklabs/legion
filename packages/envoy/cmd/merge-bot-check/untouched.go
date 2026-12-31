@@ -217,7 +217,7 @@ func checkUntouched(r *untouchedRecord, _ options) result {
 		reached := "the group's change does not reach it"
 		switch {
 		case t.NoResult:
-			reached = "its job has no result, so the group's change was not compared with it"
+			reached = "its job has no result: its Bazel ended for a fault of the build service"
 		case t.Unknown != "":
 			reached = "it names no member: it failed to build " + t.Unknown
 		case len(t.Members) > 0:

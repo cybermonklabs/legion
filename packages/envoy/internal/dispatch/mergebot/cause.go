@@ -60,24 +60,45 @@ func (f *FailedTargetsFile) supportedVersion() bool {
 	return f.Version == FailedTargetsVersion || f.Version == FailedTargetsVersionOne
 }
 
-func (f *FailedTargetsFile) hasGraph() bool {
+// HasGraph is whether the file names the build graph's packages and global files, without which a
+// removed or global file could reach a failed target unseen.
+func (f *FailedTargetsFile) HasGraph() bool {
 	return len(f.Packages) != 0 && len(f.GlobalNames) != 0
 }
 
 func (f *FailedTargetsFile) usesMemberChanges() bool {
-	return f != nil && f.supportedVersion() && !f.TargetsOnly && (f.Infrastructure == "" || f.BuildServiceMark()) && f.hasGraph() &&
-		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
-			return slices.Contains(FailedStatuses, t.Status) && t.knownFailure()
-		})
+	if f == nil || !f.supportedVersion() || f.TargetsOnly || !f.HasGraph() {
+		return false
+	}
+	if f.Infrastructure != "" && !f.BuildServiceMark() {
+		return slices.Contains(buildServiceExits, f.InfrastructureExit)
+	}
+	return slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+		return slices.Contains(FailedStatuses, t.Status) && (t.knownFailure() || t.BuildServiceFailure())
+	})
 }
 
-var buildServiceExits = []int32{8, 32, 34, 36, 38, 39}
+const interruptedExit = 8
 
-func (f *FailedTargetsFile) noResult() bool {
-	return !f.TargetsOnly && f.Infrastructure != "" && slices.Contains(buildServiceExits, f.InfrastructureExit) &&
-		!slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+var buildServiceExits = []int32{32, 34, 36, 38, 39}
+
+func (f *FailedTargetsFile) noResult(members []MemberChange) bool {
+	if f.TargetsOnly || f.Infrastructure == "" || f.InfrastructureExit != interruptedExit && !slices.Contains(buildServiceExits, f.InfrastructureExit) ||
+		slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
 			return slices.Contains(FailedStatuses, t.Status) && t.UnknownBuildFailure() != "" && !t.BuildServiceFailure()
-		})
+		}) {
+		return false
+	}
+	if f.InfrastructureExit == interruptedExit {
+		return true
+	}
+	if !f.HasGraph() {
+		return false
+	}
+	rule := newReachRule(f)
+	return !slices.ContainsFunc(members, rule.touchesGlobal) && !slices.ContainsFunc(f.Targets, func(t FailedTarget) bool {
+		return slices.Contains(FailedStatuses, t.Status) && rule.reachedBy(members, t)
+	})
 }
 
 // BuildServiceMark is whether the file's infrastructure mark is the one the writer gives a target
@@ -177,8 +198,8 @@ type CauseTarget struct {
 // Cause is why a run failed. UnknownNamesOnlyMembers is whether Unknown is the bot's own words,
 // which name no pull request but members of the run. It is false where Unknown copies the name of
 // a job, the label of a target or the text of a file, since these can name any pull request.
-// NoResult names the failed jobs whose Bazel ended for a fault of the build service: they gave no
-// result, so the run goes again.
+// NoResult names the failed jobs whose Bazel ended for a fault of the build service, where no
+// member's change can have caused that end: they gave no result, so the run goes again.
 type Cause struct {
 	Unknown                 string
 	UnknownNamesOnlyMembers bool
@@ -223,7 +244,9 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d is of version %d, and this reader reads versions %d and %d", i+1, f.Version, FailedTargetsVersionOne, FailedTargetsVersion), true
 			continue
 		}
-		if f.Infrastructure != "" && !f.noResult() && !f.BuildServiceMark() {
+		noResult := f.noResult(members)
+		marked := f.Infrastructure != "" && !noResult && !f.BuildServiceMark()
+		if marked {
 			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure), false
 		}
 		if f.TargetsOnly {
@@ -249,7 +272,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			}
 			continue
 		}
-		if f.noResult() {
+		if noResult {
 			c.NoResult = append(c.NoResult, job.Name)
 			for _, t := range f.Targets {
 				if slices.Contains(FailedStatuses, t.Status) {
@@ -258,12 +281,16 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			}
 			continue
 		}
-		if !f.hasGraph() {
-			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1), true
+		if !f.HasGraph() {
+			if !marked {
+				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1), true
+			}
 			continue
 		}
 		if len(f.Targets) == 0 {
-			c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1), true
+			if !marked {
+				c.Unknown, c.UnknownNamesOnlyMembers = fmt.Sprintf("failed-target file %d names no failed target for its failed job", i+1), true
+			}
 			continue
 		}
 		// Version 1 did not check whether tests could reach shared state outside the sandbox.
@@ -275,6 +302,9 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 			comparison = baseFailuresOf(job.Name, f.BazelOptions, base)
 		}
 		var rule reachRule
+		if len(members) != 0 {
+			rule = newReachRule(f)
+		}
 		for _, t := range f.Targets {
 			if !slices.Contains(FailedStatuses, t.Status) {
 				// A target that did not fail (one that never ran has no status) shows nothing a
@@ -292,7 +322,7 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				}
 			}
 			ct := CauseTarget{Label: t.Label, Status: t.Status, Keys: slices.Clone(t.FailedInputKeys), Log: t.Log, Unknown: t.UnknownBuildFailure()}
-			if t.BuildServiceFailure() {
+			if t.BuildServiceFailure() && !rule.reachedBy(members, t) {
 				ct.BuildService, service = true, true
 				c.Targets = append(c.Targets, ct)
 				continue
@@ -311,9 +341,6 @@ func findCause(jobs []FailedJob, members []MemberChange, staging bool, base []Ba
 				continue
 			}
 			if len(members) != 0 {
-				if rule.packages == nil {
-					rule = newReachRule(f)
-				}
 				if staging && f.Version == FailedTargetsVersion && t.WholeTree && len(t.NamedPaths) > 0 {
 					named := rule.namedReach(t)
 					for _, m := range members {
@@ -359,8 +386,10 @@ func InfrastructureBuildFailureClass(class string) bool {
 
 var buildServiceClasses = []string{"spawn.REMOTE_CACHE_EVICTED", "execution.ACTION_INPUT_LOST", "actionRewinding.LOST_INPUT_TOO_MANY_TIMES"}
 
-// BuildServiceFailure is whether the target failed to build for a fault of the remote cache, which
-// no member's change causes: Bazel gives these classes only for a blob or input the cache lost.
+// BuildServiceFailure is whether the target failed to build with a class Bazel gives for a blob or
+// an input the remote cache lost. Bazel gives spawn.REMOTE_CACHE_EVICTED also where it cannot write
+// a parameter file whose name the rule decides, so such a target names no member only where no
+// member's change reaches it.
 func (t FailedTarget) BuildServiceFailure() bool {
 	return t.Status == "FAILED_TO_BUILD" && t.Infrastructure && slices.Contains(buildServiceClasses, t.Class)
 }
@@ -522,4 +551,27 @@ func (r reachRule) reaches(m MemberChange, inputs map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+func (r reachRule) touchesGlobal(m MemberChange) bool {
+	for _, list := range [][]string{m.Files, m.Added, m.Removed} {
+		if slices.ContainsFunc(list, r.global) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r reachRule) reachedBy(members []MemberChange, t FailedTarget) bool {
+	if len(members) == 0 {
+		return false
+	}
+	if len(t.Inputs) == 0 {
+		return true
+	}
+	inputs := make(map[string]bool, len(t.Inputs))
+	for _, p := range t.Inputs {
+		inputs[p] = true
+	}
+	return slices.ContainsFunc(members, func(m MemberChange) bool { return r.reaches(m, inputs) })
 }

@@ -458,40 +458,57 @@ through a named path, a file in its Bazel package, a `BUILD` or `BUILD.bazel` fi
 ancestor directory, or a global file. A target without named paths uses the ordinary reach
 rule.
 
-- `leaves` names members that alone reach a failed target.
-- `splits` applies when a failed target reaches several members without a uniquely attributable
-  failure, or the cause is unknown. Stacked chains remain whole.
-- `lands` requires complete evidence that no member reaches any failure left in the verdict
-  after comparison with the base, and no cancellation.
-- `runs_again` applies to cancellation, or to a failed job that has no result, when no member is
-  uniquely named and no shared failure requires a split. Each run with no result counts toward the
-  limit of three runs, whichever jobs gave no result, after which the staging ends as
-  `cancelled_three_times`.
+The verdict takes the first of these that applies, in this order:
+
+- `splits` where the cause is unknown: a failed job with no readable failed-target file, a file
+  with no build graph or with a mark it does not explain, or a failure the reader cannot attribute
+  to a member's change or clear of it.
+- `leaves` for the members that alone reach a failed target.
+- `splits` where a failed target reaches several members and none alone, or where a file is not
+  complete.
+- `runs_again` for cancellation, or for a failed job that has no result. Each run with no result
+  counts toward the limit of three runs, whichever jobs gave no result, after which the staging
+  ends as `cancelled_three_times`.
+- `lands` otherwise: complete evidence that no member reaches any failure left in the verdict
+  after comparison with the base.
+
+Stacked chains remain whole where a verdict splits.
 
 For a recorded split run, the reader uses `failed-targets.json` in each failed test leg's
 `bazel-failed-<check run id>` artifact. The file must explain the job's failed `Judge this leg`
 step. The aggregate `ci-ok` does not itself supply target evidence. An action's own failure,
 `spawn.NON_ZERO_EXIT`, can identify a member when its inputs and diagnostic are known.
-A build failure that only a fault of the remote cache causes names no member and is not an unknown
-cause: `spawn.REMOTE_CACHE_EVICTED`, `execution.ACTION_INPUT_LOST` and
-`actionRewinding.LOST_INPUT_TOO_MANY_TIMES`. Bazel 8.9.0 gives these only for a blob or an input
-that the cache lost. A group with no other failure lands, and a member that another failed target
-names alone leaves. Such a target's rule may read a state that no input shows, such as the network;
-as its failure is no result of that rule, the file stays complete for its other targets. Every
-other infrastructure class, such as `spawn.TIMEOUT`, `spawn.OUT_OF_MEMORY`,
-`spawn.EXEC_IO_EXCEPTION`, `worker.NO_RESPONSE` or `worker.BORROW_FAILURE` (an undeclared
-flagfile), and a signal failure of a build leave the cause unknown, since an action's own work can
-cause them. Where a build failure coincided with a rise in the recorded machine or job-cgroup
-out-of-memory kill count, the reader treats the file as infrastructure evidence, and the cause is
-unknown. Where the writer marks the file for a Bazel exit none of 0, 1 and 3, it records the exit
-as `infrastructure_exit`. Only the build service's own exits mean the job has no result: 8
-(interrupted), 32 and 34 (remote execution), 36 (the local environment), 38 (publishing the build's
-events) and 39 (the remote cache evicted a blob). The job's failed targets then name no member. If
-no member is uniquely named and no shared failure requires a split, the group runs again. A target
-beside such an exit that failed for a class an action's own work can cause makes the cause unknown.
-So does every other exit, since a member's change can cause it: 2 (a bad option), 4 (no test
-target), 7 (analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a broken
-`MODULE.bazel`) and the rest.
+A build failure of a class that Bazel gives where the remote cache lost a blob or an input,
+`spawn.REMOTE_CACHE_EVICTED`, `execution.ACTION_INPUT_LOST` or
+`actionRewinding.LOST_INPUT_TOO_MANY_TIMES`, names no member and is not an unknown cause where no
+member's change reaches the target. Then a group with no other failure lands, and a member that
+another failed target names alone leaves. Such a target's rule may read a state that no input
+shows, such as the network; as its failure is no result of that rule, the file stays complete for
+its other targets. Bazel 8.9.0 also gives `spawn.REMOTE_CACHE_EVICTED` where it cannot write a
+parameter file whose name the rule decides, so a member's change can cause that class. Where a
+member's change reaches the target, through an input, the target's `BUILD` file or a global file,
+or where the writer could not read the target's inputs, the cause is unknown, as for any other
+failure that names no member. Every other infrastructure class, such as `spawn.TIMEOUT`,
+`spawn.OUT_OF_MEMORY`, `spawn.EXEC_IO_EXCEPTION`, `worker.NO_RESPONSE` or `worker.BORROW_FAILURE`
+(an undeclared flagfile), and a signal failure of a build leave the cause unknown, also where no
+member reaches the target, since an action's own work can cause them. Where a build failure
+coincided with a rise in the recorded machine or job-cgroup out-of-memory kill count, the reader
+treats the file as infrastructure evidence, and the cause is unknown.
+
+Where the writer marks the file for a Bazel exit none of 0, 1 and 3, it records the exit as
+`infrastructure_exit`. Exit 8, an interrupted run, means the job has no result. Exits 32 (an
+error of a remote environment, such as a module registry), 34 (a remote execution or cache error),
+36 (the local environment), 38 (publishing the build's events) and 39 (the remote cache evicted a
+blob) mean the job has no result only where the file names the build graph, no member's change
+reaches one of its failed targets, and no member changes a global file. A member's change can
+cause each of these exits, also before any target fails: a registry override in `MODULE.bazel`
+gives 32, a strategy in `.bazelrc` gives 36, and a Build Event Protocol file flag gives 38.
+Otherwise the exit is an unknown cause. The failed targets of a job that has no result name no
+member. A target beside such an exit that failed for a class an action's own work can cause makes
+the cause unknown. So does every other exit, since a member's change can cause it: 2 (a bad
+option), 4 (no test target), 7 (analysis), 33 (Bazel out of memory), 37 (Bazel's crash), 48 (a
+broken `MODULE.bazel`) and the rest. The bot reads the members' changes for each file with a
+build graph and such a class or exit, so that it can apply these rules.
 
 For a recorded one-job staging run, the reader takes `bep.json` from the root of `bazel-bep`.
 The Bazel Build Event Protocol can name failed tests and actions, but not the input files needed

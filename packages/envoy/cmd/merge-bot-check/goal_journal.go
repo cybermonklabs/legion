@@ -299,6 +299,10 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
 			continue
 		}
+		if !file.HasGraph() {
+			out.unread("landed commit %s evidence job %s has a failed-target file that names no packages or global files", land.Commit, j.Name)
+			continue
+		}
 		if file.Infrastructure != "" && !file.BuildServiceMark() {
 			out.unread("landed commit %s evidence job %s: %s", land.Commit, j.Name, file.Infrastructure)
 			continue
