@@ -268,7 +268,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 	})
 
 	t.Run("refusal-codes", func(t *testing.T) {
-		_, document := testserver.ReadOpenAPI(t, core.ApiV2ForTest)
+		_, document := testserver.ReadOpenAPI(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 		operation := func(path string) apitest.OpenAPIOperationForTest {
 			row, exists := document.Paths[path]["get"]
 			if !exists || row.RefusalCodes == nil {
