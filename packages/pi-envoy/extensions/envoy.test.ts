@@ -2451,11 +2451,17 @@ function stubBroker(label: string) {
     "AGENT_SECRETS_MACHINE_TOKEN_FILE",
     "DISPATCH_TOKEN",
     "ENVOY_TOKEN",
+    "NATS_NKEY_SEED",
+    "NATS_NKEY_SEED_FILE",
   ]);
   process.env.AGENT_SECRETS_URL = "http://broker.test";
   process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
   process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = identityFile;
   process.env.ENVOY_TOKEN = LISTENER_TOKEN;
+  // A broker route makes NATS take the session's broker token, and NATS_AUTH=none does not
+  // change that. These rows test what the broker signs for Dispatch, so NATS takes a seed.
+  delete process.env.NATS_NKEY_SEED_FILE;
+  process.env.NATS_NKEY_SEED = new TextDecoder().decode(nkeys.createUser().getSeed());
   return {
     presented,
     traded,
