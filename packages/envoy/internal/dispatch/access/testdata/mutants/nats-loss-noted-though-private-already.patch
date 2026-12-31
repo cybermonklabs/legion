@@ -1,0 +1,14 @@
+# nats-loss-noted-though-private-already: a switch to private of a private project is noted again
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_project_is_private_already
+--- a/packages/envoy/internal/dispatch/access/store.go
++++ b/packages/envoy/internal/dispatch/access/store.go
+@@ -357,7 +357,7 @@
+ 	if err := updateProject(ctx, tx, key, `
+ 		with noted as (
+ 			insert into access_losses (project)
+-			select key from projects where key = $1 and visibility = 'public' and $2 = 'private'
++			select key from projects where key = $1 and $2 = 'private'
+ 		)
+ 		update projects set visibility = $2 where key = $1
+ 	`, visibility); err != nil {
