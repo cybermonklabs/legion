@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 func rigSandboxOptions(cfg config.Config, k config.Kubernetes, project string, lookup func(string) (string, bool), log *slog.Logger) (sandbox.Options, error) {
@@ -76,7 +77,10 @@ var (
 
 func sharedScratchBroker() *scratchBroker {
 	testBrokerOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "scratch-broker-")
+		dir, err := testbuild.Dir()
+		if err == nil {
+			dir, err = os.MkdirTemp(dir, "scratch-broker-")
+		}
 		if err != nil {
 			panic(err)
 		}
