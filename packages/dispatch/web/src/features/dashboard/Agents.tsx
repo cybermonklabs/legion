@@ -12,13 +12,10 @@ export function Agents({ legion }: { legion: LegionIssueResponse | undefined }):
   const lines = agentsAtWork(legion.state.roles);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.agents} className="space-y-2">
-      <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
-        {...pageChrome}
-      >
+      <h2 className={`text-xs font-semibold ${pageQuietText}`} {...pageChrome}>
         {DASHBOARD_WORDS.parts.agents}
       </h2>
-      <ul className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+      <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
         {lines.map((line, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: nothing holds a state to one line per role
           <li key={`${line.role}-${index}`} {...pageChrome}>
