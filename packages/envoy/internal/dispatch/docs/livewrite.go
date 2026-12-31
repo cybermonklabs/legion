@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -34,13 +35,13 @@ type liveWrite struct {
 	versions           []persistence.Version
 	flushed            *RoomFlush
 	shadow             *roomShadow
-	tree               *pmdoc.Node
-	markdown           string
-	offsets            []pmdoc.BlockOffset
-	schema             pmdoc.Schema
-	forkMarkdown       *string
+	rendered           *pmdoc.RenderedDocument
+	renderingStored    bool
+	forkRendering      *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
+	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
+	uploadVerdicts     map[anchorRowKey]markRecord
 	readTree           *pmdoc.Node
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
@@ -75,6 +76,88 @@ type publishedRendering struct {
 	forkReadMark
 	rendered   *layoutRendering
 	forkVector crdt.StateVector
+}
+
+type stagedMarks struct {
+	uploaded []anchoredMark
+	decided  map[anchorRowKey]markRecord
+	removed  []map[pmdoc.MarkRef]markRecord
+}
+
+func (m *stagedMarks) record(write *liveWrite) {
+	write.recordUploadVerdicts(m.uploaded, m.decided)
+	for _, removed := range m.removed {
+		write.recordRemovedMarks(removed)
+	}
+}
+
+func (l *Ledger) stagedMarksOf(write *liveWrite) *stagedMarks {
+	marks := l.staged.marks[write.artifactID]
+	if marks == nil {
+		marks = &stagedMarks{}
+		if l.staged.marks == nil {
+			l.staged.marks = map[string]*stagedMarks{}
+		}
+		l.staged.marks[write.artifactID] = marks
+	}
+	return marks
+}
+
+func (l *Ledger) stageUploadVerdicts(write *liveWrite, rows []anchoredMark, decided map[anchorRowKey]markRecord) {
+	if !l.stepping {
+		write.recordUploadVerdicts(rows, decided)
+		return
+	}
+	marks := l.stagedMarksOf(write)
+	marks.uploaded, marks.decided = rows, decided
+}
+
+func (l *Ledger) stageRemovedMarks(write *liveWrite, removed map[pmdoc.MarkRef]markRecord) {
+	if !l.stepping {
+		write.recordRemovedMarks(removed)
+		return
+	}
+	marks := l.stagedMarksOf(write)
+	marks.removed = append(marks.removed, removed)
+}
+
+func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]markRecord) {
+	if len(removed) == 0 {
+		return
+	}
+	if w.removedMarkBlocks == nil {
+		w.removedMarkBlocks = make(map[pmdoc.MarkRef]markRecord, len(removed))
+	}
+	for ref, record := range removed {
+		if _, recorded := w.removedMarkBlocks[ref]; !recorded {
+			w.removedMarkBlocks[ref] = record
+		}
+	}
+}
+
+func (w *liveWrite) recordUploadVerdicts(rows []anchoredMark, decided map[anchorRowKey]markRecord) {
+	for _, row := range rows {
+		key := row.rowKey()
+		verdict, judged := decided[key]
+		if !judged {
+			continue
+		}
+		if record, recorded := w.markRecordOf(row); recorded && record.kind != markUnknown {
+			continue
+		}
+		if w.uploadVerdicts == nil {
+			w.uploadVerdicts = make(map[anchorRowKey]markRecord, len(decided))
+		}
+		w.uploadVerdicts[key] = verdict
+	}
+}
+
+func (w *liveWrite) markRecordOf(row anchoredMark) (markRecord, bool) {
+	if verdict, judged := w.uploadVerdicts[row.rowKey()]; judged {
+		return verdict, true
+	}
+	record, removed := w.removedMarkBlocks[row.markRef()]
+	return record, removed
 }
 
 func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {
@@ -298,7 +381,7 @@ func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates, pend
 		crdt.WithClientID(w.clientID)(fork)
 	}
 	w.clientID = fork.ClientID()
-	w.fork, w.forkMarkdown = fork, nil
+	w.fork, w.forkRendering = fork, nil
 	w.generation = generation
 	return fork, nil
 }
@@ -380,7 +463,7 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 		write.generation = point.cursor.historyGeneration()
 	}
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkRead, write.forkMarkdown = read.mark, read.markdown
+	write.forkRead, write.forkRendering = read.mark, read.rendering
 	return fork, nil
 }
 
@@ -459,7 +542,7 @@ func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) er
 func (w *liveWrite) takeCold(fork *crdt.Doc, loaded, generation int64) {
 	w.clientID = fork.ClientID()
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
+	w.forkRead, w.forkRendering = forkReadMark{}, nil
 	w.forkHold = &roomHold{loaded: loaded}
 	w.generation = generation
 }
@@ -471,7 +554,7 @@ func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, err
 	}
 	w.clientID = fork.ClientID()
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
+	w.forkRead, w.forkRendering = forkReadMark{}, nil
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	w.generation = generation
 	return fork, nil
@@ -517,19 +600,48 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
-	if w.tree == nil || w.fork != fork || w.schema != pmdoc.ServedSchema() {
+	if !w.renderingStored || w.fork != fork || w.rendered.Schema != pmdoc.ServedSchema() {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, schema: w.schema}, true
+	return w.storedRendering(), true
 }
 
-func (w *liveWrite) keepRendering(rendered renderedTree) {
-	w.tree, w.markdown, w.offsets, w.schema = rendered.tree, rendered.markdown, rendered.offsets, rendered.schema
+func (w *liveWrite) storedRendering() renderedTree {
+	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
+}
+
+func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
+	known, path := write.rendered, &s.renderPaths.beforeFromWrite
+	if write.forkRendering != nil && startErr == nil {
+		known, path = write.forkRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	if known != nil && known.Schema != schema {
+		known = nil
+	}
+	write.forkRendering = nil
+	if write.rendered == nil {
+		write.rendered = known
+	}
+	return sync.OnceValues(func() (*pmdoc.RenderedDocument, error) {
+		if startErr != nil {
+			return nil, startErr
+		}
+		if known != nil {
+			path.Add(1)
+			return known, nil
+		}
+		s.renderPaths.beforeRendered.Add(1)
+		rendered, err := renderedDocumentOf(schema, before)
+		if err == nil {
+			write.rendered = rendered
+		}
+		return rendered, err
+	})
 }
 
 func (w *liveWrite) releaseFork() {
-	w.fork, w.anchorsTree, w.forkMarkdown = nil, nil, nil
-	w.keepRendering(renderedTree{})
+	w.fork, w.forkRendering = nil, nil
+	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
 }
 
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
