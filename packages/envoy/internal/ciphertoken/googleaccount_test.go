@@ -3,10 +3,8 @@ package ciphertoken_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,49 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
 const metadataAudience = "https://broker.test"
-
-func stubMetadata(t *testing.T, handler http.HandlerFunc) *atomic.Int64 {
-	t.Helper()
-	var asked atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1)
-		handler(w, r)
-	}))
-	t.Cleanup(server.Close)
-	t.Setenv(googleidentity.MetadataHostVar, strings.TrimPrefix(server.URL, "http://"))
-	return &asked
-}
-
-func TestGoogleAccountReadsAgainOnceItsCacheLapses(t *testing.T) {
-	var minted atomic.Int64
-	asked := stubMetadata(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, "token-%d\n", minted.Add(1))
-	})
-	account := ciphertoken.NewGoogleAccount(metadataAudience)
-
-	first, err := account.Read()
-	if err != nil || first != "token-1" {
-		t.Fatalf("the first read = %q, %v; want the stub's first token", first, err)
-	}
-	if cached, err := account.Read(); err != nil || cached != first {
-		t.Fatalf("the read inside the TTL = %q, %v; want the cached %q", cached, err, first)
-	}
-	if got := asked.Load(); got != 1 {
-		t.Fatalf("the metadata server was asked %d times inside the TTL, want 1", got)
-	}
-
-	account.TTL = 0
-	if second, err := account.Read(); err != nil || second != "token-2" {
-		t.Fatalf("the read past the TTL = %q, %v; want the stub's second token", second, err)
-	}
-	if got := asked.Load(); got != 2 {
-		t.Errorf("the metadata server was asked %d times across a lapsed cache, want 2", got)
-	}
-}
 
 func TestGoogleAccountSharesOneMetadataReadBetweenConcurrentReaders(t *testing.T) {
 	t.Parallel()
@@ -164,13 +122,13 @@ func TestGoogleAccountWithAServiceAccountMintsItsIdentityTokenAtGenerateIdToken(
 	}
 
 	if token, err := account.Read(); err != nil || token != ciphertokentest.IAMIdentityToken {
-		t.Fatalf("the read inside the TTL = %q, %v; want the cached mint", token, err)
+		t.Fatalf("the second read = %q, %v; want the held mint", token, err)
 	}
 	if got := len(iam.Requests()); got != 1 {
-		t.Errorf("IAM Service Account Credentials got %d requests over two reads inside the TTL; want 1", got)
+		t.Errorf("IAM Service Account Credentials got %d requests over two reads of a held token; want 1", got)
 	}
 	if got := metadata.Paths(); len(got) != 1 {
-		t.Errorf("the metadata server got %v over two reads inside the TTL; want the one access-token read", got)
+		t.Errorf("the metadata server got %v over two reads of a held token; want the one access-token read", got)
 	}
 }
 
@@ -188,7 +146,6 @@ func TestGoogleAccountWithAServiceAccountSharesOneMintAmongConcurrentReaders(t *
 			<-release
 			return mintedGoogleToken(r), nil
 		}))
-		account.TTL = 0
 
 		var done sync.WaitGroup
 		for range readers {

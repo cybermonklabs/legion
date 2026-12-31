@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -29,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,14 +51,7 @@ func noEventStoreMigrationApplied() lineWant {
 
 func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range []struct {
-		name    string
-		handler func(io.Writer) slog.Handler
-	}{
-		{"slog's text", func(w io.Writer) slog.Handler { return slog.NewTextHandler(w, nil) }},
-		{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }},
-		{"logging.NewCloudHandler's JSON", logging.NewCloudHandler},
-	} {
+	for _, form := range serverLogForms {
 		for _, applied := range []struct {
 			name     string
 			versions []int
@@ -70,11 +61,10 @@ func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
 			{"no version applied, as an empty list", []int{}, true},
 			{"two versions applied", []int{1, 2}, false},
 		} {
-			var written strings.Builder
-			slog.New(form.handler(&written)).Info(eventStoreAppliedLine, "applied", applied.versions)
-			lines := dispatchlog.ServerLines(written.String())
+			written := form.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
+			lines := dispatchlog.ServerLines(written)
 			if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
-				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written.String(), got, applied.want)
+				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written, got, applied.want)
 			}
 		}
 	}
@@ -312,6 +302,7 @@ func TestDispatchBootsWhileItsEventStoreRefuses(t *testing.T) {
 	failedLine := logLine(telemetry.FailedLine).at("ERROR")
 	third.awaitLoggedLine(t, failedLine)
 	requireAPIAnswers(t, third, "step 5")
+	third.awaitLinesQueuedSoFar(t)
 	if failed := third.linesMatching(failedLine); len(failed) != 1 {
 		t.Errorf("step 5: the boot whose ClickHouse refuses wrote %d ERROR lines %q, want one: it tries again after %s:\n%s", len(failed), telemetry.FailedLine, telemetry.RetryInterval, rawLines(failed))
 	}
