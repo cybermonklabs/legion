@@ -975,7 +975,7 @@ func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
 	}
 }
 
-func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
+func TestACompactionWhoseClaimItsDeathExhaustedGivesItBackNothing(t *testing.T) {
 	t.Parallel()
 	notices := 0
 	h := ladderStuck(t, &notices, func(d *Deps) { d.Limits.LaunchFailures = 1 })
@@ -986,16 +986,16 @@ func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
 	waitForCompacting(t, h)
 
 	h.observe(runtime.Gone)
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	release()
 
 	if err := testwait.Receive(t, "the compaction's answer", compacted); !errors.Is(err, ErrCompactProcessGone) {
-		t.Fatalf("a compaction whose claim its death failed answered %v, want ErrCompactProcessGone", err)
+		t.Fatalf("a compaction whose claim its death exhausted answered %v, want ErrCompactProcessGone", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
-	h.wantState(StateFailed)
-	if got := h.store.load(h.token).State; got != StateFailed {
-		t.Fatalf("the stored claim is %s, want the failed its death left", got)
+	h.wantState(StateExhausted)
+	if got := h.store.load(h.token).State; got != StateExhausted {
+		t.Fatalf("the stored claim is %s, want the exhausted its death left", got)
 	}
 	h.wantPrompts(ladderSends)
 	if got := h.pending(); got.ID != owed || !got.ConfirmedAt.IsZero() {
