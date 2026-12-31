@@ -506,7 +506,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		return 1
 	}
 	defer documents.Shutdown(context.Background())
-	step := docs.NewDecisionStep(database, buildCommit, slog.New(slog.NewTextHandler(stderr, logform.Options())))
+	step := docs.NewDecisionStep(database, buildCommit, slog.New(logform.NewHandler(stderr)))
 	step.UseDocuments(documents)
 	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
 	for _, issue := range pass.Done {

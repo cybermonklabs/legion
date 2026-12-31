@@ -34,14 +34,14 @@ import (
 
 func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
 	counter := githubrate.NewCounter()
-	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, logform.Options())))
+	counter.SetUntaggedLog(slog.New(logform.NewHandler(output)))
 	return counter
 }
 
 func (startup *startupState) countGitHubCalls() *githubrate.Counter {
 	counter := newDispatchGitHubCounter(startup.diagnostics)
 	counter.SetReceiptStream(githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(startup.diagnostics, logform.Options())), time.Now))
+		slog.New(logform.NewHandler(startup.diagnostics)), time.Now))
 	return counter
 }
 

@@ -2,6 +2,7 @@ package logform
 
 import (
 	"fmt"
+	"io"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const (
@@ -57,8 +59,11 @@ func Text(s string) string {
 	})
 }
 
-// Options are those of each handler that Dispatch logs through: every text of a line, its message
-// included, has the form of Text.
+// NewHandler is the handler of each of Dispatch's loggers but the access line's:
+// logging.NewCloudHandler with every text of a line, its message included, in the form of Text.
+func NewHandler(w io.Writer) slog.Handler { return logging.NewCloudHandlerReplacing(w, shownAttr) }
+
+// Options give the form of Text to a handler of slog's own.
 func Options() *slog.HandlerOptions { return &slog.HandlerOptions{ReplaceAttr: shownAttr} }
 
 func shownAttr(_ []string, attr slog.Attr) slog.Attr {

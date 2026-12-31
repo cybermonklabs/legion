@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 )
 
 var (
@@ -75,6 +74,7 @@ func mustBuildSettings() buildOptions {
 const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
 
 func main() {
+	setDefaultLogger(os.Stderr)
 	build := mustBuildSettings()
 	logOutsideTurns()
 	if len(os.Args) > 1 {
@@ -92,7 +92,6 @@ func serveDispatch(build buildOptions) {
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, logform.Options())))
 	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
 		startLines(marks)
 		defer eventline.Stop()

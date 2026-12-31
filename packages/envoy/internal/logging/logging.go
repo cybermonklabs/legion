@@ -19,7 +19,6 @@ type Option func(*options)
 type options struct {
 	instance string
 	level    slog.Level
-	replace  func(groups []string, attr slog.Attr) slog.Attr
 }
 
 func WithInstance(instance string) Option {
@@ -28,10 +27,6 @@ func WithInstance(instance string) Option {
 
 func WithLevel(level slog.Level) Option {
 	return func(o *options) { o.level = level }
-}
-
-func WithReplaceAttr(replace func(groups []string, attr slog.Attr) slog.Attr) Option {
-	return func(o *options) { o.replace = replace }
 }
 
 func New(machineID string, opts ...Option) *Logger {
@@ -43,16 +38,95 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	for _, opt := range opts {
 		opt(&o)
 	}
+	return NewWithHandler(machineID, slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level}), opts...)
+}
+
+// NewWithHandler is New for a process that writes every line through one handler. The handler
+// decides the level, so WithLevel has no effect here.
+func NewWithHandler(machineID string, handler slog.Handler, opts ...Option) *Logger {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	ids := []slog.Attr{slog.String("machine_id", machineID)}
 	if o.instance != "" {
 		ids = append(ids, slog.String("instance", o.instance))
 	}
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level, ReplaceAttr: o.replace})
 	return &Logger{ids: ids, logger: slog.New(handler)}
 }
 
-func NewCloudHandler(w io.Writer) slog.Handler {
-	return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: cloudAttr})
+// NewCloudHandler writes each record from INFO up as one JSON object in the form Cloud Logging
+// reads: time, severity and message, then the attributes. A top-level attribute that a caller names
+// time, level, msg, severity or message is written as attr_<name>, because JSON readers disagree on
+// an object that names a member twice.
+func NewCloudHandler(w io.Writer) slog.Handler { return NewCloudHandlerReplacing(w, nil) }
+
+// NewCloudHandlerReplacing is NewCloudHandler with each attribute of its line, the severity and the
+// message included, passed through replace, as slog.HandlerOptions.ReplaceAttr is called.
+func NewCloudHandlerReplacing(w io.Writer, replace func(groups []string, attr slog.Attr) slog.Attr) slog.Handler {
+	attr := cloudAttr
+	if replace != nil {
+		attr = func(groups []string, a slog.Attr) slog.Attr { return replace(groups, cloudAttr(groups, a)) }
+	}
+	return cloudHandler{Handler: slog.NewJSONHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo, ReplaceAttr: attr})}
+}
+
+type cloudHandler struct {
+	slog.Handler
+	grouped bool
+}
+
+func (h cloudHandler) Handle(ctx context.Context, record slog.Record) error {
+	if h.grouped {
+		return h.Handler.Handle(ctx, record)
+	}
+	attrs := make([]slog.Attr, 0, record.NumAttrs())
+	record.Attrs(func(a slog.Attr) bool {
+		attrs = append(attrs, a)
+		return true
+	})
+	renamed := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	renamed.AddAttrs(besideLineMembers(attrs)...)
+	return h.Handler.Handle(ctx, renamed)
+}
+
+func (h cloudHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if !h.grouped {
+		attrs = besideLineMembers(attrs)
+	}
+	return cloudHandler{Handler: h.Handler.WithAttrs(attrs), grouped: h.grouped}
+}
+
+func (h cloudHandler) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	if !h.grouped {
+		name = besideLineMember(name)
+	}
+	return cloudHandler{Handler: h.Handler.WithGroup(name), grouped: true}
+}
+
+func besideLineMembers(attrs []slog.Attr) []slog.Attr {
+	renamed := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		if a.Key == "" {
+			if a.Value = a.Value.Resolve(); a.Value.Kind() == slog.KindGroup {
+				a.Value = slog.GroupValue(besideLineMembers(a.Value.Group())...)
+			}
+		}
+		a.Key = besideLineMember(a.Key)
+		renamed[i] = a
+	}
+	return renamed
+}
+
+func besideLineMember(name string) string {
+	switch name {
+	case slog.TimeKey, slog.LevelKey, slog.MessageKey, "severity", "message":
+		return "attr_" + name
+	}
+	return name
 }
 
 func cloudAttr(groups []string, a slog.Attr) slog.Attr {
