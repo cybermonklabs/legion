@@ -18,6 +18,20 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
+// HeldLease is Leases that keeps in Conn the connection its last Acquire answered, for a pass that
+// writes on the connection which holds its lease, or asks it whether the lease still runs.
+type HeldLease struct {
+	Leases
+	Conn *pgxpool.Conn
+}
+
+// Acquire answers Leases' connection and keeps it.
+func (l *HeldLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
+	conn, err := l.Leases.Acquire(ctx)
+	l.Conn = conn
+	return conn, err
+}
+
 type trackedLeases interface {
 	StartLeasePass(context.Context, *pgxpool.Conn) bool
 	FinishLeasePass(*pgxpool.Conn) *pgx.Conn
