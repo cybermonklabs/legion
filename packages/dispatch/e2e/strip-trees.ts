@@ -7,11 +7,12 @@ export async function serveWithoutDisplayTrees(
   await target.route(
     (url) => /^\/api\/v[12]\//.test(url.pathname),
     async (route) => {
+      const { pathname } = new URL(route.request().url());
       const response = await route.fetch();
       const body = (await response.text()).replaceAll(
         /"([a-z_]+_tree)":/g,
         (_field, name: string) => {
-          taken.add(name);
+          taken.add(`${pathname} ${name}`);
           return '"dropped_tree":';
         }
       );

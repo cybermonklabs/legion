@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
@@ -7,6 +7,7 @@ import { type ReactNode, useRef } from "react";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
+import { copyText } from "../../lib/clipboard";
 import { type QuoteTarget, useQuoteTarget } from "./quote-reply";
 import { SelectedWordsBar, stepAsideFromSelection } from "./SelectedWordsBar";
 
@@ -127,6 +128,26 @@ describe("a bar that stepped aside from words", () => {
       if (range === undefined) throw new Error("no words are selected");
       window.getSelection()?.removeAllRanges();
       window.getSelection()?.addRange(range);
+      await barSettles();
+      expect(shownBar()).toBeNull();
+    }));
+
+  test("stays aside when a refused copy gives back words that were selected backwards", () =>
+    stepsAside(async () => {
+      const selection = window.getSelection();
+      const words = screen.getByText(WORDS).firstChild;
+      if (selection === null || words === null) throw new Error("the page draws no words");
+      selection.setBaseAndExtent(words, WORDS.length, words, 0);
+      act(() => stepAsideFromSelection());
+      const refused = spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+        new DOMException("Write permission denied.", "NotAllowedError")
+      );
+      try {
+        await copyText("Ship");
+      } finally {
+        refused.mockRestore();
+      }
+      expect([selection.anchorOffset, selection.focusOffset]).toEqual([0, WORDS.length]);
       await barSettles();
       expect(shownBar()).toBeNull();
     }));

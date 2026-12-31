@@ -734,7 +734,9 @@ test("an approval whose answers carry no reading still marks what changed", asyn
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
-    expect([...taken], "the versions' readings were taken out").toContain("markdown_tree");
+    expect([...taken], "the version's reading was taken out").toContainEqual(
+      expect.stringMatching(/\/versions\/2 markdown_tree$/)
+    );
     await expect(
       pane
         .locator("[data-approval-marking]")

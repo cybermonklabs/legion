@@ -177,7 +177,7 @@ test("tree-views-switch: with the switch on, a child issue with no spec document
 });
 
 for (const tab of ["spec", "verification", "decisions"] as const) {
-  // SLOW(>=2s): one issue with an answered question and three proposals, a page load and two moves.
+  // SLOW(>=2s): one issue with two questions and four proposals, a page load and two moves.
   test(`words selected in a requirement under ${tab} stay selected when a session moves another one above it @webkit`, async ({
     page,
   }) => {
@@ -189,6 +189,16 @@ for (const tab of ["spec", "verification", "decisions"] as const) {
     });
     await answerAsk(id, { expected_edited_at: null, selected: ["The log"] });
     const under = `dispatch://${key}/ask/${id}`;
+    const further = await createAsk(key, {
+      options: [{ label: "A day" }, { label: "A week" }],
+      question: "How long does the log keep it?",
+      under,
+    });
+    const between = await propose(
+      key,
+      `dispatch://${key}/ask/${further.id}`,
+      "The log keeps each write for a week."
+    );
     const read = await propose(key, under, "Each write goes to the log before the store.");
     const next = await propose(key, under, "A write that fails stays in the log.");
     const last = await propose(key, under, "The store never holds what the log does not.");
@@ -200,12 +210,12 @@ for (const tab of ["spec", "verification", "decisions"] as const) {
       view
         .locator("[data-view-requirement]")
         .evaluateAll((rows) => rows.map((row) => row.getAttribute("data-view-requirement")));
-    await expect.poll(drawn).toEqual([read, next, last]);
+    await expect.poll(drawn).toEqual([between, read, next, last]);
     await selectWords(view.locator(`[data-view-requirement="${read}"]`), "to the log");
 
     for (const [moved, after, order] of [
-      [last, under, [last, read, next]],
-      [next, `dispatch://${last}`, [last, next, read]],
+      [last, under, [last, between, read, next]],
+      [next, `dispatch://${last}`, [last, next, between, read]],
     ] as const) {
       await operate(key, { after, node: `dispatch://${moved}`, op: "move", under });
       await expect.poll(drawn, "the view draws the requirement at its new place").toEqual(order);
