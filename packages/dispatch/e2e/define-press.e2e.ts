@@ -101,7 +101,10 @@ const READ_PLACES: readonly Place[] = [
       await expect(editor).toContainText(FIRST);
       await expect(editor).toHaveAttribute("contenteditable", "false");
       await expect(inboxPane(page).locator("[data-held-foot]")).toContainText(REPLY);
-      await expect(editor.locator("[data-inbox-thread-turn]")).toHaveCount(0);
+      const turns = editor.locator("[data-inbox-thread-turn]");
+      await expect(turns, "the thread's first comment under its block").toHaveCount(1);
+      await expect(turns, "the reply stands in the foot").not.toContainText(REPLY);
+      await expect(editor.locator("[data-inbox-thread-unread]")).toHaveCount(0);
       return editor;
     },
   },
