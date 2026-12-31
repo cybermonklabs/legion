@@ -882,7 +882,10 @@ The merges carry that grant's placeholder, and the check posts carry the grant o
 `GITHUB_DISPATCH_CHECKS`, each through the airlock proxy as App 5341240. After the group's last
 merge, the bot compares the root tree of that merge's commit with the tree the staging tested, and
 logs any difference at info level; the difference stops nothing. The staging ends as landed once
-every member merged or left. Where the deployment has a full run, the main build tests the new tree.
+every member merged or left and at least one merged. Where the deployment has a full run, the main
+build tests the new tree. Its intent is written when the last member's merge is confirmed, or, where
+a member left, when the staging ends as landed: until then a release that reads no departure can
+still merge that member.
 On a failed landing, the bot posts failure on unmerged heads, including units it never attempted.
 The main failure record can use a squash GitHub made outside the landing when the journal
 shows every tested head merged and the final squash has the tested tree. The record uses that
@@ -955,8 +958,12 @@ are called again, so a refusal that belongs to a lower layer shows on that call,
 leaves with the layers above it. Where lower layers merged, GitHub stopped at the first layer that
 did not, and that layer leaves with the layers above it. The bot sets `merge-bot` back to failure
 on each such head where it posted success, and the other members merge on the default branch as
-it is then. The staging ends as landed once every member merged or left, and each departure gets
-its one comment.
+it is then. The staging ends as landed once every member merged or left and at least one merged,
+and each departure gets its one comment.
+
+Where every member left and none merged, the bot discards the staging, so the same heads can be tested
+again on the same base. Where GitHub refused one of them, the staging ends `stalled`, and the members
+wait the cooldown of a stalled staging first. Else it ends `not_ready`, and they wait for no cooldown.
 
 On a GitHub fault, a call whose answer was lost, a call GitHub answered without acting on it (a
 401, a 403, a 429, a rate limit, or a 409 on a stack call while another asynchronous merge request

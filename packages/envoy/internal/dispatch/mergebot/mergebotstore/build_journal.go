@@ -82,15 +82,15 @@ const boundMainBuildIntent = `i.kind='main_intent' and i.job='' and i.push>1 and
 
 func appendConfirmedMainIntent(ctx context.Context, tx pgx.Tx, id int64, at time.Time) error {
 	return appendMainIntent(ctx, tx, at, `from merge_bot_merges confirmed join merge_bot_stagings s on (s.repo,s.id)=(confirmed.repo,confirmed.staging)`,
-		`confirmed.id=$1`, id)
+		`confirmed.id=$1 and `+everyStagingMemberMerged, id)
 }
 
-func appendLandingMainIntent(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID) error {
+func appendFinishedMainIntent(ctx context.Context, tx pgx.Tx, repo string, staging uuid.UUID) error {
 	var at time.Time
 	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
 		return err
 	}
-	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, `(s.repo,s.id)=($1,$2)`, repo, staging)
+	return appendMainIntent(ctx, tx, at, `from merge_bot_stagings s`, openSuccessfulLanding+` and not (`+everyStagingMemberMerged+`)`, repo, staging)
 }
 
 func appendMainIntent(ctx context.Context, tx pgx.Tx, at time.Time, from, where string, args ...any) error {
@@ -99,7 +99,7 @@ func appendMainIntent(ctx context.Context, tx pgx.Tx, at time.Time, from, where 
 		`+from+`
 		cross join `+confirmedLastLayer+`
 		cross join lateral (select `+lastStagingPush+` as n) p
-		where `+where+` and p.n>0 and `+landBuildStaging+` and `+everyStagingMemberSettled,
+		where `+where+` and p.n>0 and `+landBuildStaging,
 		args...).Scan(&e.Repo, &e.Staging, &e.Push, &e.MainCommit, &e.MainBase, &e.MainTree)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

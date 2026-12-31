@@ -192,6 +192,9 @@ func (l *landing) mergeUnits(ctx context.Context, mode string, seen evaluated) e
 		readAll = false
 		mainAt, lastMerge = commit, commit
 	}
+	if lastMerge == "" {
+		return l.endWithNoMerge(ctx, merges)
+	}
 	return l.finish(ctx, lastMerge)
 }
 
@@ -1461,22 +1464,31 @@ func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
 		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
 }
 
-func (l *landing) finish(ctx context.Context, lastMerge string) error {
-	if lastMerge != "" {
-		commit, err := l.reads.Commit(ctx, l.s.Repo, lastMerge)
-		if err != nil {
+func (l *landing) endWithNoMerge(ctx context.Context, merges []MergeAction) error {
+	const reason = "every pull request of the group left the landing, and none merged"
+	if slices.ContainsFunc(merges, func(a MergeAction) bool { return a.refusedByGitHub() }) {
+		if err := l.store.PauseLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
 			return err
 		}
-		if len(commit.Parents) != 1 || commit.Parents[0] == "" {
-			return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", lastMerge))
-		}
-		if commit.Tree != l.s.Tree {
-			l.b.log().Info("dispatch: merge bot: main's tree after the group's last merge is not the tested tree",
-				"repo", l.s.Repo, "staging", l.s.ID, "commit", lastMerge, "tree", commit.Tree, "tested_tree", l.s.Tree)
-		}
+	}
+	_, err := l.store.DiscardStaging(ctx, l.s.Repo, l.s.ID, reason)
+	return err
+}
+
+func (l *landing) finish(ctx context.Context, lastMerge string) error {
+	commit, err := l.reads.Commit(ctx, l.s.Repo, lastMerge)
+	if err != nil {
+		return err
+	}
+	if len(commit.Parents) != 1 || commit.Parents[0] == "" {
+		return l.fail(ctx, fmt.Sprintf("the final merged commit %s is not a squash", lastMerge))
+	}
+	if commit.Tree != l.s.Tree {
+		l.b.log().Info("dispatch: merge bot: main's tree after the group's last merge is not the tested tree",
+			"repo", l.s.Repo, "staging", l.s.ID, "commit", lastMerge, "tree", commit.Tree, "tested_tree", l.s.Tree)
 	}
 	finished, err := l.store.FinishLanding(ctx, l.s.Repo, l.s.ID)
-	if err == nil && !finished && l.s.Tester == TesterBuild && lastMerge != "" {
+	if err == nil && !finished && l.s.Tester == TesterBuild {
 		return l.fail(ctx, fmt.Sprintf("the staging of %s could not be closed after its confirmed merge", lastMerge))
 	}
 	return err
@@ -1566,6 +1578,9 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	units := StagingUnits(members)
+	if len(units) == 0 {
+		return false, nil
+	}
 	for i, unit := range units {
 		if _, confirmed := confirmedIn(merges, unit); confirmed {
 			continue

@@ -166,6 +166,10 @@ func (a MergeAction) landingStop() string {
 	return ""
 }
 
+func (a MergeAction) refusedByGitHub() bool {
+	return a.RefusedKind == RefusedByGitHub || a.RefusedKind == RefusedStackMergeFailed
+}
+
 func (a MergeAction) of(unit []Member) bool {
 	return slices.EqualFunc(a.Layers, unit, func(l MergeLayer, m Member) bool { return l.Number == m.Number && l.Head == m.Head })
 }
