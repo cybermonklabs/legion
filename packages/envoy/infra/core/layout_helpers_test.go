@@ -222,16 +222,16 @@ const (
 )
 
 var (
-	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", "notifications.envoy.deadletter.*.*"}
-	catchupBuckets  = []string{"KV_" + native.ContextRecordsBucket, "KV_" + native.TransfersBucket, "KV_" + native.PositionsBucket, "KV_" + topology.SenderBudgetBucket}
+	catchupFamilies = []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness", "notifications.envoy.deadletter.*.*", native.SessionListPrefix + "*"}
+	catchupBuckets  = []string{"KV_" + native.ContextRecordsBucket, "KV_" + native.TransfersBucket, "KV_" + topology.SessionRecordsBucket}
 	catchupDurables = []struct{ name, stream string }{
-		{topology.CatchupRequestsDurable, topology.CatchupRequestsStream},
-		{topology.CatchupRetirementsDurable, bus.Stream},
+		{"fixture-catchup-requests", native.MailboxStream},
+		{"fixture-catchup-retirements", bus.Stream},
 	}
 )
 
 func catchupStoreStreams() []string {
-	return append([]string{native.MailboxStream, bus.Stream, topology.CatchupRequestsStream}, catchupBuckets...)
+	return append([]string{native.MailboxStream, bus.Stream}, catchupBuckets...)
 }
 
 func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
@@ -241,7 +241,7 @@ func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	for _, family := range catchupFamilies {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: family, Target: bus.Stream, Response: single})
 	}
-	in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: catchupRequestsFixture, Target: topology.CatchupRequestsStream, Response: single})
+	in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: catchupRequestsFixture, Target: native.MailboxStream, Response: single})
 	for _, stream := range catchupStoreStreams() {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
@@ -254,23 +254,16 @@ func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	for _, d := range catchupDurables {
 		consumer := d.stream + "." + d.name
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls,
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: d.name, Response: single},
-			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: d.name, Response: streamed},
-			natslayout.CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: d.name, Response: single},
+			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: d.stream, Response: single},
+			natslayout.CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: d.stream, Response: streamed},
+			natslayout.CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: d.stream, Response: single},
 		)
 	}
 	in.CatchupStreamSubjects = map[string][]string{
-		topology.CatchupRequestsStream: {catchupRequestsFixture},
-		bus.Stream:                     slices.Clone(catchupFamilies),
+		native.MailboxStream: {catchupRequestsFixture},
+		bus.Stream:           slices.Clone(catchupFamilies),
 	}
 	return in
-}
-
-func catchupStream(target string) string {
-	if i := slices.IndexFunc(catchupDurables, func(d struct{ name, stream string }) bool { return d.name == target }); i >= 0 {
-		return catchupDurables[i].stream
-	}
-	return target
 }
 
 func layoutAccount(t *testing.T, l *natslayout.Layout, name string) *natslayout.Account {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -72,7 +73,7 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Error("dispatch: load app credentials", "error", err)
 		os.Exit(1)
 	}
-	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource); err != nil {
+	if err := api.RefuseMixedGitHubCredentials(appCfg, boot.ResultsGitHubTokenSource != nil); err != nil {
 		slog.Error("dispatch: configure GitHub reads", "error", err)
 		os.Exit(1)
 	}
@@ -116,6 +117,7 @@ func prepareStartup(build buildOptions) *startupState {
 		githubRateFirstAfter: build.githubRateFirstAfter,
 		met:                  metrics.New(),
 		log:                  log,
+		stopping:             stopProgress{clock: clock.Real()},
 	}
 	state.lines.Watch(signals, state.killAfter)
 	state.cancel = func() {

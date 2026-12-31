@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // elementVersions is what the manifest says of one element: from which schema version a build
@@ -178,10 +180,9 @@ func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
 // keeps the manifest it has. A value whose encoding is the installed manifest's own installs
 // nothing either, so what the process keeps under that manifest (ServedSchema) stays current.
 //
-// What a release reads anew, the next release creates. A migration raises the store's version and
-// moves no creatable_since or issue_tree_creatable_since, since a server of the release before
-// serves those numbers and closes every open document connection where what it serves changes. A
-// build holds back by its own manifest what it may not create yet (AsServed).
+// A build holds back by its own manifest what it may not create yet (AsServed), so a migration that
+// stages an element raises the store's version alone: the rule and its reason stand in
+// docs/site/src/content/docs/dispatch/server/processes.md, "Stored documents: the block schema".
 func Install(value BlockSchema) error {
 	value = AsServed(value)
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
@@ -199,63 +200,6 @@ func Install(value BlockSchema) error {
 	}
 	compiled.succeed()
 	return nil
-}
-
-// AsServed is value, the store's block schema, as this build serves it once Install has made it the
-// installed manifest: read at this build's version where value's is higher, with this build's own
-// nodes and marks, and with each typed block, attribute, enum choice and issue-tree reference
-// created from the later of value's version and the embedded manifest's, but for the plan fields that
-// CreateHeldPlanFields opens, which are created from value's. It changes nothing of value.
-func AsServed(value BlockSchema) BlockSchema {
-	if built := embedded.schema.Version; value.Version > built {
-		value = asOfVersion(value, built)
-	}
-	value.Nodes, value.Marks = embeddedElements(value.Version)
-	value.Types = slices.Clone(value.Types)
-	for index := range value.Types {
-		typ := &value.Types[index]
-		own, declared := embedded.types[typ.Name]
-		if !declared {
-			continue
-		}
-		typ.CreatableSince = laterCreation(typ.CreatableSince, own.CreatableSince)
-		typ.Attributes = slices.Clone(typ.Attributes)
-		for index := range typ.Attributes {
-			attribute := &typ.Attributes[index]
-			if ownAttribute, declared := own.Attributes.Lookup(attribute.Name); declared && !createsHeldPlanField(typ.Name, attribute.Name) {
-				holdBackAttribute(&attribute.BlockAttributeSchema, ownAttribute)
-			}
-		}
-	}
-	return value
-}
-
-func holdBackAttribute(attr *BlockAttributeSchema, own BlockAttributeSchema) {
-	attr.CreatableSince = laterCreation(attr.CreatableSince, own.CreatableSince)
-	if attr.IssueTreeCreatableSince > 0 {
-		attr.IssueTreeCreatableSince = max(attr.IssueTreeCreatableSince, own.IssueTreeCreatableSince)
-	}
-	versions := maps.Clone(attr.ChoiceVersions)
-	for _, choice := range attr.Choices {
-		held := versions[choice]
-		created := laterCreation(held.CreatableSince, own.ChoiceVersions[choice].CreatableSince)
-		if created == held.CreatableSince {
-			continue
-		}
-		if versions == nil {
-			versions = make(map[string]BlockElementVersions, 1)
-		}
-		held.CreatableSince = created
-		versions[choice] = held
-	}
-	attr.ChoiceVersions = versions
-}
-
-func laterCreation(stored, own int) int {
-	if own > max(stored, 1) {
-		return own
-	}
-	return stored
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed
@@ -503,7 +447,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
 		if versions.CreatableSince > value.Version {
 			compiled.uncreatable[element] = true
-		} else {
+		} else if countsAsCreatable(element) {
 			compiled.creatable = max(compiled.creatable, versions.Since)
 		}
 		return nil
@@ -758,10 +702,16 @@ func AdmitDeclared(declared int, text string) error {
 		ErrSchema, ErrUnknownElement, declared, reads)
 }
 
-// SchemaCreatable returns R, the highest since among the elements this build may create: a build
-// whose SchemaVersion is R or more reads everything this build writes.
+// SchemaCreatable returns R, the highest since among the elements this build may create, but for
+// the link around a picture and its title (contracts.UncountedImageAttributes): a build whose
+// SchemaVersion is R or more reads everything else that this build writes, and one that does not
+// know those two reads the picture without them.
 func SchemaCreatable() int {
 	return active.Load().creatable
+}
+
+func countsAsCreatable(element Element) bool {
+	return element.Kind != NodeAttributeElement || element.Block != "image" || !slices.Contains(contracts.UncountedImageAttributes, element.Name)
 }
 
 func creatable(element Element) bool {
@@ -769,20 +719,10 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest), or a
-// picture's link alone (CreateImageLinksForTest).
+// one it stages while this test process creates what it stages (CreateStagedForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createsStaged() || isImageLink(element) && createsImageLinks()
+	return creatable(element) || createsStaged()
 }
-
-func isImageLink(element Element) bool {
-	return element == imageLinkElement || element == imageLinkTitleElement
-}
-
-var (
-	imageLinkElement      = Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}
-	imageLinkTitleElement = Element{Kind: NodeAttributeElement, Block: "image", Name: "linkTitle"}
-)
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
@@ -969,7 +909,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	manifest.eachElement(nodes, func(element Element) bool {
 		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
 		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) && !(isImageLink(element) && createsImageLinks()) {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -984,9 +924,6 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 			manifest.eachElement([]*Node{source}, func(element Element) bool {
 				if seen[element] {
 					present[element] = true
-				}
-				if element == imageLinkElement {
-					present[imageLinkTitleElement] = true
 				}
 				return true
 			})

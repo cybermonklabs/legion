@@ -608,7 +608,7 @@ async function seed(stack: Stack): Promise<void> {
       throw new Error(`initial GitHub repo ${repo} has ID ${seeded.id}, want ${repositoryID}`);
     }
   }
-  await asPerson("POST", "/api/v1/projects", {
+  await asPerson("POST", "/api/v2/projects", {
     key: project,
     name: "Ten heads in three repositories",
   });

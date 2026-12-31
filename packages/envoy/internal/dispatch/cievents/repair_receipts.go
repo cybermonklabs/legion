@@ -281,25 +281,25 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, copies bus.NotificationStreamState) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, copies bus.NotificationStreamState) error {
 	if s.Publisher.CopyStream() == cievidence.CopiesStream {
 		if d.copySeq <= 0 {
-			return false, nil
+			return nil
 		}
 		var lost bool
 		if err := s.Pool.QueryRow(ctx, `select exists (select from ci_loss_recovery
 			where stream_epoch=$1 and phase='ready' and $2 between first_seq and last_seq)`, d.epoch, d.copySeq).
 			Scan(&lost); err != nil {
-			return false, &receiptDatabaseError{cause: err}
+			return &receiptDatabaseError{cause: err}
 		}
 		if !lost {
-			return false, nil
+			return nil
 		}
 		if retained, err := s.copyRetained(ctx, d, copies); err != nil || retained {
 			if err != nil {
-				return false, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+				return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 			}
-			return false, nil
+			return nil
 		}
 	}
 	o := d.object
@@ -308,7 +308,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		if boundary < uint64(max(d.rawSeq, d.copySeq)) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
-		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
+		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary))
 		if claimed {
 			claimedTo = int64(boundary)
 		}
@@ -320,26 +320,26 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		}
 	}
 	if err != nil {
-		return sent, fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
+		return fmt.Errorf("%s: %w", unreadReceiptResult(0, err), err)
 	}
 	if !sent {
-		return false, nil
+		return nil
 	}
 	if answer.BoundaryEpoch != d.epoch || answer.Boundary < uint64(max(d.rawSeq, d.copySeq)) || len(answer.Answers) != 1 {
-		return sent, fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
+		return fmt.Errorf("CI receipt repair cannot prove the read's boundary or object")
 	}
 	a := answer.Answers[0]
 	if a.Status == http.StatusOK && !a.TooLarge {
 		matches, _, _ := receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, a.Body)
 		if !matches {
-			return sent, fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
+			return fmt.Errorf("unreadable: GitHub answer does not contain the receipted object")
 		}
 	}
 	_, err = s.Publisher.PublishRead(ctx, answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 	if a.Status != http.StatusOK || a.TooLarge {
-		return sent, errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
+		return errors.Join(err, fmt.Errorf("%s: GitHub object HTTP %d", unreadReceiptResult(a.Status, nil), a.Status))
 	}
-	return sent, err
+	return err
 }
 
 func (s *RepairStep) releaseReceiptClaim(ctx context.Context, d receiptDebt, claimedTo int64) error {
@@ -376,7 +376,7 @@ func unreadReceiptResult(status int, err error) string {
 	return "unreadable"
 }
 
-func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (bool, error) {
+func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
 	o := d.object
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -392,18 +392,18 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
-			and d.raw_stream = $14
-			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($15::timestamptz, coalesce($16::bigint, 0))
-			and exists (select 1 from ci_event_positions p where p.durable = $13 and p.worker = 0 and p.stream_epoch = $7)
-			and ($11 or exists (select 1 from ci_receipt_debts r join ci_loss_recovery l
+			and d.raw_stream = $12
+			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($13::timestamptz, coalesce($14::bigint, 0))
+			and exists (select 1 from ci_event_positions p where p.durable = $11 and p.worker = 0 and p.stream_epoch = $7)
+			and exists (select 1 from ci_receipt_debts r join ci_loss_recovery l
 				on l.stream_epoch = r.stream_epoch and l.phase = 'ready'
 					and ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) between l.first_seq and l.last_seq
 				where (r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid) =
-					($1, $2, $3, $4, $5, $6, $7, $10)))
+					($1, $2, $3, $4, $5, $6, $7, $10))
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = $1
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
-				and prior.raw_stream = $14
+				and prior.raw_stream = $12
 				and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id, 0))
 					is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
@@ -412,10 +412,9 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
 				($1, $2, $3, $4, $5, $6, $7)
 				and u.raw_seq = $8 and u.delivery_guid = $10 and u.claimed_through < u.raw_seq
-				and u.raw_stream = $14
-				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
-		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
-		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), d.statusCreated, d.statusID)
+				and u.raw_stream = $12)`,
+		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery,
+		copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), d.statusCreated, d.statusID)
 	if err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}

@@ -42,7 +42,7 @@ func TestEveryIssueCreatorRequiresItsAuthorizedScope(t *testing.T) {
 		t.Run(setting.name, func(t *testing.T) {
 			on := setting.on
 			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssueCreateScope: on, OutageIssueProjects: setting.granted})
-			if response := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+			if response := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 				"key": apitest.BrokerTestProject, "name": "Issue creation",
 			}); response.Code != http.StatusCreated {
 				t.Fatalf("create project: %d %s", response.Code, response.Body.String())
@@ -219,7 +219,7 @@ func TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed(t *testing.T) {
 func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssueCreateScope: true})
-	if response := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if response := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Token creation authority",
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status %d, want %d", response.Code, http.StatusCreated)
@@ -352,7 +352,7 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{IssueCreateScope: true})
-	if response := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
+	if response := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Creation authority boundaries",
 	}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status %d, want %d", response.Code, http.StatusCreated)
@@ -444,7 +444,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	rig.Broker.Says(spoofedBothToken, spoofedBothAnswer)
 
 	t.Run("controller A whoami reports project and issue-create scope alone", func(t *testing.T) {
-		response := rig.Serve(ctrlA.Presenting(t, http.MethodGet, "/api/v1/whoami", ctrlAToken1, nil))
+		response := rig.Serve(ctrlA.Presenting(t, http.MethodGet, "/api/v2/me", ctrlAToken1, nil))
 		if response.Code != http.StatusOK {
 			t.Fatalf("whoami: %d %s", response.Code, response.Body.String())
 		}
@@ -591,7 +591,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	}
 
 	t.Run("shared public-session named token gets no issue-create even if spoofed", func(t *testing.T) {
-		whoamiResp := rig.Serve(sharedPublic.Presenting(t, http.MethodGet, "/api/v1/whoami", sharedPublicToken, nil))
+		whoamiResp := rig.Serve(sharedPublic.Presenting(t, http.MethodGet, "/api/v2/me", sharedPublicToken, nil))
 		if whoamiResp.Code != http.StatusOK {
 			t.Fatalf("whoami: %d %s", whoamiResp.Code, whoamiResp.Body.String())
 		}
@@ -609,7 +609,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 	})
 
 	t.Run("legion-status and issue-create are never combined", func(t *testing.T) {
-		whoamiResp := rig.Serve(spoofedBoth.Presenting(t, http.MethodGet, "/api/v1/whoami", spoofedBothToken, nil))
+		whoamiResp := rig.Serve(spoofedBoth.Presenting(t, http.MethodGet, "/api/v2/me", spoofedBothToken, nil))
 		if whoamiResp.Code != http.StatusOK {
 			t.Fatalf("whoami: %d %s", whoamiResp.Code, whoamiResp.Body.String())
 		}

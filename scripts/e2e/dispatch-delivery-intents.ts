@@ -641,11 +641,12 @@ function stampRefusingPeer(peer: string, age: string): void {
  *  one `<name> <open> open, <idle> idle` a pool: a separate pool's connections name themselves by
  *  its application_name (store's openPoolLocked, the relay's `dispatch-relay` among them), and the
  *  shared pool's carry none, so `(no name)` counts the shared pool with any other pool that names
- *  none. The session that reads them is left out. */
+ *  none. The server's identity, which ends each name, is cut off. The session that reads them is
+ *  left out. */
 function poolCounts(): string {
   return sql(
     `select name || ' ' || open || ' open, ' || idle || ' idle' from (` +
-      `select coalesce(nullif(application_name, ''), '(no name)') as name, count(*) as open, ` +
+      `select coalesce(nullif(regexp_replace(application_name, ' ?[0-9a-f-]{36}$', ''), ''), '(no name)') as name, count(*) as open, ` +
       `count(*) filter (where state = 'idle') as idle from pg_stat_activity ` +
       `where datname = current_database() and pid <> pg_backend_pid() group by 1) pools order by name`,
     "read the server's pools"
@@ -736,7 +737,7 @@ for (const session of [sessionA, sessionB]) {
   );
 }
 await claimRole(sessionA).catch((error: unknown) => setupFailed(`the claim of ${role}`, error));
-await asPerson("POST", "/api/v1/projects", { key: "DIN", name: "Delivery intents" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: "DIN", name: "Delivery intents" }).catch(
   (error: unknown) => setupFailed("the project", error)
 );
 const issue = (await asPerson("POST", "/api/v1/issues", {

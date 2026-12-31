@@ -61,6 +61,8 @@ type GitHubCIReceipt struct {
 	CopyAccepted    bool                      `json:"copy_accepted,omitempty"`
 	StatusCreatedAt string                    `json:"status_created_at,omitempty"`
 	StatusID        uint64                    `json:"status_id,omitempty"`
+	// ReceiptSequence is set in a copy's reference alone. It is where the notification stream holds the copy's receipt.
+	ReceiptSequence uint64 `json:"receipt_sequence,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
@@ -234,12 +236,24 @@ func GithubCICopySubject(owner, repo, event, token string) string {
 	return GithubSubject(owner, repo, GithubCIKind+"."+SanitizeSubjectSegment(event)+"."+SanitizeSubjectSegment(token))
 }
 
-func GitHubCICopyReference(copy, receipt Envelope) Envelope {
+// GitHubCICopyReference is what the notification stream holds for copy: the content of receipt, which the stream holds
+// at receiptSequence, and that place. A reference with a receiptSequence of 0 names no place.
+func GitHubCICopyReference(copy, receipt Envelope, receiptSequence uint64) (Envelope, error) {
+	var named GitHubCIReceipt
+	if err := json.Unmarshal([]byte(receipt.Payload), &named); err != nil {
+		return Envelope{}, fmt.Errorf("read the receipt of a GitHub CI copy: %w", err)
+	}
+	named.ReceiptSequence = receiptSequence
+	payload, err := json.Marshal(named)
+	if err != nil {
+		return Envelope{}, err
+	}
 	receipt.Topic = copy.Topic
 	receipt.EventID = copy.EventID
 	receipt.DedupeKey = copy.DedupeKey
 	receipt.PayloadSummary = "CI copy reference"
-	return receipt
+	receipt.Payload = string(payload)
+	return receipt, nil
 }
 
 func githubCICopySubjectParts(subject string) (owner, repo, delivery string, ok bool) {
@@ -260,8 +274,8 @@ func GitHubCICopyReferenceStreamSubject(subject string) string {
 }
 
 // GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
-// reference is on subject, stored right behind that reference. subject has the repository's current
-// name, since no receipt is stored under a former one. A subject that is no copy's has none.
+// reference is on subject. subject has the repository's current name, since no receipt is stored
+// under a former one. A subject that is no copy's has none.
 func GitHubCICopyReceiptSubject(subject string) string {
 	owner, repo, _, ok := githubCICopySubjectParts(subject)
 	if !ok {
@@ -328,9 +342,10 @@ func githubIDText(id uint64) string {
 const GithubReadinessKind = "readiness"
 
 // GithubBodyKind is the kind of the subject notifications.github.<owner>.<repo>.body, on which the
-// listener publishes one copy of each delivery's envelope that carries GitHub's body
-// (GithubEnvelopes), for the readers of the whole body. Like every named-only kind, no wildcard
-// topic takes it.
+// listener publishes one copy of each pull request's, review's and push's envelope that carries
+// GitHub's body (GithubEnvelopes), for the readers of the whole body. An issue, a comment and a
+// sub-issue change carry their whole body on their own envelopes and have no copy. Like every
+// named-only kind, no wildcard topic takes it.
 const GithubBodyKind = "body"
 
 var githubKindsNamedOnly = []string{GithubCIKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
@@ -466,9 +481,10 @@ func GithubCICopyDedupeKey(delivery string) string {
 }
 
 // GithubCICopy is the copy GitHub's lane carries of one delivery of a CI event, and whether the
-// delivery has one (githubCICopyToken). Its payload is the signed body as GitHub sent it. Its
-// dedupe key distinguishes it from the normalized envelope of the same delivery.
-func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
+// delivery has one (githubCICopyToken). Its payload is body: the listener stores the fields of the
+// signed body that Dispatch reads (githubbody.ProjectCICopy), and Dispatch reads a whole body the
+// same way. Its dedupe key distinguishes it from the normalized envelope of the same delivery.
+func GithubCICopy(input GithubEnvelopeInput, body []byte) (Envelope, bool) {
 	token := githubCICopyToken(input.Event, input.Body)
 	if token == "" {
 		return Envelope{}, false
@@ -476,7 +492,7 @@ func GithubCICopy(input GithubEnvelopeInput, raw []byte) (Envelope, bool) {
 	owner, repo := githubRepo(input.Body)
 	item := githubCIEnvelope(input, GithubCICopySubject(owner, repo, input.Event, token), githubCISummary(input.Event, token, input.Body))
 	item.DedupeKey = GithubCICopyDedupeKey(input.Delivery)
-	item.Payload = string(raw)
+	item.Payload = string(body)
 	return item, true
 }
 

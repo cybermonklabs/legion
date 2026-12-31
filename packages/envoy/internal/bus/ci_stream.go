@@ -33,6 +33,7 @@ type NotificationStreamState struct {
 	Now                 time.Time
 	MaxAge              time.Duration
 	Replicas            int
+	FromLeader          bool
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -365,7 +366,7 @@ func (c *Client) ciStreamInfo(ctx context.Context, stream string, request func(c
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
-		Replicas: response.Config.Replicas,
+		Replicas: response.Config.Replicas, FromLeader: answeredByLeader(response.Cluster, response.Config.Replicas) == nil,
 	}, nil
 }
 

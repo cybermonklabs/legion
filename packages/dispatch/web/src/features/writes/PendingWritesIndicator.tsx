@@ -9,7 +9,13 @@ import {
   useRef,
 } from "react";
 
-import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import {
+  ApiError,
+  alwaysUnderKey,
+  apiErrorMessage,
+  NETWORK_ERROR_MESSAGE,
+  type WriteRequest,
+} from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -27,10 +33,11 @@ import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { useItemPress, useNotedPresses } from "../inbox/second-press";
 import { focusOnDocument } from "../shell/roving";
-import { conflictWords } from "./conflicts";
+import { conflictWords, isConflict } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
+  notConfirmedRowAnswer,
   notConfirmedRowNote,
   notSentRowNote,
   SendInterruptedError,
@@ -61,13 +68,22 @@ function checkFailure(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-function refusedLine(row: Write, refusal: Error): string {
-  if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
+function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+  const change = request !== undefined && !alwaysUnderKey(request.method);
+  const words = retryWords(row);
+  if (refusal instanceof SendInterruptedError) {
+    return notSentRowNote({ ...row, change, words }, refusal);
+  }
   const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  const conflict = conflictWords(refusal);
+  if (conflict !== undefined) {
+    return endedWithoutVerdict(refusal)
+      ? notConfirmedRowAnswer({ ...row, lastAnswer: why })
+      : `${conflict}: ${row.label}`;
+  }
   if (endedWithoutVerdict(refusal)) {
-    const words = retryWords(row);
     const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
-    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+    return notConfirmedRowNote({ ...row, change, lastAnswer, words }, refusal);
   }
   return `Not saved: ${row.label} — ${why}`;
 }
@@ -218,7 +234,6 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
 function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode {
   const press = useItemPress(`write ${row.id}`);
   const uploaded = uploadedPercent(row);
-  const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
   const checking = checkingEdit(row);
   const notHeld =
     checking !== undefined &&
@@ -237,12 +252,10 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               ? notHeld
                 ? KEPT_EDIT_WORDS.notHeldInPending
                 : checkFailure(row.refusal)
-              : conflict === undefined
-                ? refusedLine(row, row.refusal)
-                : `${conflict}: ${row.label}`}
+              : refusedLine(row, row.refusal, writes.requestOf(row.id))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
-          {conflict === undefined && !notHeld ? (
+          {!isConflict(row.refusal) && !notHeld ? (
             <Button
               onClick={() => press.press(() => writes.retry(row.id))}
               variant="secondary-compact"

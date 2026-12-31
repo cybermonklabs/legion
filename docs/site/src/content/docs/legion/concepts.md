@@ -88,8 +88,9 @@ cluster or a pane under tmux.
 A person reaches it through Dispatch.
 The daemon wakes it when something needs a judgment no tree owns:
 
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
+- a `triage` issue with no parent or a parent of another project, labelled `legion` by an agent
+  session, to admit, park or leave to you (a person's label on such an issue is queued by the
+  daemon: the issue moves to `todo` without the controller);
 - a tree its own architect escalated, or one whose architect ran out of launches.
 
 The daemon also wakes it when an admission slot frees and on a timer, every
@@ -199,7 +200,7 @@ Use space-separated Dispatch references for both.
 `attests` names task blocks in the same plan.
 `needs` can name a task block in a different issue or project, such as `dispatch://WIDGETS-43/artifact/plan-md#b-index`.
 Use `dispatch://WIDGETS-43/tasks/default/review` for the original `review` task of a documentless default plan.
-An issue reference such as `dispatch://WIDGETS-43` waits until every planned merge has reached its protected base, or until verified close when the issue has no planned merges.
+An issue reference such as `dispatch://WIDGETS-43` waits until each planned merge of that issue has an outcome and each actual change has reached its required protected base; a completed merge that changes nothing needs no protected write. If no task of that issue delivers a change, the reference waits for its verified close ([INFRA-3570 R7 and R40](dispatch://INFRA-3570/spec@v196)).
 Dispatch refuses missing references and dependencies that would form a cycle.
 `agent` identifies an agent to reuse across tasks. Omit it for a fresh agent on a new task.
 An available agent normally keeps a retry of its own task. An implementation author assigned to check that work gets an independent replacement.
@@ -218,7 +219,10 @@ An ordinary dependent of a separately merging task waits for its delivery.
 A check or a join can use the reported revision before it merges.
 Use an explicit `joiner` task to combine multiple unmerged inputs and resolve conflicts at their recorded revisions.
 
-The document writer accepts `role`, `agent`, `model` and same-document `attests`.
+By default, this release of Dispatch refuses a write that brings `role`, `agent`, `model`, `fixes_defect` or `attests` into a document that holds none of that field.
+A document that holds one keeps it, and takes it on its other tasks too.
+Where the Dispatch servers of a deployment run with `DISPATCH_CREATE_HELD_PLAN_FIELDS=on`, an agent can write all five through the API.
+A later release takes them by default.
 The `workspace` schema names `issue` for the issue's shared copy, `worktree` for a separate working copy and `pod` for a separate pod.
 Leave `workspace` and `pull_request` out of authored plans until the deployment supports writing and using them.
 
@@ -285,53 +289,47 @@ At the bound, a P0 issue waits in delivery-rank order.
 The issue takes a slot at admission. Admission and task readiness are separate.
 A task waiting for an input does not serialize the issue's independent tasks.
 
-A wait on another issue in a phase that keeps a slot is the exception: a started issue with an
-unfinished `blocked_by` dependency, or whose own first phase waits on an open child, holds no
-admission slot.
-The daemon takes its slot back and puts the issue in the waiting line within its band of Dispatch's delivery rank, among the issues whose work came back, oldest first.
-When the daemon sees the wait end, the issue can take a free slot again.
-It waits behind earlier bands and ahead of the new starts in its own band.
-The daemon sees a blocker in the same project close as a live event.
-It sees a blocker in another project close only at its periodic turn's re-read:
+A started issue keeps its admitted slot through a wait: each slot reserves capacity for one issue, including during
+waits ([INFRA-3570 R58](dispatch://INFRA-3570/spec@v196)).
+A started issue with an unfinished `blocked_by` dependency keeps the same slot, admitted at the same time, and starts
+no task that the link holds; `legion state` lists it under `admission.active` and not under `admission.blocked`.
+A task that the link holds becomes ready only when every planned merge of the issue it waits on has an outcome, either
+a delivered change or a passing result that changes nothing, and each delivered change is confirmed on its required
+protected base.
+If no task of that issue delivers a change, the task waits for a verified close of that issue.
+A cancellation or an ordinary manual close creates no delivery and no pass, so the task keeps waiting.
+The daemon sees a blocker close as a live event: in the same project from the blocker's own event, and in another
+project from the dependency notice that Dispatch sends to the waiting issue's project, for which the daemon's issue
+worker queues a read of the waiting issue.
+The daemon's periodic turn reads the blockers again too:
 the first turn comes about a minute after the daemon starts,
 then one every `controller_wake_interval_seconds`, an hour by default.
 
-A phase worker's declared wait releases the issue's slot only when every step that takes work has a standing wait.
-The issue keeps its slot while another task has work, including a step whose start is not yet claimed.
-If such work appears after the issue released its slot, the issue takes a slot again.
-That task's start does not wait for another task's declared wait to end.
-A slot that declared waits released comes back without a free one, however the wait ends.
+On the task path, a phase worker's declared wait does not give the issue's slot back, and a task's start does not wait
+for another task's declared wait to end.
+Two daemon paths do not keep the R58 rule yet and can give the slot back: outside the task path, a phase worker's
+declared wait once no step of the issue that takes work is outside a wait, or a wait on another issue; and a parent that
+an open child of its own holds in `awaiting_children`.
+The first path gives no slot back while the issue waits on a person (`awaiting_person`), or while it is an admitted
+root whose design gate has never opened.
+Outside the task path, an issue keeps its slot through a declared wait while another of its steps has work.
+When such a declared wait ends, the issue takes a slot again with no free slot needed.
 
-A `blocked_by` link holds an issue until its blocker is `done`.
-
-Three started issues keep their slot although a wait
-names them: a root in `awaiting_person`; a root at `admitted` whose design gate has never
-opened, whose architect is writing the design; and a root that arrived from another tree
-carrying the row it held there, which the line starts whatever its links say.
-Such a wait is a wait by design, in any project, when nothing in the issue's own tree moves it:
-an unfinished `blocked_by` dependency in any project, or an open child the daemon has released
-into the tree and runs.
-A wait on an open child the architect filed and has not released is not one, because releasing
-that child is the tree's own work.
-A parent whose phases started and that an open child holds is different: its phase stops, and it
-waits in `awaiting_children` with no slot and in no line until no child under it is open, as
-"The children do the work first" above says.
+Admission and task readiness read a `blocked_by` link differently: Dispatch's admission check counts a blocker as met
+once its status is `done`, however it closed.
+That check decides whether an issue that holds no slot can take a free one, and `admission.blocked` shows the blockers
+it found unmet.
+So an issue whose blocker a person closed ordinarily can take a slot while the tasks that its link holds still wait.
 
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
 An issue that holds no slot and is owed a start into a phase that requires one waits in line while the
 project stands at the cap. That includes a newly released child or an issue entering a slot-holding
 phase after an acceptance that held no slot.
-A slot stops
-nothing either way: every worker of a waiting issue stays live in the issue's pod and answers
-questions until the issue closes, and giving a slot back for a wait stops nothing either — no
-session ends, no phase moves, and no Dispatch status is written.
-The worker at work goes on, but every start of a phase worker of the issue into a phase that keeps
-a slot, its next phase's or a restart of its current one, waits until the issue holds a slot again;
-a start of `retro` or `merging` for an issue without a live binding does not wait for a slot.
-`legion state` names such an issue under `admission.waiting` and under `admission.blocked` and
-never under `admission.active`, which is how you tell it from an issue a person parked, which is
-in none of the three.
+A wait ends no session: every worker of a waiting issue stays live in the issue's pod and answers
+questions until the issue closes.
+`legion state` lists an issue that keeps its slot through a `blocked_by` wait under `admission.active`.
+An issue a person parked is in none of `admission.active`, `admission.waiting` and `admission.blocked`.
 
 Dispatch decides the order of the waiting line.
 Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority and no project orders it.
@@ -391,11 +389,11 @@ An issue gets the label in one of three ways:
 A free slot stays free until an issue gets the label one of these ways: the controller never takes
 one on its own.
 
-A child issue under a parent of its own project needs no label: it runs under its tree once the
-root is admitted. An issue under a parent of another project is the top of a tree of its own, and
-runs only with its own `legion` label, in its own project. Taking the label
-off a waiting root takes it out of line; a person or the controller taking it off a running tree
-stops the tree as a move to `backlog` does.
+A child issue needs its own `legion` label, as a root does: a child in `todo` without the label is
+not admitted, even under an admitted root, because the parent's label does not carry to it. An issue
+under a parent of another project is the top of a tree of its own, and runs in its own project.
+Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
+running tree stops the tree as a move to `backlog` does.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -610,8 +608,12 @@ With the check's name alone, GitHub returns the latest result by `completed_at`,
 On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
 the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
-The merger's own merge of the base, below, is no exception: its new head needs no new review, and
-the merger merges it once the checks the repository requires pass. Where the base's own rules
+The merger's own merge of the base, below, is no exception: while the earlier approval still
+counts and covers the pull request's changes, a clean merge needs no separate review, and the
+merger merges it once the checks the repository requires pass. For a conflict resolved by hand,
+the merger waits for the reviewer's `COMMENT` on a correct resolution, or repairs a faulty one,
+which the reviewer reports with `REQUEST_CHANGES` (in `comment` mode, in its `COMMENT`); no new
+approval is asked for. Where the base's own rules
 require an approving review and drop an approval on a push, or require an approval of the last
 push, the merger asks the reviewer for that approval and merges once it is given.
 
@@ -633,8 +635,11 @@ last pass, runs each check that has no pass it may carry or that those changes c
 why each other pass still holds with `dispatch result --carried-from`, and asks
 no other role for a result. CI supplies the other checks' results. The daemon asks it when two
 reads find the head conflicting, and asks
-no new review of the head the merge leaves: the merger merges that head
-once the checks the repository requires pass. For a pull request in the merge queue, neither that
+no new review of the head the merge leaves. The merger merges that head as its own merge of the
+base above says: once the checks the repository requires pass, after a passing review of a
+conflict it resolved by hand, and after the ordinary review where the base's rules require a new
+approval or the earlier approval does not cover the pull request's changes. For a pull request in
+the merge queue, neither that
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
 can lag behind the base: the merger first tests the head on the tip of the base with
 `git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.
@@ -948,7 +953,11 @@ A time less than 60 seconds ahead becomes 60 seconds ahead.
 A time at or after the check's own bound starts no look of its own, because the look at that bound already stands.
 Nothing else starts a look of an open check: no deploy run, no Dispatch `issue.deployed`, no Dispatch build and
 no daemon boot, and the daemon reads no deployment's production workflows at all.
-A boot can reissue the current look if its only saved task cannot reach the role that reports it.
+A boot that runs another release than the project's last boot, or a release either boot did not record,
+can reissue the current look with a new look identifier: when the open look has none, as the first look
+of a check that an upgrade made from a saved wait has, or when a queued start of the check's role or a
+task that a claim holds is for the current look of this check but names no look identifier or an old
+one, or is held by a claim of another role, and no such start or task fits the current look.
 No time ends a look:
 it ends when its agent reports it, when the agent's claim fails, when its start is held as above,
 or when the check closes,

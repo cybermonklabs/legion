@@ -46,12 +46,12 @@ type wakesRig struct {
 	legion                           legiontest.Fixture
 }
 
-func newWakesRig(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.Server, string)) *wakesRig {
+func newWakesRig(t *testing.T, trees int) *wakesRig {
 	t.Helper()
-	return newWakesRigOf(t, trees, startNATS, "all", "all")
+	return newWakesRigOf(t, trees, "all", "all")
 }
 
-func newWakesRigOf(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.Server, string), rolesOfA, rolesOfB string) *wakesRig {
+func newWakesRigOf(t *testing.T, trees int, rolesOfA, rolesOfB string) *wakesRig {
 	t.Helper()
 	database := storetest.Open(t)
 	if file := os.Getenv(eventWakesSetupEnv); file != "" {
@@ -64,7 +64,7 @@ func newWakesRigOf(t *testing.T, trees int, startNATS func(testing.TB) (*testnat
 		}
 	}
 	putDeliverySettings(t, database)
-	server, url := startNATS(t)
+	server, url := testnats.LargeFileStoreLimit.StartOnMemoryFilesystem(t)
 	provisionNATS(t, url)
 	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
 	rig.binary = stampedDispatchFixture(t)
@@ -194,7 +194,7 @@ func (r *wakesRig) make(t *testing.T, write wakesWrite) {
 // for which a trigger is left.
 func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRig(t, 1, testnats.Start)
+	rig := newWakesRig(t, 1)
 	writes := rig.writes(t)
 	ctx := testwait.Context(t)
 	conn, err := pgx.Connect(ctx, rig.databaseURL(t))
@@ -239,7 +239,7 @@ func TestNoWriteNotifiesTheEventLogInItsTransaction(t *testing.T) {
 // began. So no event is timed from a moment after its commit, which would hide a slow wake.
 func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRig(t, 1, testnats.Start)
+	rig := newWakesRig(t, 1)
 	live := rig.b.openLiveFrames(t)
 	live.subscribe(t, "events", map[string]any{"kind": "events"})
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
@@ -267,7 +267,7 @@ func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 // items' worker, which rests for a second after a pass, is at rest when one commits.
 func TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRigOf(t, 1, testnats.Start, "api,rooms", "worker")
+	rig := newWakesRigOf(t, 1, "api,rooms", "worker")
 	live := rig.a.openLiveFrames(t)
 	live.subscribe(t, "events", map[string]any{"kind": "events"})
 	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
@@ -311,6 +311,40 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 	}
 }
 
+// TestALockedSearchQueueHoldsNoEventBackFromTheOutbox locks the search queue in a session of its own, as a
+// vacuum full of it does, and commits events that queue no search item. The outbox publishes each
+// within a second of its commit.
+func TestALockedSearchQueueHoldsNoEventBackFromTheOutbox(t *testing.T) {
+	t.Parallel()
+	rig := newWakesRig(t, 1)
+	waitForEveryEventPublished(t, rig.database)
+	ctx := testwait.Context(t)
+	if err := rig.commit(ctx, func(lock pgx.Tx) error {
+		if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+			return err
+		}
+		for n := range 5 {
+			written := rig.committing(t, func() {
+				if err := rig.commit(ctx, func(tx pgx.Tx) error {
+					_, err := appendTitleEvent(ctx, tx, rig.issue, "Title "+strconv.Itoa(n))
+					return err
+				}); err != nil {
+					t.Fatalf("write event %d: %v", n, err)
+				}
+			})
+			if len(written) != 1 {
+				t.Fatalf("write %d put %d events in the log, want 1", n, len(written))
+			}
+			if took := rig.published(t, written[0].id).Sub(written[0].uncommitted.database); took > wakesWithin {
+				t.Errorf("event %d was published %v after its commit, want at most %v", n, took, wakesWithin)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("lock the search queue: %v", err)
+	}
+}
+
 // TestAHundredEventsReachEachActingReaderWithinASecond commits a hundred events, spaced so that the
 // timer of the processes' reads is met at every phase and no view changes twice in two seconds. Each
 // moves the live feed, the outbox, a delivery view and the Legion facts within a second at the 99th
@@ -318,18 +352,19 @@ func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, wri
 // view's by this test's clock, and the other two, which the readers' own records give, by the
 // database's.
 //
-// The NATS server's store is in memory, and so is Postgres's data under Bazel where /dev/shm has room
-// (docs/testing/bazel-test-services.md), since a stall of the machine's disk holds back a write and
-// with it every reader that waits for it. So a pass proves nothing about a second on a disk that
-// stalls. This run, from packages/envoy, measures that for Postgres, where DISPATCH_TEST_DATABASE_URL
-// names a server whose data is on a disk; NATS's store stays in memory there too:
+// Where /dev/shm has room, the NATS server's store is in memory in each test of this file, and so is
+// Postgres's data under Bazel (docs/testing/bazel-test-services.md), since a stall of the machine's
+// disk holds back a write and with it every reader that waits for it. So a pass proves nothing about a
+// second on a disk that stalls. This run, from packages/envoy, measures that for Postgres, where
+// DISPATCH_TEST_DATABASE_URL names a server whose data is on a disk; NATS's store stays in memory
+// there too:
 //
 //	DISPATCH_TEST_EVENT_WAKES_SETUP=testdata/event-wakes/setup.sql go test -tags eventwakes,testhooks -count=25 -timeout 30m \
 //		-run '^TestAHundredEventsReachEachActingReaderWithinASecond$' -v ./cmd/dispatch
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
 	const perView, spacing = 5, 105 * time.Millisecond
-	rig := newWakesRig(t, 20, testnats.LargeFileStoreLimit.StartOnMemoryFilesystem)
+	rig := newWakesRig(t, 20)
 	issues := rig.legion.Open
 	if len(issues) != 20 {
 		t.Fatalf("the seed holds %d open issues, want 20", len(issues))
@@ -400,7 +435,7 @@ func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 // its GitHub rate report at every full minute, whatever is written, so the stream may show that too.
 func TestARolledBackWriteGivesNoReaderWork(t *testing.T) {
 	t.Parallel()
-	rig := newWakesRig(t, 1, testnats.Start)
+	rig := newWakesRig(t, 1)
 	writes := rig.writes(t)
 	titled := rig.legion.Open[0]
 	day := time.Now().UTC().Truncate(time.Second).Add(-48 * time.Hour)
@@ -629,14 +664,19 @@ func (r *wakesRig) shipIn(t *testing.T, number int, day time.Time, issue string)
 }
 
 func appendLegionTitle(ctx context.Context, tx pgx.Tx, issue, title string) (int64, error) {
+	id, err := appendTitleEvent(ctx, tx, issue, title)
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.Exec(ctx, `update issues set title = $2 where key = $1`, issue, title)
+	return id, err
+}
+
+func appendTitleEvent(ctx context.Context, tx pgx.Tx, issue, title string) (int64, error) {
 	appended, err := events.NewBroker().Append(ctx, tx, model.Event{
 		IssueKey: &issue, Type: "issue.updated",
 		Actor:   model.Actor{Kind: "session", ID: "ses_wakes_" + issue, Origin: &model.ActorOrigin{SessionTitle: "Legion implementer · " + issue}},
 		Payload: model.IssueEventPayload{Issue: model.Issue{Key: issue, Title: title, Status: "in_progress"}},
 	})
-	if err != nil {
-		return 0, err
-	}
-	_, err = tx.Exec(ctx, `update issues set title = $2 where key = $1`, issue, title)
 	return appended.ID, err
 }

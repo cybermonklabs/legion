@@ -14,10 +14,13 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
@@ -30,6 +33,7 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 	change := asks.Recorded(asks.StateAnswered, &answer, nil)
 	change.Who, change.At, change.Event = model.Actor{Kind: "user", ID: "alice"}, answer.At, graphstore.NoEvent
 	apitest.SettleAskAsTheCatchUp(t, database, askID, change)
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, askID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", askID, err)
 	}
@@ -46,13 +50,13 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		}
 	}
 
-	const rows = "the document page's ask rows (GET /api/v1/issues/{key}/asks, askReadColumns)"
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=all", nil, "alice")
+	const rows = "the document page's ask rows (GET /api/v2/issues/{key}/asks, askReadColumns)"
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks?state=all&limit=200", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", rows, listed.Code, listed.Body.String())
 	}
 	found := false
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, listed) {
+	for _, ask := range apitest.DecodeBody[core.PageForTest[model.Ask]](t, listed).Items {
 		if ask.ID == askID {
 			found = true
 			nodes(rows, ask.State, ask.Answer)
@@ -62,8 +66,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		t.Errorf("%s list no ask %s", rows, askID)
 	}
 
-	one := testserver.ReadBlockAsk(t, handler, askID)
-	nodes("one ask (GET /api/v1/asks/{id}, askReadColumns)", one.State, one.Answer)
+	one := singleAsk(t, handler, askID)
+	nodes("one ask (GET /api/v2/asks/{id}, askReadColumns)", one.State, one.Answer)
 
 	const workflow = "the asks of the issue's workflow (GET /api/v2/issues/{key}/workflow, workflowAsksOf)"
 	snapshot := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", nil, "alice")
@@ -81,14 +85,18 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		t.Errorf("%s hold no ask %s", workflow, askID)
 	}
 
-	const questions = "the spec's open questions (GET /api/v1/issues/{key}/decisions open_questions, specOpenQuestions)"
-	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions", nil, "alice")
+	const questions = "the spec's open questions (GET /api/v2/issues/{key}/decisions?include=open_questions, openIssueAsksV2)"
+	decided := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions", nil, "alice")
 	if decided.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", questions, decided.Code, decided.Body.String())
 	}
-	for _, question := range apitest.DecodeBody[struct {
-		OpenQuestions []model.Ask `json:"open_questions"`
-	}](t, decided).OpenQuestions {
+	open := apitest.DecodeBody[struct {
+		OpenQuestions *[]model.Ask `json:"open_questions"`
+	}](t, decided).OpenQuestions
+	if open == nil {
+		t.Fatalf("%s: body=%s, want the open_questions that include names", questions, decided.Body.String())
+	}
+	for _, question := range *open {
 		if question.ID == askID {
 			t.Errorf("%s hold ask %s, %s, which its node holds answered by alice", questions, askID, question.State)
 		}
@@ -113,15 +121,15 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"the issue's open asks (GET /api/v1/issues/{key}/asks?state=open)", "open", false},
-		{"the issue's answered asks (GET /api/v1/issues/{key}/asks?state=answered)", "answered", true},
+		{"the issue's open asks (GET /api/v2/issues/{key}/asks?state=open)", "open", false},
+		{"the issue's answered asks (GET /api/v2/issues/{key}/asks?state=answered)", "answered", true},
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state="+list.state, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks?limit=200&state="+list.state, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", list.reader, response.Code, response.Body.String())
 		}
 		held := false
-		for _, ask := range apitest.DecodeBody[[]model.Ask](t, response) {
+		for _, ask := range apitest.DecodeBody[core.PageForTest[model.Ask]](t, response).Items {
 			if ask.ID == askID {
 				held = true
 				nodes(list.reader, ask.State, ask.Answer)
@@ -169,12 +177,8 @@ func TestEveryReadOfAnAnswerReadsTheAsksNodeNotItsRow(t *testing.T) {
 		}
 	}
 
-	const inbox = "the Inbox's open asks (GET /api/v1/inbox, listInbox)"
-	listed = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("%s: status=%d body=%s", inbox, listed.Code, listed.Body.String())
-	}
-	for _, ask := range apitest.DecodeBody[[]model.Ask](t, listed) {
+	const inbox = "the Inbox's open asks (GET /api/v2/me/inbox)"
+	for _, ask := range inboxAsks[model.Ask](t, handler, "alice") {
 		if ask.ID == askID {
 			t.Errorf("%s hold ask %s, %s, which its node holds answered by alice", inbox, askID, ask.State)
 		}
@@ -194,17 +198,17 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		return apitest.DecodeBody[model.Ask](t, response).ID
 	}
 	regions := []map[string]string{{"label": "eu-west-1"}, {"label": "us-east-1"}}
-	issueAsk := created("bob's ask", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	issueAsk := created("bob's ask", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which region?", "options": regions,
 	}, "bob"))
-	aliceAsk := created("alice's ask", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	aliceAsk := created("alice's ask", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which zone?", "options": regions,
 	}, "alice"))
-	sessionAsk := created("the session's ask", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+	sessionAsk := created("the session's ask", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which cache?", "actor": apitest.SessionActor(),
 	}))
 	document := testserver.CreateProjectDocument(t, handler, "NODES", "Runbook", "# Runbook\n")
-	documentAsk := created("alice's ask on the document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+	documentAsk := created("alice's ask on the document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
 		"question": "Which shelf?", "options": []map[string]string{{"label": "Top"}, {"label": "Bottom"}},
 	}, "alice"))
 	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})
@@ -216,17 +220,18 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 			ID string `json:"id"`
 		} `json:"ask"`
 	}](t, requested).Ask.ID
+	facts.LetRowsDiffer(t, database.Pool)
 	for _, answer := range []struct {
 		id, by string
 		body   map[string]any
 	}{
-		{issueAsk, "alice", map[string]any{"selected": []string{"eu-west-1"}, "text": "Closest to the users."}},
-		{aliceAsk, "bob", map[string]any{"selected": []string{"us-east-1"}}},
-		{sessionAsk, "alice", map[string]any{"text": "The page cache."}},
-		{documentAsk, "alice", map[string]any{"selected": []string{"Top"}, "text": "Within reach."}},
-		{approvalAsk, "alice", map[string]any{"selected": []string{"Request changes"}, "text": "Say which shelf."}},
+		{issueAsk, "alice", map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{"eu-west-1"}, "text": "Closest to the users."}},
+		{aliceAsk, "bob", map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{"us-east-1"}}},
+		{sessionAsk, "alice", map[string]any{"state": "answered", "expected_edited_at": nil, "text": "The page cache."}},
+		{documentAsk, "alice", map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{"Top"}, "text": "Within reach."}},
+		{approvalAsk, "alice", map[string]any{"state": "answered", "expected_edited_at": nil, "selected": []string{"Request changes"}, "text": "Say which shelf."}},
 	} {
-		if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+answer.id+"/answer", answer.body, answer.by); answered.Code != http.StatusOK {
+		if answered := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+answer.id+"/state", answer.body, answer.by); answered.Code != http.StatusOK {
 			t.Fatalf("%s's answer to ask %s: status=%d body=%s", answer.by, answer.id, answered.Code, answered.Body.String())
 		}
 		if tag, err := database.Pool.Exec(ctx, `update asks set state = 'open', answer = null where id = $1`, answer.id); err != nil || tag.RowsAffected() != 1 {
@@ -266,16 +271,12 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		t.Errorf("%s leave out alice's ask %s, which its node holds answered by bob, though its row reads open", leftOut, aliceAsk)
 	}
 
-	const project = "a project's open asks (GET /api/v1/asks/open?project=, listOpenAsks)"
-	opened := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/open?project=NODES", nil, "alice")
+	const project = "a project's open asks (GET /api/v2/asks?project=)"
+	opened := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks?project=NODES&limit=200", nil, "alice")
 	if opened.Code != http.StatusOK {
 		t.Fatalf("%s: status=%d body=%s", project, opened.Code, opened.Body.String())
 	}
-	for _, ask := range apitest.DecodeBody[struct {
-		Asks []struct {
-			ID string `json:"id"`
-		} `json:"asks"`
-	}](t, opened).Asks {
+	for _, ask := range apitest.DecodeBody[askroutes.AskListV2](t, opened).Items {
 		if slices.Contains([]string{issueAsk, aliceAsk, sessionAsk, documentAsk, approvalAsk}, ask.ID) {
 			t.Errorf("%s hold ask %s, which its node holds answered, though its row reads open", project, ask.ID)
 		}
@@ -299,15 +300,15 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		reader, state string
 		holds         bool
 	}{
-		{"a document's open asks (GET /api/v1/artifacts/{id}/asks?state=open)", "open", false},
-		{"a document's answered asks (GET /api/v1/artifacts/{id}/asks?state=answered)", "answered", true},
+		{"a document's open asks (GET /api/v2/artifacts/{id}/asks?state=open)", "open", false},
+		{"a document's answered asks (GET /api/v2/artifacts/{id}/asks?state=answered)", "answered", true},
 	} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/asks?state="+list.state, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"/asks?limit=200&state="+list.state, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: status=%d body=%s", list.reader, response.Code, response.Body.String())
 		}
 		held := false
-		for _, ask := range apitest.DecodeBody[[]model.Ask](t, response) {
+		for _, ask := range apitest.DecodeBody[core.PageForTest[model.Ask]](t, response).Items {
 			if ask.ID == documentAsk {
 				held = true
 				if ask.State != asks.StateAnswered || ask.Answer == nil || ask.Answer.User != "alice" {
@@ -335,6 +336,7 @@ func TestTheAnsweredQuestionsOfOtherProjectsAreReadOffTheirNodes(t *testing.T) {
 	offered := testserver.SeedAnsweredQuestion(t, handler, database, embedder, owner,
 		"When the backlog grows, which store do we empty first?", words, 0.9, 2)
 	apitest.ProcessAllPending(t, database, embedder)
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set state = 'open', answer = null where id = $1`, offered); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("reopen the row of ask %s alone, as the release before writes it: %v", offered, err)
 	}

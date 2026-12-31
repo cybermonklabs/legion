@@ -185,6 +185,7 @@ async function openHeader(): Promise<OpenPlace> {
     client,
     <IssueHeader
       documentArtifact={undefined}
+      documentPageVersion={undefined}
       isClosed={false}
       issue={ISSUE}
       priorityWrite={idlePriorityWrite}
@@ -1321,7 +1322,7 @@ function keepUnsentPress({ owner, path, saved }: ListPlace): void {
     made: "saved",
     presentation: "indicator",
     pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
-    request: { method: "DELETE", path, underKey: true },
+    request: { method: "DELETE", path },
     sent: false,
     state: { status: "sending" },
     subject: `subscribers:${owner.issue_key ?? owner.artifact_id}`,

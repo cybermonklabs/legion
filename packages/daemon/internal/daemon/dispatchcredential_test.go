@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -40,12 +41,18 @@ const (
 type credentialBroker struct {
 	url    string
 	trades atomic.Int64
+	server *httptest.Server
 }
 
 func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any)) *credentialBroker {
 	t.Helper()
+	return newCredentialBrokerOn(t, nil, answer)
+}
+
+func newCredentialBrokerOn(t *testing.T, listener net.Listener, answer func(n int64) (int, map[string]any)) *credentialBroker {
+	t.Helper()
 	broker := &credentialBroker{}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/oauth/token" {
 			t.Errorf("the broker was asked %s %s, want POST /v1/oauth/token", r.Method, r.URL.Path)
 		}
@@ -54,8 +61,13 @@ func newCredentialBroker(t *testing.T, answer func(n int64) (int, map[string]any
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(body)
 	}))
+	if listener != nil {
+		_ = server.Listener.Close()
+		server.Listener = listener
+	}
+	server.Start()
 	t.Cleanup(server.Close)
-	broker.url = server.URL
+	broker.url, broker.server = server.URL, server
 	return broker
 }
 
@@ -281,7 +293,7 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 			}
 			var posted []credentialRequest
 			for _, request := range dispatchServer.received() {
-				if request.method == http.MethodPost && request.target == "/api/v1/issues/OTHER-1/comments" {
+				if request.method == http.MethodPost && request.target == "/api/v2/issues/OTHER-1/comments" {
 					posted = append(posted, request)
 				}
 			}
@@ -327,7 +339,7 @@ func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
 			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
 		}
 	}
-	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/comments"} {
+	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v2/issues/EXAMPLE-1/comments"} {
 		if !sent[request] {
 			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
 		}

@@ -130,9 +130,9 @@ func TestABootWithoutALaterTasksRoleOrModelStartsTheOtherTasksAndTellsOnlyTheArc
 				t.Fatalf("the later task has no launch (launch error %v): found %t, %v", launched, found, err)
 			}
 			failed, found, err := st.ReadClaim(ctx, refused.Claim)
-			if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseLaunchRefused ||
+			if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseLaunchRefused ||
 				!strings.Contains(failed.Failure, tc.reason) || len(r.rt.CallsOf("Spawn")) != 1 {
-				t.Fatalf("the later task's launch left claim %+v (found %t, %v) after %d starts, launch error %v; want it failed before any process as launch_refused naming %q",
+				t.Fatalf("the later task's launch left claim %+v (found %t, %v) after %d starts, launch error %v; want it exhausted before any process as launch_refused naming %q",
 					failed, found, err, len(r.rt.CallsOf("Spawn")), launched, tc.reason)
 			}
 			for _, key := range []string{"test", "build", "check"} {

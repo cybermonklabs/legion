@@ -364,9 +364,14 @@ func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 // keeps no record.
 func recordCaptureIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
+	recordIssue(t, pool, "CAPTURE", key)
+}
+
+func recordIssue(t *testing.T, pool *pgxpool.Pool, project, key string) {
+	t.Helper()
 	ctx := context.Background()
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: "the root",
+		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: key, Tree: key, Project: project, Title: "the root",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M", HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing)
 		return err
