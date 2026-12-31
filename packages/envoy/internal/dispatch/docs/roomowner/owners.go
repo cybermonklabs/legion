@@ -39,11 +39,22 @@ type Claim struct {
 	standing Standing
 }
 
-// Held is the ownership of a document that a Take confirmed. A Check decides whether it is current.
+// Owner is the process named by the ownership row that Judge read, or empty for an unowned document.
+func (c Claim) Owner() string { return c.standing.Owner }
+
+// Held is the ownership of a document that a Take gained or found. A Check decides whether it is
+// current.
 type Held struct {
 	room    string
 	process string
 	fence   int64
+	take    uint64
+}
+
+type ownership struct {
+	Held
+	takes    []uint64
+	revision uint64
 }
 
 // Owners is the documents that one process owns.
@@ -51,14 +62,16 @@ type Owners struct {
 	process string
 	probe   func(context.Context, string) error
 	mu      sync.Mutex
-	held    map[string]int64
+	held    map[string]ownership
+	active  map[string]int
+	takes   uint64
 	closed  bool
 }
 
 // New returns the Owners of process, a UUID that no other run of a process has. probe asks whether
 // another process still answers, and only roombus.ErrOwnerGone says that it does not.
 func New(process string, probe func(context.Context, string) error) *Owners {
-	return &Owners{process: process, probe: probe, held: make(map[string]int64)}
+	return &Owners{process: process, probe: probe, held: make(map[string]ownership), active: make(map[string]int)}
 }
 
 // Read reads who owns room, and asks no process.
@@ -129,27 +142,31 @@ const takeStatement = `
 	select owner_fence from taken union all select owner_fence from opened
 `
 
-const (
-	overtakenGiveUpLimit = 2 * time.Second
-	lockedRowRetry       = 25 * time.Millisecond
-)
+const overtakenGiveUpLimit = 2 * time.Second
 
 // Take makes this process the owner of the document that claim names, and raises the fence unless
 // it owns the document already. ErrFenced says that the row has changed since the claim was judged,
-// that another transaction has it locked, or that ReleaseAll has begun. A take that ReleaseAll
-// overtakes is given up here, on q, since ReleaseAll cannot see it. After any other error the
-// document can be this process's, so it counts as held until a give-up settles it.
+// that another transaction has it locked, that a release is pending, or that ReleaseAll has begun.
+// A take that ReleaseAll overtakes is given up here, on q, since ReleaseAll cannot see it. After any
+// other error the document can be this process's, so it counts as held until a give-up settles it
+// or ForgetTake gets the Held that came with the error. A give-up that finds no row forgets the
+// take: a row that the take commits later names this process until a question gives it up
+// (ReleaseIf) or another process finds this one gone.
 func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
+	standing := claim.standing
 	o.mu.Lock()
-	closed := o.closed
-	o.mu.Unlock()
-	if closed {
+	if o.closed || o.active[standing.Room] < 0 {
+		o.mu.Unlock()
 		return Held{}, ErrFenced
 	}
-	standing := claim.standing
+	o.takes++
+	take := o.takes
+	o.active[standing.Room]++
+	o.mu.Unlock()
+	defer o.endRoomOperation(standing.Room)
 	if standing.Owner == o.process {
 		held := Held{room: standing.Room, process: o.process, fence: standing.Fence}
-		if !o.record(held.room, held.fence) {
+		if !o.record(held) {
 			return Held{}, ErrFenced
 		}
 		if err := o.confirm(ctx, q, held); err != nil {
@@ -157,12 +174,12 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 		}
 		return held, nil
 	}
-	held := Held{room: standing.Room, process: o.process, fence: standing.Fence + 1}
+	held := Held{room: standing.Room, process: o.process, fence: standing.Fence + 1, take: take}
 	err := q.QueryRow(ctx, takeStatement, standing.Room, standing.Owner, standing.Fence, o.process).Scan(&held.fence)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Held{}, ErrFenced
 	}
-	recorded := o.record(held.room, held.fence)
+	recorded := o.record(held)
 	if err != nil {
 		err = fmt.Errorf("take the document: %w", err)
 	}
@@ -174,28 +191,54 @@ func (o *Owners) Take(ctx context.Context, q store.Queryer, claim Claim) (Held, 
 			err = ErrFenced
 		}
 	}
+	return held, err
+}
+
+// TakeAgain takes the document of a claim that Take refused with ErrFenced, where the row shows
+// only a move of this process: it took the free document, or it gave the document up. No other
+// process can have opened the document then, but one can open it later, so the caller first makes
+// sure that this process still hears the others. After any other change it answers ErrFenced.
+func (o *Owners) TakeAgain(ctx context.Context, q store.Queryer, claim Claim) (Held, error) {
+	judged := claim.standing
+	standing, err := Read(ctx, q, judged.Room)
 	if err != nil {
 		return Held{}, err
 	}
-	return held, nil
+	took := judged.Owner != o.process && standing.Owner == o.process && standing.Fence == judged.Fence+1
+	gaveUp := judged.Owner == o.process && standing.Owner == "" && standing.Fence == judged.Fence
+	if !took && !gaveUp {
+		return Held{}, ErrFenced
+	}
+	return o.Take(ctx, q, Claim{standing})
+}
+
+// ForgetTake drops the ownership that the Take of held gained, once the transaction of that Take
+// can no longer commit. Its rollback frees the fence, which another Take can then gain, so
+// ForgetTake keeps the document as held until every recorded Take at that fence is forgotten, in
+// any order. It also spares an ownership that the row gave this process before the Take.
+func (o *Owners) ForgetTake(held Held) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	last := o.held[held.room]
+	at := slices.Index(last.takes, held.take)
+	if at < 0 {
+		return
+	}
+	last.takes = slices.Delete(last.takes, at, at+1)
+	if len(last.takes) == 0 {
+		delete(o.held, held.room)
+	} else {
+		o.held[held.room] = last
+	}
 }
 
 func giveUpOvertaken(ctx context.Context, q store.Queryer, held Held) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), overtakenGiveUpLimit)
 	defer cancel()
-	for {
-		var settled bool
-		err := q.QueryRow(ctx, releaseStatement, held.room, held.process, held.fence).Scan(&settled)
-		if err == nil && settled {
-			return nil
-		}
-		if err == nil {
-			if err = clock.Real().Sleep(ctx, lockedRowRetry); err == nil {
-				continue
-			}
-		}
+	if err := untilSettled(ctx, func() (bool, error) { return giveUp(ctx, q, held) }); err != nil {
 		return fmt.Errorf("give up document %s, taken while this process gave up every document: %w", held.room, err)
 	}
+	return nil
 }
 
 // Check refuses with ErrFenced a transaction whose held is no longer current. The row stays locked
@@ -248,7 +291,7 @@ func (o *Owners) Keep(ctx context.Context, q store.Queryer, resident []Standing,
 			continue
 		}
 		if standing.Owner == o.process {
-			o.record(standing.Room, standing.Fence)
+			o.record(Held{room: standing.Room, process: o.process, fence: standing.Fence})
 			continue
 		}
 		if _, err := o.Take(ctx, q, claim); err == nil {
@@ -270,36 +313,69 @@ const releaseStatement = `
 		update doc_room_state state set owner = null
 		from standing where state.artifact_id = standing.artifact_id and standing.ours
 	)
-	select exists (select 1 from standing) or not exists (select 1 from artifacts where id = $1)
+	select exists (select 1 from standing) or not exists (select 1 from doc_room_state where artifact_id = $1)
 `
 
+const lockedRowRetryDelay = 25 * time.Millisecond
+
+func giveUp(ctx context.Context, q store.Queryer, held Held) (settled bool, err error) {
+	err = q.QueryRow(ctx, releaseStatement, held.room, held.process, held.fence).Scan(&settled)
+	return settled, err
+}
+
+func untilSettled(ctx context.Context, attempt func() (settled bool, err error)) error {
+	for {
+		if settled, err := attempt(); err != nil || settled {
+			return err
+		}
+		if err := clock.Real().Sleep(ctx, lockedRowRetryDelay); err != nil {
+			return err
+		}
+	}
+}
+
 // Release gives up room, if this process owns it, and spares an ownership that this process took
-// after Release began. It passes over a row that another transaction has locked, answers nil then
-// too, and leaves the document to the next Keep.
+// after Release began. It passes over a row that another transaction has locked or a Take whose
+// answer is pending, answers nil then too, and leaves the document to the next Keep.
 func (o *Owners) Release(ctx context.Context, q store.Queryer, room string) error {
 	o.mu.Lock()
-	fence, owns := o.held[room]
+	held, owns := o.held[room]
 	o.mu.Unlock()
 	if !owns {
 		return nil
 	}
-	return o.ReleaseIf(ctx, q, room, fence)
+	return o.releaseHeld(ctx, q, held.Held, held.revision)
 }
 
-// ReleaseIf gives up only the ownership named by fence, if this process still holds it.
+// ReleaseIf gives up only the ownership of this process that fence names in the row, also one it has
+// no record of: a take that runs after its give-up stands until the next question. A take after a
+// rollback can reuse the fence, so ReleaseIf still counts the document as held where another take at
+// that fence was recorded meanwhile.
 func (o *Owners) ReleaseIf(ctx context.Context, q store.Queryer, room string, fence int64) error {
-	o.mu.Lock()
-	held, owns := o.held[room]
-	o.mu.Unlock()
-	if !owns || fence <= 0 || held != fence {
+	if fence <= 0 {
 		return nil
 	}
-	var settled bool
-	if err := q.QueryRow(ctx, releaseStatement, room, o.process, fence).Scan(&settled); err != nil {
-		return fmt.Errorf("give up document %s: %w", room, err)
+	o.mu.Lock()
+	revision := o.held[room].revision
+	o.mu.Unlock()
+	return o.releaseHeld(ctx, q, Held{room: room, process: o.process, fence: fence}, revision)
+}
+
+func (o *Owners) releaseHeld(ctx context.Context, q store.Queryer, held Held, revision uint64) error {
+	o.mu.Lock()
+	if o.active[held.room] != 0 || o.held[held.room].revision != revision {
+		o.mu.Unlock()
+		return nil
+	}
+	o.active[held.room] = -1
+	o.mu.Unlock()
+	defer o.endRoomOperation(held.room)
+	settled, err := giveUp(ctx, q, held)
+	if err != nil {
+		return fmt.Errorf("give up document %s: %w", held.room, err)
 	}
 	if settled {
-		o.forget(room, fence)
+		o.forgetHeld(held)
 	}
 	return nil
 }
@@ -311,56 +387,83 @@ func (o *Owners) ReleaseAll(ctx context.Context, q store.Queryer) error {
 	o.mu.Lock()
 	o.closed = true
 	o.mu.Unlock()
-	for {
+	var remaining []string
+	err := untilSettled(ctx, func() (bool, error) {
 		err := o.release(ctx, q, func(string) bool { return true })
 		o.mu.Lock()
-		remaining := slices.Sorted(maps.Keys(o.held))
+		remaining = slices.Sorted(maps.Keys(o.held))
 		o.mu.Unlock()
-		if len(remaining) == 0 {
-			return err
-		}
-		if err == nil {
-			if err = clock.Real().Sleep(ctx, lockedRowRetry); err == nil {
-				continue
-			}
-		}
+		return len(remaining) == 0, err
+	})
+	if err != nil && len(remaining) > 0 {
 		return fmt.Errorf("document ownership release unconfirmed for %s: %w", strings.Join(remaining, ", "), err)
 	}
+	return err
 }
 
 func (o *Owners) release(ctx context.Context, q store.Queryer, unused func(room string) bool) error {
 	o.mu.Lock()
-	rooms := slices.Collect(maps.Keys(o.held))
+	rooms := maps.Clone(o.held)
 	o.mu.Unlock()
 	var failures []error
-	for _, room := range rooms {
+	for room, held := range rooms {
 		if !unused(room) {
 			continue
 		}
 		if ctx.Err() != nil {
 			return errors.Join(append(failures, ctx.Err())...)
 		}
-		if err := o.Release(ctx, q, room); err != nil {
+		if err := o.releaseHeld(ctx, q, held.Held, held.revision); err != nil {
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (o *Owners) record(room string, fence int64) bool {
+func (o *Owners) record(held Held) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.closed {
+	if o.closed || o.active[held.room] < 0 {
 		return false
 	}
-	o.held[room] = max(o.held[room], fence)
+	last, owns := o.held[held.room]
+	o.takes++
+	switch {
+	case !owns || held.fence > last.fence:
+		last = ownership{Held: held}
+		if held.take != 0 {
+			last.takes = []uint64{held.take}
+		}
+	case held.fence == last.fence && held.take != 0:
+		last.takes = append(last.takes, held.take)
+	}
+	last.revision = o.takes
+	o.held[held.room] = last
 	return true
 }
 
 func (o *Owners) forget(room string, fence int64) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if held, owns := o.held[room]; owns && held <= fence {
+	if held, owns := o.held[room]; owns && held.fence <= fence {
 		delete(o.held, room)
+	}
+}
+
+func (o *Owners) forgetHeld(held Held) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.held[held.room].fence == held.fence {
+		delete(o.held, held.room)
+	}
+}
+
+func (o *Owners) endRoomOperation(room string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.active[room] > 1 {
+		o.active[room]--
+	} else {
+		delete(o.active, room)
 	}
 }

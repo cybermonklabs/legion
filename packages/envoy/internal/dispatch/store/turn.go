@@ -200,9 +200,7 @@ func (p *Pool) BeginInTurn(ctx context.Context, opening func(ctx context.Context
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
-	if watch := watchedTurns.Load(); watch != nil {
-		watch.inTurn(p.pool.Config().ConnConfig.Database)
-	}
+	watchInTurn(p)
 	request, limits := turnRequestOf(ctx), p.TurnLimits()
 	limits.Wait = request.waitWithin(limits.Wait)
 	w := &turnWriter{pool: p, queue: p.turns, limits: limits, request: request, opening: opening}

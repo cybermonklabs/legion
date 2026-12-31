@@ -659,8 +659,10 @@ func TestASweepThatCannotKeepATokensFactsDeletesNothingAndIsReported(t *testing.
 		Interval:      time.Hour,
 		Log:           slog.New(capture),
 	}
-	if _, err := m.Store.Pool.Exec(ctx, `insert into oauth_access_tokens (signature, request_id, request, expires_at)
+	if _, err := m.Store.Pool.Exec(ctx, `alter table oauth_access_tokens disable trigger user;
+		insert into oauth_access_tokens (signature, request_id, request, expires_at)
 		values ('expired', 'r', '{"session":{"extra":{"session":"one-session"}}}', now() - interval '1 second');
+		alter table oauth_access_tokens enable trigger user;
 		alter table oauth_token_facts add constraint planted check (false) not valid`); err != nil {
 		t.Fatalf("seed an expired token whose facts cannot be kept: %v", err)
 	}
@@ -677,7 +679,7 @@ func TestASweepThatCannotKeepATokensFactsDeletesNothingAndIsReported(t *testing.
 			t.Errorf("%s, the tick logged %q, want %q", step.name, lines, step.line)
 		}
 		var tokens, facts int
-		if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from oauth_access_tokens), (select count(*) from oauth_token_facts)`).Scan(&tokens, &facts); err != nil || tokens != step.tokens || facts != step.facts {
+		if err := m.Store.Pool.QueryRow(ctx, `select (select count(*) from oauth_access_tokens), (select count(*) from oauth_token_facts where kind='use')`).Scan(&tokens, &facts); err != nil || tokens != step.tokens || facts != step.facts {
 			t.Errorf("%s, the tick left %d tokens and %d facts (%v), want %d and %d", step.name, tokens, facts, err, step.tokens, step.facts)
 		}
 		if _, err := m.Store.Pool.Exec(ctx, `alter table oauth_token_facts drop constraint if exists planted`); err != nil {
