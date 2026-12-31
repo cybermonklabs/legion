@@ -196,6 +196,7 @@ type explainedStatements struct {
 
 type explainedStatement struct {
 	backend  uint32
+	millis   float64
 	text     string
 	buffers  float64
 	temp     float64
@@ -204,7 +205,7 @@ type explainedStatement struct {
 }
 
 func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.Notice) {
-	_, plan, found := strings.Cut(notice.Message, " plan:\n")
+	duration, plan, found := strings.Cut(notice.Message, " plan:\n")
 	if !strings.HasPrefix(notice.Message, "duration: ") || !found {
 		return
 	}
@@ -216,6 +217,11 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var top apitest.AnalyzedNode
+	var millis float64
+	if _, err := fmt.Sscanf(duration, "duration: %f ms", &millis); err != nil {
+		e.faults = append(e.faults, err.Error())
+		return
+	}
 	err := json.Unmarshal([]byte(plan), &explained)
 	if err == nil {
 		err = json.Unmarshal(explained.Plan, &top)
@@ -226,6 +232,7 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 	}
 	e.statements = append(e.statements, explainedStatement{
 		backend:  connection.PID(),
+		millis:   millis,
 		text:     explained.Text,
 		buffers:  top.SharedHitBlocks + top.SharedReadBlocks,
 		temp:     top.TempReadBlocks + top.TempWriteBlocks,
