@@ -85,11 +85,11 @@ func personalToken(login string, projects ...string) model.Actor {
 
 func seededCallers() []seededCaller {
 	return []seededCaller{
-		{"alice", cookie(alice), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
-		{"bob", cookie(bob), model.Viewer{Person: bob, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
-		{"carol", cookie(carol), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
-		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
-		{"dave", cookie(dave), model.Viewer{Person: dave, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
+		{"alice", cookie(alice), model.Viewer{Person: alice, AtOwnSignIn: true, Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"bob", cookie(bob), model.Viewer{Person: bob, AtOwnSignIn: true, Restricted: true, Sees: []string{"OTHER", "PRIV"}, AnyPrivate: true}},
+		{"carol", cookie(carol), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"carol's command bar run at her sign-in", commandBarRun(func(a *model.Actor) { a.ID = carol }), model.Viewer{Person: carol, AtOwnSignIn: true, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true}},
+		{"dave", cookie(dave), model.Viewer{Person: dave, AtOwnSignIn: true, Open: true, Sees: []string{"OTHER", "PUB"}, AnyPrivate: true}},
 		{"carol's token naming PRIV", personalToken(carol, "PRIV"), model.Viewer{Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"alice's token naming PRIV", personalToken(alice, "PRIV"), model.Viewer{Person: alice, Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"bob's token naming PRIV", personalToken(bob, "PRIV"), model.Viewer{Person: bob, Restricted: true, Sees: []string{"PRIV"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
@@ -507,6 +507,6 @@ func TestRoleProjectSQLReadsAsRoleProject(t *testing.T) {
 }
 
 func viewersEqual(a, b model.Viewer) bool {
-	return a.Person == b.Person && a.Session == b.Session && a.Restricted == b.Restricted &&
+	return a.Person == b.Person && a.Session == b.Session && a.AtOwnSignIn == b.AtOwnSignIn && a.Restricted == b.Restricted &&
 		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
 }
