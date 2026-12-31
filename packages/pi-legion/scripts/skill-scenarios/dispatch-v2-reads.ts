@@ -417,7 +417,8 @@ function versionRead(read: Read): Json {
     const named = `${base}/versions/${encodeURIComponent(number)}`;
     const answer = read.v1.read(`${named}${query.size === 0 ? "" : `?${query}`}`);
     if (answer === undefined) continue;
-    if (answer.status === 404 && artifact !== undefined) throw new Ended(missing);
+    if (answer.status === 404 || answer.status === 400)
+      throw new Ended(artifact === undefined ? undefined : missing);
     if (answer.status >= 300) throw new Ended(refusalAtV2(read.url.pathname, answer));
     const body = parsedAnswer(answer);
     if (isJson(body) && (artifact?.kind ?? "doc") === "doc") return body;
@@ -761,15 +762,18 @@ function threads(read: Read, template: string): Json {
 }
 
 function decisionList(read: Read, template: string): Json {
-  const { open_questions: questions, ...page } = movedRead(read, template);
-  return read.include.has("open_questions")
-    ? {
-        ...page,
-        open_questions: Array.isArray(questions)
-          ? rows(questions).map((ask) => askRow(read, ask))
-          : undefined,
-      }
-    : page;
+  const { open_questions: questions, entries, ...page } = movedRead(read, template);
+  return {
+    ...page,
+    ...(read.include.has("entries") ? { entries } : {}),
+    ...(read.include.has("open_questions")
+      ? {
+          open_questions: Array.isArray(questions)
+            ? rows(questions).map((ask) => askRow(read, ask))
+            : undefined,
+        }
+      : {}),
+  };
 }
 
 function searchResults(read: Read, template: string): Json {

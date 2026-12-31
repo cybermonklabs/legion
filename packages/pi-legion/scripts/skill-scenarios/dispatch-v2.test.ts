@@ -871,6 +871,26 @@ test("each include value the document declares names a member of the route's ans
   expect(named).toContain("/api/v2/priorities?include=fault_issues");
 });
 
+test("an issue's decisions hold the entries and the open questions only where include asks for them", async () => {
+  await using server = await standIn([
+    capturedAnswer("/api/v1/issues/DEMO-1/decisions", {
+      decisions: [],
+      document: null,
+      entries: [],
+      open_questions: [],
+    }),
+  ]);
+  const page = { items: [], total: 0, limit: 50, offset: 0, document: null };
+  const read = async (query: string) =>
+    (await server.get(`/api/v2/issues/DEMO-1/decisions${query}`)).body;
+  expect(await read("")).toEqual(page);
+  expect(await read("?include=entries,open_questions")).toEqual({
+    ...page,
+    entries: [],
+    open_questions: [],
+  });
+});
+
 test("a member that no /api/v1 answer holds is derived from the capture, or stands in and keeps the answer whole", async () => {
   const who = {
     cut: null,
@@ -974,6 +994,13 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
       },
       capturedAnswer("/api/v1/issues/DEMO-9/comments", []),
       {
+        ...capturedAnswer("/api/v1/artifacts/art-9/versions/2", {
+          code: "NOT_FOUND",
+          error: "not found",
+        }),
+        status: 404,
+      },
+      {
         ...capturedAnswer("/api/v1/comments/first", {
           code: "COMMENT_ID_INPUT",
           error: "comment id must be a UUID",
@@ -1012,6 +1039,7 @@ test("a read /api/v2 refuses is refused in its form, and one the recording lacks
     ["/api/v2/projects/DEMO/plans?from=yesterday", 400, "INVALID_QUERY", true],
     ["/api/v2/artifacts/art-1/versions/9999", 404, "VERSION_NOT_FOUND", true],
     ["/api/v2/artifacts/art-1/versions/abc", 404, "VERSION_NOT_FOUND", true],
+    ["/api/v2/artifacts/art-9/versions/2", 404, "REBUILD_NOT_CAPTURED", false],
     ["/api/v2/comments/first", 404, "COMMENT_NOT_FOUND", true],
     ["/api/v2/issues?ref=nowhere", 400, "INVALID_ISSUE_REF", true],
     ["/api/v2/issues/DEMO-9", 404, "ISSUE_NOT_FOUND", true],
