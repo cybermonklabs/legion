@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1011,6 +1012,59 @@ func TestAFreshSessionsEarlierLaunchEndsOnlyWhenTheRuntimeSaysItsProcessEnded(t 
 	}
 	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != served.BindingID {
 		t.Fatalf("the agent in the fresh session was sent %+v, want delivery %s once", prompts, served.BindingID)
+	}
+}
+
+// TestTheLaunchAfterALostSessionKeepsItsTasksBranch: an agent's session is lost and its process runs on,
+// so the next launch is bound to that process before it has a brief. The brief sends the agent to the
+// branch that the lost launch named and to that branch's own working copy, where its unpushed work is. A
+// lost launch that named no branch ran before the daemon named any, and its successor's brief says so.
+func TestTheLaunchAfterALostSessionKeepsItsTasksBranch(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/LEGION-209.first"
+	for _, tc := range []struct {
+		name          string
+		named         *string
+		brief, absent string
+	}{
+		{"the lost launch named one", new(branch), "working-copy --branch " + branch + "`", "stay on that branch instead"},
+		{"the lost launch named none", nil, "stay on that branch instead", "working-copy --branch"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", 3)
+			p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+			m := p.relaunch()
+			if err := p.importWorkflow(); err != nil {
+				t.Fatalf("import the task workflow: %v", err)
+			}
+			lost := p.launched()
+			if _, err := p.st.Pool().Exec(p.ctx, `update task_agent_launches set branch = $3 where issue = $1 and launch = $2`, lost.Issue, lost.Launch, tc.named); err != nil {
+				t.Fatal(err)
+			}
+			p.dispatch.change(func() {
+				launch := &p.dispatch.snapshot.Attempts[0].Launches[0]
+				place := *launch.Placement
+				place.PlaceKey = custodyTestIssue
+				launch.Placement = &place
+			})
+			conn := fake.NewConn()
+			p.conns.Register(p.worker, conn)
+			p.sayReady(p.worker, m)
+			m.Wait()
+			p.deliverSettled()
+			m.Wait()
+			if next := p.launched(); next.Launch != lost.Launch+1 || next.ProcessGeneration != m.Claim().Generation {
+				t.Fatalf("the launch after the lost session is %+v, want launch %d bound to generation %d", next, lost.Launch+1, m.Claim().Generation)
+			}
+			prompts := conn.Prompts()
+			if len(prompts) != 1 {
+				t.Fatalf("the agent was sent %d tasks, want one: %+v", len(prompts), prompts)
+			}
+			if brief := prompts[0].Message; !strings.Contains(brief, tc.brief) || strings.Contains(brief, tc.absent) {
+				t.Errorf("the brief after the lost session lacks %q or holds %q:\n%s", tc.brief, tc.absent, brief)
+			}
+		})
 	}
 }
 

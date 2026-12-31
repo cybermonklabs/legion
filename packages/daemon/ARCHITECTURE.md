@@ -371,6 +371,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The branch belongs to the task and stays stable across plan edits.
   The brief names it: the branch of the task's id (`internal/taskbranch`) unless the task already holds an imported branch or a pull request, and each launch records the branch its brief named, so a renamed task keeps it.
+  A launch that takes over the process of one whose session was lost is bound before it has a brief, so it takes that launch's branch.
   The producer or joiner prepares its checkout and opens or reuses the pull request when its task merges separately.
 
 - Editing a plan preserves unaffected attempts.

@@ -689,6 +689,8 @@ func (s *Store) ReserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, 
 
 // ReserveRunningTaskLaunch reserves launch for the process that its claim runs at generation. It binds the
 // two in one transaction, since a process that runs bound to no launch can be stopped as one in another place.
+// The launch keeps the branch of the one before it: a bound launch without a branch reads as one whose agent
+// chose its own (TaskLaunchBranches), and its brief comes only after the bind.
 func (s *Store) ReserveRunningTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token, generation uint64) (SavedTaskLaunch, error) {
 	if generation == 0 {
 		return SavedTaskLaunch{}, ErrTaskCustodyChanged
@@ -740,6 +742,12 @@ func (s *Store) reserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, 
 			return ErrTaskCustodyChanged
 		}
 		if generation != 0 {
+			if _, err := tx.Exec(ctx, `update task_agent_launches l set branch = before.branch from task_agent_launches before
+				where l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.branch is null
+				  and before.issue = l.issue and before.attempt = l.attempt and before.launch = l.launch - 1`,
+				launch.Issue, launch.Attempt, launch.Launch); err != nil {
+				return err
+			}
 			if err := bindTaskProcess(ctx, tx, current, generation, nil); err != nil {
 				return err
 			}
