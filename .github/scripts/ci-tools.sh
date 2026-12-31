@@ -831,6 +831,18 @@ ci_tools_registry_url() {
   printf '%s/v2/%s\n' "$base" "$path"
 }
 
+ci_tools_check_alpine_mirror() {
+  local base=$1 changed
+  python3 -I .github/scripts/alpine-tools-mirror.py check-sources --base "$base" || return $?
+  changed=$(git diff --name-only "$base" HEAD -- bazel/tools/alpine-tools.lock.json \
+    bazel/tools/alpine_tools.bzl bazel/tools/prepush_strace.bzl \
+    .github/ci-tools.yaml .github/scripts/ci-tools.sh bazel/ci_tools.bzl \
+    .github/scripts/alpine-tools-mirror.py .github/workflows/alpine-tools-mirror.yaml) || return $?
+  if [[ -n "$changed" ]]; then
+    python3 -I .github/scripts/alpine-tools-mirror.py check
+  fi
+}
+
 ci_tools_blob_url() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_blob_url takes a row, and this call gave $#"

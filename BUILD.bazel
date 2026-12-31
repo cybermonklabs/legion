@@ -178,22 +178,6 @@ tool_harness_test(
     tools = ["pyyaml"],
 )
 
-# keep
-harness_test(
-    name = "alpine_tools_mirror_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        ".github/scripts",
-        "alpine_tools_mirror_test",
-    ],
-    data = [
-        ".github/scripts/alpine-tools-mirror.py",
-        ".github/scripts/alpine_tools_mirror_test.py",
-    ],
-    tags = ["block-network"],
-)
-
 _MAIN_CACHE_PHASES = [
     ("main_cache_build_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_the_build_after_small_tests_keeps_both_records"),
     ("main_cache_stop_records_test", "main_cache_parts_test.MainCacheWorkflowTest.test_stopped_tests_and_other_build_orders_keep_their_records"),

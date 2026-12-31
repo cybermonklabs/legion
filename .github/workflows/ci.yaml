@@ -184,12 +184,12 @@ jobs:
           persist-credentials: false
 
       - name: Reserve the merge checkout directory
-        if: github.event_name == 'pull_request'
+        if: &pull-request github.event_name == 'pull_request'
         working-directory: .
         run: mkdir .worktrees
 
       - name: Check out the pull request merge commit
-        if: github.event_name == 'pull_request'
+        if: *pull-request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         env: *checkout-stall
         with:
@@ -271,7 +271,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Verify CI helper paths
-        if: github.event_name == 'pull_request'
+        if: *pull-request
         run: |
           set -euo pipefail
           git -c protocol.version=2 fetch --no-tags --filter=blob:none --refmap= origin "refs/heads/$GITHUB_BASE_REF"
@@ -326,16 +326,7 @@ jobs:
 
       - name: Verify the Alpine tools mirror
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
-        run: |
-          set -euo pipefail
-          python3 -I .github/scripts/alpine-tools-mirror.py check-sources --base "$LEGION_BASE_SHA"
-          changed=$(git diff --name-only "$LEGION_BASE_SHA" HEAD -- bazel/tools/alpine-tools.lock.json \
-            bazel/tools/alpine_tools.bzl bazel/tools/prepush_strace.bzl \
-            .github/ci-tools.yaml .github/scripts/ci-tools.sh bazel/ci_tools.bzl \
-            .github/scripts/alpine-tools-mirror.py .github/workflows/alpine-tools-mirror.yaml)
-          if [[ -n "$changed" ]]; then
-            python3 -I .github/scripts/alpine-tools-mirror.py check
-          fi
+        run: source .github/scripts/ci-tools.sh && ci_tools_check_alpine_mirror "$LEGION_BASE_SHA"
 
       - uses: ./.github/actions/setup-bazel
         with:
@@ -345,7 +336,7 @@ jobs:
           restore-repository-cache: 'false'
 
       - name: Use the pull request build toolchain
-        if: github.event_name == 'pull_request'
+        if: *pull-request
         run: |
           set -euo pipefail
           # Read the proposed pins as data with the target's loader. For a Bazel upgrade, verify
@@ -771,7 +762,7 @@ jobs:
           fi
 
       - name: Install the proposed Go release for the build
-        if: >-
+        if: &proposed-go >-
           github.event_name == 'pull_request'
           && env.LEGION_BUILD_GO_VERSION != ''
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -780,9 +771,7 @@ jobs:
           cache: false
 
       - name: Export the Go release used by the build
-        if: >-
-          github.event_name == 'pull_request'
-          && env.LEGION_BUILD_GO_VERSION != ''
+        if: *proposed-go
         run: |
           set -euo pipefail
           unset GOROOT
@@ -980,7 +969,7 @@ jobs:
       - wait: inventory-beside-build
 
       - name: Release report disk reserve
-        if: always() && steps.package-check.outcome != 'failure'
+        if: &report always() && steps.package-check.outcome != 'failure'
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
@@ -1006,7 +995,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/bazel/tools/test-docker.sh" stop
 
       - name: Collect test reports
-        if: always() && steps.package-check.outcome != 'failure'
+        if: *report
         timeout-minutes: 4
         run: |
           set -euo pipefail
@@ -1109,7 +1098,7 @@ jobs:
           PY
 
       - name: Check for slow test cases
-        if: always() && steps.package-check.outcome != 'failure'
+        if: *report
         timeout-minutes: 2
         run: |
           set -euo pipefail
@@ -1143,7 +1132,7 @@ jobs:
             --exceptions bazel/slow-tests.tsv "$RUNNER_TEMP/bazel-bep/test-reports" "$RUNNER_TEMP/bazel-bep/failed-tests"
 
       - name: Check for runner out-of-memory kills
-        if: always() && steps.package-check.outcome != 'failure'
+        if: *report
         run: |
           set -euo pipefail
           [[ -s "$RUNNER_TEMP/oom-kills-before" ]] || exit 0
@@ -1156,7 +1145,7 @@ jobs:
           fi
 
       - name: Record failed targets and how Bazel ended
-        if: always() && steps.package-check.outcome != 'failure'
+        if: *report
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -1169,7 +1158,7 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && steps.package-check.outcome != 'failure'
+        if: *report
         with:
           name: bazel-bep${{ env.LEGION_REPORT_SUFFIX }}
           path: ${{ runner.temp }}/bazel-bep/
