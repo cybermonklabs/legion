@@ -381,21 +381,26 @@ func TestAFixtureInAFailedTestsDiffIsNoRefusal(t *testing.T) {
 	}
 }
 
-// A diff's "+" or "-" after a test runner's process prefix ("[0] ", "[12] ") quotes a line, as it
-// does at the start of a line. The same line with no diff mark is the process's own output, and a
-// refusal there counts. Each line names a real installation, so only the quoted-line rule can take
-// it away. Mutants: the prefix not read before a diff's mark (the quoted rows count; fails); the
-// prefix read as a quote with no diff mark after it (the plain rows count nothing; fails).
-func TestADiffMarkAfterAProcessPrefixQuotesTheLine(t *testing.T) {
+// A diff's "+" or "-" after a test runner's process prefix ("[0] ", "[12] ") quotes a line that
+// names no real installation (an ID of 1,000,000 or more), as a diff's mark does at the start of a
+// line. A line that names a real installation is read as any other line, as the reader before the
+// rule read it: main (c2e19d5f) read only a "+" or "-" at the line's start as a quote, so it counted
+// each such row a primary refusal of installation:170684165, from the limit's words and the
+// "installation ID 170684165" they name. The same line with no diff mark is the process's own
+// output, and a refusal there counts. Mutants: the prefix not read before a diff's mark (the quoted
+// "Too Many Requests" row counts; fails); the prefix read as a quote with no diff mark after it (the
+// plain rows count nothing; fails); the quote read on a line that names a real installation (the
+// "[0] +", "[0] -" and "[12] -" rows count nothing; fails).
+func TestADiffMarkAfterAProcessPrefixQuotesALineThatNamesNoRealInstallation(t *testing.T) {
 	const fixture = "'refs/tags/linux-grade-code/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']] : " +
 		"git --literal-pathspecs ls-tree: exit 128: remote: API rate limit exceeded for installation ID 170684165."
 	const gh = "gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"
 	for _, c := range []struct {
 		line, want string
 	}{
-		{"[0] +   " + fixture, ""},
-		{"[0] -   " + fixture, ""},
-		{"[12] -" + gh, ""},
+		{"[0] +   " + fixture, "primary installation:170684165"},
+		{"[0] -   " + fixture, "primary installation:170684165"},
+		{"[12] -" + gh, "primary installation:170684165"},
 		{"[1] + gh: Too Many Requests (HTTP 429)", ""},
 		{"[0]    " + fixture, "primary installation:170684165"},
 		{"[12] " + gh, "primary installation:170684165"},
@@ -421,15 +426,19 @@ func TestADiffMarkAfterAProcessPrefixQuotesTheLine(t *testing.T) {
 // before it; the same line naming a real installation is a refusal. The ID counts in each form a
 // line names an installation, in any case: GitHub's "installation ID 7", installation_id=7, JSON's
 // "installation_id": 7, installation:7, INSTALLATION-ID: 7. A line that names a real installation
-// too is read as any other line, wherever it names the test's ("installation 2 of 3"). A user ID is
-// no installation, and a small one counts. The bound is 1,000,000: 999999 is a test's, 1000000 a
-// real installation's. Mutants: no test-value rule (the small IDs count; fails); a bound above
-// 1,000,000 (the 1000000 row counts nothing; fails); a bound below it (the 999999 row counts;
-// fails); the rule read on a user ID (user:12345 counts nothing; fails); GitHub's form alone (the
-// installation_id=7, "installation_id": 7, installation:7 rows count; fails); any test's ID makes
-// the line a test's, or the line's first ID alone (the rows that name 7 or 2 before 170684165
-// count nothing; fails); the line's last ID alone (the row that names 2 after 170684165 counts
-// nothing; fails); case read (the INSTALLATION-ID row counts; fails).
+// too is read as any other line, wherever it names the test's. "installation 2 of 3" counts
+// installations and names none: main (c2e19d5f) counted "installation 2 of 3: gh: Too Many Requests
+// (HTTP 429)" an unclassified refusal of no named credential (gh's 429 and its words), and so does
+// this reader. A user ID is no installation, and a small one counts. The bound is 1,000,000: 999999
+// is a test's, 1000000 a real installation's. Mutants: no test-value rule (the small IDs count;
+// fails); a bound above 1,000,000 (the 1000000 row counts nothing; fails); a bound below it (the
+// 999999 row counts; fails); the rule read on a user ID (user:12345 counts nothing; fails); GitHub's
+// form alone (the installation_id=7, "installation_id": 7, installation:7 rows count; fails); any
+// test's ID makes the line a test's, or the line's first ID alone (the row that names 7 before
+// 170684165 counts nothing; fails); the line's last ID alone (the row that names 7 after 170684165
+// counts nothing; fails); "installation N of M" read as an installation ID (the "installation 2 of
+// 3" row that names no other installation counts nothing; fails); case read (the INSTALLATION-ID
+// row counts; fails).
 func TestAnInstallationIDBelowAMillionIsATestsValue(t *testing.T) {
 	for _, c := range []struct {
 		lines, want []string
@@ -453,6 +462,8 @@ func TestAnInstallationIDBelowAMillionIsATestsValue(t *testing.T) {
 		{[]string{"installation_id=7 gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"}, []string{"primary installation:170684165"}},
 		{[]string{"installation 2 of 3: gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"}, []string{"primary installation:170684165"}},
 		{[]string{"gh: API rate limit exceeded for installation ID 170684165. (HTTP 403) installation 2 of 3"}, []string{"primary installation:170684165"}},
+		{[]string{"gh: API rate limit exceeded for installation ID 170684165. (HTTP 403) installation_id=7"}, []string{"primary installation:170684165"}},
+		{[]string{"installation 2 of 3: gh: Too Many Requests (HTTP 429)"}, []string{"unclassified unknown"}},
 	} {
 		lines := slices.Concat(runStep("bash .github/scripts/publish.sh"), stamped("03:00:01", c.lines...),
 			[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})
@@ -462,14 +473,22 @@ func TestAnInstallationIDBelowAMillionIsATestsValue(t *testing.T) {
 	}
 }
 
-// A JSON body whose message names a test's installation is a test's fixture as a whole: the line
-// that names the installation takes away the body's other lines, those before it whose evidence
-// waits for it (gh's indented "type": "RATE_LIMITED" member) and those after it (a REST body's
-// "status": "403" member). The same bodies naming a real installation are its refusals, and a real
-// body after a test's counts. Mutants: the body's waiting block kept (the GraphQL body of a test's
-// installation reads one unclassified record; fails); the body's later lines read (the REST body
-// of a test's installation reads one; fails); every later body taken away (the real body after a
-// test's counts nothing; fails).
+// A JSON body that names a test's installation on any of its lines and a real installation on none
+// is a test's fixture as a whole: none of its lines holds a print, neither those before the line
+// that names the test's installation whose evidence waits for a print (gh's indented "type":
+// "RATE_LIMITED" member) nor those after it (a REST body's "status": "403" member). A body that
+// names a real installation on any line is read as any other, wherever the test's ID stands in it:
+// main (c2e19d5f) counted a body with "installation_id": 7 before a message that names installation
+// ID 170684165 a primary refusal of installation:170684165 (the limit's words, with the body's
+// "status": "403" member or the curl -i status line before it), and so does this reader. The same
+// bodies naming a real installation are its refusals, a real body after a test's counts, and so
+// does a refusal printed right after a test's body. Mutants: the body's waiting block kept (the
+// GraphQL body of a test's installation reads one unclassified record; fails); the body's later
+// lines read (the REST body of a test's installation reads one; fails); every later body taken away
+// (the real body after a test's counts nothing; fails); the body judged at the line that names the
+// test's installation, not across the body (the two bodies that name 7 before 170684165 read no
+// record or an unclassified one; fails); a body judged only at the log's end (the gh line after a
+// test's body takes the body's waiting "status" member and is taken away with it; fails).
 func TestATestsInstallationTakesAwayItsJSONBody(t *testing.T) {
 	graphQL := func(id string) []string {
 		return []string{"{", `  "errors": [`, "    {", `      "type": "RATE_LIMITED",`,
@@ -489,6 +508,15 @@ func TestATestsInstallationTakesAwayItsJSONBody(t *testing.T) {
 		{"GraphQL body of a real installation", graphQL("170684165"), []string{"primary installation:170684165"}},
 		{"REST body of a real installation", rest("170684165"), []string{"primary installation:170684165"}},
 		{"a real body after a test's", slices.Concat(rest("7"), graphQL("170684165")), []string{"primary installation:170684165"}},
+		{"a body that names a test's installation before a real one", []string{"{", `  "installation_id": 7,`,
+			`  "message": "API rate limit exceeded for installation ID 170684165.",`, `  "status": "403"`, "}"},
+			[]string{"primary installation:170684165"}},
+		{"a curl -i body that names a test's installation before a real one", []string{"HTTP/2 403", "{", `  "installation_id": 7,`,
+			`  "message": "API rate limit exceeded for installation ID 170684165."`, "}"},
+			[]string{"primary installation:170684165"}},
+		{"a refusal printed right after a test's body", slices.Concat(rest("7"),
+			[]string{"gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"}),
+			[]string{"primary installation:170684165"}},
 	} {
 		got := scanLines(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01", c.lines...))...)
 		if !slices.Equal(got, c.want) {
@@ -511,33 +539,43 @@ var unittestLines = []string{
 // failure, unexpected success) and the head of a failure "FAIL: NAME (DOTTED.PATH) [LABEL]" or
 // "ERROR: ...", each with or without a label, a process prefix ("[1] ") and an indent. A skip's
 // REASON is Python's repr of it ("skipped {reason!r}"): in single quotes, in double quotes where
-// the reason holds a single quote, and with a backslash before a quote where it holds both. A label
-// or a skip's reason that names a real installation is a test's words too. Mutant: no unittest rule
-// (each line counts; fails); a skip's reason read in single quotes alone (the two repr rows count;
-// fails).
-func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
+// the reason holds a single quote, and with a backslash before a quote where it holds both. A line
+// whose label or skip's reason names a real installation (an ID of 1,000,000 or more) is read as any
+// other line, as main (c2e19d5f), which had no unittest rule, read it: a primary refusal of
+// installation:170684165, from the limit's words and the installation they name. Mutants: no
+// unittest rule (each line counts; fails); a skip's reason read in single quotes alone (the two
+// repr rows count; fails); the rule read on a line that names a real installation (the three rows
+// that name 170684165 count nothing; fails).
+func TestAUnittestReportLineIsNoRefusalUnlessItNamesARealInstallation(t *testing.T) {
 	if got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), unittestLines,
 		[]string{"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1."})...); len(got) != 0 {
 		t.Errorf("lines 1212 and 1870 of job 163520312835: Scan = %q, want none", got)
 	}
 	const test = "test_reads_gh (test_release_tags.RefusalMarkTest.test_reads_gh)"
-	for _, line := range []string{
-		test + " [gh: Too Many Requests (HTTP 429)] ... ok",
-		"  " + test + " [gh: Too Many Requests (HTTP 429)] ... ERROR",
-		"[12] test_reads_gh (test_release_tags.RefusalMarkTest) ... skipped 'gh: Too Many Requests (HTTP 429) is printed on the other path'",
-		test + ` ... skipped "gh's Too Many Requests (HTTP 429) is printed on the other path"`,
-		test + ` ... skipped 'gh\'s "Too Many Requests" (HTTP 429) is printed on the other path'`,
-		"[0] " + test + " [an ERR packet: API rate limit exceeded for installation ID 170684165.] ... expected failure",
-		test + " [Too Many Requests] ... unexpected success",
-		"ERROR: " + test + " [gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)]",
-		"[3]   FAIL: " + test + " [Too Many Requests on ssh's stderr]",
+	for _, c := range []struct {
+		line, want string
+	}{
+		{test + " [gh: Too Many Requests (HTTP 429)] ... ok", ""},
+		{"  " + test + " [gh: Too Many Requests (HTTP 429)] ... ERROR", ""},
+		{"[12] test_reads_gh (test_release_tags.RefusalMarkTest) ... skipped 'gh: Too Many Requests (HTTP 429) is printed on the other path'", ""},
+		{test + ` ... skipped "gh's Too Many Requests (HTTP 429) is printed on the other path"`, ""},
+		{test + ` ... skipped 'gh\'s "Too Many Requests" (HTTP 429) is printed on the other path'`, ""},
+		{test + " [Too Many Requests] ... unexpected success", ""},
+		{"[3]   FAIL: " + test + " [Too Many Requests on ssh's stderr]", ""},
+		{"[0] " + test + " [an ERR packet: API rate limit exceeded for installation ID 170684165.] ... expected failure", "primary installation:170684165"},
+		{"ERROR: " + test + " [gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)]", "primary installation:170684165"},
+		{test + " ... skipped 'gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)'", "primary installation:170684165"},
 	} {
 		lines := slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), []string{
-			"2026-12-30T19:48:24.0000000Z " + line,
+			"2026-12-30T19:48:24.0000000Z " + c.line,
 			"2026-12-30T19:48:25.0000000Z ##[error]Process completed with exit code 1.",
 		})
-		if got := scanLines(t, lines...); len(got) != 0 {
-			t.Errorf("%q: Scan = %q, want none", line, got)
+		var want []string
+		if c.want != "" {
+			want = []string{c.want}
+		}
+		if got := scanLines(t, lines...); !slices.Equal(got, want) {
+			t.Errorf("%q: Scan = %q, want %q", c.line, got, want)
 		}
 	}
 }

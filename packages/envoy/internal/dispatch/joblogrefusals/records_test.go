@@ -240,10 +240,13 @@ func refusalCases(t *testing.T) []refusalCase {
 
 // Each row of the case file scans, as the only refusal-like line of a failed job's step, to the
 // record its log_class names, or to none. The order of the one rule: one of GitHub's six documented
-// messages that are no rate limit's, as the answer's own message, decides no refusal of a 403
-// whatever else the line holds (a 429 stays a refusal); a status other than 403 or 429 decides none;
-// remaining 0 decides primary and Retry-After secondary where the log shows them; then the words; a
-// 403, a 429, "Too Many Requests" or RATE_LIMITED that names no limit is unclassified, never clean.
+// messages that are no rate limit's, as the answer's own message, decides no refusal of a 403 (or of
+// an answer whose status the log does not show) unless the answer names a limit: a limit's words or
+// RATE_LIMITED anywhere in it, or, on a 403, "Too Many Requests" in the message of an entry of its
+// errors; "Too Many Requests" in GraphQL data, or with no status shown, names none (a 429 stays a
+// refusal); a status other than 403 or 429 decides none; remaining 0 decides primary and
+// Retry-After secondary where the log shows them; then the words; a 403, a 429, "Too Many Requests"
+// or RATE_LIMITED that names no limit is unclassified, never clean.
 // The answer's own message is a REST body's top-level "message", gh's words for a 403 or a 429, or
 // the line; never an entry of a GraphQL answer's errors (a JSON errors array, gh api's lines of
 // them, gh's "GraphQL: " line), nor GraphQL data, nor a member below a JSON body's top level, of
@@ -268,7 +271,11 @@ func refusalCases(t *testing.T) []refusalCase {
 // too: the 429 rows scan to no record; fails); m-REPRINT (a refusal a script prints twice in its
 // step read as two: one_refusal_printed_twice_in_its_step scans to two records; fails); m-RETRYDATE
 // (a Retry-After read only as seconds: retry_after_date_in_the_log, an HTTP date, scans
-// unclassified; fails).
+// unclassified; fails); m-TOOMANY (a 403's errors that say "Too Many Requests" read as no limit:
+// permission_message_with_too_many_requests_in_its_errors scans to no record; fails); m-TOOMANYANY
+// ("Too Many Requests" anywhere in the answer, whatever its status, read as a limit:
+// permission_message_with_too_many_requests_in_its_data and
+// permission_message_with_too_many_requests_in_its_errors_and_no_status scan unclassified; fails).
 func TestEachCaseFileRowScansToItsClass(t *testing.T) {
 	for _, c := range refusalCases(t) {
 		t.Run(c.name, func(t *testing.T) {
