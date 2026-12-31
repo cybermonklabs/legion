@@ -3525,11 +3525,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		if record.OutOfWorkflow(member.Status) || (member.Key != root.Key && member.StoppedBy != "") {
 			return nil
 		}
-		if member.Key != root.Key {
-			if err := a.engine.RetryFailedChildArchitectOf(ctx, tx, member); err != nil {
-				return fmt.Errorf("retry the failed architect of %s as its tree runs again: %w", member.Key, err)
-			}
-		}
 		if !carried && member.Phase != phase.Admitted && a.usesLegacyChildWaits(ctx, member) {
 			if _, err := a.engine.StopPromotedWorker(ctx, tx, member, owed[member.Key]); err != nil {
 				return err
