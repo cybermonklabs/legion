@@ -20,6 +20,7 @@ import (
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -533,7 +534,7 @@ func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []strin
 		apiMoveIssues.PriorityReadAnswerFillForTest(answer, &body, at)
 	}
 	response := httptest.NewRecorder()
-	core.WriteJSON(response, http.StatusOK, body)
+	routing.WriteJSON(response, http.StatusOK, body)
 	return response.Body.Bytes()
 }
 

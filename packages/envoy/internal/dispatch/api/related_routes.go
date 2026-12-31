@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var relatedSourceKinds = map[string]bool{"issue": true, "ask": true, "decision_block": true}
@@ -54,5 +55,5 @@ func (s *server) getRelatedChecks(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, report)
+	routing.WriteJSON(w, http.StatusOK, report)
 }

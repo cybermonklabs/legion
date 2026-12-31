@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -80,7 +81,7 @@ func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, pa
 		}
 		reader.Resolve()
 	}
-	WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, page)
 }
 
 const issueListViewerArgument = 18
@@ -120,7 +121,7 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	for index, item := range items {
 		keys[index] = item.Key
 	}
-	read, err := issuesFirstStepRecords(ctx, tx, keys, MaxListLimitForAPI, SeenProjects(ctx, nil))
+	read, err := issuesFirstStepRecords(ctx, tx, keys, routing.MaxListLimit, SeenProjects(ctx, nil))
 	if err != nil {
 		return fmt.Errorf("read the steps of the listed issues: %w", err)
 	}
@@ -225,7 +226,7 @@ const (
 
 var v2Orders = []v2Order{v2OrderStatus, v2OrderStatusReversed, v2OrderRank, v2OrderRankReversed}
 
-func v2OrderOf(sort QuerySort) v2Order {
+func v2OrderOf(sort routing.QuerySort) v2Order {
 	switch {
 	case sort.Field == issuelist.SortRank && sort.Descending:
 		return v2OrderRankReversed

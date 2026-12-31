@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -80,7 +81,7 @@ func sweepHeld(pattern string, ids []string) []string {
 }
 
 func writesAProject(route core.ApiRouteForTest) bool {
-	return route.Method != http.MethodGet && (route.Scope == core.ScopeProjectForTest || route.Scope == core.ScopeProjectInBodyForAPI)
+	return route.Method != http.MethodGet && (route.Scope == routing.ScopeProject || route.Scope == routing.ScopeProjectInBody)
 }
 
 func projectWriteRoutes() []core.ApiRouteForTest {
@@ -214,11 +215,11 @@ func sweepVisits(t *testing.T) (*apptest.Visits, map[string]string) {
 // A route that admits the project's own daemon alone refuses another project's credential even
 // where the project is public, and states no OwnProjectOnly.
 func servesItsOwnProjectAlone(route core.ApiRouteForTest) bool {
-	return route.OwnProjectOnly || route.Caller.Kind == core.CallerProjectDaemonForTest
+	return route.OwnProjectOnly || route.Caller.Kind == routing.CallerProjectDaemon
 }
 
 func sweepTokens(rig *testserver.PrivateProjectRig, route core.ApiRouteForTest) (outside, naming string) {
-	if route.Caller.Kind != core.CallerNoticeDaemonForTest {
+	if route.Caller.Kind != routing.CallerNoticeDaemon {
 		return apitest.ScopedToken, apitest.NamingToken
 	}
 	outside, naming = "a-daemon-token-naming-its-own-project", "a-daemon-token-naming-the-private-project"

@@ -20,9 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -397,8 +397,8 @@ func TestAClosingPatchSettlesBrowserEditsBeforeRefusingAnInvalidParent(t *testin
 		"status": "done", "parent": issue.Key, "expected_sequence": sequence,
 	}, "alice")
 	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, "ISSUE_CHANGED")
-	if got := answer.Header().Get("Content-Type"); got != apirefusal.ProblemContentType {
-		t.Errorf("close refusal Content-Type = %q, want %s", got, apirefusal.ProblemContentType)
+	if got := answer.Header().Get("Content-Type"); got != refusalform.ProblemContentType {
+		t.Errorf("close refusal Content-Type = %q, want %s", got, refusalform.ProblemContentType)
 	}
 	apitest.CloseCheckStatus(t, database, issue.Key, "triage", false)
 	if got := apitest.ReadIssueDetail(t, handler, issue.Key).LastSeq; got <= sequence {

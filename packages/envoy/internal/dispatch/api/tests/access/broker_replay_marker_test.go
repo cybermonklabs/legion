@@ -12,20 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
-		form   core.RefusalForm
+		form   routing.RefusalForm
 		broker bool
 		marked bool
 	}{
-		{"plain-v2", core.RefusalPlain, false, false},
-		{"problem-v2", core.RefusalProblem, false, true},
-		{"plain-broker-v2", core.RefusalPlain, true, true},
+		{"plain-v2", routing.RefusalPlain, false, false},
+		{"problem-v2", routing.RefusalProblem, false, true},
+		{"plain-broker-v2", routing.RefusalPlain, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -62,10 +63,10 @@ func TestOwnRefusalMarksOnlyProblemFormAndBrokerRoutes(t *testing.T) {
 			if _, disclosed := repeat.Header()[api.StoredOwnRefusalForTest]; disclosed {
 				t.Error("the private marker reached the replay's response headers")
 			}
-			if row.form == core.RefusalPlain && !row.broker {
-				route.RefusalForm = core.RefusalProblem
+			if row.form == routing.RefusalPlain && !row.broker {
+				route.RefusalForm = routing.RefusalProblem
 				converted := apitest.KeyedRequest(t, mux, http.MethodPost, pattern, map[string]any{}, "alice", row.name)
-				if converted.Code != first.Code || converted.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+				if converted.Code != first.Code || converted.Header().Get("Content-Type") != refusalform.ProblemContentType {
 					t.Fatalf("a later problem-form route replayed %d %s %s, want the earlier refusal converted to a problem", converted.Code, converted.Header().Get("Content-Type"), converted.Body)
 				}
 			}
@@ -81,7 +82,7 @@ func TestV1BrokerReplayFollowsItsMountedV2Successor(t *testing.T) {
 	modern := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{
 		RouteRow: core.RouteRowForTest{
 			Method: http.MethodPost, Pattern: "/api/v2/new-broker-entry",
-			Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Refusals: []apicode.Refusal{core.BrokerUnconfiguredRefusalForTest},
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Refusals: []apicode.Refusal{core.BrokerUnconfiguredRefusalForTest},
 		},
 		Version: core.ApiV2ForTest,
 	})

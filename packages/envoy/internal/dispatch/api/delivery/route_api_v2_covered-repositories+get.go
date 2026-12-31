@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: core.CallerRule{Kind: core.CallerServiceAloneForAPI},
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/covered-repositories", Caller: routing.Caller{Kind: routing.CallerServiceAlone},
+		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The repositories whose CI evidence Envoy's intake keeps: every repository of a stored pull " +
 			"request head, open, merged or closed, and every project's default repository, each owner/name in lower " +
@@ -26,10 +27,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"credential, or one whose credential does not verify, is answered as every route answers it " +
 			"(401 NO_IDENTITY for none).",
 		Handler:  (&Server{Server: s}).listCoveredRepositories,
-		Resource: "covered-repositories", Kind: core.KindCollectionForAPI,
+		Resource: "covered-repositories", Kind: routing.KindCollection,
 		Query:       coveredRepositoriesQuery{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[coveredRepository]{}},
 		Refusals:    core.ListRefusals(core.ServiceCallerRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

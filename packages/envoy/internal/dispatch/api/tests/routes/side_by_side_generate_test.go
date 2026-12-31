@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
 )
@@ -282,7 +283,7 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
 	}
 	declared.Session = !route.NoSession
-	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == core.AsOfAnswersForTest
+	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == routing.AsOfAnswers
 	if shape.Params != nil {
 		declared.Query = generate.QueryKeys(reflect.TypeOf(shape.Params))
 	}
@@ -308,7 +309,7 @@ func unionArm(route core.ApiRouteForTest, valid generate.Template) any {
 	if json.Unmarshal(valid.Body, &head) != nil {
 		return nil
 	}
-	if route.Body.Kind == core.BodyStateUnionForTest {
+	if route.Body.Kind == routing.BodyStateUnion {
 		return route.Body.Arms[head.State]
 	}
 	kind := head.Kind

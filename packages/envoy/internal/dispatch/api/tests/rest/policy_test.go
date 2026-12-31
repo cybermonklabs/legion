@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -26,14 +27,14 @@ import (
 // the package's own declarations in fresh registries, with v1legacy's defaults set.
 func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 	t.Parallel()
-	withDefaults := func(defaults core.Policy) core.RouteRegistriesForTest {
+	withDefaults := func(defaults routing.Policy) core.RouteRegistriesForTest {
 		registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
 		(*core.RouteRegistryDefaultsForTest(core.RouteRegistriesV1LegacyForTest(&registries))) = defaults
 		return registries
 	}
-	refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{
-		Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Sight: core.SightOpenOnlyForTest, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
-		Delegation: core.DelegationResolveForTest, DelegationState: "resolved", DelegationRead: true, HidesRow: core.MissingRowV1ForTest,
+	refusal := testserver.RegisterRefusalOf(t, withDefaults(routing.Policy{
+		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightOpenOnly, NoRequestKey: true, VariesOnAsks: true, Freshness: 1,
+		Delegation: routing.DelegationResolve, DelegationState: "resolved", DelegationRead: true, HidesRow: core.MissingRowV1ForTest,
 	}))
 	for _, field := range []string{"Caller", "Sight", "NoRequestKey", "Delegation", "DelegationState", "DelegationRead", "HidesRow"} {
 		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
@@ -45,7 +46,7 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 			t.Errorf("Register refused %s, a fact a default may fill: %q", field, refusal)
 		}
 	}
-	if refusal := testserver.RegisterRefusalOf(t, withDefaults(core.Policy{VariesOnAsks: true, Freshness: 1})); refusal != "" {
+	if refusal := testserver.RegisterRefusalOf(t, withDefaults(routing.Policy{VariesOnAsks: true, Freshness: 1})); refusal != "" {
 		t.Errorf("Register refused a default setting only VariesOnAsks and Freshness: %q", refusal)
 	}
 }
@@ -62,11 +63,11 @@ func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 
 	refusingRow := func(statusChangeForm bool) core.ApiRouteForTest {
 		row := testserver.MadeUpRow()
-		row.Caller = core.CallerRuleForTest{Kind: core.CallerNoneForTest}
-		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfNoHistoryForTest}
+		row.Caller = routing.Caller{Kind: routing.CallerNone}
+		row.Read = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}
 		row.StatusChangeForm = statusChangeForm
 		row.Handler = func(w http.ResponseWriter, _ *http.Request) {
-			core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "WIDGET_INPUT", "error": "the widget is not one"})
+			routing.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "WIDGET_INPUT", "error": "the widget is not one"})
 		}
 		return api.MountRowForTest(row)[1]
 	}
@@ -111,7 +112,7 @@ func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 	testserver.SayCutToken(t, rig, caller, token, cut)
 	for _, refuses := range []bool{true, false} {
 		row := testserver.MadeUpRow()
-		row.Read = core.ReadEntryForTest{Writes: core.ReadWritesNothingForTest, AsOf: core.AsOfAnswersForTest, AtACut: "At a cut the widgets answer what they were then."}
+		row.Read = routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the widgets answer what they were then."}
 		row.RefusesCut = refuses
 		route := api.MountRowForTest(row)[1]
 		recorder := &apitest.CutRecorder{}

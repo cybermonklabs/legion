@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -111,7 +112,7 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	s.Publish(r.Context(), written.event)
 	s.StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
 	notice, notTaken := s.answerRole(request.issueKey, request.input.Role, written.role, written.result.Session)
-	core.WriteJSON(w, http.StatusCreated, checkResultRecorded{
+	routing.WriteJSON(w, http.StatusCreated, checkResultRecorded{
 		Line:         checkResultLine(written.check, written.result, request.words),
 		Result:       written.result,
 		RoleNotice:   notice,
@@ -196,7 +197,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
+	routing.WriteJSON(w, http.StatusOK, checkResultDryRun{Line: checkResultLine(request.check, displaymodel.CheckResult{
 		Role: role.Role, Observed: request.input.Observed, CommitSHA: request.input.Commit, Verdict: request.input.Verdict,
 	}, request.words)})
 }
@@ -613,7 +614,7 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, body)
+	routing.WriteJSON(w, http.StatusOK, body)
 }
 
 func resultRunBranch(run, reported string) (string, error) {

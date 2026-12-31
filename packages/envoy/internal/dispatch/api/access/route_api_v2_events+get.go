@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/events", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Method: http.MethodGet, Pattern: "/events", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightUntilPrivate,
 		Read:  s.DeclaredRead("GET /api/v1/events/log"),
 		Description: "Page the event log, whatever owns each event (an issue, a document, a project or none), read up to the " +
 			"log's safe horizon. Position: id, each " +
@@ -25,11 +26,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"proven when the request only named it or the event was written before Dispatch recorded the mark. " +
 			directConversationEventsText,
 		Handler:  (&Server{Server: s}).listEventLogV2,
-		Resource: "events", Kind: core.KindLogForAPI, Position: eventIDPosition,
+		Resource: "events", Kind: routing.KindLog, Position: eventIDPosition,
 		Query:       eventLogV2Query{},
-		List:        core.ListBoundsForAPI{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
+		List:        routing.ListBounds{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
 		Refusals:    core.ListRefusals(core.PositionRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

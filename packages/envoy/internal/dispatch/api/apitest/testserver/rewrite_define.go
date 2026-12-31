@@ -24,6 +24,7 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -61,7 +62,7 @@ func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.
 				listener.LookupsHeld--
 				listener.Mu.Unlock()
 			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{
+			routing.WriteJSON(w, http.StatusOK, map[string]any{
 				"session_id": apitest.AskWriter, "state": state, "machine_id": "m1", "host": "m1",
 				"capabilities": listener.Capabilities, "roles": []string{},
 			})
@@ -82,7 +83,7 @@ func NewRewriteListener(t *testing.T, capabilities ...string) (string, *apitest.
 				case <-r.Context().Done():
 				}
 			}
-			core.WriteJSON(w, http.StatusOK, map[string]any{"event_id": fmt.Sprintf("env-%d", count), "recipient": body["target_session"]})
+			routing.WriteJSON(w, http.StatusOK, map[string]any{"event_id": fmt.Sprintf("env-%d", count), "recipient": body["target_session"]})
 		default:
 			forward.ServeHTTP(w, r)
 		}

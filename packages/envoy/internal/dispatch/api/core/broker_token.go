@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -31,7 +32,7 @@ func hasDispatchJudgeShape(credential *model.Credential) bool {
 		credential.ProjectScope == ciphertoken.ProjectScopeNone && len(credential.Projects) == 0
 }
 
-func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool {
+func judgeAdmits(admission *routing.JudgeAdmission, method string, path PathValues) bool {
 	if admission == nil || method != http.MethodGet {
 		return false
 	}

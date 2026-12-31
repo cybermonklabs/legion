@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -267,7 +268,7 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 		outcome = raiseOutcomeRaised
 	}
 	s.JudgedRaise(project, outcome, "epoch", epoch, "fence", raised.Fence.Epoch, "by", caller.ID)
-	core.WriteJSON(w, http.StatusOK, answerLegionFence(raised.Fence))
+	routing.WriteJSON(w, http.StatusOK, answerLegionFence(raised.Fence))
 }
 
 func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
@@ -285,5 +286,5 @@ func (s *server) getLegionFence(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answerLegionFence(fence))
+	routing.WriteJSON(w, http.StatusOK, answerLegionFence(fence))
 }

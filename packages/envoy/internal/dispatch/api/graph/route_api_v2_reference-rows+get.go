@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-rows", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightFilteredForAPI,
+		Method: http.MethodGet, Pattern: "/reference-rows", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightFiltered,
 		Read:  core.ReadNoHistoryNoted("Writes nothing itself. For a caller that sent Dispatch-Trees: 1, the document of each excerpt of the page that is cut from a document's block and calls a footnote, where that document is one of the first 16 such documents of the issue's whole list, is read through the document service, whose cold read may queue a compaction (docsCompactionNote)."),
 		Description: "One page of an issue's Referenced by list as one surface of the dashboard draws it. to=dispatch://<KEY> names " +
 			"the issue, and any other target is 400 INVALID_REFERENCE; surface=header lists every edge the page draws and " +
@@ -33,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"whether the list holds a row after the page. 404 NOT_FOUND for an issue that does not exist, the caller may " +
 			"not see, or of a project the caller may not read.",
 		Handler:  (&Server{Server: s}).listReferenceRowsV2,
-		Resource: "reference-rows", Kind: core.KindCollectionForAPI,
+		Resource: "reference-rows", Kind: routing.KindCollection,
 		Query: referencedByRowsV2Query{},
 		List:  referencedByRowsList,
 		Shape: core.RouteShape{Status: http.StatusOK, Response: referencedByRowsV2{}},

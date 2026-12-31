@@ -5,13 +5,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/projects/{key}/artifacts",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: "Upload a project document or file (JSON or multipart); a file's kind is read from its bytes, and a new artifact's name held to its bound, as an issue upload's are. A new version that is not a person's own and leaves out or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, as POST /api/v1/artifacts/{id}/edits answers it, and writes no version. An upload under the name or slug of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing." +
 		"\n\n" +
 		"An upload creates or versions an artifact owned by the project, with no issue. Dispatch determines " +
@@ -36,7 +37,7 @@ var RoutePostV1ProjectsKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 	Replay:        core.UploadReplayV1,
 	BodyLimit:     core.UploadBodyLimit,
 	Successor:     core.SuccessorIs(http.MethodPost, "/projects/{key}/artifacts"),
-	WriteClass:    core.ScopeProjectForAPI,
+	WriteClass:    routing.ScopeProject,
 	WritesContent: true,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: core.ArtifactUploadResponse{},

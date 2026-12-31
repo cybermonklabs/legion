@@ -17,11 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ReadOnlyProbePath(pattern string) string {
 	path := apitest.RouteProbePath(pattern)
-	for _, name := range core.PatternWildcards(pattern) {
+	for _, name := range routing.PatternWildcards(pattern) {
 		path = strings.ReplaceAll(path, "{"+name+"}", "x")
 		path = strings.ReplaceAll(path, "{"+name+"...}", "x")
 	}
@@ -39,7 +40,7 @@ func (token ReadOnlyWalkToken) Presenting(t *testing.T, caller *BrokerCaller, me
 func (token ReadOnlyWalkToken) Probe(t *testing.T, caller *BrokerCaller, route core.ApiRouteForTest) *http.Request {
 	t.Helper()
 	request := token.Presenting(t, caller, route.Method, ReadOnlyProbePath(route.Pattern), RouteProbePayload(route))
-	if slices.Contains(core.PatternWildcards(route.Pattern), "session_id") {
+	if slices.Contains(routing.PatternWildcards(route.Pattern), "session_id") {
 		request.SetPathValue("session_id", apitest.RouteProbePath("{session_id}"))
 	}
 	request.Header.Set(contracts.IdempotencyKeyHeader, apitest.ReadOnlyProbeKey)
@@ -100,7 +101,7 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 	return tokens
 }
 
-func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
+func DeclaredClass(route core.ApiRouteForTest) routing.Read {
 	if core.ApiRouteColumnsForTest(&route) {
 		return declaredRowReads()[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefixForTest(route.Version))]
 	}
@@ -111,11 +112,11 @@ func DeclaredClass(route core.ApiRouteForTest) core.ReadEntryForTest {
 			return declaration.Read
 		}
 	}
-	return core.ReadEntryForTest{}
+	return routing.Read{}
 }
 
-var declaredRowReads = sync.OnceValue(func() map[string]core.ReadEntryForTest {
-	reads := map[string]core.ReadEntryForTest{}
+var declaredRowReads = sync.OnceValue(func() map[string]routing.Read {
+	reads := map[string]routing.Read{}
 	for _, row := range api.ServerRouteRowsForTest((&api.ServerForTest{Server: &core.Server{}})) {
 		reads[row.Method+" "+row.Pattern] = row.Read
 	}

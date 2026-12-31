@@ -3,13 +3,14 @@ package documents
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"net/http"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/comments", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Comment on a project document or one of its quotes, " +
 			"a bearer naming its session in actor. " + core.LimitedCommentMentionDescription + "A reply names the " +
 			"comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers " +
@@ -19,13 +20,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"past a bound, 400 ARTIFACT_LINKED for an issue's document, 400 ARTIFACT_AGENT_OWNED for a conversation's file, " +
 			"404 ARTIFACT_NOT_FOUND. " + core.CommentQuoteDescription(),
 		Handler:  (&Server{Server: s}).createArtifactCommentV2,
-		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
+		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.CommentInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		IDs:         core.V2DocumentIDs(),
 		Replay:      core.ReplayRecovered(s, s.ReplayComment),
 		Refusals:    core.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

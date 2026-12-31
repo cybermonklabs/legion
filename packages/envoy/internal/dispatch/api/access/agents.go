@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -95,7 +96,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, rows)
+	routing.WriteJSON(w, http.StatusOK, rows)
 }
 
 func (s *Server) agentRows(w http.ResponseWriter, r *http.Request) ([]core.AgentResponse, bool) {
@@ -283,5 +284,5 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, row)
 	}
 	slices.SortFunc(rows, func(left, right agentStateRow) int { return strings.Compare(left.SessionID, right.SessionID) })
-	core.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(rows, query.PageQuery))
 }

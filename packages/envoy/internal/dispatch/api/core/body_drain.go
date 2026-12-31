@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 var (
@@ -29,7 +30,7 @@ func (s *Server) uploadRefusal(err error) error {
 }
 
 func UnreadableBody(r *http.Request, err error) *apicode.Refused {
-	if RequestRefusalForm(r) != apirefusal.V2Problem {
+	if RequestRefusalForm(r) != refusalform.V2Problem {
 		return Errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 	}
 	slog.Warn("dispatch: a request body could not be read",

@@ -10,32 +10,33 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func policyRow(name string, version core.ApiVersionForTest, next core.SuccessorForTest, body core.RequestBodyForTest) core.ApiRouteForTest {
+func policyRow(name string, version core.ApiVersionForTest, next core.SuccessorForTest, body routing.RequestBody) core.ApiRouteForTest {
 	method, pattern, _ := strings.Cut(name, " ")
 	return *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: pattern, Body: body}, Version: version, Successor: next, Columns: version == core.ApiV2ForTest})
 }
 
 func policyTable() []core.ApiRouteForTest {
-	states := core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{
+	states := routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 		"approved": reflect.TypeFor[struct{}](), "denied": reflect.TypeFor[struct{}](), "dismissed": reflect.TypeFor[struct{}](),
 	}}
 	undecoded := policyRow("PUT /api/v2/old/{id}/state", core.ApiV2ForTest, core.SuccessorForTest{}, states)
-	undecoded.OfINFRA979 = true
+	undecoded.Undecoded = true
 	return []core.ApiRouteForTest{
-		policyRow("POST /api/v1/things/{id}/review", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPost, "/things/{id}/reviews"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/things/{id}/approve", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/things/{id}/deny", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/things/{id}/dismiss", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("DELETE /api/v1/plain", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodDelete, "/plain"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/old/{id}/approve", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/old/{id}/state"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/gone", core.ApiV1ForTest, core.DeletedForForTest(http.MethodPost, "/things/{id}/reviews"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/elsewhere", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPost, "/missing"), core.RequestBodyForTest{}),
-		policyRow("POST /api/v1/unrelated", core.ApiV1ForTest, core.SuccessorForTest{}, core.RequestBodyForTest{}),
-		policyRow("POST /api/v2/things/{id}/reviews", core.ApiV2ForTest, core.SuccessorForTest{}, core.RequestBodyForTest{Kind: core.BodyJSONForTest}),
+		policyRow("POST /api/v1/things/{id}/review", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPost, "/things/{id}/reviews"), routing.RequestBody{}),
+		policyRow("POST /api/v1/things/{id}/approve", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), routing.RequestBody{}),
+		policyRow("POST /api/v1/things/{id}/deny", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), routing.RequestBody{}),
+		policyRow("POST /api/v1/things/{id}/dismiss", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/things/{id}/state"), routing.RequestBody{}),
+		policyRow("DELETE /api/v1/plain", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodDelete, "/plain"), routing.RequestBody{}),
+		policyRow("POST /api/v1/old/{id}/approve", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPut, "/old/{id}/state"), routing.RequestBody{}),
+		policyRow("POST /api/v1/gone", core.ApiV1ForTest, core.DeletedForForTest(http.MethodPost, "/things/{id}/reviews"), routing.RequestBody{}),
+		policyRow("POST /api/v1/elsewhere", core.ApiV1ForTest, core.SuccessorIsForTest(http.MethodPost, "/missing"), routing.RequestBody{}),
+		policyRow("POST /api/v1/unrelated", core.ApiV1ForTest, core.SuccessorForTest{}, routing.RequestBody{}),
+		policyRow("POST /api/v2/things/{id}/reviews", core.ApiV2ForTest, core.SuccessorForTest{}, routing.RequestBody{Kind: routing.BodyJSON}),
 		policyRow("PUT /api/v2/things/{id}/state", core.ApiV2ForTest, core.SuccessorForTest{}, states),
-		policyRow("DELETE /api/v2/plain", core.ApiV2ForTest, core.SuccessorForTest{}, core.RequestBodyForTest{}),
+		policyRow("DELETE /api/v2/plain", core.ApiV2ForTest, core.SuccessorForTest{}, routing.RequestBody{}),
 		undecoded,
 	}
 }

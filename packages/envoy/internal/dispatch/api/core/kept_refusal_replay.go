@@ -6,17 +6,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
-func ReplayedBody(form apirefusal.Form, status int, stored []byte) []byte {
-	if form != apirefusal.V2Problem || status/100 == 2 {
+func ReplayedBody(form refusalform.Form, status int, stored []byte) []byte {
+	if form != refusalform.V2Problem || status/100 == 2 {
 		return stored
 	}
 	return keptProblem(status, stored)
 }
 
 func keptProblem(status int, stored []byte) []byte {
-	var parsed apirefusal.ErrorBody
+	var parsed refusalform.ErrorBody
 	if json.Unmarshal(stored, &parsed) != nil || parsed.Code == "" {
 		return stored
 	}
@@ -33,7 +34,7 @@ func withProblemInvocationSteps(stored []byte) []byte {
 	if err != nil {
 		return stored
 	}
-	plain, problem := apirefusal.InvocationStepsMember(apirefusal.V2), apirefusal.InvocationStepsMember(apirefusal.V2Problem)
+	plain, problem := refusalform.InvocationStepsMember(refusalform.V2), refusalform.InvocationStepsMember(refusalform.V2Problem)
 	held := slices.ContainsFunc(members, func(member apirefusal.Member) bool { return member.Name == problem })
 	restated := make([]apirefusal.Member, 0, len(members))
 	for _, member := range members {

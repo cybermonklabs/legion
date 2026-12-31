@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var routeCacheControls = map[string]string{
@@ -147,9 +148,9 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 	return true
 }
 
-// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked OfINFRA979 that
+// TestTheTwoINFRA979ReadsAnswerAnETagAndA304 reads the three /api/v2 GET rows marked Undecoded that
 // name no NoETag as the route tour's conditional-reads reads every route it walks: the tour leaves
-// those rows out, and the other GET row marked OfINFRA979 names NoETag
+// those rows out, and the other GET row marked Undecoded names NoETag
 // (TestTheLegionBoardReadCarriesNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
@@ -180,7 +181,7 @@ func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	}
 }
 
-// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked OfINFRA979 that names
+// TestTheLegionBoardReadCarriesNoETag reads the /api/v2 GET row marked Undecoded that names
 // NoETag, which the route tour leaves out with the rest of those rows: the Legion board. Its answer
 // holds computed_at, the moment its handler computed it, so it moves with the clock: no two reads
 // send the same bytes, and a tag of them would answer no 304 and cost the layer its hold and its
@@ -351,18 +352,18 @@ func TestAnAnswerThatCarriesItsOwnETagKeepsIt(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ownTag := testserver.MadeUpRow()
-	ownTag.Pattern, ownTag.Versions = "/widgets-with-a-tag", core.OnlyV2ForTest
+	ownTag.Pattern, ownTag.Versions = "/widgets-with-a-tag", routing.OnlyV2
 	ownTag.Handler = func(w http.ResponseWriter, r *http.Request) {
 		if core.AnswerNotModifiedForTest(w, r, `"own"`) {
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, []string{"a widget with a tag of its own"})
+		routing.WriteJSON(w, http.StatusOK, []string{"a widget with a tag of its own"})
 	}
 	ownCacheControl := testserver.MadeUpRow()
-	ownCacheControl.Pattern, ownCacheControl.Versions = "/widgets-with-a-cache-control", core.OnlyV2ForTest
+	ownCacheControl.Pattern, ownCacheControl.Versions = "/widgets-with-a-cache-control", routing.OnlyV2
 	ownCacheControl.Handler = func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		core.WriteJSON(w, http.StatusOK, []string{"a widget with a Cache-Control of its own"})
+		routing.WriteJSON(w, http.StatusOK, []string{"a widget with a Cache-Control of its own"})
 	}
 	mux := http.NewServeMux()
 	for _, row := range []core.RouteRowForTest{ownTag, ownCacheControl} {
@@ -399,7 +400,7 @@ func TestAnErrorThatCarriesItsOwnETagIsNotMadeStorable(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	failing := testserver.MadeUpRow()
-	failing.Pattern, failing.Versions, failing.Caller = "/widgets-failing-after-etag", core.OnlyV2ForTest, core.CallerRuleForTest{Kind: core.CallerNoneForTest}
+	failing.Pattern, failing.Versions, failing.Caller = "/widgets-failing-after-etag", routing.OnlyV2, routing.Caller{Kind: routing.CallerNone}
 	failing.Handler = func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Dispatch-User") != "" {
 			if _, _, err := served.OptionalActor(r); err != nil {

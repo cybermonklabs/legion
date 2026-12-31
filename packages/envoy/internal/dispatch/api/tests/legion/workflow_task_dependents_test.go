@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -101,7 +102,7 @@ func TestDeliveryInputsWakeTheProjectWhoseBlockerInheritsRank(t *testing.T) {
 	apitest.SeedExec(t, database, "the second integration was cancelled", `update workflow_task_slots set cancelled = true where issue_key = $1 and task_id = 'two'`, middle)
 	wait(4, "the cancellation", owner[0], owner[1])
 	rig.Github.Answer(http.MethodGet, "/repos/"+apitest.CloseRepo, func(w http.ResponseWriter, _ *http.Request) {
-		core.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestRepositoryIDOf(apitest.CloseRepo), "full_name": apitest.CloseRepo, "default_branch": "other"})
+		routing.WriteJSON(w, http.StatusOK, map[string]any{"id": apitest.TestRepositoryIDOf(apitest.CloseRepo), "full_name": apitest.CloseRepo, "default_branch": "other"})
 	})
 	apitest.SeedExec(t, database, "age the stored default branch past the refresh interval",
 		`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`, apitest.CloseRepo)

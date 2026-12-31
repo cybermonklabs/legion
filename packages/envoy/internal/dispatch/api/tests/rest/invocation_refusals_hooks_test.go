@@ -25,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -169,10 +169,10 @@ func TestAStepThatMayHaveWrittenOutsideTheDatabaseReadsAsRecovered(t *testing.T)
 				<-release
 			}
 		} else if strings.Contains(r.URL.Path, refused) {
-			core.WriteJSON(w, http.StatusNotFound, map[string]string{"code": apicode.NotFound.Name(), "error": "no such record"})
+			routing.WriteJSON(w, http.StatusNotFound, map[string]string{"code": apicode.NotFound.Name(), "error": "no such record"})
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{"state": "revoked"})
+		routing.WriteJSON(w, http.StatusOK, map[string]string{"state": "revoked"})
 	}))
 	testcleanup.Add(t, broker.Close)
 	free := sync.OnceFunc(func() { close(release) })
@@ -276,11 +276,11 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path != "/v1/machine-logins/lookup":
-			core.WriteJSON(w, http.StatusOK, map[string]string{"state": "denied"})
+			routing.WriteJSON(w, http.StatusOK, map[string]string{"state": "denied"})
 		case lookups.Add(1) == 1:
-			core.WriteJSON(w, http.StatusOK, map[string]string{"record_id": record, "kind": "launcher_credential", "state": "pending", "approver": "alice"})
+			routing.WriteJSON(w, http.StatusOK, map[string]string{"record_id": record, "kind": "launcher_credential", "state": "pending", "approver": "alice"})
 		default:
-			core.WriteJSON(w, http.StatusForbidden, map[string]string{"code": apicode.BrowserSignInRequired.Name(), "error": "a browser sign-in is required"})
+			routing.WriteJSON(w, http.StatusForbidden, map[string]string{"code": apicode.BrowserSignInRequired.Name(), "error": "a browser sign-in is required"})
 		}
 	}))
 	testcleanup.Add(t, broker.Close)
@@ -370,7 +370,7 @@ func TestARepeatedRefusalNamesTheEarlierStepsOnEachReplay(t *testing.T) {
 			apitest.SeedExec(t, database, "take the steps out of the kept refusal", `
 				update request_keys k set response = convert_to((convert_from(k.response, 'UTF8')::jsonb - 'invocation_steps')::text, 'UTF8')`+stored, invocation)
 			repeat := send(step.method, step.path, step.body, "refused")
-			if repeat.Code != first.Code || !apitest.Replayed(repeat) || repeat.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+			if repeat.Code != first.Code || !apitest.Replayed(repeat) || repeat.Header().Get("Content-Type") != refusalform.ProblemContentType {
 				t.Fatalf("the repeat: %d %s %s, replayed %t, want the kept %d problem",
 					repeat.Code, repeat.Header().Get("Content-Type"), repeat.Body, apitest.Replayed(repeat), first.Code)
 			}

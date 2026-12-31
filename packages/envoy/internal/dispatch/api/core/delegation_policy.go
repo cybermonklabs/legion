@@ -7,17 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-)
-
-type DelegationWrite string
-
-const (
-	DelegationIssueComment    DelegationWrite = "issue-comment"
-	DelegationDocumentComment DelegationWrite = "document-comment"
-	DelegationCommentReply    DelegationWrite = "comment-reply"
-	DelegationIssueMessage    DelegationWrite = "issue-message"
-	DelegationMessageReply    DelegationWrite = "message-reply"
-	DelegationResolve         DelegationWrite = "resolve"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func ApplyDelegationPolicy(table []ApiRoute, declared []RegisteredDecl) []string {
@@ -30,7 +20,7 @@ func ApplyDelegationPolicy(table []ApiRoute, declared []RegisteredDecl) []string
 		}
 	}
 	type admission struct {
-		operation DelegationWriteForAPI
+		operation routing.DelegationWrite
 		state     string
 		read      bool
 	}
@@ -66,19 +56,19 @@ func ApplyDelegationPolicy(table []ApiRoute, declared []RegisteredDecl) []string
 		state, body := declaration.DelegationState, table[row].Body
 		switch {
 		case declaration.DelegationRead && (declaration.Delegation != "" || state != "" ||
-			declaration.Method != http.MethodPost || table[row].Method != http.MethodPost || table[row].Kind != KindComputationForAPI):
+			declaration.Method != http.MethodPost || table[row].Method != http.MethodPost || table[row].Kind != routing.KindComputation):
 			faults = append(faults, name+" mixes a computation read with a write or a non-computation successor")
 			continue
 		case !table[row].Decoded():
 			faults = append(faults, target+" is not read by the body decoder")
 			continue
-		case state == "" && body.Kind == BodyStateUnionForAPI:
+		case state == "" && body.Kind == routing.BodyStateUnion:
 			faults = append(faults, name+" names no state for its state-union successor "+target)
 			continue
-		case state != "" && (body.Kind != BodyStateUnionForAPI || body.Arms[state] == nil):
+		case state != "" && (body.Kind != routing.BodyStateUnion || body.Arms[state] == nil):
 			faults = append(faults, fmt.Sprintf("%s names state %s, which its successor %s does not declare", name, state, target))
 			continue
-		case state == "" && body.Kind != BodyJSONForAPI:
+		case state == "" && body.Kind != routing.BodyJSON:
 			faults = append(faults, target+" does not read a text answer's JSON body")
 			continue
 		}
@@ -96,7 +86,7 @@ func ApplyDelegationPolicy(table []ApiRoute, declared []RegisteredDecl) []string
 		}
 		name := route.Method + " " + route.Pattern
 		switch {
-		case route.Method != http.MethodPost || route.Kind != KindComputationForAPI:
+		case route.Method != http.MethodPost || route.Kind != routing.KindComputation:
 			faults = append(faults, name+" states a computation read but is no POST computation that stores nothing")
 		case answered[name]:
 			faults = append(faults, name+" states a computation read that the /api/v1 route file answering for it must declare")
@@ -141,17 +131,17 @@ var (
 	delegationResolveMembers      = []string{"actor"}
 )
 
-func DelegationMembers(operation DelegationWriteForAPI) []string {
+func DelegationMembers(operation routing.DelegationWrite) []string {
 	switch operation {
-	case DelegationIssueCommentForAPI, DelegationDocumentCommentForAPI:
+	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
 		return delegationCommentMembers
-	case DelegationCommentReplyForAPI:
+	case routing.DelegationCommentReply:
 		return delegationCommentReplyMembers
-	case DelegationIssueMessageForAPI:
+	case routing.DelegationIssueMessage:
 		return delegationMessageMembers
-	case DelegationMessageReplyForAPI:
+	case routing.DelegationMessageReply:
 		return delegationMessageReplyMembers
-	case DelegationResolveForAPI:
+	case routing.DelegationResolve:
 		return delegationResolveMembers
 	}
 	return nil

@@ -152,8 +152,6 @@ const RelationParentForTest = relationParent
 
 var ReplayedBodyForTest = ReplayedBody
 
-type RouteAnswerForTest = RouteAnswer
-
 func RuleCallerSessionForTest(v *RuleCaller) string { return v.Session }
 
 const SearchFallbackKeywordForTest = searchFallbackKeyword
@@ -186,17 +184,9 @@ func SessionRecordsOrderForTest(v *sessionRecords) *list.List { return &v.order 
 
 var SessionRecordsRememberForTest = (*sessionRecords).remember
 
-type SightClassForTest = SightClassForAPI
-
-const SightDeploymentForTest = SightDeploymentForAPI
-
-const SightOwnForTest = SightOwnForAPI
-
 func SightRowNounForTest(v *sightRow) string { return v.noun }
 
 func SightRowValueForTest(v *sightRow) string { return v.value }
-
-const SightUntilPrivateForTest = SightUntilPrivateForAPI
 
 var SpecFormAnswerForForTest = SpecFormAnswerFor
 
@@ -213,10 +203,5 @@ var VerifyServiceTokenForTest = verifyServiceToken
 var WithoutAuthTimeForTest = WithoutAuthTime
 
 var WriteBlockedByForTest = writeBlockedBy
-
-type WriteScopeForTest = writeScope
-
-// What the tests of access alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 type DefineInputForTest = DefineInput

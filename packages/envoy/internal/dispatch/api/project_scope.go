@@ -12,39 +12,40 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *server) resolverOf(of core.ProjectPathForAPI) (core.ProjectResolver, bool) {
+func (s *server) resolverOf(of routing.ProjectPath) (core.ProjectResolver, bool) {
 	switch of {
-	case core.ProjectPathIssueForAPI:
+	case routing.ProjectPathIssue:
 		return s.projectOfIssue, true
-	case core.ProjectPathProjectForAPI:
+	case routing.ProjectPathProject:
 		return s.projectOfProject, true
-	case core.ProjectPathArtifactForAPI:
+	case routing.ProjectPathArtifact:
 		return s.projectOfArtifact, true
-	case core.ProjectPathAskForAPI:
+	case routing.ProjectPathAsk:
 		return s.projectOfAsk, true
-	case core.ProjectPathCommentForAPI:
+	case routing.ProjectPathComment:
 		return (&conversations.Server{Server: s.Server}).ProjectOfComment, true
-	case core.ProjectPathMessageForAPI:
+	case routing.ProjectPathMessage:
 		return s.projectOfMessage, true
-	case core.ProjectPathResultForAPI:
+	case routing.ProjectPathResult:
 		return s.projectOfCheckResult, true
-	case core.ProjectPathMarkedDocument:
+	case routing.ProjectPathMarkedDocument:
 		return s.projectOfMarkedDocument, true
 	}
 	return nil, false
 }
 
-func pathObjectOf(collection, wildcard string) core.ProjectPathForAPI {
+func pathObjectOf(collection, wildcard string) routing.ProjectPath {
 	if collection == "agents" && wildcard == "{session_id}" {
-		return core.ProjectPathSessionForAPI
+		return routing.ProjectPathSession
 	}
-	return core.ProjectPathOf(core.ProjectPathNoneForAPI, "/"+collection+"/"+wildcard)
+	return core.ProjectPathOf(routing.ProjectPathNone, "/"+collection+"/"+wildcard)
 }
 
 func (s *server) secondProjectResolverFor(route core.ApiRoute) core.ProjectResolver {
-	if route.ProjectOf == core.ProjectPathResultForAPI {
+	if route.ProjectOf == routing.ProjectPathResult {
 		return checks.ProjectOfRetractedCheck
 	}
 	return nil
@@ -131,7 +132,7 @@ func (s *server) projectOfCheckResult(ctx context.Context, q core.Queryer, path 
 }
 
 func (s *server) withinProjectScope(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
-	if route.Scope != core.ScopeProjectForAPI && route.Scope != core.ScopeDeploymentForAPI {
+	if route.Scope != routing.ScopeProject && route.Scope != routing.ScopeDeployment {
 		return handler
 	}
 	mounted := route
@@ -170,8 +171,8 @@ func (s *server) projectScopeRefusal(
 		return nil
 	}
 	switch route.Scope {
-	case core.ScopeProjectForAPI:
-	case core.ScopeDeploymentForAPI:
+	case routing.ScopeProject:
+	case routing.ScopeDeployment:
 		return core.Errorf(apicode.ProjectScopeDeployment,
 			"this request's credential names project %s, and %s %s belongs to the deployment rather than to a project",
 			callerProject, route.Method, route.Pattern)
@@ -270,8 +271,8 @@ func (s *server) undecidableWrites(routes []core.ApiRoute) []string {
 		}
 		name := route.Method + " " + route.Pattern
 		switch route.Scope {
-		case core.ScopeSessionForAPI, core.ScopeDeploymentForAPI, core.ScopeProjectInBodyForAPI, core.ScopeNoWriteForAPI:
-		case core.ScopeProjectForAPI:
+		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeNoWrite:
+		case routing.ScopeProject:
 			if _, addressed := s.resolverOf(route.ProjectOf); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
 			}

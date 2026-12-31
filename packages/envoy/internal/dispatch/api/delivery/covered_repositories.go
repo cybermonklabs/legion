@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type coveredRepositoriesQuery struct {
@@ -28,7 +29,7 @@ func (s *Server) listCoveredRepositories(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(repos, core.V2Query[coveredRepositoriesQuery](r).PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(repos, core.V2Query[coveredRepositoriesQuery](r).PageQuery))
 }
 
 func (s *Server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {

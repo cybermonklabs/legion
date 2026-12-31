@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func TestParentApprovalNamesAnUnreadableStoredVersion(t *testing.T) {
@@ -66,7 +66,7 @@ func TestAnApprovalOverASelectedPlanOutsideTheSchemaIsRefused(t *testing.T) {
 	} {
 		response := approval.send()
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "DOC_SCHEMA" ||
-			response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+			response.Header().Get("Content-Type") != refusalform.ProblemContentType {
 			t.Errorf("%s: %d %s %s, want a 409 DOC_SCHEMA problem", approval.name, response.Code, response.Header().Get("Content-Type"), response.Body)
 		}
 	}

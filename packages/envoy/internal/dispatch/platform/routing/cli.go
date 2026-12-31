@@ -1,30 +1,9 @@
-package core
-
-type CLIInput struct {
-	In   RequestPart `json:"in"`
-	Name string      `json:"name"`
-}
-
-type CLIFixed struct {
-	CLIInput
-	Value any `json:"value"`
-}
+package routing
 
 type CLIBind struct {
 	CLIInput
 	Item bool   `json:"item,omitempty"`
 	Flag string `json:"flag,omitempty"`
-}
-
-type CLIVariant struct {
-	TargetFlag string   `json:"target_flag"`
-	Flags      []string `json:"flags"`
-	Output     string   `json:"output"`
-}
-
-type CLICompletion struct {
-	Flag      string `json:"flag"`
-	Operation string `json:"operation"`
 }
 
 type CLIBinding struct {
@@ -35,6 +14,27 @@ type CLIBinding struct {
 	Examples []string        `json:"examples"`
 	Text     []string        `json:"text,omitempty"`
 	Complete []CLICompletion `json:"complete,omitempty"`
+}
+
+type CLICompletion struct {
+	Flag      string `json:"flag"`
+	Operation string `json:"operation"`
+}
+
+type CLIFixed struct {
+	CLIInput
+	Value any `json:"value"`
+}
+
+type CLIInput struct {
+	In   RequestPart `json:"in"`
+	Name string      `json:"name"`
+}
+
+type CLIVariant struct {
+	TargetFlag string   `json:"target_flag"`
+	Flags      []string `json:"flags"`
+	Output     string   `json:"output"`
 }
 
 type DataCheck struct {

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
@@ -402,7 +403,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 					contract.HoldRefusal(t, route, tour, request, missing.Code)
 				})
 			}
-			if route.Caller.Kind != core.CallerNoneForTest {
+			if route.Caller.Kind != routing.CallerNone {
 				t.Run("no credential", func(t *testing.T) {
 					request := setup
 					request.As = testserver.TourCaller{}

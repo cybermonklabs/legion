@@ -13,6 +13,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -31,7 +32,7 @@ func IssueWriterOf(ctx context.Context, q Queryer, caller RuleCaller, supplied *
 	return caller.Writing(actor.Recorded()), nil
 }
 
-func originalReferenceReadable(ctx context.Context, q Queryer, caller RuleCaller, of ProjectPathForAPI, path PathValues) error {
+func originalReferenceReadable(ctx context.Context, q Queryer, caller RuleCaller, of routing.ProjectPath, path PathValues) error {
 	found, sees, err := ReadCallerRow(ctx, q, of, path, caller.Viewer)
 	if err != nil {
 		return err
@@ -44,12 +45,12 @@ func originalReferenceReadable(ctx context.Context, q Queryer, caller RuleCaller
 
 func originalIssueReferencesReadable(ctx context.Context, q Queryer, caller RuleCaller, parent string, waits IssueWaitsInput) error {
 	if parent != "" {
-		if err := originalReferenceReadable(ctx, q, caller, ProjectPathIssueForAPI, StepPath{"key": parent}); err != nil {
+		if err := originalReferenceReadable(ctx, q, caller, routing.ProjectPathIssue, StepPath{"key": parent}); err != nil {
 			return err
 		}
 	}
 	for _, key := range waits.targets {
-		if err := originalReferenceReadable(ctx, q, caller, ProjectPathIssueForAPI, StepPath{"key": key}); err != nil {
+		if err := originalReferenceReadable(ctx, q, caller, routing.ProjectPathIssue, StepPath{"key": key}); err != nil {
 			return err
 		}
 	}

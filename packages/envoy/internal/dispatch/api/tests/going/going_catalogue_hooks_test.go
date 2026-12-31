@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestTheV2ClaimFollowAndResolveCallsRunAgainstV2: a call of the /api/v2 catalogue's
@@ -70,7 +71,7 @@ func TestTheV2ClaimFollowAndResolveCallsRunAgainstV2(t *testing.T) {
 	}
 }
 
-func jsonMembersOf(body core.RequestBodyForTest) map[string]bool {
+func jsonMembersOf(body routing.RequestBody) map[string]bool {
 	members := map[string]bool{}
 	for _, typ := range core.BodyTypesForTest(body) {
 		for name := range core.MembersDeclaredByForTest(typ) {

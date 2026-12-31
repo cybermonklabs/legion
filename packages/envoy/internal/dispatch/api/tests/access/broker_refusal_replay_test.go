@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func TestAKeptBrokerDeleteReplaysNoContent(t *testing.T) {
@@ -70,7 +70,7 @@ func TestAKeptBrokerRefusalReplaysItsProblemAndRewritesAnOlderBrokersWords(t *te
 	const key = "a-kept-broker-refusal"
 	first := apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, "alice", key)
 	const message = "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again"
-	if first.Code != http.StatusConflict || first.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+	if first.Code != http.StatusConflict || first.Header().Get("Content-Type") != refusalform.ProblemContentType {
 		t.Fatalf("first refusal = %d %s %s, want a 409 problem", first.Code, first.Header().Get("Content-Type"), first.Body)
 	}
 	var problem struct {
@@ -123,7 +123,7 @@ func TestBrokerAnswerIDAlsoPrecedesMatchingWordsOnV2(t *testing.T) {
 	t.Parallel()
 	canary := apitest.PlantedCanary()
 	stored := []byte(`{"code":"REQUEST_TOO_LARGE","error":"request body exceeds 1024 bytes","answer_id":"answer-v2-413","diagnostic":"` + canary + `"}`)
-	replayed := api.ReplayedBrokerBodyForTest(apirefusal.V2Problem, []apicode.Code{apicode.RequestTooLarge}, http.StatusRequestEntityTooLarge, stored)
+	replayed := api.ReplayedBrokerBodyForTest(refusalform.V2Problem, []apicode.Code{apicode.RequestTooLarge}, http.StatusRequestEntityTooLarge, stored)
 	var body struct {
 		dispatchwire.Problem
 		AnswerID string `json:"answer_id"`
@@ -148,7 +148,7 @@ func TestBrokerReplayUsesOnlyItsRoutesDeclaredAndLayerCodes(t *testing.T) {
 		{"SHUTTING_DOWN", http.StatusServiceUnavailable},
 	} {
 		stored := []byte(`{"code":"` + row.code + `","error":"` + canary + `"}`)
-		replayed := api.ReplayedBrokerBodyForTest(apirefusal.V1, codes, row.status, stored)
+		replayed := api.ReplayedBrokerBodyForTest(refusalform.V1, codes, row.status, stored)
 		var body core.BrokerRefusalV2ForTest
 		if err := json.Unmarshal(replayed, &body); err != nil || body.Code != row.code ||
 			body.Error != fmt.Sprintf("the secrets broker answered %d %s", row.status, row.code) || strings.Contains(string(replayed), canary) {
@@ -156,7 +156,7 @@ func TestBrokerReplayUsesOnlyItsRoutesDeclaredAndLayerCodes(t *testing.T) {
 		}
 	}
 	own := []byte(`{"code":"INVALID_JSON","error":"the route's decoder refused this input"}`)
-	if got := api.ReplayedBrokerBodyForTest(apirefusal.V1, codes, http.StatusBadRequest, own); string(got) != string(own) {
+	if got := api.ReplayedBrokerBodyForTest(refusalform.V1, codes, http.StatusBadRequest, own); string(got) != string(own) {
 		t.Errorf("own layer refusal = %s, want stored bytes %s", got, own)
 	}
 }

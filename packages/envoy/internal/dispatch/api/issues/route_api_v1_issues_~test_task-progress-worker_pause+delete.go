@@ -7,13 +7,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodDelete,
 	Pattern: "/api/v1/issues/_test/task-progress-worker/pause",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightDeploymentForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightDeployment,
 	Description: "Test hook: end the pause of this process's task progress worker, which goes back to its wait and runs no round on the resume's account, answering its state as the resume left it; 404 PAUSE_NOT_ARMED where no pause is asked or held." +
 		"\n\n" +
 		"The worker's next round is the one the next wake or due time starts, a wake that came while it was held among " +
@@ -23,6 +24,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).resumeTaskProgressWorker(arg0, arg1)
 	},
 	TestHook:   true,
-	WriteClass: core.ScopeDeploymentForAPI,
+	WriteClass: routing.ScopeDeployment,
 	Shape:      core.RouteShape{Status: http.StatusOK, Response: docs.TaskProgressWorkerState{}},
 })

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -113,12 +114,12 @@ func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, DocumentDeletedRefusal)...)
 }
 
-func AnchorRefusalAnswers() []RouteAnswer {
-	return []RouteAnswer{{Status: http.StatusConflict, Body: AmbiguousTargetError{}}}
+func AnchorRefusalAnswers() []routing.StatusBody {
+	return []routing.StatusBody{{Status: http.StatusConflict, Body: AmbiguousTargetError{}}}
 }
 
-func UploadPreconditionRefusalAnswers() []RouteAnswer {
-	return []RouteAnswer{{Status: http.StatusConflict, Body: EditPreconditionError{}}}
+func UploadPreconditionRefusalAnswers() []routing.StatusBody {
+	return []routing.StatusBody{{Status: http.StatusConflict, Body: EditPreconditionError{}}}
 }
 
 var (

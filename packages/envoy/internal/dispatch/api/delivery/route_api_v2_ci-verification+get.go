@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/ci-verification", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodGet, Pattern: "/ci-verification", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Read:  core.ReadNoHistory,
-		Sight: core.SightFilteredForAPI,
+		Sight: routing.SightFiltered,
 		Description: "Read one pull-request head's CI verification stamp from the listener's CI record bucket. " +
 			"issue, owner, repo, number and sha are required: a visible issue, a GitHub repository, a positive " +
 			"pull-request number and a head commit of " + commitid.Words + ". The caller's current project " +
@@ -29,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Read-only credentials can call this route; it writes no CI record or request and triggers no reconcile. " +
 			"Use dispatch api --path '/api/v1/ci-verification?issue=CORE-1&owner=acme&repo=widgets&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'.",
 		Handler:  (&Server{Server: s}).getCIVerification,
-		Resource: "ci-verification", Kind: core.KindSingletonForAPI,
+		Resource: "ci-verification", Kind: routing.KindSingleton,
 		Query: ciVerificationQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: ciVerificationResponse{}},
 		Refusals: []apicode.Refusal{
@@ -37,6 +38,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.CIVerificationQueryInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.CIVerificationNotFound, Code: apicode.NotFound},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
