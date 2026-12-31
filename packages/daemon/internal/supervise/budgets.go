@@ -138,9 +138,7 @@ func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
 }
 
 func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome) error {
-	ended := m.claim.EndedWork
-	checkoutFailed := ended.Generation == m.claim.Generation && ended.Death == runtime.DeathMissingCheckout
-	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
+	if Charges(o) && m.spendRelaunchBudget(o) {
 		return m.persistFailedClaim(ctx, failureCause(o), "launch failures ran out")
 	}
 	return m.queueEndedTaskProcess(ctx)

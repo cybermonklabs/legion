@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -284,7 +285,7 @@ func TestAWakeOnTheLaneIsStoredOnceUnderTheIDsOfItsRow(t *testing.T) {
 			if len(stored) != 1 {
 				t.Fatalf("the stream holds the wake %d times; want once", len(stored))
 			}
-			if refusal := bus.LaneMessageRefusal(stored[0]); refusal != "" {
+			if refusal := copyrules.LaneMessageRefusal(stored[0].Subject, stored[0].HeaderBlock); refusal != "" {
 				t.Fatalf("the lane's readers refuse the wake: %s", refusal)
 			}
 			if onAgent := storedOn(t, hub.client, contracts.LegacyAgentSubject(session)); len(onAgent) != 0 {
@@ -326,7 +327,7 @@ func TestTwoWakesOfOneRequestShareNoID(t *testing.T) {
 		t.Fatalf("two wakes of one request carry %+v and %+v; want no id in both", one, two)
 	}
 	for _, message := range stored {
-		if refusal := bus.LaneMessageRefusal(message); refusal != "" {
+		if refusal := copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock); refusal != "" {
 			t.Fatalf("the lane's readers refuse a wake: %s", refusal)
 		}
 		for _, known := range []string{session, requestID} {
