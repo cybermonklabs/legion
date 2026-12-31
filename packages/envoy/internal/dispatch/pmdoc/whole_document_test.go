@@ -59,6 +59,10 @@ func ParseForWrite(markdown string, live *Node) (*Node, error) {
 	return doc, err
 }
 
+func ParseFragment(markdown string, budget *WriteBudget) (*Node, error) {
+	return ParseFragmentHolding(markdown, false, budget, nil)
+}
+
 func ReadBlockForRendering(e *crdt.YXmlElement) (*Node, error) {
 	if e == nil {
 		return nil, fmt.Errorf("%w: ReadBlockForRendering wants an element, got nil", ErrSchema)
