@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -65,10 +67,10 @@ func TestInstallParentHonoursWithdrawalFromEveryIndex(t *testing.T) {
 	centralBoth := index([]codegraphbases.Entry{entry(withdrawn, 3, false), entry(older, 2, false)})
 	// ReadParentCandidates returns the entries it could use together with this
 	// error when it skipped an invalid one.
-	partialWest := fmt.Errorf("%w: parent index in %s contains invalid entries", codegraphbases.ErrObjectIntegrity, westBucket)
-	partialCentral := fmt.Errorf("%w: parent index in %s contains invalid entries", codegraphbases.ErrObjectIntegrity, centralBucket)
-	answeredWest := errors.New("west index body ended after the object answered")
-	answeredCentral := errors.New("central index body ended after the object answered")
+	partialWest := fmt.Errorf("%w: parent index in %s skipped an invalid entry", codegraphbases.ErrIndexPartial, westBucket)
+	partialCentral := fmt.Errorf("%w: parent index in %s skipped an invalid entry", codegraphbases.ErrIndexPartial, centralBucket)
+	answeredWest := fmt.Errorf("%w: west index body ended after the object answered", codegraphbases.ErrIndexPartial)
+	answeredCentral := fmt.Errorf("%w: central index body ended after the object answered", codegraphbases.ErrIndexPartial)
 	for _, tc := range []struct {
 		name        string
 		west        codegraphbases.Index
@@ -147,6 +149,124 @@ func TestInstallParentHonoursWithdrawalFromEveryIndex(t *testing.T) {
 				base := filepath.Join(engineStore, filepath.FromSlash(req.Repo), "bases", withdrawn)
 				if _, statErr := os.Stat(base); !errors.Is(statErr, os.ErrNotExist) {
 					t.Errorf("withdrawn generation %s installed: %v", withdrawn, statErr)
+				}
+			}
+		})
+	}
+}
+
+// Rulings 196b item 2 and 196d items 1 and 2: installParent names each index read that was partial
+// (its error matches codegraphbases.ErrIndexPartial) or that failed outright with one typed reason,
+// index-partial or index-unreadable followed by the index object's gs:// name, one for each read in
+// the order of the region names. It returns those reasons when a parent installs, also after a
+// partial read of the installing bucket's own index: a read that skipped a malformed entry returns
+// the good entries with an ErrIndexPartial error (the s2 contract of its review finding 3). When no
+// parent installs, partial reads alone give parent-missing, a full build, and an index that could
+// not be read keeps the unverified source path; the error then holds each reason on its own line.
+// No reason and no error holds the store's error text (ruling 145).
+func TestInstallParentReportsEachPartialOrUnreadableIndexRead(t *testing.T) {
+	const (
+		westRegion, westBucket       = "us-west1", "fixture-west"
+		centralRegion, centralBucket = "us-central1", "fixture-central"
+		parentGeneration             = "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e6f"
+		plantedPath                  = "src/private/secret-handler.ts"
+		plantedLine                  = "codegraph: parsed 12 symbols in src/private/secret-handler.ts"
+	)
+	engine := publicationEngine()
+	indexName, err := codegraphbases.IndexObjectName(publicationRepo, publicationRepositoryID, engine.Hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buckets := codegraphbases.BucketPair{westRegion: westBucket, centralRegion: centralBucket}
+	listing := codegraphbases.Index{Engine: engine, Entries: []codegraphbases.Entry{{RepositoryID: publicationRepositoryID, Generation: parentGeneration, RunSequence: 1}}, Withdrawn: []string{}}
+	empty := codegraphbases.Index{Engine: engine, Entries: []codegraphbases.Entry{}, Withdrawn: []string{}}
+	partial := func(bucket string) error {
+		return fmt.Errorf("%w: gs://%s/%s: %s: %s", codegraphbases.ErrIndexPartial, bucket, indexName, plantedPath, plantedLine)
+	}
+	unreadable := func(bucket string) error {
+		return fmt.Errorf("read gs://%s/%s: %s: %s", bucket, indexName, plantedPath, plantedLine)
+	}
+	install := func(t *testing.T, store parentStore, req Request) (*codegraphbases.RunParent, []string, int64, error) {
+		parent, bytes, err := installParent(t.Context(), store, req, t.TempDir(), t.TempDir())
+		return parent, nil, bytes, err
+	}
+	type indexRead struct {
+		index codegraphbases.Index
+		err   error
+	}
+	for _, tc := range []struct {
+		name          string
+		west, central indexRead
+		outcome       string
+		problems      map[string]string
+	}{
+		{name: "partial read of the other index", west: indexRead{listing, nil}, central: indexRead{codegraphbases.Index{}, partial(centralBucket)},
+			problems: map[string]string{centralRegion: "index-partial"}},
+		{name: "partial read of the installing index", west: indexRead{listing, partial(westBucket)}, central: indexRead{empty, nil},
+			problems: map[string]string{westRegion: "index-partial"}},
+		{name: "partial reads of both indexes", west: indexRead{listing, partial(westBucket)}, central: indexRead{codegraphbases.Index{}, partial(centralBucket)},
+			problems: map[string]string{centralRegion: "index-partial", westRegion: "index-partial"}},
+		{name: "unreadable other index", west: indexRead{listing, nil}, central: indexRead{codegraphbases.Index{}, unreadable(centralBucket)},
+			problems: map[string]string{centralRegion: "index-unreadable"}},
+		{name: "complete reads", west: indexRead{listing, nil}, central: indexRead{empty, nil}},
+		{name: "partial read and no parent", west: indexRead{empty, nil}, central: indexRead{codegraphbases.Index{}, partial(centralBucket)},
+			outcome: "parent-missing", problems: map[string]string{centralRegion: "index-partial"}},
+		{name: "partial reads of both indexes and no parent", west: indexRead{codegraphbases.Index{}, partial(westBucket)}, central: indexRead{codegraphbases.Index{}, partial(centralBucket)},
+			outcome: "parent-missing", problems: map[string]string{centralRegion: "index-partial", westRegion: "index-partial"}},
+		{name: "unreadable index and no parent", west: indexRead{empty, nil}, central: indexRead{codegraphbases.Index{}, unreadable(centralBucket)},
+			outcome: "source", problems: map[string]string{centralRegion: "index-unreadable"}},
+		{name: "partial and unreadable reads and no parent", west: indexRead{codegraphbases.Index{}, partial(westBucket)}, central: indexRead{codegraphbases.Index{}, unreadable(centralBucket)},
+			outcome: "source", problems: map[string]string{centralRegion: "index-unreadable", westRegion: "index-partial"}},
+		{name: "complete reads and no parent", west: indexRead{empty, nil}, central: indexRead{empty, nil}, outcome: "parent-missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &withdrawalParentStore{
+				indexes:  map[string]codegraphbases.Index{westBucket: tc.west.index, centralBucket: tc.central.index},
+				readErrs: map[string]error{westBucket: tc.west.err, centralBucket: tc.central.err},
+			}
+			req := Request{Repo: publicationRepo, RepositoryID: publicationRepositoryID, Engine: engine, Buckets: buckets}
+			var want []string
+			for _, region := range slices.Sorted(maps.Keys(buckets)) {
+				if kind := tc.problems[region]; kind != "" {
+					want = append(want, kind+": gs://"+buckets[region]+"/"+indexName)
+				}
+			}
+			parent, reasons, bytes, err := install(t, store, req)
+			if tc.outcome == "" {
+				if err != nil || parent == nil || parent.Generation != parentGeneration || parent.Bucket != westRegion || bytes == 0 {
+					t.Fatalf("installParent = (%+v, %d, %v), want %s from %s", parent, bytes, err, parentGeneration, westRegion)
+				}
+				if !slices.Equal(reasons, want) {
+					t.Errorf("reasons after the install = %q, want %q", reasons, want)
+				}
+				return
+			}
+			if parent != nil || bytes != 0 || err == nil || len(reasons) != 0 {
+				t.Fatalf("installParent = (%+v, %q, %d, %v), want no parent and an error", parent, reasons, bytes, err)
+			}
+			var failure *stageFailure
+			isFailure := errors.As(err, &failure)
+			if tc.outcome == "parent-missing" && (!isFailure || failure.outcome != tc.outcome) {
+				t.Errorf("installParent error %q is not the parent-missing stage failure", err)
+			}
+			if tc.outcome == "source" && isFailure {
+				t.Errorf("installParent error %q is the %s stage failure, want the unverified source path", err, failure.outcome)
+			}
+			lines := strings.Split(err.Error(), "\n")
+			for _, reason := range want {
+				if n := len(slices.DeleteFunc(slices.Clone(lines), func(line string) bool { return line != reason })); n != 1 {
+					t.Errorf("error holds %d lines %q, want 1; error:\n%s", n, reason, err)
+				}
+			}
+			for _, line := range lines {
+				if (strings.HasPrefix(line, "index-partial") || strings.HasPrefix(line, "index-unreadable")) && !slices.Contains(want, line) {
+					t.Errorf("error line %q is not an expected typed reason; error:\n%s", line, err)
+				}
+			}
+			for _, private := range []string{plantedPath, plantedLine} {
+				if strings.Contains(err.Error(), private) {
+					t.Errorf("error holds the store's text %q:\n%s", private, err)
 				}
 			}
 		})
