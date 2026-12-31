@@ -106,9 +106,10 @@ func TestABrokerTradeDuringACallIsNoByteSentToTheListener(t *testing.T) {
 			f := listenerclienttest.New(t)
 			f.Script(subscribe.method, subscribe.route, notLive, listenerclienttest.Answer{Body: subscribe.done})
 			transport, dials := dialsFailing(t, 2)
+			// Each request dials its own connection, so the second call's request meets the failing dial.
+			transport.DisableKeepAlives = true
 			c := newCaller(t, listenerclient.Options{BaseURL: f.URL(), Lookup: broker.Lookup, OwnerSession: "owner", Transport: transport})
 			wantError(t, subscribe.call(t.Context(), c), listenerwire.CodeBrokerTokenNotActive, listenerclient.AppliedNo)
-			transport.CloseIdleConnections()
 			broker.Refuse(tc.refused)
 			err := subscribe.call(t.Context(), c)
 			if tc.refused {
@@ -218,6 +219,8 @@ func TestAnAnswerCutShortIsJudgedByItsStatus(t *testing.T) {
 		{"a keyed send refused 400", send.call, http.StatusBadRequest, "SERVER_REFUSED", listenerclient.AppliedNo, 1},
 		{"a keyed send refused 403", send.call, http.StatusForbidden, "FORBIDDEN", listenerclient.AppliedNo, 1},
 		{"a role read refused 404", role, http.StatusNotFound, "SERVER_REFUSED", listenerclient.AppliedNo, 1},
+		{"a keyed send refused 429", send.call, http.StatusTooManyRequests, "RATE_LIMITED", listenerclient.AppliedNo, 1},
+		{"an unkeyed subscribe refused 429", subscribe.call, http.StatusTooManyRequests, "RATE_LIMITED", listenerclient.AppliedNo, 1},
 		{"a keyed send answered 503", send.call, http.StatusServiceUnavailable, "SERVER_REFUSED", listenerclient.AppliedUnknown, 2},
 		{"an unkeyed subscribe answered 503", subscribe.call, http.StatusServiceUnavailable, "SERVER_REFUSED", listenerclient.AppliedUnknown, 1},
 	} {

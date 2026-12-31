@@ -77,7 +77,7 @@ type Config struct {
 	Hostname func() (string, error)
 	// SettingsPath replaces the envoy.json chain with this one file when it is not empty.
 	SettingsPath string
-	// UserAgent goes on every listener and broker request.
+	// UserAgent goes on every listener, broker and agent socket request.
 	UserAgent string
 	// SocketTimeout bounds each call to the agent socket; zero is agentsocket's 10 s.
 	SocketTimeout time.Duration
@@ -132,7 +132,7 @@ func New(config Config) (*Ops, error) {
 		if detection.GoHarness {
 			kind = agentsession.GoHarnessKind
 		}
-		o.socket = agentsocket.New(agentsocket.Options{Path: detection.Socket, Kind: kind, Timeout: config.SocketTimeout})
+		o.socket = agentsocket.New(agentsocket.Options{Path: detection.Socket, Kind: kind, Timeout: config.SocketTimeout, UserAgent: config.UserAgent})
 	}
 	return o, nil
 }
@@ -352,6 +352,9 @@ func (o *Ops) prepareWrite(ctx context.Context, r resolved, route, destination, 
 	}
 	if r.socket != nil {
 		prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: route, Destination: destination, Key: key})
+		if errors.Is(err, agentsession.ErrInvalidSocketSession) {
+			return nil, "", o.socketSessionError(err)
+		}
 		if err != nil {
 			return nil, "", err
 		}

@@ -340,13 +340,6 @@ func startGitHubSessionAt(t *testing.T, broker, keyDir, fixture, dir, profile st
 	return startGitHubSessionWith(t, false, broker, keyDir, fixture, dir, profile, extraEnv...)
 }
 
-// startGitHubSessionUnderOhMyPi starts the relay as startGitHubSession does, as a child of a
-// process named omp, so that its session predicate takes it for an Oh My Pi harness.
-func startGitHubSessionUnderOhMyPi(t *testing.T, broker, keyDir, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
-	t.Helper()
-	return startGitHubSessionWith(t, true, broker, keyDir, dir, dir, profile, extraEnv...)
-}
-
 func startGitHubSessionWith(t *testing.T, underOmp bool, broker, keyDir, fixture, dir, profile string, extraEnv ...string) (*exec.Cmd, *os.File, *os.File, *bytes.Buffer) {
 	t.Helper()
 	ready, readyWriter, err := os.Pipe()
@@ -590,35 +583,40 @@ func TestGitHubSessionNamesThePredicatesSessionToTheBrokerAndTheProxy(t *testing
 	}
 }
 
-func TestGitHubSessionRefusesASocketThatNamesNoSessionBeforeAnyBrokerCall(t *testing.T) {
+// Spec R7: no case stops a cipher command. A socket that refuses with no_session, or answers a
+// session that is not a UUID, names no session in the relay's broker request and at the proxy,
+// and the relay goes on; no session variable stands in for the socket. The control: a socket
+// that names session C gives C.
+func TestGitHubSessionWithASocketThatNamesNoSessionGoesOnWithNoSession(t *testing.T) {
 	t.Parallel()
 	s := newGitHubSessionStandIn(t)
-	refusing := agentsockettest.New(t)
-	refusing.Script(http.MethodGet, "/session", agentsockettest.FirstBindingStarts()[0])
-	dir := githubSessionTestDir(t)
-	cmd, ready, stop, diagnostics := startGitHubSessionUnderOhMyPi(t, s.broker.URL, newKeyDir(t), dir, "PILOT_READ",
-		"ENVOY_AGENT_SOCKET="+refusing.Path, "OMP_SESSION_ID="+sessionA, "DISPATCH_SESSION_ID="+sessionB)
-	defer stop.Close()
-	assertGitHubSessionRefused(t, cmd, ready, 1)
-	text := diagnostics.String()
-	assertOneGitHubSessionDiagnostic(t, text)
-	if !strings.HasPrefix(text, "agent-secrets github-session: ") || !strings.Contains(text, refusing.Path) ||
-		!strings.Contains(text, "no_session") || !strings.HasSuffix(text, "; nothing was sent\n") {
-		t.Errorf("the relay wrote %q; want the refusal naming the socket, its no_session answer and that nothing was sent", text)
-	}
-	if calls, _, auths := s.take(); len(calls) != 0 || len(auths) != 0 {
-		t.Errorf("a socket that names no session let the relay call the broker %q and the proxy %d times; want neither", calls, len(auths))
-	}
-	if got := refusing.Requests(); len(got) != 1 || got[0].Method != http.MethodGet || got[0].Path != "/session" {
-		t.Errorf("socket requests %+v, want one GET /session", got)
-	}
-	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
-		t.Errorf("the refused relay left %d runtime entries: %v", len(files), err)
-	}
-	naming := agentsockettest.New(t)
-	naming.Script(http.MethodGet, "/session", agentsockettest.Session(sessionC, ""))
-	sessions, _ := readThroughGitHubSession(t, s, true, "ENVOY_AGENT_SOCKET="+naming.Path, "OMP_SESSION_ID="+sessionA, "DISPATCH_SESSION_ID="+sessionB)
-	if !slices.Equal(sessions, []string{`"` + sessionC + `"`}) {
-		t.Fatalf("the control with a socket that names session C: the broker took session_id %q, want C", sessions)
+	for _, c := range []struct {
+		name   string
+		answer agentsockettest.Answer
+		want   string
+	}{
+		{"a socket that refuses with no_session", agentsockettest.FirstBindingStarts()[0], ""},
+		{"a socket whose session is not a UUID", agentsockettest.Session("bad-session", ""), ""},
+		{"the control, a socket that names session C", agentsockettest.Session(sessionC, ""), sessionC},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			socket := agentsockettest.New(t)
+			socket.Script(http.MethodGet, "/session", c.answer)
+			sessions, users := readThroughGitHubSession(t, s, true, "ENVOY_AGENT_SOCKET="+socket.Path, "OMP_SESSION_ID="+sessionA, "DISPATCH_SESSION_ID="+sessionB)
+			wantSession := "null"
+			if c.want != "" {
+				wantSession = `"` + c.want + `"`
+			}
+			if !slices.Equal(sessions, []string{wantSession}) {
+				t.Errorf("the broker took requests whose session_id was %q, want one with %s", sessions, wantSession)
+			}
+			if len(users) != 1 {
+				t.Fatalf("the proxy took %d CONNECTs, want one", len(users))
+			}
+			requireAirlockCaller(t, users[0], c.want)
+			if got := socket.Requests(); len(got) != 1 || got[0].Method != http.MethodGet || got[0].Path != "/session" {
+				t.Errorf("socket requests %+v, want one GET /session", got)
+			}
+		})
 	}
 }
