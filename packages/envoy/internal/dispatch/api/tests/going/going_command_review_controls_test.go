@@ -1286,6 +1286,77 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	}
 }
 
+func expiringSessionCookie(t *testing.T, cookie *http.Cookie, after time.Duration) (*http.Cookie, time.Time, func() bool) {
+	t.Helper()
+	parts := strings.Split(cookie.Value, ".")
+	if len(parts) != 5 {
+		t.Fatalf("the session cookie has %d parts, want 5", len(parts))
+	}
+	expiry := time.Now().Add(after).Truncate(time.Millisecond)
+	parts[3] = strconv.FormatInt(expiry.UnixMilli(), 10)
+	payload := strings.Join(parts[:4], ".")
+	signature := hmac.New(sha256.New, []byte("signing-key"))
+	signature.Write([]byte(payload))
+	ending := *cookie
+	ending.Value = payload + "." + hex.EncodeToString(signature.Sum(nil))
+	return &ending, expiry, func() bool {
+		_, valid := auth.VerifySession(ending.Value, apitest.TestSigningKey)
+		return valid
+	}
+}
+
+func TestTheUndoOfACallRowWritesNothingOnceTheSignInEndsBeforeItsCall(t *testing.T) {
+	t.Parallel()
+	gate := storetest.NewStatementGate()
+	w := testserver.NewCookieCommandWitness(t, storetest.TracedStore(t, storetest.Open(t), gate), false)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	path, client := w.Propose(t, "Comment on the issue",
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "The ferry leaves at nine."}))
+	plan := w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the comment", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	landed := func() (string, bool) {
+		t.Helper()
+		landings, err := goingplan.Landings(t.Context(), w.Db.Pool, plan.Run)
+		if err != nil || len(landings) != 1 || landings[0].Effect == nil || landings[0].Effect.Kind != "made" {
+			t.Fatalf("the run kept the landings %+v (%v), want the comment it made", landings, err)
+		}
+		var deleted bool
+		if err := w.Db.Pool.QueryRow(t.Context(), `select deleted_at is not null from comments where id = $1::uuid`, landings[0].Effect.Item).Scan(&deleted); err != nil {
+			t.Fatal(err)
+		}
+		return landings[0].Effect.Item, deleted || landings[0].Reversal != nil
+	}
+	ending, expiry, verifies := expiringSessionCookie(t, w.AliceCookie, 3*time.Second)
+	reached := false
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "from delivery_intents d join events e")
+	}, func(context.Context, *pgx.Conn) {
+		reached = true
+		testwait.Span(t, time.Until(expiry), "the cookie's own expiry is a time on the server's clock, and nothing else ends it")
+		if verifies() {
+			t.Fatal("the cookie still verifies at its expiry")
+		}
+	})
+	request := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+	request.AddCookie(ending)
+	ended := httptest.NewRecorder()
+	w.Handler.ServeHTTP(ended, request)
+	if !reached {
+		t.Fatalf("the Undo answered HTTP %d %s before it read whether its comment's mentions were sent", ended.Code, ended.Body)
+	}
+	if code, _ := testserver.RefusalOf(t, ended); ended.Code != http.StatusConflict || code != apicode.GoingPlanChanged.Name() {
+		t.Errorf("an Undo whose sign-in ended before its call's write answered HTTP %d %s, want 409 %s", ended.Code, ended.Body, apicode.GoingPlanChanged.Name())
+	}
+	if comment, reversed := landed(); reversed {
+		t.Errorf("an Undo whose sign-in ended before its call's write deleted the comment %s or kept a reversal", comment)
+	}
+	apitest.RequireCommandStatus(t, "the Undo under a sign-in that stands", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	if comment, reversed := landed(); !reversed {
+		t.Errorf("the control: the Undo under a sign-in that stands left the comment %s", comment)
+	}
+}
+
 func TestSignedCookieCommandUndo(t *testing.T) {
 	t.Parallel()
 	w := newHeaderCommandWitness(t)
