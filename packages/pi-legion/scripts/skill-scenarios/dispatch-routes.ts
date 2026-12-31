@@ -128,6 +128,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v1/issues/{key}/artifacts/{slug}/versions", "none", ["summary"]],
   ["POST", "/api/v1/projects/{key}/artifacts/{slug}/versions", "none", ["summary"]],
   ["POST", "/api/v1/projects/{key}/results", "none", ["observed"]],
+  ["POST", "/api/v2/projects/{key}/spec-check-results", "none", ["observed"]],
   ["POST", "/api/v1/results/{id}/retract", "none", ["reason"]],
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
