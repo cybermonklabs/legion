@@ -182,7 +182,7 @@ func (c baseConn) Query(ctx context.Context, sql string, args ...any) (pgx.Rows,
 func (c baseConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	target, settings, err := c.p.routeStatement(ctx, sql)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	if settings != nil {
 		return target.queryRowViewed(ctx, settings, sql, args)
@@ -204,13 +204,13 @@ func (c baseConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.Com
 func (c baseConn) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	target, settings, err := c.p.route(ctx)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if settings == nil {
 		return target.pgxFor(ctx).SendBatch(ctx, batch)
 	}
 	if err := requireBatchRules(ctx, batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return target.sendBatchViewed(ctx, settings, batch)
 }
@@ -1113,7 +1113,7 @@ func (p *RawLeasePool) Exec(ctx context.Context, sql string, args ...any) (pgcon
 func (p *RawLeasePool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	pool, err := p.leases.Pool()
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return pool.QueryRow(ctx, sql, args...)
 }
@@ -1389,7 +1389,7 @@ func (s effectivePoolSizes) within(budget PoolLimits) effectivePoolSizes {
 // holds back every event behind it, or lets the hold lapse; on a pool of its own it waits for none
 // of them, and holds no connection a request could use.
 func (p *Pool) Outbox() (*Pool, error) {
-	opened, err := p.separate(&p.outbox, outboxPool, nil, p.checkedByConn)
+	opened, err := p.separate(&p.outbox, outboxPool, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1445,7 +1445,7 @@ func (p *Pool) OpenRelay() error {
 		return err
 	}
 	var opened *pgxpool.Pool
-	if _, err := p.openSeparateLocked(&opened, p.poolSizes[relayPool], row.Name, row.applicationName, nil, p.checkedByConn, func(config *pgxpool.Config) {
+	if _, err := p.openSeparateLocked(&opened, row, p.poolSizes[relayPool], nil, func(config *pgxpool.Config) {
 		config.MinConns = config.MaxConns
 	}); err != nil {
 		return err
@@ -1549,7 +1549,7 @@ var textTreeSessionSettings = map[string]string{
 // the fill drains each batch's cursor before it stores anything, so it never asks for a second
 // connection while it holds one.
 func (p *Pool) TextTrees() (*Pool, error) {
-	opened, err := p.separate(&p.textTrees, textTreesPool, textTreeSessionSettings, p.checkedByConn)
+	opened, err := p.separate(&p.textTrees, textTreesPool, textTreeSessionSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -1752,7 +1752,7 @@ func (p *Pool) openSeparateForRoleLocked(field **pgxpool.Pool, row PoolRow, size
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	return p.openSeparateLocked(field, size, row.Name, row.applicationName, settings, configure...)
+	return p.openSeparateLocked(field, row, size, settings, configure...)
 }
 
 // healthPool is separate for the health probe's pool, whose close rule is its own: it opens and
@@ -1778,26 +1778,29 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	if err := row.checkRoles(p.roles); err != nil {
 		return nil, err
 	}
-	return p.openSeparateLocked(&p.health, row.Default, row.Name, row.applicationName, nil, closeWhenContextEnds, func(config *pgxpool.Config) {
+	return p.openSeparateLocked(&p.health, row, row.Default, nil, closeWhenContextEnds, func(config *pgxpool.Config) {
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
 	})
 }
 
 // openSeparateLocked is the pool held at field, opened when there is none from separateConfig, which
-// refusePrepared and then each configure function adjust before the pool opens. Its caller holds mu
-// and has checked the pool's roles and close state.
-func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int, name, applicationName string, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
+// refusePrepared, unless row says that the pool sends through the Conn, and then each configure
+// function adjust before the pool opens. Its caller holds mu and has checked the pool's roles and
+// close state.
+func (p *Pool) openSeparateLocked(field **pgxpool.Pool, row PoolRow, size int, settings map[string]string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
 	}
-	config := p.separateConfig(size, name, applicationName, settings)
-	p.refusePrepared(config, name)
+	config := p.separateConfig(size, row.Name, row.applicationName, settings)
+	if !row.throughConn {
+		p.refusePrepared(config, row.Name)
+	}
 	for _, fn := range configure {
 		fn(config)
 	}
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
-		return nil, fmt.Errorf("open %s pool: %w", name, err)
+		return nil, fmt.Errorf("open %s pool: %w", row.Name, err)
 	}
 	*field = opened
 	return opened, nil
@@ -1830,10 +1833,6 @@ func (p *Pool) refusePrepared(config *pgxpool.Config, name string) {
 		}
 		return prepare(ctx, conn)
 	}
-}
-
-func (p *Pool) checkedByConn(config *pgxpool.Config) {
-	config.PrepareConn = p.pool.Config().PrepareConn
 }
 
 func (p *Pool) applicationName(name string) string {
@@ -2117,7 +2116,7 @@ func (r *trackedRows) Values() ([]any, error) {
 // QueryRow runs a single-row query on a pooled connection.
 func (p *Pool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := p.guard(ctx); err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return p.conn.QueryRow(ctx, sql, args...)
 }
@@ -2182,7 +2181,7 @@ func (p *Pool) CopyFrom(
 // SendBatch runs a batch on a pooled connection.
 func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return p.conn.SendBatch(ctx, batch)
 }
@@ -2551,22 +2550,3 @@ func (t *trackedTx) end() {
 		t.releaseConn = nil
 	}
 }
-
-type errRow struct {
-	err error
-}
-
-func (r errRow) Scan(...any) error { return r.err }
-
-// errBatchResults carries a refusal through the batch surface, which has no error return of
-// its own: every result the caller reads is the refusal, and the refused batch begins no
-// transaction.
-type errBatchResults struct {
-	err error
-}
-
-func (b errBatchResults) Exec() (pgconn.CommandTag, error) { return pgconn.CommandTag{}, b.err }
-func (b errBatchResults) Query() (pgx.Rows, error)         { return nil, b.err }
-func (b errBatchResults) QueryRow() pgx.Row                { return errRow{err: b.err} }
-func (b errBatchResults) Close() error                     { return b.err }
-func (b errBatchResults) Tx() pgx.Tx                       { return nil }
