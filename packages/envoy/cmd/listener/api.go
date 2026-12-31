@@ -802,7 +802,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		case listenerwire.DispatchOutcomeUnknown:
 			wake()
-			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, target.refusal(d.sessions, targetSession, hold))
+			refusal := target.refusal(d.sessions, targetSession, hold)
+			if target.unseen == nil {
+				refusal.Error = contracts.NoLiveSession + " " + targetSession
+			}
+			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, refusal)
 			return
 		case listenerwire.DispatchOutcomeRefused:
 			wake()
