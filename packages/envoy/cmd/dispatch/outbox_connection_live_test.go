@@ -12,12 +12,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -217,17 +219,55 @@ func publishedOf(t *testing.T, database *store.Store, written []model.Event) []i
 
 func runOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database *store.Store, broker *events.Broker, window int) *startupState {
 	t.Helper()
+	return runOutboxGated(t, path, shared, database, broker, window, false)
+}
+
+func runGuardedOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database *store.Store, broker *events.Broker, window int, url, seed string) *startupState {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	worker := &startupState{ctx: ctx, natsClient: shared, database: database,
+		env:  envGetter(map[string]string{"NATS_NKEY_SEED": seed}),
+		boot: bootConfig{Roles: dispatchroles.All, ControllerDeliveryGate: true}}
+	stop, err := worker.startControllerDeliveryService("guarded-outbox", []string{url})
+	if err != nil {
+		t.Fatalf("start the worker's controller delivery service: %v", err)
+	}
+	t.Cleanup(stop)
+	return runOutboxGated(t, path, shared, database, broker, window, true)
+}
+
+func runOutboxGated(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database *store.Store, broker *events.Broker, window int, gated bool) *startupState {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
 	close(serving)
 	startup := &startupState{ctx: ctx, runner: jobRunner{roles: workerRole}, outboxLaneWindow: window, replyPath: path, natsClient: shared,
-		database: database, broker: broker, met: metrics.New(), serving: serving}
+		database: database, broker: broker, met: metrics.New(), serving: serving, boot: bootConfig{ControllerDeliveryGate: gated}}
 	startup.startOutbox(startup.openOutboxPools())
 	t.Cleanup(func() {
 		cancel()
 		testwait.Receive(t, "the outbox stopped", startup.outboxStopped)
 	})
 	return startup
+}
+
+func allowAtomicPublish(t *testing.T, conn *natsgo.Conn) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(ctx, bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := stream.CachedInfo().Config
+	config.AllowAtomicPublish = true
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatalf("allow atomic publishes on %s: %v", bus.Stream, err)
+	}
 }
 
 func seedRoleHolder(t *testing.T, admin *natsgo.Conn, holder, host, role string) {
@@ -363,6 +403,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 				t.Fatal(err)
 			}
 			bustest.SetStreamAllowsBatches(t, admin, true)
+			allowAtomicPublish(t, admin)
 			seedRoleHolder(t, admin, holder, host, role)
 			agent := contracts.LegacyAgentSubject(holder)
 			forwards, err := admin.SubscribeSync(agent)
@@ -382,7 +423,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			proxy := testnats.StartProxy(t, server.URL())
 			path := dialOutboxAs(t, proxy.URL(), dispatchSeed, machine)
 			awaitReplyPath(t, path, "the outbox's reply path confirmed", confirmedAndOpen)
-			runOutboxOn(t, path, sharedClientAs(t, server.URL(), dispatchSeed), database, broker, 200)
+			runGuardedOutboxOn(t, path, sharedClientAs(t, server.URL(), dispatchSeed), database, broker, 200, server.URL(), dispatchSeed)
 			earlier := []model.Event{{IssueKey: new("T-2"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "outbox-writer"},
 				Payload: model.Message{ID: "T-2-earlier", IssueKey: new("T-2"), Body: "sent before the lanes commit"}}}
 			appendEvents(t, database, broker, earlier)
@@ -495,6 +536,7 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	server, seed, regrant := outboxInboxServer(t, machine, true)
 	admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
+	allowAtomicPublish(t, admin)
 	seedRoleHolder(t, admin, holder, host, role)
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,
@@ -505,7 +547,7 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	proxy := testnats.StartProxy(t, server.URL())
 	path := dialOutboxAs(t, proxy.URL(), seed, machine, bus.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the outbox's reply path confirmed", confirmedAndOpen)
-	runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 1)
+	runGuardedOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 1, server.URL(), seed)
 
 	firstAnswers := []*testnats.Withheld{proxy.WithholdPublishAck(bus.Stream, 1), proxy.WithholdPublishAck(bus.Stream, 2)}
 	for _, held := range firstAnswers {

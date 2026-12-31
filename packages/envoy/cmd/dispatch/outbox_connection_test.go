@@ -671,6 +671,9 @@ func streamBySubject(t *testing.T, adminURL string) map[string][]string {
 		if err != nil {
 			t.Fatalf("read stored message %d: %v", seq, err)
 		}
+		if strings.HasPrefix(msg.Subject, bus.ControllerDeliveryPermits) || strings.HasPrefix(msg.Subject, bus.ControllerDeliveryDuplicates) {
+			continue
+		}
 		var envelope contracts.Envelope
 		if err := json.Unmarshal(msg.Data, &envelope); err != nil {
 			t.Fatalf("decode stored message %d: %v", seq, err)

@@ -33,13 +33,16 @@ type outboxReadsPair struct {
 	first, second *startupState
 }
 
-func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
+func startOutboxReadsPair(t *testing.T, machine string, gated bool) *outboxReadsPair {
 	t.Helper()
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener))})
 	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
 	admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
+	if gated {
+		allowAtomicPublish(t, admin)
+	}
 	seedRoleHolder(t, admin, "ses_another_holder", readsHost, "another-role")
 	pair := &outboxReadsPair{
 		server: server, admin: admin, database: storetest.Open(t), broker: events.NewBroker(),
@@ -50,15 +53,21 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 		`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+readsRole+`', '{"kind":"user","id":"alice"}', 'U')`,
 	)
 
+	run := func(path *bus.ReplyPath, shared *bus.Client, database *store.Store, broker *events.Broker) *startupState {
+		if gated {
+			return runGuardedOutboxOn(t, path, shared, database, broker, 200, server.URL(), seed)
+		}
+		return runOutboxOn(t, path, shared, database, broker, 200)
+	}
 	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, bus.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
-	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200)
+	pair.first = run(path, pair.sharedClient, pair.database, pair.broker)
 	awaitPublishing(t, "the first process taking the publisher hold", pair.first)
 
 	standby := dialOutboxAs(t, server.URL(), seed, machine)
 	awaitReplyPath(t, standby, "the second process's reply path confirmed", confirmedAndOpen)
-	pair.second = runOutboxOn(t, standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker(), 200)
+	pair.second = run(standby, sharedClientAs(t, server.URL(), seed), storetest.SecondProcess(t, pair.database), events.NewBroker())
 	return pair
 }
 
@@ -116,7 +125,7 @@ func (p *outboxReadsPair) requireHolderSent(t *testing.T, when string, written .
 
 func TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut(t *testing.T) {
 	t.Parallel()
-	pair := startOutboxReadsPair(t, "outbox-reads-shared-cut")
+	pair := startOutboxReadsPair(t, "outbox-reads-shared-cut", true)
 	kept, keep := pair.claimUnderAHeldKeep(t)
 	pair.shared.Cut()
 	testwait.Until(t, "Dispatch's shared client reporting itself disconnected", func() (bool, bool) {
@@ -173,7 +182,7 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 		} {
 			t.Run(pass.name+", "+loss.name, func(t *testing.T) {
 				t.Parallel()
-				pair := startOutboxReadsPair(t, pass.machine)
+				pair := startOutboxReadsPair(t, pass.machine, true)
 				t.Cleanup(pair.outbox.Restore)
 				interrupted, read := pass.enter(t, pair)
 				testwait.Receive(t, "a read of "+pass.name+" held on the outbox's connection", read.Held())
@@ -214,7 +223,7 @@ func (p *outboxReadsPair) feedAnHourFromItsRetry(t *testing.T) []model.Event {
 
 func TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring(t *testing.T) {
 	t.Parallel()
-	pair := startOutboxReadsPair(t, "outbox-reads-claim-watch")
+	pair := startOutboxReadsPair(t, "outbox-reads-claim-watch", false)
 	written := pair.feedAnHourFromItsRetry(t)
 	seedRoleHolder(t, pair.admin, readsHolder, readsHost, "legion-tt-controller")
 	pair.awaitPublished(t, written...)
@@ -222,7 +231,7 @@ func TestAControllersClaimWakesItsPendingFeedOnDispatchsOwnWiring(t *testing.T) 
 
 func TestAControllersClaimWakesItsPendingFeedAfterDispatchsSharedConnectionIsReplaced(t *testing.T) {
 	t.Parallel()
-	pair := startOutboxReadsPair(t, "outbox-reads-claim-watch-replaced")
+	pair := startOutboxReadsPair(t, "outbox-reads-claim-watch-replaced", false)
 	written := pair.feedAnHourFromItsRetry(t)
 	closed := pair.sharedClient.Connection()
 	closed.Close()
