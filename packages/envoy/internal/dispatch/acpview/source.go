@@ -445,11 +445,6 @@ func (v *view) start(ctx context.Context) error {
 		if err != nil {
 			return nil, err
 		}
-		for _, l := range c.state {
-			if l.number >= f.from {
-				f.setState(l)
-			}
-		}
 		if c.turn != f.turnID {
 			f.turn(f.last, c.turn)
 		}

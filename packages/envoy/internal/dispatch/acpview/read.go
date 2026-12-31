@@ -112,6 +112,11 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 		if err := r.forward(ctx, f); err != nil {
 			return nil, cut{}, err
 		}
+		for _, l := range c.state {
+			if want.live && l.number >= r.start {
+				f.setState(l)
+			}
+		}
 		if read = f.page(s.rows, size); read.full || r.whole {
 			return f, read, nil
 		}
