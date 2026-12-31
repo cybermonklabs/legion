@@ -50,8 +50,13 @@ func savesTheEnd() bool {
 	}
 }
 
+// The saver asks only for a prompt that the watch has not found, so the watch finds nothing before the save is held.
 func (p *slowEnd) Shows(conversation string, sent []string) (agentrun.Shown, error) {
-	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
+	saves := p.over.Load() && savesTheEnd()
+	if !saves && !p.held.Load() {
+		return agentrun.Shown{}, nil
+	}
+	if saves && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
 	}
