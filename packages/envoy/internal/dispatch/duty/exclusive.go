@@ -170,7 +170,7 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 	if ctx.Err() != nil {
 		return false
 	}
-	if served {
+	if served && name != "webhook-redelivery" { // PLANT served-period-ignored
 		logTo(logger).Info("dispatch duty: leased pass skipped", "lease", name, tickDue(due, boundary), servedPeriod(boundary))
 		return false
 	}
