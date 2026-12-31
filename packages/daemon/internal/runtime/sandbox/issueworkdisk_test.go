@@ -17,6 +17,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -299,6 +300,32 @@ func TestIssueBlockWorkRefusesAnIssueOfAVirtualRepository(t *testing.T) {
 			}
 		} else if err == nil || !strings.Contains(err.Error(), "virtual workspace") {
 			t.Errorf("issue %s selected for Block work and a virtual workspace was not refused: %v", spec.Issue, err)
+		}
+	}
+}
+
+// TestIssueBlockWorkRefusesAnIssueThatLatticeSelects: the config check cannot see an issue's
+// repository, so a named Block issue beside a repository-wide Lattice selection loads. The launch
+// refuses the issue when its repository is a Lattice repository, and keeps Block work alone when not.
+func TestIssueBlockWorkRefusesAnIssueThatLatticeSelects(t *testing.T) {
+	spec := rootSpec(t)
+	for _, tc := range []struct {
+		name    string
+		repo    ghrepo.Repository
+		refused bool
+	}{
+		{name: "the issue's repository", repo: spec.Repository, refused: true},
+		{name: "another repository", repo: ghrepo.MustParse("example/other")},
+	} {
+		vm := testMicroVM()
+		vm.BlockWork = &BlockWork{Image: testWorkDiskImage, Issues: []string{spec.Issue}}
+		r := sandboxRuntime(t, SandboxConfig{Type: SandboxMicroVM, MicroVM: vm, Lattice: latticeFor(tc.repo)})
+		got, err := r.prepare(spec)
+		switch {
+		case tc.refused && (err == nil || !strings.Contains(err.Error(), "Lattice workspace")):
+			t.Errorf("%s: issue %s selected for Block work and a Lattice workspace = %v; want it refused", tc.name, spec.Issue, err)
+		case !tc.refused && (err != nil || got.lattice != nil || got.blockWork() == nil):
+			t.Errorf("%s: issue %s = Lattice %v, Block work %v, %v; want Block work only", tc.name, spec.Issue, got.lattice, got.blockWork(), err)
 		}
 	}
 }
