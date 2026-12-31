@@ -1201,8 +1201,8 @@ test("API client sends a Rewrite's instructions to their own route, and a Rewrit
   await api.rewriteAsk("ask-1", keyed("write-2"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method, path])).toEqual([
-    ["POST", "/api/v1/asks/ask-1/instructed-rewrites"],
-    ["POST", "/api/v1/asks/ask-1/rewrites"],
+    ["POST", "/api/v2/asks/ask-1/instructed-rewrites"],
+    ["POST", "/api/v2/asks/ask-1/rewrites"],
   ]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     instructions: "Make it shorter.",
@@ -1909,7 +1909,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues"],
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
-    ["GET", "/api/v1/me/asks/waiting-count"],
+    ["GET", "/api/v2/me/asks/waiting-count"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
     ["GET", "/api/v1/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],

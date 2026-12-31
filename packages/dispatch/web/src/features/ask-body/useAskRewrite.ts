@@ -136,7 +136,7 @@ export function useAskRewrite({
     shownRewrite?.state === "rewriting" &&
     typeof startedRun === "string" &&
     compareTimestamps(shownRewrite.at, startedRun) === 0
-      ? `/api/v1/asks/${ask.id}/rewrites/stream`
+      ? `/api/v2/asks/${ask.id}/rewrites/stream`
       : null;
   const streamed =
     useModelDraft<{ readonly body: string } | null>(

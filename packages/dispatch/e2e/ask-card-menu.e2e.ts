@@ -460,7 +460,7 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     const page = await alice.newPage();
     const rewrites: string[] = [];
     page.on("request", (request) => {
-      if (request.url().endsWith(`/api/v1/asks/${id}/rewrites`)) rewrites.push(request.url());
+      if (request.url().endsWith(`/api/v2/asks/${id}/rewrites`)) rewrites.push(request.url());
     });
     await page.goto("/agents");
     await peekTrigger(page).click();

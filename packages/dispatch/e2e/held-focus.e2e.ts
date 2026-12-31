@@ -641,8 +641,8 @@ test("Un-snooze keeps keyboard focus during its write", async ({ page }) => {
     button(head, new RegExp(`^Un-snooze ${issue.key}`)),
     "Un-snooze",
     /Un-snoozing/,
-    "DELETE",
-    new RegExp(`/api/v1/me/asks/${ask.id}/snooze$`)
+    "PATCH",
+    new RegExp(`/api/v2/me/marks/ask/${ask.id}$`)
   );
 });
 

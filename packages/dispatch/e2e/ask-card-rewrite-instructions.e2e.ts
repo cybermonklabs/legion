@@ -67,7 +67,7 @@ function openAtWidth(page: Page, surface: Surface, seeded: Seeded): Promise<Hand
 }
 
 function rewritePath(askId: string, body: unknown): string {
-  return `/api/v1/asks/${askId}/${body === null ? "rewrites" : "instructed-rewrites"}`;
+  return `/api/v2/asks/${askId}/${body === null ? "rewrites" : "instructed-rewrites"}`;
 }
 
 function isRewriteOf(askId: string, request: Request): boolean {
