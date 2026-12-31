@@ -854,7 +854,6 @@ test("safe delete: flush: two tabs of one document that load together with kept 
       for (const text of KEPT_TEXT) {
         expect(insertedText(rows).split(text).length - 1, `the store holds "${text}" once`).toBe(1);
       }
-      // The tab that adopts a stored edit can send it while its peer receives it from the room.
       await expect
         .poll(
           async () => {
