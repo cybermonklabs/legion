@@ -39,7 +39,7 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 			loaded = true
 		}
 		start := savedStarts[block.ID]
-		if start == 0 {
+		if start == 0 || start < selected {
 			start = selected
 		}
 		block.BlockID = refs.BlockAddress(refKey, block.ID) + "@" + strconv.Itoa(start)
