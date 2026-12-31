@@ -657,7 +657,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 	_, pem := githubtest.Key(t)
 	env := stepEnvironment(t, db)
 	releaseResult(t, env, 0, "", "migrate")
-	maps.Copy(env, map[string]string{
+	maps.Copy(env, withMergeBotFixtureEnv(t, map[string]string{
 		"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-broker", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": base64.StdEncoding.EncodeToString([]byte(pem)),
 		"DISPATCH_GITHUB_API_BASE":         github.URL,
 		"DISPATCH_MERGE_WINDOW_REPOS":      brokerBotRepo,
@@ -666,7 +666,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 		"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
 		"DISPATCH_BROKER_URL":              rig.BrokerURL, "DISPATCH_BROKER_PROXY_URL": rig.ProxyURL, "DISPATCH_BROKER_CA_FILE": rig.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": rig.IAMURL, "GCE_METADATA_HOST": rig.MetadataHost,
-	})
+	}))
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitForOutput(t, brokerWaitLine)
 	waiting := readReadyz(t, process.url(""), readyzTimeout)

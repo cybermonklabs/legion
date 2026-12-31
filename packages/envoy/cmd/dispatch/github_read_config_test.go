@@ -148,7 +148,7 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 	}{
 		{
 			name:     "merge bot on",
-			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4"},
+			settings: withMergeBotFixtureEnv(t, map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4"}),
 			want:     "DISPATCH_MERGE_BOT_MODES: invalid\n" + contents + ": invalid\n",
 			first:    "DISPATCH_MERGE_BOT_MODES",
 		},
@@ -247,7 +247,7 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 		},
 		{
 			name:     "only a refused target beside a writing window",
-			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4", "DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo, "DISPATCH_AGENT_SECRETS_URL": "", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: ""},
+			settings: withMergeBotFixtureEnv(t, map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4", "DISPATCH_MERGE_WINDOW_CI_GATE": comparisonTestRepo, "DISPATCH_AGENT_SECRETS_URL": "", "DISPATCH_GITHUB_READ_BROKER_PROFILE": "", "DISPATCH_GITHUB_READ_REPOSITORY": "not-a-repository", "DISPATCH_GITHUB_READ_BROKER_SERVICE": "", contents: ""}),
 			unset:    "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE",
 			want:     "DISPATCH_GITHUB_READ_BROKER_PROFILE: required\nDISPATCH_GITHUB_READ_BROKER_SERVICE: required\nDISPATCH_GITHUB_READ_REPOSITORY: invalid\n",
 			first:    "DISPATCH_GITHUB_READ_BROKER_PROFILE",
@@ -312,7 +312,7 @@ func TestBrokerGitHubWindowConfigCheckNamesEachIndependentRefusal(t *testing.T) 
 		},
 		{
 			name:     "repaired window still refuses enabled merge bot",
-			settings: map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4", contents: distinctProfile},
+			settings: withMergeBotFixtureEnv(t, map[string]string{"DISPATCH_MERGE_BOT_MODES": comparisonTestRepo + "=print", "DISPATCH_MERGE_BOT_GROUP_SIZES": comparisonTestRepo + "=4", contents: distinctProfile}),
 			want:     "DISPATCH_MERGE_BOT_MODES: invalid\n",
 			first:    "DISPATCH_MERGE_BOT_MODES",
 		},
