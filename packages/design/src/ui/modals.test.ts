@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 
+import { NOTICE_CLASS } from "./layers";
 import { holdModal, innermostModal, moveAcrossModal } from "./modals";
 
 const release: (() => void)[] = [];
@@ -117,6 +118,17 @@ test("Tab at an end of a dialog with nothing above it goes to the other end at o
   expect(from("name", true)).toEqual([true, "save"]);
   expect(from("cancel", false)).toEqual([false, "cancel"]);
   expect(from("cancel", true)).toEqual([false, "cancel"]);
+});
+
+test("Shift+Tab from the dialog itself goes to its last stop at once, also with a notice above it", () => {
+  document.body.innerHTML = `
+    <div id="notice" class="${NOTICE_CLASS}"><button>Dismiss</button></div>
+    <div id="modal" tabindex="-1"><button>Cancel</button><button>Create</button></div>
+    <button>Behind</button>`;
+  const modal = byId("modal");
+  modal.focus();
+  expect(moveAcrossModal(modal, modal, true)).toBe(true);
+  expect(document.activeElement?.textContent).toBe("Create");
 });
 
 test("a popup opened from a dialog keeps its own Tab, and a notice beside it stays in the ring", () => {
