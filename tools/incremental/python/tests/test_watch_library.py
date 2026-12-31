@@ -2014,23 +2014,6 @@ def test_a_stage_begins_and_ends_while_a_thread_loads_a_library(
     assert (said, lost) == ("loaded\n", 0)
 
 
-def test_the_end_of_a_stage_waits_for_a_library_that_a_thread_loads(
-    library: str, loads: str, tmp_path: pathlib.Path
-):
-    """It would be called one that nobody could hear."""
-    stage = f"""
-        import threading, time
-        {loads}
-        thread = threading.Thread(target=loads.begins, args=(b"./slow.so", os.RTLD_NOW))
-        thread.start()
-        time.sleep(0.2)
-        assert thread.is_alive()
-        """
-    (notes, lost), _ = host(library, tmp_path, stage)
-    assert [n for n in notes if n[0] == "U"] == []
-    assert lost == 0
-
-
 # The loader asks `chosen` which function `early` is as it fills the table, and waits there until `goes_on`: before `open`
 # is in the table, after it, or before it adds the place of the library to what the table holds.
 HALF_LOADED = """
@@ -2060,23 +2043,50 @@ def library_of_a_thread(tmp_path: pathlib.Path, text: str, binding: str = "now")
     compile_c(tmp_path / "libhalf.so", "-shared", "-fPIC", tmp_path / "half.c", bound)
 
 
+def test_the_end_of_a_stage_waits_for_a_library_that_a_thread_loads(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The library is in its start then. It would be called one that nobody could hear."""
+    starts = "__attribute__((constructor)) static void starts(void) { chosen(); }"
+    library_of_a_thread(tmp_path, starts)
+    stage = f"""
+        import threading
+        {loads}
+        loads.may_wait()
+        ends, waits, goes_on = lib.watch_end, loads.waits, loads.goes_on
+        thread = threading.Thread(target=loads.begins, args=(b"./libhalf.so", os.RTLD_NOW))
+        thread.start()
+        while thread.is_alive() and not waits():
+            pass
+        print(thread.is_alive())
+        threading.Timer(0.5, goes_on).start()
+        ends()
+        """
+    (notes, lost), said = host(library, tmp_path, stage)
+    assert (said, lost) == ("True\n", 0)
+    assert f"{tmp_path}/libhalf.so" in [text.replace("/./", "/") for kind, text in notes if kind == "r"]
+    assert [n for n in notes if n[0] == "U"] == []
+
+
 @pytest.mark.parametrize("when", WAITS)
 def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
     when: str, library: str, loads: str, tmp_path: pathlib.Path
 ):
-    """A stage begins while the loader fills its table, and uses it."""
+    """A stage begins while the loader fills its table, and uses it. `ctypes` asks the loader where a
+    function is at its first use, and the loader is busy then."""
     library_of_a_thread(tmp_path, *WAITS[when])
     stage = f"""
         import threading
         {loads}
         loads.may_wait()
+        begins, ends, waits, goes_on = lib.watch_begin, lib.watch_end, loads.waits, loads.goes_on
         thread = threading.Thread(target=loads.begins, args=(b"libhalf.so", os.RTLD_LAZY))
         thread.start()
-        while thread.is_alive() and not loads.waits():
+        while thread.is_alive() and not waits():
             pass
         print(thread.is_alive())
-        assert lib.watch_end() or lib.watch_begin(b"second.notes") == 0
-        loads.goes_on()
+        ends(), begins(b"second.notes")
+        goes_on()
         thread.join()
         print(loads.uses(b"of-half"))
         """
@@ -2098,12 +2108,12 @@ def test_a_library_that_comes_after_the_first_look_for_it_is_no_stranger(
     stage = f"""
         import threading
         {loads}
-        loads.may_wait()
-        loads.goes_on()
+        loads.may_wait(), loads.goes_on()
+        begins, ends = lib.watch_begin, lib.watch_end
         thread = threading.Thread(target=loads.begins, args=(b"libhalf.so", os.RTLD_NOW))
         thread.start()
         first = os.open("first/libhalf.so", os.O_WRONLY)  # once the loader has it open
-        assert lib.watch_end() or lib.watch_begin(b"second.notes") == 0
+        ends(), begins(b"second.notes")
         os.write(first, b"\\x7fELF\\x01\\x01\\x01" + bytes(1000))  # of another machine
         os.close(first)
         thread.join()
