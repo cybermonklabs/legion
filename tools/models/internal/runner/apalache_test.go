@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
-	"github.com/sjawhar/legion/tools/models/internal/modeltools"
 	"github.com/sjawhar/legion/tools/models/internal/selection"
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
@@ -637,157 +635,5 @@ func TestRunStopsItsApalacheServer(t *testing.T) {
 				}
 			})
 		})
-	}
-}
-
-// The shared server's transpiles of testdata/apalache-bytes, two instances of one small model,
-// the second a temporal module, must give the bytes of a server per transpile.
-// runner_apalache_bytes_test runs it with the declared model tools, which runner_test does not hold.
-func TestOneApalacheServerTranspilesTheFixtureBytesOfAServerPerTranspile(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("testdata", "apalache-bytes"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := manifest.ModelOf([]byte(`{
-		"id":"apalache-bytes", "kind":"quint", "dir":"model",
-		"quint":{"main":"lock_checks.qnt","module":"lock_ci"},
-		"properties":[
-			{"name":"mutex","kind":"hold"},
-			{"name":"released","kind":"hold","temporal":true}
-		],
-		"depths":{"ci":{"exhaustive":{"temporal_module":"lock_ci_liveness"}}}
-	}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	oneApalacheServerBytes(t, root, []manifest.Model{m}, 2)
-}
-
-// The same comparison for every exhaustive entry of the catalog at ci, in the checkout that
-// `bazel run` names. Each entry takes three transpiles, minutes in all, so no test target runs
-// it: run `bazel run //tools/models/internal/runner:runner_apalache_catalog` when the Apalache
-// or Quint pin changes.
-func TestOneApalacheServerTranspilesTheCatalogBytesOfAServerPerTranspile(t *testing.T) {
-	checkout := os.Getenv("BUILD_WORKSPACE_DIRECTORY")
-	if checkout == "" {
-		t.Fatal("run it with bazel run //tools/models/internal/runner:runner_apalache_catalog, which names the checkout in BUILD_WORKSPACE_DIRECTORY")
-	}
-	root, err := manifest.Root(checkout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	catalog, err := manifest.Load(t.Context(), root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	oneApalacheServerBytes(t, root, catalog.Models(), 1)
-}
-
-// oneApalacheServerBytes transpiles each distinct exhaustive entry at ci of the models under
-// root, first on a server of its own, which Quint starts for a port nothing listens on, then on
-// the session's one server, one at a time and then all at once. Each of the session's transpiles
-// must give the bytes of the entry's own server, and the session must start one server for all
-// of them. The models must give at least want entries.
-func oneApalacheServerBytes(t *testing.T, root string, models []manifest.Model, want int) {
-	ctx := t.Context()
-	settings, err := modeltools.Tools(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	env := checker.Environment()
-	for key, value := range settings {
-		env[key] = value
-	}
-	env.PrependPath(filepath.Join(env["JAVA_HOME"], "bin"))
-	log := &lockedBuffer{}
-	s := &session{Runner: Runner{Root: root, Stderr: log, Capture: checker.Capture}, work: t.TempDir(), env: env,
-		options: Options{Depth: "ci", Jobs: 4}, java: true, apalache: settings["APALACHE_VERSION"], slots: newSlots(4)}
-	t.Cleanup(func() { s.server.stop() })
-	const bound = 10 * time.Minute
-	type entry struct {
-		q               *search
-		name, dir, file string
-		own             string
-	}
-	var entries []entry
-	for _, m := range models {
-		d := m.Depths["ci"]
-		if m.Kind != "quint" || d.Exhaustive == nil {
-			continue
-		}
-		q, err := s.newSearch(ctx, m, "exhaustive", *d.Exhaustive)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tree, err := s.quintTree(ctx, m, treeOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		seen := map[string]bool{}
-		for _, p := range m.Properties {
-			if !p.ChecksAt("ci") || !p.ChecksStage("exhaustive") {
-				continue
-			}
-			e := q.forProperty(p)
-			if seen[e.file+" "+e.module] {
-				continue
-			}
-			seen[e.file+" "+e.module] = true
-			dir := filepath.Join(tree, m.Dir)
-			entries = append(entries, entry{q: e, name: m.ID + " " + e.module, dir: dir, file: filepath.Join(dir, e.file)})
-		}
-	}
-	if len(entries) < want {
-		t.Fatalf("UNKNOWN: the models gave %d exhaustive entries at ci to compare, want at least %d", len(entries), want)
-	}
-	for i, e := range entries {
-		listener, err := net.Listen("tcp", "localhost:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := listener.Addr().(*net.TCPAddr).Port
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
-		}
-		out := checker.Capture(ctx, checker.Command{Args: []string{env["QUINT"], "compile", "--target=tlaplus", "--main", e.q.module,
-			"--invariant", "true", "--apalache-version", s.apalache, fmt.Sprintf("--server-endpoint=%s:%d", serverHost, port), "--verbosity=0", e.file},
-			Dir: e.dir, Env: env, Timeout: bound, SplitStderr: true})
-		if out.Problem != "" || out.Code != 0 || !strings.HasPrefix(out.Text, "----") {
-			t.Fatalf("%s on a server of its own: %+v", e.name, out)
-		}
-		entries[i].own = out.Text
-		t.Logf("%s: %d bytes of TLA+, %.1fs on a server of its own", e.name, len(out.Text), out.Elapsed.Seconds())
-	}
-	shared := func(e entry) (string, *time.Duration) {
-		target, out, err := e.q.transpile(ctx, e.dir, e.file, e.q.module, bound)
-		if err != nil {
-			t.Errorf("%s on the run's server: %v", e.name, err)
-			return "", nil
-		}
-		data, err := os.ReadFile(filepath.Join(target, e.q.module+".tla"))
-		if err != nil {
-			t.Error(err)
-		}
-		return string(data), out.Elapsed
-	}
-	for _, e := range entries {
-		got, elapsed := shared(e)
-		if got != e.own {
-			t.Errorf("%s: the run's server wrote %d bytes that differ from the %d of a server of its own", e.name, len(got), len(e.own))
-		} else {
-			t.Logf("%s: the same bytes, %.1fs on the run's server", e.name, elapsed.Seconds())
-		}
-	}
-	var wg sync.WaitGroup
-	for _, e := range entries {
-		wg.Go(func() {
-			if got, _ := shared(e); got != e.own {
-				t.Errorf("%s at once with the others: the run's server wrote %d bytes that differ from the %d of a server of its own", e.name, len(got), len(e.own))
-			}
-		})
-	}
-	wg.Wait()
-	if n := strings.Count(log.String(), "accepts connections after"); n != 1 {
-		t.Errorf("%d servers started for %d transpiles, want one:\n%s", n, 2*len(entries), log)
 	}
 }

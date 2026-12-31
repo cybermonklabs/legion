@@ -3,9 +3,8 @@
 load("@rules_go//go:def.bzl", "go_test_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "anchored")
-load("//bazel/tools:defs.bzl", "tool_attributes")
 
-def go_test_by_hand(name, of, tests, tools = [], visibility = None):
+def go_test_by_hand(name, of, tests, visibility = None):
     """Build of's package's tests into a binary that runs only tests, started with `bazel run`.
 
     It is for tests that read a database or a server that the shell's environment names, such as
@@ -17,15 +16,12 @@ def go_test_by_hand(name, of, tests, tools = [], visibility = None):
     _of picks. It repeats that rule rather than sharing it, because _of is private and editing
     bazel/go/defs.bzl makes CI select nearly all Go targets. `name` runs the binary through
     by-hand.sh, from its package's directory as `bazel test` would, with -test.v, so each test's
-    log reaches the terminal. With tools, `name` names the binary in LEGION_WRAPPED_TEST, and
-    by-hand.sh runs it through with-tools.sh, which puts each tool in its environment as it does
-    for a test target that names them.
+    log reaches the terminal.
 
     Args:
       name: the target a person runs.
       of: the go_test whose package's tests it compiles.
       tests: the top-level tests it runs, as anchored takes them.
-      tools: the tools of bazel/tools/defs.bzl's TOOLS that the tests run.
       visibility: the packages allowed to use the target.
     """
     build = native.existing_rule(of)
@@ -50,23 +46,11 @@ def go_test_by_hand(name, of, tests, tools = [], visibility = None):
         target_compatible_with = build.get("target_compatible_with", []),
         testonly = True,
     )
-    if not tools:
-        sh_binary(
-            name = name,
-            srcs = ["//bazel/go:by-hand.sh"],
-            data = [":" + binary],
-            args = ["$(rootpath :%s)" % binary] + args,
-            testonly = True,
-            visibility = visibility,
-        )
-        return
-    declared = tool_attributes(tools)
     sh_binary(
         name = name,
         srcs = ["//bazel/go:by-hand.sh"],
-        data = [":" + binary, "//bazel/tools:with-tools.sh"] + declared.data,
-        args = args,
-        env = dict(declared.env, LEGION_WRAPPED_TEST = "$(rlocationpath :%s)" % binary),
+        data = [":" + binary],
+        args = ["$(rootpath :%s)" % binary] + args,
         testonly = True,
         visibility = visibility,
     )
