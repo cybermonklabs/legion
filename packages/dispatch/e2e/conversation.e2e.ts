@@ -809,7 +809,9 @@ test("a retracted ask takes a reply in its thread, drawn under the ask", async (
     const writeReply = askTurn.getByRole("button", { exact: true, name: "Write a reply" });
     await expect(writeReply).toBeVisible();
     await writeReply.click();
-    await askTurn.getByRole("textbox", { name: "Reply" }).fill("Noted. What replaced it?");
+    await askTurn
+      .getByRole("textbox", { name: "Reply" })
+      .pressSequentially("Noted. What replaced it?");
     await askTurn.getByRole("button", { exact: true, name: "Reply" }).click();
 
     const replies = askTurn.getByRole("region", { name: "Replies" }).locator("li");

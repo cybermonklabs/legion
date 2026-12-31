@@ -15,7 +15,7 @@ import {
 } from "./api";
 import { expectView, type IssueView, openView, viewButton, viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
-import { expect, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 
 const PROJECT = "VIEW";
 const SPEC = "The log keeps each write in the place it was written.";
@@ -64,6 +64,10 @@ async function expectNoOldTab(page: Page): Promise<void> {
   }
 }
 
+function rowWords(page: Page, words: string, exact?: boolean): Locator {
+  return viewPanel(page, "All").locator("[data-tree-row]").getByText(words, { exact });
+}
+
 // SLOW(>=2s): four issues, and the four views of each.
 test("views-everywhere: an issue with or without a parent, open or done, has no Spec, Verification, Plan or Decisions tab, and each address opens its view in Conversation", async ({
   page,
@@ -71,7 +75,11 @@ test("views-everywhere: an issue with or without a parent, open or done, has no 
   const top = await createIssue({ project: PROJECT, title: "Keep the log" });
   const child = await createIssue({ parent: top.key, project: PROJECT, title: "Read it back" });
   const written = await createIssue({ project: PROJECT, spec: SPEC, title: "Write the log" });
-  const done = await createIssue({ project: PROJECT, spec: SPEC, title: "Name the log" });
+  const done = await createIssue({
+    project: PROJECT,
+    spec: "Rain fell more often this spring than last year.",
+    title: "Weather of the year",
+  });
   await patchIssue(done.key, { status: "done" });
   for (const { key } of [top, child, written, done]) {
     for (const [view, address] of VIEWS) {
@@ -118,7 +126,7 @@ test("views-off: a second press on a view returns to the whole conversation at t
   for (let at = 1; at <= 40; at += 1) await postIn(key, `Thought ${at} about the log.`);
   await page.goto(`/issues/${key}/conversation`);
   await expectView(page, "All");
-  const post = viewPanel(page, "All").getByText("Thought 25 about the log.", { exact: true });
+  const post = rowWords(page, "Thought 25 about the log.", true);
   await post.evaluate((row) => row.scrollIntoView({ block: "center" }));
   await page.evaluate(() => new Promise((drawn) => requestAnimationFrame(drawn)));
   const placeOf = async () => Math.round((await post.boundingBox())?.y ?? Number.NaN);
@@ -171,7 +179,7 @@ test("views-press: at 1440 and 390 px a click opens each view, and a click on th
   for (const width of [1440, 390]) {
     await page.setViewportSize({ height: 800, width });
     await page.goto(`/issues/${key}/conversation`);
-    await expect(viewPanel(page, "All").getByText("Thought 40 about the log.")).toBeAttached();
+    await expect(rowWords(page, "Thought 40 about the log.")).toBeAttached();
     for (const [view, address] of VIEWS) {
       for (const back of [viewButton(page, view), conversation]) {
         await page.evaluate(() => window.scrollTo(0, 0));
@@ -181,7 +189,7 @@ test("views-press: at 1440 and 390 px a click opens each view, and a click on th
         await back.click();
         await expectView(page, "All");
         await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation$`));
-        await expect(viewPanel(page, "All").getByText("Thought 1 about the log.")).toBeVisible();
+        await expect(rowWords(page, "Thought 1 about the log.")).toBeVisible();
         await drawn();
         expect(await scrolled(), `${width} px, back from ${view}`).toBe(0);
         await page.goBack();

@@ -62,7 +62,7 @@ import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
-import { openView } from "./issue-views";
+import { openView, viewRow } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -144,6 +144,21 @@ async function typeInTheText(page: Page, artifactId: string, line: string): Prom
 async function openWithCaret(page: Page, spec = SPEC, line = "Last line."): Promise<Opened> {
   await createProject({ key: "CORE", name: "Core" });
   return openIssueWithCaret(page, await createIssue({ project: "CORE", spec, title: TITLE }), line);
+}
+
+async function clickBesideTheDocument(page: Page): Promise<void> {
+  const row = viewRow(page);
+  const [rowBox, viewsBox] = await Promise.all([
+    row.boundingBox(),
+    page.getByRole("group", { exact: true, name: "View" }).boundingBox(),
+  ]);
+  if (rowBox === null || viewsBox === null) throw new Error("the page draws no row of views");
+  await row.click({
+    position: {
+      x: viewsBox.x + viewsBox.width + 4 - rowBox.x,
+      y: viewsBox.y + viewsBox.height / 2 - rowBox.y,
+    },
+  });
 }
 
 async function openIssueWithCaret(
@@ -1141,7 +1156,7 @@ for (const { lose, name, words } of [
 
 for (const { leave, name } of [
   {
-    leave: (page: Page) => openView(page, "Spec"),
+    leave: clickBesideTheDocument,
     name: "a click beside the document",
   },
   {
@@ -1290,7 +1305,7 @@ for (const { lose, name } of [
       for (const pressed of ["s", "d", "2"]) await page.keyboard.press(pressed);
     });
 
-    await openView(page, "Spec");
+    await clickBesideTheDocument(page);
     await page.keyboard.press("2");
     await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
   });
@@ -1377,7 +1392,7 @@ test("the page's keys act while a document in which nobody has the cursor is gon
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
-  await openView(page, "Spec");
+  await clickBesideTheDocument(page);
   await loseTheEditor(page, transport);
   await page.keyboard.press("2");
   await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });

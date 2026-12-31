@@ -1698,7 +1698,18 @@ test("by touch, a swipe on the list shuts More with View open in it, gives More 
     const scrolled = () => scroller.evaluate((element) => element.scrollTop);
     expect(await scrolled(), "SETUP: the list starts at its top").toBe(0);
 
-    await touchDrag(page, { x: 195, y: 780 }, { x: 195, y: 480 }, 0);
+    const [list, more, shown] = await Promise.all([
+      scroller.boundingBox(),
+      menu.boundingBox(),
+      view.boundingBox(),
+    ]);
+    if (list === null || more === null || shown === null) {
+      throw new Error("SETUP: the list or an open menu has no box");
+    }
+    const beside = Math.min(more.x, shown.x);
+    expect(beside - list.x, "SETUP: the list shows beside the open menus").toBeGreaterThan(16);
+    const x = (list.x + beside) / 2;
+    await touchDrag(page, { x, y: 780 }, { x, y: 480 }, 0);
     await expect(menu).toHaveCount(0);
     await expect(view).toHaveCount(0);
     await expect(control(controlRow(page), CONTROL.moreMenu)).toBeFocused();

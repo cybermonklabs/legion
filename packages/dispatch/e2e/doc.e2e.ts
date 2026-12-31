@@ -337,6 +337,7 @@ test("Back with Name this version open leaves nothing of it on the tab before, a
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/activity`);
+    await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
     await page.keyboard.press("t");
     await page.keyboard.press("s");
     const opener = page.getByRole("button", { name: "Name version" });

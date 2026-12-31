@@ -54,14 +54,14 @@ test("the tree holds a requirement only when one of its nodes is a requirement",
   ]).toEqual([false, false, true]);
 });
 
-test("with the switch on, the views draw the tree's view where the tree holds a requirement or the issue has no spec document, and today's panel otherwise", () => {
+test("with the switch on, the views draw the tree's view where the issue has no spec document, the document below it where the tree holds a requirement too, and today's panel otherwise", () => {
   expect([
     treeViewsDrawn(true, true, false, false),
     treeViewsDrawn(true, true, true, false),
     treeViewsDrawn(true, false, false, false),
     treeViewsDrawn(true, false, undefined, false),
     treeViewsDrawn(true, false, undefined, true),
-  ]).toEqual(["today", "tree", "tree", "tree", "tree"]);
+  ]).toEqual(["today", "both", "tree", "tree", "tree"]);
 });
 
 test("on an issue with a spec document, the views draw nothing while the read is out, and today's panel when it fails", () => {

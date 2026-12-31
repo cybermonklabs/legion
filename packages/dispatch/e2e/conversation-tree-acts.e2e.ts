@@ -143,6 +143,7 @@ function takeTops(page: Page): Promise<number[]> {
 interface TabWrap {
   readonly rows: readonly (readonly string[])[];
   readonly short: number;
+  readonly room: number;
   readonly pill: number;
   readonly secondTop: number;
   readonly secondHeight: number;
@@ -178,6 +179,7 @@ function tabWrap(bar: Locator): Promise<TabWrap> {
     return {
       pill: count?.getBoundingClientRect().width ?? 0,
       rows: rows.map((row) => row.map(({ name }) => name)),
+      room: last === undefined ? 0 : right - last.box.right,
       secondHeight: next?.box.height ?? 0,
       secondTop: (next?.box.top ?? 0) + window.scrollY,
       short:
@@ -439,11 +441,17 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   expect(loaded.rows[0], "the Threads tab stands in the tab bar's first row").toContain(
     "Threads 1"
   );
-  let width = 800 + Math.round(loaded.short - loaded.pill / 2);
-  await page.setViewportSize({ height: 600, width });
-  let set = await tabWrap(bar);
-  for (let step = 0; step < 3 && !(set.short > 0 && set.short < set.pill); step += 1) {
-    width += Math.round(set.short - set.pill / 2);
+  let width = 800;
+  let set = loaded;
+  for (
+    let step = 0;
+    step < 6 && !((set.rows[1]?.length ?? 0) > 1 && set.short > 0 && set.short < set.pill);
+    step += 1
+  ) {
+    width +=
+      (set.rows[1]?.length ?? 0) > 1
+        ? Math.round(set.short - set.pill / 2)
+        : -Math.round(set.room + set.pill / 2);
     await page.setViewportSize({ height: 600, width });
     set = await tabWrap(bar);
   }
@@ -453,6 +461,10 @@ test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab 
   );
   expect(set.short, `at ${width} px ${pulled} misses the first row`).toBeGreaterThan(0);
   expect(set.short, `by less than the count's width, ${set.pill} px`).toBeLessThan(set.pill);
+  expect(
+    set.rows[1]?.length ?? 0,
+    `at ${width} px a tab stands after ${pulled} in the second row, so the row stays`
+  ).toBeGreaterThan(1);
   const cut = Math.round(set.secondTop + set.secondHeight / 2);
   await page.evaluate((top) => window.scrollTo(0, top), cut);
   expect(
