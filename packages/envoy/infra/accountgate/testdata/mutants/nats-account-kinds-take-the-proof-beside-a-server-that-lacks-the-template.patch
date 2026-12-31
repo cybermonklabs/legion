@@ -1,0 +1,18 @@
+# nats-account-kinds-take-the-proof-beside-a-server-that-lacks-the-template: an update of the hub takes the key layout away before a time, where a server has another pod template.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefuseEachUpdateThatTakesTheHubsProof
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -208,7 +208,11 @@
+ 		if !last.sees(hub) && last.UID != "" && held.HoldsProof() {
+ 			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
+ 		}
+-		if err := withdraw(ctx, g.kept(len(lacking) > 0)); err != nil {
++		var held natsproof.Proofs = g.kept(false)
++		if len(lacking) > 0 {
++			held = g.proofs
++		}
++		if err := withdraw(ctx, held); err != nil {
+ 			return Passed{}, err
+ 		}
+ 	}

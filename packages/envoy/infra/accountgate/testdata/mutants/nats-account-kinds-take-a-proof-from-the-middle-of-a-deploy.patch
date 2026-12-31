@@ -1,0 +1,15 @@
+# nats-account-kinds-take-a-proof-from-the-middle-of-a-deploy: a step passes with a key layout that was written after the deploy began.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetOneOfTwoDeploysAtOneTimePass
+# must fail: TestAccountGateKindsGoByTheProofFromTheStartOfTheDeploy
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -116,7 +116,7 @@
+ }
+ 
+ func stood(before, now map[string]string, accounts string) bool {
+-	return before[natsproof.LayoutKey] == accounts && now[natsproof.LayoutKey] == accounts && before[natsproof.LayoutRunKey] == now[natsproof.LayoutRunKey]
++	return now[natsproof.LayoutKey] == accounts
+ }
+ 
+ type kindsGate struct {

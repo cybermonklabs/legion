@@ -46,6 +46,7 @@ const (
 	sharedPath      = "/api/v1/namespaces/envoy/configmaps/envoy-nats-config"
 	proofsPath      = "/api/v1/namespaces/envoy/configmaps/envoy-deny-proofs"
 	statefulSetPath = "/apis/apps/v1/namespaces/envoy/statefulsets/envoy-nats"
+	listenerPath    = "/apis/apps/v1/namespaces/envoy/deployments/envoy-nats-listener"
 
 	hubAPILimit = 20 * time.Second
 )
@@ -61,8 +62,8 @@ type hubAPI struct {
 }
 
 var hubAPIKinds = map[string]map[string]string{
-	"v1":                           {"configmaps": "ConfigMap", "services": "Service", "namespaces": "Namespace", "pods": "Pod"},
-	"apps/v1":                      {"statefulsets": "StatefulSet"},
+	"v1":                           {"configmaps": "ConfigMap", "services": "Service", "serviceaccounts": "ServiceAccount", "namespaces": "Namespace", "pods": "Pod"},
+	"apps/v1":                      {"statefulsets": "StatefulSet", "deployments": "Deployment"},
 	"policy/v1":                    {"poddisruptionbudgets": "PodDisruptionBudget"},
 	"networking.k8s.io/v1":         {"networkpolicies": "NetworkPolicy"},
 	"monitoring.googleapis.com/v1": {"podmonitorings": "PodMonitoring"},
@@ -312,7 +313,8 @@ func (h *hubStack) partitioned(_ context.Context, args *pulumi.ResourceTransform
 
 func withoutAwait(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
 	metadata, ok := args.Props["metadata"].(pulumi.Map)
-	if !ok || args.Type != "kubernetes:apps/v1:StatefulSet" && args.Type != "kubernetes:core/v1:Service" && args.Type != "kubernetes:policy/v1:PodDisruptionBudget" {
+	awaited := []string{"kubernetes:apps/v1:StatefulSet", "kubernetes:apps/v1:Deployment", "kubernetes:core/v1:Service", "kubernetes:policy/v1:PodDisruptionBudget"}
+	if !ok || !slices.Contains(awaited, args.Type) {
 		return nil
 	}
 	metadata, props := maps.Clone(metadata), maps.Clone(args.Props)
@@ -511,6 +513,12 @@ func hubFileForwardBackAndForwardAgain(t *testing.T, plugins string) {
 		}
 		files[step.file] = configMap
 	}
+	h.partition++
+	h.proofs(map[string]any{natsproof.LayoutKey: "example", natsproof.ApartKey: "example"})
+	_, _, writes = h.deploy(h.args)
+	before(t, writes, proofsPath, statefulSetPath)
+	require.Empty(t, h.api.data(proofsPath), "a deploy that changes the partition alone takes the proofs away too")
+	require.Equal(t, templates["example.a"], h.api.held(statefulSetPath)["spec"].(map[string]any)["template"])
 	require.NotEqual(t, files["example.a"], files["example.b"])
 	for _, file := range files {
 		require.NotEmpty(t, h.api.data(file), "the object of each text stays")
@@ -664,6 +672,45 @@ func (h *hubStack) endAfterItWrote(signal syscall.Signal, at string, args *gcp.C
 	}
 	require.ErrorContains(h.t, <-ended, "killed")
 	require.NoError(h.t, h.stack.Cancel(h.t.Context()))
+}
+
+// The first deploy that gives accounts to a hub whose own listener makes the streams that it misses ends
+// before it writes the StatefulSet or the listener's Deployment, and it takes no proof away. With
+// streamsOperatorMade it goes through. A hub whose accounts are proved takes the listener without that
+// setting, also in the deploy that changes its file and so takes the proof away.
+func TestAccountGateKindsGivesNoAccountsBesideAListenerThatMakesStreams(t *testing.T) {
+	t.Cleanup(func() { require.NoError(t, natschart.Close()) })
+	h := newHubStack(t, pulumiPlugins(t))
+	listening := func(args *gcp.ClusteredNatsHubArgs, operatorMade bool) *gcp.ClusteredNatsHubArgs {
+		args.StreamsOperatorMade = pulumi.BoolRef(operatorMade)
+		args.Listener = &gcp.ClusteredHubListenerArgs{
+			Image: "example.invalid/envoy@sha256:" + strings.Repeat("4", 64), MachineID: pulumi.StringRef("envoy-hub"), ClientNamespaces: []string{"legion"},
+			NKey: "UBZEZDPQNFYMZ4J4XOLTB2IN5PBPZ6FZEGY55R623A4GPBPZLTQFKDYV", SeedSecretName: "example-seed", SeedSecretKey: "seed",
+			OidcIssuer: "https://issuer.example", OidcAudience: "envoy", OidcAccounts: []string{"system:serviceaccount:legion:legion-worker"},
+		}
+		return args
+	}
+	h.deploy(listening(flatHub(), false))
+	require.NotEmpty(t, h.api.held(listenerPath))
+	proofs := map[string]any{natsproof.LayoutKey: "example", natsproof.ApartKey: "example"}
+	h.proofs(proofs)
+	h.args = listening(accountsHub("example.a"), false)
+	h.args.Listener.Image = "example.invalid/envoy@sha256:" + strings.Repeat("5", 64)
+	var refused error
+	writes := h.api.writesOf(func() { refused = h.up() })
+	require.ErrorContains(t, refused, "streamsOperatorMade")
+	require.NotContains(t, writes, "WRITE "+statefulSetPath)
+	require.NotContains(t, writes, "WRITE "+listenerPath)
+	require.Equal(t, proofs, h.api.data(proofsPath))
+
+	_, _, writes = h.deploy(listening(accountsHub("example.a"), true))
+	require.Contains(t, writes, "WRITE "+statefulSetPath)
+	require.Contains(t, writes, "WRITE "+listenerPath)
+	h.proofs(map[string]any{natsproof.LayoutKey: h.accounts})
+	_, _, writes = h.deploy(listening(accountsHub("example.b"), false))
+	require.Contains(t, writes, "WRITE "+statefulSetPath)
+	require.Contains(t, writes, "WRITE "+listenerPath)
+	require.Empty(t, h.api.data(proofsPath))
 }
 
 func (h *hubStack) urnOf(typ string) string {

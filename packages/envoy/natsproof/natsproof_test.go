@@ -596,11 +596,11 @@ func TestLiveAccountsAreProvedByTheRunThatBeganLast(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			held := &proofs{data: data}
-			var second string
+			var second natsproof.Run
 			hub, _ := answeringHub(t, openFile(t), func(int, []natscensus.ServerAccounts) {
-				version, err := natsproof.Remove(t.Context(), held)
+				run, err := natsproof.Remove(t.Context(), held)
 				require.NoError(t, err)
-				second = version
+				second = run
 			})
 			hub.Proofs = held
 			_, err := natsproof.Prove(testwait.Context(t), hub)
@@ -634,12 +634,12 @@ func TestLiveAccountsAreNotProvedByAnythingButADigest(t *testing.T) {
 	digest := strings.Repeat("0a", 32)
 	for _, text := range []string{"", digest[1:], digest + "0", strings.ToUpper(digest), digest + "\n"} {
 		store := &proofs{data: map[string]string{natsproof.LayoutKey: "an old proof", "other": "kept"}}
-		version, err := natsproof.Remove(t.Context(), store)
+		run, err := natsproof.Remove(t.Context(), store)
 		require.NoError(t, err)
-		require.ErrorContains(t, natsproof.Write(t.Context(), store, version, text), "no digest")
+		require.ErrorContains(t, natsproof.Write(t.Context(), store, run, text), "no digest")
 		_, ok := store.proof(t)
 		require.False(t, ok, "%q", text)
-		require.NoError(t, natsproof.Write(t.Context(), store, version, digest))
+		require.NoError(t, natsproof.Write(t.Context(), store, run, digest))
 	}
 }
 
@@ -664,10 +664,10 @@ func TestAccountGateCompareWithdrawalTakesBothProofsAndStopsARunInFlight(t *test
 	t.Run("a run in flight", func(t *testing.T) {
 		t.Parallel()
 		held := &proofs{data: map[string]string{}}
-		version, err := natsproof.Remove(t.Context(), held)
+		run, err := natsproof.Remove(t.Context(), held)
 		require.NoError(t, err)
 		require.NoError(t, natsproof.Withdraw(t.Context(), held))
-		require.ErrorContains(t, natsproof.Write(t.Context(), held, version, digest), "another run may have begun")
+		require.ErrorContains(t, natsproof.Write(t.Context(), held, run, digest), "another run may have begun")
 		require.NotContains(t, held.data, natsproof.LayoutKey)
 	})
 	t.Run("nothing to take away", func(t *testing.T) {

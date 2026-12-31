@@ -1,0 +1,14 @@
+# nats-account-kinds-let-both-of-two-deploys-pass: a write does not see that another deploy wrote since its read.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetOneOfTwoDeploysAtOneTimePass
+--- a/packages/envoy/infra/accountgate/proofs.go
++++ b/packages/envoy/infra/accountgate/proofs.go
+@@ -40,7 +40,7 @@
+ 	if err != nil {
+ 		return natsproof.ConfigMap{}, kubeclient.WithoutAddress(err)
+ 	}
+-	held.ResourceVersion, held.Data = object.Version, object.Data
++	held.Data = object.Data
+ 	held, err = p.configMaps.Update(ctx, held, metav1.UpdateOptions{FieldManager: fieldManager})
+ 	if err != nil {
+ 		return natsproof.ConfigMap{}, kubeclient.WithoutAddress(err)

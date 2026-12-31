@@ -93,7 +93,7 @@ func clusteredHubListenerPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	return pod
 }
 
-func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, waits []pulumi.Resource, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
+func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, hooks hubHooks, waits []pulumi.Resource, opts ...pulumi.ResourceOption) (*appsv1.Deployment, error) {
 	name := clusteredHubListenerName(s.name)
 	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{
 		Metadata:                     objectMeta(name, s.namespace),
@@ -122,7 +122,7 @@ func newClusteredHubListener(ctx *pulumi.Context, s clusteredHubSettings, waits 
 				Spec:     clusteredHubListenerPod(s),
 			},
 		},
-	}, append(opts, pulumi.DependsOn(append([]pulumi.Resource{account}, waits...)))...)
+	}, append(opts, pulumi.DependsOn(append([]pulumi.Resource{account}, waits...)), hooks.beforeTheListener())...)
 	if err != nil {
 		return nil, err
 	}

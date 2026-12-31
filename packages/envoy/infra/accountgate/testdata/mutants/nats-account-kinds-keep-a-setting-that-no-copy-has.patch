@@ -1,0 +1,15 @@
+# nats-account-kinds-keep-a-setting-that-no-copy-has: a step that was taken back before a copy had it blocks the last step.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsNoteASettingThatEachCopyHad
+# must fail: TestAccountGateKindsWriteNoLastKeyAfterACountThatWasOvertaken
+--- a/packages/envoy/infra/accountgate/kinds_records.go
++++ b/packages/envoy/infra/accountgate/kinds_records.go
+@@ -154,7 +154,7 @@
+ 		}
+ 		held.shown = &last
+ 		held.let = slices.DeleteFunc(slices.Clone(held.let), func(entry setting) bool {
+-			return !entry.shownAs(last) || program == updated && look.shows(program, last) && !entry.same(last)
++			return program == updated && look.shows(program, last) && !entry.same(last)
+ 		})
+ 		next.logins[program] = held
+ 	}

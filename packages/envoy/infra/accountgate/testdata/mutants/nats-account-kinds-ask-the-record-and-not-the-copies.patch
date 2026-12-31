@@ -1,0 +1,15 @@
+# nats-account-kinds-ask-the-record-and-not-the-copies: the change is taken from what the last deploy let go.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -81,7 +81,7 @@
+ 	}
+ 	for _, c := range q.look.running() {
+ 		if c.Program == q.program {
+-			add(c.setting)
++			add(q.records.logins[q.program].last())
+ 		}
+ 	}
+ 	held := q.records.logins[q.program]

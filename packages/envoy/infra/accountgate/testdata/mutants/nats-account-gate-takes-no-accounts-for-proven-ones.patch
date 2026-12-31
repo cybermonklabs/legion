@@ -1,0 +1,14 @@
+# nats-account-gate-takes-no-accounts-for-proven-ones: a key that stands for a file without accounts lets the listener make streams in the first deploy that gives some.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefusesAListenerThatWouldMakeTheStreamsOfNewAccounts
+--- a/packages/envoy/infra/accountgate/listener.go
++++ b/packages/envoy/infra/accountgate/listener.go
+@@ -56,7 +56,7 @@
+ 		return false, err
+ 	}
+ 	accounts, err := AccountsOf([]byte(file.AuthConf))
+-	if err != nil || accounts == NoAccounts {
++	if err != nil {
+ 		return false, err
+ 	}
+ 	first, err := hubfile.ConfigMapName(statefulSet, []byte(file.AuthConf))

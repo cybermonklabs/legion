@@ -1,0 +1,15 @@
+# nats-account-gate-asks-for-the-listener-at-each-write: the listener of a proved hub is refused in the deploy that changes its file, once the proof is gone.
+# package: ./infra/gcp/
+# must fail: TestAccountGateKindsAsksForTheListenerBeforeItTakesTheProofsAway
+--- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
++++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
+@@ -53,7 +53,8 @@
+ 	var once sync.Once
+ 	var answer error
+ 	return func(kubeconfig string) error {
+-		once.Do(func() { answer = ask(kubeconfig) })
++		once.Do(func() {})
++		answer = ask(kubeconfig)
+ 		return answer
+ 	}
+ }

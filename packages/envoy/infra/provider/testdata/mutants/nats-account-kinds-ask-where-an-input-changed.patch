@@ -1,0 +1,14 @@
+# nats-account-kinds-ask-where-an-input-changed: an update that gives the same setting again asks nothing.
+# package: ./infra/provider/
+# must fail: TestAccountGateKindsAskInAnUpdateAndNeverInAPreview
+--- a/packages/envoy/infra/provider/account_kinds.go
++++ b/packages/envoy/infra/provider/account_kinds.go
+@@ -152,7 +152,7 @@
+ 			replaces[input] = p.PropertyDiff{Kind: p.UpdateReplace, InputDiff: true}
+ 		}
+ 	}
+-	return infer.DiffResponse{HasChanges: true, DetailedDiff: replaces}, nil
++	return infer.DiffResponse{HasChanges: len(replaces) > 0, DetailedDiff: replaces}, nil
+ }
+ 
+ // Delete takes away what the hub's namespace holds of a login program that left the stack.

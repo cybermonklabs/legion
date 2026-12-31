@@ -1,0 +1,14 @@
+# nats-account-kinds-hold-back-the-word-after-its-time: copies that somebody undid do not get the word alone once its time has come.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -202,7 +202,7 @@
+ 
+ func (j *judgement) returned(from setting) bool {
+ 	held := j.records.logins[j.program]
+-	return held.shown != nil && j.asked.sameAt(*held.shown, j.at) && !slices.ContainsFunc(held.let, from.shownAs)
++	return held.shown != nil && j.asked.same(*held.shown) && !slices.ContainsFunc(held.let, from.shownAs)
+ }
+ 
+ func (j *judgement) judgeForward(kind string) {

@@ -3,10 +3,10 @@
 # must fail: TestLiveAccountsAreNotProvedByAnythingButADigest
 --- a/packages/envoy/natsproof/natsproof.go
 +++ b/packages/envoy/natsproof/natsproof.go
-@@ -194,7 +194,7 @@
- // ConfigMap has changed since the Remove that returned version, and a text that is no digest, such as
- // the empty one that Compare returns with an error.
- func Write(ctx context.Context, proofs Proofs, version, digest string) error {
+@@ -240,7 +240,7 @@
+ // digest, such as the empty one that Compare returns with an error. A record that somebody else wrote there
+ // meanwhile stays, and so do a proof and a record written in the same moment: the update is refused then.
+ func Write(ctx context.Context, proofs Proofs, run Run, digest string) error {
 -	if !digestForm.MatchString(digest) {
 +	if false {
  		return errors.New("natsproof: write the proof: it is no digest of a file's accounts, so no comparison passed")

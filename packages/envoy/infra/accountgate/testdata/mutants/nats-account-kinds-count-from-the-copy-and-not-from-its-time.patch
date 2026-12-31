@@ -1,0 +1,12 @@
+# nats-account-kinds-count-from-the-copy-and-not-from-its-time: the 20 minutes count from the end of the last old copy though a time came later.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/natslayout/kinds_order.go
++++ b/packages/envoy/natslayout/kinds_order.go
+@@ -48,5 +48,5 @@
+ 	if k.At(started).Has(kind) != own {
+ 		return time.Time{}, false
+ 	}
+-	return k.At(started).Until(kind), true
++	return started, true
+ }

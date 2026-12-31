@@ -1,0 +1,14 @@
+# nats-account-kinds-hold-a-hub-whose-proof-is-gone: a time that lies ahead holds a hub that has no key layout.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefuseEachUpdateThatTakesTheHubsProof
+--- a/packages/envoy/infra/accountgate/kinds_ahead.go
++++ b/packages/envoy/infra/accountgate/kinds_ahead.go
+@@ -52,7 +52,7 @@
+ func (k keptProofs) fits(ctx context.Context, object natsproof.ConfigMap) (bool, error) {
+ 	layout, stands := object.Data[natsproof.LayoutKey]
+ 	if !stands {
+-		return false, nil
++		return true, nil
+ 	}
+ 	file, err := hubfile.Now(ctx, k.client, k.hub.Namespace, k.hub.StatefulSet)
+ 	if apierrors.IsNotFound(err) {

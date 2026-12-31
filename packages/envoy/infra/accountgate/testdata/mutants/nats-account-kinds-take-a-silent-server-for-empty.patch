@@ -1,0 +1,16 @@
+# nats-account-kinds-take-a-silent-server-for-empty: a server that does not answer counts as one without clients.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+# must fail: TestAccountGateKindsRefuseAStepBesideASilentServer
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -74,7 +74,7 @@
+ 
+ func (l ClientsLook) silent() (names []string) {
+ 	for _, server := range l.Servers {
+-		if server.Silent {
++		if server.Silent && server.Name == "" {
+ 			names = append(names, server.Name)
+ 		}
+ 	}

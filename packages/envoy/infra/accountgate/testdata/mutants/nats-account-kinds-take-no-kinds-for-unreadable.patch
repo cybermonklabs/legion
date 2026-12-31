@@ -1,0 +1,18 @@
+# nats-account-kinds-take-no-kinds-for-unreadable: a copy that shows no kinds counts as one that nobody can read.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGoForwardAndBackOverRealCopies
+# must fail: TestAccountGateKindsCountAClientByTheUserThatTheServersChecked
+--- a/packages/envoy/infra/accountgate/kinds_command.go
++++ b/packages/envoy/infra/accountgate/kinds_command.go
+@@ -233,7 +233,10 @@
+ 	if words := strings.Fields(c.Name); len(words) > 0 && programForm.MatchString(words[0]) {
+ 		shown.Program = words[0]
+ 	}
+-	kinds, _, err := natslayout.ParseKindsWord(c.Name)
++	kinds, known, err := natslayout.ParseKindsWord(c.Name)
++	if !known {
++		err = errors.New("it shows no kinds")
++	}
+ 	var offered error
+ 	shown.Kinds = kinds.String()
+ 	shown.Native, offered = natslayout.ParseNativeWord(c.Name)

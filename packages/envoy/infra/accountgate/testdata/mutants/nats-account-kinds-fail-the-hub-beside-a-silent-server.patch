@@ -1,0 +1,13 @@
+# nats-account-kinds-fail-the-hub-beside-a-silent-server: an update of the hub fails while a server does not answer.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefuseAStepBesideASilentServer
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -407,6 +407,7 @@
+ 		return err
+ 	}
+ 	if silent := look.silent(); len(silent) > 0 {
++		return fmt.Errorf("%s did not answer", strings.Join(silent, " and "))
+ 		say(fmt.Sprintf("%s did not answer. Whether a kind changes over at a time that lies ahead is decided by the servers that did, and by what each login program was last let go with.", strings.Join(silent, " and ")))
+ 	}
+ 	return g.change(ctx, func(data map[string]string, held records) (map[string]string, error) {

@@ -1,0 +1,14 @@
+# nats-account-gate-asks-for-a-listener-that-makes-no-stream: a hub whose streams the operator makes is refused its first accounts.
+# package: ./infra/gcp/
+# must fail: TestAccountGateKindsAsksForTheListenerBeforeItTakesTheProofsAway
+--- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
++++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
+@@ -30,7 +30,7 @@
+ 		}, nil)
+ 	}
+ 	streams := func(string) error { return nil }
+-	if s.fileConfigMap != "" && s.listener != nil && !s.listener.streamsOperatorMade {
++	if s.fileConfigMap != "" && s.listener != nil {
+ 		streams = onceInADeploy(func(kubeconfig string) error {
+ 			return accountgate.ListenerMayMakeStreams(ctx.Context(), kubeconfig, s.namespace, s.name, clock.Real())
+ 		})

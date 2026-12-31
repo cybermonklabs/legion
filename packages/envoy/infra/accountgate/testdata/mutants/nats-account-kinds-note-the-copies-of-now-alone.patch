@@ -1,0 +1,14 @@
+# nats-account-kinds-note-the-copies-of-now-alone: a setting that every copy had before somebody undid them counts as one that none had.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsNoteASettingThatEachCopyHad
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -129,7 +129,7 @@
+ 			}
+ 		}
+ 	}
+-	return l.shows(program, s) || slices.ContainsFunc(moments, func(at time.Time) bool {
++	return l.shows(program, s) || false && slices.ContainsFunc(moments, func(at time.Time) bool {
+ 		return l.showedWhere(program, s, func(c loginCopy) bool { return !c.Started.After(at) && (c.Ended.IsZero() || at.Before(c.gone())) })
+ 	})
+ }

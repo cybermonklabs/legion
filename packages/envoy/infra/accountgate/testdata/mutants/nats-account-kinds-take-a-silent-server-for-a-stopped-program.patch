@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-silent-server-for-a-stopped-program: a program whose copies may be on a server that does not answer counts as one without a copy.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetAFirstDeployStart
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -70,7 +70,7 @@
+ }
+ 
+ func (q question) stopped() bool {
+-	return len(q.look.silent()) == 0 && !slices.ContainsFunc(q.look.running(), func(c loginCopy) bool { return c.Program == q.program })
++	return !slices.ContainsFunc(q.look.running(), func(c loginCopy) bool { return c.Program == q.program })
+ }
+ 
+ func (q question) replaced() (replaced []setting) {

@@ -2536,8 +2536,15 @@ A refusal names each server, each account and the kind of what differs:
 
 `envoy-infra:index:AccountGate` fails an update in which a server of a clustered hub does not run the accounts of the hub's file.
 So a deploy that compares opens no store in a new account, and gives no store a new subject, before every server is shown to run that file.
-One store escapes this at `first-hold`: a session listener of the hub without `streamsOperatorMade` makes `ENVOY_NOTIFICATIONS` where it is missing, and it does not wait for the comparison.
-Set `streamsOperatorMade: true` in a deploy before the first `accountLayout`.
+One namespace holds one hub with accounts, since the ConfigMap of the proofs has one name.
+
+A session listener of the hub makes `ENVOY_NOTIFICATIONS` where its account lacks it, and it does not wait for the comparison.
+`accountLayout: first-hold` places it in a new account, which lacks that stream on a hub that runs already.
+So `gcp:ClusteredNatsHub` refuses the deploy that gives such a hub its first accounts beside such a listener, before it changes a server or the listener, and takes no key away.
+Set `streamsOperatorMade: true` there: the operator and the topology Job then make the streams, and the listener makes none.
+A new hub needs no such setting, since all its servers start on one file.
+Nor does a hub that has accounts already, while the key `layout` stands for its file.
+If the key is gone, first deploy without the change of the listener: `AccountGate` then compares and writes the key again.
 
 |Input|Value|
 |---|---|
@@ -2547,13 +2554,14 @@ Set `streamsOperatorMade: true` in a deploy before the first `accountLayout`.
 |`accounts`|The output `accounts` of `gcp:ClusteredNatsHub`. It is `none` for a hub whose file declares no accounts, with a login level or without one, and else what `envoy-infra:index:declaredGraphDigest` gives of the file.|
 |`fileConfigMapName`|The output `fileConfigMapName` of `gcp:ClusteredNatsHub`: the ConfigMap that this deploy gives the hub's servers.|
 |`rollPartition`|The partition at which a setting of the stack holds the StatefulSet's roll. Leave it out where none does.|
-|`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release, and `podLabels`.|
-|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job.|
+|`compareJob`|Where and as whom the comparison runs: `namespace`, `serviceAccountName`, `image` with the `envoy-infra` of the plugin's release or a later one, pinned by digest, and `podLabels`.|
+|`storesJob`|The Job that makes the stores: `namespace`, `name` and `hash`. The hash changes with everything that this Job is told to make, and is not empty. Leave `storesJob` out where the stack has no such Job: then no Job is a reason to compare, and each other reason stays. In the deploy that names one again, the comparison runs.|
 
 **Place it between the hub and the stores.**
 It depends on the hub component, and the Job that makes the stores depends on it, as does whatever gives a store a new subject.
 Give the pod template of that Job the annotation `envoy-infra.sjawhar.dev/stores-hash` with the value of `storesJob.hash`.
 Without it, each deploy compares.
+A deploy that names its targets, such as `pulumi up --target` with the URN of that Job, leaves `AccountGate` out.
 
 **The stack makes the ConfigMap `envoy-deny-proofs` in the hub's namespace, empty, before its first deploy with accounts.**
 The hub component does not make it, and an update that has to compare fails without it.
@@ -2565,6 +2573,9 @@ It compares where one of these holds, and else reads some objects and changes no
 - `envoy-deny-proofs` has no key `layout`, or the key is not `accounts`.
 
 - The StatefulSet is not the one of the last pass: its generation or its UID is another.
+
+- The key is not from the last comparison that passed in a deploy.
+  Another deploy can have written it, such as one that ended before Pulumi recorded it, and [`Prove`](#the-file-that-each-server-runs) by hand too.
 
 - The Job that makes the stores is not there, has not succeeded or shows another hash.
 
@@ -2602,10 +2613,10 @@ A deploy that did not end can have written that file, and Pulumi's record does n
 The error names the refresh that comes first ("After a deploy that was cancelled or killed" in [A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
 
 **It waits for the servers that start.**
-While the StatefulSet still gives its pod template to a server that nothing holds, the update waits for that server, ten minutes at most, and names it in one line.
+While the StatefulSet still gives its pod template to a server, the update waits for that server, 100 minutes at most, as a deploy of the StatefulSet itself does, and names it in one line.
 It waits as long for the end of a pod that the StatefulSet still counts and no longer declares.
 Then it compares, and the comparison asks a server that does not answer yet, or still restores its stores, again, for five minutes.
-If the ten minutes end first, the update fails, both keys are gone, and the next deploy compares.
+If the 100 minutes end first, the update fails, both keys are gone, and the next deploy compares.
 So a hub whose StatefulSet has the annotation `pulumi.com/skipAwait` still gets its comparison in the same deploy.
 
 **The hub component takes the keys `layout` and `apart` away before it writes the StatefulSet.**
@@ -2625,7 +2636,8 @@ A change from outside the deploy, such as a restart by hand, gives the same line
 It compares in both cases.
 
 **While a setting holds the roll half way,** some servers lack the pod template of now.
-Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of them, the update passes, compares nothing and names them in one line.
+The update first waits for each that the StatefulSet still gives the template, also for one that has no pod for a moment.
+Where `rollPartition` or an entry in `envoy-lacking-servers` holds each of the others, the update passes, compares nothing and names them in one line.
 The key `layout` is gone then.
 The Job that makes the stores has to ask for it before it makes a new one: `AccountGate` does not stop that Job.
 A server that nothing holds and that the StatefulSet does not give the template, such as one below a `partition` that `rollPartition` does not name, fails the update.
@@ -2636,13 +2648,104 @@ Once each server has the template, the next update compares.
 
 |Who|Needs|
 |---|---|
-|The deploy's account, in the hub's namespace|`get` on the StatefulSet, its pods and the ConfigMap `envoy-lacking-servers`; `get` and `update` on the ConfigMap `envoy-deny-proofs`. In the namespace of `storesJob`, `get` on that Job.|
+|The deploy's account, in the hub's namespace|`get` on the StatefulSet, its pods and the ConfigMap `envoy-lacking-servers`; `get` and `update` on the ConfigMap `envoy-deny-proofs`; beside a session listener without `streamsOperatorMade`, `get` on the ConfigMap that holds the hub's file. In the namespace of `storesJob`, `get` on that Job.|
 |The deploy's account, in the namespace of `compareJob`|`create`, `get` and `delete` on Jobs; `list` on pods; `get` on `pods/log`.|
 |The ServiceAccount of `compareJob`, in the hub's namespace|`get` on the StatefulSet, on the Endpoints of `serviceName` and on the ConfigMaps of the volume that holds the hub's file. Name no ConfigMap in that right, since a name can change with the file.|
 |The pods of `compareJob`|A way to port 8222 of the hub's pods. `podLabels` gives them the labels that your network policy selects.|
 
 **When it fails,** its error names each server with what is wrong there, as [the comparison](#the-file-that-each-server-runs) does, and no subject and no client.
 Repair the server, and deploy again.
+
+### How a kind of client changes its account
+
+A file with accounts moves nobody: at first each client stays in the global account, `$G`.
+Then the login services place one kind of client after another in an account of its own, by the setting `BROKER_NATS_OWN_ACCOUNT_KINDS`, with no change of the hub.
+At the end nobody but the administrator, the backup and the login service is left in `$G`, and the key `apart` in `envoy-deny-proofs` says so.
+
+Three resources and one input of `AccountGate` keep a deploy from moving a kind too early, forward or back.
+Each looks at the hub in every update, and never in a preview.
+
+|Resource|Place|What it does|
+|---|---|---|
+|`envoy-infra:index:AccountKindsGate`|Before the Deployment of each login service|It fails the update where a copy would get a setting for which the hub is not ready. No copy has it then.|
+|`envoy-infra:index:AccountKindsShown`|After that Deployment|It waits, five minutes at most, until each copy shows the new setting, and writes that down. It fails no update for a copy that does not, and says so.|
+|`envoy-infra:index:AccountTimesLook`|Before the hub component|It writes down each time at which a kind is still to move. It fails no update for a server that does not answer, and says so.|
+|`AccountGate` with `loginPrograms`|After the hub, as before|It writes the key `apart` once nobody is left in `$G`. Until then it passes and says what is missing.|
+
+**Two orders bind the kinds.**
+The sessions (`session`) change over before each listener and Dispatch (`listener`, `webhook-listener`, `edge-listener`, `dispatch-listener`, `dispatch`), and the readers of the stores (`jsread`) before the job that makes them (`topology`).
+The way back goes the other way round.
+An update takes at most one step of each order, and every other kind moves in any update.
+
+**A kind waits for the kinds before it.**
+Each copy of each login program has let them change over, and so has the last setting that each program was let go with.
+None of their clients is left in the account that they leave, and a login from before has had 20 minutes to end.
+Each server answers.
+On the way there the key `layout` fits the hub's file from the start of the update on: so deploy the hub first, in an update of its own.
+
+- **The listeners and Dispatch** also wait until no shared login is left: none is connected, none stands in the hub's file but `legion-daemon`, and no login service admits one.
+  A login service stops admitting them in an update of its own, which has to go on to its end.
+
+- **On their way back** no login service may offer `native`, no session may be on it, and their settings may not use a store or a service of the new path.
+  Take the offer away in an update of its own first.
+
+- **`jsread`** does not go back once a store stands in an account of its own, and **`daemon`** not while a project uses the role service.
+
+**A time in the setting,** such as `dispatch@2027-01-20T12:00:00Z` or `dispatch@until:2027-01-20T12:00:00Z`, is asked as the step itself, in the update that brings it.
+Before the time, an update can move it or take it away with no further question.
+A time is refused that comes before a rollout and the logins from before have ended, and an update that changes a time is refused where the old one comes before each copy can have the new setting.
+So `rolloutSeconds` has to say how long a rollout can take.
+Less than a minute away from a time, the update is judged for both sides of it, since a copy goes by its own clock.
+
+**While a time for the way there lies ahead, the hub keeps its servers.**
+An update of the hub that would take the key `layout` away fails before it changes a server.
+Wait until the time has come, or take it out of the setting first.
+A file without accounts waits for a time of the way back too.
+
+**Copies that somebody undid by hand** get the stack's setting again in one go, though it is more than one step.
+A deploy that was cut off is another matter: its step is asked anew.
+
+|Input|Value|
+|---|---|
+|`kubeconfig`, `namespace`, `statefulSetName`, `serviceName`|As for `AccountGate`.|
+|`job`|As `compareJob` of `AccountGate`. Its release is not older than that of a login service: a copy that shows a kind that it does not know is refused.|
+|`program`|The first word of the name of the connection on which the copies answer the hub's sign-ins, `envoy-broker-callout` for the broker. Two Deployments with the same word are one program: give both the same inputs, and as `rolloutSeconds` the sum of their rollouts.|
+|`kinds`|The value of `BROKER_NATS_OWN_ACCOUNT_KINDS` that this update gives the copies.|
+|`offersNative`, `admitsSharedLogins`|Whether the copies offer `native` to a session, and whether they admit a login that more than one kind of program shares.|
+|`rolloutSeconds`|How long it can take until each copy has a new setting. Without it, no time passes.|
+|`newPathKinds`|The listeners and Dispatch of the stack whose settings use a store or a service of the new path.|
+|`usesRoleService`|Whether a daemon's settings name the role service.|
+|`nativeSessionsJob`|`namespace`, and as `podTemplate` the JSON of a pod template whose first container prints how many sessions are on `native`, as its last line. Without it, no listener goes back, and neither do Dispatch and the sessions.|
+
+`AccountKindsGate` takes all of them, `AccountKindsShown` those up to `program`, and `AccountTimesLook` those up to `job`.
+`AccountGate` takes as `loginPrograms` the `program` of each login service of the hub, also of one that another stack deploys.
+
+**In one Pulumi program, no `AccountKindsGate` depends on `AccountGate`.**
+A step needs a key `layout` that fits when the update begins, so it would wait for a later update anyway.
+Give none of the resources a provider of its own: `AccountTimesLook` tells `AccountKindsGate` what stood before the hub changed.
+Where a login service has a program of its own, deploy the hub's first.
+
+**In one Pulumi program, the Deployment of each login service depends on the `AccountKindsGate` of every one.**
+Otherwise one login service can move a kind while the update of the other is refused.
+Two Deployments with one `program` also share one `AccountKindsShown`, which depends on both.
+
+**The key `apart` comes in a later update of the hub than the last step,** and an update that lets a kind into `$G` again takes it away.
+`AccountGate` says what is still missing: a kind and its clients, a user of the hub's file, a login program that `loginPrograms` does not name, or a time before which a login from before can last.
+
+**The records** stand beside the keys in `envoy-deny-proofs`: `login-<program>`, `kinds-left` and `times-ahead`.
+Change none of them by hand.
+The end of an `AccountKindsGate` takes its program's record away, so take the resource out only together with the login service.
+Where another Deployment has the same `program`, its next update writes the record again.
+
+|Who|Needs, beside what `AccountGate` needs|
+|---|---|
+|The deploy's account of each login service, in the hub's namespace|`get` on the StatefulSet and on the ConfigMaps that hold the hub's file; `get` and `update` on the ConfigMap `envoy-deny-proofs`.|
+|The same account, in the namespace of `job` and of `nativeSessionsJob`|`create`, `get` and `delete` on Jobs; `list` on pods; `get` on `pods/log`. The Jobs have generated names, so a rule on Jobs names none.|
+|The deploy's account of the hub, in its namespace|`get` on the ConfigMaps that hold the hub's file.|
+
+The Job of a look runs `envoy-infra accounts-clients`, with the rights and the way to the servers of the comparison.
+It prints servers, accounts, kinds and counts, and no client.
+An older copy that starts and ends between two looks stays unseen where a server keeps too short a list of ended connections.
 
 ### A file with accounts comes by a restart
 
@@ -2701,7 +2804,7 @@ A server below the partition keeps its file, also when it restarts.
 The transform that sets `partition` also sets the annotation `pulumi.com/skipAwait: "true"` on the StatefulSet.
 Without it, Pulumi waits until every server has the new pod template, and the deploy fails after 100 minutes.
 With it, a deploy passes before the servers have restarted, so take both out together when the hold ends.
-[`AccountGate`](#the-comparison-in-a-deploy) still makes the deploy wait for each server that nothing holds, ten minutes at most.
+[`AccountGate`](#the-comparison-in-a-deploy) still makes the deploy wait for each server that nothing holds, 100 minutes at most.
 
 **Going back.** Apply the earlier configuration.
 The earlier text has the earlier name, and the component takes over the ConfigMap that still has it, or makes it again.
@@ -2712,6 +2815,7 @@ To go back to a file without a step, unset `accountLayout` and `dropSharedAuthCo
 **After a deploy that was cancelled or killed** while the servers restarted, Pulumi's record still holds the earlier file.
 Without [`AccountGate`](#the-comparison-in-a-deploy), a deploy of the earlier file then passes and leaves the servers on the later one.
 With it, that deploy fails and names the refresh.
+It does not see a cut-off deploy that changed only `nats.conf` or an image, since the servers' `auth.conf` is then the same.
 So go back in three steps:
 
 1. Run `pulumi cancel` if the stack is still locked.

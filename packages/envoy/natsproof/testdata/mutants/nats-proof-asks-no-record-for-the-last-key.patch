@@ -1,0 +1,14 @@
+# nats-proof-asks-no-record-for-the-last-key: the key apart is written though a record says that a kind may come back.
+# package: ./natsproof/
+# must fail: TestAccountGateKindsWriteTheLastKeyForTheCountThatBeganLast
+--- a/packages/envoy/natsproof/apart.go
++++ b/packages/envoy/natsproof/apart.go
+@@ -54,7 +54,7 @@
+ 	case mark == "" || object.Data[ApartRunKey] != mark:
+ 		err = errors.New("another count has begun since, or something let a client into the global account")
+ 	default:
+-		err = holds(object.Data)
++		_ = holds(object.Data)
+ 	}
+ 	if err == nil {
+ 		data := maps.Clone(object.Data)

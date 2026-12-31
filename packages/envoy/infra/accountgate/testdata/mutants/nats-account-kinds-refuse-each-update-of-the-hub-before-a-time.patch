@@ -1,0 +1,15 @@
+# nats-account-kinds-refuse-each-update-of-the-hub-before-a-time: an update of the hub that has nothing to do fails while a time lies ahead.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefuseEachUpdateThatTakesTheHubsProof
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -200,6 +200,9 @@
+ 			return Passed{}, err
+ 		}
+ 		if why == "" {
++			if _, err := g.kept(false).Get(ctx); err != nil {
++				return Passed{}, err
++			}
+ 			return g.passed(hub, last.Run), nil
+ 		}
+ 	}

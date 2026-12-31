@@ -1,0 +1,14 @@
+# nats-account-kinds-count-from-the-start-of-a-copy: the logins of an old copy end 20 minutes after it started.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -164,7 +164,7 @@
+ 	if c.Unreadable {
+ 		return ended, true
+ 	}
+-	return c.setting.kinds.LastPlaced(kind, own, c.Started, ended)
++	return c.setting.kinds.LastPlaced(kind, own, c.Started, c.Started)
+ }
+ 
+ type setting struct {

@@ -1,0 +1,15 @@
+# nats-account-kinds-skip-the-wait: a kind moves right after the end of the last old copy.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+# must fail: TestAccountGateKindsGoForwardAndBackOverRealCopies
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -315,7 +315,7 @@
+ 	if count := j.clients(!own, func(k string) bool { return k == other || k == ClientUnknown }); count != "" {
+ 		j.no("%s may not move yet: %s is still in %s: %s", kind, other, account, count)
+ 	}
+-	if passes := last.Add(j.pace.logins); passes.After(j.now) {
++	if passes := last.Add(j.pace.logins); passes.Before(last) {
+ 		j.no("%s may not move yet: a login of %s from before can last until %s, since a login program let one into %s until %s", kind, other, clockText(passes), account, clockText(last))
+ 	}
+ 	if short := j.look.shortLists(j.now.Add(-j.pace.logins)); len(short) > 0 {

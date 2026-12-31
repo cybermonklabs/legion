@@ -1,0 +1,20 @@
+# nats-account-gate-lets-a-listener-make-the-streams-of-new-accounts: a listener that makes streams starts beside accounts that no server is shown to run.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefusesAListenerThatWouldMakeTheStreamsOfNewAccounts
+--- a/packages/envoy/infra/accountgate/listener.go
++++ b/packages/envoy/infra/accountgate/listener.go
+@@ -63,12 +63,12 @@
+ 	if err != nil || hub.Generation == 1 && file.ConfigMap == first {
+ 		return err == nil, err
+ 	}
+-	held, err := proofs{client.CoreV1().ConfigMaps(namespace)}.Get(ctx)
++	_, err = proofs{client.CoreV1().ConfigMaps(namespace)}.Get(ctx)
+ 	if apierrors.IsNotFound(err) {
+ 		return false, nil
+ 	}
+ 	if err != nil {
+ 		return false, fmt.Errorf("the ConfigMap %s/%s: %w", namespace, natsproof.ProofsConfigMap, err)
+ 	}
+-	return accounts == held.Data[natsproof.LayoutKey], nil
++	return true, nil
+ }

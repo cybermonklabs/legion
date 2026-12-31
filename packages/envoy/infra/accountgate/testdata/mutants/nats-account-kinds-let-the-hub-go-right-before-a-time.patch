@@ -1,0 +1,14 @@
+# nats-account-kinds-let-the-hub-go-right-before-a-time: the hub goes by its own clock alone right before a time.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsRefuseEachUpdateThatTakesTheHubsProof
+--- a/packages/envoy/infra/accountgate/kinds_ahead.go
++++ b/packages/envoy/infra/accountgate/kinds_ahead.go
+@@ -34,7 +34,7 @@
+ 	}
+ 	var times []string
+ 	for _, next := range ahead {
+-		if (k.ends || !next.Back) && next.At.Add(clocksApart).After(now) {
++		if (k.ends || !next.Back) && next.At.After(now) {
+ 			times = append(times, next.Kind+" at "+clockText(next.At))
+ 		}
+ 	}

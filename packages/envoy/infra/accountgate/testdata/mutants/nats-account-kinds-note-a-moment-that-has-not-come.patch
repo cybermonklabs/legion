@@ -1,0 +1,14 @@
+# nats-account-kinds-note-a-moment-that-has-not-come: a setting counts as shown at the moment when a copy that connects again will be gone.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsNoteASettingThatEachCopyHad
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -124,7 +124,7 @@
+ 	var moments []time.Time
+ 	for _, c := range l.copies() {
+ 		for _, at := range []time.Time{c.Started, c.gone()} {
+-			if c.Program == program && !at.Before(since) && !at.After(c.now) {
++			if c.Program == program && !at.Before(since) {
+ 				moments = append(moments, at)
+ 			}
+ 		}

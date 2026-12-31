@@ -1,0 +1,14 @@
+# nats-account-kinds-go-by-the-record-of-what-the-copies-show: the wait after an update ends at once where an update before had ended it.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveCopiesThatCameBackTheirSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -345,7 +345,7 @@
+ 		if err := g.change(ctx, func(data map[string]string, held records) (map[string]string, error) {
+ 			held = held.noting(look, g.pace, r.Program)
+ 			program, let := held.logins[r.Program]
+-			shown = let && len(look.silent()) == 0 && look.shows(r.Program, program.last())
++			shown = let && program.shown != nil && len(program.let) == 1
+ 			return held.into(data)
+ 		}); err != nil || shown {
+ 			return err

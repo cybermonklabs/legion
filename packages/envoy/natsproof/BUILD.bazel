@@ -4,6 +4,7 @@ go_library(
     name = "natsproof",
     srcs = [
         "accounts.go",
+        "apart.go",
         "declaration.go",
         "forms.go",
         "natsproof.go",
@@ -23,6 +24,7 @@ go_test(
     name = "natsproof_test",
     size = "small",
     srcs = [
+        "apart_test.go",
         "export_test.go",
         "forms_test.go",
         "live_test.go",

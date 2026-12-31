@@ -17,6 +17,7 @@ import (
 	"sync"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,7 +39,8 @@ type object interface {
 	metav1.Object
 }
 
-// Kube is a Kubernetes API over the objects of one hub. It tells the deploy from the comparison's Job by
+// Kube is a Kubernetes API over the objects of one hub. It adds a container to each Job's pod, as some
+// clusters do. It tells the deploy from the comparison's Job by
 // their tokens, and lets the Job do no more than its Role: get the StatefulSet, the Endpoints of its Service
 // and the ConfigMaps of its namespace. It speaks TLS, because client-go sends a kubeconfig's token to no
 // other server.
@@ -48,6 +50,7 @@ type Kube struct {
 	t       testing.TB
 	url     string
 	ca      []byte
+	before  func()
 	kubelet func(ctx context.Context, job *batchv1.Job, output io.Writer) (code int)
 
 	mu       sync.Mutex
@@ -59,6 +62,8 @@ type Kube struct {
 	refused  map[string]int
 	early    int
 	raced    int
+	readings int
+	end      func()
 }
 
 // NewKube is an API that holds no object. Kubeconfig is the deploy's.
@@ -84,8 +89,21 @@ func pathOf(resource, namespace, name string) string {
 	return path.Join(group, "namespaces", namespace, resource, name)
 }
 
-func resourceOf(held object) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(fmt.Sprintf("%T", held), "*v1."), "s")) + "s"
+func (k *Kube) resourceOf(held object) string {
+	switch held.(type) {
+	case *appsv1.StatefulSet:
+		return "statefulsets"
+	case *batchv1.Job:
+		return "jobs"
+	case *corev1.ConfigMap:
+		return "configmaps"
+	case *corev1.Endpoints:
+		return "endpoints"
+	case *corev1.Pod:
+		return "pods"
+	}
+	k.t.Errorf("the test's Kubernetes API does not hold a %T", held)
+	return ""
 }
 
 // Put makes held, or replaces it, as another program than the one under test does.
@@ -101,7 +119,7 @@ func (k *Kube) put(held object) {
 	if held.GetUID() == "" {
 		held.SetUID(types.UID("example-uid-" + strconv.Itoa(k.version)))
 	}
-	k.objects[pathOf(resourceOf(held), held.GetNamespace(), held.GetName())] = held
+	k.objects[pathOf(k.resourceOf(held), held.GetNamespace(), held.GetName())] = held
 }
 
 // Delete removes an object, as another program than the one under test does.
@@ -150,6 +168,13 @@ func (k *Kube) RaceProofs(writes int) {
 	k.raced = writes
 }
 
+// BeforeProofs runs do, one time, just before the next write of natsproof.ProofsConfigMap through this API.
+func (k *Kube) BeforeProofs(do func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.before = do
+}
+
 // EndJobsLate shows each Job that starts from now on as running in its first reads.
 func (k *Kube) EndJobsLate(reads int) {
 	k.mu.Lock()
@@ -170,7 +195,7 @@ func read[T any, P interface {
 	return P(held.DeepCopyObject().(P))
 }
 
-// Proofs is the data of natsproof.ProofsConfigMap in namespace without the mark of the last run, nil where
+// Proofs is the data of natsproof.ProofsConfigMap in namespace without the marks of the last runs, nil where
 // the ConfigMap is not there.
 func (k *Kube) Proofs(namespace string) map[string]string {
 	held := read[corev1.ConfigMap](k, "configmaps", namespace, natsproof.ProofsConfigMap)
@@ -178,6 +203,7 @@ func (k *Kube) Proofs(namespace string) map[string]string {
 		return nil
 	}
 	delete(held.Data, natsproof.LayoutRunKey)
+	delete(held.Data, natsproof.ApartRunKey)
 	return held.Data
 }
 
@@ -193,6 +219,7 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	job := r.Header.Get("Authorization") == "Bearer "+jobToken
 	if job {
 		k.byJob = append(k.byJob, at)
+		k.countReading(r)
 	} else {
 		k.requests = append(k.requests, at)
 	}
@@ -211,7 +238,7 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && path.Base(r.URL.Path) == "pods":
 		k.pods(out, r)
 	case r.Method == http.MethodGet && path.Base(r.URL.Path) == "log":
-		k.log(out, path.Dir(r.URL.Path))
+		k.log(out, path.Dir(r.URL.Path), r.URL.Query().Get("container"))
 	case held == nil:
 		k.fail(out, http.StatusNotFound, r.URL.Path+" is not here")
 	case r.Method == http.MethodGet:
@@ -223,6 +250,26 @@ func (k *Kube) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	default:
 		k.t.Errorf("the test's Kubernetes API does not answer %s", at)
 		k.fail(out, http.StatusMethodNotAllowed, at)
+	}
+}
+
+func (k *Kube) endAfter(readings int, end func()) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.readings, k.end = readings, end
+	if readings == 0 {
+		k.end = nil
+	}
+}
+
+func (k *Kube) countReading(r *http.Request) {
+	if k.end == nil || r.URL.Path != pathOf("endpoints", Namespace, Service) {
+		return
+	}
+	if k.readings == 0 {
+		k.end()
+	} else {
+		k.readings--
 	}
 }
 
@@ -247,6 +294,9 @@ func (k *Kube) create(out http.ResponseWriter, r *http.Request) {
 	if !k.decode(out, r, &job) {
 		return
 	}
+	if job.Name == "" {
+		job.Name = job.GenerateName + strconv.Itoa(k.version)
+	}
 	at := path.Join(r.URL.Path, job.Name)
 	if k.objects[at] != nil {
 		k.fail(out, http.StatusConflict, at+" is here already")
@@ -262,6 +312,7 @@ func (k *Kube) create(out http.ResponseWriter, r *http.Request) {
 	own[batchv1.ControllerUidLabel] = uid
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: job.Name + "-example", Namespace: job.Namespace, Labels: own,
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&job, batchv1.SchemeGroupVersion.WithKind("Job"))}}, Spec: job.Spec.Template.Spec}
+	pod.Spec.Containers = append(slices.Clone(pod.Spec.Containers), corev1.Container{Name: "example-of-the-cluster"})
 	k.put(pod)
 	started := job.DeepCopy()
 	var output strings.Builder
@@ -294,10 +345,14 @@ func (k *Kube) pods(out http.ResponseWriter, r *http.Request) {
 	k.answer(out, http.StatusOK, list)
 }
 
-func (k *Kube) log(out http.ResponseWriter, at string) {
+func (k *Kube) log(out http.ResponseWriter, at, container string) {
 	pod, ok := k.objects[at].(*corev1.Pod)
 	if !ok {
 		k.fail(out, http.StatusNotFound, at+" is not here")
+		return
+	}
+	if len(pod.Spec.Containers) > 1 && container != pod.Spec.Containers[0].Name {
+		k.fail(out, http.StatusBadRequest, "the pod has more than one container, and the request names none that ran")
 		return
 	}
 	_, _ = io.WriteString(out, k.logs[pod.OwnerReferences[0].UID])
@@ -307,6 +362,13 @@ func (k *Kube) update(out http.ResponseWriter, r *http.Request, held *corev1.Con
 	var given corev1.ConfigMap
 	if !k.decode(out, r, &given) {
 		return
+	}
+	if do := k.before; do != nil && held.Name == natsproof.ProofsConfigMap {
+		k.before = nil
+		k.mu.Unlock()
+		do()
+		k.mu.Lock()
+		held = k.objects[r.URL.Path].(*corev1.ConfigMap)
 	}
 	if k.raced > 0 && held.Name == natsproof.ProofsConfigMap {
 		k.raced--

@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareRegistersAHookThatEndsAnUpdate
 --- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
-@@ -23,7 +23,7 @@
- 			return fmt.Errorf("the kubeconfig of %s is not known, so the proofs of its accounts cannot be taken away", name)
- 		}
- 		return accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
--	}, nil)
-+	}, &pulumi.ResourceHookOptions{IgnoreErrors: true})
- 	if err != nil {
- 		return nil, err
+@@ -31,7 +31,7 @@
+ 				return fmt.Errorf("the kubeconfig of %s is not known, so the proofs of its accounts cannot be read", name)
+ 			}
+ 			return run(text)
+-		}, nil)
++		}, &pulumi.ResourceHookOptions{IgnoreErrors: true})
  	}
+ 	streams := func(string) error { return nil }
+ 	if s.fileConfigMap != "" && s.listener != nil && !s.listener.streamsOperatorMade {

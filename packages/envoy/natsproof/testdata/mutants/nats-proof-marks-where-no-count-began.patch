@@ -1,0 +1,16 @@
+# nats-proof-marks-where-no-count-began: each update of a login program writes to the proofs.
+# package: ./natsproof/
+# must fail: TestAccountGateKindsLeaveAConfigMapWithoutACountAlone
+--- a/packages/envoy/natsproof/apart.go
++++ b/packages/envoy/natsproof/apart.go
+@@ -13,9 +13,7 @@
+ // ever began.
+ func WithoutApart(data map[string]string) map[string]string {
+ 	_, stands := data[ApartKey]
+-	if _, counted := data[ApartRunKey]; !stands && !counted {
+-		return data
+-	}
++	_ = stands
+ 	return marked(data)
+ }
+ 

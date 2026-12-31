@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-time-without-a-rollout: a time goes though nobody says how long a rollout takes.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -172,7 +172,7 @@
+ func (j *judgement) judgeChange(kind string, from setting, next standing) {
+ 	way := from.of(kind, j.at).to(next)
+ 	if way != unchanged && next.timed() {
+-		if j.rollout <= 0 {
++		if j.rollout < 0 {
+ 			j.no("%s is to move at a time, and the stack does not say how long a rollout of %s can take: set rolloutSeconds", kind, j.program)
+ 		}
+ 		if slices.ContainsFunc(j.look.running(), func(c loginCopy) bool { return !c.Unreadable && c.setting.of(kind, j.at).own != next.own }) {

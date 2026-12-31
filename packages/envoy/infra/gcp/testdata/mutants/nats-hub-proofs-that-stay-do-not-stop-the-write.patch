@@ -3,13 +3,13 @@
 # must fail: TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten
 --- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
-@@ -22,7 +22,8 @@
- 		if !ok {
- 			return fmt.Errorf("the kubeconfig of %s is not known, so the proofs of its accounts cannot be taken away", name)
+@@ -46,7 +46,8 @@
+ 		if err := streams(kubeconfig); err != nil {
+ 			return err
  		}
--		return accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
-+		_ = accountgate.Withdraw(ctx.Context(), text, namespace, clock.Real())
+-		return accountgate.Withdraw(ctx.Context(), kubeconfig, s.namespace, s.name, accounts, clock.Real())
++		_ = accountgate.Withdraw(ctx.Context(), kubeconfig, s.namespace, s.name, accounts, clock.Real())
 +		return nil
- 	}, nil)
- 	if err != nil {
- 		return nil, err
+ 	})
+ 	return h, err
+ }

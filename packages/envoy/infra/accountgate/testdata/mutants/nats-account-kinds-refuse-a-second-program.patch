@@ -1,0 +1,14 @@
+# nats-account-kinds-refuse-a-second-program: the first copy of a second login program is refused.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetAFirstDeployStart
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -133,7 +133,7 @@
+ 	beside := false
+ 	for _, c := range j.look.running() {
+ 		beside = true
+-		if c.Unreadable || natslayout.KindsWord(c.setting.kinds) != natslayout.KindsWord(j.asked.kinds) {
++		if c.Unreadable || c.Program != j.program {
+ 			j.no("%s has no copy yet, and its first one gets exactly the kinds that each running copy of the other login programs shows. A copy of %s shows %s", j.program, c.Program, c.shows())
+ 		}
+ 	}

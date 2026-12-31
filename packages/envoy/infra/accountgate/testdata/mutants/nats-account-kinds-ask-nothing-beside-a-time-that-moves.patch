@@ -1,0 +1,17 @@
+# nats-account-kinds-ask-nothing-beside-a-time-that-moves: an update that moves a time is asked nothing of its other changes.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -111,6 +111,11 @@
+ 		}
+ 	}
+ 	replaced := j.replaced()
++	if slices.ContainsFunc(natslayout.ChangingKinds(), func(kind string) bool {
++		return slices.ContainsFunc(replaced, func(from setting) bool { return from.of(kind, j.at).to(j.asked.of(kind, j.at)) == stays })
++	}) {
++		return
++	}
+ 	if len(replaced) == 0 {
+ 		if !j.judgeFirst() {
+ 			return

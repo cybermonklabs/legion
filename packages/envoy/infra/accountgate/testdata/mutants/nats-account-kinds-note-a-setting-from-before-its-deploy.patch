@@ -1,0 +1,14 @@
+# nats-account-kinds-note-a-setting-from-before-its-deploy: a setting that every copy had before a deploy let it go counts as one of that deploy.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsNoteASettingThatEachCopyHad
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -124,7 +124,7 @@
+ 	var moments []time.Time
+ 	for _, c := range l.copies() {
+ 		for _, at := range []time.Time{c.Started, c.gone()} {
+-			if c.Program == program && !at.Before(since) && !at.After(c.now) {
++			if c.Program == program && !at.After(c.now) {
+ 				moments = append(moments, at)
+ 			}
+ 		}

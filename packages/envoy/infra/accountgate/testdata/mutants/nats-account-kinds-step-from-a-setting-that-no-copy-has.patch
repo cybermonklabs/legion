@@ -1,0 +1,14 @@
+# nats-account-kinds-step-from-a-setting-that-no-copy-has: a program whose last copy is gone takes one step after another.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetAFirstDeployStart
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -59,7 +59,7 @@
+ 		instants = append(instants, now.Add(-clocksApart), now.Add(clocksApart))
+ 	}
+ 	for _, at := range instants {
+-		j := judgement{question: q, now: now, at: at, first: q.stopped()}
++		j := judgement{question: q, now: now, at: at, first: q.stopped() && q.records.logins[q.program].shown == nil}
+ 		j.judge()
+ 		given.countsSessions = given.countsSessions || j.countsSessions
+ 		if len(j.refusals) > 0 {

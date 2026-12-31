@@ -1,0 +1,14 @@
+# nats-proof-writes-the-last-key-beside-another-file: the key apart is written for a file that no server was shown to run.
+# package: ./natsproof/
+# must fail: TestAccountGateKindsWriteTheLastKeyForTheCountThatBeganLast
+--- a/packages/envoy/natsproof/apart.go
++++ b/packages/envoy/natsproof/apart.go
+@@ -49,7 +49,7 @@
+ 	object, err := proofs.Get(ctx)
+ 	switch {
+ 	case err != nil:
+-	case !digestForm.MatchString(digest) || object.Data[LayoutKey] != digest:
++	case !digestForm.MatchString(digest):
+ 		err = fmt.Errorf("the key %s is not the hash of the hub's file any more", LayoutKey)
+ 	case mark == "" || object.Data[ApartRunKey] != mark:
+ 		err = errors.New("another count has begun since, or something let a client into the global account")

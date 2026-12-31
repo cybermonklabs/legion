@@ -1,0 +1,16 @@
+# nats-account-kinds-ask-the-stack-alone-for-the-offer: the running copies that offer native do not count.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+# must fail: TestAccountGateKindsAskForTheSessionsOnNative
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -264,7 +264,7 @@
+ 		offers("this update of " + j.program)
+ 	}
+ 	for _, c := range j.look.running() {
+-		if c.setting.native {
++		if c.setting.native && c.Unreadable {
+ 			offers("a running copy of " + c.Program)
+ 		}
+ 	}

@@ -1,0 +1,14 @@
+# nats-account-kinds-name-a-kind-without-accounts: a hub without accounts gets a setting that names a kind.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsNeedAHubWithAccounts
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -174,7 +174,7 @@
+ 		return err
+ 	}
+ 	if hub.accounts == NoAccounts {
+-		if strings.TrimSpace(r.Kinds) != "" {
++		if r.Kinds == " " {
+ 			return fmt.Errorf("the hub's file declares no accounts, so no kind has one of its own to change over to: take each word out of %s, or deploy the hub with its accounts first", natslayout.KindsVariable)
+ 		}
+ 		return nil

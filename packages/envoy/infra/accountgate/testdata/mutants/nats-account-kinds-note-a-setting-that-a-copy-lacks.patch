@@ -1,0 +1,16 @@
+# nats-account-kinds-note-a-setting-that-a-copy-lacks: a setting counts as the one of each copy while one copy still shows another.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveCopiesThatCameBackTheirSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -107,9 +107,7 @@
+ func (l ClientsLook) showedWhere(program string, s setting, ran func(c loginCopy) bool) (showed bool) {
+ 	for _, c := range l.copies() {
+ 		if c.Program == program && ran(c) {
+-			if showed = !c.Unreadable && c.setting.shownAs(s); !showed {
+-				return false
+-			}
++			showed = showed || !c.Unreadable && c.setting.shownAs(s)
+ 		}
+ 	}
+ 	return showed

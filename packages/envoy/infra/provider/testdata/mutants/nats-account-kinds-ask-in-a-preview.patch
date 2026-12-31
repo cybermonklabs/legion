@@ -1,0 +1,15 @@
+# nats-account-kinds-ask-in-a-preview: the preview of a first deploy looks at the hub.
+# package: ./infra/provider/
+# must fail: TestAccountGateKindsAskInAnUpdateAndNeverInAPreview
+# must fail: TestAccountGateKindsLookForTimesBeforeTheHub
+--- a/packages/envoy/infra/provider/account_kinds.go
++++ b/packages/envoy/infra/provider/account_kinds.go
+@@ -89,7 +89,7 @@
+ // Create asks for the first time.
+ func (r inEachUpdate[I]) Create(ctx context.Context, request infer.CreateRequest[I]) (infer.CreateResponse[I], error) {
+ 	response := infer.CreateResponse[I]{ID: request.Name, Output: request.Inputs}
+-	if request.DryRun {
++	if request.Name == "" {
+ 		return response, nil
+ 	}
+ 	return response, r.ask(ctx, request.Inputs)

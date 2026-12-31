@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-failed-count-for-none: a count of the sessions on native that failed counts as none.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsAskForTheSessionsOnNative
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -301,7 +301,7 @@
+ 	meta := metav1.ObjectMeta{GenerateName: sessionsJobPrefix, Namespace: r.NativeSessions.Namespace}
+ 	output, failure, err := g.runJob(ctx, jobOf(meta, sessionsBound, r.NativeSessions.Pod))
+ 	if err = errors.Join(err, failure); err != nil {
+-		return not + err.Error()
++		return ""
+ 	}
+ 	found := countForm.FindStringSubmatch(output)
+ 	if found == nil {

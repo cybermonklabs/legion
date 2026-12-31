@@ -1,0 +1,15 @@
+# nats-account-kinds-ask-for-native-beside-topology: the way back of the job that makes the stores waits for native.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -241,7 +241,7 @@
+ 		j.judgeThrough(kind, after, false)
+ 	}
+ 	switch {
+-	case natslayout.NativeNeeds(kind):
++	case natslayout.NativeNeeds(kind) || kind == natsgrant.KindTopology:
+ 		j.judgeNative(kind)
+ 	case kind == natsgrant.KindJSRead:
+ 		for _, server := range j.look.Servers {

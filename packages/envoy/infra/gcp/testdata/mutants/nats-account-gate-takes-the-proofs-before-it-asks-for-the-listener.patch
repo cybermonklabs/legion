@@ -1,0 +1,18 @@
+# nats-account-gate-takes-the-proofs-before-it-asks-for-the-listener: a refused deploy has taken the proofs away.
+# package: ./infra/gcp/
+# must fail: TestAccountGateKindsAsksForTheListenerBeforeItTakesTheProofsAway
+--- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
++++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
+@@ -43,10 +43,10 @@
+ 		}
+ 	}
+ 	h.statefulSet, err = hook("proofs", func(kubeconfig string) error {
+-		if err := streams(kubeconfig); err != nil {
++		if err := accountgate.Withdraw(ctx.Context(), kubeconfig, s.namespace, s.name, accounts, clock.Real()); err != nil {
+ 			return err
+ 		}
+-		return accountgate.Withdraw(ctx.Context(), kubeconfig, s.namespace, s.name, accounts, clock.Real())
++		return streams(kubeconfig)
+ 	})
+ 	return h, err
+ }

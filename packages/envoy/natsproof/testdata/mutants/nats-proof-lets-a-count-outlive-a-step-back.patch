@@ -1,0 +1,15 @@
+# nats-proof-lets-a-count-outlive-a-step-back: a count that began before a kind went back still writes the key apart.
+# package: ./natsproof/
+# must fail: TestAccountGateKindsWriteTheLastKeyForTheCountThatBeganLast
+# must fail: TestAccountGateKindsLeaveAConfigMapWithoutACountAlone
+--- a/packages/envoy/natsproof/apart.go
++++ b/packages/envoy/natsproof/apart.go
+@@ -13,7 +13,7 @@
+ // ever began.
+ func WithoutApart(data map[string]string) map[string]string {
+ 	_, stands := data[ApartKey]
+-	if _, counted := data[ApartRunKey]; !stands && !counted {
++	if !stands {
+ 		return data
+ 	}
+ 	return marked(data)

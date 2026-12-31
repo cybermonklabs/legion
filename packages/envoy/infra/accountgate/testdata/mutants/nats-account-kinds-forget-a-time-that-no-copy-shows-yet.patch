@@ -1,0 +1,15 @@
+# nats-account-kinds-forget-a-time-that-no-copy-shows-yet: a time that was let go, and that no copy shows yet, does not hold the hub.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepTheHubsProofUntilATimeHasCome
+# must fail: TestAccountGateKindsLetOneOfTwoDeploysAtOneTimePass
+--- a/packages/envoy/infra/accountgate/kinds_ahead.go
++++ b/packages/envoy/infra/accountgate/kinds_ahead.go
+@@ -30,7 +30,7 @@
+ 	}
+ 	now, ahead := k.clock.Now(), held.ahead
+ 	for _, program := range held.logins {
+-		ahead = appendAhead(ahead, program.last(), now)
++		_ = program
+ 	}
+ 	var times []string
+ 	for _, next := range ahead {

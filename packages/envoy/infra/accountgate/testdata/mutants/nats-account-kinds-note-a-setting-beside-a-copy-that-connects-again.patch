@@ -1,0 +1,15 @@
+# nats-account-kinds-note-a-setting-beside-a-copy-that-connects-again: a copy whose connection has just ended counts as gone.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsNoteASettingThatEachCopyHad
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -150,7 +150,7 @@
+ 	reconnects time.Duration
+ }
+ 
+-func (c loginCopy) runs() bool { return c.Ended.IsZero() || c.now.Before(c.gone()) }
++func (c loginCopy) runs() bool { return c.Ended.IsZero() }
+ 
+ func (c loginCopy) gone() time.Time {
+ 	if c.Ended.IsZero() {

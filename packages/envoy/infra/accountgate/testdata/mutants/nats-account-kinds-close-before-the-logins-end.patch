@@ -1,0 +1,14 @@
+# nats-account-kinds-close-before-the-logins-end: $G counts as closed while a list is too short to say so.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_apart.go
++++ b/packages/envoy/infra/accountgate/kinds_apart.go
+@@ -133,7 +133,7 @@
+ 	if passes := last.Add(wait); passes.After(now) {
+ 		missing = append(missing, "a login into "+globalAccount+" from before can last until "+clockText(passes))
+ 	}
+-	if short := l.shortLists(now.Add(-wait)); len(short) > 0 && slices.ContainsFunc(natslayout.ChangingKinds(), func(kind string) bool {
++	if short := l.shortLists(now); len(short) > 0 && slices.ContainsFunc(natslayout.ChangingKinds(), func(kind string) bool {
+ 		since, noted := left[leftKey(kind, false)]
+ 		return !noted || since.Add(wait).After(now)
+ 	}) {

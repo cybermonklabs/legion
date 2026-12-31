@@ -1,0 +1,14 @@
+# nats-account-kinds-keep-the-start-from-the-check: a kind goes forward in the deploy that brings the hub's file.
+# package: ./infra/provider/
+# must fail: TestAccountGateKindsLookForTimesBeforeTheHub
+--- a/packages/envoy/infra/provider/provider.go
++++ b/packages/envoy/infra/provider/provider.go
+@@ -41,7 +41,7 @@
+ 			infer.Resource(&AccountGate{}),
+ 			infer.Resource(NewAccountKindsGate(start)),
+ 			infer.Resource(NewAccountKindsShown()),
+-			infer.Resource(NewAccountTimesLook(start)),
++			infer.Resource(NewAccountTimesLook(nil)),
+ 		).
+ 		Build()
+ 	if err != nil {

@@ -1,0 +1,14 @@
+# nats-account-kinds-drop-the-accounts-before-a-way-back: the hub drops its accounts before a time for the way back.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepTheHubsProofUntilATimeHasCome
+--- a/packages/envoy/infra/accountgate/kinds_ahead.go
++++ b/packages/envoy/infra/accountgate/kinds_ahead.go
+@@ -34,7 +34,7 @@
+ 	}
+ 	var times []string
+ 	for _, next := range ahead {
+-		if (k.ends || !next.Back) && next.At.Add(clocksApart).After(now) {
++		if !next.Back && next.At.Add(clocksApart).After(now) {
+ 			times = append(times, next.Kind+" at "+clockText(next.At))
+ 		}
+ 	}

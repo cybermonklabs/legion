@@ -122,7 +122,7 @@ func TestAccountGateCompareRunsWhereTheProofOrTheServersHaveChanged(t *testing.T
 	s.requireNothing(first)
 
 	second := s.File(moreAccounts)
-	require.NoError(t, accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, clock.Real()))
+	require.NoError(t, accountgate.Withdraw(testwait.Context(t), s.Kubeconfig, accountgatetest.Namespace, accountgatetest.StatefulSet, exampleAccounts, clock.Real()))
 	s.Roll(second, 0)
 	s.requireCompared(second)
 	s.requireNothing(second)
@@ -193,4 +193,24 @@ func TestAccountGateCompareRunsWhereTheJobThatMakesStoresHasNotSucceeded(t *test
 
 	s.Refuse("GET", "jobs", accountgatetest.Namespace, s.stores.Name, 403)
 	require.ErrorContains(t, s.gate(text, 0), s.stores.Name)
+}
+
+// A deploy that was killed after its comparison had passed and before Pulumi saved the gate's state leaves a
+// proof that the state does not know, though the StatefulSet and the Job that makes stores are the state's.
+// The way back compares, since that proof is of the comparison before another Job.
+func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	text := s.File(accountgatetest.Accounts)
+	s.stores = &accountgate.StoresJob{Namespace: accountgatetest.Namespace, Name: "example-stores", Hash: "first"}
+	s.storesJob("first", batchv1.JobComplete)
+	s.requireCompared(text)
+	s.requireNothing(text)
+	saved := s.last
+
+	s.stores.Hash = "second"
+	s.requireCompared(text)
+	s.last, s.stores.Hash = saved, "first"
+	s.requireCompared(text)
+	s.requireNothing(text)
 }

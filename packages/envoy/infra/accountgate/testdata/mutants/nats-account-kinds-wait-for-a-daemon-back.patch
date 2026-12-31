@@ -1,0 +1,14 @@
+# nats-account-kinds-wait-for-a-daemon-back: a daemon in an account of its own holds the way back of the sessions up.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/natslayout/kinds_order.go
++++ b/packages/envoy/natslayout/kinds_order.go
+@@ -27,7 +27,7 @@
+ func KindsAfter(kind string) []string {
+ 	switch kind {
+ 	case KindSession:
+-		return slices.Clone(senderKinds)
++		return append(slices.Clone(senderKinds), natsgrant.KindDaemon)
+ 	case natsgrant.KindJSRead:
+ 		return []string{natsgrant.KindTopology}
+ 	}

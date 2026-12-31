@@ -1,0 +1,14 @@
+# nats-account-kinds-name-no-login-program-to-the-hub: the hub's own check never looks for the last step.
+# package: ./infra/provider/
+# must fail: TestAccountGateKindsLookForTimesBeforeTheHub
+--- a/packages/envoy/infra/provider/account_gate.go
++++ b/packages/envoy/infra/provider/account_gate.go
+@@ -109,7 +109,7 @@
+ 	request := accountgate.Request{
+ 		Hub:      accountgate.Hub{Namespace: inputs.Namespace, StatefulSet: inputs.StatefulSetName, Service: inputs.ServiceName},
+ 		Accounts: inputs.Accounts, FileConfigMap: inputs.FileConfigMapName, RollPartition: inputs.RollPartition,
+-		Job: inputs.CompareJob.job(), LoginPrograms: inputs.LoginPrograms,
++		Job: inputs.CompareJob.job(),
+ 	}
+ 	if stores := inputs.StoresJob; stores != nil {
+ 		request.Stores = &accountgate.StoresJob{Namespace: stores.Namespace, Name: stores.Name, Hash: stores.Hash}

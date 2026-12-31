@@ -39,8 +39,11 @@ const (
 	// LayoutKey would hold one version, and the older could write its proof after the newer one failed.
 	LayoutRunKey = "layout-run"
 	// ApartKey is the key of a second proof, that no client is left in the global account but those of the
-	// hub itself. It counts only while LayoutKey is the digest of the hub's file.
+	// hub itself. Its value is that of LayoutKey when it was written, and it counts only while LayoutKey is the
+	// digest of the hub's file.
 	ApartKey = "apart"
+	// ApartRunKey is to ApartKey what LayoutRunKey is to LayoutKey.
+	ApartRunKey = "apart-run"
 )
 
 // ErrDiffers marks the refusal of a hub of which a server runs other accounts than the file declares,
@@ -171,33 +174,37 @@ func Compare(ctx context.Context, hub Hub) (digest string, err error) {
 // comparison passed: a file can come back after another one that a server never took, and an old proof
 // of it with it. A run that began before another one cannot write once the other has begun.
 func Prove(ctx context.Context, hub Hub) (digest string, err error) {
-	version, err := Remove(ctx, hub.Proofs)
+	run, err := Remove(ctx, hub.Proofs)
 	if err != nil {
 		return "", err
 	}
 	if digest, err = Compare(ctx, hub); err != nil {
 		return "", err
 	}
-	if err := Write(ctx, hub.Proofs, version, digest); err != nil {
+	if err := Write(ctx, hub.Proofs, run, digest); err != nil {
 		return "", err
 	}
 	return digest, nil
 }
 
-// Remove takes the proof out of ProofsConfigMap, for the start of a run, and returns the version that
-// the run's Write names.
-func Remove(ctx context.Context, proofs Proofs) (version string, err error) {
+// Run is one run, from its Remove to its Write. Mark is the value that it gave LayoutRunKey, which stands
+// beside the proof of this run for as long as it is there.
+type Run struct{ Mark string }
+
+// Remove takes the proof out of ProofsConfigMap, for the start of a run, and returns what the run's
+// Write names.
+func Remove(ctx context.Context, proofs Proofs) (Run, error) {
 	object, err := proofs.Get(ctx)
 	if err != nil {
-		return "", fmt.Errorf("natsproof: remove the proof: read %s: %w", ProofsConfigMap, err)
+		return Run{}, fmt.Errorf("natsproof: remove the proof: read %s: %w", ProofsConfigMap, err)
 	}
 	if object, err = takeOut(ctx, proofs, object, LayoutKey); err != nil {
-		return "", fmt.Errorf("natsproof: remove the proof from %s: %w", ProofsConfigMap, err)
+		return Run{}, fmt.Errorf("natsproof: remove the proof from %s: %w", ProofsConfigMap, err)
 	}
 	if object.Version == "" {
-		return "", fmt.Errorf("natsproof: remove the proof: %s has no version, so no write of the proof could be refused", ProofsConfigMap)
+		return Run{}, fmt.Errorf("natsproof: remove the proof: %s has no version, so no write of the proof could be refused", ProofsConfigMap)
 	}
-	return object.Version, nil
+	return Run{Mark: object.Data[LayoutRunKey]}, nil
 }
 
 // Withdraw takes LayoutKey and ApartKey out of ProofsConfigMap, for a hub whose servers are about to
@@ -211,7 +218,8 @@ func Withdraw(ctx context.Context, proofs Proofs) error {
 	if _, began := object.Data[LayoutRunKey]; !began && !object.HoldsProof() {
 		return nil
 	}
-	if _, err := takeOut(ctx, proofs, object, proofKeys...); err != nil {
+	object.Data = WithoutApart(object.Data)
+	if _, err := takeOut(ctx, proofs, object, LayoutKey); err != nil {
 		return fmt.Errorf("natsproof: withdraw the proofs from %s: %w", ProofsConfigMap, err)
 	}
 	return nil
@@ -227,10 +235,11 @@ func takeOut(ctx context.Context, proofs Proofs, object ConfigMap, keys ...strin
 	return proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data})
 }
 
-// Write puts digest, which Compare returned, into ProofsConfigMap as the proof. It refuses where the
-// ConfigMap has changed since the Remove that returned version, and a text that is no digest, such as
-// the empty one that Compare returns with an error.
-func Write(ctx context.Context, proofs Proofs, version, digest string) error {
+// Write puts digest, which Compare returned, into ProofsConfigMap as the proof. It refuses where another
+// run has begun since the Remove that returned run, or the proofs were withdrawn, and a text that is no
+// digest, such as the empty one that Compare returns with an error. A record that somebody else wrote there
+// meanwhile stays, and so do a proof and a record written in the same moment: the update is refused then.
+func Write(ctx context.Context, proofs Proofs, run Run, digest string) error {
 	if !digestForm.MatchString(digest) {
 		return errors.New("natsproof: write the proof: it is no digest of a file's accounts, so no comparison passed")
 	}
@@ -238,13 +247,12 @@ func Write(ctx context.Context, proofs Proofs, version, digest string) error {
 	if err != nil {
 		return fmt.Errorf("natsproof: write the proof: read %s: %w", ProofsConfigMap, err)
 	}
-	if version == "" || object.Version != version {
-		return fmt.Errorf("natsproof: write the proof: %s has changed since this run removed the last proof, so another run may have begun", ProofsConfigMap)
+	if run.Mark == "" || object.Data[LayoutRunKey] != run.Mark {
+		return fmt.Errorf("natsproof: write the proof: the mark of this run is gone from %s, so another run may have begun", ProofsConfigMap)
 	}
-	data := map[string]string{}
-	maps.Copy(data, object.Data)
+	data := maps.Clone(object.Data)
 	data[LayoutKey] = digest
-	if _, err := proofs.Update(ctx, ConfigMap{Version: version, Data: data}); err != nil {
+	if _, err := proofs.Update(ctx, ConfigMap{Version: object.Version, Data: data}); err != nil {
 		return fmt.Errorf("natsproof: write the proof to %s: %w", ProofsConfigMap, err)
 	}
 	return nil

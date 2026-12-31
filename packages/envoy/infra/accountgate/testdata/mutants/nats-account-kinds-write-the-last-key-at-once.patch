@@ -1,0 +1,16 @@
+# nats-account-kinds-write-the-last-key-at-once: the update that changes the last kind says that $G is closed.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWriteTheLastKeyInALaterUpdateOfTheHub
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -214,6 +214,10 @@
+ 			}
+ 			next.rollout = r.Rollout
+ 			held.logins[r.Program] = next
++			if asked.closes(look.now()) {
++				data = maps.Clone(data)
++				data[natsproof.ApartKey] = hub.accounts
++			}
+ 			closes = closes && asked.closes(look.now())
+ 		}
+ 		if !closes {

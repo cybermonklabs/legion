@@ -1,0 +1,14 @@
+# nats-account-kinds-hold-back-a-setting-for-another-program: a program whose copies were undone waits for the undone copies of another one.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -202,7 +202,7 @@
+ 
+ func (j *judgement) returned(from setting) bool {
+ 	held := j.records.logins[j.program]
+-	return held.shown != nil && j.asked.sameAt(*held.shown, j.at) && !slices.ContainsFunc(held.let, from.shownAs)
++	return held.shown != nil && !slices.ContainsFunc(j.look.running(), func(c loginCopy) bool { return c.Program != j.program && !c.setting.shownAs(j.asked) }) && j.asked.sameAt(*held.shown, j.at) && !slices.ContainsFunc(held.let, from.shownAs)
+ }
+ 
+ func (j *judgement) judgeForward(kind string) {

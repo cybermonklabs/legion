@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-proof-that-is-gone: a step passes though the hub lost its key layout during the look.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsLetOneOfTwoDeploysAtOneTimePass
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -116,7 +116,7 @@
+ }
+ 
+ func stood(before, now map[string]string, accounts string) bool {
+-	return before[natsproof.LayoutKey] == accounts && now[natsproof.LayoutKey] == accounts && before[natsproof.LayoutRunKey] == now[natsproof.LayoutRunKey]
++	return before[natsproof.LayoutKey] == accounts
+ }
+ 
+ type kindsGate struct {

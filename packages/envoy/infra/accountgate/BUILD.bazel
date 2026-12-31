@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "accountgate",
@@ -8,6 +8,14 @@ go_library(
         "doc.go",
         "gate.go",
         "job.go",
+        "kinds_ahead.go",
+        "kinds_apart.go",
+        "kinds_command.go",
+        "kinds_gate.go",
+        "kinds_judge.go",
+        "kinds_look.go",
+        "kinds_records.go",
+        "listener.go",
         "proofs.go",
         "roll.go",
     ],
@@ -15,10 +23,13 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/infra/core",
         "//packages/envoy/infra/hubfile",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/infra/internal/kubeclient",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/natscensus",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natsproof",
         "//packages/envoy/topology",
@@ -38,18 +49,32 @@ go_test(
     name = "accountgate_test",
     size = "small",  # keep
     srcs = [
+        "export_test.go",
         "gate_test.go",
+        "kinds_command_test.go",
+        "kinds_judge_test.go",
+        "kinds_test.go",
+        "listener_test.go",
         "proofs_test.go",
         "servers_test.go",
     ],
+    args = [
+        "-test.skip",
+        "^TestAccountGateKinds",
+    ],  # keep
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
+    embed = [":accountgate"],
     deps = [
-        ":accountgate",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/accountgatetest",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/natscensus",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/natslevel",
         "//packages/envoy/natsproof",
         "//packages/envoy/topology",
@@ -60,5 +85,15 @@ go_test(
         "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
         "@io_k8s_client_go//kubernetes",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "accountgate_kinds_test",
+    of = "accountgate_test",
+    args = [
+        "-test.run",
+        "^TestAccountGateKinds",
     ],
 )

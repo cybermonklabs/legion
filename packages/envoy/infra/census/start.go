@@ -126,7 +126,7 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 				}
 				holdRead = true
 			}
-			if err := kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, job.Name, job.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			if err := kubeclient.DeleteJob(ctx, deps.kube, job); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return operationFailure(ctx, "cannot delete the census Job by its UID")
 			}
 		}
@@ -166,7 +166,7 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 		*awaited = jobName
 		post, err := deps.kube.BatchV1().Jobs(req.CensusNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=nats-census"})
 		if err != nil {
-			_ = kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+			_ = kubeclient.DeleteJob(ctx, deps.kube, created)
 			return operationFailure(ctx, "cannot check scheduled census Jobs after claim")
 		}
 		overlap := ""
@@ -179,17 +179,17 @@ func claim(ctx context.Context, req Request, deps dependencies, awaited *string)
 			overlap = other.Name
 			if req.HoldID != "" && other.Annotations[holdAnnotation] != req.HoldID {
 				if _, reason := readHold(ctx, req, deps); reason != nil {
-					_ = kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+					_ = kubeclient.DeleteJob(ctx, deps.kube, created)
 					return Result{NoReading: reason}, nil
 				}
-				if err := kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, other.Name, other.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-					_ = kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID)
+				if err := kubeclient.DeleteJob(ctx, deps.kube, other); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+					_ = kubeclient.DeleteJob(ctx, deps.kube, created)
 					return operationFailure(ctx, "cannot remove foreign scheduled census by UID")
 				}
 			}
 		}
 		if overlap != "" {
-			if err := kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			if err := kubeclient.DeleteJob(ctx, deps.kube, created); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 				return operationFailure(ctx, "cannot release overlapping census claim by UID")
 			}
 			*awaited = overlap
@@ -238,7 +238,7 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	if reason != nil || err != nil {
 		return Result{NoReading: reason}, err
 	}
-	cleanup := func() error { return kubeclient.DeleteJob(ctx, deps.kube, req.CensusNamespace, jobName, created.UID) }
+	cleanup := func() error { return kubeclient.DeleteJob(ctx, deps.kube, created) }
 	for _, condition := range ended.Status.Conditions {
 		if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
 			_ = cleanup()

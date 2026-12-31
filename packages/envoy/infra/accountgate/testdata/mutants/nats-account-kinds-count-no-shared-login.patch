@@ -1,0 +1,15 @@
+# nats-account-kinds-count-no-shared-login: the listeners change over beside a shared login that is connected.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+# must fail: TestAccountGateKindsCountAClientByTheUserThatTheServersChecked
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -212,7 +212,7 @@
+ 	if !natslayout.NativeNeeds(kind) || kind == natslayout.KindSession {
+ 		return
+ 	}
+-	if count := j.clients(false, func(k string) bool { return k == ClientShared }); count != "" {
++	if count := j.clients(false, func(k string) bool { return k == "" }); count != "" {
+ 		j.no("%s may not change over while a shared login is left: %s", kind, count)
+ 	}
+ 	if j.fileShared > 0 {

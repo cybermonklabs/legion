@@ -1,0 +1,14 @@
+# nats-account-kinds-take-a-time-ahead-for-a-change: a kind whose time lies ahead counts as changed.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -198,7 +198,7 @@
+ 
+ func (s standing) timed() bool { return !s.until.IsZero() }
+ 
+-func (s standing) settled(own bool) bool { return !s.timed() && s.own == own }
++func (s standing) settled(own bool) bool { return s.own == own || s.timed() }
+ 
+ type change int
+ 

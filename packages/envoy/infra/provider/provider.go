@@ -4,6 +4,7 @@ import (
 	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi-go-provider/infer"
 
+	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/host"
@@ -12,6 +13,7 @@ import (
 var downloadURL = "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"
 
 func New() (p.Provider, error) {
+	start := new(accountgate.Start)
 	prov, err := infer.NewProviderBuilder().
 		WithNamespace("sjawhar").
 		WithDisplayName("Envoy infrastructure").
@@ -34,7 +36,13 @@ func New() (p.Provider, error) {
 		WithFunctions(
 			infer.Function(&DeclaredGraphDigest{}),
 		).
-		WithResources(infer.Resource(&Gate{}), infer.Resource(&AccountGate{})).
+		WithResources(
+			infer.Resource(&Gate{}),
+			infer.Resource(&AccountGate{}),
+			infer.Resource(NewAccountKindsGate(start)),
+			infer.Resource(NewAccountKindsShown()),
+			infer.Resource(NewAccountTimesLook(start)),
+		).
 		Build()
 	if err != nil {
 		return p.Provider{}, err

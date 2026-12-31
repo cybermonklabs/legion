@@ -3,13 +3,13 @@
 # must fail: TestAccountGateCompareWaitsForARollThatASettingHolds
 --- a/packages/envoy/infra/accountgate/gate.go
 +++ b/packages/envoy/infra/accountgate/gate.go
-@@ -181,9 +181,6 @@
+@@ -209,9 +209,6 @@
  		if !last.sees(hub) && last.UID != "" && held.HoldsProof() {
  			g.say("The proofs of the hub's accounts still stood after " + g.name() + " had changed. Either something outside this deploy changed it, such as a restart by hand, or the hook that takes them away before did not run: a transform of this stack that gives the StatefulSet other options drops the hooks of those that it got.")
  		}
--		if err := withdraw(ctx, g.proofs); err != nil {
+-		if err := withdraw(ctx, g.kept(len(lacking) > 0)); err != nil {
 -			return Passed{}, err
 -		}
  	}
  	if waits {
- 		var held bool
+ 		var serversHeld bool

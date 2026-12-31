@@ -3,11 +3,11 @@
 # must fail: TestAccountGateCompareTakesTheProofsAwayBeforeTheStatefulSetIsWritten
 --- a/packages/envoy/infra/gcp/clusteredhub_proofs.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_proofs.go
-@@ -36,7 +36,6 @@
+@@ -72,7 +72,6 @@
  			hooks = *opts.Hooks
  		}
- 		hooks.BeforeCreate = append(slices.Clone(hooks.BeforeCreate), hook)
--		hooks.BeforeUpdate = append(slices.Clone(hooks.BeforeUpdate), hook)
+ 		hooks.BeforeCreate = append(slices.Clone(hooks.BeforeCreate), h.statefulSet)
+-		hooks.BeforeUpdate = append(slices.Clone(hooks.BeforeUpdate), h.statefulSet)
  		opts.Hooks = &hooks
  		return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
- 	}, nil
+ 	}

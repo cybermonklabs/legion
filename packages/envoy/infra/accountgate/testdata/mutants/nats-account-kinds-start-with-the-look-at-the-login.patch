@@ -1,0 +1,19 @@
+# nats-account-kinds-start-with-the-look-at-the-login: the look before the hub keeps nothing for the login program's check.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsGoByTheProofFromTheStartOfTheDeploy
+--- a/packages/envoy/infra/accountgate/kinds_gate.go
++++ b/packages/envoy/infra/accountgate/kinds_gate.go
+@@ -390,11 +390,11 @@
+ 	if err != nil {
+ 		return err
+ 	}
+-	before, err := g.read(ctx)
++	_, err = g.read(ctx)
+ 	if err != nil && !apierrors.IsNotFound(err) {
+ 		return err
+ 	}
+-	start.first(kubeconfig, hub, before.Data)
++	_ = start
+ 	live, err := g.liveHub(ctx)
+ 	if apierrors.IsNotFound(err) || err == nil && live.accounts == NoAccounts {
+ 		return nil

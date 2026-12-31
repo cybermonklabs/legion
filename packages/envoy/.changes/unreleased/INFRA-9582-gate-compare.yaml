@@ -9,7 +9,7 @@ body: |-
   passed, or where the stores' Job has not succeeded, and starts none in a preview or where nothing
   changed. While `rollPartition` or an entry in `envoy-lacking-servers` holds the roll half way, it
   passes, compares nothing and names the servers that wait. The Job that makes the stores still runs
-  then. `AccountGate` waits, ten minutes at most, for servers that still restart and that nothing holds,
+  then. `AccountGate` waits, 100 minutes at most, for servers that still restart and that nothing holds,
   and for the end of a pod that the StatefulSet still counts and no longer declares. The comparison asks a
   server that still restores its stores again, for five minutes at most.
   It fails where the StatefulSet names another file than this deploy gave it, on a hub without accounts
@@ -28,6 +28,10 @@ body: |-
   where it may not `update` it while a key stands or once a comparison has begun there, and where the Pulumi CLI has no resource hooks. **A
   transform of your stack that returns options for the StatefulSet passes `args.Opts` on,** or it drops
   the hook.
+  **`gcp:ClusteredNatsHub` refuses the deploy that gives a hub that runs already its first
+  `accountLayout` where the hub's own session listener makes the streams that it misses,** since that
+  listener starts before `AccountGate` compares: set `streamsOperatorMade: true`. A new hub, and one whose
+  accounts are proved, keep such a listener.
   A hub with `accountLayout` refuses `bucketProvisioning`, whose Job makes buckets inside
   the hub component, before `AccountGate` can compare.
 time: 2026-12-30T16:30:00Z

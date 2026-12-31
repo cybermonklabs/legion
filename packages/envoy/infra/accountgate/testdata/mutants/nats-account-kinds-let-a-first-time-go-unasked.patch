@@ -1,0 +1,16 @@
+# nats-account-kinds-let-a-first-time-go-unasked: a first time is asked nothing.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsMoveATimeOrTakeItBack
+# must fail: TestAccountGateKindsLetOneOfTwoDeploysAtOneTimePass
+--- a/packages/envoy/infra/accountgate/kinds_look.go
++++ b/packages/envoy/infra/accountgate/kinds_look.go
+@@ -218,6 +218,9 @@
+ 	case moves && next.timed():
+ 		return gone
+ 	case moves || next.timed() && !s.timed():
++		if next.timed() {
++			return stays
++		}
+ 		if s.own {
+ 			return back
+ 		}

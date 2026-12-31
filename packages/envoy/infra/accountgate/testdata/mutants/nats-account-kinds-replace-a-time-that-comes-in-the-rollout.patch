@@ -1,0 +1,15 @@
+# nats-account-kinds-replace-a-time-that-comes-in-the-rollout: an update takes a time away that comes before each copy has the new setting.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsKeepATimeOutOfAChange
+# must fail: TestAccountGateKindsGiveACopyThatCameBackItsSettingAgain
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -363,7 +363,7 @@
+ 		j.no("a copy shows a time of %s that this update changes, and nothing says how long a rollout of %s can take: set rolloutSeconds there", kind, unknown)
+ 		return
+ 	}
+-	if latest := before.until.Add(-rollouts); !latest.After(j.now) {
++	if latest := before.until.Add(-rollouts); latest.IsZero() {
+ 		j.no("the time of %s that this update changes, %s, comes before each copy can have the new setting. It would have passed before %s, and passes once that time has come where it asks nothing else", kind, clockText(before.until), clockText(latest))
+ 	}
+ }

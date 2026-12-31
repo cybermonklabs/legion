@@ -1,0 +1,14 @@
+# nats-account-kinds-take-an-admission-of-shared-logins: the listeners change over while the program admits a shared login.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateKindsWaitUntilTheKindsBeforeAreThrough
+--- a/packages/envoy/infra/accountgate/kinds_judge.go
++++ b/packages/envoy/infra/accountgate/kinds_judge.go
+@@ -218,7 +218,7 @@
+ 	if j.fileShared > 0 {
+ 		j.no("%s may not change over while a shared login is left: the hub's file holds %d", kind, j.fileShared)
+ 	}
+-	if j.asked.shared {
++	if j.asked.shared && j.first {
+ 		j.no("%s may not change over while %s admits a shared login", kind, j.program)
+ 	}
+ 	for _, c := range j.look.running() {

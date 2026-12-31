@@ -1,0 +1,14 @@
+# nats-account-kinds-ask-in-the-preview-of-an-update: the preview of a later deploy looks at the hub.
+# package: ./infra/provider/
+# must fail: TestAccountGateKindsAskInAnUpdateAndNeverInAPreview
+--- a/packages/envoy/infra/provider/account_kinds.go
++++ b/packages/envoy/infra/provider/account_kinds.go
+@@ -98,7 +98,7 @@
+ // Update asks again.
+ func (r inEachUpdate[I]) Update(ctx context.Context, request infer.UpdateRequest[I, I]) (infer.UpdateResponse[I], error) {
+ 	response := infer.UpdateResponse[I]{Output: request.Inputs}
+-	if request.DryRun {
++	if request.ID == "" {
+ 		return response, nil
+ 	}
+ 	return response, r.ask(ctx, request.Inputs)
