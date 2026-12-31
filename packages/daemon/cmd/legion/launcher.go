@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 
@@ -28,7 +29,7 @@ func newLauncherCommand(stdout, stderr io.Writer) *cobra.Command {
 
 func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Context, launcher.Config) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:    "launcher --connect <tcp://host:port|wss://host:port" + transport.Path + "> --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir>)",
+		Use:    "launcher --connect <tcp://host:port|wss://host:port" + transport.Path + "> --sandbox <name> [--pod-uid <uid>] [--stop-grace <duration>] [--workspace <dir> | --pool] [--test-postgres [--test-postgres-disk]] [--microvm [--metadata-workload-pool <project>.svc.id.goog --metadata-identity-provider <url> [--metadata-service-account <email>]]] [--session-instance <project:region:instance> --session-database <name> --session-user <login> [--session-impersonate-service-account <email> [--session-writer-audience <audience>]]] (--roles-dir <dir> --role <role> [--role <role>…] | --token-file <path> --role <role> --private-dir <dir> [--reap-orphans])",
 		Short:  "PID 1 of an issue pod's roles container or the controller's pod: starts and stops each role's worker-shim on the daemon's command",
 		Hidden: true,
 	}
@@ -42,6 +43,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 	podUID := flags.String("pod-uid", os.Getenv("POD_UID"), "the current Kubernetes pod UID (POD_UID by default)")
 	privateDir := flags.String("private-dir", "", "the controller container's own memory-backed directory for each generation's credentials")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")
+	reapOrphans := flags.Bool(shimwire.ReapOrphansFlag, false, "with --token-file, outside a container: adopt every orphan of what this launcher starts, and end every process below it with the agent run (Linux)")
 	workspace := flags.String(launcher.WorkspaceFlag, "", "the issue's workspace the launcher reads and whose clone it sweeps, an absolute path, for a pod whose container works outside it (a virtual workspace); the launcher's own working directory when unset")
 	pool := flags.Bool(launcher.PoolFlag, false, "a warm pod's launcher, with --roles-dir: it says hello with the pod's pool token and serves no role until the daemon adopts the pod for an issue, sending the issue's secrets and workspace, which it writes before it provisions the workspace and starts its roles")
 	sessionInstance := flags.String("session-instance", "", "the Cloud SQL instance holding the session database: project:region:instance")
@@ -95,7 +97,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, run func(context.Contex
 				redact.PrintRefusal(stderr, "launcher", fmt.Errorf("token file %s: %w", *tokenFile, err))
 				return 1
 			}
-			cfg.Token, cfg.PrivateDir = strings.TrimSpace(string(token)), *privateDir
+			cfg.Token, cfg.PrivateDir, cfg.ReapOrphans = strings.TrimSpace(string(token)), *privateDir, *reapOrphans
 		}
 		if err := run(ctx, cfg); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(stderr, redact.URLCredentials(err.Error()))

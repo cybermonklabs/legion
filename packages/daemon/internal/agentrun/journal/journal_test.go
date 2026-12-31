@@ -974,6 +974,35 @@ func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
 		"failed for good, and the program completes a turn":       {first: Ending{Reason: failed}, kind: KindProgram, then: Ending{Reason: completed}},
 		"completed, and a turn of the program fails":              {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Due: later}, noCalls: true},
 		"completed, and a turn of the program is interrupted too": {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: interrupted}, owed: "second"},
+		"failed, and a compaction completes": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction is interrupted": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: interrupted}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a compaction is stopped": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: stopped}, owed: "first",
+			retry: Retry{Failures: 1, Due: due}, noCalls: true,
+		},
+		"failed, and a report is saved during a compaction": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: completed}, keys: []string{"report-1"},
+		},
+		"failed, and a report is saved during a compaction that fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindCompact, then: Ending{Reason: failed}, keys: []string{"report-1"},
+			retry: Retry{Failures: 1, Due: due},
+		},
+		"failed for good, and a compaction is stopped": {
+			first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: stopped}, retry: Retry{Failures: 1},
+		},
+		"failed for good, and a compaction completes": {first: Ending{Reason: failed}, kind: KindCompact, then: Ending{Reason: completed}},
+		"completed, and a compaction fails":           {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: failed}},
+		"completed, and a compaction is interrupted":  {first: Ending{Reason: completed}, kind: KindCompact, then: Ending{Reason: interrupted}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

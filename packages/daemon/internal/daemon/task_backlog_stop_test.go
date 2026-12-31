@@ -40,8 +40,9 @@ var (
 
 type backlogStopDispatch struct {
 	eventLogDispatch
-	mu       sync.Mutex
-	rowReads map[string]int
+	mu                sync.Mutex
+	rowReads          map[string]int
+	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
 }
 
 func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
@@ -177,6 +178,11 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 func (d *backlogStopDispatch) statusSource(key, status string, revision int64) *dispatch.WorkflowPeople {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if source := d.staleStatusSource[key]; source != nil {
+		return &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{
+			Value: status, IssueRevision: revision, Changed: source,
+		}}
+	}
 	for _, raw := range slices.Backward(d.logs[key]) {
 		var event struct {
 			ID        int64          `json:"id"`
@@ -692,6 +698,63 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			}
 			if actor != readActor || wantActor != tc.actor {
 				t.Fatalf("the stops keep the actors %q (read) and %q (delivered), want %q and %q", actor, wantActor, readActor, tc.actor)
+			}
+		})
+	}
+}
+
+func TestBacklogStopTheGiveUpsReadDoesNotCreditAnUnprovenMover(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		mover  dispatch.Actor
+		people bool
+		stale  bool
+		resume bool
+	}{
+		{name: "no mover named", mover: backlogStopPerson},
+		{name: "a stale session move", mover: backlogStopPerson, people: true, stale: true},
+		{name: "a fresh session move", mover: backlogStopSession, people: true, resume: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const child = "CAPTURE-3"
+			parent := backlogStopRoot
+			rig := newBacklogStopRig(t, tc.people)
+			rig.client.mu.Lock()
+			rig.client.listed = append(rig.client.listed, dispatch.IssueSummary{Key: child, Parent: &parent,
+				ResolvedRepo: "acme/widgets", Title: child, Status: "todo", Rank: "C", HandedOver: true, LastSeq: 1})
+			rig.client.mu.Unlock()
+			started := rig.client.move(t, child, "status", backlogStopSession, backlogStopTo("in_progress"))
+			putOutboxIssue(t, rig.w.pool, rig.w.records, record.Issue{Key: child, Tree: parent, Parent: &parent,
+				Project: "CAPTURE", Title: child, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+				DispatchStatus: "in_progress", Rank: "C", HandedOver: true, LastDispatchSeq: started.Seq,
+				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+			if tc.stale {
+				earlier := rig.client.statusSource(child, "in_progress", started.Seq)
+				rig.client.mu.Lock()
+				rig.client.staleStatusSource = map[string]*dispatch.WorkflowPeopleSource{child: earlier.Status.Changed}
+				rig.client.mu.Unlock()
+			}
+
+			parked := rig.client.move(t, child, "status", tc.mover, backlogStopTo("backlog"))
+			rig.giveUp(t, child)
+			stopped := backlogStopViewOf(t, rig.w.pool, child)
+			if stopped.LastDispatchSeq != parked.Seq || stopped.DispatchStatus != "backlog" || stopped.StoppedBy != child {
+				t.Fatalf("the give-up read left %s at %+v, want its stop at revision %d", child, stopped, parked.Seq)
+			}
+			rig.client.noWrites(t)
+
+			todo := rig.client.move(t, child, "status", backlogStopSession, backlogStopTo("todo"))
+			rig.receive(t, todo)
+			after := backlogStopViewOf(t, rig.w.pool, child)
+			wantStop := child
+			if tc.resume {
+				wantStop = ""
+			}
+			if after.LastDispatchSeq != todo.Seq || after.StoppedBy != wantStop {
+				t.Fatalf("the session's todo left %s at revision %d stopped by %q, want revision %d stopped by %q",
+					child, after.LastDispatchSeq, after.StoppedBy, todo.Seq, wantStop)
 			}
 		})
 	}

@@ -50,6 +50,7 @@ load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
     "bazel": struct(path = ["//bazel/tools:bazel"]),
+    "bubblewrap": struct(path = ["@bubblewrap//:bwrap"], files = {"LEGION_TEST_BWRAP": "@bubblewrap//:bwrap"}),
     "bun": struct(path = ["@bun//:bun"], data = ["@bun//:bunx"]),
     "bun_checkout": struct(
         path = ["@tar//:tar"],

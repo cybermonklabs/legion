@@ -690,6 +690,8 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 			}
 		},
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:        {"block"},
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},
@@ -701,7 +703,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its
-// two base attributes, its in_document and its part_of, which the term block counts; a session's
+// state, its in_document and its part_of, which the term block counts; a session's
 // node with its two base attributes, made by the first write that records the session, which the
 // term session counts; a run's interaction node, with its base attributes, its words, ends_at and
 // source values and its authored_by, which the term interaction counts, and the one frame value of
@@ -711,11 +713,9 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 // ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
-		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-		{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
-		{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
+		{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
+		{refs.BlockNodeKind, refs.TupleInDocument}:      {"block"},
+		{refs.BlockNodeKind, graphstore.TuplePartOf}:    {"block"},
 	}
 	sessionNodeCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},

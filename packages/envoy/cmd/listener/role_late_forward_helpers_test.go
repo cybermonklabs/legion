@@ -30,7 +30,7 @@ const lateForwardProcess = "process-of-the-previous-holder"
 func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL string) {
 	t.Helper()
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: sessions, password: sessions }\n  ]\n}\n",
-		grantPermissions(natsgrant.Listener(machine)))
+		grantPermissions(natsgrant.Listener(machine, storeWords)))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	return asUser(t, uri, "listener"), asUser(t, uri, "sessions")
 }

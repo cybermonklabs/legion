@@ -1,4 +1,4 @@
-import { type BrowserContext, test } from "@playwright/test";
+import type { BrowserContext } from "@playwright/test";
 
 import type {
   FakeGithubUser,
@@ -73,6 +73,7 @@ interface FakeGithubRepo {
 export type { FakeGithubRepo, FakeGithubUser };
 
 export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Promise<void> {
+  const { test } = await import("@playwright/test");
   test.skip(
     Boolean(process.env.PLAYWRIGHT_BASE_URL),
     "the fake GitHub is unavailable with PLAYWRIGHT_BASE_URL"

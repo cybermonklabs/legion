@@ -15,6 +15,7 @@ import {
   decodeHostRecord,
   type HostRead,
   type HostRecord,
+  hostRecord,
   type LegacyEvidence,
   type RecordView,
   type TakeoverCheckpoint,
@@ -34,7 +35,6 @@ import {
   type EntryRecords,
   entryLocation,
   entryReceipt,
-  hostRecord,
   type JournalSurvey,
   type StoredRow,
   tagOf,
@@ -106,7 +106,7 @@ type PlacedTrace = readonly [ordinal: number, trace: LegacyTrace<StoredRow>];
 
 function personTraces(
   { sessionId }: Binding,
-  { entries, tagged, copiedThrough }: JournalSurvey,
+  { entries, tagged, copiedThrough, olderCopiedThrough }: JournalSurvey,
   cards: readonly PrintedCard[],
   now: number
 ): ReadonlyMap<string, readonly LegacyTrace<StoredRow>[]> {
@@ -118,7 +118,7 @@ function personTraces(
       typeof data === "object" && data !== null && "attempt" in data ? data.attempt : undefined;
     if (id === undefined || typeof attempt !== "number") continue;
     if (!Number.isSafeInteger(attempt) || attempt < 1) continue;
-    if (copiedThrough >= 0) {
+    if (copiedThrough >= 0 || ordinal <= olderCopiedThrough) {
       const following = entries.slice(ordinal + 1);
       const next = following.findIndex(
         (candidate) =>

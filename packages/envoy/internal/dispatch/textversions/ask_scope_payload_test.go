@@ -39,7 +39,7 @@ func TestAnAskPayloadWithItsScopeGivesTheSameVersion(t *testing.T) {
 		return []model.Event{
 			{IssueKey: &issue, Type: "ask.opened", Actor: alice, Payload: model.NewAskEventPayload(openedAsk, model.ReferenceChanges{}, scope)},
 			{IssueKey: &issue, Type: "ask.edited", Actor: alice, Payload: model.NewAskEditEventPayload(
-				editedAsk, model.NewAskEditPrevious(openedAsk), alice, model.ReferenceChanges{}, scope)},
+				editedAsk, model.AskEditPrevious{Question: openedAsk.Question, Options: openedAsk.Options, Urgency: openedAsk.Urgency}, alice, model.ReferenceChanges{}, scope)},
 			{IssueKey: &issue, Type: "ask.answered", Actor: alice, Payload: model.AskAnsweredEventPayload{
 				AskEventPayload: model.NewAskEventPayload(answeredAsk, model.ReferenceChanges{}, scope),
 			}},

@@ -100,6 +100,14 @@ func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string)
 	return loaded, err
 }
 
+func (s *failRoomDuringLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	if err == nil {
+		s.failDuringLoad(room)
+	}
+	return loaded, err
+}
+
 func (s *failRoomDuringLoadStore) failDuringLoad(room string) {
 	if room != s.room || !s.armed.Load() {
 		return
@@ -677,8 +685,12 @@ func awaitOwnerLockTaken(t *testing.T, ctx context.Context, database *store.Stor
 			t.Fatalf("the operation returned (%v) before it took the owner lock", err)
 		default:
 		}
-		taken, err := store.TryLockOwners(ctx, database.Pool, store.IssueOwner("DOC-1"))
-		if err != nil {
+		var taken []store.Owner
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			var err error
+			taken, err = store.TryLockOwners(ctx, tx, store.IssueOwner("DOC-1"))
+			return err
+		}); err != nil {
 			t.Fatalf("probe the owner lock: %v", err)
 		}
 		return len(taken) == 0

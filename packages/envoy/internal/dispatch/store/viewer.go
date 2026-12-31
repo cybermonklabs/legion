@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -49,6 +50,9 @@ func Prepare(viewer Viewer) (*PreparedViewer, error) {
 	for _, key := range viewer.Sees {
 		if strings.Contains(key, ",") {
 			return nil, fmt.Errorf("store: the viewer names the project key %q, and a setting that joins keys with commas cannot carry it", key)
+		}
+		if slices.Contains(reservedTargets, key) {
+			return nil, fmt.Errorf("store: the viewer names the project key %q, which marks a row that no project places", key)
 		}
 	}
 	prepared.args = make([]any, settingCount)

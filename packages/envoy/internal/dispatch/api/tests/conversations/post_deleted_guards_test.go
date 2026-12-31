@@ -43,7 +43,7 @@ func TestEveryWriteThatAddsToADeletedPostIsRefused(t *testing.T) {
 	}, "")
 	apitest.DeleteThreadComment(t, handler, comment.ID, "")
 
-	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
 	if _, err := database.Pool.Exec(context.Background(),
 		`update messages set target = 'session:s1' where id = $1`, message.ID); err != nil {
 		t.Fatalf("target the message: %v", err)
@@ -186,7 +186,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 	documentComment := apitest.DecodeBody[model.Comment](t, created)
 	apitest.DeleteThreadComment(t, handler, documentComment.ID, "alice")
 
-	message := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
 	apitest.DeleteIssueMessage(t, handler, message.ID, "")
 
 	t.Run("reply to a deleted comment on its issue", func(t *testing.T) {
@@ -224,7 +224,7 @@ func TestThreadReplyToADeletedPostIsRefused(t *testing.T) {
 		}
 	})
 	t.Run("reply to a message nobody deleted", func(t *testing.T) {
-		live := createSessionIssueMessage(t, handler, issue.Key, "the message that stands")
+		live := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the message that stands")
 		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
 			map[string]any{"actor": apitest.SessionActor(), "body": "answering it", "in_reply_to": live.ID})
 		if response.Code != http.StatusCreated {
@@ -313,8 +313,8 @@ func TestEditAndDeleteOfAPostOfAClosedIssue(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Correct a closed issue's posts", "before")
 	edited := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the first body"}, "alice")
 	deleted := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the withdrawn comment"}, "alice")
-	editedMessage := createSessionIssueMessage(t, handler, issue.Key, "the message's first body")
-	deletedMessage := createSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
+	editedMessage := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the message's first body")
+	deletedMessage := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the withdrawn message")
 	apitest.CloseIssue(t, handler, issue.Key)
 
 	response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+edited.ID,
