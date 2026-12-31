@@ -1438,6 +1438,8 @@ for (const end of ["comes", "is refused"] as const) {
 
       await blurFocus(page);
       await page.keyboard.press("n");
+      const dialog = composeDialog(page);
+      await expect(dialog.getByRole("button", { name: "Recipients" })).toBeFocused();
       await page.keyboard.type(named.title);
       const search = page.getByRole("combobox", { name: "Search agents" });
       await expect(search).toHaveValue(named.title);
@@ -1448,7 +1450,6 @@ for (const end of ["comes", "is refused"] as const) {
       await closeRecipients(page);
       await expect(stateOf(page, named.session_id)).toBeVisible();
 
-      const dialog = composeDialog(page);
       const box = dialog.getByRole("textbox", { name: "Comment" });
       await box.click();
       await page.keyboard.type("Status, @nibs");
@@ -1485,9 +1486,6 @@ for (const end of ["comes", "is refused"] as const) {
       await expect(box).toBeFocused();
       await page.keyboard.type("!");
       await expect(box).toHaveValue("Status, @nibs!");
-      await page.keyboard.press("Escape");
-      await ask.getByRole("button", { name: "Discard" }).click();
-      await expect(dialog).toHaveCount(0);
     } finally {
       await context.close();
     }

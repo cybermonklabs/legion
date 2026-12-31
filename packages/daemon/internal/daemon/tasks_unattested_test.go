@@ -102,7 +102,7 @@ func typedPlanDispatchClient(t *testing.T, cfg config.Config) *dispatch.HTTPClie
 	if err != nil {
 		t.Fatalf("authenticate to scratch Dispatch for %s: %v", cfg.Project, err)
 	}
-	return daemonDispatchClient(cfg, transport, "", quietLogger())
+	return daemonDispatchClient(cfg, transport, "")
 }
 
 func approveTypedPlan(r *tasksRig) {
