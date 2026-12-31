@@ -1593,8 +1593,7 @@ func (c *Client) ResendRefusedCore() error {
 	c.subscriptionsMu.Lock()
 	if subscription.active == sub {
 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
-			subscription.refused = late != nil
+			subscription.refused = heard.refused(conn, attempt.refusedBy) != nil
 		}
 	}
 	c.subscriptionsMu.Unlock()
@@ -1634,6 +1633,9 @@ func (c *Client) sendCore(registration recoverableSubscription, heard *errorWatc
 	ctx, cancel := context.WithTimeout(context.Background(), coreSendAnswerWait)
 	defer cancel()
 	refusal = heard.subscriptionRefusal(ctx, conn, reconnects, registration.refusedBy)
+	if errors.Is(refusal, context.DeadlineExceeded) {
+		refusal = fmt.Errorf("the server's answer was not clear within %s: %w", coreSendAnswerWait, refusal)
+	}
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		c.releaseAttempt(conn, sub)
 		return nil, nil, errSendSuperseded

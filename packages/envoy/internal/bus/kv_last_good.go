@@ -74,7 +74,7 @@ func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most i
 	if err != nil {
 		return 0, 0, err
 	}
-	page, err := decodeSubjectsPage(reply.Data)
+	page, err := decodeSubjectsPage(reply.Data, "KV_"+kv.Bucket())
 	if err == nil {
 		err = answeredByLeader(page.Cluster, page.Config.Replicas)
 	}
