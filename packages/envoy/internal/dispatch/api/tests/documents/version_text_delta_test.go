@@ -682,15 +682,24 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	}
 	reads := world.Reads(t, mux)
 
-	for _, read := range reads {
-		world.Read(t, rig, read)
+	rig.Settle(t)
+	firstWhole := make([]apitest.AsOfAnswer, len(reads))
+	for index, read := range reads {
+		firstWhole[index] = world.Read(t, rig, read)
 	}
 	rig.Settle(t)
 	whole := make([]apitest.AsOfAnswer, len(reads))
 	for index, read := range reads {
 		whole[index] = world.Read(t, rig, read)
+		if difference := deltaDifference(deltaRouteOf(mux, read.target), firstWhole[index], whole[index]); difference != "" {
+			t.Errorf("whole sweep request %d (%s): %s", index, read.target, difference)
+		}
 	}
 	rig.Settle(t)
+	if len(firstWhole) == 0 || t.Failed() {
+		t.Fatal("whole sweeps did not agree on a nonempty set of requests")
+	}
+	t.Logf("whole sweeps agree on %d requests", len(firstWhole))
 	ids := make([]string, 0, len(world.artifacts))
 	for _, artifact := range world.artifacts {
 		ids = append(ids, artifact.id)
