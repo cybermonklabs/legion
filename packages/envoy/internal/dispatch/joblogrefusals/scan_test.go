@@ -85,14 +85,14 @@ func TestEachShapeAClientPrintsScansToItsClass(t *testing.T) {
 		{"gh: API rate limit exceeded for user ID 42. (HTTP 403)", "primary user:42", false},
 		{"##[error]gh: API rate limit exceeded for installation. If you reach out (HTTP 403)", "primary installation", false},
 		{"gh: API rate limit exceeded for 203.0.113.9. (HTTP 403)", "primary unknown", false},
-		{"GitHub API: gh: API rate limit exceeded for installation ID 9. (HTTP 403)", "primary installation:9", false},
+		{"GitHub API: gh: API rate limit exceeded for installation ID 177587978. (HTTP 403)", "primary installation:177587978", false},
 		{"gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)", "secondary unknown", false},
 		{"gh: You have triggered an abuse detection mechanism. Please wait a few minutes before you try again. (HTTP 403)", "secondary unknown", false},
 		{"HttpError: SecondaryRateLimit detected for request POST /repos/{owner}/{repo}/issues", "secondary unknown", false},
-		{"GraphQL: API rate limit already exceeded for installation ID 7. (RATE_LIMITED)", "primary installation:7", false},
+		{"GraphQL: API rate limit already exceeded for installation ID 170684165. (RATE_LIMITED)", "primary installation:170684165", false},
 		{"GraphQL: API rate limit exceeded for user ID 3.", "primary user:3", false},
-		{"gh: API rate limit already exceeded for installation ID 7.", "primary installation:7", false},
-		{"failed to get run: HTTP 403: API rate limit exceeded for installation ID 8. (https://api.github.com/repos/acme/widgets/actions/runs/1)", "primary installation:8", false},
+		{"gh: API rate limit already exceeded for installation ID 170684165.", "primary installation:170684165", false},
+		{"failed to get run: HTTP 403: API rate limit exceeded for installation ID 177587497. (https://api.github.com/repos/acme/widgets/actions/runs/1)", "primary installation:177587497", false},
 		{"##[error]HTTP 429: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (https://api.github.com/repos/acme/widgets/pulls)", "secondary unknown", false},
 		{"HTTP 403: API rate limit exceeded for user ID 5. (https://api.github.com/graphql)", "primary user:5", false},
 		{"GitHub API: HTTP 403: API rate limit exceeded for installation. If you reach out, please review our Terms of Service (https://docs.github.com/en/site-policy) (https://api.github.com/repos/acme/widgets/pulls/7)", "primary installation", false},
@@ -104,10 +104,10 @@ func TestEachShapeAClientPrintsScansToItsClass(t *testing.T) {
 		{"##[error]pin-move: gh could not read the check changes of #14848 with GH_CHECKS_TOKEN: gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 4C16:3A1F9B:1B2C3D4:4E5F6A7:6B284E1A and timestamp 2026-12-20 21:52:03 UTC. (HTTP 403)", "primary installation", false},
 		{"##[warning]Failed to load repository properties: Request failed: HttpError: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 0400:2B9E1C:5A6B7C8:9D0E1F2:6741A0B3 and timestamp 2025-11-22 10:15:31 UTC.", "primary installation", false},
 		{"##[error]API rate limit exceeded for installation ID 171974194.", "primary installation:171974194", false},
-		{"RequestError [HttpError]: API rate limit exceeded for installation ID 9.", "primary installation:9", false},
+		{"RequestError [HttpError]: API rate limit exceeded for installation ID 177587978.", "primary installation:177587978", false},
 		{"build: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. If you reach out to GitHub Support for help, please include the request ID 1440:6B63A:1C5BBB2:51AE5D4:6B284D83.", "secondary unknown", false},
 		{"gh: Too Many Requests (HTTP 429)", "unclassified unknown", false},
-		{"gh: API rate limit exceeded for installation ID 7. (HTTP 429)", "primary installation:7", false},
+		{"gh: API rate limit exceeded for installation ID 170684165. (HTTP 429)", "primary installation:170684165", false},
 		{"##[error]HTTP 429: Too Many Requests (https://api.github.com/repos/acme/widgets/pulls)", "unclassified unknown", false},
 		{"HttpError: Too Many Requests", "unclassified unknown", false},
 		{"RequestError [HttpError]: Too Many Requests", "unclassified unknown", false},
@@ -119,27 +119,27 @@ func TestEachShapeAClientPrintsScansToItsClass(t *testing.T) {
 		{"time=2026-12-22T10:00:00Z level=WARN repo=acme/widgets RATE_LIMITED: API rate limit exceeded for installation", "primary unknown", false},
 		{"curl: (22) The requested URL returned error: 429", "unclassified unknown", false},
 		{"error: The requested URL returned error: 429", "unclassified unknown", false},
-		{"API rate limit exceeded for installation ID 1.", "primary installation:1", false},
+		{"API rate limit exceeded for installation ID 171974194.", "primary installation:171974194", false},
 		{"    fixture: API rate limit exceeded for installation, request ID none", "primary unknown", false},
 		{"Too Many Requests", "unclassified unknown", false},
 		{"##[error]Too Many Requests for the cache", "unclassified unknown", false},
-		{"github-rate-refusal class=secondary credential=installation:9", "secondary installation:9", true},
+		{"github-rate-refusal class=secondary credential=installation:177587978", "secondary installation:177587978", true},
 		{"github-rate-refusal class=git_transport", "git_transport unknown", true},
-		{"github-rate-refusal class=unclassified credential=installation:7", "unclassified installation:7", true},
-		{"github-rate-refusal class=secondary credential=installation:7 request=1440:6B63A:1C5BBB2:51AE5D4:6B284D83", "secondary installation:7", true},
+		{"github-rate-refusal class=unclassified credential=installation:170684165", "unclassified installation:170684165", true},
+		{"github-rate-refusal class=secondary credential=installation:170684165 request=1440:6B63A:1C5BBB2:51AE5D4:6B284D83", "secondary installation:170684165", true},
 		{"github-rate-refusal class=git credential=actions-job-token", "unclassified actions-job-token", true},
-		{"github-rate-refusal class=graphql credential=installation:7", "unclassified installation:7", true},
+		{"github-rate-refusal class=graphql credential=installation:170684165", "unclassified installation:170684165", true},
 		// None, as before.
 		{"dispatch answered /api/v1/projects/ACME/membership 429 with the code 'RATE_LIMITED'", "", false},
-		{"    limits_test.go:88: gh: API rate limit exceeded for installation ID 1. (HTTP 403)", "", false},
+		{"    limits_test.go:88: gh: API rate limit exceeded for installation ID 171974194. (HTTP 403)", "", false},
 		{"fatal: unable to access 'https://gitlab.example.com/x.git/': The requested URL returned error: 429", "", false},
 		{"Error response from daemon: toomanyrequests: You have reached your pull rate limit.", "", false},
 		{"gh: Resource not accessible by integration (HTTP 403)", "", false},
 		{"GraphQL: Could not resolve to a Repository with the name 'acme/gone'. (repository)", "", false},
 		{"echo github-rate-refusal class=primary credential=actions-job-token", "", false},
-		{"HTTP 403: API rate limit exceeded for installation ID 8. (https://ghe.example.com/api/v3/repos/acme/widgets)", "", false},
+		{"HTTP 403: API rate limit exceeded for installation ID 177587497. (https://ghe.example.com/api/v3/repos/acme/widgets)", "", false},
 		{"HTTP 403: Resource not accessible by integration (https://api.github.com/repos/acme/widgets/issues)", "", false},
-		{"HTTP 500: API rate limit exceeded for installation ID 8. (https://api.github.com/repos/acme/widgets)", "", false},
+		{"HTTP 500: API rate limit exceeded for installation ID 177587497. (https://api.github.com/repos/acme/widgets)", "", false},
 		{"gh: Resource not accessible by integration", "", false},
 		{"gh: Too Many Requests (HTTP 503)", "", false},
 		{"gh: API rate limit settings could not be read", "", false},
@@ -221,12 +221,12 @@ func TestAMarkIsOneRecordWithItsCopyAndAFixturesMarkIsALoss(t *testing.T) {
 // joined with the farther of two prints (no change in count but the second record's class; see
 // records_test); a copy without words joined by class (user:9's line lost; fails).
 func TestScanCountsEachRefusedAnswerOnceUnderItsOwnCredential(t *testing.T) {
-	words := "gh: API rate limit exceeded for installation ID 7. (HTTP 403)"
+	words := "gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"
 	steps := []string{
 		"2026-12-27T18:00:00.0000000Z ##[group]Run bash .github/scripts/read-runs.sh",
 		"2026-12-27T18:00:00.0000001Z shell: /usr/bin/bash -e {0}",
 		"2026-12-27T18:00:00.0000002Z ##[endgroup]",
-		"2026-12-27T18:00:01.0000000Z github-rate-refusal class=primary credential=installation:7 answer=1 words=" + words,
+		"2026-12-27T18:00:01.0000000Z github-rate-refusal class=primary credential=installation:170684165 answer=1 words=" + words,
 		"2026-12-27T18:00:01.0000001Z " + words,
 		"2026-12-27T18:00:02.0000000Z " + words,
 		"2026-12-27T18:00:02.0000001Z gh: You have exceeded a secondary rate limit. (HTTP 403)",
@@ -241,10 +241,10 @@ func TestScanCountsEachRefusedAnswerOnceUnderItsOwnCredential(t *testing.T) {
 		`2026-12-27T18:00:06.0000001Z cat -- "$RUNNER_TEMP/github-rate-refusals"`,
 		"2026-12-27T18:00:06.0000002Z shell: /usr/bin/bash -e {0}",
 		"2026-12-27T18:00:06.0000003Z ##[endgroup]",
-		"2026-12-27T18:00:06.1000000Z github-rate-refusal class=primary credential=installation:7 answer=1 words=" + words,
+		"2026-12-27T18:00:06.1000000Z github-rate-refusal class=primary credential=installation:170684165 answer=1 words=" + words,
 		"2026-12-27T18:00:06.1000001Z github-rate-refusal class=secondary credential=app-key:deploy-app answer=2",
 	}
-	want := []string{"primary installation:7", "primary installation:7", "secondary unknown", "primary user:9", "secondary app-key:deploy-app"}
+	want := []string{"primary installation:170684165", "primary installation:170684165", "secondary unknown", "primary user:9", "secondary app-key:deploy-app"}
 	if got := scanLines(t, slices.Concat(steps, markStep)...); !slices.Equal(got, want) {
 		t.Errorf("with the mark step: Scan = %q, want %q", got, want)
 	}
@@ -267,15 +267,15 @@ func TestScanCountsAnUnclassifiedMarkUnderItsOwnClassAndCredential(t *testing.T)
 		"2026-12-28T03:00:00.0000001Z shell: /usr/bin/bash -e {0}",
 		"2026-12-28T03:00:00.0000002Z ##[endgroup]",
 		"2026-12-28T03:00:01.0000000Z gh: Forbidden (HTTP 403)",
-		"2026-12-28T03:00:01.0000001Z github-rate-refusal class=unclassified credential=installation:7 answer=1 words=gh: Forbidden (HTTP 403)",
-		"2026-12-28T03:00:02.0000000Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+		"2026-12-28T03:00:01.0000001Z github-rate-refusal class=unclassified credential=installation:170684165 answer=1 words=gh: Forbidden (HTTP 403)",
+		"2026-12-28T03:00:02.0000000Z gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)",
 		`2026-12-28T03:00:03.0000000Z ##[group]Run cat -- "$RUNNER_TEMP/github-rate-refusals"`,
 		`2026-12-28T03:00:03.0000001Z cat -- "$RUNNER_TEMP/github-rate-refusals"`,
 		"2026-12-28T03:00:03.0000002Z shell: /usr/bin/bash -e {0}",
 		"2026-12-28T03:00:03.0000003Z ##[endgroup]",
-		"2026-12-28T03:00:03.1000000Z github-rate-refusal class=unclassified credential=installation:7 answer=1 words=gh: Forbidden (HTTP 403)",
+		"2026-12-28T03:00:03.1000000Z github-rate-refusal class=unclassified credential=installation:170684165 answer=1 words=gh: Forbidden (HTTP 403)",
 	}
-	if got, want := scanLines(t, steps...), []string{"unclassified installation:7", "primary installation:7"}; !slices.Equal(got, want) {
+	if got, want := scanLines(t, steps...), []string{"unclassified installation:170684165", "primary installation:170684165"}; !slices.Equal(got, want) {
 		t.Errorf("Scan = %q, want %q", got, want)
 	}
 }
@@ -349,14 +349,237 @@ func TestScanCountsNothingAFailedTestQuotes(t *testing.T) {
 			"2026-12-21T10:00:01.0000001Z ##[error]Process completed with exit code 1.",
 		},
 		"diff of a fixture file": {
-			`2026-12-21T10:00:00.0000000Z +{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 7."}]}`,
-			"2026-12-21T10:00:00.0000001Z -gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+			`2026-12-21T10:00:00.0000000Z +{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 170684165."}]}`,
+			"2026-12-21T10:00:00.0000001Z -gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)",
 			"2026-12-21T10:00:00.0000002Z +fatal: unable to access 'https://github.com/example/widgets/': The requested URL returned error: 429",
 		},
 	} {
 		if got := scanLines(t, lines...); len(got) != 0 {
 			t.Errorf("%s: Scan = %q, want none", name, got)
 		}
+	}
+}
+
+// fixtureDiffLine is line 2243 of the log of theorem-labs/machcsl-linux-task's job 163520312835
+// (30 Dec 2026): a unittest failure's diff of a test's fake git error, after the process prefix
+// "[0] " that the test runner puts before each line of its first process. Its "+" quotes the
+// fixture, and the fixture names installation ID 7, a test's value. The reader at 121d292f counted
+// it a primary refusal of installation:7 (INFRA-3663).
+const fixtureDiffLine = "2026-12-30T19:48:24.8294500Z [0] +   'refs/tags/linux-grade-code/" +
+	"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']] : " +
+	"git --literal-pathspecs ls-tree: exit 128: remote: API rate limit exceeded for installation ID 7."
+
+// Line 2243 of job 163520312835 is no refusal.
+func TestAFixtureInAFailedTestsDiffIsNoRefusal(t *testing.T) {
+	got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), []string{
+		fixtureDiffLine,
+		"2026-12-30T19:48:24.8295677Z [0] fatal: Could not read from remote repository.",
+		"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1.",
+	})...)
+	if len(got) != 0 {
+		t.Errorf("line 2243 of job 163520312835: Scan = %q, want none", got)
+	}
+}
+
+// A diff's "+" or "-" after a test runner's process prefix ("[0] ", "[12] ") quotes a line, as it
+// does at the start of a line. The same line with no diff mark is the process's own output, and a
+// refusal there counts. Each line names a real installation, so only the quoted-line rule can take
+// it away. Mutants: the prefix not read before a diff's mark (the quoted rows count; fails); the
+// prefix read as a quote with no diff mark after it (the plain rows count nothing; fails).
+func TestADiffMarkAfterAProcessPrefixQuotesTheLine(t *testing.T) {
+	const fixture = "'refs/tags/linux-grade-code/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc']] : " +
+		"git --literal-pathspecs ls-tree: exit 128: remote: API rate limit exceeded for installation ID 170684165."
+	const gh = "gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"
+	for _, c := range []struct {
+		line, want string
+	}{
+		{"[0] +   " + fixture, ""},
+		{"[0] -   " + fixture, ""},
+		{"[12] -" + gh, ""},
+		{"[1] + gh: Too Many Requests (HTTP 429)", ""},
+		{"[0]    " + fixture, "primary installation:170684165"},
+		{"[12] " + gh, "primary installation:170684165"},
+		{"[1] gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+	} {
+		lines := slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), []string{
+			"2026-12-30T19:48:24.0000000Z " + c.line,
+			"2026-12-30T19:48:25.0000000Z ##[error]Process completed with exit code 1.",
+		})
+		var want []string
+		if c.want != "" {
+			want = []string{c.want}
+		}
+		if got := scanLines(t, lines...); !slices.Equal(got, want) {
+			t.Errorf("%q: Scan = %q, want %q", c.line, got, want)
+		}
+	}
+}
+
+// An installation ID below 1,000,000 is a test's value: the GitHub App installations here have
+// nine-digit IDs (161692015, 170684165, 177587497, 177587978), and fixtures name 1, 7 or 12345. A
+// line that names one is no refusal in any shape, quoted or not, and adds nothing to gh's print
+// before it; the same line naming a real installation is a refusal. The ID counts in each form a
+// line names an installation, in any case: GitHub's "installation ID 7", installation_id=7, JSON's
+// "installation_id": 7, installation:7, INSTALLATION-ID: 7. A line that names a real installation
+// too is read as any other line, wherever it names the test's ("installation 2 of 3"). A user ID is
+// no installation, and a small one counts. The bound is 1,000,000: 999999 is a test's, 1000000 a
+// real installation's. Mutants: no test-value rule (the small IDs count; fails); a bound above
+// 1,000,000 (the 1000000 row counts nothing; fails); a bound below it (the 999999 row counts;
+// fails); the rule read on a user ID (user:12345 counts nothing; fails); GitHub's form alone (the
+// installation_id=7, "installation_id": 7, installation:7 rows count; fails); any test's ID makes
+// the line a test's, or the line's first ID alone (the rows that name 7 or 2 before 170684165
+// count nothing; fails); the line's last ID alone (the row that names 2 after 170684165 counts
+// nothing; fails); case read (the INSTALLATION-ID row counts; fails).
+func TestAnInstallationIDBelowAMillionIsATestsValue(t *testing.T) {
+	for _, c := range []struct {
+		lines, want []string
+	}{
+		{[]string{"gh: API rate limit exceeded for installation ID 7. (HTTP 403)"}, nil},
+		{[]string{"##[error]HTTP 403: API rate limit exceeded for installation ID 999999. (https://api.github.com/repos/acme/widgets/pulls)"}, nil},
+		{[]string{"gh: Forbidden (HTTP 403)", "API rate limit exceeded for installation ID 7."}, []string{"unclassified unknown"}},
+		{[]string{"gh: API rate limit exceeded for installation ID 1000000. (HTTP 403)"}, []string{"primary installation:1000000"}},
+		{[]string{"gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"}, []string{"primary installation:170684165"}},
+		{[]string{"git --literal-pathspecs ls-tree: exit 128: remote: API rate limit exceeded for installation ID 170684165."}, []string{"primary installation:170684165"}},
+		{[]string{"gh: Forbidden (HTTP 403)", "API rate limit exceeded for installation ID 170684165."}, []string{"primary installation:170684165"}},
+		{[]string{"gh: API rate limit exceeded for user ID 12345. (HTTP 403)"}, []string{"primary user:12345"}},
+		{[]string{"installation_id=7 gh: API rate limit exceeded (HTTP 403)"}, nil},
+		{[]string{"installation_id=170684165 gh: API rate limit exceeded (HTTP 403)"}, []string{"primary unknown"}},
+		{[]string{`{"message": "API rate limit exceeded", "installation_id": 7}`}, nil},
+		{[]string{`{"message": "API rate limit exceeded", "installation_id": 170684165}`}, []string{"primary unknown"}},
+		{[]string{"refused installation:7 gh: API rate limit exceeded (HTTP 403)"}, nil},
+		{[]string{"refused installation:170684165 gh: API rate limit exceeded (HTTP 403)"}, []string{"primary unknown"}},
+		{[]string{"INSTALLATION-ID: 7 gh: API rate limit exceeded (HTTP 403)"}, nil},
+		{[]string{"INSTALLATION-ID: 170684165 gh: API rate limit exceeded (HTTP 403)"}, []string{"primary unknown"}},
+		{[]string{"installation_id=7 gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"}, []string{"primary installation:170684165"}},
+		{[]string{"installation 2 of 3: gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)"}, []string{"primary installation:170684165"}},
+		{[]string{"gh: API rate limit exceeded for installation ID 170684165. (HTTP 403) installation 2 of 3"}, []string{"primary installation:170684165"}},
+	} {
+		lines := slices.Concat(runStep("bash .github/scripts/publish.sh"), stamped("03:00:01", c.lines...),
+			[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})
+		if got := scanLines(t, lines...); !slices.Equal(got, c.want) {
+			t.Errorf("%q: Scan = %q, want %q", c.lines, got, c.want)
+		}
+	}
+}
+
+// A JSON body whose message names a test's installation is a test's fixture as a whole: the line
+// that names the installation takes away the body's other lines, those before it whose evidence
+// waits for it (gh's indented "type": "RATE_LIMITED" member) and those after it (a REST body's
+// "status": "403" member). The same bodies naming a real installation are its refusals, and a real
+// body after a test's counts. Mutants: the body's waiting block kept (the GraphQL body of a test's
+// installation reads one unclassified record; fails); the body's later lines read (the REST body
+// of a test's installation reads one; fails); every later body taken away (the real body after a
+// test's counts nothing; fails).
+func TestATestsInstallationTakesAwayItsJSONBody(t *testing.T) {
+	graphQL := func(id string) []string {
+		return []string{"{", `  "errors": [`, "    {", `      "type": "RATE_LIMITED",`,
+			`      "message": "API rate limit exceeded for installation ID ` + id + `."`, "    }", "  ]", "}"}
+	}
+	rest := func(id string) []string {
+		return []string{"{", `  "message": "API rate limit exceeded for installation ID ` + id + `.",`,
+			`  "documentation_url": "https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",`,
+			`  "status": "403"`, "}"}
+	}
+	for _, c := range []struct {
+		name        string
+		lines, want []string
+	}{
+		{"GraphQL body of a test's installation", graphQL("7"), nil},
+		{"REST body of a test's installation", rest("7"), nil},
+		{"GraphQL body of a real installation", graphQL("170684165"), []string{"primary installation:170684165"}},
+		{"REST body of a real installation", rest("170684165"), []string{"primary installation:170684165"}},
+		{"a real body after a test's", slices.Concat(rest("7"), graphQL("170684165")), []string{"primary installation:170684165"}},
+	} {
+		got := scanLines(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"), stamped("03:00:01", c.lines...))...)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: Scan = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// unittestLines are lines 1212 and 1870 of the log of theorem-labs/machcsl-linux-task's job
+// 163520312835 (30 Dec 2026): Python unittest's report of a subtest whose label holds "Too Many
+// Requests", as its verbose result line and as the head of its failure, after the test runner's
+// process prefix "[1] ". The reader at 5106229f counted each an unclassified refusal (INFRA-3663).
+var unittestLines = []string{
+	"2026-12-30T19:43:53.0648465Z [1]   test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart (test_release_tags.RefusalMarkTest.test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart) [Too Many Requests on ssh's stderr] ... FAIL",
+	"2026-12-30T19:47:25.0241659Z [1] FAIL: test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart (test_release_tags.RefusalMarkTest.test_githubs_text_over_ssh_in_each_of_gits_forms_is_marked_and_no_line_counts_apart) [Too Many Requests on ssh's stderr]",
+}
+
+// A line of Python unittest's report names a test, and its words are no refusal: the verbose
+// result line "NAME (DOTTED.PATH) [LABEL] ... RESULT" (ok, FAIL, ERROR, skipped REASON, expected
+// failure, unexpected success) and the head of a failure "FAIL: NAME (DOTTED.PATH) [LABEL]" or
+// "ERROR: ...", each with or without a label, a process prefix ("[1] ") and an indent. A skip's
+// REASON is Python's repr of it ("skipped {reason!r}"): in single quotes, in double quotes where
+// the reason holds a single quote, and with a backslash before a quote where it holds both. A label
+// or a skip's reason that names a real installation is a test's words too. Mutant: no unittest rule
+// (each line counts; fails); a skip's reason read in single quotes alone (the two repr rows count;
+// fails).
+func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
+	if got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), unittestLines,
+		[]string{"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1."})...); len(got) != 0 {
+		t.Errorf("lines 1212 and 1870 of job 163520312835: Scan = %q, want none", got)
+	}
+	const test = "test_reads_gh (test_release_tags.RefusalMarkTest.test_reads_gh)"
+	for _, line := range []string{
+		test + " [gh: Too Many Requests (HTTP 429)] ... ok",
+		"  " + test + " [gh: Too Many Requests (HTTP 429)] ... ERROR",
+		"[12] test_reads_gh (test_release_tags.RefusalMarkTest) ... skipped 'gh: Too Many Requests (HTTP 429) is printed on the other path'",
+		test + ` ... skipped "gh's Too Many Requests (HTTP 429) is printed on the other path"`,
+		test + ` ... skipped 'gh\'s "Too Many Requests" (HTTP 429) is printed on the other path'`,
+		"[0] " + test + " [an ERR packet: API rate limit exceeded for installation ID 170684165.] ... expected failure",
+		test + " [Too Many Requests] ... unexpected success",
+		"ERROR: " + test + " [gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)]",
+		"[3]   FAIL: " + test + " [Too Many Requests on ssh's stderr]",
+	} {
+		lines := slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), []string{
+			"2026-12-30T19:48:24.0000000Z " + line,
+			"2026-12-30T19:48:25.0000000Z ##[error]Process completed with exit code 1.",
+		})
+		if got := scanLines(t, lines...); len(got) != 0 {
+			t.Errorf("%q: Scan = %q, want none", line, got)
+		}
+	}
+}
+
+// The unittest rule takes away only a line of unittest's report in its whole shape. A line that
+// has the start of a unittest line and more, or a part of its shape that is not unittest's, counts.
+// Mutants, each from a looser rule: "FAIL: " with anything after it (the FAIL: gh row
+// counts nothing; fails); a head with text after its path (the ERROR: row; fails); a result line
+// with any result (the "... gh:" row; fails); a path of any text in parentheses (the "(HTTP 429)"
+// row; fails); a label up to the last "]" of the line (the "[ok] ... [retry]" row; fails); the
+// shape found anywhere in the line (the gh row that ends with a result line; fails); a skip with
+// any text after "skipped", or after its reason's closing quote (the skip rows; fails). A refusal
+// on its own line after a skip line counts too.
+func TestARefusalBesideAUnittestShapeStillCounts(t *testing.T) {
+	const test = "test_publish (scripts.publish_test)"
+	for _, c := range []struct {
+		line, want string
+	}{
+		{"FAIL: gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{"ERROR: " + test + " gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{test + " ... gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{"FAIL: test_publish (HTTP 429) [Too Many Requests]", "unclassified unknown"},
+		{"FAIL: " + test + " [ok] gh: Too Many Requests [retry]", "unclassified unknown"},
+		{"gh: Too Many Requests (HTTP 429) after " + test + " ... FAIL", "unclassified unknown"},
+		{test + " ... skipped 'no token' gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{test + " ... skipped gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{test + ` ... skipped "no token" gh: Too Many Requests (HTTP 429)`, "unclassified unknown"},
+		{test + ` ... skipped 'gh: Too Many Requests (HTTP 429)`, "unclassified unknown"},
+	} {
+		lines := slices.Concat(runStep("bash .github/scripts/publish.sh"), []string{
+			"2026-12-28T03:00:01.0000000Z " + c.line,
+			"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1.",
+		})
+		if got := scanLines(t, lines...); !slices.Equal(got, []string{c.want}) {
+			t.Errorf("%q: Scan = %q, want %q", c.line, got, []string{c.want})
+		}
+	}
+	skipThenRefusal := slices.Concat(runStep("bash .github/scripts/publish.sh"), stamped("03:00:01",
+		test+" ... skipped 'no token'", "gh: Too Many Requests (HTTP 429)"),
+		[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})
+	if got, want := scanLines(t, skipThenRefusal...), []string{"unclassified unknown"}; !slices.Equal(got, want) {
+		t.Errorf("a refusal on its own line after a skip line: Scan = %q, want %q", got, want)
 	}
 }
 
@@ -403,20 +626,20 @@ func TestScanCountsGraphQLsRefusalInEachFormItIsPrinted(t *testing.T) {
 			`2026-12-21T10:00:00.0000001Z   "errors": [`,
 			"2026-12-21T10:00:00.0000002Z     {",
 			`2026-12-21T10:00:00.0000003Z       "type": "RATE_LIMITED",`,
-			`2026-12-21T10:00:00.0000004Z       "message": "API rate limit exceeded for installation ID 7."`,
+			`2026-12-21T10:00:00.0000004Z       "message": "API rate limit exceeded for installation ID 170684165."`,
 			"2026-12-21T10:00:00.0000005Z     }",
 			"2026-12-21T10:00:00.0000006Z   ]",
 			"2026-12-21T10:00:00.0000007Z }",
-		}, "primary installation:7"},
+		}, "primary installation:170684165"},
 		{"Octokit over two lines", []string{
 			"2026-12-21T10:00:00.0000000Z GraphqlResponseError: Request failed due to following response errors:",
-			"2026-12-21T10:00:00.0000001Z  - API rate limit exceeded for installation ID 7.",
-		}, "primary installation:7"},
+			"2026-12-21T10:00:00.0000001Z  - API rate limit exceeded for installation ID 170684165.",
+		}, "primary installation:170684165"},
 		{"gh api graphql, the JSON on stdout and gh's error on stderr", []string{
 			`2026-12-21T10:00:00.0000000Z       "type": "RATE_LIMITED",`,
-			`2026-12-21T10:00:00.0000001Z       "message": "API rate limit exceeded for installation ID 7."`,
-			"2026-12-21T10:00:00.0000002Z gh: API rate limit exceeded for installation ID 7.",
-		}, "primary installation:7"},
+			`2026-12-21T10:00:00.0000001Z       "message": "API rate limit exceeded for installation ID 170684165."`,
+			"2026-12-21T10:00:00.0000002Z gh: API rate limit exceeded for installation ID 170684165.",
+		}, "primary installation:170684165"},
 		{"a RATE_LIMITED type and no words of a limit after it", []string{
 			`2026-12-21T10:00:00.0000000Z       "type": "RATE_LIMITED",`,
 			`2026-12-21T10:00:00.0000001Z       "path": [`,
@@ -433,12 +656,12 @@ func TestScanCountsGraphQLsRefusalInEachFormItIsPrinted(t *testing.T) {
 		}, "unclassified unknown"},
 		{"a GraphQL error, then the limit's message", []string{
 			"2026-12-21T10:00:00.0000000Z GraphQL: Something went wrong while executing your query. (repository)",
-			"2026-12-21T10:00:00.0000001Z API rate limit exceeded for installation ID 7.",
-		}, "primary installation:7"},
+			"2026-12-21T10:00:00.0000001Z API rate limit exceeded for installation ID 170684165.",
+		}, "primary installation:170684165"},
 		{"a GraphQL error, then a REST answer", []string{
 			"2026-12-21T10:00:00.0000000Z GraphQL: Something went wrong while executing your query. (repository)",
-			"2026-12-21T10:00:00.0000001Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
-		}, "primary installation:7"},
+			"2026-12-21T10:00:00.0000001Z gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)",
+		}, "primary installation:170684165"},
 	} {
 		if got := scanLines(t, c.lines...); !slices.Equal(got, []string{c.want}) {
 			t.Errorf("%s: Scan = %q, want %q", c.name, got, []string{c.want})
@@ -471,7 +694,7 @@ func TestCurlsHeadersAndBodyAreOneRecord(t *testing.T) {
 func TestScanSkipsTheScriptOfARunStepsHeaderAndCountsAScriptsOwnGroup(t *testing.T) {
 	got := scanLines(t,
 		"2026-12-20T21:49:38.4865312Z ##[group]Run if grep -q 'API rate limit exceeded for ' err; then",
-		"2026-12-20T21:49:38.4866143Z gh: API rate limit exceeded for installation ID 1. (HTTP 403)",
+		"2026-12-20T21:49:38.4866143Z gh: API rate limit exceeded for installation ID 171974194. (HTTP 403)",
 		"2026-12-20T21:49:38.4876258Z shell: /usr/bin/bash -e {0}",
 		"2026-12-20T21:49:38.4883861Z ##[endgroup]",
 		"2026-12-20T21:49:39.0000000Z ##[group]Run the tests",
@@ -490,19 +713,19 @@ func TestScanSkipsBazelsTestOutput(t *testing.T) {
 	got := scanLines(t,
 		"2026-12-22T10:00:00.0000000Z ==================== Test output for //packages/envoy/githubrate:githubrate_test:",
 		"2026-12-22T10:00:00.1000000Z gh: You have exceeded a secondary rate limit. (HTTP 403)",
-		"2026-12-22T10:00:00.2000000Z github-rate-refusal class=primary credential=installation:1",
+		"2026-12-22T10:00:00.2000000Z github-rate-refusal class=primary credential=installation:171974194",
 		"2026-12-22T10:00:00.3000000Z "+strings.Repeat("=", 80),
-		"2026-12-22T10:00:01.0000000Z gh: API rate limit exceeded for installation ID 4. (HTTP 403)",
+		"2026-12-22T10:00:01.0000000Z gh: API rate limit exceeded for installation ID 161692015. (HTTP 403)",
 	)
-	if want := []string{"primary installation:4"}; !slices.Equal(got, want) {
+	if want := []string{"primary installation:161692015"}; !slices.Equal(got, want) {
 		t.Fatalf("Scan = %q, want %q", got, want)
 	}
 }
 
 func TestScanJudgesALineLongerThanItsBufferByItsStartAndReadsTheNextLine(t *testing.T) {
-	long := "HttpError: API rate limit exceeded for installation ID 5. " + strings.Repeat("y", 3*scanBuffer)
+	long := "HttpError: API rate limit exceeded for installation ID 170684165. " + strings.Repeat("y", 3*scanBuffer)
 	got := scanLines(t, long, "gh: You have exceeded a secondary rate limit. (HTTP 403)")
-	if want := []string{"primary installation:5", "secondary unknown"}; !slices.Equal(got, want) {
+	if want := []string{"primary installation:170684165", "secondary unknown"}; !slices.Equal(got, want) {
 		t.Fatalf("Scan = %q, want %q", got, want)
 	}
 }
@@ -515,7 +738,7 @@ func TestScanAnswersEachRecordInItsOrder(t *testing.T) {
 		"fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 429",
 		"2026-12-28T03:00:01.2500000Z gh: You have exceeded a secondary rate limit. (HTTP 403)",
 		"gh: API rate limit exceeded for installation. (HTTP 403)",
-		"gh: API rate limit exceeded for installation ID 3. (HTTP 403)",
+		"gh: API rate limit exceeded for installation ID 176680058. (HTTP 403)",
 		"gh: API rate limit exceeded for installation. (HTTP 403)",
 	}, "\n")))
 	if err != nil {
@@ -529,7 +752,7 @@ func TestScanAnswersEachRecordInItsOrder(t *testing.T) {
 		"1 git_transport unknown line 00:00:00.00",
 		"2 secondary unknown line 03:00:01.25",
 		"3 primary installation line 00:00:00.00",
-		"4 primary installation:3 line 00:00:00.00",
+		"4 primary installation:176680058 line 00:00:00.00",
 		"5 primary installation line 00:00:00.00",
 	}
 	if !slices.Equal(got, want) {
@@ -597,7 +820,7 @@ func runStep(script string) []string {
 func TestScanCountsEachAnswerOnceByItsRequestID(t *testing.T) {
 	const first, second, third = "1440:6B63A:1C5BBB2:51AE5D4:6B284D83", "1440:23C2A3:EB235E:29CAA6F:6B284D97", "1445:121DD8:F80C44:2C543C7:6B284D79"
 	refused := func(id string) string {
-		return "gh: API rate limit exceeded for installation ID 7. If you reach out to GitHub Support for help, please include the request ID " +
+		return "gh: API rate limit exceeded for installation ID 170684165. If you reach out to GitHub Support for help, please include the request ID " +
 			id + " and timestamp 2026-12-28 03:00:01 UTC. (HTTP 403)"
 	}
 	steps := slices.Concat(runStep("bash .github/scripts/read-runs.sh"), []string{
@@ -610,12 +833,12 @@ func TestScanCountsEachAnswerOnceByItsRequestID(t *testing.T) {
 	})
 	marks := []string{"2026-12-28T03:00:09.1000000Z github-rate-refusal class=secondary credential=app-key:deploy-app request=" + third}
 	got, err := recordsOf(t, slices.Concat(steps, markStep, marks)...)
-	want := []string{"primary installation:7 " + first + " request", "primary installation:7 " + second + " request",
+	want := []string{"primary installation:170684165 " + first + " request", "primary installation:170684165 " + second + " request",
 		"secondary app-key:deploy-app " + third + " request"}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("with the mark step: Scan = %q, %v; want %q", got, err, want)
 	}
-	if got, want := scanLines(t, steps...), repeat("primary installation:7", 3); !slices.Equal(got, want) {
+	if got, want := scanLines(t, steps...), repeat("primary installation:170684165", 3); !slices.Equal(got, want) {
 		t.Errorf("with no mark step: Scan = %q, want %q", got, want)
 	}
 }
@@ -643,9 +866,9 @@ func TestScanCountsTheTwoPrintsOfOneAnswerOnce(t *testing.T) {
 			"2026-12-28T03:00:01.0000002Z ##[error]Too Many Requests",
 		}, []string{"unclassified unknown"}},
 		{"the primary limit", []string{
-			"2026-12-28T03:00:01.0000000Z HttpError: API rate limit exceeded for installation ID 9. - https://docs.github.com/rest/overview/rate-limits-for-the-rest-api", stack,
-			"2026-12-28T03:00:01.0000002Z ##[error]API rate limit exceeded for installation ID 9. - https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
-		}, []string{"primary installation:9"}},
+			"2026-12-28T03:00:01.0000000Z HttpError: API rate limit exceeded for installation ID 177587978. - https://docs.github.com/rest/overview/rate-limits-for-the-rest-api", stack,
+			"2026-12-28T03:00:01.0000002Z ##[error]API rate limit exceeded for installation ID 177587978. - https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
+		}, []string{"primary installation:177587978"}},
 		{"two answers, each printed twice", []string{
 			"2026-12-28T03:00:01.0000000Z HttpError: Too Many Requests", stack,
 			"2026-12-28T03:00:01.0000002Z ##[error]Too Many Requests",
@@ -672,7 +895,7 @@ func TestScanCountsCheckoutsRetriedAnswers(t *testing.T) {
 		"2026-12-28T03:00:00.0000002Z   repository: example/widgets",
 		"2026-12-28T03:00:00.0000003Z ##[endgroup]",
 		"2026-12-28T03:00:01.0000000Z Syncing repository: example/widgets",
-		"2026-12-28T03:00:01.0000001Z API rate limit exceeded for installation ID 4. - https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
+		"2026-12-28T03:00:01.0000001Z API rate limit exceeded for installation ID 161692015. - https://docs.github.com/rest/overview/rate-limits-for-the-rest-api",
 		"2026-12-28T03:00:01.0000002Z Waiting 14 seconds before trying again",
 		"2026-12-28T03:00:15.0000000Z Too Many Requests",
 		"2026-12-28T03:00:15.0000001Z Waiting 19 seconds before trying again",
@@ -680,7 +903,7 @@ func TestScanCountsCheckoutsRetriedAnswers(t *testing.T) {
 		"2026-12-28T03:00:34.0000001Z Waiting 12 seconds before trying again",
 		"2026-12-28T03:00:46.0000000Z ##[error]Too Many Requests",
 	)
-	if want := []string{"primary installation:4", "unclassified unknown", "unclassified unknown"}; !slices.Equal(got, want) {
+	if want := []string{"primary installation:161692015", "unclassified unknown", "unclassified unknown"}; !slices.Equal(got, want) {
 		t.Errorf("Scan = %q, want %q", got, want)
 	}
 }
@@ -689,8 +912,8 @@ func TestScanCountsCheckoutsRetriedAnswers(t *testing.T) {
 // is a refusal of no known kind: unclassified under its credential. Mutant: such a line dropped (no
 // record; fails).
 func TestScanCountsAMarkOfAnUnknownClassUnclassified(t *testing.T) {
-	got := scanLines(t, slices.Concat(markStep, []string{"2026-12-28T03:00:09.1000000Z github-rate-refusal class=graphql credential=installation:7"})...)
-	if want := []string{"unclassified installation:7"}; !slices.Equal(got, want) {
+	got := scanLines(t, slices.Concat(markStep, []string{"2026-12-28T03:00:09.1000000Z github-rate-refusal class=graphql credential=installation:170684165"})...)
+	if want := []string{"unclassified installation:170684165"}; !slices.Equal(got, want) {
 		t.Errorf("Scan = %q, want %q", got, want)
 	}
 }
@@ -704,7 +927,7 @@ func TestScanCountsAMarkOfAnUnknownClassUnclassified(t *testing.T) {
 // the words read in a step's script (a control errs; fails).
 func TestScanAnswersMarksLost(t *testing.T) {
 	refused := slices.Concat(runStep("bash .github/scripts/read-runs.sh"), []string{
-		"2026-12-28T03:00:01.0000000Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+		"2026-12-28T03:00:01.0000000Z gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)",
 	})
 	for _, c := range []struct {
 		name  string
@@ -729,7 +952,7 @@ func TestScanAnswersMarksLost(t *testing.T) {
 			`2026-12-28T03:00:00.0000001Z printf '%s\n' "$line" >> "$RUNNER_TEMP/github-rate-refusals" || echo '::warning::could not keep the mark'`,
 			"2026-12-28T03:00:00.0000002Z shell: /usr/bin/bash -e {0}",
 			"2026-12-28T03:00:00.0000003Z ##[endgroup]",
-		}, markStep, []string{"2026-12-28T03:00:09.1000000Z github-rate-refusal class=primary credential=installation:7"}), false},
+		}, markStep, []string{"2026-12-28T03:00:09.1000000Z github-rate-refusal class=primary credential=installation:170684165"}), false},
 		{"cat's words in another step", slices.Concat(refused, []string{
 			"2026-12-28T03:00:02.0000000Z cat: /tmp/github-rate-refusals: No such file or directory",
 		}), false},
@@ -738,7 +961,7 @@ func TestScanAnswersMarksLost(t *testing.T) {
 		if lost := errors.Is(err, ErrMarksLost); lost != c.lost || err != nil && !lost {
 			t.Errorf("%s: Scan answered the error %v, want marks lost %v", c.name, err, c.lost)
 		}
-		if want := []string{"primary installation:7"}; !slices.Equal(got, want) {
+		if want := []string{"primary installation:170684165"}; !slices.Equal(got, want) {
 			t.Errorf("%s: Scan = %q, want %q", c.name, got, want)
 		}
 	}

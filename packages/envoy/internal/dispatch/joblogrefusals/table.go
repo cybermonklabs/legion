@@ -209,11 +209,11 @@ func refused(e evidence) bool {
 
 // excluded answers rule (A): one of the six documented messages as the answer's own message
 // excludes a 403, or an answer whose status the log does not show, unless its prints name a limit
-// too (a limit's words or GraphQL's RATE_LIMITED, githubrate's body.said); it never excludes a 429,
-// a 422 or a 200, and headers alone never undo it.
+// too: a limit's words or GraphQL's RATE_LIMITED (githubrate's body.said), or "Too Many Requests";
+// it never excludes a 429, a 422 or a 200, and headers alone never undo it.
 func excluded(e evidence) bool {
 	return e&permissionWords != 0 && e&status429 == 0 && (e&status403 != 0 || e&shownStatus == 0) &&
-		e&(primaryWords|secondaryWords|rateLimitedType) == 0
+		e&(primaryWords|secondaryWords|tooMany|rateLimitedType) == 0
 }
 
 // decide is the one rule of what is a refusal and of which class (testdata/refusal-cases.tsv),
@@ -222,7 +222,8 @@ func excluded(e evidence) bool {
 //  1. one of GitHub's six documented messages that are no rate limit's ("Resource not accessible
 //     by integration", "Must have admin rights", ...) as the answer's own message, never an entry
 //     of a GraphQL answer's errors, is no refusal of a 403 (or of an answer whose status the log
-//     does not show) where no limit is named (words, RATE_LIMITED), whatever its headers (excluded);
+//     does not show) where no limit is named (words, "Too Many Requests", RATE_LIMITED), whatever
+//     its headers (excluded);
 //  2. an answer its status does not make a refusal (refused), or the request's own URLs, none of
 //     them GitHub's (nonGitHubHost), is no refusal of GitHub's;
 //  3. remaining 0 on a refusal is primary;
