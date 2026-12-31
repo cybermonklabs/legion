@@ -125,7 +125,7 @@ func (r *reader) cut(ctx context.Context, body []byte) (text []byte, sure bool, 
 	if err != nil || !bytes.Equal(text, body) {
 		switch list := r.private(ctx); {
 		case !list.known:
-			return nil, false, nil
+			sure = false
 		case len(list.projects) == 0:
 			text, sure, err = body, true, nil
 		}
