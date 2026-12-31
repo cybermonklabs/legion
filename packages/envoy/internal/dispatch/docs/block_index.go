@@ -718,7 +718,7 @@ var oweDocumentIndexStatement = `
 func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	return writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), `
 		update document_block_versions set windows_owed_at = now()
-		where artifact_id = $1::uuid and version is not null and windows_owed_at is null
+		where artifact_id = $1::uuid and version is not null and windows_owed_at is null and false
 	`, artifactID)
 }
 
