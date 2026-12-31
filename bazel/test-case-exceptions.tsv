@@ -6142,7 +6142,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStateEventsTakeTheirSequenceInCommitOrder"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestStepAgentClaimsAreTheIssuesClaimsAndItsTreesArchitect"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepStandsReadsTheJoinedStepsStandingAndReport"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsItsOwnRowsClaim"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows"]	300	-
@@ -23164,7 +23163,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	go	["TestDropHoldsTheListenerHubsRedialUntilItsRelease"]	300	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate"]	1800	-
-//packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestCopyOfCopiesOnlyATestsDatabaseOfThisServer"]	1800	-

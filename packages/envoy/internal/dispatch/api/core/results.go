@@ -166,6 +166,7 @@ func (s *Server) discoverIssueChecks(
 			defer func() { <-s.ResultsReads }()
 		}
 		reader = NewComparisonReader(s, at, readOnly, map[string]RepositoryAnswer{issueKey: repo})
+		reader.shareGitHubFacts(ctx)
 		if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
 			return IssueCheckResults{}, reader, err
 		}
