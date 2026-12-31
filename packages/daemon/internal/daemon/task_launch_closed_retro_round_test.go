@@ -413,3 +413,60 @@ func TestADispatchThatDoesNotAnswerEndsNoRetrosWait(t *testing.T) {
 	p.dispatch.change(func() { p.dispatch.unread = nil })
 	p.runsAfterTheRound(s)
 }
+
+// holdsTheOpening keeps the claim from taking an update round's opening until the returned release, which lets it
+// take what was posted to it and waits until it has decided all of that.
+func (p *pacedLaunchRig) holdsTheOpening(of claim.Token) (release func()) {
+	p.t.Helper()
+	late := make(chan struct{})
+	p.sup.beforeDecision = func(token claim.Token, ev supervise.Event) {
+		if _, open := ev.(supervise.PodUpdateOpen); open && token == of {
+			<-late
+		}
+	}
+	return func() {
+		close(late)
+		p.decides(of)
+	}
+}
+
+func (p *pacedLaunchRig) decides(token claim.Token) {
+	p.t.Helper()
+	decided := make(chan struct{})
+	p.sup.drained(token, decided)
+	testwait.Receive(p.t, "the claim to decide what was posted to it", decided)
+}
+
+func TestARetroThatTakesItsPodRoundsOpeningAfterTheRoundEndedLeavesThatRound(t *testing.T) {
+	t.Parallel()
+	p := newTwoRetrosRig(t, "")
+	p.podsAreBuiltForTheirLaunch(func(claim.Token) bool { return false })
+	s := p.supervisionOf(p.sup)
+	p.waitsForItsPodsRound()
+	p.takeTheClose(verifiedClose)
+	p.runTheClosesStops()
+	late, other := p.launch().Claim, p.secondLaunch().Claim
+	release := p.holdsTheOpening(late)
+	testwait.Eventually(t, "the round to replace the pod before one retro takes its opening", func() bool {
+		s.sweepOnce(p.ctx)
+		p.decides(other)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+		return p.replacements() == 1
+	})
+	p.rt.ScriptIssuePod(p.issue, "")
+	release()
+	for range 3 {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+	}
+	m, held := p.sup.Machine(late)
+	if !held {
+		t.Fatalf("the round let the machine of the retro %s go before it took the round's opening", late)
+	}
+	if c := m.View().Claim; c.UpdateRound != "" {
+		t.Fatalf("the retro %s took the opening of update round %q after the round ended, and records that round after three sweeps (state %s, waiting on %+v); want it out of the round, as the retro that took the opening in time is",
+			late, c.UpdateRound, c.State, c.AwaitsPod)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	p.bothRunAfterOneRound(s)
+}
