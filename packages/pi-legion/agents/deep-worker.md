@@ -56,7 +56,8 @@ You are done when the required local checks pass and you see the changed behavio
      Update those within your scope. Report changes needed outside it.
      Keep the old form readable where deployed clients still need it.
 
-   - **Keep comments that explain why.** Keep explanatory comments only where they give a reason the code cannot show.
+   - **Comments.** Write a code comment only when a program reads it, such as a tool directive.
+     Put a reason the code cannot show in your report or the documentation.
      In changed files, delete dead code.
      Delete comments that restate the code or narrate the change.
      Delete comments that record history or incidents, quote a Dispatch issue or leave a TODO.

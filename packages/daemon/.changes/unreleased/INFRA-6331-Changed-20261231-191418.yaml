@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The role prompts follow the approved documents. The architect has one reader of another model
+  family review its plan once, before the work starts. The controller places no merge hold and opens
+  no shell in an issue's pod. The merger holds a merge only for what GitHub waits for. No role asks
+  for a new approval after a merge of the base. A code comment is written only when a program reads it.
+time: 2026-12-31T19:14:18Z
+custom:
+    Issue: INFRA-6331
