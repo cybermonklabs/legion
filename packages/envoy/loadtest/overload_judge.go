@@ -610,12 +610,12 @@ func (d *overloadData) keepsAnswering(s overloadStep, minutes []overloadMinute) 
 		most = max(most, m.OK)
 		if m.Step == s.Name {
 			least = min(least, m.OK)
-			refusals += m.Refused
+			refusals += m.Refused + m.Late
 		}
 	}
 	share := float64(least) / float64(max(1, most))
 	out := overloadLine{Line: "c", Step: s.Name, Pass: refusals > 0 && share >= overloadKeepsShare,
-		Says: fmt.Sprintf("the slowest minute answered %.1f/s, %.1f %% of the fastest minute's %.1f/s; %d refusals %s", float64(least)/60, 100*share, float64(most)/60, refusals, codeOverloaded)}
+		Says: fmt.Sprintf("the slowest minute answered %.1f/s, %.1f %% of the fastest minute's %.1f/s; %d refusals %s or %s", float64(least)/60, 100*share, float64(most)/60, refusals, codeOverloaded, codeDatabaseBusy)}
 	if refusals == 0 {
 		out.Says += ", and the check wants some"
 	}

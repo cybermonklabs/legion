@@ -27,6 +27,7 @@ var loadgenCommands = []struct {
 	{"overload-credentials", "Make the replay's credentials on the Postgres that stack.sh started", runOverloadCredentials},
 	{"overload-sample", "Read the CPUs of each part of the installation, the machine and Postgres's sessions", runOverloadSample},
 	{"overload-judge", "Judge a run of steps by the lines of the overload check", runOverloadJudge},
+	{"outage-report", "Report what the loss of one receiver of GitHub's deliveries cost", runOutageReport},
 	{"pods", "Run the Dispatch servers of one build behind one address, with production's probes", runPods},
 	{"restore", "Restore a dump of production's dispatch database and record it as the copy's source", runRestore},
 	{"copy", "Guard, multiply, scrub or inspect a scratch database copy", runCopy},

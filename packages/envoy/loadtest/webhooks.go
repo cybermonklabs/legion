@@ -557,6 +557,7 @@ type webhookRun struct {
 	inflight      int64
 	subscriptions *webhookSubscriptions
 	poster        webhookPoster
+	outage        *outageRecord
 	sleep         func(context.Context, time.Time) bool
 }
 
@@ -627,6 +628,7 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 			rec.mu.Lock()
 			rec.Dropped += w.copies
 			rec.mu.Unlock()
+			w.outage.leftOut(at, w.copies)
 			seq += int64(w.copies)
 			continue
 		}
@@ -653,8 +655,9 @@ func (w webhookRun) send(ctx context.Context, from, to time.Time, rec *webhooksR
 		for _, d := range draws {
 			wg.Go(func() {
 				defer inflight.Add(-1)
-				answer, sent := w.poster.post(ctx, d)
+				answer, sent, took := postWithin(ctx, w.poster, d, w.outage != nil)
 				rec.add(d.event, d.action, answer, sent)
+				w.outage.answered(at, answer, took)
 			})
 		}
 	}
@@ -676,6 +679,7 @@ func runWebhooks(args []string) error {
 	seed := fs.Uint64("rng-seed", 1, "the seed of the arrivals and of each delivery's event and head, so one seed sends one schedule")
 	subscribedPath := fs.String("subscribed", "", "loadgen pr-subscribers' record: each pull_request delivery of an action that owes a merge-state read names a subscribed pull request at the record's share of the named day, and each push names the base main at the day's share of pushes to a base")
 	out := fs.String("out", "", "where the record is written (required)")
+	outageOut := fs.String("outage-out", "", "for a window in which a receiver is taken away: write the deliveries due, answered 2xx and refused in each second to this file, and give each "+outageAnswerWithin.String()+" for its answer")
 	probePath := fs.String("phase-probe", "", "serve causal phase event snapshots on this Unix socket until all deliveries finish")
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen webhooks -listener <url> -secret-file <path> -rates <file> -mix <file> -heads <seeded-heads.json> -copy <copy.json> -hour <day|peak|HH> -duration <d> [-phase-copies <m> | -rate-multiple <r> [-share <s>]] [-subscribed <pr-subscribers.json>] [-phase-probe <socket>] -out <file>")
@@ -808,10 +812,18 @@ func runWebhooks(args []string) error {
 	start := time.Now()
 	run := webhookRun{plan: plan, replicas: replicas, copies: sends, run: start.Unix(), seed: *seed, inflight: webhookInflight, subscriptions: subscriptions,
 		poster: webhookPoster{client: client, listener: *listener, secret: secret, receipts: receipts}, sleep: sleepUntil}
+	if *outageOut != "" {
+		run.outage = newOutageRecord(start, start.Add(*duration))
+	}
 	record := &webhooksRecord{From: rates.From, To: rates.To, Source: rates.Source, Split: rates.Split, Hour: *hour, RateMultiple: *rateMultiple, Share: doc.recordedShare(*share),
 		Copies: sends, Started: start.UTC(), LeftOut: plan.leftOut, Answered: map[string]int{}, MergeState: mergeState, statuses: map[string]*webhooksSent{}}
 	run.send(context.Background(), start, start.Add(*duration), record)
 	record.Ended = time.Now().UTC()
+	if run.outage != nil {
+		if err := run.outage.write(*outageOut); err != nil {
+			return err
+		}
+	}
 	if receipts != nil {
 		ledger := receipts.snapshot()
 		record.PhaseReceipts = &ledger

@@ -391,7 +391,7 @@ cmd_overload() {
   while :; do
     cmd_install "$build"
     held "overload-$build" "$(state .reference)" "reference=$(minutes 5)@1,overload=$(minutes 3)@$factor,after=$(minutes 5)@1" || true
-    share=$(jq '[.minutes[] | select(.step == "overload")] | ([.[].refused_at_start] | add) / ([.[] | .ok + .failed] | add)' "$RUNS/overload-$build/verdict.json")
+    share=$(jq '[.minutes[] | select(.step == "overload")] | ([.[] | .refused_at_start + .refused_after_start] | add) / ([.[] | .ok + .failed] | add)' "$RUNS/overload-$build/verdict.json")
     note "overload of $build at factor $factor: refusals are $share of the answers"
     if [ "$build" = base ] || awk -v s="$share" 'BEGIN { exit !(s >= 0.05) }' || awk -v f="$factor" 'BEGIN { exit !(f > 5) }'; then break; fi
     mv "$RUNS/overload-$build" "$RUNS/overload-$build-at-$factor"
