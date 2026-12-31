@@ -129,6 +129,9 @@ func ParseSessionsRawQuery(raw string) (SessionsQuery, *SessionsQueryError) {
 			}
 			continue
 		}
+		if strings.HasPrefix(pair, "page_token=") {
+			return SessionsQuery{}, &SessionsQueryError{Key: "page_token", Reason: "page_token is not a token this listener wrote"}
+		}
 		if strict := strictKeyIn(pair); strict != "" {
 			return SessionsQuery{}, &SessionsQueryError{Key: strict, Reason: strict + " is not one query value: its escape does not decode, or a semicolon joins it to another pair"}
 		}
@@ -136,7 +139,7 @@ func ParseSessionsRawQuery(raw string) (SessionsQuery, *SessionsQueryError) {
 	return parseSessionsValues(values)
 }
 
-var strictSessionsKeys = []string{SessionsLimitKey, SessionsMachineKey, SessionsSubagentsKey, SessionsUntitledKey, SessionsExcludeIDsKey}
+var strictSessionsKeys = []string{SessionsLimitKey}
 
 func strictKeyIn(pair string) string {
 	for part := range strings.SplitSeq(pair, ";") {
@@ -157,9 +160,6 @@ func parseSessionsValues(values url.Values) (SessionsQuery, *SessionsQueryError)
 	var refusal *SessionsQueryError
 	if q.Machine, refusal = sessionsValue(values, SessionsMachineKey); refusal != nil {
 		return SessionsQuery{}, refusal
-	}
-	if values.Has(SessionsMachineKey) && q.Machine == "" {
-		return SessionsQuery{}, &SessionsQueryError{Key: SessionsMachineKey, Reason: SessionsMachineKey + " takes a host or machine_id, not an empty value"}
 	}
 	if values.Has(SessionsIDsKey) {
 		if q.IDs, refusal = sessionIDList(values, SessionsIDsKey); refusal != nil {
