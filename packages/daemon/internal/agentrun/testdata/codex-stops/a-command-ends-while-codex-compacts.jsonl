@@ -1,0 +1,34 @@
+{"program":"Codex 0.171.0","adapter":"codex-acp 2.18.0 with Legion's message IDs","model":"gpt-6-luna","recorded":"2026-12-31"}
+{"ms":0.0,"launcher":"prompt","id":"p1"}
+{"ms":82.7,"row":{"at":31.0,"type":"session_meta","payload":{}}}
+{"ms":83.0,"row":{"at":37.0,"type":"event_msg","payload":{"type":"task_started"}}}
+{"ms":152.2,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":172.1,"row":{"at":168.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
+{"ms":1132.9,"row":{"at":1129.0,"type":"response_item","payload":{"type":"custom_tool_call","call_id":"call-1","name":"exec","input":"const r = await tools.exec_command({cmd: \"until [ -s go ]; do sleep 0.1; done; cat go\", yield_time_ms: 1000});\ntext(r.output);\ntext(JSON.stringify({session_id:r.session_id, exit_code:r.exit_code}));\n"}}}
+{"ms":1160.5,"row":{"at":1156.0,"type":"token_usage_record","payload":{}}}
+{"ms":1374.3,"update":{"sessionUpdate":"tool_call","toolCallId":"call-2","name":"exec_command","kind":"execute","status":"in_progress","title":"until [ -s go ]; do sleep 0.1; done; cat go","_meta":{"terminal_info":{}}}}
+{"ms":2376.2,"row":{"at":2369.0,"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call-1","output":[{"type":"input_text","text":"Script completed\nWall time 1.2 seconds\nOutput:\n"},{"type":"input_text","text":""},{"type":"input_text","text":"{\"session_id\":87012}"}]}}}
+{"ms":3057.7,"row":{"at":3054.0,"type":"token_usage_record","payload":{}}}
+{"ms":3078.0,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":3081.2,"adapter":"answers","id":"p1","result":"end_turn"}
+{"ms":3091.6,"launcher":"prompt","id":"p2"}
+{"ms":3119.8,"row":{"at":3116.0,"type":"event_msg","payload":{"type":"task_started"}}}
+{"ms":3128.2,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":3144.7,"row":{"at":3140.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p2","client_id":"p2","content":[{"type":"text","text":"p2"}]}}}}
+{"ms":3795.1,"row":{"at":3792.0,"type":"token_usage_record","payload":{}}}
+{"ms":3826.6,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":3827.0,"adapter":"answers","id":"p2","result":"end_turn"}
+{"ms":4832.2,"launcher":"prompt","id":"p3"}
+{"ms":4857.2,"row":{"at":4855.0,"type":"event_msg","payload":{"type":"task_started"}}}
+{"ms":4870.6,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
+{"ms":4876.6,"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"in_progress"}}
+{"ms":6822.6,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","_meta":{"terminal_output_delta":{"data":"WC2C587\n"}}}}
+{"ms":6855.2,"row":{"at":6852.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"call-2","process_id":"87012","status":"completed","aggregated_output":"WC2C587\n","exit_code":0},"started_at_ms":1365.0,"completed_at_ms":6852.0}}}
+{"ms":6864.6,"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-2","name":"exec_command","status":"completed","rawOutput":{"exit_code":0}}}
+{"ms":7725.6,"row":{"at":7721.0,"type":"token_usage_record","payload":{}}}
+{"ms":7737.0,"row":{"at":7733.0,"type":"compacted","payload":{}}}
+{"ms":7759.3,"update":{"sessionUpdate":"compaction_update","compactionId":"c1","status":"completed"}}
+{"ms":7773.9,"row":{"at":7771.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p3","client_id":"p3","content":[{"type":"text","text":"p3"}]}}}}
+{"ms":8604.0,"row":{"at":8601.0,"type":"token_usage_record","payload":{}}}
+{"ms":8629.0,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"idle"}}}}}
+{"ms":8629.7,"adapter":"answers","id":"p3","result":"end_turn"}
