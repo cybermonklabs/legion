@@ -24,7 +24,6 @@ import {
   type RowWriter,
   sameBytes,
 } from "./pending-rows";
-import { createProofDoc } from "./proof-doc";
 import { FRAGMENT_NAME } from "./roots";
 import { changesOnlyDerived, readField } from "./sync-wire";
 
@@ -288,7 +287,7 @@ function cutBack(
   removed: ReadonlyMap<number, readonly ClockRange[]>,
   gc: boolean
 ): Y.Doc {
-  const copy = createProofDoc({ gc: false });
+  const copy = new Y.Doc({ gc: false });
   Y.applyUpdate(copy, state);
   for (const [client, cutClock] of cut) {
     if (cutClock === 0) {
@@ -310,7 +309,7 @@ function cutBack(
   const recovered = Y.createDocFromSnapshot(
     copy,
     Y.createSnapshot(Y.createDeleteSet(), cut),
-    createProofDoc({ gc })
+    new Y.Doc({ gc })
   );
   copy.destroy();
   recovered.transact((transaction) => {
