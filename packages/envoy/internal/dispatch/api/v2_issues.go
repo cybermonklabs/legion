@@ -470,7 +470,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		artifacts = issueArtifactsWithHeads
 	}
 	parts, err := s.readIssueParts(r.Context(), s.RequestReader(r), key, issueReadParts{
-		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), planNeeds: wants("plan_needs"),
+		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), planNeeds: wants("plan_needs"), planNeedLinks: true,
 		children: wants("children"), commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
 	})

@@ -78,7 +78,6 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		"/design_gates", "/referenced_by_count", "/conversation_nodes",
 		"/open_asks/*/referenced_by_count", "/open_asks/*/revision", "/open_asks/*/options/*/id",
 		"/open_asks/*/rewrite", "/pull_request",
-		"/plan_needs", "/plan_needed_by",
 	})
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != want {
 		t.Errorf("%s = %q, want %q", contracts.DispatchAsOfAbsentHeader, named, want)
