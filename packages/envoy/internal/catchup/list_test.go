@@ -406,8 +406,9 @@ func (b *bench) presence(t *testing.T, instance string) native.Presence {
 
 func TestAListThatHangsIsAnsweredInTime(t *testing.T) {
 	t.Parallel()
-	hung := make(chan struct{})
+	entered, hung := make(chan struct{}), make(chan struct{})
 	b := startBench(t, benchWith{calls: &fakeCalls{list: func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
+		close(entered)
 		<-hung
 		return listEnded, nil
 	}}})
@@ -415,6 +416,7 @@ func TestAListThatHangsIsAnsweredInTime(t *testing.T) {
 	until := b.clock.Now().Add(callLimit)
 	id := b.callList(t, endsItsList, stating(t, native.RoleRequestAuthority{Scope: &benchScope}))
 	b.clock.AwaitArmedAt(t, "the call's limit", until)
+	testwait.Receive(t, "the call to be carried out", entered)
 	b.clock.Advance(callLimit)
 	answer, err := native.DecodeSessionListAnswer(b.answer(t, id))
 	require.NoError(t, err)
