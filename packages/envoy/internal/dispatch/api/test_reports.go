@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireportwire"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -121,7 +122,7 @@ func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if receipt, err = s.storeTestReport(ctx, source, input, tests); err != nil {
+		if receipt, err = s.storeTestReport(ctx, actor, source, input, tests); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -512,8 +513,9 @@ const testReportMarks = `select check_states_owe(issue_key) from (
 ) issues where issue_key is not null`
 
 // storeTestReport stores the report and its bindings in one transaction, under a lock of its
-// repository, or answers the receipt of the same report that a concurrent delivery stored.
-func (s *server) storeTestReport(ctx context.Context, source testReportSource, input cireportwire.TestReportInput,
+// repository, with the marks and the test_report.recorded events the report causes, or answers
+// the receipt of the same report that a concurrent delivery stored.
+func (s *server) storeTestReport(ctx context.Context, actor model.Actor, source testReportSource, input cireportwire.TestReportInput,
 	tests []cireportwire.ReportedTest,
 ) (cireportwire.TestReportReceipt, error) {
 	report, err := testReportRow(source, input)
@@ -542,18 +544,21 @@ func (s *server) storeTestReport(ctx context.Context, source testReportSource, i
 	if report.Receipt, err = json.Marshal(receipt); err != nil {
 		return receipt, fmt.Errorf("encode the test report's receipt: %w", err)
 	}
+	before, err := s.openHeadEvidence(ctx, tx, source)
+	if err != nil {
+		return receipt, err
+	}
 	id, inserted, err := cireport.Insert(ctx, tx, report, bindings)
 	if err != nil {
 		return receipt, err
 	}
 	if inserted {
-		var pull int
-		if match := pullRequestMergeRef.FindStringSubmatch(source.run.Ref); source.kind == testReportPullRequest && match != nil {
-			pull, _ = strconv.Atoi(match[1])
-		}
-		if _, err := tx.Exec(ctx, testReportMarks, id, source.kind, source.run.Repository, pull, source.commit,
+		if _, err := tx.Exec(ctx, testReportMarks, id, source.kind, source.run.Repository, source.pullRequest, source.commit,
 			strings.TrimPrefix(source.run.Ref, "refs/heads/"), source.run.SHA); err != nil {
 			return receipt, fmt.Errorf("mark the issues of test report %d: %w", id, err)
+		}
+		if err := s.appendTestReportRecorded(ctx, tx, actor, source, report, id, before); err != nil {
+			return receipt, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

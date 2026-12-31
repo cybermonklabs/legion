@@ -59,6 +59,22 @@ type CheckResultSupersededEventPayload struct {
 // ResultSuperseded binds result.superseded writers and readers to its payload type.
 var ResultSuperseded = declareEventPayload[CheckResultSupersededEventPayload]("result.superseded")
 
+// TestReportRecordedEventPayload is `test_report.recorded`: the stored test report, its run, the
+// commit it is bound to (a pull request's head, or the commit a main report tested) and, for a
+// pull request's report, the pull request.
+type TestReportRecordedEventPayload struct {
+	ReportID    int64  `json:"report_id"`
+	Repository  string `json:"repository"`
+	RunKind     string `json:"run_kind"`
+	RunID       int64  `json:"run_id"`
+	RunAttempt  int    `json:"run_attempt"`
+	CommitSHA   string `json:"commit_sha"`
+	PullRequest int64  `json:"pull_request,omitempty"`
+}
+
+// TestReportRecorded binds test_report.recorded writers and readers to its payload type.
+var TestReportRecorded = declareEventPayload[TestReportRecordedEventPayload]("test_report.recorded")
+
 // CheckStateChanged binds check.state_changed writers and readers to its payload type.
 var CheckStateChanged = declareEventPayload[CheckStateChangedEventPayload](CheckStateChangedEventType)
 
