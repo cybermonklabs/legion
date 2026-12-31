@@ -278,8 +278,20 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	requireNoUpkeepMarks(t, db)
 }
 
+func upkeepPhaseClock(t *testing.T) func(string) {
+	start := time.Now()
+	return func(phase string) {
+		t.Helper()
+		end := time.Now()
+		t.Logf("upkeep test=%q phase=%q elapsed=%v", t.Name(), phase, end.Sub(start))
+		start = end
+	}
+}
+
 func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
+	phase := upkeepPhaseClock(t)
 	b := newUpkeepCoverageBuilds(t)
+	phase("database template")
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	const seededOwner = "dead-mark-seed"
@@ -291,29 +303,36 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	seededItems := requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	env[blockIndexWakeSetting] = "1"
+	phase("seed and model fixture")
 	head := b.startCurrent(t, env)
 	head.awaitLoggedLine(t, coverageRecountedLine)
+	phase("head start and recount")
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, rejectedUpkeepText)
 	waitForUpkeepDeath(t, db, "embedding_queue", issue.Key)
+	phase("issue creation and terminal failure")
 	if !upkeepSQLBool(t, db, `select exists (select from embeddings where kind='issue' and id=$1 and dead and dead_model=$2)`, issue.Key, embed.BedrockModel) {
 		t.Fatal("the head's terminal failure was not mirrored to the old queue")
 	}
 	waitForNoOwnerOwedWindows(t, db)
 	waitForLiveQueueStored(t, db)
 	waitForNoUpkeepMarks(t, db)
+	phase("window, queue and mark drain")
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
 	headItems := requireUpkeepItemsMatchSource(t, db, headShape)
 	requireUpkeepItemsKept(t, seededItems, headItems, issue.Key, "document_block:"+issue.PrimaryArtifactID)
 	requireUpkeepWindowsKept(t, seeded, upkeepWindows(t, db, headShape))
 	windows := upkeepWindows(t, db, releaseBeforeShape)
+	phase("head assertions")
 	stop(t, head)
+	phase("head stop")
 	failedCalls := calls.Load()
 	requireUpkeepItemsKept(t, headItems, requireUpkeepItemsMatchSource(t, db, releaseBeforeShape))
 	requireKeptCountsMatchSource(t, db)
 	recount := holdInTransaction(t, db, holdEarlierRecount)
 	older := b.startPrevious(t, env)
 	requireEarlierUpkeep(t, db)
+	phase("rollback checks and previous start")
 	first := readUpkeepCoverage(t, older, "/api/v1/search/coverage")
 	if first.Kinds.Issue.Failed != 1 {
 		t.Fatalf("the first rollback read counts %+v, want one failed issue", first.Kinds.Issue)
@@ -323,14 +342,17 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	endHold(t, recount)
 	requireUpkeepItemsKept(t, headItems, requireUpkeepItemsMatchSource(t, db, releaseBeforeShape))
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape))
+	phase("previous recount and preserved rows")
 	probe := createUpkeepIssue(t, older, "A later healthy issue proves its scanner ran")
 	upkeepWaitFor(t, db, "the earlier scanner to store the healthy probe", `select exists (select from embeddings where kind='issue' and id=$1 and embedding is not null)`, probe.Key)
+	phase("previous scanner stores the healthy issue")
 	if n := calls.Load(); n != failedCalls {
 		t.Fatalf("the earlier scanner called the model for the dead issue %d times", n-failedCalls)
 	}
 	assertUpkeepRoutes(t, db, readCoverageOracles(t).before, older)
 	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
 	requireNoUpkeepMarks(t, db)
+	phase("final assertions")
 }
 
 func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
@@ -497,7 +519,9 @@ func TestTheReleaseBeforesScannerAndTheHeadsHoldStoreEachResultOnce(t *testing.T
 }
 
 func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testing.T) {
+	phase := upkeepPhaseClock(t)
 	b := newUpkeepCoverageBuilds(t)
+	phase("database template")
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	recordUpkeepStores(t, db)
@@ -513,6 +537,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	for _, head := range heads {
 		waitTwoBuildHealthy(t, head.process)
 	}
+	phase("three process starts")
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the release before's output:\n%s", older.Output.String())
@@ -524,6 +549,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	prepareUpkeepProjectWithoutGate(t, older)
 	x := createUpkeepIssue(t, older, "X, held by the release before's scanner, "+heldUpkeepWord)
 	olderModel.awaitHeld(t, "the release before's scanner to call the model for "+x.Key, x.Title)
+	phase("previous scanner reaches the model")
 	upkeepExec(t, db, `create function test_skip_older_claims() returns trigger language plpgsql as $$
 		begin return null; end $$;
 		create trigger test_skip_older_claims before update on embeddings for each row
@@ -540,6 +566,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 		delete from server_processes where instance = `+store.QuoteLiteral(instance)+`::uuid`)
 	ageOutEarlierUpkeep(t, db)
 	waitForUpkeepGate(t, db, true)
+	phase("previous process ages out and gate opens")
 
 	y := createUpkeepIssue(t, heads[0].process, "Y, the head's own batch, "+heldUpkeepWord)
 	var first, second *upkeepHead
@@ -555,12 +582,14 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 		}
 		return heads[0].model.String() + "; " + heads[1].model.String(), false
 	})
+	phase("first head takes the hold and reaches the model")
 	var former string
 	var expires time.Time
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select holder::text, expires_at from duty_holds
 		where name = $1 and expires_at > clock_timestamp()`, embedqueue.HoldName).Scan(&former, &expires))
 	upkeepWaitFor(t, db, "the first head process to renew its hold", `select expires_at > $3 from duty_holds
 		where name = $1 and holder = $2::uuid`, embedqueue.HoldName, former, expires)
+	phase("first head renews the hold")
 	upkeepExec(t, db, `create function test_refuse_former_holder() returns trigger language plpgsql as $$
 		begin raise exception 'the test refuses this head process''s writes of duty_holds'; end $$;
 		create trigger test_refuse_former_holder before insert or update or delete on duty_holds for each statement
@@ -570,6 +599,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	upkeepWaitFor(t, db, "the second head process to take the hold over", `select exists (select from duty_holds
 		where name = $1 and holder <> $2::uuid and expires_at > clock_timestamp())`, embedqueue.HoldName, former)
 	second.model.awaitHeld(t, "the second head process's batch to call the model for "+y.Key, y.Title)
+	phase("second head takes the hold and reaches the model")
 
 	var releases []upkeepRelease
 	release := func(m *heldModel, whose string) time.Time {
@@ -596,6 +626,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	upkeepExec(t, db, `drop trigger test_refuse_former_holder on duty_holds`)
 	at = release(olderModel, "the release before's answer")
 	upkeepWaitFor(t, db, "the release before's scanner to store "+x.Key, storedSince, x.Key, at)
+	phase("three answers reach their store checks")
 
 	upkeepExec(t, db, `update embedding_queue set next_attempt_at = now() where not dead and next_attempt_at > now()`)
 	upkeepExec(t, db, `select pg_notify('dispatch_embeddings', '')`)
@@ -603,6 +634,7 @@ func TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce(t *testi
 	waitForNoUpkeepMarks(t, db)
 	requireEachUpkeepItemStoredOnce(t, db, releases)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), first.process, second.process)
+	phase("queue drains and final assertions")
 }
 
 func TestTheRegistrationTriggerReadsBothBuildsRegistrations(t *testing.T) {
@@ -642,16 +674,19 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 
 func testSeededColdStart(t *testing.T, dropped bool) {
 	t.Helper()
+	phase := upkeepPhaseClock(t)
 	db := storetest.WithCoverageClock(t, storetest.Open(t))
 	if dropped {
 		upkeepExec(t, db, kepttriggers.DropSQL)
 	}
 	holdHeadUpkeepRecount(t, db)
+	phase("database template and held recount")
 	seed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../dispatch-seed"})
 	cmd := exec.CommandContext(t.Context(), seed, "--no-migrate", "--scale", "0.0002", "--database-url", db.Pool.Config().ConnString())
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("seed the cold start: %v\n%s", err, output)
 	}
+	phase("seed binary and data")
 	var kind, window, first, second string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select kind,id from embedding_queue where kind='document_block' order by id limit 1`).Scan(&kind, &window))
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select min(id),max(id) from embeddings where kind='issue' and embedding is not null`).Scan(&first, &second))
@@ -674,6 +709,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		create trigger test_hold_upkeep_fill before delete on search_upkeep_counts
 		for each statement execute function test_hold_upkeep_fill()`)
 	fillPID, releaseFill := holdUpkeepSessionLock(t, db, "hashtext($1)", "test-upkeep-fill")
+	phase("seed assertions and held setup")
 	p := startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: map[string]string{"DISPATCH_TEST_EMBEDDER_OFF": "1"}})
 	defer func() {
 		if t.Failed() {
@@ -684,6 +720,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	if !dropped {
 		p.awaitLoggedLine(t, coverageRecountedLine)
 	}
+	phase("first server start and recount")
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
 		requireBothUpkeepRoutesNotFilled(t, p)
@@ -697,6 +734,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 			where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID).Scan(&waiters))
 		return readWith(waiters, p.Output), waiters > 0
 	})
+	phase("first cold edit and first fill reaches its lock")
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
 		requireBothUpkeepRoutesNotFilled(t, p)
@@ -706,6 +744,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	releaseFill()
 	waitForUpkeepGate(t, db, true)
 	waitForNoUpkeepMarks(t, db)
+	phase("second cold edit and activation")
 	requireUpkeepItemsSame(t, seeded, requireUpkeepItemsMatchSource(t, db, headShape), first, second)
 	if !upkeepSQLBool(t, db, `select count(*)=2 from embedding_queue where kind='issue' and id=any($1) and text_snapshot like 'A cold edit%'`, []string{first, second}) ||
 		!upkeepSQLBool(t, db, `select count(*)=2 and count(distinct id)=2 from search_upkeep_enqueues
@@ -715,22 +754,28 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}
 	requireSeededUpkeepSnapshot(t, unedited, seededUpkeepSnapshot(t, db, first, second))
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
+	phase("activation assertions")
 	stop(t, p)
+	phase("first server stop")
 	env, _ := upkeepModel(t, "")
 	p = startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: env})
 	p.waitHealthy(t)
+	phase("second server start")
 	upkeepWaitFor(t, db, "the first vector for the seeded window", `select exists(select from embeddings where kind=$1 and id=$2 and embedding is not null)
 		and not exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window)
+	phase("first seeded vector")
 	testwait.Until(t, "the model to finish the seed's other waiting items", func() (withOutput[int], bool) {
 		var pending int
 		upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select count(*) from embedding_queue where not dead`).Scan(&pending))
 		return readWith(pending, p.Output), pending == 0
 	})
+	phase("remaining seeded vectors")
 	waitForNoUpkeepMarks(t, db)
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
 	requireUpkeepItemsMatchSource(t, db, headShape)
 	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
 	requireNoUpkeepMarks(t, db)
+	phase("final assertions")
 }
 
 func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {

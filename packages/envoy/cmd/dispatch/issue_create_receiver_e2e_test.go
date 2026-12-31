@@ -42,6 +42,7 @@ const receiverMigration = "20261211035406"
 //
 //nolint:paralleltest // the invalid-setting case holds startup to an explicit wall-clock bound.
 func TestIssueCreateReceiverLive(t *testing.T) {
+	fixtureStart := time.Now()
 	for _, setting := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_EVIDENCE_DIR"} {
 		if os.Getenv(setting) == "" {
 			t.Fatalf("%s is required; a skipped run is not a receiver proof", setting)
@@ -138,8 +139,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		"BROKER_ACCESS_TOKEN_SECONDS=3600",
 	}
 	startBroker := func(t *testing.T, name string) *cmdtest.Process {
+		began := time.Now()
 		broker := issueCreateBroker(t, brokerBinary, private, brokerEnv, brokerFront)
 		logs["broker-"+name] = broker
+		t.Logf("issue-create broker %s ready after %v", name, time.Since(began))
 		return broker
 	}
 
@@ -203,6 +206,7 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		}
 	})
 	start := func(t *testing.T, binary, setting, name string) *dispatchProcess {
+		began := time.Now()
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
@@ -214,14 +218,18 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		if p.healthyOrGiveUp() != nil {
 			t.Fatal("receiver Dispatch did not become ready; raw output withheld")
 		}
+		t.Logf("issue-create Dispatch %s ready after %v", name, time.Since(began))
 		front.mu.Lock()
 		front.target = p.url("")
 		front.mu.Unlock()
 		config.Dispatch = p.url("")
+		began = time.Now()
 		cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
+		t.Logf("issue-create sign-in %s took %v", name, time.Since(began))
 		config.Cookie = cookie.Name + "=" + cookie.Value
 		return p
 	}
+	t.Logf("issue-create receiver fixture ready after %v", time.Since(fixtureStart))
 	if config.ScopeCase != "" {
 		startBroker(t, "on")
 		start(t, head, "on", "on")
@@ -242,8 +250,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 		t.Fatal("pre-migration: the real token API must populate all five old scope sets")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
+	stopStart := time.Now()
 	receiverStop(t, old.Process)
 	receiverStop(t, baseBroker)
+	t.Logf("issue-create producer and broker stopped after %v", time.Since(stopStart))
 
 	for _, setting := range []string{"unset", "off", "on"} {
 		t.Run(setting, func(t *testing.T) {
@@ -263,8 +273,10 @@ func TestIssueCreateReceiverLive(t *testing.T) {
 			}
 			config.Setting = setting
 			receiverClient(t, &config, "matrix")
+			stopStart := time.Now()
 			receiverStop(t, p.Process)
 			receiverStop(t, broker)
+			t.Logf("issue-create receiver and broker %s stopped after %v", setting, time.Since(stopStart))
 		})
 	}
 
@@ -496,10 +508,12 @@ func issueCreateClient(t *testing.T, script, private string, config any, mode st
 	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	began := time.Now()
 	output, runErr := cmd.Output()
 	if cmd.Process != nil {
 		procgroup.KillLeft(cmd.Process.Pid)
 	}
+	t.Logf("issue-create client mode %s took %v", mode, time.Since(began))
 	if !issueCreateOutputSafe(private, output) {
 		t.Error("credential-safety: client output withheld")
 		return

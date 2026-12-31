@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,6 +47,7 @@ type issueCreateClientsConfig struct {
 
 // If this test fails because it is brittle, delete it.
 func TestIssueCreateClientsLive(t *testing.T) {
+	fixtureStart := time.Now()
 	for _, name := range []string{storetest.DatabaseURLEnv, ciphertest.BrokerDatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is required; a skipped run is not a client proof", name)
@@ -156,7 +158,10 @@ func TestIssueCreateClientsLive(t *testing.T) {
 			}
 		}
 	})
+	t.Logf("issue-create clients fixture ready after %v", time.Since(fixtureStart))
+	brokerStart := time.Now()
 	logs["broker"] = issueCreateBroker(t, brokerBinary, private, brokerEnv, brokerFront)
+	t.Logf("issue-create clients broker ready after %v", time.Since(brokerStart))
 	settings := map[string]string{
 		"DISPATCH_IDENTITY": "cookie", "DISPATCH_SIGNIN_ISSUER": issuer.URL(),
 		"DISPATCH_SIGNIN_CLIENT_ID": cookieClientID, "DISPATCH_SIGNIN_CLIENT_SECRET": cookieClientSecret,
@@ -166,6 +171,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	}
 	without := []string{"DISPATCH_AGENT_TOKEN", "DISPATCH_IDENTITY_HEADER_TRUSTED", "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY"}
 	start := func(binary, setting, name, web string) *dispatchProcess {
+		began := time.Now()
 		settings["DISPATCH_ISSUE_CREATE_SCOPE"] = setting
 		omit := append([]string(nil), without...)
 		if setting == "unset" {
@@ -177,6 +183,7 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		if p.healthyOrGiveUp() != nil {
 			t.Fatal("client Dispatch did not become ready; diagnostics withheld")
 		}
+		t.Logf("issue-create clients Dispatch %s ready after %v", name, time.Since(began))
 		front.wire.mu.Lock()
 		front.wire.target = p.url("")
 		front.wire.mu.Unlock()
@@ -192,7 +199,9 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	}
 	old := start(base, "unset", "producer", "")
 	migration(false)
+	signInStart := time.Now()
 	cookie := receiverSignIn(t, proxy.URL, issuer, &secrets)
+	t.Logf("issue-create clients producer sign-in took %v", time.Since(signInStart))
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("seed")
 	before := receiverTokenScopes(t, conn)
@@ -200,7 +209,9 @@ func TestIssueCreateClientsLive(t *testing.T) {
 		t.Fatal("client producer must mint every old writing-token scope set through its API")
 	}
 	receiverEvidence(t, evidence, "token-scopes-before.json", before)
+	stopStart := time.Now()
 	receiverStop(t, old.Process)
+	t.Logf("issue-create clients producer stopped after %v", time.Since(stopStart))
 	off := start(head, "off", "receiver-off", "")
 	migration(true)
 	after := receiverTokenScopes(t, conn)
@@ -210,14 +221,20 @@ func TestIssueCreateClientsLive(t *testing.T) {
 	} else {
 		t.Log("ASSERT clients-migration-preserves-every-token-scope PASS")
 	}
+	signInStart = time.Now()
 	cookie = receiverSignIn(t, proxy.URL, issuer, &secrets)
+	t.Logf("issue-create clients receiver sign-in took %v", time.Since(signInStart))
 	config.Cookie = cookie.Name + "=" + cookie.Value
 	run("old-cli")
+	stopStart = time.Now()
 	receiverStop(t, off.Process)
+	t.Logf("issue-create clients off receiver stopped after %v", time.Since(stopStart))
 	on := start(head, "on", "receiver-on", os.Getenv("ISSUE_CREATE_WEB_DIST"))
 	config.Cookie = ""
 	run("clients")
+	stopStart = time.Now()
 	receiverStop(t, on.Process)
+	t.Logf("issue-create clients on receiver stopped after %v", time.Since(stopStart))
 }
 
 type issueCreateClientsFront struct {
