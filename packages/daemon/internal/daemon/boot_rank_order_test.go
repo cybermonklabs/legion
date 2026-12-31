@@ -55,8 +55,8 @@ func TestTheBootOrdersTheLineByDispatchsCommittedOrder(t *testing.T) {
 		}
 		var body any
 		switch key, ofIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/"); {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
-			body = listing
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
+			body = dispatchtest.Page(r.URL.Query(), listing)
 		case r.Method == http.MethodGet && ofIssue && strings.HasSuffix(key, "/events"):
 			body = dispatchtest.Page(r.URL.Query(), []json.RawMessage{})
 		default:

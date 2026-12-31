@@ -95,8 +95,6 @@ func ServerIssueStreamStatementTimeoutForTest(v *server) *time.Duration {
 
 var ServerListRouteRosterForTest = (*server).ListRouteRoster
 
-var ServerLoadIssueForTest = (*server).LoadIssue
-
 var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
