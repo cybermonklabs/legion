@@ -81,6 +81,17 @@ func isLifecycleWrite(ctx context.Context) bool {
 // state.
 type LateStates struct{ Ended []asks.Ask }
 
+// CopyWrite says when a document that only copies an issue's questions gets the states of a write.
+type CopyWrite int
+
+const (
+	// CopiesNow writes the states into every document that can show one of the questions.
+	CopiesNow CopyWrite = iota
+	// CopiesAtSettlement writes them into the documents that ask the questions, and into those that
+	// the same transaction changed or settled. Each other document owes its settlement instead.
+	CopiesAtSettlement
+)
+
 func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, shown []asks.Ask) ([]string, error) {
 	var blocks []string
 	for _, ask := range shown {
@@ -95,7 +106,34 @@ func documentsToShow(ctx context.Context, tx pgx.Tx, issueKey string, shown []as
 	return listDocuments(ctx, tx, issueDocumentsToShow, issueKey, queueFor(ctx, tx).changedDocuments(), blocks)
 }
 
-func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, shown []asks.Ask, actor model.Actor, late *LateStates) error {
+func oweCopiesTheirSettlement(ctx context.Context, tx pgx.Tx, documents []string, shown []asks.Ask) (opened []string, err error) {
+	ledger := ledgerFrom(ctx)
+	asking := make(map[string]struct{}, len(shown))
+	for _, ask := range shown {
+		if ask.BlockID != nil && ask.BlockArtifactID != nil {
+			asking[*ask.BlockArtifactID] = struct{}{}
+		}
+	}
+	var owing []string
+	for _, document := range documents {
+		_, asks := asking[document]
+		if _, changed := ledger.live[document]; asks || changed {
+			opened = append(opened, document)
+		} else {
+			owing = append(owing, document)
+		}
+	}
+	if len(owing) == 0 {
+		return opened, nil
+	}
+	if err := markSettlementPending(ctx, tx, owing, nil, false, true, nil, false); err != nil {
+		return nil, err
+	}
+	ledger.owedSettlements = append(ledger.owedSettlements, owing...)
+	return opened, nil
+}
+
+func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, shown []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error {
 	tx, joined := txFromContext(ctx)
 	if !joined {
 		return errUnjoined
@@ -106,6 +144,11 @@ func (s *Service) WriteIssueAskStates(ctx context.Context, issueKey string, show
 	documents, err := documentsToShow(ctx, tx, issueKey, shown)
 	if err != nil {
 		return err
+	}
+	if copies == CopiesAtSettlement {
+		if documents, err = oweCopiesTheirSettlement(ctx, tx, documents, shown); err != nil {
+			return err
+		}
 	}
 	// kept for one release: stored-ask-state
 	given := asksByID(shown)

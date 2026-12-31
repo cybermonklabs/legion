@@ -325,6 +325,9 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 				t.Fatalf("close the document's issue: %v", err)
 			}
 			heard := func(service *Service) bool {
+				if service.srv.GetDoc(artifactID) == nil {
+					return true
+				}
 				state := service.lockExistingState(artifactID)
 				if state == nil {
 					return true

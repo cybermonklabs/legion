@@ -26,9 +26,9 @@ func WithdrawnReason(issueKey string) string {
 }
 
 // PrepareWithdrawal reads the open asks of the issue that lock holds, and shows them as closed in
-// the issue's documents.
+// the documents that ask them. A document that only copies one owes its settlement, which shows it.
 func (a *Asks) PrepareWithdrawal(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor) (*Withdrawal, error) {
-	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil)
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, nil, docs.CopiesAtSettlement)
 }
 
 // PrepareLateWithdrawal is PrepareWithdrawal for an issue that closed before. The documents that it
@@ -36,11 +36,11 @@ func (a *Asks) PrepareWithdrawal(ctx context.Context, ledger *docs.Ledger, lock 
 func (a *Asks) PrepareLateWithdrawal(
 	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, ended []asks.Ask,
 ) (*Withdrawal, error) {
-	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, &docs.LateStates{Ended: ended})
+	return a.prepareWithdrawal(ctx, ledger, lock, issue, who, &docs.LateStates{Ended: ended}, docs.CopiesNow)
 }
 
 func (a *Asks) prepareWithdrawal(
-	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, late *docs.LateStates,
+	ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, issue string, who model.Actor, late *docs.LateStates, copies docs.CopyWrite,
 ) (*Withdrawal, error) {
 	open, err := asks.OpenOfIssue(ctx, ledger.Asks, lock, issue)
 	if err != nil {
@@ -51,7 +51,7 @@ func (a *Asks) prepareWithdrawal(
 		shown[index] = stored.Ask
 		shown[index].State = asks.StateResolved
 	}
-	if err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late); err != nil {
+	if err := a.Docs.WriteIssueAskStates(ctx, issue, shown, who, late, copies); err != nil {
 		return nil, err
 	}
 	return &Withdrawal{asks: a, lock: lock, issue: issue, who: who, open: open}, nil
@@ -117,7 +117,7 @@ func (a *Asks) RestoreOfIssue(ctx context.Context, tx store.Tx, ledger *docs.Led
 	}
 	// A copy that shows an earlier wording of a question names its source only while the source
 	// is open, so the questions open before the documents are written.
-	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, nil); err != nil {
+	if err := a.Docs.WriteIssueAskStates(ctx, issue, questions, who, nil, docs.CopiesNow); err != nil {
 		return Restoration{}, err
 	}
 	if err := a.Docs.MarkReopenOwedAskDocuments(ctx, issue, questionIDs); err != nil {

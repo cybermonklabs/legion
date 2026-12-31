@@ -131,7 +131,6 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	waitFor(t, 30*time.Second, "the closed issue's rooms to close", func() bool {
 		return len(service.srv.Rooms()) == 0
 	})
-	waitForStateToFollowLiveRooms(t, service)
 	var owed int
 	if err := database.Pool.QueryRow(ctx, `
 		select count(*) from doc_settlements_pending where artifact_id::text = any($1)
@@ -141,6 +140,11 @@ func TestClosingAnIssueReleasesItsUnsettledDocuments(t *testing.T) {
 	if owed != len(ids) {
 		t.Fatalf("%d of %d closed documents still owe their settlement, want all", owed, len(ids))
 	}
+	for _, id := range ids {
+		service.SettleNow(id)
+		waitForNoPendingSettlement(t, service, id, "the settlement after the close")
+	}
+	waitForStateToFollowLiveRooms(t, service)
 }
 
 // If this test fails because it is brittle, delete it.

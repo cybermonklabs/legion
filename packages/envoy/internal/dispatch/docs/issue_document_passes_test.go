@@ -289,26 +289,40 @@ func TestSettlingAnIssuesDocumentsSettlesARetiredOneAndLeavesADeletedOne(t *test
 	requireOwes(t, service, deleted, true)
 }
 
-func askStateWriteOpens(t *testing.T, service *Service, ctx context.Context, asks []asks.Ask, late *LateStates) []string {
+func askStateWriteOpens(t *testing.T, service *Service, ctx context.Context, asks []asks.Ask, late *LateStates, copies CopyWrite) []string {
 	t.Helper()
 	var opened []string
 	service.afterForkRead = func(room string) { opened = append(opened, room) }
 	defer func() { service.afterForkRead = nil }()
-	if err := service.WriteIssueAskStates(ctx, "DOC-1", asks, model.Actor{Kind: "user", ID: "closer"}, late); err != nil {
+	if err := service.WriteIssueAskStates(ctx, "DOC-1", asks, model.Actor{Kind: "user", ID: "closer"}, late, copies); err != nil {
 		t.Fatalf("write the issue's ask states: %v", err)
 	}
 	slices.Sort(opened)
 	return opened
 }
 
-func discardedAskStateWriteOpens(t *testing.T, service *Service, asks []asks.Ask, late *LateStates) []string {
+func discardedAskStateWriteOpens(t *testing.T, service *Service, asks []asks.Ask, late *LateStates, copies CopyWrite) []string {
 	t.Helper()
 	tx, ledger := joinProbe(t, service)
 	defer func() {
 		ledger.Discard()
 		_ = tx.Rollback(context.Background())
 	}()
-	return askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), asks, late)
+	return askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), asks, late, copies)
+}
+
+func closeAskStates(t *testing.T, service *Service, asks []asks.Ask) (opened, owing []string) {
+	t.Helper()
+	_, ledger := joinProbe(t, service)
+	opened = askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), asks, nil, CopiesAtSettlement)
+	owing = ledger.owedSettlements
+	if err := ledger.Commit(context.Background()); err != nil {
+		t.Fatalf("commit the states of the questions that end: %v", err)
+	}
+	for _, document := range owing {
+		requireOwes(t, service, document, true)
+	}
+	return opened, owing
 }
 
 func changeIndex(t *testing.T, service *Service, statement, artifactID string) {
@@ -323,7 +337,7 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 	counter := &storetest.StatementCounter{}
 	service := newIssuePassService(t, counter)
 	documents := createIssueDocuments(t, service, 8)
-	source, copied, behind, unindexed, owing, nothing, retired, empty := documents[0], documents[1], documents[2], documents[3], documents[4], documents[5], documents[6], documents[7]
+	source, copied, behind, unindexed, unsettled, nothing, retired, empty := documents[0], documents[1], documents[2], documents[3], documents[4], documents[5], documents[6], documents[7]
 	elsewhere := createIssueDocument(t, service.store, 2, "# Settled")
 	closer := model.Actor{Kind: "user", ID: "closer"}
 	seedSettled(t, service, "Context.\n\n"+regionBlock, source)
@@ -331,7 +345,7 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 	seedSettled(t, service, "Context.\n\n"+regionBlock, retired, elsewhere)
 	seedSettled(t, service, "Context.\n\n"+freshBlock, nothing)
 	seedSettled(t, service, "", empty)
-	seedServiceText(t, service, owing, "Context.\n")
+	seedServiceText(t, service, unsettled, "Context.\n")
 	retireAsItStands(t, service.store, retired, "the retired copy")
 	changeIndex(t, service, `delete from document_blocks where artifact_id = $1 and block_id = 'region'`, behind)
 	changeIndex(t, service, `delete from document_indexed_versions where artifact_id = $1 and version = (select max(number) from artifact_versions where artifact_id = $1)`, behind)
@@ -345,14 +359,25 @@ func TestWritingIssueAskStatesOpensOnlyTheDocumentsThatCanShowThem(t *testing.T)
 	withoutBlock.BlockID = nil
 	_, ledger := joinProbe(t, service)
 	before := counter.Count()
-	if opened := askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), []asks.Ask{withoutBlock}, nil); len(opened) != 0 || counter.Count() != before {
+	if opened := askStateWriteOpens(t, service, ledger.ReadContext(context.Background()), []asks.Ask{withoutBlock}, nil, CopiesNow); len(opened) != 0 || counter.Count() != before {
 		t.Errorf("a question with no block opened %q and sent %d statements, want none", opened, counter.Count()-before)
 	}
-	if opened, want := discardedAskStateWriteOpens(t, service, nil, &LateStates{Ended: []asks.Ask{region}}), []string{behind, unindexed, owing}; !slices.Equal(opened, want) {
+	if opened, want := discardedAskStateWriteOpens(t, service, nil, &LateStates{Ended: []asks.Ask{region}}, CopiesNow), []string{behind, unindexed, unsettled}; !slices.Equal(opened, want) {
 		t.Errorf("a repair with no open question opened %q, want %q: the document whose latest version was never indexed, the one with text and no block in the index, and the one that owes a settlement", opened, want)
 	}
-	if opened, want := discardedAskStateWriteOpens(t, service, []asks.Ask{region}, nil), []string{source, copied, behind, unindexed, owing}; !slices.Equal(opened, want) {
+	if opened, want := discardedAskStateWriteOpens(t, service, []asks.Ask{region}, nil, CopiesNow), []string{source, copied, behind, unindexed, unsettled}; !slices.Equal(opened, want) {
 		t.Errorf("a question's state opened %q, want %q: the documents that can show it", opened, want)
+	}
+
+	opened, owing := closeAskStates(t, service, []asks.Ask{region})
+	if want := []string{source}; !slices.Equal(opened, want) {
+		t.Errorf("a question that ends opened %q, want %q: the document that asks it", opened, want)
+	}
+	if want := []string{copied, behind, unindexed, unsettled}; !slices.Equal(owing, want) {
+		t.Errorf("a question that ends left %q a settlement, want %q: the other documents that can show it", owing, want)
+	}
+	for _, document := range []string{nothing, retired, empty} {
+		requireOwes(t, service, document, false)
 	}
 
 	writeIssueAskStates(t, service, []asks.Ask{region}, closer, nil)
@@ -403,27 +428,37 @@ func TestTheCostOfFindingAnIssuesDocumentsDoesNotMultiplyItsQuestionsByItsDocume
 
 func TestWritingIssueAskStatesOpensADocumentThatItsTransactionSettled(t *testing.T) {
 	t.Parallel()
-	service := newIssuePassService(t, nil)
-	documents := createIssueDocuments(t, service, 2)
-	settled, held := documents[0], documents[1]
-	seedSettled(t, service, "Context.\n\n"+transportBlock, settled, held)
-	holdEdit(t, service, held, freshBlock)
-	_, ledger := joinProbe(t, service)
-	ctx := ledger.ReadContext(context.Background())
-	if err := service.PrepareIssueClose(ctx, "DOC-1", nil); err != nil {
-		t.Fatalf("settle the held edit in the transaction: %v", err)
-	}
-	asked := slices.Collect(maps.Values(ledger.Asks.Blocks(held)))
-	asked = slices.DeleteFunc(asked, func(ask asks.Ask) bool { return *ask.BlockID != "fresh" })
-	if len(asked) != 1 {
-		t.Fatalf("the settlement opened %d questions of the held edit, want one", len(asked))
-	}
-	asked[0].State = "resolved"
-	if opened := askStateWriteOpens(t, service, ctx, asked, nil); !slices.Equal(opened, []string{held}) {
-		t.Fatalf("the question of the held edit opened %q, want its document %s alone", opened, held)
-	}
-	if markdown := ledger.live[held].markdown; !strings.Contains(markdown, `#fresh urgency="med" multiple="false" state="resolved"`) {
-		t.Fatalf("the transaction left the document as %q, want the question resolved", markdown)
+	for name, copies := range map[string]CopyWrite{"copies now": CopiesNow, "copies at their settlement": CopiesAtSettlement} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service := newIssuePassService(t, nil)
+			documents := createIssueDocuments(t, service, 4)
+			settled, asking, source, copying := documents[0], documents[1], documents[2], documents[3]
+			seedSettled(t, service, "Context.\n\n"+transportBlock, settled, asking, copying)
+			seedSettled(t, service, "Context.\n\n"+regionBlock, source)
+			region := withdrawnAsk(blockAskOn(t, service, source, "region"), model.Actor{Kind: "user", ID: "closer"})
+			holdEdit(t, service, asking, freshBlock)
+			holdEdit(t, service, copying, regionBlock)
+			_, ledger := joinProbe(t, service)
+			ctx := ledger.ReadContext(context.Background())
+			if err := service.PrepareIssueClose(ctx, "DOC-1", nil); err != nil {
+				t.Fatalf("settle the held edits in the transaction: %v", err)
+			}
+			asked := slices.Collect(maps.Values(ledger.Asks.Blocks(asking)))
+			asked = slices.DeleteFunc(asked, func(ask asks.Ask) bool { return *ask.BlockID != "fresh" })
+			if len(asked) != 1 {
+				t.Fatalf("the settlement opened %d questions of the held edit, want one", len(asked))
+			}
+			asked[0].State = "resolved"
+			if opened, want := askStateWriteOpens(t, service, ctx, append(asked, region), nil, copies), []string{asking, source, copying}; !slices.Equal(opened, want) {
+				t.Fatalf("the questions opened %q, want %q: the document of the new question, that of the settled one, and the new copy", opened, want)
+			}
+			for document, block := range map[string]string{asking: "fresh", copying: "region"} {
+				if markdown := ledger.live[document].markdown; !strings.Contains(markdown, `#`+block+` urgency="med" multiple="false" state="resolved"`) {
+					t.Errorf("the transaction left the document of a held edit as %q, want its question resolved", markdown)
+				}
+			}
+		})
 	}
 }
 
@@ -437,8 +472,12 @@ func TestWritingIssueAskStatesOpensEveryDocumentForABlockIDThatNoIndexHolds(t *t
 	seedSettled(t, service, transportBlock, other)
 	closer := model.Actor{Kind: "user", ID: "closer"}
 	asked := withdrawnAsk(blockAskOn(t, service, source, strings.Repeat("r", text.MaxBlockIDBytes+1)), closer)
-	if opened := discardedAskStateWriteOpens(t, service, []asks.Ask{asked}, nil); !slices.Equal(opened, documents) {
+	if opened := discardedAskStateWriteOpens(t, service, []asks.Ask{asked}, nil, CopiesNow); !slices.Equal(opened, documents) {
 		t.Errorf("a question whose block id is in no index opened %q, want each document of the issue, %q", opened, documents)
+	}
+	if opened, owing := closeAskStates(t, service, []asks.Ask{asked}); !slices.Equal(opened, documents[:1]) || !slices.Equal(owing, documents[1:]) {
+		t.Errorf("a question that ends and whose block id is in no index opened %q and left %q a settlement, want its own document %q opened and each other one left, %q",
+			opened, owing, documents[:1], documents[1:])
 	}
 	writeIssueAskStates(t, service, []asks.Ask{asked}, closer, nil)
 	for _, document := range []string{source, copied} {

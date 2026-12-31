@@ -197,7 +197,7 @@ func TestWritingIssueAskStatesLeavesTheLatestEditSourceAlone(t *testing.T) {
 						return fmt.Errorf("apply the edit: %w", err)
 					}
 				}
-				return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{})
+				return service.WriteIssueAskStates(ctx, "DOC-1", []asks.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{}, CopiesNow)
 			})
 			if err != nil {
 				t.Fatalf("write the close's ask states: %v", err)
@@ -295,14 +295,17 @@ func TestASettlementAfterAReleasingCloseAndAReopenNamesTheLatestEditor(t *testin
 			closer := model.Actor{Kind: "user", ID: "carol"}
 			writeIssueAskStates(t, service, []asks.Ask{withdrawnAsk(region, closer)}, closer, &LateStates{})
 			closeTestIssue(t, service)
-			waitFor(t, 30*time.Second, "the closed issue's room state to be released", func() bool {
+			waitFor(t, 30*time.Second, "the close to arm the document's settlement again", func() bool {
 				state := service.lockExistingState(artifactID)
 				if state == nil {
-					return true
+					return false
 				}
-				service.unlockState(artifactID, state)
-				return false
+				defer service.unlockState(artifactID, state)
+				return service.stopSettleTimer(state.settle)
 			})
+			if _, held := service.rooms.Load(artifactID); held {
+				t.Fatal("the service still holds the state of a document with no room and no settlement armed")
+			}
 
 			reopenTestIssue(t, service)
 			reopener := model.Actor{Kind: "user", ID: "dave"}
@@ -519,7 +522,7 @@ func TestSettlingAnIssuesDocumentsRefusesToRunInsideATransaction(t *testing.T) {
 func TestWritingIssueAskStatesNeedsAJoinedTransaction(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
-	if err := service.WriteIssueAskStates(context.Background(), "DOC-1", nil, model.Actor{Kind: "user", ID: "carol"}, &LateStates{}); !errors.Is(err, errUnjoined) {
+	if err := service.WriteIssueAskStates(context.Background(), "DOC-1", nil, model.Actor{Kind: "user", ID: "carol"}, &LateStates{}, CopiesNow); !errors.Is(err, errUnjoined) {
 		t.Fatalf("an unjoined write = %v, want errUnjoined", err)
 	}
 }
@@ -538,7 +541,7 @@ func writeIssueAskStates(t *testing.T, service *Service, asks []asks.Ask, actor 
 		if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
 			return fmt.Errorf("lock the issue: %w", err)
 		}
-		return service.WriteIssueAskStates(ctx, "DOC-1", asks, actor, late)
+		return service.WriteIssueAskStates(ctx, "DOC-1", asks, actor, late, CopiesNow)
 	})
 	if err != nil {
 		t.Fatalf("write the issue's ask states: %v", err)

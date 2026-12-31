@@ -147,8 +147,9 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	defer tx.Rollback(ctx)
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	var closed, owesSettlement bool
+	var closed bool
 	var open, withdrawn int
+	var owing []string
 	lock, err := store.HoldOwnerAndRead(ctx, tx, store.IssueOwner(issueKey), `
 		select closed_at is not null from issues where key = $1
 	`, []any{issueKey}, &closed)
@@ -159,19 +160,20 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		select
 			count(*) filter (where a.row_open),
 			count(*) filter (where a.restorable),
-			exists (
-				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
+			array(
+				select d.id::text from artifacts d join doc_settlements_pending p on p.artifact_id = d.id
 				where d.issue_key = $1 and d.kind = 'doc'
 					and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = d.id and deletion.deleted_at is not null)
+				order by d.id
 			)
 		from `+askrows.Unchecked(askrows.IssueKey, askrows.RowOpen, askrows.Restorable)+` a where a.issue_key = $1
-	`, issueKey).Scan(&open, &withdrawn, &owesSettlement); err != nil {
+	`, issueKey).Scan(&open, &withdrawn, &owing); err != nil {
 		return repair, fmt.Errorf("read the issue's asks: %w", err)
 	}
 	var events []*model.Event
 	var restored []string
 	switch {
-	case closed && (open > 0 || owesSettlement):
+	case closed && open > 0:
 		closer, found, err := latestIssueEventActor(ctx, tx, `
 			select actor from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1
 		`, issueKey)
@@ -180,7 +182,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		}
 		if !found {
 			s.Log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
-				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
+				"issue", issueKey, "open_asks", open, "owes_settlement", len(owing) > 0)
 			return repair, nil
 		}
 		ended, err := s.AskReads().In(tx).EndedUnchecked(documentCtx, issueKey)
@@ -216,6 +218,11 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		}
 		events, restored = restoration.Events, restoration.Restored
 		repair.Restored, repair.LeftResolved = len(restored), len(restoration.LeftResolved)
+	case closed:
+		for _, document := range owing {
+			s.Deps.Docs.ScheduleSettlement(document)
+		}
+		return repair, nil
 	default:
 		return repair, nil
 	}

@@ -586,8 +586,8 @@ type peerInsertDocs struct {
 	once   sync.Once
 }
 
-func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates) error {
-	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late)
+func (d *peerInsertDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates, copies docs.CopyWrite) error {
+	err := d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late, copies)
 	if err == nil && late == nil && d.insert != nil {
 		d.once.Do(d.insert)
 	}
@@ -617,8 +617,7 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 	if closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	requireLiveTree(t, documentService, issue.PrimaryArtifactID,
-		`#close-decision urgency="med" multiple="false" state="resolved"`, `#peer-decision urgency="low" multiple="false"}`)
+	requireLiveTree(t, documentService, issue.PrimaryArtifactID, `#close-decision urgency="med" multiple="false" state="resolved"`)
 	apitest.RequireLiveText(t, handler, issue.PrimaryArtifactID,
 		`#close-decision state="resolved"`,
 		`#peer-decision state="resolved"`,
@@ -627,6 +626,7 @@ func TestABrowsersDecisionBlockWrittenDuringTheCloseReadsResolved(t *testing.T) 
 		t.Fatal(err)
 	}
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
+	requireLiveTree(t, documentService, issue.PrimaryArtifactID, `#peer-decision urgency="low" multiple="false"}`)
 	if id := apitest.FindBlockAsk(t, handler, issue.Key, issue.PrimaryArtifactID, "peer-decision"); id != "" {
 		t.Fatalf("the browser's block is ask %s on a closed issue", id)
 	}

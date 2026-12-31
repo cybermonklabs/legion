@@ -233,6 +233,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An issue's close or reopen, heard from Postgres or on the room bus, makes each document process read current state; the message carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
+  The process then closes the document's room and arms the settlement that the document owes again, so a close ends no settlement: the documents that a close only marks have nothing else that settles them soon.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
 
@@ -240,8 +241,21 @@ The three share one module, which pins their dependency versions, and one image;
   A change of which blocks a document shows leaves such a row, or a block index (`document_blocks`, `document_block_versions`) that is up to date, has no record of the latest version (`document_indexed_versions`), or is empty beside a latest version with text.
   One exception leaves nothing: an update that waited for another one and is stored after it.
 
+- In one process, the settlements that timers start run one at a time for each issue (`settleLines`).
+  A close or an answer can arm hundreds of them at once, and each would hold a connection while it waits for the issue's lock.
+  One that waits in the line holds no connection and opens no document, and another write to the issue gets the lock between two settlements.
+  The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
+  A settlement learns its issue from one short read, and these reads run one at a time in the process too.
+  Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one after the last browser leaves a document, and those of a shutdown.
+  A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
+
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   They open no other document but one that their own transaction has changed.
+  Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
+  It leaves each other copy a row, in one statement, and the settlement of the copy writes the state.
+  The ask repair opens documents only where it withdraws or restores a question.
+  Where a closed issue only owes settlements, it arms them, because to open those documents itself it would hold the issue's lock until it has written into the last of them.
   A document that cannot be read is indexed with no block, as one without text is, so the length of the latest version tells the two apart.
   An index whose version was only cleared, as `rebuild-refs` clears every one, still holds the blocks of the latest version, so they read it as up to date.
   A question whose block id is too long for any index is the exception: they then open every document of the issue.

@@ -55,6 +55,7 @@ const (
 	copyIndexedUnreadable  = "copy indexed while unreadable"
 	copyDuringClose        = "copy written during the close"
 	copyAfterFirstPass     = "copy stored after the first pass"
+	copyOwed               = "copy that the close settles"
 	copyBeforeLostSource   = "copy before the source that lost its block"
 	lostSource             = "source that lost its block"
 	copyAfterLostSource    = "copy after the source that lost its block"
@@ -72,7 +73,7 @@ const (
 
 var closeCases = []string{
 	copyBeforeLostSource, questionBlock, lostSource, copyBlock, copyBehindIndex, copyIndexedUnreadable, copyDuringClose, copyAfterFirstPass,
-	copyAfterLostSource, answeredSource, copyOfAnswered, newQuestionElsewhere, retiredOwed, owesNothing, newQuestionHeld, newQuestionPastTheEnd,
+	copyOwed, copyAfterLostSource, answeredSource, copyOfAnswered, newQuestionElsewhere, retiredOwed, owesNothing, newQuestionHeld, newQuestionPastTheEnd,
 }
 
 func question(id, words string) string {
@@ -106,8 +107,8 @@ func (h *closeHooks) PrepareIssueClose(ctx context.Context, issueKey string, def
 	return err
 }
 
-func (h *closeHooks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates) error {
-	err := h.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late)
+func (h *closeHooks) WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *docs.LateStates, copies docs.CopyWrite) error {
+	err := h.API.WriteIssueAskStates(ctx, issueKey, asks, actor, late, copies)
 	if err == nil && h.duringWrite != nil {
 		h.write.Do(h.duringWrite)
 	}
@@ -236,6 +237,7 @@ func (r *closeRig) prepare(t *testing.T, route closeRoute) {
 
 	apitest.RemoveBlockAsABrowserDoes(t, r.second, r.cases[lostSource], lostQuestion)
 	apitest.AwaitOwedSettlement(t, r.database, r.cases[lostSource])
+	r.typed(t, copyOwed, main)
 	r.typed(t, newQuestionElsewhere, question(elsewhereQuestion, "Asked elsewhere?"))
 	r.typed(t, retiredOwed, question("question-retired", "Asked before the retirement?"))
 	apitest.RetireTestDocument(t, r.database, r.cases[retiredOwed])
@@ -392,7 +394,7 @@ func (r *closeRig) writeStates(t *testing.T, read func(context.Context, pgx.Tx, 
 	if err != nil {
 		t.Fatalf("read the questions of %s: %v", r.issue, err)
 	}
-	if err := r.closing.WriteIssueAskStates(joined, r.issue, shown, model.Actor{Kind: "user", ID: "alice"}, late); err != nil {
+	if err := r.closing.WriteIssueAskStates(joined, r.issue, shown, model.Actor{Kind: "user", ID: "alice"}, late, docs.CopiesNow); err != nil {
 		t.Fatalf("write the states of the questions of %s: %v", r.issue, err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
@@ -422,7 +424,7 @@ func settled(name string) []string { return []string{"artifact.version: " + name
 func asked(name string) []string { return append(settled(name), "ask.opened: "+name) }
 
 func eventsOfClose(route closeRoute, cases []string) (want []string, withdrawn []string) {
-	want = slices.Concat(settled(lostSource), []string{"ask.resolved: " + lostSource})
+	want = slices.Concat(settled(lostSource), []string{"ask.resolved: " + lostSource}, settled(copyOwed))
 	withdrawn = []string{questionBlock, newQuestionElsewhere, newQuestionHeld}
 	if route == stateRoute {
 		want = slices.Concat(want, settled(answeredSource), settled(copyOfAnswered), asked(newQuestionElsewhere), asked(newQuestionHeld))
@@ -459,8 +461,16 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 	before := r.lastEvent(t)
 	r.holdNewQuestion(t)
 	apitest.RequireTaken(t, "close the issue", route.send(t, r.handler, r.issue, "done"), http.StatusOK)
-	if state := r.storedState(t, copyAfterFirstPass, mainQuestion); state != asks.StateResolved {
-		t.Errorf("%s: the store shows %q right after the close, want %s", copyAfterFirstPass, state, asks.StateResolved)
+	for name, opened := range map[string]bool{
+		questionBlock: true, copyOwed: route == stateRoute, copyBlock: false, copyBehindIndex: false, copyIndexedUnreadable: false, copyAfterFirstPass: false,
+	} {
+		state := r.storedState(t, name, mainQuestion)
+		if (state == asks.StateResolved) != opened {
+			t.Errorf("%s: the store shows %q right after the close; want %s: %t", name, state, asks.StateResolved, opened)
+		}
+		if state != asks.StateResolved && !apitest.DocumentOwesSettlement(t, r.database, r.cases[name]) {
+			t.Errorf("%s: the store shows %q right after the close, and the document owes no settlement", name, state)
+		}
 	}
 	if owes := r.count(t, `select count(*) from doc_settlements_pending where artifact_id = $1`, r.cases[retiredOwed]) != 0; owes != (route == stateRoute) {
 		t.Errorf("%s: the document owes its settlement right after the close: %t, want %t", retiredOwed, owes, route == stateRoute)
@@ -472,6 +482,11 @@ func (r *closeRig) requireNoWorkLeft(t *testing.T) {
 	t.Helper()
 	apitest.AwaitOwedSettlement(t, r.database, r.cases[copyDuringClose])
 	apitest.SettleIssue(t, r.closing, r.issue)
+	for _, name := range []string{questionBlock, copyBlock, copyBehindIndex, copyIndexedUnreadable, copyDuringClose, copyAfterFirstPass, copyOwed} {
+		if state := r.storedState(t, name, mainQuestion); state != asks.StateResolved {
+			t.Errorf("%s: the store shows %q after the settlement, want %s", name, state, asks.StateResolved)
+		}
+	}
 	if wrote := r.judge(t, true); len(wrote) != 0 {
 		t.Errorf("a pass over every document of the closed issue wrote into %v, want none", wrote)
 	}
@@ -636,6 +651,7 @@ func closeStatements(t *testing.T, route closeRoute) {
 		noQuestion    = "no question"
 		noBlock       = "a question with no block"
 		blockAndCopy  = "a question with a block and a copy"
+		copies        = "a copy of the question in every document"
 		small, larger = 10, 100
 
 		kinds                                       = 5
@@ -650,19 +666,22 @@ func closeStatements(t *testing.T, route closeRoute) {
 	})
 	apitest.RunDocumentRoomSync(t, database, documents)
 	statements := map[string]map[int]int64{}
-	for _, name := range []string{noQuestion, noBlock, blockAndCopy} {
+	for _, name := range []string{noQuestion, noBlock, blockAndCopy, copies} {
 		statements[name] = map[int]int64{}
 	}
 	for _, size := range []int{small, larger} {
 		issue := apitest.CreateInteractionIssue(t, handler, fmt.Sprintf("OF%d", size), "A close of many documents", "Context\n")
 		copied := issue.PrimaryArtifactID
-		var cleared []string
+		var others, cleared []string
 		for index := range size - 1 {
 			content := "Context\n"
 			if index%kinds == createdEmpty {
 				content = ""
 			}
 			copied = apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, fmt.Sprintf("document-%d.md", index), content).Artifact.ID
+			if index < size-2 {
+				others = append(others, copied)
+			}
 			switch index % kinds {
 			case emptiedByAnEdit:
 				apitest.RequireTaken(t, "empty document "+copied, deleteText(t, handler, copied, "Context"), http.StatusOK)
@@ -685,6 +704,12 @@ func closeStatements(t *testing.T, route closeRoute) {
 					apitest.RequireTaken(t, "ask in the document", insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
 					apitest.SettleIssue(t, documents, issue.Key)
 				}
+			}},
+			{copies, func() {
+				for _, document := range others {
+					apitest.RequireTaken(t, "copy the question into "+document, insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
+				}
+				apitest.SettleIssue(t, documents, issue.Key)
 			}},
 		} {
 			stage.ask()

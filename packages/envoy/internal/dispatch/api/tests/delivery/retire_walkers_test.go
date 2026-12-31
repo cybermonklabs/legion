@@ -185,7 +185,7 @@ func TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead(t *testing.T) {
 			defer tx.Rollback(ctx)
 			joined, ledger := documents.Join(ctx, tx)
 			defer ledger.Discard()
-			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, &docs.LateStates{}); err != nil {
+			if err := documents.WriteIssueAskStates(joined, issue.Key, nil, alice, &docs.LateStates{}, docs.CopiesNow); err != nil {
 				return err
 			}
 			return ledger.Commit(ctx)

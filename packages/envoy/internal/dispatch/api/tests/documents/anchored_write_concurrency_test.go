@@ -69,7 +69,7 @@ func TestConcurrentAnchoredWritesDoNotWedgeTheirPool(t *testing.T) {
 
 func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	t.Parallel()
-	const maxConns = 4
+	const maxConns, settling = 2, 3
 	gate := &apitest.GatedMarkQuote{Entered: make(chan struct{}), Release: make(chan struct{})}
 	// The service's timers run on a fake clock nothing moves, so no settlement a write arms runs by
 	// itself: the spec's own never runs, and the only settlements that run are the siblings'
@@ -85,8 +85,8 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 	defer release()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Settlement contention",
 		"alpha bravo charlie delta")
-	siblings := make([]string, 0, maxConns-1)
-	for index := range maxConns - 1 {
+	siblings := make([]string, 0, settling)
+	for index := range settling {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost,
 			"/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
 				"content": fmt.Sprintf("# Sibling %d\n\nfirst body\n", index),
@@ -130,8 +130,9 @@ func TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool(t *testing.T) {
 		t.Fatalf("the queued write answered %d while the held write kept the issue", status)
 	}
 
-	// SettleNow arms each sibling's settlement with no delay, so it runs at once, on the fake too,
-	// and queues on the issue row behind the held write holding a connection.
+	// SettleNow arms each sibling's settlement with no delay, so it fires at once, on the fake too.
+	// The settlements of one issue take turns, so one of them queues on the issue row behind the held
+	// write, holding the last connection of the pool.
 	for _, artifactID := range siblings {
 		service.SettleNow(artifactID)
 	}
