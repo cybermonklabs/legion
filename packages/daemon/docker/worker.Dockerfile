@@ -384,9 +384,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 COPY packages/daemon/docker/claude-code-acp/package.json packages/daemon/docker/claude-code-acp/package-lock.json /opt/claude-code-acp/
-# The adapter for Claude Code offers _session/rewind only to the client AIR, and the launcher takes a
-# message back with it (internal/agentrun/rewind.go), so the image changes that one answer. The change can
-# go when the adapter offers it to each client that states session.cursors.
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     --mount=type=bind,source=packages/daemon/docker/change-acp-adapter.sh,target=/tmp/change-acp-adapter.sh \
     set -eu; \
