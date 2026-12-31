@@ -1277,6 +1277,7 @@ func TestALateReadThatFindsTheGrantEndedIsNotDropped(t *testing.T) {
 			r.watchTick(t)
 			testwait.Receive(t, "the watch's slow read to begin", slow.arrived)
 			at := r.fake(t).Now()
+			awaitSwitchWindow(t, r.proxy, 1, at)
 			watched.activate(rulesOn(boundHost, keptHost))
 			awaitHeldUnder(t, r.proxy, 2, 1)
 			exchange(t, conn, websocket.TextMessage, "after the switch")
@@ -1443,7 +1444,10 @@ func TestWhatLastsOfAReadForACallThatJoinedLater(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, watched, _ := newCarriedRig(t, testRules())
-			grant := watchedConnection(t, watched, workerPlaceholder)
+			grant, err := watched.AirlockConnection(t.Context(), workerPlaceholder)
+			if err != nil {
+				t.Fatalf("read the grant before the watch: %v", err)
+			}
 			decided := decidedGET(workerName, workerPlaceholder)
 			decided.policy = grant.Policy
 			info, chosen := connInfo{grant: grant, decided: decided}, pair{name: workerName, slot: requests.SlotValue}

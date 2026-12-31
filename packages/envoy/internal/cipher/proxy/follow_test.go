@@ -54,6 +54,20 @@ func awaitHeldUnder(t *testing.T, s *Server, generation int64, calls int) {
 	})
 }
 
+func awaitSwitchWindow(t *testing.T, s *Server, generation int64, at time.Time) {
+	t.Helper()
+	testwait.Until(t, "the old head confirmation to leave time for the switch", func() (time.Time, bool) {
+		s.carried.mu.Lock()
+		defer s.carried.mu.Unlock()
+		for key, held := range s.carried.policies {
+			if key.generation == generation {
+				return held.confirmed, at.Before(held.confirmed.Add(decideWithin))
+			}
+		}
+		return time.Time{}, false
+	})
+}
+
 // socketEnds reads conn until it ends, failing t for one the proxy left open or whose service closed
 // it with a close frame.
 func socketEnds(t *testing.T, conn *websocket.Conn, stand *socketStand) {
@@ -218,6 +232,7 @@ func TestAnOpenCallTheNewPolicyReleasesNothingForEndsAtTheSwitch(t *testing.T) {
 				testwait.Receive(t, "the watch's read of the grant's values to begin", values.arrived)
 			}
 			at := r.fake(t).Now()
+			awaitSwitchWindow(t, r.proxy, 1, at)
 			refusal := fmt.Errorf("%w: the new policy no longer allows %s", requests.ErrGrantNotLive, workerName)
 			if row.checks {
 				watched.refuseRelease(refusal)

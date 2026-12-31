@@ -112,7 +112,7 @@ func TestAMachineLosesItsServiceAtTheSwitch(t *testing.T) {
 			}
 			loader := policytest.Loader(fixtureStore(m))
 			loader.Configuration = *m.Policy.Get().Configuration()
-			loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, "{}"), loader.Configuration.RegisteredServices...)
+			loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, policytest.ProfilesFile()), loader.Configuration.RegisteredServices...)
 			loader.Attribution.Machines = row.next
 			candidate, err := policy.NewCandidateOn(t.Context(), policytest.Bind(loader, m.Store), m.Clock)
 			if err != nil {
