@@ -37,11 +37,10 @@ import (
 // that one leaves the row unwritten where it holds the topics already. So the topics that the removal
 // took out of the row, and no others, are stored again where the entry, read after the removal, is a
 // newer registration's (keepNewerTopics), also where another writer has changed the row since. A topic
-// that an unsubscribe or another removal through this listener has named since stays out
-// (store.TopicRemoval). And a registration reads the row again after it wrote its entry
-// (listenerDeps.rowKeeps). Each side writes before it reads what the other wrote, so one of them sees
-// the other. Where other writers change the row under every attempt to restore, the topic stays out
-// until the session's next heartbeat, which asks for all its topics.
+// that an unsubscribe through this listener has named since stays out (store.TopicRemoval). And a
+// registration reads the row again after it wrote its entry (listenerDeps.rowKeeps). Each side writes
+// before it reads what the other wrote, so one of them sees the other. Where other writers change the
+// row under every attempt to restore, the topic stays out until a registration or a subscribe names it.
 //
 // A role claim's revision can: a newer registration renews the claims of the session after it wrote
 // its entry, and a newer role claim writes the role's. So only a claim that still stands as it did

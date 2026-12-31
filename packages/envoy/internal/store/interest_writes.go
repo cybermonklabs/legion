@@ -519,14 +519,13 @@ func (o *openRemovals) end(removal *TopicRemoval) {
 }
 
 // note is called after a removal has read the row and before it writes it, so a row that Restore reads
-// holds no write of a removal that it does not know.
-func (o *openRemovals) note(sessionID string, by *TopicRemoval, removes func(topic string) bool) {
+// holds no write of a removal that it does not know. RemoveTopics does not call it: of two such
+// removals of one topic only the first takes it out of the row, and it alone can store it again.
+func (o *openRemovals) note(sessionID string, removes func(topic string) bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	for _, removal := range o.open[sessionID] {
-		if removal != by {
-			removal.since = append(removal.since, removes)
-		}
+		removal.since = append(removal.since, removes)
 	}
 }
 
@@ -548,7 +547,7 @@ func (r *Registry) RemoveTopics(ctx context.Context, sessionID string, topics []
 		return removal, nil
 	}
 	r.removals.begin(removal)
-	taken, err := r.takeInterestTopics(ctx, sessionID, topics, removal, sent)
+	taken, err := r.takeInterestTopics(ctx, sessionID, topics, true, sent)
 	if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 		removal.End()
 		return nil, err
@@ -561,14 +560,15 @@ func (r *Registry) RemoveTopics(ctx context.Context, sessionID string, topics []
 func (t *TopicRemoval) End() { t.registry.removals.end(t) }
 
 // Restore stores topics on the session's interest row again and answers those the row then holds. A
-// topic that an unsubscribe or another removal through this registry has named since stays out: the
-// row shows neither, because it does not hold the topic. A removal through another process is not
-// seen, and the topic is stored again. A session whose row is gone gets none. Where other writers
-// change the row under every attempt, it stores nothing and logs that at WARN: the session's next
-// registration stores the topics.
+// topic that an unsubscribe through this registry has named since stays out: the row does not show
+// that, because it does not hold the topic. An unsubscribe through another process is not seen, and
+// the topic is stored again. A topic that another RemoveTopics has named since is stored too, so the
+// caller judges what it stored once more. A session whose row is gone gets none. Where other writers
+// change the row under every attempt, it stores nothing and logs that at WARN: a topic then stays out
+// until a registration or a subscribe names it.
 func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchunk.Sent) ([]string, error) {
 	r := t.registry
-	for range interestWriteAttempts {
+	for range restoreAttempts {
 		row, revision, err := r.readRow(ctx, t.sessionID, readLeader)
 		if errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest) {
 			return nil, nil
@@ -590,7 +590,7 @@ func (t *TopicRemoval) Restore(ctx context.Context, topics []string, sent kvchun
 			return topics, nil
 		}
 	}
-	r.logger().Warn("registry could not store topics again on an interest record that other writers kept changing; the session's next registration stores them",
+	r.logger().Warn("registry could not store topics again on an interest record that other writers kept changing; each stays out until a registration or a subscribe names it",
 		slog.String("session_id", t.sessionID), slog.Any("topics", topics))
 	return nil, nil
 }
@@ -664,16 +664,18 @@ func topicsExcept(topics, kept []string) []string {
 
 const interestWriteAttempts = 3
 
+const restoreAttempts = 32
+
 var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under every attempt to remove topics from it")
 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
 func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
-	_, err := r.takeInterestTopics(ctx, sessionID, topics, nil, sent)
+	_, err := r.takeInterestTopics(ctx, sessionID, topics, false, sent)
 	return err
 }
 
-func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, topics []string, by *TopicRemoval, sent kvchunk.Sent) (taken []string, err error) {
+func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, topics []string, restorable bool, sent kvchunk.Sent) (taken []string, err error) {
 	removes := func(topic string) bool { return len(Remove(Interest{Topics: []string{topic}}, topics).Topics) == 0 }
 	for attempt := range interestWriteAttempts {
 		from := readCache
@@ -681,7 +683,9 @@ func (r *Registry) takeInterestTopics(ctx context.Context, sessionID string, top
 			from = readLeader
 		}
 		read, stands, err := r.readRow(ctx, sessionID, from)
-		r.removals.note(sessionID, by, removes)
+		if !restorable {
+			r.removals.note(sessionID, removes)
+		}
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound) && from != readLeader:
 			continue
@@ -723,7 +727,7 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 			from = readLeader
 		}
 		read, revision, err := r.readRow(ctx, sessionID, from)
-		r.removals.note(sessionID, nil, removes)
+		r.removals.note(sessionID, removes)
 		ends := errors.Is(err, nats.ErrKeyNotFound) || errors.Is(err, ErrMalformedInterest)
 		kept := []string{}
 		switch {

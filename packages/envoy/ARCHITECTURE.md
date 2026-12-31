@@ -1653,8 +1653,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The wait ends once a registration or a role claim makes them the same again.
   An edge removes no GitHub topic of a session while the two differ or the mark stands, since the topic can be one of a project that only one of them names or that the registration adds.
   It judges each topic that it removed again by the entry that the leader then holds, and stores one that may stay again before the consumer's filter follows the row, so that no event of it is lost to a registration that came between (`keepGithubTopicsAllowedSince`, `cmd/listener/project_scope.go`).
-  It stores one again also where another writer has changed the row since, but none that an unsubscribe or another removal through the same listener has named since (`store.TopicRemoval`).
-  Where the row changes under every attempt, the topic is out until the session's next heartbeat.
+  It stores one again also where another writer has changed the row since, but none that an unsubscribe through the same listener has named since (`store.TopicRemoval`).
+  Where the row changes under every attempt, the topic is out until a registration or a subscribe names it.
 
 - A role claim changes an edge's admission only once the entry names its token's projects, so the admission never runs ahead of the entry on a claim that is refused.
   An admission carries the revision of the entry that it was recorded from, and one of an older revision never replaces it, so a claim that ends late leaves what a newer registration or claim admitted.

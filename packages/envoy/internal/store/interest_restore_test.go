@@ -65,7 +65,7 @@ func TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged(t *testing.T) {
 				t.Fatalf("remove %s: %v", second, err)
 			}
 			removal.End()
-		}, want: []string{first, kept}},
+		}, want: []string{first, kept, second}},
 		{name: "the session stops", between: func(t *testing.T, reg *Registry) { reapGone(t, reg, InterestSweep{Stopped: 1}) }, want: []string{first, kept, second}, stopped: true},
 		{name: "the session unsubscribes from everything", between: unsubscribes(), want: []string{}},
 		{name: "the session's row is gone", between: func(t *testing.T, reg *Registry) {
@@ -125,44 +125,70 @@ func TestTopicsAreStoredAgainOnARowThatAnotherWriterChanged(t *testing.T) {
 					t.Errorf("the restore answers %v for a row of %v", restored, stored.Topics)
 				}
 			}
-			if warned := strings.Count(logs.String(), "could not store topics again"); warned != map[bool]int{true: 1}[row.always] || row.always && attempts != interestWriteAttempts {
+			if warned := strings.Count(logs.String(), "could not store topics again"); warned != map[bool]int{true: 1}[row.always] || row.always && attempts != restoreAttempts {
 				t.Errorf("the registry warned %d times after %d attempts: %s", warned, attempts, logs.String())
 			}
 		})
 	}
 }
 
-// TestAnUnsubscribeThatARemovalOvertookStands: a session's unsubscribe has read the row and is about to
-// write it, and another removal takes the same topic first. The unsubscribe reads the row again and
-// writes it, and the topic is not stored again after that.
-func TestAnUnsubscribeThatARemovalOvertookStands(t *testing.T) {
+// TestARemovalThatAnotherOneOvertook: a removal has read the row and is about to write it, and another
+// one takes the same topic first. The overtaken one reads the row again and finds no topic to take.
+// Where it is the session's unsubscribe, the topic is not stored again after that. Where it is a
+// removal like the other one, the other one alone can store the topic again, and does.
+func TestARemovalThatAnotherOneOvertook(t *testing.T) {
 	t.Parallel()
 	const id, kept, left = "ses_overtaken", "notifications.kept", "notifications.left"
-	conn, cleanup := connectNATS(t)
-	t.Cleanup(cleanup)
-	reg := openRegistry(t, conn)
-	changing := &rowKeptChanging{KeyValue: reg.interests().Legacy(), before: func() {}}
-	useKV(t, reg, changing)
-	upsertOrFail(t, reg, id, kept, left)
-	var removal *TopicRemoval
-	changing.before = func() {
-		changing.before = func() {}
-		var err error
-		if removal, err = reg.RemoveTopics(t.Context(), id, []string{left}, nil); err != nil || !slices.Equal(removal.Taken, []string{left}) {
-			t.Fatalf("take the topic before the unsubscribe writes: %+v, %v", removal, err)
-		}
-	}
-	if _, err := reg.Remove(t.Context(), id, []string{left}, RoleReleaseAuthority{}, nil); err != nil {
-		t.Fatalf("unsubscribe: %v", err)
-	}
-	if removal == nil {
-		t.Fatal("the unsubscribe wrote nothing, so no removal overtook it")
-	}
-	defer removal.End()
-	if restored, err := removal.Restore(t.Context(), removal.Taken, nil); err != nil || len(restored) != 0 {
-		t.Fatalf("store the topic again: %v, %v; want none", restored, err)
-	}
-	if stored, _, err := reg.FromLeader(t.Context(), id); err != nil || !slices.Equal(stored.Topics, []string{kept}) {
-		t.Fatalf("the row holds %v (%v), want %s alone", stored.Topics, err, kept)
+	for _, row := range []struct {
+		name      string
+		overtaken func(t *testing.T, reg *Registry) error
+		want      []string
+	}{
+		{"the session's unsubscribe", func(t *testing.T, reg *Registry) error {
+			_, err := reg.Remove(t.Context(), id, []string{left}, RoleReleaseAuthority{}, nil)
+			return err
+		}, []string{kept}},
+		{"a removal of the same kind", func(t *testing.T, reg *Registry) error {
+			second, err := reg.RemoveTopics(t.Context(), id, []string{left}, nil)
+			if err != nil {
+				return err
+			}
+			defer second.End()
+			if len(second.Taken) != 0 {
+				t.Errorf("the overtaken removal took %v, want none", second.Taken)
+			}
+			return nil
+		}, []string{kept, left}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			conn, cleanup := connectNATS(t)
+			t.Cleanup(cleanup)
+			reg := openRegistry(t, conn)
+			changing := &rowKeptChanging{KeyValue: reg.interests().Legacy(), before: func() {}}
+			useKV(t, reg, changing)
+			upsertOrFail(t, reg, id, kept, left)
+			var removal *TopicRemoval
+			changing.before = func() {
+				changing.before = func() {}
+				var err error
+				if removal, err = reg.RemoveTopics(t.Context(), id, []string{left}, nil); err != nil || !slices.Equal(removal.Taken, []string{left}) {
+					t.Fatalf("take the topic before the other removal writes: %+v, %v", removal, err)
+				}
+			}
+			if err := row.overtaken(t, reg); err != nil {
+				t.Fatalf("the overtaken removal: %v", err)
+			}
+			if removal == nil {
+				t.Fatal("the overtaken removal wrote nothing, so no other one overtook it")
+			}
+			defer removal.End()
+			if _, err := removal.Restore(t.Context(), removal.Taken, nil); err != nil {
+				t.Fatalf("store the topic again: %v", err)
+			}
+			if stored, _, err := reg.FromLeader(t.Context(), id); err != nil || !slices.Equal(slices.Sorted(slices.Values(stored.Topics)), row.want) {
+				t.Fatalf("the row holds %v (%v), want %v", stored.Topics, err, row.want)
+			}
+		})
 	}
 }

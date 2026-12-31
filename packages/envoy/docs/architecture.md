@@ -3996,8 +3996,8 @@ the newer registration lands between the first read and the release, and the oth
 role before it is given back. One that lands while a refusal removes a
 topic keeps the topic: the refusal
 stores it again where the entry, read after the removal, is a newer one that names its project, also
-where another writer has changed the row since. A topic that an unsubscribe or another removal through
-the same listener has named since stays out
+where another writer has changed the row since. A topic that an unsubscribe through the same listener has
+named since stays out
 (`keepNewerTopics`, `cmd/listener/private_projects.go`, and `store.TopicRemoval`). The refusal reads the entry once more after
 it gave a role or a topic back, and takes it again where the entry no longer names the project:
 another refused registration can have narrowed the entry in between, and found nothing to take. A registration
