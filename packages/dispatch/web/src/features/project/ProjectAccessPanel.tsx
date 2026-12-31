@@ -90,16 +90,16 @@ function storeAccess(
   project: string,
   answer: ProjectAccess | null,
   input: AccessChange
-): void {
+): Promise<void> {
   const { queryKey } = projectAccessQuery(project);
-  replaceQueryData<ProjectAccess>(client, queryKey, (cached) => {
-    if (answer !== null) return answer;
-    if (cached === undefined) return undefined;
-    return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
-  });
-  if (answer === null) {
-    void client.invalidateQueries({ exact: true, queryKey, refetchType: "none" });
+  if (input.kind !== "visibility") {
+    replaceQueryData<ProjectAccess>(client, queryKey, (cached) => {
+      if (answer !== null) return answer;
+      if (cached === undefined) return undefined;
+      return { ...cached, people: [...peopleAfter(cached.people ?? [], input)] };
+    });
   }
+  return client.invalidateQueries({ exact: true, queryKey });
 }
 
 const accessLine = "access:";
@@ -121,7 +121,7 @@ function watchUnawaitedLandings(client: QueryClient, writes: Writes): void {
     if (!write.resumed && !pressedAgain) return;
     const project = write.target.slice(accessLine.length);
     const answer = outcome.answer as ProjectAccess | null;
-    storeAccess(client, project, answer, accessChange(outcome.request));
+    void storeAccess(client, project, answer, accessChange(outcome.request));
   });
 }
 
@@ -137,16 +137,29 @@ function asWanted(record: ProjectAccess, input: AccessChange): boolean {
   }
 }
 
-function refusalText(project: string, { error, input }: RefusedChange): string {
+function envoyIsBehind({ error }: RefusedChange): boolean {
+  return error instanceof ApiError && error.code === "PRIVATE_LIST_BEHIND";
+}
+
+function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
+  if (envoyIsBehind(change)) return record.visibility === "private";
+  return !asWanted(record, change.input);
+}
+
+function refusalText(project: string, change: RefusedChange): string {
+  const { error, input } = change;
+  if (envoyIsBehind(change)) {
+    return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
+  }
   if (error instanceof ApiError && error.code === "PRIVATE_SWITCH_UNAVAILABLE") {
-    return "Private projects are not available yet. This project is still public.";
+    return "This project cannot be made private yet. It is still public.";
   }
   if (error instanceof ApiError && error.code === "MACHINE_LOGIN_APPROVAL_IN_FLIGHT") {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
   if (error instanceof SendStoppedError) {
-    const { method } = accessRequest(project, input);
-    return stoppedWriteNote("the access change", "saved", { method, stopped: error });
+    const request = accessRequest(project, input);
+    return stoppedWriteNote("the access change", "saved", { ...request, stopped: error });
   }
   return apiErrorMessage(error, "Could not change project access.");
 }
@@ -184,7 +197,12 @@ export function ProjectAccessPanel({
     inline: () => drawn.current === project,
     label: (input) => accessChangeLabel(project, input),
     mutationKey: writeKey,
-    onError: (error, input) => setRefused((current) => [...current, { error, input }]),
+    onError: (error, input) => {
+      setRefused((current) => [...current, { error, input }]);
+      if (envoyIsBehind({ error, input })) {
+        void queryClient.invalidateQueries({ exact: true, queryKey: query.queryKey });
+      }
+    },
     onSuccess: (record, input) => {
       if (
         input.kind === "remove-person" &&
@@ -200,7 +218,8 @@ export function ProjectAccessPanel({
       ) {
         focusNoScroll(accessHeading.current);
       }
-      storeAccess(queryClient, project, record, input);
+      const read = storeAccess(queryClient, project, record, input);
+      return input.kind === "visibility" ? read : undefined;
     },
     request: (input) => accessRequest(project, input),
     target: () => `access:${project}`,
@@ -231,7 +250,7 @@ export function ProjectAccessPanel({
     return (
       <QueryError
         message={apiErrorMessage(access.error, "Could not load project access.")}
-        onRetry={() => void access.refetch()}
+        onRetry={() => access.refetch()}
         retrying={access.isFetching}
       />
     );
@@ -243,7 +262,7 @@ export function ProjectAccessPanel({
   const isPrivate = record.visibility === "private";
   const refusals = new Set(
     refused
-      .filter(({ input }) => !asWanted(record, input))
+      .filter((change) => stillHolds(record, change))
       .map(
         (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
       )
@@ -318,7 +337,7 @@ export function ProjectAccessPanel({
       {me.isError ? (
         <QueryError
           message="Could not check project access permissions."
-          onRetry={() => void me.refetch()}
+          onRetry={() => me.refetch()}
           retrying={me.isFetching}
         />
       ) : null}
