@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,9 +27,10 @@ import (
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")})
+		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")}, start)
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
@@ -41,7 +43,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")})
+		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")}, start)
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
@@ -55,7 +57,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Run("shares", func(t *testing.T) {
 		t.Parallel()
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := tenIssuesUnder(t, []config.Experiment{declared})
+		issues := tenIssuesUnder(t, []config.Experiment{declared}, start)
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +86,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Run("children", func(t *testing.T) {
 		t.Parallel()
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := childrenUnder(t, declared)
+		issues := childrenUnder(t, declared, start)
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +95,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("control-no-experiment", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, nil)
+		issues := tenIssuesUnder(t, nil, start)
 		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
 		if err == nil {
 			t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
@@ -161,55 +163,148 @@ type planAnswer struct {
 	failure api.Failure
 }
 
-func tenIssuesUnder(t *testing.T, experiments []config.Experiment) []drawnIssue {
+func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Time) []drawnIssue {
 	t.Helper()
+	logPhase := experimentPhaseLog(t, start)
+	defer t.Cleanup(func() { logPhase("body done") })
 	r := newPersonHandoverRig(t, len(experimentTitles))
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
+	logPhase("fixture created")
 	r.boot()
+	logPhase("daemon booted")
 	issues := make([]drawnIssue, len(experimentTitles))
 	created := make([]scratchIssue, len(experimentTitles))
-	grants := make([]func() string, len(experimentTitles))
 	for i, title := range experimentTitles {
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
-		grants[i] = r.admit(created[i].Key)
+		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
+		r.waitForExperimentRecord(created[i].Key)
 		issues[i].key = created[i].Key
 	}
+	logPhase("roots recorded in order")
+	settled(t, r.d, "admit all experiment roots into slots through "+issues[len(issues)-1].key, func(s api.State) bool {
+		for _, issue := range issues {
+			if !slices.Contains(s.Admission.Active, issue.key) {
+				return false
+			}
+		}
+		return true
+	})
+	logPhase("slots active")
+
+	grants := make([]func() string, len(created))
+	for i, issue := range created {
+		grants[i] = r.registerAdmittedArchitect(issue.Key)
+	}
+	logPhase("architects registered and roots in progress")
 	for i, issue := range created {
 		document := r.uploadDocument(issue.Key, "plan.md", ownersPlan(issue.Key))
 		issues[i].answers = []planAnswer{r.givePlan(issue.Key, document, grants[i]), r.givePlan(issue.Key, document, grants[i])}
-		r.registerGate(issue.Key, issue.PrimaryArtifactID, grants[i])
+		r.writeGateRegistration(issue.Key, issue.PrimaryArtifactID, grants[i])
+	}
+	logPhase("plans and gates registered")
+	state, body := settled(t, r.d, "record every experiment design gate", func(s api.State) bool {
+		for _, issue := range created {
+			if s.Issues[issue.Key].DesignGate == nil {
+				return false
+			}
+		}
+		return true
+	})
+	for _, issue := range created {
+		r.checkGateUnapproved(issue.Key, state.Issues[issue.Key].DesignGate, body)
+	}
+	logPhase("unapproved gates observed")
+	for _, issue := range created {
 		r.approve(issue.PrimaryArtifactID)
 	}
+	logPhase("gates approved")
 	for i := range issues {
 		r.readDrawn(&issues[i])
 	}
+	logPhase("draws and first tasks read")
 	t.Logf("the ten issues came to %+v", issues)
 	return issues
 }
 
-func childrenUnder(t *testing.T, declared config.Experiment) []drawnIssue {
+func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []drawnIssue {
 	t.Helper()
+	logPhase := experimentPhaseLog(t, start)
+	defer t.Cleanup(func() { logPhase("body done") })
 	r := newPersonHandoverRig(t, len(experimentTitles)+1)
 	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
 	r.experimentSource = seeded(11)
+	logPhase("fixture created")
 	r.boot()
+	logPhase("daemon booted")
 	root := r.create(asSession, "Platform migration umbrella", map[string]any{"labels": []string{"legion"}})
 	r.admit(root.Key)
+	logPhase("root admitted and architect registered")
 	issues := []drawnIssue{{key: root.Key}}
 	for _, title := range experimentTitles {
 		child := r.create(asPerson, title, map[string]any{"labels": []string{"legion"}, "parent": root.Key})
 		r.setStatus(child.Key, "todo")
-		settled(t, r.d, "record the child "+child.Key, func(s api.State) bool {
-			recorded, ok := s.Issues[child.Key]
-			return ok && recorded.Tree == root.Key
-		})
+		r.waitForExperimentRecord(child.Key)
 		issues = append(issues, drawnIssue{key: child.Key})
 	}
+	logPhase("children recorded in order")
+	settled(t, r.d, "record every experiment child under "+root.Key, func(s api.State) bool {
+		for _, child := range issues[1:] {
+			recorded, ok := s.Issues[child.key]
+			if !ok || recorded.Tree != root.Key {
+				return false
+			}
+		}
+		return true
+	})
+	logPhase("child trees observed")
 	for i := range issues {
 		r.readGroup(&issues[i])
 	}
+	logPhase("draws read")
 	return issues
+}
+
+func experimentPhaseLog(t *testing.T, start time.Time) func(string) {
+	t.Helper()
+	logPhase := func(phase string) {
+		t.Helper()
+		t.Logf("experiment phase %s %q at %dns", t.Name(), phase, time.Since(start).Nanoseconds())
+	}
+	logPhase("start")
+	t.Cleanup(func() { logPhase("cleanup done") })
+	return logPhase
+}
+
+func (r *personHandoverRig) waitForExperimentRecord(key string) {
+	t := r.t
+	path := "/legion/v1/issues/" + key + "/record"
+	bound := testwait.Remaining(t)
+	var status int
+	var body []byte
+	if !testwait.Holds(bound, testwait.Poll, func() bool {
+		status, body = r.d.request(http.MethodGet, path, nil, true)
+		if status == http.StatusNotFound {
+			var failure api.Failure
+			if err := json.Unmarshal(body, &failure); err == nil && failure.Code == "RECORD_NOT_FOUND" {
+				return false
+			}
+		}
+		ok, err := stateAnswered(status, body)
+		if err != nil {
+			t.Fatalf("read the daemon's issue record for %s: %v", key, err)
+		}
+		if !ok {
+			return false
+		}
+		var issue api.Issue
+		if err := json.Unmarshal(body, &issue); err != nil || issue.Key != key {
+			t.Fatalf("decode the daemon's issue record for %s: %s (error %v)", key, body, err)
+		}
+		return issue.Status != "" && issue.Status != string(api.Unrecorded)
+	}) {
+		t.Fatalf("the daemon did not commit the issue record of %s within %s; last response HTTP %d %s", key, bound, status, body)
+	}
 }
 
 func (r *personHandoverRig) givePlan(key, document string, grant func() string) planAnswer {

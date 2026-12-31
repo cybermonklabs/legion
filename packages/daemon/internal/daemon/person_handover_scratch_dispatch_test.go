@@ -1089,6 +1089,12 @@ func (r *personHandoverRig) admit(key string) func() string {
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})
+	return r.registerAdmittedArchitect(key)
+}
+
+func (r *personHandoverRig) registerAdmittedArchitect(key string) func() string {
+	t := r.t
+	t.Helper()
 	architect := r.architectToken(key)
 	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool {
 		for _, call := range r.rt.Calls() {
@@ -1140,16 +1146,28 @@ func (r *personHandoverRig) ready(key string) {
 func (r *personHandoverRig) registerGate(key, artifactID string, grant func() string) {
 	t := r.t
 	t.Helper()
+	r.writeGateRegistration(key, artifactID, grant)
+	state, body := settled(t, r.d, "record the design gate of "+key, func(s api.State) bool {
+		return s.Issues[key].DesignGate != nil
+	})
+	r.checkGateUnapproved(key, state.Issues[key].DesignGate, body)
+}
+
+func (r *personHandoverRig) writeGateRegistration(key, artifactID string, grant func() string) {
+	t := r.t
+	t.Helper()
 	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
 		GrantID: grant(), Issue: key, ArtifactID: artifactID, Version: 1,
 	}, false); status != http.StatusOK {
 		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", key, status, answer)
 	}
-	state, body := settled(t, r.d, "record the design gate of "+key, func(s api.State) bool {
-		return s.Issues[key].DesignGate != nil
-	})
-	if gate := state.Issues[key].DesignGate; gate.ApprovedVersion != nil {
-		t.Fatalf("the design gate of %s opened at its registration, approved at %d, though nobody approved its document\nstate %s", key, *gate.ApprovedVersion, body)
+}
+
+func (r *personHandoverRig) checkGateUnapproved(key string, gate *api.GateView, state string) {
+	t := r.t
+	t.Helper()
+	if gate.ApprovedVersion != nil {
+		t.Fatalf("the design gate of %s opened at its registration, approved at %d, though nobody approved its document\nstate %s", key, *gate.ApprovedVersion, state)
 	}
 }
 
