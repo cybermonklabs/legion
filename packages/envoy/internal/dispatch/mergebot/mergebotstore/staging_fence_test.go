@@ -145,6 +145,9 @@ func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 			if ok, err := s.EndStaging(t.Context(), g.Repo, g.ID, 1, 101, mergebot.StagingPassed, nil, nil, mergebot.ModeLand); !ok || err != nil {
 				t.Fatalf("EndStaging = %v, %v", ok, err)
 			}
+			if _, err := p.Exec(t.Context(), `update merge_bot_stagings set ended_at=now() where id=$1`, g.ID); err != nil {
+				t.Fatal(err)
+			}
 			return s, p, g
 		}, call: func(ctx context.Context, s *mergebotstore.Store, g mergebot.Staging) error {
 			return s.RecordStagingRefsDeleted(ctx, g.Repo, g.ID)
