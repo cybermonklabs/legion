@@ -22,7 +22,7 @@ const MeaningVectorsIndexLockKeyForTest = meaningVectorsIndexLockKey
 // fixture partition in one transaction. Its caller owns a private database with no other writers.
 func (s *Store) BuildFixtureMeaningVectorIndexes(ctx context.Context) ([]string, error) {
 	mark := func(ctx context.Context, conn *pgx.Conn, partition string) error {
-		return markPartitionRepeatsInRanges(ctx, conn, partition, 1)
+		return markPartitionRepeatsInRanges(ctx, conn, partition, 0)
 	}
 	return s.buildMeaningVectorIndexes(ctx, GraphBuildBudget{}, func(ctx context.Context, conn *pgx.Conn) ([]MeaningGraphBuild, error) {
 		return prepareAwaitedMeaningGraphsWithMarker(ctx, conn, mark)
