@@ -178,6 +178,7 @@ go_test(
         "migration_test.go",
         "session_broadcast_test.go",
         "session_list_test.go",
+        "socket_results_test.go",
         "socket_transport_test.go",
         "source_test.go",
         "startup_test.go",
