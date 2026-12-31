@@ -47,7 +47,7 @@ func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging
 		if err != nil {
 			return call.badRequest(err)
 		}
-		return call.settle(unfollow(ctx, d, request))
+		return call.settle(unfollow(ctx, d, logger, request))
 	case native.DispatchEndpointSendsResolve:
 		form, err := listenerwire.DecodeSendsResolveForm(data)
 		switch {
@@ -97,7 +97,7 @@ func listInterests(d *listenerDeps, request listenerwire.InterestsListRequest) (
 	return outcome, listenerwire.InterestsListAnswer{RequestID: request.RequestID, Outcome: outcome, Interests: rows}, err
 }
 
-func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.InterestsUnfollowRequest) (string, any, error) {
+func unfollow(ctx context.Context, d *listenerDeps, logger *logging.Logger, request listenerwire.InterestsUnfollowRequest) (string, any, error) {
 	if asker := request.Asker; asker.Kind == listenerwire.UnfollowAskerSession && asker.SessionID != request.SessionID {
 		return "", nil, errBadEndpointRequest("a session asks for the removal of its own follows alone")
 	}
@@ -110,6 +110,7 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil
 	case err != nil || len(removal.Removed) == 0:
+		warnTopicsUnrecorded(logger, request.SessionID, unrecorded)
 	case unrecorded == nil && unopened:
 		err = fmt.Errorf("write the known-session record of session %s: %w", request.SessionID, session.ErrKnownSessionsUnavailable)
 	default:
