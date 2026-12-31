@@ -214,6 +214,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubrate",
         "//packages/envoy/going/agentwire",
