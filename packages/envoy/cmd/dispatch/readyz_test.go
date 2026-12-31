@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -529,7 +531,7 @@ func TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseI
 	waitReadyz(t, p)
 }
 
-//nolint:paralleltest // it samples /readyz through three real readiness poll periods (readinessPollPeriod), each read held to requireReadyz's one second; load could break that bound or hide an incorrect registry-only answer between reads.
+//nolint:paralleltest // each of its reads of /readyz is held to requireReadyz's one second, a wall-clock bound the parallel tests' load could break.
 func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers(t *testing.T) {
 	db := storetest.Open(t)
 	env := map[string]string{
@@ -545,6 +547,7 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	upstream := dsn.Host
 	link := &postgresLink{open: map[net.Conn]struct{}{}}
 	var blocked atomic.Bool
+	var healthDials atomic.Int64
 	release := make(chan struct{})
 	var once sync.Once
 	restore := func() {
@@ -555,19 +558,25 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	defer restore()
 	dsn.Host = listenPostgresProxy(t, func(client net.Conn) {
 		defer func() { _ = client.Close() }()
-		if blocked.Load() {
-			select {
-			case <-release:
-			case <-t.Context().Done():
-				return
-			}
+		if !blocked.Load() {
+			link.serve(client, upstream)
+			return
 		}
-		link.serve(client, upstream)
+		first := readPostgresFirstMessage(client)
+		switch slowPostgresFirstMessage(first) {
+		case postgresDelay:
+			healthDials.Add(1)
+		case postgresRejectSSL, postgresInvalid:
+			return
+		}
+		select {
+		case <-release:
+		case <-t.Context().Done():
+			return
+		}
+		link.serve(client, upstream, first...)
 	})
-	query := dsn.Query()
-	query.Del("connect_timeout")
-	dsn.RawQuery = query.Encode()
-	env["DATABASE_URL"] = dsn.String()
+	env["DATABASE_URL"] = releaseDSN(t, dsn.String(), "connect_timeout", fmt.Sprint(readinessPollTimeout.Seconds()))
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	waitForReleaseLock(t, db, "advisory", "%pg_advisory_xact_lock($1)%", 1, p.Process)
@@ -576,10 +585,12 @@ func TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegist
 	link.cut()
 	p.awaitLoggedLine(t, logLine("dispatch: database connection failed during registration; retrying"))
 	waitReadyz(t, p, "registry", "database")
-	for end := time.Now().Add(3 * readinessPollPeriod); time.Now().Before(end); {
+	dialled := healthDials.Load()
+	testwait.Until(t, "three more dials for the health pool's one connection, each held until it times out: the registration sleeps between two of its own, so one is a readiness poll's, and it has ended", func() (int64, bool) {
 		requireReadyz(t, p.url(""), time.Second, "registry", "database")
-		testwait.Span(t, testwait.Poll, "the readiness poll runs in the server process, which neither the test's state nor synctest.Wait reaches, and a poll that leaves the diagnostic shows no effect to wait on, so a span between reads holds that it stays")
-	}
+		dials := healthDials.Load() - dialled
+		return dials, dials >= 3
+	})
 	requireStartingRoutes(t, p)
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered during the outage, want 0", n)
@@ -615,7 +626,7 @@ func cuttablePostgres(t *testing.T, env map[string]string) *postgresLink {
 	return link
 }
 
-func (l *postgresLink) serve(client net.Conn, upstream string) {
+func (l *postgresLink) serve(client net.Conn, upstream string, read ...byte) {
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		_ = client.Close()
@@ -627,7 +638,10 @@ func (l *postgresLink) serve(client net.Conn, upstream string) {
 		return
 	}
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(server, client); done <- struct{}{} }()
+	go func() {
+		_, _ = io.Copy(server, io.MultiReader(bytes.NewReader(read), client))
+		done <- struct{}{}
+	}()
 	go func() { _, _ = io.Copy(client, server); done <- struct{}{} }()
 	<-done
 	l.drop(client, server)
@@ -980,7 +994,7 @@ func TestAStepOffServerAnswersReadyzOnceItListens(t *testing.T) {
 	p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent)
 }
 
-//nolint:paralleltest // it waits out three readiness poll periods in six seconds and ten more seconds after the database is back, and holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could slow the polls so fewer of them fall inside those windows, or break that bound.
+//nolint:paralleltest // it holds /readyz to 1200 ms around the server's one-second health ping (checkReadyzDatabaseLoss); load could break that bound.
 func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
@@ -989,8 +1003,7 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	nameServerConnections(t, env)
 	var blocked atomic.Bool
 	stepPostgresProxy(t, env, &blocked)
-	p := stepProcess(t, db, env)
-	waitReadyz(t, p)
+	p := stepProcessThatPolledUntilReady(t, db, env)
 
 	tables := []string{"release_pass_receipts", "dashboard_build_assets"}
 	readScans := func() map[string]int64 {
@@ -1007,10 +1020,9 @@ func TestAReadyServerReadsNoReleasePrerequisiteAgain(t *testing.T) {
 	for range 20 {
 		requireReadyz(t, p.url(""), time.Second)
 	}
-	testwait.Receive(t, "three readiness poll periods to elapse", time.After(6*time.Second))
 	checkReadyzDatabaseLoss(t, p, &blocked)
-	testwait.Receive(t, "ten seconds after the database is back", time.After(10*time.Second))
-	endServerConnectionsToReportStats(t, db)
+	awaitNoReleaseWork(t, p)
+	stopToReportStats(t, db, p)
 	after := readScans()
 	t.Logf("Postgres release prerequisite scans: before %v; after %v", before, after)
 	assertTableStatsUnchanged(t, before, after)

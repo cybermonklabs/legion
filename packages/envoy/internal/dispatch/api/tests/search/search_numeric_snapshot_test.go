@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -101,7 +102,7 @@ func newNumericSnapshotWorld(t *testing.T, filled storetest.Filled, arm numericS
 		options.SearchHedgeAfter = 50 * time.Millisecond
 	}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-	kinds, _ := api.ParseSearchKindsForTest([]string{"issue"})
+	kinds, _ := apiMoveSearch.ParseSearchKindsForTest([]string{"issue"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "1", Kinds: kinds})
 	world := &numericSnapshotWorld{ProjectAccessFixture: testserver.ProjectAccessFixture{
 		Handler: handler, Database: database, Served: served,
@@ -295,7 +296,7 @@ func numericSnapshotAnswer(t *testing.T, target string, response *httptest.Respo
 	var answer apitest.ProjectAccessAnswer
 	var results []displaymodel.SearchResult
 	if strings.HasPrefix(target, "/api/v2/") {
-		page := apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+		page := apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 		results, answer.Total, answer.Reachable, answer.Degraded = page.Items, page.Total, page.Reachable, page.Degraded
 	} else {
 		page := apitest.DecodeBody[displaymodel.SearchResponse](t, response)

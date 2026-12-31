@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -95,10 +97,73 @@ func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 			r.resumedInItsSession(claim.RoleArchitect)
 			r.meet(tc.left.role())
 			r.resumedInItsSession(tc.left.role())
-			r.nextStep("the first resumed step of " + r.key)
+			r.resumedStep("the first resumed step of " + r.key)
 			r.wentOnFromItsStep()
 		})
 	}
+}
+
+var (
+	taskBriefPattern    = regexp.MustCompile(`\AWork on task (\S+) of (\S+) as (\S+)\.`)
+	taskIdentityPattern = regexp.MustCompile(`(?m)^Task report identity: (\{.*\})$`)
+)
+
+// resumedStep takes the first task a role gets after the boot. The task workflow sends it as the
+// Dispatch task brief (renderTaskLaunchBrief), and its report identity names the attempt. The
+// import made that attempt from a run of the release before, so the attempt names the run's task
+// and place.
+func (r *leftIssueRig) resumedStep(what string) {
+	r.t.Helper()
+	for {
+		c, prompt := r.nextPrompt(what)
+		step, ok := r.briefStepOf(prompt)
+		if !ok {
+			r.passOver(c, prompt)
+			continue
+		}
+		r.take(c, prompt, step)
+		return
+	}
+}
+
+func (r *leftIssueRig) briefStepOf(prompt shimwire.Prompt) (taskStep, bool) {
+	r.t.Helper()
+	brief := taskBriefPattern.FindStringSubmatch(prompt.Message)
+	identity := taskIdentityPattern.FindStringSubmatch(prompt.Message)
+	if brief == nil || identity == nil || brief[2] != r.key {
+		return taskStep{}, false
+	}
+	var told struct {
+		Run   string `json:"run"`
+		Phase string `json:"phase"`
+	}
+	if err := json.Unmarshal([]byte(identity[1]), &told); err != nil {
+		r.t.Fatalf("read the report identity of the brief %q: %v", prompt.Message, err)
+	}
+	step := taskStep{text: prompt.Message, task: brief[1], phase: told.Phase}
+	if attempt, found := r.importedAttempt(told.Run); found {
+		step.task, step.place = attempt.LegacyTask, attempt.LegacyPlace
+	}
+	return step, true
+}
+
+func (r *leftIssueRig) importedAttempt(id string) (dispatch.TaskImportAttempt, bool) {
+	r.t.Helper()
+	stage, err := store.ReadTaskWorkflowImport(context.Background(), r.st.Pool(), r.key)
+	if err != nil {
+		r.t.Fatalf("read the import of %s: %v", r.key, err)
+	}
+	var input dispatch.TaskWorkflowImport
+	if len(stage.Payload) != 0 {
+		if err := json.Unmarshal(stage.Payload, &input); err != nil {
+			r.t.Fatalf("decode the import of %s: %v", r.key, err)
+		}
+	}
+	i := slices.IndexFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool { return a.ID == id })
+	if i < 0 {
+		return dispatch.TaskImportAttempt{}, false
+	}
+	return input.Attempts[i], true
 }
 
 func (r *leftIssueRig) branchesGiven() []string {
