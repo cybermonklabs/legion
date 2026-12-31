@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -91,8 +92,13 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
-		credential, config.Host, config.Port, config.Database))
+	host, options := config.Host, "sslmode=disable"
+	if strings.HasPrefix(host, "/") {
+		options += "&host=" + url.QueryEscape(host)
+		host = "127.0.0.1"
+	}
+	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?%s",
+		credential, host, config.Port, config.Database, options))
 	if path := config.RuntimeParams["search_path"]; path != "" {
 		dsn += "&search_path=" + url.QueryEscape(path)
 	}
