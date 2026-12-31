@@ -49,6 +49,7 @@ type SearchParameters struct {
 	missingIndexes store.SearchIndexSet
 	builtin        bool
 	lists          searchKeywordLists
+	skipsCommon    bool
 	wideRows       int
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`

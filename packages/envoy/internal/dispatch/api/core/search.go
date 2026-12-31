@@ -515,6 +515,7 @@ type searchStatements struct {
 	bm25ReadSeveralUntil  [searchBM25Paths]string
 	bm25ReadNames         [searchBM25Paths]bool
 	keywordListCounted    [searchSeveralProjects + 1]string
+	rareWords             [searchSeveralProjects + 1][2]string
 	builtinRead           [searchSeveralProjects + 1][searchUntil + 1]string
 	builtinReadNames      bool
 	bm25Count             string
@@ -624,6 +625,7 @@ func (pair *searchStatements) build(k SearchKinds, missing store.SearchIndexSet,
 		if lists == searchOneKeywordList && searchKeywordListCounts(k, missing, searchBM25Wide) {
 			for projects := range pair.keywordListCounted {
 				pair.keywordListCounted[projects], _ = searchKeywordListReadSQL(searchProjectScope(projects), searchSince, k, missing, searchBM25Wide, searchKeywordListCountedDepths, searchWordsAlone, false)
+				pair.rareWords[projects] = [2]string{searchRareWordsReadSQL(searchProjectScope(projects), missing, false), searchRareWordsReadSQL(searchProjectScope(projects), missing, true)}
 			}
 		}
 	}
@@ -1590,6 +1592,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
 		parameters.lists, parameters.wideRows = s.searchKeywordLists(ctx, read, parameters), s.KeywordListWideRows
+		parameters.skipsCommon = s.Deps.SearchSkipsCommonWords
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
