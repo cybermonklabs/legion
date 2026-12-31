@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // surveyControl is planted in a shipped package at each release: one call that sends SQL built
@@ -22,6 +23,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -36,7 +38,10 @@ func surveyControl(ctx context.Context, tx pgx.Tx) error {
 }
 
 func surveyControlRun(ctx context.Context) error {
-	if err := exec.CommandContext(ctx, os.Getenv("SURVEY_CONTROL_PROGRAM"), "-c", "select 1").Run(); err != nil {
+	if err := exec.CommandContext(ctx, strings.TrimSpace(os.Getenv("SURVEY_CONTROL_PROGRAM")), "-c", "select 1").Run(); err != nil {
+		return err
+	}
+	if err := exec.CommandContext(ctx, os.Getenv("SURVEY_CONTROL_OUTSIDE"), "-c", "update survey_control set token = 2").Run(); err != nil {
 		return err
 	}
 	return exec.CommandContext(ctx, "git", "status").Run()
@@ -93,10 +98,12 @@ func TestSurveyGoSinks(t *testing.T) {
 				scanned = files
 				label = release + "+control"
 			}
+			started := time.Now()
 			flow, err := scanGoSQL(scanned, code.modules, goScope{data: data, conforming: conformingScope(code.conforming)})
 			if err != nil {
 				t.Fatalf("%s: %v", label, err)
 			}
+			fmt.Printf("SCAN %s took %v rounds=%d nodes=%d computed=%d bound=%d\n", label, time.Since(started).Round(time.Millisecond), flow.number+1, len(flow.memo), len(flow.reads), len(flow.bound))
 			surveyFlow(t, label, sources, flow, control)
 		}
 	}
@@ -210,7 +217,10 @@ func surveyFlow(t *testing.T, label string, sources map[string]string, flow *goF
 			unknownWrites++
 		}
 	}
-	fmt.Printf("SURVEY %s reader writes=%d unknown-writes=%d names=%d\n", label, len(reader.use.Writes), unknownWrites, len(reader.use.Names))
+	fmt.Printf("SURVEY %s reader writes=%d unknown-writes=%d names=%d outside=%d bounded=%q\n", label, len(reader.use.Writes), unknownWrites, len(reader.use.Names), len(reader.use.Outside), reader.use.Bounded)
+	for _, listed := range reader.use.Outside {
+		fmt.Printf("TSV\t%s\toutside\t%s\n", label, listed)
+	}
 	if !control {
 		return
 	}
@@ -224,7 +234,8 @@ func surveyFlow(t *testing.T, label string, sources map[string]string, flow *goF
 		return ""
 	}
 	sqlLine, programLine, gitLine, proseLine := controlLine("SURVEY_CONTROL_TABLE"), controlLine("SURVEY_CONTROL_PROGRAM"), controlLine(`"git"`), controlLine("errSurveyProse = ")
-	planted, program, git, prose := false, false, false, false
+	outsideLine := controlLine("SURVEY_CONTROL_OUTSIDE")
+	planted, program, git, prose, outsideWrite, outsideListed := false, false, false, false, false, false
 	for o, reached := range unresolved {
 		at := flow.program.position(o.pos)
 		for _, sink := range reached {
@@ -250,6 +261,17 @@ func surveyFlow(t *testing.T, label string, sources map[string]string, flow *goF
 		if strings.Contains(write.Unknown+write.At, proseLine+":") || strings.Contains(write.At, gitLine+":") {
 			prose = true
 		}
+		if write.Unknown == "" && strings.Contains(write.At, outsideLine+":") {
+			outsideWrite = true
+		}
+	}
+	for _, listed := range reader.use.Outside {
+		if strings.Contains(listed, outsideLine+":") {
+			outsideListed = true
+		}
+		if strings.Contains(listed, surveyControlPath) {
+			fmt.Printf("SURVEY %s CONTROL outside input listed: %s\n", label, listed)
+		}
 	}
 	switch {
 	case !planted:
@@ -258,6 +280,12 @@ func surveyFlow(t *testing.T, label string, sources map[string]string, flow *goF
 	case !program:
 		fmt.Printf("SURVEY %s CONTROL FAIL: the planted unresolved os/exec program is not counted\n", label)
 		t.Errorf("%s: the planted unresolved os/exec program is not counted", label)
+	case !outsideWrite:
+		fmt.Printf("SURVEY %s CONTROL FAIL: the UPDATE the planted outside program runs is not read as a write\n", label)
+		t.Errorf("%s: the UPDATE the planted outside program runs is not read as a write", label)
+	case !outsideListed:
+		fmt.Printf("SURVEY %s CONTROL FAIL: the planted outside program is not listed\n", label)
+		t.Errorf("%s: the planted outside program is not listed", label)
 	case git:
 		fmt.Printf("SURVEY %s CONTROL FAIL: the planted git run is counted\n", label)
 		t.Errorf("%s: the planted git run is counted", label)
@@ -265,6 +293,6 @@ func surveyFlow(t *testing.T, label string, sources map[string]string, flow *goF
 		fmt.Printf("SURVEY %s CONTROL FAIL: the planted prose string is counted\n", label)
 		t.Errorf("%s: the planted prose string is counted", label)
 	default:
-		fmt.Printf("SURVEY %s CONTROL PASS: the planted call and program are counted, and the git run and the prose string are not\n", label)
+		fmt.Printf("SURVEY %s CONTROL PASS: the planted call and program are counted, the outside program's UPDATE is a write and the program is listed, and the git run and the prose string are not\n", label)
 	}
 }
