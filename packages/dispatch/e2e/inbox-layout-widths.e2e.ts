@@ -438,18 +438,21 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       const firstAddress = page.url();
       const agentsAddress = new URL("/agents", firstAddress).href;
       const openSecondAfterAgents = async () => {
-        await page.goto(agentsAddress);
+        await page.goto(agentsAddress, { waitUntil: "commit" });
         await expect(page).toHaveURL(agentsAddress);
         await openReply(secondReply);
       };
       await test.step(`${named}: native Back returns to Agents`, async () => {
         await openSecondAfterAgents();
-        await page.goBack();
+        await page.goBack({ waitUntil: "commit" });
         await expect(page).toHaveURL(agentsAddress);
+        await expect(
+          page.getByRole("heading", { exact: true, level: 1, name: "Agents" })
+        ).toBeVisible();
         await expect(view).toHaveCount(0);
       });
       await test.step(`${named}: right swipe returns to the first seeded reply`, async () => {
-        await page.goForward();
+        await page.goForward({ waitUntil: "commit" });
         await opened("the seeded reply is open", secondReply);
         await swipeTo("right", "one right swipe returns to the first seeded reply", firstReply);
         await expect(page).toHaveURL(firstAddress);
