@@ -631,21 +631,25 @@ type SpawnSpec struct {
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
 	WaitForPodRound          bool
 
-	TaskScope          bool
-	Claim              claim.Token
-	Project            string
-	Tree               string
-	Issue              string
-	KeepIssueVolume    bool
-	Role               claim.Role
-	RoleType           string
-	Generation         uint64
-	BootToken          string
-	Env                map[string]string
-	Secrets            map[string]string
-	Prompt             PromptParts
-	Repository         ghrepo.Repository
-	DefaultBranch      string
+	TaskScope       bool
+	Claim           claim.Token
+	Project         string
+	Tree            string
+	Issue           string
+	KeepIssueVolume bool
+	Role            claim.Role
+	RoleType        string
+	Generation      uint64
+	BootToken       string
+	Env             map[string]string
+	Secrets         map[string]string
+	Prompt          PromptParts
+	Repository      ghrepo.Repository
+	DefaultBranch   string
+	// CurrentRepository is GitHub's current name for Repository when the issue's record still holds a renamed
+	// repository's old name, as it does while the runtime keeps the issue's checkout under that name. Telemetry
+	// names this one; the workspace stays under Repository.
+	CurrentRepository  ghrepo.Repository
 	ResumeSessionFile  string
 	ResumeSessionID    string
 	ResumeSession      string

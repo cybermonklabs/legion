@@ -34,7 +34,12 @@ const (
 	CodexTokenFileVariable     = "LEGION_CODEX_TOKEN_FILE"
 	CodexPodTokenFile          = "/var/run/operator/token"
 	CodexRepositoryVariable    = "LEGION_CODEX_REPOSITORY"
-	CodexRoleEntry             = "legion/codex-role-server.js"
+	// CodexTagsCommandVariable is the operator's shell command whose output a Codex launch sends as the gateway's
+	// x-litellm-tags request header. The launch runs it once, in its own environment, before Codex starts.
+	CodexTagsCommandVariable = "LEGION_CODEX_TAGS_COMMAND"
+	// CodexTagsVariable holds that output for Codex's env_http_headers; the launch sets it and nothing else may.
+	CodexTagsVariable = "LEGION_CODEX_TAGS"
+	CodexRoleEntry    = "legion/codex-role-server.js"
 )
 
 const CodexFreshGenerationVariable = "LEGION_CODEX_FRESH_GENERATION"

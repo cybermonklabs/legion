@@ -440,6 +440,43 @@ func TestTheNextPodAfterARenameWorksTheNewName(t *testing.T) {
 	}
 }
 
+func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T) {
+	t.Parallel()
+	rig := noRoleRig(t)
+	ctx := context.Background()
+	key := rig.issue.Key
+	if _, err := rig.pool.Exec(ctx, "update issues set repo = $2, github_repo = $2 where key = $1", key, renameFrom); err != nil {
+		t.Fatal(err)
+	}
+	rig.podBuiltFrom(renameFrom)
+	rig.w.repositories = transferredRepositories()
+	rig.w.launched = map[string]ghbranch.Repository{strings.ToLower(key): {Name: ghrepo.MustParse(renameFrom), DefaultBranch: "main"}}
+	rt := renamePodRuntime{rig.rt}
+	rig.runner.podEnded = rig.w.podEndsOn(rt)
+	rig.w.renameAtBoot(ctx, rt)
+	if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, renameFrom) {
+		t.Fatalf("%s's stored names after the boot = %v, want them left on %s under its retained Sandbox", key, names, renameFrom)
+	}
+
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	launches := specs{stateDir: t.TempDir(), project: "legion", prompts: composer, appOwners: noAppOwners, repository: rig.w.issueLaunchRepository}
+	spec, err := launches.SpawnSpec(ctx, rig.machine.Claim())
+	if err != nil {
+		t.Fatalf("build a launch of %s in its retained Sandbox: %v", rig.token, err)
+	}
+	if spec.Repository.String() != renameFrom {
+		t.Errorf("the launch works %s, want %s, the name its kept checkout is under", spec.Repository, renameFrom)
+	}
+	attributes := runtime.SpendResourceAttributes("", spec)
+	if want := "legion.repository=cybermonklabs%2Flegion"; !strings.Contains(attributes, want) || strings.Contains(attributes, "sjawhar") {
+		t.Errorf("the launch's %s = %q, want %s, GitHub's current name, and no member that names %s",
+			runtime.SpendAttributesVariable, attributes, want, renameFrom)
+	}
+}
+
 func TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
