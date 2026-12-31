@@ -13,13 +13,8 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func admissionRecheck() time.Duration {
-	return processes.LiveWindow + 5*time.Second
-}
 
 const (
 	transitionSeed   = "before"
@@ -76,18 +71,23 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 	})
 }
 
-func awaitAdmissionRecheck(t *testing.T, server *dispatchProcess) {
+func awaitAdmissionRecheck(t *testing.T, servers ...*dispatchProcess) {
 	t.Helper()
-	passes := func() int64 {
+	passes := func(server *dispatchProcess) int64 {
 		var rechecks struct{ Passes int64 }
 		getJSON(t, server, "/api/v1/artifacts/_test/schema-rechecks", &rechecks)
 		return rechecks.Passes
 	}
-	before := passes()
-	testwait.Until(t, fmt.Sprintf("the server to check its document sockets against the live fleet again, past pass %d", before), func() (int64, bool) {
-		now := passes()
-		return now, now > before
-	})
+	before := make([]int64, len(servers))
+	for i, server := range servers {
+		before[i] = passes(server)
+	}
+	for i, server := range servers {
+		testwait.Until(t, fmt.Sprintf("server %d to end a check of its document sockets against the live fleet that began after its pass %d", i+1, before[i]), func() (int64, bool) {
+			now := passes(server)
+			return now, now > before[i]+1
+		})
+	}
 }
 
 func requirePageAcrossTheDeparture(t *testing.T, builds *twoBuilds, page pageParameters, whileLive string) {
@@ -242,7 +242,7 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 
 			stop(t, departed)
 			waitForThePreviousBuildToLeaveTheFleet(t, b)
-			time.Sleep(admissionRecheck())
+			awaitAdmissionRecheck(t, staying)
 			for _, page := range pages {
 				if page.writer.page.creatable > own.page.creatable {
 					if scope := openDocumentSocket(t, staying, page.document, page.writer.page).scope; scope != readOnlyScope {

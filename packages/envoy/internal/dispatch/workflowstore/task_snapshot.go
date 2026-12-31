@@ -129,6 +129,7 @@ type taskPullID struct {
 type taskPullState struct {
 	applicabilityBranch, applicabilityRepository    string
 	carriedReceipts, joinedReceipts, landedReceipts []string
+	keptReceipts                                    []string
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time

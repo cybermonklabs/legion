@@ -191,11 +191,9 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 			return laterStepConflictAtCall(), nil
 		}
 	}
-	var needsChange issueNeedsChange
-	if read.changesBlockers {
-		if needsChange, err = mergeNeeds(before.BlockedBy, read.blockerAdds, read.blockerRemoves); err != nil {
-			return nil, err
-		}
+	needsChange, err := blockerChangeOf(ctx, q, callerProject, before, read)
+	if err != nil {
+		return nil, err
 	}
 	labels, labelsAfter, mergeRefusal, err := patchLabelsOf(call, read, before)
 	if err != nil {
@@ -280,7 +278,7 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 		blockers = needsChange.Added
 	}
 	if len(blockers) > 0 {
-		if read.parentProvided {
+		if read.parentNamed {
 			return atCall(parentWaitPathAtCall()), nil
 		}
 		if err := assertBlockersLeaveNoWaitPath(ctx, q, nil, key, blockers); err != nil {
