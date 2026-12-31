@@ -109,13 +109,9 @@ func tokenReaderOf(t *testing.T, f *testserver.SightFixture, person string, form
 	token := "an agent of " + person + " with a token of the form " + answer.ProjectScope + " on " + project
 	answer.Session, answer.Person, answer.Projects = uuid.NewString(), person, []string{project}
 	f.Rig.Broker.Says(token, answer)
-	reader := eventReader{name: token, request: func(path string) *http.Request {
+	return eventReader{name: token, request: func(path string) *http.Request {
 		return caller.Presenting(t, http.MethodGet, path, token, nil)
 	}}
-	if answer.ProjectScope == ciphertoken.ProjectScopePerson {
-		reader.marks = person
-	}
-	return reader
 }
 
 func sharedTokenReader(t *testing.T) eventReader {
@@ -165,7 +161,7 @@ func eventRows(t *testing.T, f *testserver.SightFixture, path string, reader eve
 // the visible ones, and the pages of the list count only what that member gets. The same holds for an agent of a
 // member who is on the list, whose token names only another project, whether the token was issued for that person or for one project,
 // for an agent of the outsider whose token names the hidden project itself, and for a program with the shared token. A person's own
-// mark on a hidden agent is the exception: that person gets it, and so does an agent of theirs whose token holds the person's scope.
+// mark on a hidden agent is the exception: that person gets it at their own sign-in, and no agent of theirs does.
 // Controls: that member gets every event, so does an agent of theirs with either token on the project itself, and so do the others
 // once the project is public.
 func TestTheEventLogLeavesOutTheEventsOfAHiddenProject(t *testing.T) {
