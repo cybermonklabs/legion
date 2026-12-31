@@ -1196,6 +1196,7 @@ func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.
 		{http.MethodGet, "/repos/acme/widgets/teams", nil},
 		{http.MethodDelete, "/repos/acme/widgets", nil},
 		{http.MethodPost, "/graphql", map[string]string{"query": "{ viewer { login } }"}},
+		{http.MethodPost, "/graphql", map[string]string{"query": `{ repository("widgets") { id } }`}},
 	} {
 		response, body := call(t, request.method, server.URL+request.path, appJWT, request.body, nil)
 		if response.StatusCode != http.StatusNotImplemented {
@@ -1208,14 +1209,19 @@ func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.
 		}
 	}
 	counts := countsOf(t, server.URL)
-	if counts.Unhandled != 3 {
-		t.Errorf("the fake counted %d unhandled requests; want 3", counts.Unhandled)
+	if counts.Unhandled != 4 {
+		t.Errorf("the fake counted %d unhandled requests; want 4", counts.Unhandled)
 	}
-	if total(counts) != 3 {
-		t.Errorf("the fake counted %v; want the three requests as unhandled alone", counts.Requests)
+	if total(counts) != 4 {
+		t.Errorf("the fake counted %v; want the four requests as unhandled alone", counts.Requests)
 	}
-	if !strings.Contains(log.String(), "DELETE /repos/acme/widgets") || !strings.Contains(log.String(), "Query.viewer") {
-		t.Errorf("the fake logged %q; want each unhandled request named, the query by the field it does not hold", log.String())
+	want := `githubfake: no handler for GET /repos/{}/{}/{}
+githubfake: no handler for DELETE /repos/{}/{}
+githubfake: no handler for POST /graphql: a query it cannot answer: the field Query.viewer
+githubfake: no handler for POST /graphql: a query it cannot read
+`
+	if log.String() != want {
+		t.Errorf("the fake logged %q; want each unhandled request named by its method and its path's shape, with no owner, repository or argument, and a query it reads by the field it does not hold: %q", log.String(), want)
 	}
 	for _, request := range serverRequests(t) {
 		log.Reset()
@@ -1223,8 +1229,8 @@ func TestTheFakeAnswersAPathItDoesNotKnowWith501AndCountsItUnhandled(t *testing.
 			t.Errorf("the server's %s %s (%s) is answered 501 and counted unhandled: %s", request.method, request.path, request.sites, strings.TrimSpace(log.String()))
 		}
 	}
-	if counts := countsOf(t, server.URL); counts.Unhandled != 3 {
-		t.Errorf("after the server's requests the fake counted %d unhandled requests; want the 3 it does not know", counts.Unhandled)
+	if counts := countsOf(t, server.URL); counts.Unhandled != 4 {
+		t.Errorf("after the server's requests the fake counted %d unhandled requests; want the 4 it does not know", counts.Unhandled)
 	}
 }
 

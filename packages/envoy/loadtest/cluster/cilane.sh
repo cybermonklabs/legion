@@ -341,9 +341,11 @@ ci_backfill_pod_delete() {
 
 ci_lane_backfill() {
   local name=$1 pod=$2 runner=$3 dir=$4 base=/home/envoy/ci-backfill-$1 args=() owner got="" deadline rc ended line stop="" answer made up back spacing
-  local commit image
+  local commit image said
   shift 4
   for owner in "$@"; do args+=(--steady-hour "$owner=0"); done
+  said=${args[*]}
+  [ -z "$SOURCE_DATA" ] || said="--steady-hour <owner>=0 for each of $# owners"
   commit=$(state .dispatch_commit) image=$(state .images.dispatch)
   [ "$runner" = "$pod" ] || commit=$CI_BACKFILL_COMMIT image=$CI_BACKFILL_IMAGE
   answer=$(ci_lane_fake "$name" "$pod" POST /_githubfake/ci-made) || exit 1
@@ -353,7 +355,7 @@ ci_lane_backfill() {
   up=$(jq -e --argjson c "$CI_BACKFILL_FAKE_CORE" '.core | select(. == $c)' <<<"$answer" 2>/dev/null) ||
     die "replay-mix $name: the CI lane's step stopped the run before load: PUT /_githubfake/limits {\"core\":$CI_BACKFILL_FAKE_CORE} of the GitHub fake answered '$answer', not that core limit"
   note "replay-mix $name: the CI lane: the GitHub fake stamps every head's check suites, check runs and workflow runs as made at $made, and answers a core rate limit of $up until the backfill ends"
-  note "replay-mix $name: the CI lane: envoy-dispatch ci-backfill ${args[*]} of commit $commit in $runner with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING=$CI_BACKFILL_SPACING, its reads answered by the GitHub fake: each installation's reading is 0, since only the copy's own loops spend the fake's budget, its calls go $CI_BACKFILL_SPACING apart, and the backfill still waits while the fake's remaining count is at or under 60% of its limit"
+  note "replay-mix $name: the CI lane: envoy-dispatch ci-backfill $said of commit $commit in $runner with DISPATCH_TEST_HOOKS=1 and DISPATCH_TEST_CI_BACKFILL_SPACING=$CI_BACKFILL_SPACING, its reads answered by the GitHub fake: each installation's reading is 0, since only the copy's own loops spend the fake's budget, its calls go $CI_BACKFILL_SPACING apart, and the backfill still waits while the fake's remaining count is at or under 60% of its limit"
   # shellcheck disable=SC2016 # expanded by the backfill pod's sh
   if ! copy_exec "$runner" envoy-dispatch "the pod $runner" sh -c 'b=$1; shift; rm -f "$b.rc"; ( "$@" >"$b.log" 2>&1; printf "%s %s\n" "$?" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$b.rc" ) </dev/null >/dev/null 2>&1 & echo "$!" >"$b.pid"' \
     sh "$base" env DISPATCH_TEST_HOOKS=1 "DISPATCH_TEST_CI_BACKFILL_SPACING=$CI_BACKFILL_SPACING" "$CI_LANE_DISPATCH" ci-backfill "${args[@]}" </dev/null >/dev/null; then
@@ -390,10 +392,11 @@ ci_lane_backfill() {
   kube_read exec "$runner" -c envoy-dispatch -- cat "$base.log" >"$dir/ci-backfill.log" 2>/dev/null ||
     note "replay-mix $name: the CI lane: reading the backfill's log $base.log from $runner failed"
   ((rc == 0)) ||
-    die "replay-mix $name: the CI lane's step stopped the run before load: envoy-dispatch ci-backfill exited $rc: $(tail -n 5 "$dir/ci-backfill.log" 2>/dev/null | tr '\n' ' ')"
+    die "replay-mix $name: the CI lane's step stopped the run before load: envoy-dispatch ci-backfill exited $rc: $(log_said 5 "$dir/ci-backfill.log")"
   line=$(grep '^ci-backfill: started ' "$dir/ci-backfill.log" 2>/dev/null | tail -n 1) || line=""
   [[ $line =~ ^ci-backfill:\ started\ ([^,]+),\ last\ call\ [^,]+,\ ([0-9]+)\ heads\ listed,\ ([0-9]+)\ heads\ read,.*\ ([0-9]+)\ objects\ published, ]] ||
     die "replay-mix $name: the CI lane's step stopped the run before load: envoy-dispatch ci-backfill exited 0 and its log holds no last line (ci-backfill: started ...)"
+  [ -z "$SOURCE_DATA" ] || line=$(sed -E 's/; [^;:]+: reading /; an owner: reading /g' <<<"$line")
   spacing=$(grep -m 1 "^ci-backfill: DISPATCH_TEST_CI_BACKFILL_SPACING: each installation's calls go at least [^ ]* apart" "$dir/ci-backfill.log") || spacing=""
   spacing=${spacing#*at least }
   spacing=${spacing%% apart*}

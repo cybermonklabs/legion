@@ -434,7 +434,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 			mr.targetRecordMu.Lock()
 			mr.targetRecordFailures++
 			if mr.targetRecordError == "" {
-				mr.targetRecordError = req.entry.Name + ": " + err.Error()
+				mr.targetRecordError = req.entry.Name + ": " + recordedError(err)
 			}
 			mr.targetRecordMu.Unlock()
 		}
@@ -654,7 +654,7 @@ func (in *effectsInput) readMissedEventRows(ctx context.Context, pgURL string) {
 	}
 	rows, err := readEventRows(ctx, pgURL, ids)
 	if err != nil {
-		in.MissedEventsReadError = err.Error()
+		in.MissedEventsReadError = recordedError(err)
 		return
 	}
 	for i := range listed {
@@ -877,7 +877,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 	for _, id := range targets {
 		at := st.winStart.Add(time.Duration(r.Float64() * float64(window)))
 		marker := st.marker.Add(1)
-		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": "btw"}
+		body := map[string]any{"body": markerTag(st.nonce, marker) + " a message to the session from the load test", "delivery": messageDelivery}
 		wg.Go(func() {
 			if !sleepUntil(ctx, at) {
 				return
