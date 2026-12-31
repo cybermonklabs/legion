@@ -191,9 +191,6 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if err := s.refreshSettledAnchors(ctx, tx, room, st.versioned, st.credit.versionActor()); err != nil {
 			return false, err
 		}
-		if err := oweDocumentWindows(ctx, tx, room); err != nil {
-			return false, err
-		}
 	}
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return false, err

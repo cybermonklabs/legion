@@ -18,6 +18,27 @@ import (
 
 func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 	t.Parallel()
+	settleNamed := func(t *testing.T, service *Service, document string) {
+		t.Helper()
+		if unnamed := pmdoc.BlockIDRepairCount(liveTree(t, service, document)); unnamed != 0 {
+			t.Fatalf("the edit left %d blocks without an ID for the settlement to give, so this case proves nothing", unnamed)
+		}
+		settleCurrentGeneration(t, service, document)
+	}
+	rebuildFrom := func(markdown *string) func(*testing.T, *Service, string) {
+		return func(t *testing.T, service *Service, document string) {
+			t.Helper()
+			if err := service.Evict(t.Context(), document); err != nil {
+				t.Fatal(err)
+			}
+			passWindows(t, service, document, "before the rebuild")
+			membershipExec(t, service.store, `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
+			if _, _, err := rebuildDocument(t, service, document, markdown); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	markdown := "First paragraph.\n\nLast paragraph.\n"
 	for _, test := range []struct {
 		name  string
 		store func(*testing.T, *Service, string)
@@ -48,19 +69,21 @@ func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 			}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 				t.Fatal(err)
 			}
-			settleCurrentGeneration(t, service, document)
+			settleNamed(t, service, document)
 		}},
 		{"by a browser", func(t *testing.T, service *Service, document string) {
 			t.Helper()
 			retypeLastParagraph(t, service, document, func(*pmdoc.Node) string { return "named-by-the-browser" })
-			settleCurrentGeneration(t, service, document)
+			settleNamed(t, service, document)
 		}},
+		{"by a rebuild from the saved version", rebuildFrom(nil)},
+		{"by a rebuild from the same markdown", rebuildFrom(&markdown)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database, service := blockIndexService(t)
 			holdRoomsResident(t, service)
-			document := writeIndexedDocument(t, database, service, "retyped", "First paragraph.\n\nLast paragraph.\n")
+			document := writeIndexedDocument(t, database, service, "retyped", markdown)
 			settle(t, database, document)
 			passWindows(t, service, document, "before the edit")
 
@@ -84,30 +107,55 @@ func TestTheWindowsCoverABlockOnceItsIDIsStored(t *testing.T) {
 	}
 }
 
-func TestABlockIDStoredWithoutTheRepairOfAFullDocumentReachesItsWindows(t *testing.T) {
+func TestABlockIDOfAFullDocumentReachesItsWindows(t *testing.T) {
 	t.Parallel()
 	const typed = "Typed one.\n"
-	full := newLimitedDocument(t, testItemLimit, limitedText+limitedAsk, typed, 1)
-	membershipExec(t, full.database, `update artifact_versions set markdown = $2 where artifact_id = $1`, full.id,
-		docMarkdown(loadDocument(t, NewPgVersioned(full.database), full.id).Doc))
-	membershipExec(t, full.database, `update document_block_versions set version = 1, windows_owed_at = now() where artifact_id = $1`, full.id)
-	requireTyped := func(want bool, when string) {
-		t.Helper()
-		texts := strings.Join(slices.Collect(maps.Values(windowTextsOf(t, full.database, refs.DocumentWindowKind, full.id))), "\n")
-		if !strings.Contains(texts, strings.TrimSpace(limitedText)) || strings.Contains(texts, strings.TrimSpace(typed)) != want {
-			t.Errorf("%s the windows read %q, want the kept paragraph, and the typed one %t", when, texts, want)
-		}
-	}
-	passWindows(t, full.service, full.id, "before the settlement")
-	requireTyped(false, "before the settlement")
+	for _, test := range []struct {
+		name string
+		id   func(*pmdoc.Node)
+	}{
+		{"stored by the settlement without its repair", nil},
+		{"stored by a browser", func(block *pmdoc.Node) { block.SetID("named-by-the-browser") }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			full := newLimitedDocument(t, testItemLimit, limitedText+limitedAsk, typed, 1)
+			membershipExec(t, full.database, `update artifact_versions set markdown = $2 where artifact_id = $1`, full.id,
+				docMarkdown(loadDocument(t, NewPgVersioned(full.database), full.id).Doc))
+			membershipExec(t, full.database, `update document_block_versions set version = 1, windows_owed_at = now() where artifact_id = $1`, full.id)
+			requireTyped := func(want bool, when string) {
+				t.Helper()
+				texts := strings.Join(slices.Collect(maps.Values(windowTextsOf(t, full.database, refs.DocumentWindowKind, full.id))), "\n")
+				if !strings.Contains(texts, strings.TrimSpace(limitedText)) || strings.Contains(texts, strings.TrimSpace(typed)) != want {
+					t.Errorf("%s the windows read %q, want the kept paragraph, and the typed one %t", when, texts, want)
+				}
+			}
+			passWindows(t, full.service, full.id, "before the block has an ID")
+			requireTyped(false, "before the block has an ID")
+			if test.id != nil {
+				full.updateStored(func(tree *pmdoc.Node) *pmdoc.Node {
+					test.id(tree.Children[len(tree.Children)-1])
+					return tree
+				})
+				if err := full.service.Evict(t.Context(), full.id); err != nil {
+					t.Fatal(err)
+				}
+			}
 
-	settleNow(full.service, full.id)
-	full.requireOwed(true, "after its repair was refused")
-	if !owesWindows(t, full.database, full.id) {
-		t.Fatal("the document owes no windows once the block ID is stored alone")
+			for _, when := range []string{"after its repair was refused", "after its repair was refused again"} {
+				settleNow(full.service, full.id)
+				full.requireOwed(true, when)
+				if !owesWindows(t, full.database, full.id) {
+					t.Fatalf("%s the document owes no windows", when)
+				}
+				passWindows(t, full.service, full.id, when)
+				requireTyped(true, when)
+			}
+			if version := latestVersionNumber(t, full.service, full.id); version != 1 {
+				t.Fatalf("the settlements wrote version %d, want no new version, or this case proves nothing", version)
+			}
+		})
 	}
-	passWindows(t, full.service, full.id, "after the block ID was stored alone")
-	requireTyped(true, "after the block ID was stored alone")
 }
 
 func TestAPassThatReadADocumentBeforeABlockIDWasStoredLeavesItOwed(t *testing.T) {
@@ -149,6 +197,33 @@ func TestAPassThatReadADocumentBeforeABlockIDWasStoredLeavesItOwed(t *testing.T)
 			passWindows(t, reader, document, "after the ID was stored")
 			requireEveryBlockCovered(t, reader, document, 2)
 		})
+	}
+}
+
+func TestTypingDuringAPassDoesNotHoldBackTheWindowsOfTheLatestVersion(t *testing.T) {
+	t.Parallel()
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "typed-in-during-the-pass", "First paragraph.\n\nLast paragraph.\n")
+	settle(t, database, document)
+	typeParagraph := func(connection uint64, text string) {
+		t.Helper()
+		editAsBrowserPeer(t, writer, document, connection, model.Actor{Kind: "user", ID: "alice"}, appendBlocks(t, text))
+	}
+	typeParagraph(1, "Typed before the pass.\n")
+	oweWindows(t, database, document, "the document")
+	deps := testServiceDeps(database)
+	deps.Persistence = replacedAfterFirstLoad{NewPgVersioned(database), sync.OnceFunc(func() { typeParagraph(2, "Typed during the pass.\n") })}
+	reader := newSeamService(t, deps)
+
+	passWindows(t, reader, document, "with a settlement pending and an edit after its read")
+	if pending, err := settlementPending(t.Context(), database.Pool, document); err != nil || !pending {
+		t.Fatalf("after the pass the document's settlement is pending %t (%v): this case proves nothing", pending, err)
+	}
+	if text := docMarkdown(loadDocument(t, NewPgVersioned(database), document).Doc); !strings.Contains(text, "Typed during the pass.") {
+		t.Fatalf("the stored document reads %q, without the edit during the pass: this case proves nothing", text)
+	}
+	if covered := coveredBlocks(t, database, document); len(covered) != 2 {
+		t.Errorf("the windows cover %q, want the two paragraphs of the latest version", covered)
 	}
 }
 

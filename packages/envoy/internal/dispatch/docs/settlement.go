@@ -473,9 +473,6 @@ func (st *settlement) storeStamp(ctx context.Context) (settleStep, settleOutcome
 	if err := st.ledger.storeRepair(ctx, st.tx, st.room, st.cursor, st.stamp); err != nil {
 		return settleDone, st.abandon(fmt.Errorf("store the block ids alone: %w", err))
 	}
-	if err := oweDocumentWindows(ctx, st.tx, st.room); err != nil {
-		return settleDone, st.abandon(err)
-	}
 	if st.roomRefusedUpdate() {
 		return settleDone, st.endOnRefusedUpdate()
 	}
