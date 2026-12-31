@@ -183,7 +183,7 @@ func newDispatchRoles(entries []DispatchRoleArgs, s dispatchSettings) ([]dispatc
 	return resolved, nil
 }
 
-const dispatchConnectionsPerPod = 144
+const dispatchConnectionsPerPod = 142
 
 const dispatchLeasePoolSetting = "DISPATCH_POOL_SIZE_LEASES"
 
@@ -210,7 +210,7 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 	{"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", 4, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Rooms }},
 	{"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", 8, 1, func(s *DispatchPoolSizesArgs) **int { return &s.RoomAppends }},
 	{"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.Compaction }},
-	{"lease", roles.All, true, dispatchLeasePoolSetting, 52, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
+	{"lease", roles.All, true, dispatchLeasePoolSetting, 50, 0, func(s *DispatchPoolSizesArgs) **int { return &s.Leases }},
 	{"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", 2, 2, func(s *DispatchPoolSizesArgs) **int { return &s.Outbox }},
 	{"delivery relay", roles.Set(roles.Worker), false, "", 4, 0, nil},
 	{"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", 2, 1, func(s *DispatchPoolSizesArgs) **int { return &s.TextTrees }},
@@ -227,14 +227,10 @@ var dispatchPoolTable = [...]dispatchPoolRow{
 }
 
 func leaseCallersFor(mask roles.Set) int {
-	count := 0
-	if mask.Has(roles.API) {
-		count += 3
-	}
 	if mask.Has(roles.Worker) {
-		count += 49
+		return 50
 	}
-	return count
+	return 0
 }
 
 func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
@@ -277,7 +273,11 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		if mask&row.roles == 0 {
 			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
 		}
-		if floor := row.floorFor(mask); *size < floor {
+		floor := row.floorFor(mask)
+		if row.setting == dispatchLeasePoolSetting && floor == 0 && *size > 0 {
+			return refuse("pool %s (%s) has no caller for roles %s", row.name, row.setting, mask)
+		}
+		if *size < floor {
 			if share := row.indexBuildsShare(mask); share != 0 {
 				return refuse("pool %s (%s) size %d is below its floor of %d: an entry whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", row.name, row.setting, *size, floor, share, floor)
 			}

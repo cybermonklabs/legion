@@ -1977,6 +1977,7 @@ func TestABrokerTokenIsHeldToItsAnswersDeadlineAcrossTheSessionsTie(t *testing.T
 	t.Parallel()
 	for _, path := range []string{"default", "shadowed"} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
 			for _, row := range []struct {
 				name    string
 				socket  bool
