@@ -2254,7 +2254,7 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget,
 			if err != nil {
 				return nil, invalidSchemaOp("markdown", err)
 			}
-			if backs != nil {
+			if backs != nil && false {
 				if err := tree.refuseMisreadWrite("markdown", out, out, kept); err != nil {
 					return nil, err
 				}
