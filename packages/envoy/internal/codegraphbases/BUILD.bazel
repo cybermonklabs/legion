@@ -60,10 +60,17 @@ go_library(
 )
 
 _PREPARE_TESTS = "^TestPrepare"
+
 _RETIREMENT_TESTS = "^Test(Retir|R[0-9])"
+
 _RETIREMENT_MATRIX = anchored(["TestRetirementIdentityMatrix"])
+
 _RETIREMENT_ROUTES = "^TestRetirement(Route|Verdict)"
-_TEST_TOOLS = ["git", "jj"]
+
+_TEST_TOOLS = [
+    "git",
+    "jj",
+]
 
 go_test(
     name = "codegraphbases_test",
@@ -135,7 +142,10 @@ go_test(
 go_test_part(
     name = "codegraphbases_prepare_test",
     of = "codegraphbases_test",
-    args = ["-test.run", _PREPARE_TESTS],
+    args = [
+        "-test.run",
+        _PREPARE_TESTS,
+    ],
     deadline = 60,
     shared = True,
     tools = _TEST_TOOLS,
@@ -160,7 +170,10 @@ go_test_part(
 go_test_part(
     name = "codegraphbases_retirement_routes_test",
     of = "codegraphbases_test",
-    args = ["-test.run", _RETIREMENT_ROUTES],
+    args = [
+        "-test.run",
+        _RETIREMENT_ROUTES,
+    ],
     deadline = 60,
     shared = True,
     tools = _TEST_TOOLS,
@@ -170,7 +183,10 @@ go_test_part(
 go_test_part(
     name = "codegraphbases_retirement_matrix_test",
     of = "codegraphbases_test",
-    args = ["-test.run", _RETIREMENT_MATRIX],
+    args = [
+        "-test.run",
+        _RETIREMENT_MATRIX,
+    ],
     deadline = 60,
     shared = True,
     tools = _TEST_TOOLS,
