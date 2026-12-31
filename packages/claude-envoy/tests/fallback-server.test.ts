@@ -2429,6 +2429,82 @@ describe("relay delivery", () => {
     server.shutdown()
   })
 
+  test("one key of a program on two topics is two messages, and its repeat on one topic is none", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    const session = "test-program-key"
+    const relay = mockRelay(session)
+    cleanups.push(() => relay.close())
+
+    const server = createFallbackServer({
+      socketPath: launcher.socketPath,
+      warn: () => {},
+      relay: { connection: relay.connection, sessionId: session },
+    })
+    cleanups.push(() => server.shutdown())
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({ state: "open", conversation: "conv-program", cwd: "/work" })
+    await server.reader.waitForOpen()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const deliver = (seq: number, topic: string) => {
+      const headers = new Map<string, string>([
+        [RelayHeader.subject, topic],
+        [RelayHeader.streamSeq, String(seq)],
+        [RelayHeader.streamID, "stream-1"],
+        [RelayHeader.delivered, "1"],
+        [RelayHeader.storedAt, new Date().toISOString()],
+      ])
+      const envelope = {
+        source: "program",
+        dedupe_key: "nightly-42",
+        origin_subject: topic,
+        payload_summary: `on ${topic}`,
+        payload: `on ${topic}`,
+      }
+      relay.subs
+        .find((sub) => sub.subject === deliverSubject(session))
+        ?.push({
+          subject: deliverSubject(session),
+          data: new TextEncoder().encode(JSON.stringify(envelope)),
+          headers: { get: (name: string) => headers.get(name) ?? null },
+          reply: `_INBOX.program.${seq}`,
+        })
+    }
+    const answered = (seq: number) =>
+      waitUntil(`message ${seq} answered`, () =>
+        relay.published.some((p) => p.subject === `_INBOX.program.${seq}` && p.body === "done"),
+      )
+    const topics = ["notifications.team.program.build", "notifications.team.program.deploy"]
+    for (const [i, topic] of topics.entries()) {
+      deliver(i + 1, topic)
+      const turn = await Promise.race([
+        launcher.nextRequest("turn"),
+        answered(i + 1).then(() => undefined),
+      ])
+      if (turn === undefined) throw new Error(`the message on ${topic} counted as a repeat`)
+      expect(JSON.stringify(turn)).toContain(`on ${topic}`)
+      launcher.answer(turn.id, { state: "started", turn: `turn-${i}`, proof: "turn" })
+      await answered(i + 1)
+      launcher.sendConversationUpdate({
+        state: "open",
+        conversation: "conv-program",
+        cwd: "/work",
+        ended: { turn: `turn-${i}`, reason: "completed" },
+      })
+    }
+
+    deliver(3, topics[0] as string)
+    await answered(3)
+    expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(topics.length)
+
+    server.shutdown()
+  })
+
   test("heldMessages cleared: a stopped message removed from heldMessages when later confirmed", async () => {
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)
