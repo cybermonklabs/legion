@@ -413,7 +413,9 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     answering.reply([text("Task observed.")]);
     const result = await sender.nextTurn("sender's confirmed task receipt");
     const tool = toolResultsIn(result.request).at(-1);
-    expect(tool?.is_error).toBe(control === "lost-ack");
+    expect(tool?.is_error, `the sender's task result ${JSON.stringify(tool?.text)}; the recipient's task calls ${JSON.stringify(
+      recipient.requests.filter((request) => request.path.startsWith(TASK_SEND_PATH)).map((request) => request.path)
+    )}; claims answered ${recipient.taskClaimReplies.length}`).toBe(control === "lost-ack");
     const submission = sender.requests.find((request) => request.path === TASK_SEND_PATH && request.body.message === work);
     if (submission === undefined) throw new Error("the enrolled agent never called the exact task route");
     expect(submission.body).toMatchObject({ source_session: sender.sid, target_session: recipient.sid, message: work, delivery: "task" });
