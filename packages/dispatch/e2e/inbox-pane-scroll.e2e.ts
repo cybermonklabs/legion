@@ -225,7 +225,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     await expect.poll(reads).toBeGreaterThan(beforeFocus);
     expect((await restingColumn(page)).block).toBe(standing);
 
-    await text.refuse();
+    await text.fail();
     const beforeFailing = events();
     await editArtifact(
       seed.artifactId,
@@ -233,7 +233,10 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       session
     );
     await expect.poll(events).toBeGreaterThan(beforeFailing);
-    await expect.poll(text.refused).toBe(true);
+    const line = pane
+      .getByRole("alert")
+      .filter({ hasText: "Could not refresh this document. Showing what was last loaded." });
+    await expect(line).toHaveCount(1);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
     await expect(pane.locator("[data-inbox-pane-fallback]")).toHaveCount(0);
     expect((await restingColumn(page)).block).toBe(standing);
@@ -247,6 +250,7 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
       },
       session
     );
+    await expect(line).toHaveCount(0);
     await expect(pane.getByText(DOCUMENT_FOOT)).toHaveCount(1);
     await expect(pane.locator("[data-block-id]", { hasText: RECOVERY_NOTE })).toHaveCount(1);
 

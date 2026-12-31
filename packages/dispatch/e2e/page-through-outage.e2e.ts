@@ -284,7 +284,7 @@ test("a project's finished issues and an issue's history stay drawn while the re
   await line.getByRole("button", { exact: true, name: "Retry" }).click();
   await expect(line).toHaveCount(0);
 
-  await page.goto(`/issues/${issue.key}`);
+  await page.goto(`/issues/${issue.key}/activity`);
   const moved = page.getByTestId("issue-history").locator("[data-history-entry]");
   await expect(moved.first()).toBeVisible();
   const drawn = await moved.count();

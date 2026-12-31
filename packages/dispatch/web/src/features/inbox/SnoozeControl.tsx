@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, type Ref, useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronDownIcon,
@@ -12,6 +12,7 @@ import { Timestamp, timeTitle } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
 import { badgeSelectBadge, badgeSelectTrigger, badgeSelectWrapper } from "../issue/badge-select";
@@ -29,6 +30,7 @@ const PRESET_IDS: readonly string[] = SNOOZE_PRESETS.map((preset) => preset.id);
 const ROW_SNOOZE_ATTRIBUTE = "data-inbox-snooze";
 const ROW_SNOOZE_MARKS: ListMarks = { trigger: { [ROW_SNOOZE_ATTRIBUTE]: "" } };
 export const ROW_SNOOZE_SELECTOR = `[${ROW_SNOOZE_ATTRIBUTE}]`;
+const CONTROL_SELECTOR = `${ROW_SNOOZE_SELECTOR}, [data-inbox-unsnooze]`;
 
 function SnoozedUntil({ until }: { until: string }): ReactNode {
   return (
@@ -52,6 +54,7 @@ export function SnoozePick({
   marks,
   onPick,
   onTriggerFocus,
+  ref,
 }: {
   badge: string;
   held: boolean;
@@ -60,6 +63,7 @@ export function SnoozePick({
   marks: ListMarks;
   onPick: (until: string) => void;
   onTriggerFocus?: (from: Element | null) => void;
+  ref?: Ref<HTMLSpanElement>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const tooltips = useTooltips();
@@ -70,6 +74,7 @@ export function SnoozePick({
           ? "inline-flex min-w-0"
           : `${badgeSelectWrapper} xl:any-pointer-coarse:min-h-11`
       }
+      ref={ref}
       title={look === "design" && tooltips ? label : undefined}
     >
       <MultiSelect
@@ -141,7 +146,17 @@ export function SnoozeControl({
   const refusalHost = useContext(RefusalHost);
   const pickHeld = useHeldThroughAnswer(snoozing);
   const unsnoozeHeld = useHeldThroughAnswer(write.pendingUntil === null);
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const pressed = useRef(false);
+  const controlLeft = useFocusHandOff(
+    () => statusRef.current?.parentElement?.querySelector<HTMLElement>(CONTROL_SELECTOR),
+    pressed
+  );
   if (left) return null;
+  const submit = (until: string | null) => {
+    pressed.current = true;
+    write.submit(until);
+  };
   const inHostRow = look === "design" && refusalHost !== null;
   const failureClass = inHostRow
     ? undefined
@@ -169,7 +184,7 @@ export function SnoozeControl({
   const going = write.pendingUntil === null ? "Un-snoozing" : snoozing ? "Snoozing" : undefined;
   const pendingLabel = going === undefined ? undefined : `${going}…`;
   const status = (
-    <span className="sr-only" role="status">
+    <span className="sr-only" ref={statusRef} role="status">
       {going === undefined ? null : `${going} ${label}…`}
     </span>
   );
@@ -211,7 +226,8 @@ export function SnoozeControl({
               : `${secondaryButtonCompact} xl:any-pointer-coarse:min-h-11`
           }
           data-inbox-unsnooze=""
-          {...heldPress(held, () => write.submit(null))}
+          {...heldPress(held, () => submit(null))}
+          ref={controlLeft}
           title={look === "design" && tooltips ? `Un-snooze ${label}${snoozedWords}` : undefined}
           type="button"
         >
@@ -243,7 +259,8 @@ export function SnoozeControl({
         label={`Snooze ${label}`}
         look={look}
         marks={ROW_SNOOZE_MARKS}
-        onPick={(until) => write.submit(until)}
+        onPick={submit}
+        ref={controlLeft}
       />
       {failure}
     </>
