@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -96,7 +97,7 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 		slog.Warn("dispatch: read an ask to rewrite", "ask", run.AskID, "error", err)
 		return
 	}
-	subject.Reader = run.By.ID
+	subject.Reader, subject.Viewer = run.By.ID, run.Viewer
 	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
@@ -307,7 +308,7 @@ type rewriteNotTaken string
 func (reason rewriteNotTaken) Error() string { return string(reason) }
 
 func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask model.Ask, state string) error {
+	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask asks.Ask, state string) error {
 		switch {
 		case state != model.RewriteRewriting:
 			return rewriteNotTaken("")
@@ -321,7 +322,7 @@ func (s *server) applyAskRewrite(ctx context.Context, run askRewriteRun, read, r
 }
 
 func (s *server) applyAskRewriteRefine(ctx context.Context, run askRewriteRun, applied askRewriteWrite, refined reviewer.Text, record model.AskRewriteEdit) (askRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, refined, record, func(ask model.Ask, state string) error {
+	return s.writeRunRewrite(ctx, run, refined, record, func(ask asks.Ask, state string) error {
 		if reason := refineNotTaken(applied, ask, state); reason != "" {
 			return rewriteNotTaken(reason)
 		}
@@ -329,7 +330,7 @@ func (s *server) applyAskRewriteRefine(ctx context.Context, run askRewriteRun, a
 	}, run.Rewriting.QueueRefined)
 }
 
-func refineNotTaken(applied askRewriteWrite, ask model.Ask, state string) string {
+func refineNotTaken(applied askRewriteWrite, ask asks.Ask, state string) string {
 	switch {
 	case state != model.RewriteRewritten:
 		return "another run holds the ask's rewrite"
@@ -354,7 +355,7 @@ func (s *server) refineTakes(ctx context.Context, run askRewriteRun, applied ask
 }
 
 func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
-	judge func(ask model.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (askRewriteWrite, string, error) {
+	judge func(ask asks.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (askRewriteWrite, string, error) {
 	rewritten, at, err := s.AskUses().RewordInRun(ctx, asking.RunEdit{
 		Run: run.Rewriting, Edit: rewriteEdit(rewrite, record), Judge: judge, Record: keep,
 	}, core.ReviewerActor)
@@ -381,7 +382,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	}, "", nil
 }
 
-func sameAskWording(ask model.Ask, read reviewer.Text) bool {
+func sameAskWording(ask asks.Ask, read reviewer.Text) bool {
 	if ask.Question != read.Body || ask.Multiple != read.Multiple || len(ask.Options) != len(read.Options) {
 		return false
 	}
@@ -416,7 +417,7 @@ func (s *server) handlerRefusalOf(r *http.Request, err error) handlerRefusal {
 	s.WriteHandlerError(answer, r, err)
 	var body core.ErrorBody
 	if decodeErr := json.Unmarshal(answer.Body.Bytes(), &body); decodeErr != nil {
-		code, _ := core.RefusalPair(r, apicode.InternalError)
+		code, _, _ := apirefusal.VersionPair(core.RequestRefusalForm(r), apicode.InternalError)
 		return handlerRefusal{status: http.StatusInternalServerError, code: code, message: err.Error()}
 	}
 	return handlerRefusal{status: answer.Status, code: body.Code, message: body.Error}

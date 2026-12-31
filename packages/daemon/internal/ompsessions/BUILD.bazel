@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "evidence.go",
         "keeper.go",
+        "keeper_sources.go",
         "leftsettings.go",
         "ompsessions.go",
         "open.go",
@@ -31,6 +32,7 @@ go_test(
         "bound_test.go",
         "child_linux_test.go",
         "child_other_test.go",
+        "keeper_sources_test.go",
         "keeper_test.go",
         "keys_test.go",
         "left_test.go",

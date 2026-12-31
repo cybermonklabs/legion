@@ -37,9 +37,7 @@ func (h *Horizon) observationBoundary() uint64 {
 	h.mu.Lock()
 	after := h.started
 	h.mu.Unlock()
-	if h.afterObservationBoundary != nil {
-		h.afterObservationBoundary()
-	}
+	h.afterObservationBoundaryForTest()
 	return after
 }
 
@@ -76,6 +74,8 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 				if !h.safeAt.IsZero() {
 					passLag = append(passLag, "lag_ids", h.newest-h.safe, "safe_horizon", h.safe)
 				}
+				longest := h.takeLongestLocked()
+				passLag = append(passLag, "acquire_max_ms", longest.acquire.Milliseconds(), "observe_max_ms", longest.observe.Milliseconds(), "persist_max_ms", longest.persist.Milliseconds())
 			}
 			h.started++
 			flight = &horizonFlight{
@@ -88,9 +88,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 		h.mu.Unlock()
 		end := flight.done
 		if joined {
-			if h.afterObservationParked != nil {
-				h.afterObservationParked()
-			}
+			h.afterObservationParkedForTest()
 		} else {
 			go h.run(ctx, flight)
 			if passedOver > 0 {
@@ -100,9 +98,7 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 			if passLag != nil {
 				h.log().Info(LagMeasurement, passLag...)
 			}
-			if h.afterObservationStarted != nil {
-				h.afterObservationStarted()
-			}
+			h.afterObservationStartedForTest()
 			end = flight.finished
 		}
 		select {
@@ -146,9 +142,7 @@ func (h *Horizon) ownRunsEnded(ctx context.Context, own *ownRuns) error {
 			continue
 		default:
 		}
-		if h.beforeOwnRunAwaited != nil {
-			h.beforeOwnRunAwaited()
-		}
+		h.beforeOwnRunAwaitedForTest()
 		select {
 		case <-flight.finished:
 		case <-ctx.Done():

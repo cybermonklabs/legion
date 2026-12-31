@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func authorizeKeyedBeforeRun(authorize func(http.ResponseWriter, *http.Request) bool, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, present, _ := core.RequestKeyHeader(r); present && !authorize(w, r) {
+			return
+		}
+		handler(w, r)
+	}
+}
+
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		named := r.Header.Values(contracts.GoingRunHeader)

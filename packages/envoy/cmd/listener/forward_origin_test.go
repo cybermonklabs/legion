@@ -170,23 +170,44 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 			originsOf(t, rig.harness.client, bus.KeptRoleSubject(role), answer.EventID), contracts.RoleTopicPrefix+role)
 	})
 
-	t.Run("the send route's role keep", func(t *testing.T) {
-		t.Parallel()
-		rig := newCrashRig(t)
-		useDispatchPrincipal(rig.deps, originPrincipal)
-		const role, holder, target = "origin-send", "ses_origin_send_holder", "ses_origin_send_target"
-		rig.gone(holder)
-		rig.claim(rig.away, holder, role)
-		request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
-			"target_session": target, "source": "dispatch", "message": "a send marked with a role its target does not hold",
-			"idempotency_key": uuid.NewString(), "role": role,
-		}, nil))
-		request = request.WithContext(withVerifiedPrincipal(request.Context(), originPrincipal))
-		answer := postWithCallersOrigin(t, rig.mux, request, http.StatusAccepted)
-		stored := contracts.LegacyAgentSubject(target)
-		requireOrigin(t, "the send route's kept copy", originsOf(t, rig.harness.client, bus.KeptRoleSubject(role), answer.EventID), stored)
-		requireOrigin(t, "the drain's forward of it to "+holder, originsOf(t, rig.harness.client, contracts.LegacyAgentSubject(holder), answer.EventID), stored)
-	})
+	for _, send := range []struct {
+		name, project string
+		stopped       bool
+	}{
+		{name: "the send route's role keep"},
+		{name: "the send route's role keep of a send on Dispatch's form", project: formProject},
+		{name: "the send route's role keep, for a holder that stopped, of a send on Dispatch's form", project: formProject, stopped: true},
+	} {
+		t.Run(send.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCrashRig(t)
+			useDispatchPrincipal(rig.deps, originPrincipal)
+			const role, holder = "origin-send", "ses_origin_send_holder"
+			target, lane, fields := "ses_origin_send_target", bus.KeptRoleSubject(role), map[string]any{}
+			rig.gone(holder)
+			rig.claim(rig.away, holder, role)
+			if send.stopped {
+				target, lane, fields["keep_for"] = holder, bus.KeptRoleForSubject(time.Hour, role), "1h"
+				if err := rig.deps.sessions.Delete(rig.ctx, holder); err != nil {
+					t.Fatalf("stop %s: %v", holder, err)
+				}
+			}
+			stored := contracts.LegacyAgentSubject(target)
+			if send.project != "" {
+				fields["project"], stored = send.project, formSubject(t, send.project, target)
+			}
+			request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
+				"target_session": target, "source": "dispatch", "message": "a send that the role's holder does not take now",
+				"idempotency_key": uuid.NewString(), "role": role,
+			}, fields))
+			request = request.WithContext(withVerifiedPrincipal(request.Context(), originPrincipal))
+			answer := postWithCallersOrigin(t, rig.mux, request, http.StatusAccepted)
+			requireOrigin(t, "the send route's kept copy", originsOf(t, rig.harness.client, lane, answer.EventID), stored)
+			if !send.stopped {
+				requireOrigin(t, "the drain's forward of it to "+holder, originsOf(t, rig.harness.client, contracts.LegacyAgentSubject(holder), answer.EventID), stored)
+			}
+		})
+	}
 
 	t.Run("the forward retry", func(t *testing.T) {
 		t.Parallel()
@@ -298,7 +319,7 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 		}
 		sessionGrant.Publish = append(sessionGrant.Publish, contracts.RoleTopicPrefix+originProject+".*", contracts.AgentTopicPrefix+originProject+".*")
 		server := testnats.StartGranted(t,
-			testnats.GrantedUser{Public: listenerPublic, Grant: grantOf(natsgrant.Listener(machine))},
+			testnats.GrantedUser{Public: listenerPublic, Grant: grantOf(natsgrant.Listener(machine, storeWords))},
 			testnats.GrantedUser{Public: sessionPublic, Grant: grantOf(sessionGrant)},
 		)
 		bustest.ProvisionURL(t, server.AdminURL, 1)

@@ -4,13 +4,18 @@ package access_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -18,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
@@ -136,6 +142,98 @@ func TestAnAfterReadAnswersWhatAPersonWroteSinceTheCursor(t *testing.T) {
 	quiet := f.ChangesAfter(t, apitest.AnswersSession, edits.Cursor)
 	if len(quiet.Changed) != 0 || len(quiet.Removed) != 0 {
 		t.Fatalf("a read with nothing new answers %+v, want nothing", quiet)
+	}
+}
+
+func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Now())
+	f := newAnswersFixtureOn(t, fake)
+	commentOn := func(issue string) model.SessionAnswerRef {
+		f.Issue = issue
+		f.Route(t, "session:"+apitest.AnswersSession)
+		return model.SessionAnswerRef{Kind: "comment", ID: f.Comment(t, map[string]any{"body": "The queue needs an index."}, "alice")}
+	}
+	first := f.Issue
+	second := apitest.CreateInteractionIssue(t, f.Handler, "TWO", "The other issue", "The issue's spec.").Key
+	late, early := commentOn(first), commentOn(second)
+	if _, err := f.Database.Pool.Exec(t.Context(), `
+		update comments set created_at = case when id::text = $1 then $3::timestamptz - interval '1 minute' else $3::timestamptz end
+		where id::text in ($1, $2)
+	`, late.ID, early.ID, fake.Now().Add(-time.Minute)); err != nil {
+		t.Fatalf("give the comments distinct creation times: %v", err)
+	}
+	f.PublishOutbox(t)
+	cursor := f.List(t, apitest.AnswersSession, "").Cursor
+
+	ctx := t.Context()
+	edited := func(tx pgx.Tx, issue string, comment model.SessionAnswerRef) int64 {
+		t.Helper()
+		event, err := f.Deps.Events.Append(ctx, tx, model.Event{
+			IssueKey: new(issue), Type: "comment.edited", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: comment.ID, IssueKey: new(issue), Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+			}},
+		})
+		if err != nil {
+			t.Fatalf("append the edit of comment %s: %v", comment.ID, err)
+		}
+		return event.ID
+	}
+	open, err := f.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the lower id's transaction: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = open.Rollback(context.Background()) })
+	low := edited(open, first, late)
+	committed, err := f.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the higher id's transaction: %v", err)
+	}
+	defer func() { _ = committed.Rollback(context.Background()) }()
+	high := edited(committed, second, early)
+	if err := committed.Commit(ctx); err != nil {
+		t.Fatalf("commit the higher id: %v", err)
+	}
+	if high <= low {
+		t.Fatalf("event ids %d (open) and %d (committed) are not out of commit order, so this test proves nothing", low, high)
+	}
+
+	full := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.CutHorizonRead(t, fake, f.Handler,
+		"/api/v1/agents/"+apitest.AnswersSession+"/answers", fmt.Sprintf("the full read while event %d is open", low)))
+
+	changed := func(read displaymodel.SessionAnswersChanges) []model.SessionAnswerRef {
+		t.Helper()
+		if len(read.Removed) != 0 {
+			t.Fatalf("the after read removed %+v, want nothing removed", read.Removed)
+		}
+		var refs []model.SessionAnswerRef
+		for _, item := range read.Changed {
+			refs = append(refs, model.SessionAnswerRef{Kind: item.Kind, ID: item.ID})
+		}
+		return refs
+	}
+	held := apitest.DecodeBody[displaymodel.SessionAnswersChanges](t, apitest.CutHorizonRead(t, fake, f.Handler,
+		"/api/v1/agents/"+apitest.AnswersSession+"/answers?after="+url.QueryEscape(cursor), fmt.Sprintf("the after read while event %d is open", low)))
+	if got := changed(held); len(got) != 0 {
+		t.Fatalf("the after read while event %d is open answered %+v, want nothing, including the comment of committed event %d", low, got, high)
+	}
+	if err := open.Commit(ctx); err != nil {
+		t.Fatalf("commit the lower id: %v", err)
+	}
+	next := f.ChangesAfter(t, apitest.AnswersSession, held.Cursor)
+	if got, want := changed(next), []model.SessionAnswerRef{early, late}; !slices.Equal(got, want) {
+		t.Fatalf("the after read once event %d has committed answered %+v, want %+v in newest-first list order", low, got, want)
+	}
+	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, next.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the next cursor answered %+v again, want nothing", got)
+	}
+	fromFull := f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)
+	if got, want := changed(fromFull), []model.SessionAnswerRef{early, late}; !slices.Equal(got, want) {
+		t.Fatalf("the after read from a full-read cursor taken while event %d was open answered %+v, want %+v in newest-first list order", low, got, want)
+	}
+	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, fromFull.Cursor)); len(got) != 0 {
+		t.Fatalf("the after read from the full read's next cursor answered %+v again, want nothing", got)
 	}
 }
 
@@ -288,7 +386,7 @@ func itemOf(t *testing.T, items []displaymodel.SessionAnswerWithTrees, kind, id 
 
 // B reads by the issue's route the answer to A's ask, as answered_an_ask, and a person's reply in
 // the ask's thread, as commented_on_an_issue. B then comments in the thread, which makes B a
-// follower of the ask (asks.PlanFollowAuthor) and writes no ask.follower_added: the full read then
+// follower of the ask (asks.FollowAuthor) and writes no ask.follower_added: the full read then
 // renders the answer as answered_your_ask and the reply as replied_on_your_ask (the control), and
 // the read after the earlier cursor must name both so, through B's comment's ask and its thread.
 func TestAnAfterReadCarriesTheAskACommentInItsThreadMadeTheSessionsOwn(t *testing.T) {

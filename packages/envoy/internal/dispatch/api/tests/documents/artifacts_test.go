@@ -216,6 +216,45 @@ func TestUploadArtifactJSONReturnsCanonicalMarkdown(t *testing.T) {
 	}
 }
 
+func TestUploadArtifactJSONKeepsALinkedImagesLink(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateArtifactIssue(t, handler)
+	for _, test := range []struct{ name, content, stored string }{
+		{"linked-image.md", "[![x](i.png)](https://u.com \"t\")\n", "[![x](i.png)](https://u.com \"t\")\n"},
+		{"linked-text-and-image.md", "[a ![x](i.png) b](https://u.com)\n", "[a ](https://u.com)![x](i.png)[ b](https://u.com)\n"},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+			"name": test.name, "content": test.content,
+		}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload %s: status=%d body=%s, want 201", test.name, response.Code, response.Body.String())
+		}
+		upload := apitest.DecodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+		}](t, response)
+		text := apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+upload.Artifact.ID+"/text", true)
+		if text.Code != http.StatusOK {
+			t.Fatalf("read %s: status=%d body=%s", test.name, text.Code, text.Body.String())
+		}
+		if got := apitest.DecodeBody[struct {
+			Markdown string `json:"markdown"`
+		}](t, text).Markdown; got != test.stored {
+			t.Errorf("%s: stored Markdown = %q, want %q", test.name, got, test.stored)
+		}
+		if test.name != "linked-image.md" {
+			continue
+		}
+		tree, ok := apitest.ValueAt(t, text, "markdown_tree")
+		if !ok {
+			t.Fatalf("GET /text with Dispatch-Trees: 1 carries no markdown_tree: %s", text.Body.String())
+		}
+		if !strings.Contains(string(tree), `"link":"https://u.com"`) || !strings.Contains(string(tree), `"linkTitle":"t"`) {
+			t.Errorf("markdown_tree %s draws no image with link https://u.com and linkTitle t", tree)
+		}
+	}
+}
+
 func TestUploadRejectsMarkdownOutsideProofSchema(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -1190,7 +1229,8 @@ func (b *lapsingKeyBody) Read(p []byte) (int, error) {
 
 func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
+	memory := filestest.NewMemory()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	const key = "lapsing-upload"
 	if landed := sendUpload(t, handler, issue.Key, key, []byte("landed")); landed.Code != http.StatusCreated {
@@ -1210,9 +1250,13 @@ func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *t
 	request.Header.Set("Content-Type", bodyType)
 	request.Header.Set("X-Dispatch-User", "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	stored := memory.Len()
 	response := testserver.AnsweredWhileHeld(t, deps, unborn, request, "an upload to "+unborn+" whose key lapsed before its claim")
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("the upload to %s: status=%d body=%s, want 404", unborn, response.Code, response.Body.String())
+	}
+	if left := memory.Len() - stored; left != 0 {
+		t.Errorf("the refused upload to %s left %d stored files, want none", unborn, left)
 	}
 }
 
