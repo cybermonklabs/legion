@@ -302,7 +302,7 @@ func (c *Branches) branchOf(
 					now = now.Add(-BranchCommitStaleAfter)
 				}
 				if err := recordProjectRepositoryIDs(ctx, write.Pool, repoFull, answer.ID); err != nil {
-					slog.Warn("dispatch: save a repository's GitHub id", "repo", repoFull, "error", err)
+					slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 				}
 			}
 		case !cannotSeeRepository(err):
