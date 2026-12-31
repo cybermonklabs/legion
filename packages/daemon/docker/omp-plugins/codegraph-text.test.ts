@@ -1515,8 +1515,7 @@ for (const { label, warning, ...terminal } of terminalModes)
       await probe(dir, [[{ action: "status" }, path, "SQLITE_CORRUPT", INCOMPLETE_INDEX]]);
     }, 35_000);
     test("18 linked Git worktree without its own index", async () => {
-      const dir = fresh("git-main");
-      writeSources(dir);
+      const dir = copy("git-main");
       git(dir, "init", "-q");
       git(dir, "add", "src");
       git(
@@ -1531,7 +1530,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         "-qm",
         "Fixture"
       );
-      init(dir);
+      expect(existsSync(indexDir(dir))).toBe(true);
       const linked = join(dir, "linked");
       git(dir, "worktree", "add", "--detach", linked);
       expect(existsSync(indexDir(linked))).toBe(false);
@@ -1542,7 +1541,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         [{ action: "explore", query: "fixtureTarget" }, refusal, NO_INDEX],
         [{ action: "node", file: "src/a.ts" }, refusal, NO_INDEX],
       ]);
-    }, 35_000);
+    });
     test("19 watching disabled for fresh non-Git project", async () => {
       const dir = fresh("no-watch");
       writeSources(dir);
