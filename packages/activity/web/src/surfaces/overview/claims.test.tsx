@@ -751,6 +751,38 @@ test("a ready cohort with no pull credits renders known session and finished cou
   expect(container.querySelector("#not-merged [data-empty]")).toBeNull();
 });
 
+// Fails if the Done figure joins its two counts with a comma while one of them is unknown: the
+// comma then starts the other count on the line after the unknown one's reason.
+test("the Done figure puts a comma only between two shown counts", () => {
+  const figure = (page: Page) =>
+    kpi(show(page), "Done since the checkpoint").querySelector("strong") ?? expect.unreachable();
+  const unknown = figure(pages.empty);
+  expect(unknown.textContent).toMatch(/^Unknown.*every pull request credit.*0 issues done$/i);
+  expect(unknown.textContent).not.toMatch(/,\s*0 issues done/);
+  expect(unknown.querySelectorAll("[data-figure-break]")).toHaveLength(1);
+  const known = figure(pages.keptMerge);
+  expect(known.textContent).toMatch(/^1 pull requests merged, \d+ issues done$/);
+  expect(known.querySelectorAll("[data-figure-break]")).toHaveLength(0);
+});
+
+// Fails if the experiment line joins an unknown session count to the sentence after it, which then
+// reads "Unknown Experiments have no issue records."
+test("the experiment line starts its sentence on a new line after an unknown session count", () => {
+  const line = (page: Page) =>
+    show(page).querySelector(".overview-intro p") ?? expect.unreachable();
+  const { overview } = pages.experiments;
+  const sessions = { ...overview.claims.sessions, state: "unknown" as const, detail: null };
+  const unknown = line({
+    ...pages.experiments,
+    overview: { ...overview, claims: { ...overview.claims, sessions } },
+  });
+  expect(unknown.textContent).toBe("UnknownExperiments have no issue records.");
+  expect(unknown.querySelectorAll("[data-figure-break]")).toHaveLength(1);
+  const known = line(pages.experiments);
+  expect(known.textContent).toMatch(/sessions in the selected experiments, .+\. Experiments have/);
+  expect(known.querySelectorAll("[data-figure-break]")).toHaveLength(0);
+});
+
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {
   const container = show(pages.hostBeforeWindow);
   const lagging = container.querySelector("[data-lagging-hosts]");

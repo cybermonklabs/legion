@@ -10,7 +10,7 @@ import {
   ProductionFigure,
   RecordsCard,
 } from "./checkin";
-import { Claimed, formatCount, Gaps, Period, Timestamp } from "./layout";
+import { Claimed, claimShown, formatCount, Gaps, Period, Timestamp } from "./layout";
 import { formatUtc, pageGaps } from "./present";
 import { OpenWorkFigure, ShouldMoveFigure, WorkCards } from "./work";
 
@@ -99,7 +99,12 @@ export function OverviewPage({
                       <Period from={receipt.window.from} to={receipt.window.to} />.
                     </>
                   )}
-                </Claimed>{" "}
+                </Claimed>
+                {claimShown(claims.sessions, activity.linkedSessions) ? (
+                  " "
+                ) : (
+                  <span className="overview-line-break" data-figure-break="" />
+                )}
                 Experiments have no issue records.
               </>
             ) : (

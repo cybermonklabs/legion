@@ -18,6 +18,7 @@ import {
   Card,
   CheckpointControl,
   Claimed,
+  claimShown,
   formatCount,
   Kpi,
   NoRows,
@@ -364,6 +365,13 @@ export function DoneFigure({
   const known =
     claims !== undefined &&
     (claims.merged.state !== "unknown" || claims.finished.state !== "unknown");
+  // The comma joins two shown counts. Beside an "Unknown" and its reason it would start the
+  // other count, so then each count takes its own line.
+  const joined =
+    checkin !== undefined &&
+    claims !== undefined &&
+    claimShown(claims.merged, checkin.pullCounts) &&
+    claimShown(claims.finished, checkin.counts);
   return (
     <Kpi
       label="Done since the checkpoint"
@@ -374,7 +382,7 @@ export function DoneFigure({
             <Claimed figure="merged" claim={claims.merged} value={checkin.pullCounts}>
               {({ merged }) => `${formatCount(merged)} pull requests merged`}
             </Claimed>
-            ,{" "}
+            {joined ? ", " : <span className="overview-line-break" data-figure-break="" />}
             <Claimed figure="finished" claim={claims.finished} value={checkin.counts}>
               {({ finished }) => `${formatCount(finished)} issues done`}
             </Claimed>

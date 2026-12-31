@@ -31,6 +31,10 @@
   font-weight: 400;
   line-height: 1.4;
 }
+/* Ends the line inside a figure, so the next count starts on its own line. */
+.overview-line-break {
+  display: block;
+}
 .overview time,
 .overview-kpi {
   font-variant-numeric: tabular-nums;

@@ -28,6 +28,11 @@ export function Period({ from, to }: { from: string; to: string }) {
   );
 }
 
+/** Whether `Claimed` shows a figure's value: its claim is not unknown and the value is there. */
+export function claimShown<T>(claim: Coverage, value: T | null | undefined): value is T {
+  return claim.state !== "unknown" && value !== null && value !== undefined;
+}
+
 /**
  * One Overview figure as the server's claim for it allows. An unknown claim shows "Unknown" and
  * its reason, and nothing of the figure. A partial or complete one shows the figure alone: the
@@ -50,7 +55,7 @@ export function Claimed<T>({
   children: (value: T) => ReactNode;
 }) {
   const Element = block ? "div" : "span";
-  if (claim.state === "unknown" || value === null || value === undefined)
+  if (!claimShown(claim, value))
     return quiet ? null : (
       <Element data-figure={figure} data-claim="unknown">
         Unknown
