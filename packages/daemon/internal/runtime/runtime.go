@@ -312,6 +312,32 @@ func (u UnsentReports) Keeps(podUID string) string {
 	return ""
 }
 
+var ErrFrozenPodUnproved = errors.New("nothing proves that the frozen pod ended")
+
+var ErrFrozenPodHeld = errors.New("the pod of the issue froze twice, and a person has to start its agents")
+
+type FrozenPodUnproved struct {
+	Namespace, Sandbox, PodUID string
+	Mark                       string
+	Gone                       bool
+}
+
+func (e *FrozenPodUnproved) Error() string {
+	state := "it is still there"
+	if e.Gone {
+		state = "it is gone, and its last state does not say so"
+	}
+	return fmt.Sprintf("%v: pod %s/%s (uid %s): %s", ErrFrozenPodUnproved, e.Namespace, e.Sandbox, e.PodUID, state)
+}
+
+func (e *FrozenPodUnproved) Is(target error) bool { return target == ErrFrozenPodUnproved }
+
+type FrozenPodReplacer interface {
+	ReplaceFrozenPod(ctx context.Context, issue, podUID string) (again bool, err error)
+	FrozenPod(issue string) (podUID string, held bool, err error)
+	LetFrozenPodStart(ctx context.Context, issue string) error
+}
+
 type LaunchSessionNamer interface {
 	LaunchSession(loc Locator) (session string, named bool)
 }
@@ -868,6 +894,7 @@ type Observation struct {
 	At          time.Time
 	Detail      string
 	Displaced   bool
+	Frozen      bool
 	AfterTurn   bool
 	OutOfMemory bool
 	EndReading  PodEndReading

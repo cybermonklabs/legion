@@ -167,6 +167,7 @@ type Runtime struct {
 	reportsUnknown           map[string]unknownReports
 	intendedEnds             map[string]intendedEnd
 	endReadings              map[string]endReading
+	podEndings               map[types.UID]podEnding
 	taken                    map[string]sandboxTaken
 	occupiedCaches           map[string]bool
 	cacheSweepAfter          string
@@ -406,7 +407,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
-		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
+		podEndings: map[types.UID]podEnding{},
+		taken:      map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		dispatchTokenUnread: map[claim.Token]string{},
 		slotFences:          map[slotKey]*slotFence{},
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
@@ -636,6 +638,7 @@ func (r *Runtime) notify(obj any, gone bool) {
 	r.changed = make(chan struct{})
 	if pod != nil {
 		r.captureEndReading(pod, gone)
+		r.capturePodEnding(pod, gone)
 	}
 	if r.observer == nil {
 		return

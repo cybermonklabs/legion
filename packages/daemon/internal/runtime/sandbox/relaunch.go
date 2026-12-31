@@ -166,6 +166,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("ensure its sandbox", err)
 		}
 	}
+	if err := r.frozenPodHolds(s); err != nil {
+		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, err)
+	}
 	if !taskPod && spec.KeepIssueVolume {
 		r.forget(spec.Claim)
 	}
