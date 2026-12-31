@@ -681,12 +681,7 @@ export function TreeRowMarkdown({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null, row.by?.kind);
   return (
-    <MarkdownBody
-      markdown={row.text}
-      source={source}
-      taskComments={WHOLE_TEXT}
-      tree={row.tree}
-    />
+    <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
   );
 }
 

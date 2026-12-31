@@ -324,7 +324,7 @@ func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testi
 	})
 	requireStatus(t, created, http.StatusCreated, "the actual Dispatch direct message")
 	message := decodeRigBody[rigMessage](t, created)
-	attempt := rig.awaitTry(t, "the actual queue fallback to settle", messageTry, settled, message.ID)
+	attempt := rig.awaitTry(t, "the actual queue fallback to settle", settled, message.ID, target)
 	if attempt.attempt.State != "queued" || attempt.attempt.Error != nil {
 		t.Fatalf("the queue path was not exercised: %s", attempt.String())
 	}

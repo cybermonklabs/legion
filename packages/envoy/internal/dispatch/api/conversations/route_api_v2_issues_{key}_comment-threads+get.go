@@ -20,8 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				"names another reply included. person=in keeps each thread with an entry a person wrote, and each thread on text, whoever "+
 				"wrote it: its first comment has an anchor, or one of its comments is a reply that stores a quote. It keeps no thread on "+
 				"no text whose first comment the Legion daemon of the issue's project wrote, the session legion-daemon:<PROJECT> "+
-				"(legion-daemon:ACME on an ACME issue), whoever wrote its other comments. The answer carries an ETag, which moves for every write that a page can show, a delivery attempt that appends no event included, and for every "+
-				"parameter; If-None-Match answers 304.",
+				"(legion-daemon:ACME on an ACME issue), whoever wrote its other comments. The answer carries an ETag, which moves "+
+				"for every write that a page can show, a delivery attempt that appends no event included, and for every parameter; "+
+				"If-None-Match answers 304.",
 			threadLogLimitText),
 		Handler:  (&Server{Server: s}).listIssueCommentThreadsV2,
 		Resource: "comment-threads", Kind: core.KindLogForAPI, Position: core.ThreadPosition,

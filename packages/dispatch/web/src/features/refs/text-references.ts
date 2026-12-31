@@ -113,7 +113,9 @@ export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     holder.id,
     node.issue_key,
     kind === "artifact" ? holder.id : holder.question_document,
-    kind === "message" && node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+    (kind === "message" || kind === "comment") && node.made_by?.length === 1
+      ? node.made_by[0]?.kind
+      : undefined
   );
 }
 
