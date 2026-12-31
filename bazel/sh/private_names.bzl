@@ -3,8 +3,8 @@
 load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
 load("//bazel/sh:defs.bzl", "harness_test")
 
-_REST = "rest"
-_PARTS = {
+TREE_REST = "rest"
+TREE_PARTS = {
     "dispatch_server": ["packages/envoy/internal/dispatch"],
     "envoy": ["packages/envoy"],
     "daemon": ["packages/daemon"],
@@ -12,16 +12,16 @@ _PARTS = {
 }
 
 def _part_of(package):
-    for part, directories in _PARTS.items():
+    for part, directories in TREE_PARTS.items():
         for directory in directories:
             if package == directory or package.startswith(directory + "/"):
                 return part
-    return _REST
+    return TREE_REST
 
 def private_name_tests(name, **kwargs):
     """The harness_test `<name>_<part>` of each part of the tree, so a change scans its own part alone.
 
-    Each package of the workspace is in the first part of _PARTS that names a directory at or above
+    Each package of the workspace is in the first part of TREE_PARTS that names a directory at or above
     it, and in `rest` where none does. So the parts hold each file of //:tree once, those of a
     package added later too. No test_suite names them all: ci's selection would list it when one
     part changes, and running it runs every part.
@@ -30,7 +30,7 @@ def private_name_tests(name, **kwargs):
       name: what the name of each test starts with.
       **kwargs: harness_test's own, but data and tags.
     """
-    sources = {part: [] for part in list(_PARTS) + [_REST]}
+    sources = {part: [] for part in list(TREE_PARTS) + [TREE_REST]}
     for package, _ in PACKAGES:
         sources[_part_of(package)].append("//%s:all_files" % package)
     for part, labels in sources.items():

@@ -90,6 +90,23 @@ BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
 
+BIOME_TREE_PARTS = (
+    ('dispatch_server', (DISPATCH,)),
+    ('envoy', (BROKER_TREE,)),
+    ('daemon', ('packages/daemon',)),
+    ('dispatch_web', ('packages/contracts', 'packages/dispatch')),
+    ('rest', ('',)),
+)
+BIOME_TREE_PREFIX = '//scripts:check_biome_tree_'
+BIOME_TREE_LABELS = {BIOME_TREE_PREFIX + part for part, _ in BIOME_TREE_PARTS}
+BIOME_TREE_CONFIGS = {'biome.json', 'biome.jsonc', '.gitignore', '.ignore', '.editorconfig',
+                      'bun.lock', 'package.json'}
+BIOME_TREE_RULES = {'bazel/sh/biome_tree.bzl', 'bazel/sh/private_names.bzl',
+                    'bazel/bun/BUILD.bazel', 'scripts/BUILD.bazel', 'scripts/check-biome-tree.sh'}
+BIOME_TREE_SUFFIXES = ('.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs', '.cts', '.mts', '.json',
+                       '.jsonc', '.json5', '.css', '.html', '.svg', '.grit', '.webmanifest',
+                       '.graphql', '.gql', '.vue', '.svelte', '.astro')
+
 KNOWN_FAILURES = {
 }
 
@@ -166,11 +183,13 @@ def changed_inputs(base, head):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests = set()
+    changed_paths = set()
     entries = False
     build_changed = False
     notes_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
+        changed_paths.add(path)
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         if entry and entry[1] in CHANGELOG_PACKAGES and modes <= {'100644', '100755'}:
@@ -216,7 +235,7 @@ def changed_inputs(base, head):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, script_tests)
+            entries, build_changed, notes_changed, changed_paths, script_tests)
 
 
 def root_module(paths):
@@ -239,6 +258,18 @@ def within(package, tree):
 
 def changes_envoy_module(changed):
     return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+
+
+def biome_tree_targets(changed_paths):
+    selected = set()
+    for path in changed_paths:
+        if path in BIOME_TREE_RULES or PurePosixPath(path).name in BIOME_TREE_CONFIGS:
+            return BIOME_TREE_LABELS
+        if path.endswith(BIOME_TREE_SUFFIXES):
+            part = next(name for name, roots in BIOME_TREE_PARTS
+                        if any(not root or within(path, root) for root in roots))
+            selected.add(BIOME_TREE_PREFIX + part)
+    return selected
 
 
 def dead_code_targets(changed):
@@ -384,6 +415,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and mode == 'rules':
             labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
+            if label in BIOME_TREE_LABELS and not extra:
+                continue
             tags = [attr for attr in rule.get('attribute', []) if attr['name'] == 'tags']
             if (package in changed or label in related or extra) and not any(
                 'manual' in attr.get('stringListValue', []) for attr in tags
@@ -463,12 +496,13 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe()
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, script_tests) = changed_inputs(base, head)
+     notes_changed, changed_paths, script_tests) = changed_inputs(base, head)
     related, previous = set(), set()
     order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
+        extra_tests.update(biome_tree_targets(changed_paths))
         if notes_changed:
             extra_tests.add(NOTE_CHECK)
         changed = before | packages

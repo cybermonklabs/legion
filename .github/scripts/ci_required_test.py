@@ -161,6 +161,19 @@ emit() {
 case "$*" in
     *'attr(size,'*)
         emit results
+        if [ -f biome_tests ]; then
+            case "$*" in
+                *'attr(size, "^small$"'*)
+                    while IFS= read -r label; do
+                        case "$*" in
+                            *'//scripts:*'*|*" $label "*|*" $label)"*)
+                                printf '{"type":"RULE","rule":{"name":"%s","ruleClass":"sh_test"}}\n' "$label"
+                                ;;
+                        esac
+                    done < biome_tests
+                    ;;
+            esac
+        fi
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
@@ -657,6 +670,44 @@ class RequiredTest(RequiredFixture):
                 self.assertEqual(tests, self.select(head, rows).stdout.splitlines())
         self.git('checkout', '-q', '--detach', both)
         self.assertEqual('', self.select(both, combined, mode=('larger',)).stdout)
+
+    def test_required_biome_tree_selects_the_part_that_owns_a_changed_file(self):
+        cases = {
+            'packages/envoy/internal/dispatch/plant.ts': 'check_biome_tree_dispatch_server',
+            'packages/envoy/sub/plant.json': 'check_biome_tree_envoy',
+            'packages/daemon/sub/plant.tsx': 'check_biome_tree_daemon',
+            'packages/dispatch/plant.css': 'check_biome_tree_dispatch_web',
+            'scripts/plant.mjs': 'check_biome_tree_rest',
+        }
+        configs = (
+            'biome.json', 'packages/envoy/sub/biome.jsonc', '.gitignore',
+            'packages/envoy/sub/.ignore', 'bun.lock', 'packages/dispatch/package.json',
+        )
+        self.write('packages/dispatch/BUILD.bazel')
+        self.write('packages/envoy/internal/dispatch/BUILD.bazel')
+        labels = {f'//scripts:{name}' for name in cases.values()}
+        fixture = '\n'.join(sorted(labels)) + '\n'
+        self.write('biome_tests', fixture)
+        self.results('source file //scripts:BUILD', path='script_tests')
+        self.base = self.commit()
+        heads = {}
+        for path in (*cases, *configs, 'scripts/plant.md'):
+            self.git('checkout', '-q', '--detach', self.base)
+            self.write(path, 'changed')
+            heads[path] = self.commit()
+        workspace = self.comparison('')
+        for path, head in heads.items():
+            with self.subTest(path=path):
+                self.git('checkout', '-q', '--detach', head)
+                package, _, _ = path.rpartition('/')
+                build = 'BUILD' if package == 'scripts' else 'BUILD.bazel'
+                rows = f'source file //{package}:{build}'
+                self.results(rows, path=workspace / 'results')
+                expected = ({f'//scripts:{cases[path]}'} if path in cases else
+                            labels if path in configs else set())
+                actual = self.select(head, rows).stdout.splitlines()
+                self.assertEqual(expected, {label for label in actual
+                                            if label.startswith('//scripts:check_biome_tree_')})
 
     def test_design_lint_selects_every_path_under_either_source_tree(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
