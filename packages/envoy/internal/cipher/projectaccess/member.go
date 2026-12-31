@@ -34,13 +34,18 @@ func ClassifyMember(kind, address string, workspace []string) (rights.Member, er
 	}
 }
 
-// Members classifies a person by what access answers about them (ClassifyMember). It is nil where access
-// is nil, since then there is nobody to ask.
+// Members classifies a person by what access answers about them (ClassifyMember). Where access is nil, nobody
+// can be asked, so a person counts as one for whom Dispatch has no row, and their address decides alone. An
+// access that gives no answer is an error, whatever the address. Members is nil where access is nil and there is
+// no Workspace domain, since then nothing tells a colleague.
 func Members(access Access, workspace []string) func(context.Context, string) (rights.Member, error) {
-	if access == nil {
+	if access == nil && len(workspace) == 0 {
 		return nil
 	}
 	return func(ctx context.Context, person string) (rights.Member, error) {
+		if access == nil {
+			return ClassifyMember(MemberNone, person, workspace)
+		}
 		kind, err := access.MemberKind(ctx, person)
 		if err != nil {
 			return rights.MemberUnknown, err

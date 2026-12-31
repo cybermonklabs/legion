@@ -200,7 +200,7 @@ func (d *heldDurable) handlingContext(call context.Context) (context.Context, co
 func (d *heldDurable) recordBound(finish context.Context, config natsgo.ConsumerConfig, resumeAt uint64, attributes ...any) {
 	bound := intakeHoldToken{subject: config.DeliverSubject, start: resumeAt}
 	d.recorded.start = resumeAt
-	d.oldEnd.forget()
+	d.oldEnd.Forget()
 	if d.retryHeld(finish, "record the intake's deliver subject", func(call context.Context) error {
 		return d.hold.SetToken(call, bound.String())
 	}) != nil {

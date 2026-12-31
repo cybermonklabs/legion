@@ -59,6 +59,11 @@ var UnmarkedGates = []string{
 	"select exists (select 1 from workflow_task_attempts",
 	"from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3",
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
+	"select number from pull_request_former_heads",
+	"select project_key from issues where repo = $1 and project_key is not null",
+	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
+	"select coalesce(bool_and(newest.login = $2), false) from",
+	"c.number, 1 as depth",
 }
 
 type GateReads struct {
