@@ -8,14 +8,16 @@ work=$(mktemp -d "${TEST_TMPDIR:-/tmp}/required-cases.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 target=//fixture/pkg:pkg_test
-printf '{"%s": ["TestAlpha", "TestAlpha/one_case", "TestBravo"]}\n' "$target" > "$work/cases.json"
+alpha=//fixture/pkg:alpha_test
+printf '{"%s": ["TestAlpha", "TestAlpha/one_case", "TestBravo"], "%s": ["TestAlpha"]}\n' "$target" "$alpha" > "$work/cases.json"
+printf '{' > "$work/brace.json"
 printf '%s\n' TestAlpha TestBravo TestCharlie TestStore TestStoreTwo > "$work/declared"
 printf '%s\n' TestAlpha TestCharlie TestStore > "$work/shard-0"
 printf '%s\n' TestBravo TestStoreTwo > "$work/shard-1"
 
 failed=0
 run() {
-  local name=$1 want=$2 message=$3 shard=$4 cases=$5 got=0 out case_name label=$target variables=() judged=$judge
+  local name=$1 want=$2 message=$3 shard=$4 cases=$5 got=0 out case_name label=$target variables=() judged=$judge declared=$work/cases.json match=-Fq
   shift 5
   {
     echo '<testsuites><testsuite name="fixture/pkg">'
@@ -37,6 +39,8 @@ run() {
     case $1 in
       REPORT=*) printf '%s\n' "${1#REPORT=}" > "$work/test.xml" ;;
       JUDGE=*) judged=${1#JUDGE=} ;;
+      CASES=*) declared=${1#CASES=} ;;
+      MATCH=line) match=-Fxq ;;
       TEST_TARGET=*) label=${1#TEST_TARGET=} ;;
       *) variables+=("$1") ;;
     esac
@@ -44,8 +48,8 @@ run() {
   done
   shift
   out=$(env -i "PATH=$PATH" GO_TEST_WRAP_TESTV=1 "TEST_TARGET=$label" "XML_OUTPUT_FILE=$work/test.xml" "${variables[@]}" \
-    "$checker" --name fixture-check --cases "$work/cases.json" --judge "$judged" -- "$work/inner.log" -test.paniconexit0 "$@" 2>&1) || got=$?
-  if [ "$got" != "$want" ] || ! grep -Fq -- "$message" <<< "$out"; then
+    "$checker" --name fixture-check --cases "$declared" --judge "$judged" -- "$work/inner.log" -test.paniconexit0 "$@" 2>&1) || got=$?
+  if [ "$got" != "$want" ] || ! grep "$match" -- "$message" <<< "$out"; then
     printf '%s: exit %d, want %d and %s\n%s\n' "$name" "$got" "$want" "$message" "$out" >&2
     failed=1
   fi
@@ -89,8 +93,48 @@ run "a required case missing from a whole run" 1 "missing passing assertions: Te
 run "a repeated testcase" 2 "has an unnamed or repeated testcase 'TestAlpha'" none "$whole TestAlpha" --
 run "an unnamed testcase" 2 "has an unnamed or repeated testcase None" none "$whole" REPORT='<testsuites><testsuite><testcase classname="pkg"></testcase></testsuite></testsuites>' --
 run "a report that is not rules_go's" 2 "is not rules_go's testsuites report" none "$whole" REPORT='<testsuite><testcase name="TestAlpha"></testcase></testsuite>' --
-run "a report that does not parse" 2 "cannot read rules_go's test.xml" none "$whole" REPORT='<testsuites><testsuite>' --
+run "a report that does not parse" 2 "fixture-check: cannot read rules_go's test.xml $work/test.xml: the file ends inside <testsuite>" none "$whole" MATCH=line REPORT='<testsuites><testsuite>' --
 run "a target the declaration does not name" 2 "names no required case of //fixture/pkg:other_test" none "$whole" TEST_TARGET=//fixture/pkg:other_test --
 run "a check whose runfiles lack the judge" 2 "no requiredcases judge at $work/absent" none "$whole" JUDGE="$work/absent" --
+
+run "a missing declaration" 1 "fixture-check: cannot read the declaration: open $work/absent.json: no such file or directory" none "$whole" MATCH=line CASES="$work/absent.json" --
+run "a declaration that does not parse" 1 "fixture-check: $work/brace.json is no JSON object of labels: unexpected end of JSON input" none "$whole" MATCH=line CASES="$work/brace.json" --
+run "a repeated name with a nonbreaking space" 2 "fixture-check: $work/test.xml has an unnamed or repeated testcase 'Test\\xa0Alpha'" none "" MATCH=line TEST_TARGET="$alpha" \
+  REPORT='<testsuites><testcase name="TestAlpha"/><testcase name="Test&#xa0;Alpha"/><testcase name="Test&#xa0;Alpha"/></testsuites>' --
+run "a name whose literal tab reads as a space" 2 "fixture-check: $work/test.xml has an unnamed or repeated testcase 'a b'" none "" MATCH=line TEST_TARGET="$alpha" \
+  REPORT=$'<testsuites><testcase name="TestAlpha"/><testcase name="a\tb"/><testcase name="a b"/></testsuites>' --
+
+malformed() {
+  run "$1" 2 "fixture-check: cannot read rules_go's test.xml $work/test.xml: $3" none "" MATCH=line TEST_TARGET="$alpha" REPORT="$2" --
+}
+passing='<testcase name="TestAlpha"></testcase>'
+malformed "a prefix with no namespace" '<testsuites><testcase name="TestAlpha"><x:failure/></testcase></testsuites>' 'unbound prefix x in <x:failure>'
+malformed "text after the report" "<testsuites>$passing</testsuites>junk" 'text outside the document element'
+malformed "a repeated attribute" '<testsuites><testcase name="TestOther" name="TestAlpha"/></testsuites>' 'duplicate attribute name in <testcase>'
+malformed "a CDATA section after the report" "<testsuites>$passing</testsuites><![CDATA[ ]]>" 'text outside the document element'
+malformed "a character reference after the report" "<testsuites>$passing</testsuites>&#32;" 'text outside the document element'
+malformed "a second element after the report" "<testsuites>$passing</testsuites><testsuites/>" 'a second element <testsuites> after the document element'
+malformed "an end tag that closes another element" "<testsuites>$passing</testsuite></testsuites>" 'the end tag </testsuite> closes no element of that name'
+malformed "two DOCTYPEs" "<!DOCTYPE a><!DOCTYPE b><testsuites>$passing</testsuites>" 'a markup declaration other than one DOCTYPE, with no internal subset, before the document element'
+malformed "an XML declaration after a space" " <?xml version=\"1.0\"?><testsuites>$passing</testsuites>" 'an XML declaration that is malformed or not at the start of the file'
+malformed "a malformed XML declaration" "<?xml version=\"1.0\" standalone=\"maybe\"?><testsuites>$passing</testsuites>" 'an XML declaration that is malformed or not at the start of the file'
+malformed "a processing instruction target that runs into its data" "<testsuites><?pi=x?>$passing</testsuites>" 'a processing instruction whose target pi holds a colon or runs into its data'
+malformed "two attributes with no space between them" '<testsuites><testcase name="TestAlpha"x="1"/></testsuites>' 'no space between two attributes of <testcase>'
+malformed "a reference to a surrogate" '<testsuites><testcase name="TestAlpha" x="&#xd800;"/></testsuites>' 'a reference to the surrogate U+D800'
+malformed "a control character in a comment" $'<testsuites><!-- \x01 -->'"$passing</testsuites>" 'the character U+0001 at byte 17 is not allowed in XML'
+malformed "a prefix bound to the xmlns namespace" "<testsuites xmlns:x=\"http://www.w3.org/2000/xmlns/\">$passing</testsuites>" 'xmlns:x="http://www.w3.org/2000/xmlns/" binds the reserved prefix or namespace of xmlns'
+malformed "a prefix undeclared" "<testsuites xmlns:x=\"\">$passing</testsuites>" 'xmlns:x="" undeclares a prefix'
+
+shard_run() {
+  printf '%s' "$3" > "$work/shard-alpha"
+  printf '%s' "$4" > "$work/declared-alpha"
+  run "$1" "$2" "$5" 0 "TestAlpha" MATCH=line TEST_TARGET="$alpha" GO_TEST_SHARD_TESTS="$work/shard-alpha" GO_TEST_DECLARED_TESTS="$work/declared-alpha" --
+}
+shard_run "a shard list whose blank entry the binary's list lacks" 2 $'TestAlpha\n\n' $'TestAlpha\n' \
+  "fixture-check: $alpha: the shard's test list is empty or names tests absent from the binary"
+shard_run "a blank entry in both lists" 1 $'TestAlpha\n\n' $'TestAlpha\n\n' \
+  "fixture-check: $alpha: test.xml does not match the shard's test list (missing: ['']; unexpected: [])"
+shard_run "lists that each end in one newline" 0 $'TestAlpha\n' $'TestAlpha\n' "fixture-check: $alpha: all 1 required cases passed"
+shard_run "empty lists" 2 '' '' "fixture-check: $alpha: the shard's test list is empty or names tests absent from the binary"
 
 exit "$failed"

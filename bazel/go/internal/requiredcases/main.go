@@ -8,15 +8,20 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func main() {
@@ -54,16 +59,13 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 				return refuse(fmt.Sprintf("target label does not name shard %d", index+1), 2)
 			}
 		}
-		shard, err := os.ReadFile(shardList)
-		if err == nil {
-			var binary []byte
-			binary, err = os.ReadFile(declaredList)
-			binaryTests = lineSet(splitLines(string(binary)))
+		var err error
+		if shardTests, err = inventory(shardList); err == nil {
+			binaryTests, err = inventory(declaredList)
 		}
 		if err != nil {
 			return refuse(fmt.Sprintf("cannot read the binary's test inventories: %v", err), 2)
 		}
-		shardTests = lineSet(splitLines(string(shard)))
 		if len(shardTests) == 0 || !subset(shardTests, binaryTests) {
 			return refuse("the shard's test list is empty or names tests absent from the binary", 2)
 		}
@@ -72,7 +74,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	required, err := requiredCases(declared, declarationLabel)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return 2
+		return 1
 	}
 	if len(required) == 0 {
 		fmt.Fprintf(stderr, "%s: %s names no required case of %s\n", name, declared, declarationLabel)
@@ -147,89 +149,166 @@ func requiredCases(declared, label string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the declaration: %v", err)
 	}
-	var declaration map[string]json.RawMessage
+	var declaration map[string]any
 	if err := json.Unmarshal(data, &declaration); err != nil {
 		return nil, fmt.Errorf("%s is no JSON object of labels: %v", declared, err)
 	}
-	value, ok := declaration[label]
-	if !ok || string(value) == "null" {
+	if declaration == nil {
+		return nil, fmt.Errorf("%s is no JSON object of labels: it is null", declared)
+	}
+	switch v := declaration[label].(type) {
+	case nil:
 		return nil, nil
+	case bool:
+		if !v {
+			return nil, nil
+		}
+	case float64:
+		if v == 0 {
+			return nil, nil
+		}
+	case string:
+		if v == "" {
+			return nil, nil
+		}
+	case map[string]any:
+		if len(v) == 0 {
+			return nil, nil
+		}
+	case []any:
+		cases := make([]string, 0, len(v))
+		for _, c := range v {
+			name, ok := c.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s: the cases of %s are no list of names", declared, label)
+			}
+			cases = append(cases, name)
+		}
+		return cases, nil
 	}
-	var cases []string
-	if err := json.Unmarshal(value, &cases); err != nil {
-		return nil, fmt.Errorf("%s: the cases of %s are no list of names: %v", declared, label, err)
-	}
-	return cases, nil
+	return nil, fmt.Errorf("%s: the cases of %s are no list of names", declared, label)
 }
 
-type openCase struct {
-	name  string
-	depth int
+const (
+	xmlNamespace   = "http://www.w3.org/XML/1998/namespace"
+	xmlnsNamespace = "http://www.w3.org/2000/xmlns/"
+)
+
+type element struct {
+	raw      xml.Name
+	bindings map[string]string
+	testcase string
 }
+
+var (
+	xmlDeclaration      = regexp.MustCompile(`^version[ \t\r\n]*=[ \t\r\n]*("1\.[0-9]+"|'1\.[0-9]+')([ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*("[A-Za-z][A-Za-z0-9._-]*"|'[A-Za-z][A-Za-z0-9._-]*'))?([ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*("(yes|no)"|'(yes|no)'))?[ \t\r\n]*$`)
+	documentType        = regexp.MustCompile(`^<!DOCTYPE[ \t\r\n]+[A-Za-z_][A-Za-z0-9._-]*(:[A-Za-z_][A-Za-z0-9._-]*)?([ \t\r\n]+(SYSTEM[ \t\r\n]+("[^"]*"|'[^']*')|PUBLIC[ \t\r\n]+("[^"]*"|'[^']*')[ \t\r\n]+("[^"]*"|'[^']*')))?[ \t\r\n]*>$`)
+	characterReference  = regexp.MustCompile(`&#(x[0-9A-Fa-f]+|[0-9]+);`)
+	attributeWhitespace = regexp.MustCompile("\r\n|[\t\n\r]")
+)
 
 func readReport(report string) (map[string]bool, error) {
-	f, err := os.Open(report)
+	data, err := os.ReadFile(report)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read rules_go's test.xml %s: %v", report, err)
 	}
-	defer f.Close()
-	decoder := xml.NewDecoder(f)
+	malformed := func(why string) error {
+		return fmt.Errorf("cannot read rules_go's test.xml %s: %s", report, why)
+	}
+	text := bytes.TrimPrefix(data, []byte("\ufeff"))
+	if err := characters(text); err != nil {
+		return nil, malformed(err.Error())
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(text))
 	cases := map[string]bool{}
 	var root *xml.Name
-	var open []openCase
+	var open []element
 	var naming error
-	depth := 0
+	doctype := false
 	for {
-		token, err := decoder.Token()
+		offset := decoder.InputOffset()
+		token, err := decoder.RawToken()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("cannot read rules_go's test.xml %s: %v", report, err)
+			return nil, malformed(err.Error())
 		}
+		raw := text[offset:decoder.InputOffset()]
 		switch t := token.(type) {
 		case xml.StartElement:
-			if depth == 0 && root != nil {
-				return nil, fmt.Errorf("cannot read rules_go's test.xml %s: a second element %s after the document element", report, t.Name.Local)
+			if root != nil && len(open) == 0 {
+				return nil, malformed(fmt.Sprintf("a second element <%s> after the document element", rawName(t.Name)))
 			}
-			depth++
+			if t.Attr, err = attributes(t, raw); err != nil {
+				return nil, malformed(err.Error())
+			}
+			var parent map[string]string
+			if n := len(open); n > 0 {
+				parent = open[n-1].bindings
+			}
+			name, attrs, bindings, err := resolve(t, parent)
+			if err != nil {
+				return nil, malformed(err.Error())
+			}
 			if root == nil {
-				root = &t.Name
+				root = &name
 			}
-			plain := t.Name.Space == ""
-			if n := len(open); n > 0 && plain && open[n-1].depth == depth-1 && (t.Name.Local == "failure" || t.Name.Local == "error" || t.Name.Local == "skipped") {
-				cases[open[n-1].name] = false
+			if n := len(open); n > 0 && open[n-1].testcase != "" && name.Space == "" && (name.Local == "failure" || name.Local == "error" || name.Local == "skipped") {
+				cases[open[n-1].testcase] = false
 			}
-			if !plain || t.Name.Local != "testcase" {
-				continue
-			}
-			caseName, named := "", false
-			for _, a := range t.Attr {
-				if a.Name.Space == "" && a.Name.Local == "name" {
-					caseName, named = a.Value, true
-				}
-			}
-			if _, repeated := cases[caseName]; caseName == "" || repeated {
-				if naming == nil {
-					shown := "None"
-					if named {
-						shown = pyRepr(caseName)
+			opened := element{raw: t.Name, bindings: bindings}
+			if name.Space == "" && name.Local == "testcase" {
+				caseName, named := attrs["name"]
+				if _, repeated := cases[caseName]; caseName == "" || repeated {
+					if naming == nil {
+						shown := "None"
+						if named {
+							shown = pyRepr(caseName)
+						}
+						naming = fmt.Errorf("%s has an unnamed or repeated testcase %s", report, shown)
 					}
-					naming = fmt.Errorf("%s has an unnamed or repeated testcase %s", report, shown)
+				} else {
+					cases[caseName] = true
+					opened.testcase = caseName
 				}
-				continue
 			}
-			cases[caseName] = true
-			open = append(open, openCase{name: caseName, depth: depth})
+			open = append(open, opened)
 		case xml.EndElement:
-			if n := len(open); n > 0 && open[n-1].depth == depth {
-				open = open[:n-1]
+			n := len(open)
+			if n == 0 || open[n-1].raw != t.Name {
+				return nil, malformed(fmt.Sprintf("the end tag </%s> closes no element of that name", rawName(t.Name)))
 			}
-			depth--
+			open = open[:n-1]
+		case xml.CharData:
+			cdata := bytes.HasPrefix(raw, []byte("<![CDATA["))
+			if len(open) == 0 && (cdata || len(bytes.Trim(raw, " \t\r\n")) > 0) {
+				return nil, malformed("text outside the document element")
+			}
+			if !cdata {
+				if err := references(raw); err != nil {
+					return nil, malformed(err.Error())
+				}
+			}
+		case xml.ProcInst:
+			if rest := raw[2+len(t.Target):]; strings.Contains(t.Target, ":") || !bytes.HasPrefix(rest, []byte("?>")) && !strings.ContainsRune(" \t\r\n", rune(rest[0])) {
+				return nil, malformed(fmt.Sprintf("a processing instruction whose target %s holds a colon or runs into its data", t.Target))
+			}
+			if strings.EqualFold(t.Target, "xml") && (t.Target != "xml" || offset != 0 || !xmlDeclaration.Match(t.Inst)) {
+				return nil, malformed("an XML declaration that is malformed or not at the start of the file")
+			}
+		case xml.Directive:
+			if root != nil || doctype || !documentType.Match(raw) {
+				return nil, malformed("a markup declaration other than one DOCTYPE, with no internal subset, before the document element")
+			}
+			doctype = true
 		}
 	}
+	if n := len(open); n > 0 {
+		return nil, malformed(fmt.Sprintf("the file ends inside <%s>", rawName(open[n-1].raw)))
+	}
 	if root == nil {
-		return nil, fmt.Errorf("cannot read rules_go's test.xml %s: no element found", report)
+		return nil, malformed("no element found")
 	}
 	if root.Space != "" || root.Local != "testsuites" {
 		return nil, fmt.Errorf("%s is not rules_go's testsuites report", report)
@@ -240,14 +319,202 @@ func readReport(report string) (map[string]bool, error) {
 	return cases, nil
 }
 
+func attributes(t xml.StartElement, raw []byte) ([]xml.Attr, error) {
+	if err := references(raw); err != nil {
+		return nil, err
+	}
+	var normalized []byte
+	start := 0
+	for i := 0; i < len(raw); i++ {
+		quote := raw[i]
+		if quote != '"' && quote != '\'' {
+			continue
+		}
+		end := i + 1 + bytes.IndexByte(raw[i+1:], quote)
+		if value := raw[i+1 : end]; bytes.ContainsAny(value, "\t\n\r") {
+			normalized = append(normalized, raw[start:i+1]...)
+			normalized = append(normalized, attributeWhitespace.ReplaceAll(value, []byte(" "))...)
+			start = end
+		}
+		if next := end + 1; next < len(raw) && !strings.ContainsRune(" \t\r\n/>", rune(raw[next])) {
+			return nil, fmt.Errorf("no space between two attributes of <%s>", rawName(t.Name))
+		}
+		i = end
+	}
+	if normalized == nil {
+		return t.Attr, nil
+	}
+	token, err := xml.NewDecoder(bytes.NewReader(append(normalized, raw[start:]...))).RawToken()
+	if err != nil {
+		return nil, err
+	}
+	return token.(xml.StartElement).Attr, nil
+}
+
+func characters(text []byte) error {
+	if !utf8.Valid(text) {
+		return errors.New("the file is not UTF-8")
+	}
+	for i, r := range string(text) {
+		if r != '\t' && r != '\n' && r != '\r' && (r < 0x20 || r > 0xd7ff && r < 0xe000 || r > 0xfffd && r < 0x10000) {
+			return fmt.Errorf("the character U+%04X at byte %d is not allowed in XML", r, i)
+		}
+	}
+	return nil
+}
+
+func references(raw []byte) error {
+	for _, match := range characterReference.FindAllSubmatch(raw, -1) {
+		digits, base := match[1], 10
+		if digits[0] == 'x' {
+			digits, base = digits[1:], 16
+		}
+		if n, err := strconv.ParseUint(string(digits), base, 32); err == nil && n >= 0xd800 && n <= 0xdfff {
+			return fmt.Errorf("a reference to the surrogate U+%04X", n)
+		}
+	}
+	return nil
+}
+
+func resolve(t xml.StartElement, parent map[string]string) (xml.Name, map[string]string, map[string]string, error) {
+	bindings, copied := parent, false
+	bind := func(prefix, uri string) {
+		if !copied {
+			bindings, copied = map[string]string{}, true
+			maps.Copy(bindings, parent)
+		}
+		bindings[prefix] = uri
+	}
+	seen := map[xml.Name]bool{}
+	for _, a := range t.Attr {
+		if !qualified(a.Name) {
+			return xml.Name{}, nil, nil, fmt.Errorf("the attribute name %s is no qualified name", rawName(a.Name))
+		}
+		if seen[a.Name] {
+			return xml.Name{}, nil, nil, fmt.Errorf("duplicate attribute %s in <%s>", rawName(a.Name), rawName(t.Name))
+		}
+		seen[a.Name] = true
+		switch {
+		case a.Name.Space == "xmlns":
+			prefix := a.Name.Local
+			switch {
+			case prefix == "xmlns" || a.Value == xmlnsNamespace:
+				return xml.Name{}, nil, nil, fmt.Errorf("%s=%q binds the reserved prefix or namespace of xmlns", rawName(a.Name), a.Value)
+			case a.Value == "":
+				return xml.Name{}, nil, nil, fmt.Errorf("%s=\"\" undeclares a prefix", rawName(a.Name))
+			case (prefix == "xml") != (a.Value == xmlNamespace):
+				return xml.Name{}, nil, nil, fmt.Errorf("%s=%q binds the prefix xml to another namespace, or another prefix to its namespace", rawName(a.Name), a.Value)
+			}
+			bind(prefix, a.Value)
+		case a.Name.Space == "" && a.Name.Local == "xmlns":
+			if a.Value == xmlNamespace || a.Value == xmlnsNamespace {
+				return xml.Name{}, nil, nil, fmt.Errorf("xmlns=%q makes a reserved namespace the default", a.Value)
+			}
+			bind("", a.Value)
+		}
+	}
+	lookup := func(prefix string) (string, error) {
+		if prefix == "xml" {
+			return xmlNamespace, nil
+		}
+		if uri, ok := bindings[prefix]; ok {
+			return uri, nil
+		}
+		return "", fmt.Errorf("unbound prefix %s in <%s>", prefix, rawName(t.Name))
+	}
+	if !qualified(t.Name) {
+		return xml.Name{}, nil, nil, fmt.Errorf("the element name %s is no qualified name", rawName(t.Name))
+	}
+	name := xml.Name{Space: bindings[""], Local: t.Name.Local}
+	if t.Name.Space != "" {
+		uri, err := lookup(t.Name.Space)
+		if err != nil {
+			return xml.Name{}, nil, nil, err
+		}
+		name.Space = uri
+	}
+	attrs := map[string]string{}
+	expanded := map[xml.Name]bool{}
+	for _, a := range t.Attr {
+		if a.Name.Space == "xmlns" || a.Name.Space == "" && a.Name.Local == "xmlns" {
+			continue
+		}
+		full := xml.Name{Local: a.Name.Local}
+		if a.Name.Space != "" {
+			uri, err := lookup(a.Name.Space)
+			if err != nil {
+				return xml.Name{}, nil, nil, err
+			}
+			full.Space = uri
+		}
+		if expanded[full] {
+			return xml.Name{}, nil, nil, fmt.Errorf("duplicate attribute {%s}%s in <%s>", full.Space, full.Local, rawName(t.Name))
+		}
+		expanded[full] = true
+		if full.Space == "" {
+			attrs[full.Local] = a.Value
+		}
+	}
+	return name, attrs, bindings, nil
+}
+
+func qualified(n xml.Name) bool {
+	if strings.Contains(n.Local, ":") {
+		return false
+	}
+	first, _ := utf8.DecodeRuneInString(n.Local)
+	return n.Space == "" || first == '_' || unicode.IsLetter(first)
+}
+
+func rawName(n xml.Name) string {
+	if n.Space == "" {
+		return n.Local
+	}
+	return n.Space + ":" + n.Local
+}
+
 func topLevel(c string) string {
 	top, _, _ := strings.Cut(c, "/")
 	return top
 }
 
+func inventory(path string) (map[string]bool, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	set := map[string]bool{}
+	for _, line := range splitLines(string(data)) {
+		set[line] = true
+	}
+	return set, nil
+}
+
 func splitLines(text string) []string {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	return strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	var lines []string
+	start := 0
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		switch r {
+		case '\n', '\v', '\f', '\x1c', '\x1d', '\x1e', '\u0085', '\u2028', '\u2029':
+			lines = append(lines, text[start:i])
+			i += size
+			start = i
+		case '\r':
+			lines = append(lines, text[start:i])
+			i += size
+			if i < len(text) && text[i] == '\n' {
+				i++
+			}
+			start = i
+		default:
+			i += size
+		}
+	}
+	if start < len(text) {
+		lines = append(lines, text[start:])
+	}
+	return lines
 }
 
 func lineSet(lines []string) map[string]bool {
@@ -307,8 +574,12 @@ func pyRepr(s string) string {
 			b.WriteString(`\r`)
 		case r == '\t':
 			b.WriteString(`\t`)
-		case r < 0x20 || r == 0x7f:
+		case r < 0x100 && !unicode.IsPrint(r):
 			fmt.Fprintf(&b, `\x%02x`, r)
+		case r < 0x10000 && !unicode.IsPrint(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		case !unicode.IsPrint(r):
+			fmt.Fprintf(&b, `\U%08x`, r)
 		default:
 			b.WriteRune(r)
 		}
