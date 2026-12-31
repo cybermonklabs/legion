@@ -834,20 +834,17 @@ async function checkPhaseNotice(activity: "probe" | "tool-call"): Promise<void> 
         { event: "turn-started", text: "Implement the change." },
         { event: "turn-ended", lastAssistantText: "The implementation still needs work." },
       )
-      const reminder = await until("the phase reminder to reach the native queue", async () => {
-        const queued = Bun.file(role.queuedReminder)
-        return (await queued.exists()) && queued.text()
-      })
-      expect(reminder).toContain("the implementation still owed")
+      const reminder = await until(
+        "the phase reminder to reach the native queue",
+        () => role.queued[0],
+      )
+      expect(reminder.text).toContain("the implementation still owed")
       if (activity === "tool-call") {
-        await role.send(
-          { event: "turn-started" },
-          { event: "turn-input", text: reminder.slice("--message=".length) },
-        )
+        await role.send({ event: "turn-started" }, { event: "turn-input", ...reminder })
         await role.handled()
         const phase = Bun.file(join(home, `phase-${threadId}.json`))
         expect(await phase.json()).toMatchObject({ count: 1 })
-        await role.releaseQueue()
+        role.releaseQueue()
         await role.send({ event: "tool-call" })
         const exit = await role.finish()
         expect(await phase.json()).toMatchObject({ count: 0 })

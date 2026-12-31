@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join } from "node:path"
+import { dirname, join } from "node:path"
 import { createInterface, type Interface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import type { LegionOwed } from "@legion/contracts/legion-api"
@@ -23,7 +23,7 @@ import {
   codexRelayDeliveryWasHandled,
   fitArgument,
   isCodexQueueRemote,
-  queueMessage,
+  queueCodexRelayDelivery,
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
 } from "../codex/codex-cli"
@@ -40,6 +40,7 @@ import {
   readCodexWait,
   readCodexWaitBeforeOwed,
   readPriorCodexWait,
+  recordCodexReminder,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
   retireCodexWait,
@@ -104,7 +105,6 @@ function parseTurnEvent(line: string): z.output<typeof TurnEvent> {
 
 /** Run the phase reminder for root turn events supplied by the native bridge on stdin. */
 export async function runCodexPhaseLifecycle(deps: {
-  readonly executable: string
   readonly home: string
   readonly stateFile: string
   readonly updateDirectory: string
@@ -113,13 +113,9 @@ export async function runCodexPhaseLifecycle(deps: {
 }): Promise<void> {
   const env = process.env
   const remote = env["LEGION_CODEX_QUEUE_REMOTE"]
-  if (!isAbsolute(deps.executable) || !isCodexQueueRemote(remote)) {
-    throw new Error("The Codex phase reminder requires the native executable and private queue")
+  if (!isCodexQueueRemote(remote)) {
+    throw new Error("The Codex phase reminder requires the private queue")
   }
-  const queueEnv = { ...env }
-  delete queueEnv["LEGION_BOOT_TOKEN_FILE"]
-  delete queueEnv["LEGION_CODEX_CLAIM_FILE"]
-  const command = { executable: deps.executable, codexHome: deps.home, env: queueEnv }
   const restored = await readPrivateRoleState(deps.stateFile, "Codex phase state").catch(
     (error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) return undefined
@@ -235,7 +231,29 @@ export async function runCodexPhaseLifecycle(deps: {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
       const input = fitArgument(text, join(deps.home, "legion-messages"))
       lastReminder = { input, message: text }
-      await queueMessage(command, claim.sessionID, input)
+      const clientId = Bun.randomUUIDv7()
+      await queueCodexRelayDelivery(
+        remote,
+        deps.home,
+        claim.sessionID,
+        input,
+        undefined,
+        stopping.signal,
+        undefined,
+        {
+          clientId,
+          async attempt(requireOpen) {
+            try {
+              recordCodexReminder(deps.home, claim.sessionID, clientId)
+            } catch (error) {
+              warn(`legion: a Codex phase reminder is sent with no record: ${messageFor(error)}`)
+            }
+            requireOpen()
+          },
+          accept: async () => undefined,
+          retry: async () => undefined,
+        },
+      )
     },
     retainsCards: true,
     armTimer(callback, delay) {

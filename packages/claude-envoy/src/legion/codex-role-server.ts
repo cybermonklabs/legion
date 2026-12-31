@@ -364,14 +364,13 @@ if (import.meta.main) {
     const config = roleConfig()
     if (command.length === 0) await serveRole(config)
     else if (command.length === 1 && command[0] === "register") await registerRole(config)
-    else if (command.length === 2 && command[0] === "lifecycle" && command[1] !== undefined) {
+    else if (command.length === 2 && command[0] === "lifecycle") {
       const marker = await readCodexThreadMarker(config.markerFile)
       const claim = await authorizedClaim(config, marker.threadId)
       const home = await privateRoleDirectory(config.home, "CODEX_HOME")
       await runCodexPhaseLifecycle({
         daemon: config.daemon,
         claim,
-        executable: command[1],
         home,
         stateFile: join(home, `phase-${claim.sessionID}.json`),
         updateDirectory: config.updateDirectory,
