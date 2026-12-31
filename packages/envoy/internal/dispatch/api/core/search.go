@@ -1066,14 +1066,16 @@ func (p SearchParameters) readScan(scan []string) []string {
 	return append(slices.Clip(scan), searchBM25ReadPlanSettings)
 }
 
-func (p SearchParameters) countScan() (set []string, reset string) {
+func (p SearchParameters) countScan() (set, reset []string) {
 	switch {
+	case p.countsAuthorFirst() && p.builtin:
+		return searchAuthorCountScan, []string{searchCountWorkMemReset}
 	case p.countsAuthorFirst():
 		return searchAuthorCountScan, searchAuthorCountReset
 	case p.namesProjects():
-		return []string{searchCountWorkMem}, searchCountWorkMemReset
+		return []string{searchCountWorkMem}, []string{searchCountWorkMemReset}
 	}
-	return nil, ""
+	return nil, nil
 }
 
 const searchCountWorkMemSize = "16MB"
@@ -1082,8 +1084,6 @@ const (
 	searchCountWorkMem      = `set local work_mem = '` + searchCountWorkMemSize + `'`
 	searchCountWorkMemReset = `set local work_mem to default`
 )
-
-var presentSearchTx = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
 func searchScanSettings(scan []string, bound time.Duration) []string {
 	settings := make([]string, 0, len(scan)+1)
@@ -1094,7 +1094,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+		tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -1109,7 +1109,7 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, presentSearchTx)
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
