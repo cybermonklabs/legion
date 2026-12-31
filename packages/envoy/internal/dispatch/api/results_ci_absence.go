@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -116,7 +118,7 @@ func (s *server) resultCIRecords(ctx context.Context, check resolvedCheck, teste
 				}
 				held, err := core.ParentCheckEvidence(ctx, evidence, repo, sha)
 				if err != nil {
-					readErr = refused(core.CiRecordUnreadDetail(repo, sha, err))
+					readErr = s.refuseUnreadCIRecord(ctx, refused, false, repo, sha, err)
 				}
 				return held, err
 			}
@@ -224,7 +226,7 @@ func (s *server) requireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 	name, sha := check.Attributes.CICheck, tested.Head
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if readErr != nil {
-		return false, refused(core.CiRecordUnreadDetail(tested.Repo, sha, readErr))
+		return false, s.refuseUnreadCIRecord(ctx, refused, false, tested.Repo, sha, readErr)
 	}
 	if !recorded.Known {
 		return true, refused(core.EventAbsenceDetail(cichecks.Answer{}))
@@ -254,9 +256,15 @@ func (s *server) requireListenerCIAbsence(ctx context.Context, q core.Queryer, c
 func (s *server) verifyListenerCIAbsence(ctx context.Context, q core.Queryer, check resolvedCheck, tested ciResultRecord, bucket core.HeadCIRecords) (missing bool, err error) {
 	name := check.Attributes.CICheck
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
+	problemRefusal := func() error {
+		if bucket.ReadErr != nil {
+			return s.refuseUnreadCIRecord(ctx, refused, true, tested.Repo, tested.Head, bucket.ReadErr)
+		}
+		return refused(bucket.Problem)
+	}
 	ignored := cichecks.IsWholeSuiteJob(name)
 	if bucket.Problem != "" && (ignored || len(tested.siblings) == 0) {
-		return bucket.Missing, refused(bucket.Problem)
+		return bucket.Missing, problemRefusal()
 	}
 	if ignored {
 		return false, nil
@@ -271,10 +279,10 @@ func (s *server) verifyListenerCIAbsence(ctx context.Context, q core.Queryer, ch
 		return false, refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", tested.Head, tested.Repo))
 	}
 	if err != nil {
-		return false, refused(core.CiRecordUnreadDetail(tested.Repo, tested.Head, err))
+		return false, s.refuseUnreadCIRecord(ctx, refused, true, tested.Repo, tested.Head, err)
 	}
 	if bucket.Problem != "" {
-		return bucket.Missing, refused(bucket.Problem)
+		return bucket.Missing, problemRefusal()
 	}
 	selected, _, problem := bucket.Selection(maps[refs.RepoKey(tested.Repo)], name, tested.Current, head)
 	if problem != "" {
@@ -284,6 +292,17 @@ func (s *server) verifyListenerCIAbsence(ctx context.Context, q core.Queryer, ch
 		return false, refused(core.EventAbsenceDetail(selected))
 	}
 	return false, nil
+}
+
+// refuseUnreadCIRecord logs why a read of a CI record failed and refuses with no error text: the logged
+// form main's /api/v2 problem refusals use (#16247). listener names the listener's record, else the event one.
+func (s *server) refuseUnreadCIRecord(ctx context.Context, refused func(string) error, listener bool, repo, sha string, err error) error {
+	logged, record := "dispatch: read the CI record for an absent-job result", "its CI record"
+	if listener {
+		logged, record = "dispatch: read the listener's CI record for an absent-job result", "the listener's CI record"
+	}
+	s.Log().Warn(logged, append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", core.RouteName(ctx), "repo", repo, "sha", sha}, apirefusal.LogFields(err)...)...)
+	return refused(fmt.Sprintf("Dispatch could not read %s of %s at %s", record, repo, sha))
 }
 
 func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {

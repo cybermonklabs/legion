@@ -395,7 +395,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			case at.read.err != nil:
 				return bridgeUnreadCase(*p.check, p.name, head, text.HeadRunes(ciUnreadDetail(head, at.read.err), CiUnreadDetailRunes), words, ciCaseUnreadable), nil
 			case at.recordErr != nil:
-				detail := CiRecordUnreadDetail(record.CommitRepo()+"#"+strconv.Itoa(record.Number), head.HeadSHA, at.recordErr)
+				detail := ciRecordUnreadDetail(record.CommitRepo()+"#"+strconv.Itoa(record.Number), head.HeadSHA, at.recordErr)
 				return bridgeUnreadCase(*p.check, p.name, head, text.HeadRunes(detail, CiUnreadDetailRunes), words, CiCaseReadFailed), nil
 			}
 			if at.undecided == ciCaseRecordUndecided {
@@ -439,7 +439,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 						if failure, found := failures[p.name]; found {
 							answer = CombineCIAnswer(answer, failure.Answer(*p.check, p.name, head, words))
 						} else if err != nil {
-							detail := CiRecordUnreadDetail(record.CommitRepo(), head.HeadSHA, err)
+							detail := ciRecordUnreadDetail(record.CommitRepo(), head.HeadSHA, err)
 							answer = CombineCIAnswer(answer, bridgeUnreadCase(*p.check, p.name, head, detail, words, CiCaseReadFailed))
 						}
 					}

@@ -209,7 +209,16 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"senderMessagesPerMinute", func(a *gcp.DispatchArgs) { a.SenderMessagesPerMinute = pulumi.IntRef(60) }},
 		{"senderMessageBurst", func(a *gcp.DispatchArgs) { a.SenderMessageBurst = pulumi.IntRef(10) }},
 		{"signingKeyGenerations", func(a *gcp.DispatchArgs) { a.SigningKeyGenerations = []int{0, 1} }},
+		{"signingKeys", func(a *gcp.DispatchArgs) {
+			a.SigningKeys = []gcp.DispatchSigningKeyArgs{{Generation: pulumi.IntRef(0)}}
+		}},
 		{"sharedAgentToken", func(a *gcp.DispatchArgs) { a.SharedAgentToken = pulumi.BoolRef(false) }},
+		{"pushKeySecretName", func(a *gcp.DispatchArgs) { a.PushKeySecretName = "example-push-key" }},
+		{"pushKeySecretKey", func(a *gcp.DispatchArgs) { a.PushKeySecretKey = "value" }},
+		{"keepGeneratedPushKey", func(a *gcp.DispatchArgs) { a.KeepGeneratedPushKey = true }},
+		{"signInClientSecretName", func(a *gcp.DispatchArgs) { a.SignInClientSecretName = "example-sign-in" }},
+		{"signInClientSecretKey", func(a *gcp.DispatchArgs) { a.SignInClientSecretKey = "value" }},
+		{"listenerSharedToken", func(a *gcp.DispatchArgs) { a.ListenerSharedToken = pulumi.BoolRef(false) }},
 		{"appCpu", func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("1") }},
 		{"appMemory", func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("4Gi") }},
 		{"proxyCpu", func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("1") }},

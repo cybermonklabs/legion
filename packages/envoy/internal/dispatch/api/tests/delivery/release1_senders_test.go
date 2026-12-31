@@ -22,7 +22,7 @@ import (
 // release that keeps direct messages as comments, the delivery sweep leaves every row only that
 // release writes as it found it, and a batch of them holds back nothing behind it.
 //
-// The later release's rows are written by SQL, comments_one_owner dropped in the test's own
+// The later release's rows are written by SQL, comments_one_owner_or_session dropped in the test's own
 // database: a batch's worth of direct posts (comments with no issue and no document) to s1, each
 // with its mention, its owed attempt - with no claim on every other post and one that lapsed on
 // the rest - and its intent, which the undeliverable pass would read as attempts whose document is
@@ -132,7 +132,7 @@ func TestTheSweepLeavesARelease1PostAlone(t *testing.T) {
 	(*api.ServerSweepBatchForTest(served)) = 2
 	rig := testserver.SweepRig{T: t, Database: database}
 	issue := testserver.CreateTestIssue(t, handler, "LATER", "Beside a later release")
-	rig.Exec(`alter table comments drop constraint comments_one_owner`)
+	rig.Exec(`alter table comments drop constraint comments_one_owner_or_session`)
 
 	directs := rig.LaterDirectPosts(api.ServerSweepBatchSizeForTest(served), "10 minutes")
 	carried := rig.LaterCarriedPost(issue, "12 minutes")

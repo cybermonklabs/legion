@@ -407,9 +407,6 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate, f
 	failed := func(err error) error {
 		return fmt.Errorf("move %s#%d to %s: %w", row.repo, row.number, row.urlRepo, err)
 	}
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return false, failed(err)
-	}
 	repos := []string{row.repo, row.urlRepo}
 	if err := LockRepositoryHeadWrites(ctx, tx, repos); err != nil {
 		return false, failed(err)

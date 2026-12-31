@@ -46,7 +46,8 @@ import (
 //   - a deleted block's node kept, its `state` moved to `gone` by a tuple appended after the
 //     live one, and no node row deleted, across two versions the block index wrote;
 //   - every node the run wrote carrying `visibility` and carrying `state`, read as the tuples
-//     they are and not as the row's columns, after the run's last write;
+//     they are and not as the row's columns, after the run's last write, but for a document's
+//     block, whose visibility its document's tuple alone carries;
 //   - a `person`, a `role`, a `session` and a page node resolved through the one reader every
 //     kind uses (refs.Node), each by what names it: the canonical login, the topic token, the
 //     session id, and the role the page hangs under;
@@ -169,20 +170,35 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 			t.Fatalf("the run wrote no %s node, so the loop below reads none of that kind", kind)
 		}
 	}
+	documentBlocks := false
 	for _, held := range nodes {
 		if held.Visibility == "" || held.State == "" {
 			t.Fatalf("%s %s carries visibility %q and state %q", held.Kind, held.ID,
 				held.Visibility, held.State)
 		}
+		document, _, _ := strings.Cut(held.ID, "#")
+		ofDocument := held.Kind == refs.BlockNodeKind && slices.ContainsFunc(nodes, func(node graphstore.Node) bool {
+			return node.Kind == graphstore.KindArtifact && node.ID == document
+		})
+		documentBlocks = documentBlocks || ofDocument
 		for _, attribute := range []string{"visibility", "state"} {
 			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, held.Kind, held.ID, err)
 			}
+			if ofDocument && attribute == "visibility" {
+				if ok {
+					t.Fatalf("%s %s carries a visibility tuple, %q, beside its document's", held.Kind, held.ID, value)
+				}
+				continue
+			}
 			if !ok || value == "" {
 				t.Fatalf("%s %s carries no %s tuple", held.Kind, held.ID, attribute)
 			}
 		}
+	}
+	if !documentBlocks {
+		t.Fatal("the run wrote no block of a document, so the loop above read none")
 	}
 
 	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},

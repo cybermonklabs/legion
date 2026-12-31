@@ -6,26 +6,22 @@
  *  (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). */
 import { expect } from "@playwright/test";
 
-import { createComment, createIssue, createProject } from "./api";
-import { markIssuesRead } from "./stub/read-issues";
-import { stubbed } from "./stub/stub-test";
+import { layoutFixture } from "./stub/fixtures/layout-fixture";
 
-const test = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({
-    project: "CORE",
-    spec: "Review this tablet issue.",
+const { scene, test } = layoutFixture({
+  comment: {
+    body: "Open this review item.",
+    id: "00000000-0000-4000-8000-000000000002",
+  },
+  issue: {
+    number: 1,
+    spec: { id: "00000000-0000-4000-8000-000000000001", text: "Review this tablet issue." },
     title: "Review at tablet width",
-  });
-  const comment = await createComment(issue.key, { body: "Open this review item." });
-  await markIssuesRead([issue.key]);
-  return { comment: comment.id, issue: issue.key };
+  },
+  project: { key: "CORE", name: "Core" },
 });
 
-test("tablet keeps the Conversation readable and exposes the review sheet", async ({
-  page,
-  scene,
-}) => {
+test("tablet keeps the Conversation readable and exposes the review sheet", async ({ page }) => {
   await page.setViewportSize({ height: 1024, width: 800 });
   await page.goto(`/issues/${scene.issue}/conversation`);
 
@@ -50,10 +46,7 @@ test("tablet keeps the Conversation readable and exposes the review sheet", asyn
 });
 
 // If this test fails because it is brittle, delete it.
-test("a comment deep link keeps the compact review-panel toggle hit-testable", async ({
-  page,
-  scene,
-}) => {
+test("a comment deep link keeps the compact review-panel toggle hit-testable", async ({ page }) => {
   await page.setViewportSize({ height: 1024, width: 800 });
   await page.goto(`/issues/${scene.issue}/conversation`);
   await expect(page.getByRole("button", { name: /Open review panel/ })).toBeVisible();

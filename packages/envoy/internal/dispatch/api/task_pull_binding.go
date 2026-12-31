@@ -135,11 +135,7 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	if err := delivery.LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
 		return err
 	}
-	if err := store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("p.repo")+` as key
-		      from unnest($1::text[], $2::bigint[]) p(repo, number) order by key offset 0) locked`,
-		repositories, numbers); err != nil {
+	if err := store.ExecLockWait(ctx, tx, store.PullRequestHeadRowsLock, repositories, numbers); err != nil {
 		return err
 	}
 	return delivery.LockCommitPullReads(ctx, tx, commitReads)
