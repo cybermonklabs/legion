@@ -78,6 +78,9 @@ const (
 	// FormReplaces is the sessions that the request's session replaces, the newest first, joined by
 	// one space.
 	FormReplaces = "envoy_replaces"
+	// FormMember is "true" in the request of a program that knows the word member of its rights
+	// (native.TokenAnswer.Member). Without it the answer's rights have no such word.
+	FormMember = "envoy_member"
 	// ExtraPath is the path that the session's program is told. Only an actor's request and one with
 	// FormPaths are answered it and ExtraPathProblem.
 	ExtraPath = "envoy_path"

@@ -1,0 +1,14 @@
+# nats-session-path-client-member-always-asked-for: a trade asks for the word member where the caller named no path.
+# package: ./internal/cipherclient/
+# must fail: TestATradeWithoutThePathOptionsIsTheWholeRequestOfBefore
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -684,7 +684,7 @@
+ 	if c.noLauncherCredential {
+ 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+ 	}
+-	if c.paths != "" {
++	if true {
+ 		form.Set(oauthwire.FormMember, "true")
+ 	}
+ 	if c.actor != nil {
