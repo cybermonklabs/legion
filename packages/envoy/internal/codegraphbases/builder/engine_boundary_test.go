@@ -62,7 +62,7 @@ exit "$status"
 // files in place of the right ones.
 func boundaryManifest(p *pipelineFixture, repositoryID, files string) string {
 	return fmt.Sprintf(`{"repo":%q,"repositoryId":%s,"generation":%q,"parent":null,"commit":%q,"tree":%q,"engine":%s,"extractionInputs":[],"resolutionInputs":[],"files":%s}`+"\n",
-		fixtureRepo, repositoryID, p.generation, p.job.request.Commit, strings.Repeat("b", 40), publicationEngineJSON, files)
+		fixtureRepo, repositoryID, p.generation, p.job.request.Commit, p.tree, publicationEngineJSON, files)
 }
 
 // newBoundaryFixture is a full build Job whose engine is boundaryEngine and writes the outputs
