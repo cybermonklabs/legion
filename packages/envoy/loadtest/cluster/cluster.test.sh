@@ -1937,7 +1937,8 @@ case $verb in
       # it; FAKE_GUARD=other-instance refuses the guard that is given an Auth Proxy, as one that reaches
       # another server; any other value passes. A -deadlock-timeout is held against what the fake tool set
       # on the copy or, where the script names an instance of its own, on its 1x clone; FAKE_DEADLOCK_STUCK,
-      # main:VALUE or m1:VALUE, is the value that does not reach that server. Each call is recorded so a
+      # main:VALUE or m1:VALUE, is the value that does not reach that server, and FAKE_WORKERS_STUCK the
+      # -max-worker-processes that does not. Each call is recorded so a
       # part sees it ran.
       *"copy -check-target"*)
         printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/guard-runs"
@@ -1958,6 +1959,15 @@ case $verb in
           [ ! -e "$FAKE_DIR/deadlock.$side" ] || held=10s
           if [ "$held" != "$want" ] || [ "${FAKE_DEADLOCK_STUCK:-}" = "$side:$want" ]; then
             echo "loadgen copy: deadlock_timeout is $([ "$want" = 10s ] && echo 1s || echo 10s) on the server after 1m0s, not $want" >&2
+            exit 1
+          fi
+        fi
+        if [[ $c == *" -max-worker-processes "* ]]; then
+          held=8 want=${c##* -max-worker-processes }
+          want=${want%%[!0-9]*}
+          [ ! -e "$FAKE_DIR/workers" ] || held=32
+          if [ "$held" != "$want" ] || [ "${FAKE_WORKERS_STUCK:-}" = "$want" ]; then
+            echo "loadgen copy: max_worker_processes is $((40 - want)) on the server after 5m0s, not $want" >&2
             exit 1
           fi
         fi
@@ -2790,9 +2800,11 @@ case $verb in
           [[ $inst != *-m1-* ]] || side=m1
           if [ "${sq[2]} ${sq[3]}" = "--flag deadlock_timeout=10000" ]; then
             : >"$FAKE_DIR/deadlock.$side"
+            [[ " ${sq[*]} " != *" --flag max_worker_processes=32 "* ]] || : >"$FAKE_DIR/workers"
             change='.databaseFlags.deadlock_timeout = "10000"'
           else
             rm -f -- "$FAKE_DIR/deadlock.$side"
+            [[ " ${sq[*]} " != *" --no-flag max_worker_processes "* ]] || rm -f -- "$FAKE_DIR/workers"
             change='del(.databaseFlags.deadlock_timeout)'
           fi
           printf 'instance %s\n' "$(jq -c "$change" "$FAKE_DIR/answer.$inst" | tee "$FAKE_DIR/answer.$inst.new")"
@@ -4238,7 +4250,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_DEADLOCK_STUCK FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
+  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_LOG_FLAG_GONE FAKE_WORKERS_STUCK FAKE_DEADLOCK_STUCK FAKE_LOG_SETTINGS FAKE_LOG_SETTINGS_DB FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
@@ -11615,6 +11627,7 @@ for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_add
   "--prod-address $cloudsql_prod_addr --multiply-end-by 2027-02-30T00:00:00Z|--multiply-end-by '2027-02-30T00:00:00Z' is not a UTC time" \
   "--prod-address $cloudsql_prod_addr --multiply-end-by $da|--multiply-end-by $da is not before --delete-after" \
   "--prod-address $cloudsql_prod_addr --index-allowance 2x|--index-allowance '2x' is not" \
+  "--prod-address $cloudsql_prod_addr --index-builds 0|--index-builds '0' is not a whole number from 1 to 24" \
   "--prod-address $cloudsql_prod_addr --graph-start-bound 2h|prepare takes no --graph-start-bound"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" "${flags[@]}"
@@ -11878,6 +11891,8 @@ grep -A8 -- '^copy-seed-finish ' "$fake/runner-starts" | grep -qE '^/work/loadge
   fail "prepare's seed-finishes do not take --graph-build-timeout's default, 20h: $(grep -A8 -- '-seed-finish ' "$fake/runner-starts")"
 grep -q '^copy-multiply ' "$fake/runner-starts" && ! grep -qF -- '-end-by' "$fake/runner-starts" ||
   fail "a prepare without --multiply-end-by bounds its multiply: $(grep -F -- '-end-by' "$fake/runner-starts")"
+! grep -qF -- '-index-builds' "$fake/runner-starts" ||
+  fail "a prepare without --index-builds gives its multiply -index-builds: $(grep -F -- '-index-builds' "$fake/runner-starts")"
 ((RC == 1)) || fail "prepare whose 10x count was refused exited $RC, not 1: $(cat "$tmp/out")"
 grep -qF 'index meaning_vectors_p0_hnsw holds 81234567 bytes' "$tmp/out" || fail "prepare's stop does not name the refused index and its basis: $(cat "$tmp/out")"
 ! grep -q 'VACUUM\|CHECKPOINT' "$fake/pod-calls" || fail "prepare froze a copy the count refused: $(cat "$fake/pod-calls")"
@@ -12022,6 +12037,27 @@ FAKE_DEADLOCK_STUCK=m1:1s run_cluster prepare "${up_args[@]}" --dispatch-commit 
   [ -z "$(kline '# prepare-m1-fills')$(kline 'scale deployment dispatch-m1 --replicas 1')" ] && [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && [ ! -f "$fake/lock.json" ] ||
   fail "prepare --scrub-first went on on a clone whose deadlock_timeout stayed at 10 s, or did not name it, delete the clone once and run down: exit $RC: $(tail -n 5 "$tmp/out")"
 pass "an instance that holds deadlock_timeout before its multiply gets no connection; a copy or a 1x clone whose deadlock_timeout does not reach 10 s is not multiplied, and one whose deadlock_timeout stays at 10 s after its multiply gets no fill and no server"
+}
+
+part_prepare_index_builds() {
+
+prepare_stop_setup "$tmp/root-prepare-index-builds"
+FAKE_WORKERS_STUCK=8 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first --index-builds 3
+((RC == 1)) && grep -qF 'max_worker_processes is 32 on the server after 5m0s, not 8' "$tmp/out" && [ -n "$(kline '# copy-multiply')" ] &&
+  [ -z "$(kline '# copy-fills')$(kline 'scale deployment dispatch --replicas 1')" ] && [ ! -f "$fake/lock.json" ] ||
+  fail "prepare went on after its multiply on a copy that stayed at 32 worker processes, or did not name them or run down: exit $RC: $(tail -n 5 "$tmp/out")"
+[ "$(scratch_verbs | grep max_worker_processes)" = "set $inst --flag deadlock_timeout=10000 --flag max_worker_processes=32
+set $inst --no-flag deadlock_timeout --no-flag max_worker_processes" ] ||
+  fail "prepare did not set max_worker_processes with deadlock_timeout, on the copy alone: $(scratch_verbs)"
+[ "$(grep -cF -- ' -index-builds 3 -instance-tier db-custom-32-212992' "$fake/runner-starts")" = 1 ] &&
+  grep -A8 -- '^copy-multiply ' "$fake/runner-starts" | grep -qF -- ' -index-builds 3 -instance-tier db-custom-32-212992' ||
+  fail "the copy's multiply alone does not take --index-builds and its instance's tier: $(grep -F -- '-index-builds' "$fake/runner-starts")"
+
+prepare_stop_setup "$tmp/root-prepare-index-builds-held"
+FAKE_SCRATCH_FLAGS='{"max_worker_processes": "32"}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --index-builds 3
+((RC == 1)) && grep -qF "nothing connects to $inst: its flag max_worker_processes is 32" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
+  fail "prepare went on with an instance that held max_worker_processes before its multiply, or did not name it: exit $RC: $(cat "$tmp/out")"
+pass "--index-builds reaches the copy's multiply alone, with its instance's tier; the copy has 32 worker processes for that multiply and no server starts before it is back at 8"
 }
 
 part_prepare_copy_stops() {

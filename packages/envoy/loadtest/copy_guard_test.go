@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -530,6 +531,12 @@ func TestTheDeadlockTimeoutIsTheCloudSQLCheckTargetsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	cloudsql := []string{"-dsn-file", dsnPath, "-target", "cloudsql", "-instance", "loadtest-clone-1", "-prod-address", "192.0.2.10", "-instance-prefix", "loadtest-clone-"}
+	if _, opts, err := parseCopyCLI(append(slices.Clone(cloudsql), "-check-target", "-max-worker-processes", "32")); err != nil || opts.WorkerProcesses != 32 {
+		t.Errorf("-check-target -max-worker-processes on -target cloudsql gave %d (%v)", opts.WorkerProcesses, err)
+	}
+	if _, _, err := parseCopyCLI(append(slices.Clone(cloudsql), "-max-worker-processes", "32")); err == nil || !strings.Contains(err.Error(), "-max-worker-processes") {
+		t.Errorf("-max-worker-processes on a multiply answered %v, want a refusal naming it", err)
+	}
 	if _, opts, err := parseCopyCLI(append(slices.Clone(cloudsql), "-check-target", "-deadlock-timeout", "10s")); err != nil || opts.DeadlockTimeout != 10*time.Second {
 		t.Fatalf("-check-target -deadlock-timeout on -target cloudsql gave %s (%v)", opts.DeadlockTimeout, err)
 	}
@@ -543,6 +550,63 @@ func TestTheDeadlockTimeoutIsTheCloudSQLCheckTargetsAlone(t *testing.T) {
 		if _, _, err := parseCopyCLI(tc.args); err == nil || !strings.Contains(err.Error(), "-deadlock-timeout") {
 			t.Errorf("-deadlock-timeout with %s answered %v, want a refusal naming -deadlock-timeout", tc.name, err)
 		}
+	}
+}
+
+// A change of max_worker_processes restarts the server, so the read takes a connection that is refused as not yet.
+func TestTheTargetGuardWaitsForTheServersWorkerProcesses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := storetest.Open(t).Pool
+	cfg, err := pgx.ParseConfig(pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held int
+	if err := pool.QueryRow(ctx, `select setting::int from pg_settings where name = 'max_worker_processes'`).Scan(&held); err != nil {
+		t.Fatal(err)
+	}
+	restarting, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = restarting.Close() }()
+	refused := make(chan struct{})
+	go func() {
+		first := true
+		for {
+			client, err := restarting.Accept()
+			if err != nil {
+				return
+			}
+			if first {
+				first = false
+				_ = client.Close()
+				close(refused)
+				continue
+			}
+			server, err := net.Dial("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(int(cfg.Port))))
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(server, client); _ = server.Close() }()
+			go func() { _, _ = io.Copy(client, server); _ = client.Close() }()
+		}
+	}()
+	through := cfg.Copy()
+	address := restarting.Addr().(*net.TCPAddr)
+	through.Host, through.Port, through.Fallbacks = address.IP.String(), uint16(address.Port), nil
+	if err := awaitMaxWorkerProcesses(ctx, through, held, time.Minute); err != nil {
+		t.Errorf("a server that refused its first connection and holds %d was refused: %v", held, err)
+	}
+	select {
+	case <-refused:
+	default:
+		t.Error("no connection was refused, so the wait for a restart was not tried")
+	}
+	if err := awaitMaxWorkerProcesses(ctx, cfg, held+1, 0); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("max_worker_processes is %d", held)) || !strings.Contains(err.Error(), fmt.Sprintf("not %d", held+1)) {
+		t.Errorf("a server at %d answered %v, want a refusal naming it and %d", held, err, held+1)
 	}
 }
 
