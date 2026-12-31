@@ -193,6 +193,31 @@ func TestAMemberKindReadDispatchDoesNotAnswerIsAnsweredFromTheKeptKind(t *testin
 	}
 }
 
+func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
+	url := storetest.URL(t)
+	st := openStore(t, url)
+	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
+	first := keepingClientOf(dispatch, st)
+	first.kindOf(t, keptAda, projectaccess.MemberFull, "before the outage")
+	first.kindOf(t, keptBob, projectaccess.MemberRestricted, "before the outage")
+	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the last full answer")
+	dispatch.SetDown(true)
+
+	second := keepingClientOf(dispatch, openStore(t, url))
+	second.clock.advance(asOf.Sub(second.clock.read()) + 2*time.Hour)
+	second.kindOf(t, keptAda, projectaccess.MemberFull, "two hours into the outage at a fresh process")
+	second.refused(t, keptBob, "two hours into the outage with a saved restricted answer")
+	second.refused(t, keptDave, "two hours into the outage with no saved answer")
+
+	dispatch.SetDown(false)
+	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
+	second.clock.advance(projectaccess.CacheTTL)
+	second.kindOf(t, keptAda, projectaccess.MemberRestricted, "after Dispatch answers again")
+	dispatch.SetDown(true)
+	second.clock.advance(projectaccess.CacheTTL)
+	second.refused(t, keptAda, "during the next outage, after a live demotion")
+}
+
 func TestAFullKeptAnswerExpiresWhileDispatchIsDown(t *testing.T) {
 	st := storetest.Open(t)
 	dispatch := projectaccesstest.NewServer(t, nil, keptKinds())
