@@ -1379,6 +1379,30 @@ test("Done narrowed to one agent says nothing of a failed refresh of the answers
   }
 });
 
+test.each(["answers", "dismissed threads"] as const)(
+  "Done narrowed to one agent offers no next page of the %s, which it does not list",
+  async (list) => {
+    const widthWas = widenToReadingPane();
+    const pages = donePages(list);
+    let shown = renderInbox("/?show=done");
+    const client = shown.queryClient;
+    try {
+      await waitFor(() => expect(pages.listed()).toBe("51"));
+      expect(screen.getByRole("button", { name: "Show more" })).toBeVisible();
+      shown.unmount();
+
+      shown = renderInbox("/?show=done&agent=session-1", { client });
+      const emptyState = await screen.findByRole("region", { name: "Inbox empty state" });
+      expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+      expect(emptyState).toHaveTextContent("Nothing matches these filters");
+      expect(within(emptyState).getByRole("button", { name: "Clear filters" })).toBeVisible();
+    } finally {
+      shown.unmount();
+      widthWas();
+    }
+  }
+);
+
 test("Retry of a failed refresh of the Agree marks, pressed without a connection, is held and then hands the focus on", async () => {
   doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
   const { queryClient, unmount } = renderInbox("/?show=done", { main: true });
