@@ -479,6 +479,7 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	t.Parallel()
 	c, a := connect(t, loads, nil, newRecorder())
 	s := newSession(t, c, a, "ses-1", "")
+	s.options = []acp.SessionConfigOption{{}}
 	done := make(chan error, 1)
 	go func() { done <- s.SetOption(t.Context(), "model", "sonnet") }()
 	m := a.next(acp.AgentMethodSessionSetConfigOption)
@@ -490,6 +491,9 @@ func TestSetOptionSendsTheConfigOption(t *testing.T) {
 	a.send(fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"result":{}}`, string(*m.ID)))
 	if err := <-done; err != nil {
 		t.Fatalf("SetOption = %v", err)
+	}
+	if kept := s.ConfigOptions(); len(kept) != 1 {
+		t.Errorf("after an answer without settings the session keeps %+v, want the settings of before", kept)
 	}
 }
 
