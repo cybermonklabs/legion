@@ -644,6 +644,60 @@ test("the same writes are answered, stored and logged alike at /api/v1 and /api/
   expect(v1.answers[10]).toMatchObject({ versions: [{ number: 1 }, { number: 2 }] });
 });
 
+test("the followers, deploys and limits that a capture holds are answered at the addresses the command sends, with and without answered writes", async () => {
+  const follower = {
+    session_id: "ses-reader",
+    title: "A reader",
+    live: true,
+    last_seen: 5,
+    topics: [],
+    removable: true,
+  };
+  const deploy = {
+    id: 7,
+    repo: "acme/widgets",
+    program: "widgets",
+    commit: "c".repeat(40),
+    deployed_at: at,
+    source: "route",
+    run_attempt: null,
+    url: "https://example.com/deploys/7",
+    recorded_at: at,
+    recorded_by: actor,
+  };
+  const limits = { block_units: 1, item_blocks: 2, ask_units: 3, ask_options: 4, handoff_bytes: 5 };
+  const reads = [
+    ...capture,
+    capturedAnswer("/api/v1/issues/DEMO-21/subscribers", [follower]),
+    capturedAnswer("/api/v1/deploys?repo=acme%2Fwidgets", {
+      repo: "acme/widgets",
+      deploys: [deploy],
+    }),
+    capturedAnswer("/api/v1/limits", limits),
+  ];
+  const sent = [
+    "/api/v2/issues/DEMO-21/subscribers?limit=200&offset=0",
+    "/api/v2/deploys?repo=acme%2Fwidgets&limit=200&offset=0",
+    "/api/v2/limit-set",
+  ];
+  const page = (item: Json) => ({ items: [item], total: 1, limit: 200, offset: 0 });
+  for (const writes of [undefined, replay(reads, { at })]) {
+    await using server = await dispatchReplayStandIn(fresh(), {
+      issueReadCounts: true,
+      reads,
+      withheld: [],
+      at,
+      session: "ses-owner",
+      ...(writes === undefined ? {} : { writes }),
+      onFault: unexpectedFault,
+    });
+    const answers = await Promise.all(
+      sent.map(async (path) => (await fetch(new URL(path, server.url))).json())
+    );
+    expect(answers).toEqual([page(follower), page(deploy), limits]);
+  }
+});
+
 test("a child filed under an issue read at /api/v2 without its children is answered, and the issue names no part of them", async () => {
   const issue = "/api/v2/issues/DEMO-21";
   const reads = await recordedAtV2(capture, [`${issue}?include=open_asks`, "/api/v2/block-schema"]);
