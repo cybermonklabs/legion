@@ -635,7 +635,10 @@ func (r *Runtime) forgetAdoption(issueLabel string, uid types.UID) {
 // ended first. A launch that holds the warm pod's turn settles it itself, so it is left to that launch. It holds no
 // data of the issue: no role ran in it before a launch labels it with a tree. It is deleted, not labelled for the
 // tree the issue is in: a warm pod whose adoption patch landed while its answer was lost carries the issue's label
-// beside the Sandbox the launch went on to, and a label would keep an empty Sandbox there for a later launch.
+// beside the Sandbox the launch went on to, and a label would keep an empty Sandbox there for a later launch. The
+// delete is asked for at the warm pod's uid and version and not waited out, as the sweep's other deletes are not: the
+// sweep handles Sandboxes one after another, so a warm pod the API server is slow to delete would hold back every
+// Sandbox after it, and the sweep's end, up to the boot timeout. The sweep's list skips a warm pod being deleted.
 func (r *Runtime) settleStrandedGuest(ctx context.Context, u *unstructured.Unstructured) error {
 	name, issue := u.GetName(), u.GetLabels()[labelIssue]
 	if !claim.IsIssueKey(issue) {
@@ -653,11 +656,11 @@ func (r *Runtime) settleStrandedGuest(ctx context.Context, u *unstructured.Unstr
 		}
 		return nil
 	}
-	if err := r.deleteSandbox(ctx, current); err != nil {
+	if err := r.requestSandboxDelete(ctx, current); err != nil {
 		return fmt.Errorf("reconcile orphans: delete the warm pod %s that issue %s adopted and no launch labelled: %w", name, issue, err)
 	}
 	r.forgetAdoption(issue, current.GetUID())
-	r.log.Info("sandbox runtime: deleted a warm pod its issue adopted, which no launch labelled", "sandbox", name, "uid", current.GetUID(),
+	r.log.Info("sandbox runtime: asked for the delete of a warm pod its issue adopted, which no launch labelled", "sandbox", name, "uid", current.GetUID(),
 		"issue", issue)
 	return nil
 }
