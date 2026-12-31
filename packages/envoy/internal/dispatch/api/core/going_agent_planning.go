@@ -339,3 +339,11 @@ func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRe
 	}
 	return kept, nil
 }
+
+func (a *AgentListener) keepUntried(ctx context.Context, request agentwire.CallRequest, try goingTry) (agentwire.CallAnswer, *agentwire.Error) {
+	if !try.final || request.Row == nil {
+		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeCallRefused, "only a run's last try leaves an approved change untried")
+	}
+	try.named = &agentwire.Error{Code: agentwire.CodeCallFailed, Reason: agentwire.CodeLastTryTime, Message: goingRowUntriedWords}
+	return a.keepFailed(ctx, request, try, goingAgentRefusal(agentwire.CodeCallFailed, "%s", goingRowUntriedWords))
+}

@@ -25,12 +25,15 @@ const (
 	// RowTime is the longest a change of an approved plan is tried again before its run is given
 	// back to the queue.
 	RowTime = time.Minute
-	// LastClaimTime is the longest the approved changes of a run's last claim are carried out:
-	// each change left gets an even share of it, and its final call ends within that share.
+	// LastClaimTime is how long the approved changes of a run's last claim are carried out: each
+	// change left gets an even share of it, and its final call ends within that share. A change
+	// that the last claim reaches after that time is not tried, and the server keeps it as failed
+	// for that reason.
 	LastClaimTime = 3 * time.Minute
 
 	claimPause   = time.Second
 	endTime      = 10 * time.Second
+	storeTime    = 10 * time.Second
 	retryPause   = 500 * time.Millisecond
 	longestPause = 5 * time.Second
 	tries        = 3

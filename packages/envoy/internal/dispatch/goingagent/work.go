@@ -177,16 +177,15 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 }
 
 func (w *Work) carryOut(ctx context.Context) (string, error) {
+	var ends time.Time
 	if w.run.LastClaim {
-		var stop context.CancelFunc
-		ctx, stop = context.WithTimeout(ctx, w.a.lastClaimTime())
-		defer stop()
+		ends = time.Now().Add(w.a.lastClaimTime())
 	}
 	first := w.step + 1
 	for i, row := range w.run.Rows {
 		request := w.request(agentwire.KindRoute)
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
-		refusal := w.write(ctx, request, len(w.run.Rows)-i)
+		refusal := w.write(ctx, request, ends, len(w.run.Rows)-i)
 		switch {
 		case refusal == nil || refusal.Code == agentwire.CodeRowSkipped:
 		case refusal.Code == agentwire.CodeRowWaits:
@@ -200,12 +199,19 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left int) *agentwire.Error {
+func (w *Work) write(ctx context.Context, request agentwire.CallRequest, ends time.Time, left int) *agentwire.Error {
 	started := w.a.now()
 	defer w.took(&w.tool, started)
+	if !ends.IsZero() && !time.Now().Before(ends) {
+		request.Last, request.Untried = true, true
+		keeping, stop := context.WithTimeout(ctx, storeTime)
+		defer stop()
+		_, refusal := w.call(keeping, request)
+		return refusal
+	}
 	tries, final := ctx, ctx
-	if end, bounded := ctx.Deadline(); w.run.LastClaim && bounded {
-		share := time.Until(end) / time.Duration(left)
+	if !ends.IsZero() {
+		share := time.Until(ends) / time.Duration(left)
 		var stopTries, stopFinal context.CancelFunc
 		tries, stopTries = context.WithTimeout(ctx, share/2)
 		defer stopTries()
@@ -220,6 +226,11 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left in
 		request.WithinMS = 0
 		if end, bounded := calling.Deadline(); bounded {
 			request.WithinMS = max(time.Until(end).Milliseconds(), 1)
+		}
+		if request.Last && request.WithinMS > 0 {
+			var stop context.CancelFunc
+			calling, stop = context.WithTimeout(ctx, time.Duration(request.WithinMS)*time.Millisecond+storeTime)
+			defer stop()
 		}
 		_, refusal := w.call(calling, request)
 		if refusal == nil || !passing(refusal) || request.Last {

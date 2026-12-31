@@ -27,6 +27,7 @@ const (
 	goingRowRefusedWords   = "Dispatch refused this change."
 	goingRowWordsLost      = "This change was not made: its words came from something you could no longer see."
 	goingRowUnwrittenWords = "Dispatch failed while it wrote this change, and did not make it."
+	goingRowUntriedWords   = "This change was not tried: the run's last try ran out of time before it reached this change."
 	GoingKeptRefusedWords  = "kept; Dispatch refused to reverse it"
 )
 

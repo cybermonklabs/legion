@@ -28,6 +28,9 @@ import (
 // stored as failed.
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	try := a.tryOf(ctx, request)
+	if request.Untried {
+		return a.keepUntried(ctx, request, try)
+	}
 	calling := ctx
 	if request.WithinMS > 0 {
 		var cancel context.CancelFunc

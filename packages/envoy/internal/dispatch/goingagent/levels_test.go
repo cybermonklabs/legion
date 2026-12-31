@@ -162,7 +162,7 @@ func TestAPeriodReportsWhatItSpent(t *testing.T) {
 	}
 	row := work.request(agentwire.KindRoute)
 	row.Row = &agentwire.PlanRow{Plan: 1, Row: 0}
-	if refusal := work.write(ctx, row, 1); refusal != nil {
+	if refusal := work.write(ctx, row, time.Time{}, 1); refusal != nil {
 		t.Fatal(refusal)
 	}
 	want := agentwire.Budget{WorkingMS: 20000, Tokens: 23, ModelMS: 10000, PaceMS: 3000, ToolMS: 7000}

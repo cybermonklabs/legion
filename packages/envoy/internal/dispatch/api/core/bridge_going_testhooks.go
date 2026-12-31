@@ -138,6 +138,8 @@ const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
 
+const GoingRowUntriedWordsForTest = goingRowUntriedWords
+
 func GoingRunSightHiddenForTest(v *goingRunSight) bool { return v.Hidden }
 
 func GoingRunSightListedForTest(v *goingRunSight) bool { return v.Listed }
