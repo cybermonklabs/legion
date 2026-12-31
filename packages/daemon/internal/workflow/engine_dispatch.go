@@ -228,7 +228,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.releaseStoppedRoot(ctx, tx, *issue, fact)
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if listedResume && resumed {
 		runs, err := factRunsOf(ctx)
