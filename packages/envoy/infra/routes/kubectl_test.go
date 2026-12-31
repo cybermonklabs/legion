@@ -365,6 +365,7 @@ func TestKubectlRefusesAReadBeforeItsCluster(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, src.Close()) })
 	require.NoError(t, os.Remove(filepath.Join(dir, "calls")))
 	reads := map[string]func() error{
+		"Volumes":       func() error { _, err := src.Volumes(ctx); return err },
 		"Pods":          func() error { _, err := src.Pods(ctx); return err },
 		"Log":           func() error { _, err := src.Log(ctx, "envoy-nats-0"); return err },
 		"Monitor":       func() error { _, err := src.Monitor(ctx, "envoy-nats-0", "/varz"); return err },

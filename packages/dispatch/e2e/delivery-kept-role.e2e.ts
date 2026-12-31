@@ -62,7 +62,7 @@ test("a person's message to a role with no entry, of a project that answers, is 
       keep: true,
       message: body,
       source: "dispatch",
-      topic: `notifications.role.${token}`,
+      topic: `notifications.role.E2ELEGION.${token}`,
     });
     expect(await getSentMessages()).toEqual([]);
   } finally {
@@ -95,7 +95,7 @@ test("a mention of a role with no entry, of a project that answers, is kept for 
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
       dispatch_post: { id: comment.id, kind: "comment" },
-      topic: `notifications.role.${token}`,
+      topic: `notifications.role.E2ELEGION.${token}`,
     });
     expect(await getSentMessages()).toEqual([]);
   } finally {

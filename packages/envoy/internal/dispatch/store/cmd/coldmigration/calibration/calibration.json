@@ -1,0 +1,22 @@
+{
+  "baseline": "20261229092756_baseline.up.sql",
+  "commit": "0aa7a49fc67303c9c99e4c430e59d7548b33be1d",
+  "job": "build service run 20261231T135724Z-0aa7a49fc673-86ce, measurement 2 of 3",
+  "runner": "build-service",
+  "race": true,
+  "set": {
+    "files": 342,
+    "time_ns": 10351209280,
+    "blocks": 1037501
+  },
+  "replay": {
+    "files": 1223,
+    "time_ns": 26654960141,
+    "blocks": 1241008
+  },
+  "newest": {
+    "files": 300,
+    "time_ns": 8612781696,
+    "blocks": 307542
+  }
+}

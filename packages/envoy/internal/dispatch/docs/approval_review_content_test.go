@@ -51,7 +51,7 @@ func writeHashReview(t *testing.T, database *store.Store, artifact model.Artifac
 	var review model.ArtifactReview
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return QueueReview(b, events.NewBroker(), artifact, version, "approved", ReviewKindPerson,
+		return new(Ledger).QueueReview(b, events.NewBroker(), artifact, version, "approved", ReviewKindPerson,
 			model.Actor{Kind: "user", ID: "alice"}, nil, nil, func(written model.ArtifactReview, appended model.Event) {
 				review, event = written, appended
 			})

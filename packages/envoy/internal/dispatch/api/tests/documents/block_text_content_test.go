@@ -213,7 +213,7 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 			if row.kind == document || content == row.whole || content == "" {
 				return
 			}
-			got := treeContent(t, pmdoc.DisplayJSON(content, pmdoc.DisplayLatest))
+			got := treeContent(t, pmdoc.DisplayJSONWithout(content, pmdoc.DisplayLatest, nil))
 			want := heldByItsOneBlock(t, row.whole)
 			read, held := decodedTree(t, got), decodedTree(t, want)
 			same, _ := sameNodes(read, held)
@@ -253,7 +253,7 @@ func treeContent(t *testing.T, tree json.RawMessage) json.RawMessage {
 func heldByItsOneBlock(t *testing.T, whole string) json.RawMessage {
 	t.Helper()
 	var blocks []json.RawMessage
-	tree := pmdoc.DisplayJSON(whole, pmdoc.DisplayLatest)
+	tree := pmdoc.DisplayJSONWithout(whole, pmdoc.DisplayLatest, nil)
 	if err := json.Unmarshal(treeContent(t, tree), &blocks); err != nil || len(blocks) != 1 {
 		t.Fatalf("%q reads as %s, want one block (%v)", whole, tree, err)
 	}

@@ -157,6 +157,19 @@ func (m *memStore) put(logical string, record Record) {
 	m.records[logical] = memRecord{record: record.clone(), revision: m.seq}
 }
 
+type reservedStore struct {
+	Store
+	reserved func(ctx context.Context, op Op)
+}
+
+func (s reservedStore) Write(ctx context.Context, logical string, record Record, revision uint64) (uint64, error) {
+	written, err := s.Store.Write(ctx, logical, record, revision)
+	if err == nil && record.Op != nil {
+		s.reserved(ctx, *record.Op)
+	}
+	return written, err
+}
+
 type fakeConsumer struct {
 	start  Start
 	floor  uint64
