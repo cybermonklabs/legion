@@ -126,6 +126,7 @@ type sentPublish struct {
 	call       *publishCall
 	refusal    error
 	ended      time.Time
+	known      bool
 }
 
 type publishCall struct {
@@ -193,7 +194,9 @@ func (call *publishCall) track(conn *nats.Conn, subject string, reconnects uint6
 	if c.sends == nil {
 		c.sends = make(map[sendKey][]*sentPublish)
 	}
-	c.sends[key] = append(c.liveSendsLocked(key, time.Now()), sent)
+	now := time.Now()
+	c.sweepSendsLocked(now)
+	c.sends[key] = append(c.liveSendsLocked(key, now), sent)
 	call.sends = append(call.sends, sent)
 	return sent
 }
@@ -284,6 +287,7 @@ func (sent *sentPublish) reported(err error) error {
 	if sent.ended.IsZero() {
 		sent.ended = time.Now()
 	}
+	sent.known = true
 	return err
 }
 
@@ -308,18 +312,23 @@ func (c *Client) answerSend(nc *nats.Conn, subject string, violation error) bool
 	c.sendsMu.Lock()
 	defer c.sendsMu.Unlock()
 	now := time.Now()
-	for key := range c.sends {
-		c.keepSendsLocked(key, c.liveSendsLocked(key, now))
-	}
+	c.sweepSendsLocked(now)
 	key := sendKey{conn: nc, subject: subject}
-	queue := c.sends[key]
+	queue := c.liveSendsLocked(key, now)
 	if len(queue) == 0 {
+		c.keepSendsLocked(key, queue)
 		return false
 	}
 	sent := queue[0]
 	c.keepSendsLocked(key, slices.Delete(queue, 0, 1))
 	sent.refusal = violation
-	if call := sent.call; sent.ended.IsZero() && call.refusal == nil {
+	switch {
+	case sent.known:
+		return true
+	case !sent.ended.IsZero():
+		return false
+	}
+	if call := sent.call; call.refusal == nil {
 		call.refusal = deniedPublishError(subject, violation)
 		call.refuse()
 	}
@@ -334,6 +343,16 @@ func (c *Client) dropSendsBefore(nc *nats.Conn, reconnects uint64) {
 			c.keepSendsLocked(key, slices.DeleteFunc(queue, func(sent *sentPublish) bool { return sent.reconnects < reconnects }))
 		}
 	}
+}
+
+func (c *Client) sweepSendsLocked(now time.Time) {
+	if now.Sub(c.sendsSwept) <= publishDenialRetention {
+		return
+	}
+	for key := range c.sends {
+		c.keepSendsLocked(key, c.liveSendsLocked(key, now))
+	}
+	c.sendsSwept = now
 }
 
 func (c *Client) liveSendsLocked(key sendKey, now time.Time) []*sentPublish {

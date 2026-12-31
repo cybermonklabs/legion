@@ -428,15 +428,16 @@ func TestTwoConfirmedRequestsOfOneDeniedSubjectEachPublishAndTakeTheirOwnRefusal
 	var releaseOnce sync.Once
 	releaseSecond := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseSecond)
-	var once sync.Once
+	var held atomic.Bool
 	hold := func(requestCtx context.Context) {
-		once.Do(func() {
-			paused <- requestCtx
-			select {
-			case <-release:
-			case <-requestCtx.Done():
-			}
-		})
+		if !held.CompareAndSwap(false, true) {
+			return
+		}
+		paused <- requestCtx
+		select {
+		case <-release:
+		case <-requestCtx.Done():
+		}
 	}
 	client.beforeConfirmedPublish.Store(&hold)
 	ctx := testwait.Context(t)
