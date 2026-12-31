@@ -645,7 +645,7 @@ func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
-	if _, ok := s.deliveryAttemptV2(w, r, id, r.PathValue("attempt")); !ok {
+	if !s.requireDeliveryV2(w, r, id, r.PathValue("attempt")) {
 		return
 	}
 	actor, ok := s.RequireActor(w, r, body.Actor)
@@ -653,7 +653,7 @@ func (s *Server) putDeliveryStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := acceptTimingOf(body.EnvoyStoredAt, body.PluginReceiptToAcceptMS)
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling, s.answerRepeatedAcceptV2)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, body.FirstHandling, true)
 }
 
 func (s *Server) answerRepeatedAcceptV2(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int) {
@@ -672,23 +672,15 @@ func (s *Server) answerRepeatedAcceptV2(w http.ResponseWriter, r *http.Request, 
 	})
 }
 
-func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messageID, number string) (model.MessageDelivery, bool) {
+func (s *Server) requireDeliveryV2(w http.ResponseWriter, r *http.Request, messageID, number string) bool {
 	missing := core.Errorf(apicode.DeliveryNotFound, "message %s has no delivery attempt %s", messageID, number)
 	attempt, err := strconv.Atoi(number)
 	if err != nil || attempt < 1 || !core.FitsIntegerColumn(attempt) {
 		s.WriteHandlerError(w, r, missing)
-		return model.MessageDelivery{}, false
+		return false
 	}
-	read, err := core.LoadMessageDeliveryAttempt(r.Context(), s.Deps.Store.Pool, messageID, attempt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		s.WriteHandlerError(w, r, missing)
-		return model.MessageDelivery{}, false
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the delivery attempt: %w", err))
-		return model.MessageDelivery{}, false
-	}
-	return read, true
+	return s.RequireHeldV2(w, r, messageID, "delivery attempt",
+		`select exists (select 1 from message_deliveries where message_id = $1 and attempt = $2)`, missing, attempt)
 }
 
 func (s *Server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
