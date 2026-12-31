@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -38,16 +39,16 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 				}
 				return
 			}
-			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
+			if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues" {
 				t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			if err := json.NewEncoder(w).Encode([]map[string]any{{
+			if err := json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []map[string]any{{
 				"key": key, "project": project, "title": "Listed issue", "status": "todo", "last_seq": 2,
 				"labels": []string{"legion"}, "resolved_repo": "acme/widgets",
-			}}); err != nil {
+			}})); err != nil {
 				t.Errorf("write Dispatch listing: %v", err)
 			}
 		})
@@ -151,12 +152,12 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 				projectReads.Add(1)
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"PROJECT_NOT_FOUND","error":"project not found"}`))
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == project:
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues" && r.URL.Query().Get("project") == project:
 				issueReads.Add(1)
-				_ = json.NewEncoder(w).Encode([]map[string]any{{
+				_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []map[string]any{{
 					"key": key, "title": "Labelled triage root", "status": "triage", "last_seq": 1,
 					"labels": []string{"legion"},
-				}})
+				}}))
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/events":
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"ISSUE_NOT_FOUND","error":"issue not found"}`))
@@ -228,13 +229,13 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 							w.WriteHeader(tc.status)
 						}
 						_, _ = w.Write([]byte(body))
-					case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues" && r.URL.Query().Get("project") == project:
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues" && r.URL.Query().Get("project") == project:
 						issueReads.Add(1)
 						if got := projectReads.Load(); got != wantReads {
 							t.Errorf("issue listing followed %d project reads, want %d", got, wantReads)
 						}
 						w.Header().Set("Content-Type", "application/json")
-						_, _ = w.Write([]byte("[]"))
+						_ = json.NewEncoder(w).Encode(dispatchtest.Page(r.URL.Query(), []any{}))
 					case servedBootCall(t, w, r, project):
 					default:
 						t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL)
