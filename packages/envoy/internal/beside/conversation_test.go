@@ -864,7 +864,7 @@ func TestTheEndOfTheSessionIsReadBehindTheEndOfTheConnection(t *testing.T) {
 	h.begin()
 	h.refuses["m2"] = true
 	const refused, over = "the launcher refused a message", "the connection to the launcher ended"
-	seen := lines{refused: make(chan struct{}, 1), over: make(chan struct{}, 1)}
+	seen := logged{refused: make(chan struct{}, 1), over: make(chan struct{}, 1)}
 	c := NewConversation(h.dial, slog.New(slog.NewTextHandler(seen, nil)))
 	ended := make(chan error, 1)
 	ctx, stop := context.WithCancel(context.Background())
@@ -882,10 +882,10 @@ func TestTheEndOfTheSessionIsReadBehindTheEndOfTheConnection(t *testing.T) {
 	require.ErrorIs(t, testwait.Receive(t, "the run to end", ended), ErrSessionEnded)
 }
 
-// lines hears of some lines of the log.
-type lines map[string]chan struct{}
+// logged hears of some lines of the log.
+type logged map[string]chan struct{}
 
-func (l lines) Write(line []byte) (int, error) {
+func (l logged) Write(line []byte) (int, error) {
 	for text, came := range l {
 		if strings.Contains(string(line), text) {
 			select {
