@@ -243,7 +243,7 @@ func (s *Store) RecordLayerMerges(ctx context.Context, id int64, layers []mergeb
 func (s *Store) RecordTestedTrees(ctx context.Context, id int64, layers []mergebot.MergeLayer, owed []int) error {
 	return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
 		return updateMergeTx(ctx, tx, id, layers, func(_ mergebot.MergeAction, written []mergebot.MergeLayer) error {
-			tag, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb,untold_layers=untold_layers||$3::integer[]
+			tag, err := tx.Exec(ctx, `update merge_bot_merges set layers=$2::jsonb,untold_layers=untold_layers||$3::bigint[]
 				where id=$1 and confirmed_at is not null`, id, written, owed)
 			return oneRow(tag, err, fmt.Sprintf("merge %d is absent or not confirmed", id))
 		})

@@ -10,7 +10,7 @@
 -- one names its columns in every insert. It reads neither column. The way back is an image rollback alone.
 set local lock_timeout = '3s';
 alter table public.merge_bot_stagings add column landing_wait jsonb;
-alter table public.merge_bot_merges add column untold_layers integer[] not null default '{}'::integer[];
+alter table public.merge_bot_merges add column untold_layers bigint[] not null default '{}'::bigint[];
 
 do $$
 begin

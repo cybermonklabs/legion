@@ -258,7 +258,7 @@ func (g stagingTeller) Tell(ctx context.Context, l mergebot.StagingLeft) (bool, 
 }
 
 func (g stagingTeller) TellMerge(ctx context.Context, n mergebot.MergeNotice) (bool, error) {
-	tag, err := g.pool.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::integer) where id=$1`, n.Merge, n.Number)
+	tag, err := g.pool.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::bigint) where id=$1`, n.Merge, n.Number)
 	if err == nil && g.told != nil {
 		*g.told = append(*g.told, n)
 	}

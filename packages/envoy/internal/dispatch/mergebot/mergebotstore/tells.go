@@ -21,8 +21,8 @@ func InsertTellTx(ctx context.Context, tx pgx.Tx, left mergebot.StagingLeft, com
 // TellMergeTx takes the notice that merge n.Merge owes #n.Number, and reports false where another
 // transaction took it.
 func TellMergeTx(ctx context.Context, tx pgx.Tx, n mergebot.MergeNotice) (bool, error) {
-	tag, err := tx.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::integer)
-		where id=$1 and $2::integer=any(untold_layers)`, n.Merge, n.Number)
+	tag, err := tx.Exec(ctx, `update merge_bot_merges set untold_layers=array_remove(untold_layers,$2::bigint)
+		where id=$1 and $2::bigint=any(untold_layers)`, n.Merge, n.Number)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -36,7 +36,7 @@ var untoldMergesQuery = fmt.Sprintf(`select a.id,a.repo,a.staging,(l->>'number')
 	join merge_bot_stagings s on (s.repo,s.id)=(a.repo,a.staging)
 	cross join lateral jsonb_array_elements(a.layers) l
 	cross join lateral jsonb_array_elements(s.members) m
-	where (l->>'number')::integer=any(a.untold_layers) and m->>'number'=l->>'number' and m->>'head'=l->>'head'
+	where (l->>'number')::bigint=any(a.untold_layers) and m->>'number'=l->>'number' and m->>'head'=l->>'head'
 	order by a.id,4 limit $2`, untoldMergesRead)
 
 func (s *Store) UntoldMerges(ctx context.Context, repo string, limit int) ([]mergebot.MergeNotice, error) {
