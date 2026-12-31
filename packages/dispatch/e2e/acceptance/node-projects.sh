@@ -194,11 +194,11 @@ ask="$(jq -r .id "$work/body")"
 [[ "$ask" =~ $uuid_shape ]] || fail "$section" "open an ask" "the answer's id is '$ask', not a uuid"
 node_names_project "$section" ask "$ask"
 
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --argjson a "$(actor)" '{body: "A remark.", actor: $a}')"
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --argjson a "$(actor)" '{body: "A remark.", actor: $a}')"
 want_status 201 "$section" "write a comment"
 node_names_project "$section" comment "$(jq -r .id "$work/body")"
 
-send POST "/api/v1/issues/$key/messages" "$(jq -cn --argjson a "$(actor)" '{body: "A message.", actor: $a}')"
+send POST "/api/v2/issues/$key/messages" "$(jq -cn --argjson a "$(actor)" '{body: "A message.", actor: $a}')"
 want_status 201 "$section" "write a message"
 node_names_project "$section" message "$(jq -r .id "$work/body")"
 
@@ -227,7 +227,7 @@ sender_party() {
     "select case when author->>'kind' = 'user' then 'person:' || lower(btrim(author->>'id')) else '(not a person)' end from messages where id = '$1'"
 }
 
-send_as_person POST "/api/v1/agents/$(q "$agent")/messages" "$(jq -cn --arg b "Direct $stamp." '{body: $b, delivery: "btw"}')"
+send_as_person POST "/api/v2/agents/$(q "$agent")/messages" "$(jq -cn --arg b "Direct $stamp." '{body: $b, delivery: "btw"}')"
 want_status 201 "$section" "$person sends $agent a direct message"
 direct="$(jq -r .id "$work/body")"
 sender_party "$direct"

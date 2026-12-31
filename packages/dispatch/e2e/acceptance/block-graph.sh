@@ -159,7 +159,7 @@ upload() {
   [[ "$(<"$work/out")" =~ (dispatch://[^\);[:space:]]+)\) ]] ||
     fail "$1" "upload $2" "no reference in: $(<"$work/out")"
   doc_ref="${BASH_REMATCH[1]}"
-  get "/api/v1/references?to=$(q "$doc_ref")"
+  get "/api/v2/references?to=$(q "$doc_ref")"
   want_status 200 "$1" "read $doc_ref"
   doc_id="$(jq -er '.node.id' "$work/body")" || fail "$1" "read $doc_ref" "no node id: $(body)"
 }
@@ -182,11 +182,17 @@ id_for() {
 }
 
 changed_versions() {
-  get "/api/v1/references?to=$(q "$2")&kind=part_of"
+  get "/api/v2/references?to=$(q "$2")&kind=part_of"
   want_status 200 "$1" "read the blocks part of $2"
-  jq -cS '[.edges[] | {key: .node.block_id, value: .node.changed_version}] | from_entries' \
+  jq -cS '[.items[] | {key: .node.block_id, value: .node.changed_version}] | from_entries' \
     "$work/body" >"$work/versions.json" || fail "$1" "read the blocks part of $2" "$(body)"
   mv "$work/versions.json" "$work/body"
+}
+
+comment_blocks() {
+  get "/api/v2/comments/$1?include=blocks"
+  [[ "$status" == 200 ]] || return 0
+  jq '.blocks' "$work/body" >"$work/blocks.json" && mv "$work/blocks.json" "$work/body"
 }
 
 callout() { printf ':::callout{#%s kind="note" title=""}\n%s\n:::' "$1" "$2"; }
@@ -215,30 +221,30 @@ run A1 "comment citing the spec" comment --issue "$key" --body "See $spec"
   fail A1 "comment citing the spec" "no comment id in: $(<"$work/out")"
 spec_comment="${BASH_REMATCH[1]}"
 
-get "/api/v1/references?to=$(q "$x")"
+get "/api/v2/references?to=$(q "$x")"
 want_status 200 A1 "?to=X answers"
 expect A1 "?to=X names block ship_it by its encoded reference" \
   "$(jq -cn --arg r "$x" '["block","ship_it",$r]')" '[.node.kind, .node.block_id, .node.ref]'
 expect A1 "?to=X lists block b1 of the comment citing X alone, part of the comment" \
   "$(jq -cn --arg c "$comment" '[["block", "comment/\($c)#b1", $c]]')" \
-  '[.edges[] | select(.kind == "mentions") | [.node.kind, .node.id, .node.parent.id]]'
+  '[.items[] | select(.kind == "mentions") | [.node.kind, .node.id, .node.parent.id]]'
 
-get "/api/v1/references?from=$(q "$comment_ref")"
+get "/api/v2/references?from=$(q "$comment_ref")"
 want_status 200 A1 "?from=<comment> answers"
 expect A1 "?from=<comment> has exactly one mentions edge, to block X" \
   "$(jq -cn --arg r "$x" '[["block",$r]]')" \
-  '[.edges[] | select(.kind == "mentions") | [.node.kind, .node.ref]]'
+  '[.items[] | select(.kind == "mentions") | [.node.kind, .node.ref]]'
 expect A1 "?from=<comment> has no edge to the whole document" 0 \
-  '[.edges[] | select(.node.kind == "artifact")] | length'
+  '[.items[] | select(.node.kind == "artifact")] | length'
 
-get "/api/v1/references?to=$(q "$spec")"
+get "/api/v2/references?to=$(q "$spec")"
 want_status 200 A1 "?to=<spec> answers"
 expect A1 "?to=<spec> lists the comment citing X, from its block b1, with .block.block_id ship_it" \
   '[["block","ship_it"]]' \
-  --arg c "$comment" '[.edges[] | select(.node.parent.id == $c) | [.node.kind, .block.block_id]]'
+  --arg c "$comment" '[.items[] | select(.node.parent.id == $c) | [.node.kind, .block.block_id]]'
 expect A1 "?to=<spec> lists the comment citing the spec, from its block b1, with no block" \
   "$(jq -cn --arg c "$spec_comment" '[["comment/\($c)#b1", null]]')" \
-  --arg c "$spec_comment" '[.edges[] | select(.node.parent.id == $c) | [.node.id, .block]]'
+  --arg c "$spec_comment" '[.items[] | select(.node.parent.id == $c) | [.node.id, .block]]'
 spec_id="$(jq -er '.node.id' "$work/body")" || fail A1 "?to=<spec> names the spec" "$(body)"
 
 run A1 "dispatch read --ref X" read --ref "$x"
@@ -253,48 +259,48 @@ printf 'This document cites %s\n' "$x" >"$work/cites.md"
 upload A2 cites.md "$work/cites.md"
 cites="$doc_ref"
 cites_id="$doc_id"
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$cites")&to=$(q "$spec")"
 want_status 200 A2 "block-links cites.md -> spec answers"
-expect A2 "block-links cites.md -> spec holds the link to X" '["ship_it"]' '[.links[].to.block_id]'
+expect A2 "block-links cites.md -> spec holds the link to X" '["ship_it"]' '[.items[].to.block_id]'
 x_sources="$(jq -cn --arg c "$comment" --arg d "$cites" '["block comment/\($c)#b1 of \($c)", $d] | sort')"
 readonly source_of='.node.document // "\(.node.kind) \(.node.id) of \(.node.parent.id)"'
-get "/api/v1/references?to=$(q "$x")"
+get "/api/v2/references?to=$(q "$x")"
 want_status 200 A2 "?to=X answers"
 expect A2 "?to=X lists the comment's block and cites.md's block" "$x_sources" \
-  "[.edges[] | select(.kind == \"mentions\") | $source_of] | sort"
+  "[.items[] | select(.kind == \"mentions\") | $source_of] | sort"
 
 doc_edit A2 "delete X" spec '[{"op":"delete","block":"ship_it"}]'
-get "/api/v1/references?to=$(q "$x")"
+get "/api/v2/references?to=$(q "$x")"
 want_status 404 A2 "?to=X of the deleted block"
 pass A2 "?to=X of the deleted block is 404"
-get "/api/v1/references?from=$(q "$comment_ref")"
+get "/api/v2/references?from=$(q "$comment_ref")"
 want_status 200 A2 "?from=<comment> answers"
-expect A2 "?from=<comment> has no edge after the delete" 0 '.edges | length'
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
+expect A2 "?from=<comment> has no edge after the delete" 0 '.items | length'
+get "/api/v2/block-links?from=$(q "$cites")&to=$(q "$spec")"
 want_status 200 A2 "block-links answers"
-expect A2 "block-links cites.md -> spec has no link after the delete" 0 '.links | length'
+expect A2 "block-links cites.md -> spec has no link after the delete" 0 '.items | length'
 
 doc_edit A2 "restore X with its id" spec \
   "$(jq -cn --arg m "$(callout ship_it 'Ship the block graph.')" \
     '[{op: "insert", before: "block:hold_line", markdown: $m}]')"
-get "/api/v1/references?to=$(q "$x")"
+get "/api/v2/references?to=$(q "$x")"
 want_status 200 A2 "?to=X of the restored block"
 expect A2 "?to=X lists the comment's block and cites.md's block again" "$x_sources" \
-  "[.edges[] | select(.kind == \"mentions\") | $source_of] | sort"
-get "/api/v1/references?from=$(q "$comment_ref")"
+  "[.items[] | select(.kind == \"mentions\") | $source_of] | sort"
+get "/api/v2/references?from=$(q "$comment_ref")"
 want_status 200 A2 "?from=<comment> answers"
 expect A2 "?from=<comment> lists its edge to X again" "$(jq -cn --arg r "$x" '[["mentions",$r]]')" \
-  '[.edges[] | [.kind, .node.ref]]'
-get "/api/v1/block-links?from=$(q "$cites")&to=$(q "$spec")"
+  '[.items[] | [.kind, .node.ref]]'
+get "/api/v2/block-links?from=$(q "$cites")&to=$(q "$spec")"
 want_status 200 A2 "block-links answers"
 expect A2 "block-links cites.md -> spec lists the link to X again" '["ship_it"]' \
-  '[.links[].to.block_id]'
+  '[.items[].to.block_id]'
 
 get "/api/v1/issues/$key/artifacts/spec/text"
 want_status 200 A2/A15 "read the spec's version"
 pinned_version="$(jq -er '.version' "$work/body")" || fail A2/A15 "read the spec's version" "$(body)"
 pin="$x@v$pinned_version"
-get "/api/v1/references?to=$(q "$x")"
+get "/api/v2/references?to=$(q "$x")"
 want_status 200 A2/A15 "?to=X answers"
 old_text="$(jq -er '.node.text' "$work/body")" || fail A2/A15 "read X's text" "$(body)"
 [[ "$old_text" == *"Ship the block graph."* ]] || fail A2/A15 "read X's text" "got $old_text"
@@ -302,7 +308,7 @@ new_text="${old_text/Ship the block graph./Ship the block graph today.}"
 
 doc_edit A2/A15 "reword X" spec \
   '[{"op":"replace","find":"Ship the block graph.","with":"Ship the block graph today."}]'
-get "/api/v1/references?to=$(q "$pin")"
+get "/api/v2/references?to=$(q "$pin")"
 want_status 200 A2/A15 "?to=X@vN answers after the reword"
 expect A2/A15 "?to=X@vN has pin.state changed at version N" \
   "$(jq -cn --argjson n "$pinned_version" '["changed",$n]')" '[.node.pin.state, .node.pin.version]'
@@ -313,11 +319,11 @@ expect A2/A15 "?to=X@vN has the unpinned text the new text" "$(jq -cn --arg t "$
 
 doc_edit A2/A15 "delete X" spec '[{"op":"delete","block":"ship_it"}]'
 removed_in="$version"
-get "/api/v1/references?to=$(q "$pin")"
+get "/api/v2/references?to=$(q "$pin")"
 want_status 200 A2/A15 "?to=X@vN answers after the delete"
 expect A2/A15 "?to=X@vN has pin.state removed with removed_version $removed_in" \
   "[\"removed\",$removed_in]" '[.node.pin.state, .node.pin.removed_version]'
-expect A2/A15 "?to=X@vN lists no edge for the removed block" 0 '.edges | length'
+expect A2/A15 "?to=X@vN lists no edge for the removed block" 0 '.items | length'
 run A2/A15 "dispatch read --ref X@vN exits 0" read --ref "$pin"
 pass A2/A15 "dispatch read --ref X@vN exits 0"
 grep -q "^Removed in version $removed_in" "$work/out" ||
@@ -346,16 +352,16 @@ block_ids A4 spec
 id_for A4 "A third way stays open: $(block_ref "$rollout" first_call)"
 back_from="$block_id"
 
-get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$rollout")&to=$(q "$spec")"
 want_status 200 A4 "block-links rollout.md -> spec answers"
 expect A4 "block-links rollout.md -> spec has exactly the two links" \
   "$(jq -cn --arg a "$hold_from" --arg b "$third_from" '[[$a,"hold_line"],[$b,"third_way"]] | sort')" \
-  '[.links[] | [.from.block_id, .to.block_id]] | sort'
-get "/api/v1/block-links?from=$(q "$spec")&to=$(q "$rollout")"
+  '[.items[] | [.from.block_id, .to.block_id]] | sort'
+get "/api/v2/block-links?from=$(q "$spec")&to=$(q "$rollout")"
 want_status 200 A4 "block-links spec -> rollout.md answers"
 expect A4 "block-links spec -> rollout.md has exactly the one link" \
   "$(jq -cn --arg a "$back_from" '[[$a,"first_call"]]')" \
-  '[.links[] | [.from.block_id, .to.block_id]] | sort'
+  '[.items[] | [.from.block_id, .to.block_id]] | sort'
 
 printf '%s\n\nParagraph Q stands alone.\n\nParagraph R stands last.\n' \
   "$(callout callout_p 'Paragraph P sits in the callout.')" >"$work/changes.md"
@@ -402,10 +408,10 @@ for document in "spec $spec $spec_id" "cites.md $cites $cites_id" \
   want_status 200 R6/A10 "read $name's blocks"
   jq -c '[.[].id] | sort' "$work/body" >"$work/listed.json" || fail R6/A10 "read $name's blocks" "$(body)"
   [[ "$(<"$work/listed.json")" != "[]" ]] || fail R6/A10 "$name has blocks" "GET …/blocks is []"
-  get "/api/v1/references?to=$(q "$ref")&kind=part_of"
+  get "/api/v2/references?to=$(q "$ref")&kind=part_of"
   want_status 200 R6/A10 "?to=$name&kind=part_of answers"
   expect R6/A10 "$name's part_of set equals its /blocks ids" "$(<"$work/listed.json")" \
-    '[.edges[] | select(.kind == "part_of") | .node.block_id] | sort'
+    '[.items[] | select(.kind == "part_of") | .node.block_id] | sort'
 done
 
 printf -- '- The first item cites nothing.\n- The second item cites %s\n' "$spec" >"$work/list.md"
@@ -418,11 +424,11 @@ get "/api/v1/issues/$key/artifacts/list-md/blocks"
 want_status 200 R7 "read list.md's blocks"
 expect R7 "the second item's text is a paragraph block" '["paragraph"]' \
   --arg id "$item_paragraph" '[.[] | select(.id == $id) | .type]'
-get "/api/v1/references?from=$(q "$list")"
+get "/api/v2/references?from=$(q "$list")"
 want_status 200 R7 "?from=list.md answers"
 expect R7 "the mention in the second item starts at the item's paragraph" \
   "$(jq -cn --arg id "$item_paragraph" '[$id]')" \
-  --arg spec "$spec" '[.edges[] | select(.kind == "mentions" and .node.ref == $spec) | .block.block_id]'
+  --arg spec "$spec" '[.items[] | select(.kind == "mentions" and .node.ref == $spec) | .block.block_id]'
 
 readonly defs='
   def facts: {made_by: [.made_by[] | {kind, id}], made_at: (.made_at != null),
@@ -450,7 +456,7 @@ wanted() {
 
 node_facts() {
   local section="${4:-R12}"
-  get "/api/v1/references?to=$(q "$2")"
+  get "/api/v2/references?to=$(q "$2")"
   want_status 200 "$section" "?to=$1 answers"
   expect "$section" "$1 carries its facts" "$3" "$defs .node | facts"
 }
@@ -461,7 +467,7 @@ changed_later() {
 }
 
 node_of() {
-  get "/api/v1/references?to=$(q "$2")"
+  get "/api/v2/references?to=$(q "$2")"
   want_status 200 "$1" "?to=$2 answers"
   node="$(jq -cS "$defs .node | same" "$work/body")" || fail "$1" "read ?to=$2's node" "$(body)"
 }
@@ -557,41 +563,41 @@ node_facts "the removed pin $pin" "$pin" \
   "$(wanted "$me" "$me" "$(parent_of artifact "$spec_id" "$spec")" "$((removed_in - 1))")"
 
 node_of R12 "$head_ref"
-get "/api/v1/references?from=$(q "$reply_ref")"
+get "/api/v2/references?from=$(q "$reply_ref")"
 want_status 200 R12 "?from=<reply> answers"
 expect R12 "?from=<reply>'s replies_to node is the comment as its own reference reads it" \
-  "[$node]" "$defs"'[.edges[] | select(.kind == "replies_to") | .node | same]'
-get "/api/v1/references?from=$(q "$ask_ref")&kind=followed_by"
+  "[$node]" "$defs"'[.items[] | select(.kind == "replies_to") | .node | same]'
+get "/api/v2/references?from=$(q "$ask_ref")&kind=followed_by"
 want_status 200 R12 "?from=<ask>&kind=followed_by answers"
 expect R12 "the session following the ask carries its store row's facts: made by itself, no parent" \
   "$(jq -cnS --arg s "$session" --argjson facts "$(wanted "$me" "$me" null null)" \
     '[{kind: "session", id: $s} + $facts]')" \
-  "$defs"'[.edges[] | select(.kind == "followed_by") | .node | {kind, id} + facts]'
+  "$defs"'[.items[] | select(.kind == "followed_by") | .node | {kind, id} + facts]'
 expect R12 "the session following the ask, never changed, was last changed when it was made" true \
-  '[.edges[] | select(.kind == "followed_by") | .node | .made_at == .changed_at] == [true]'
+  '[.items[] | select(.kind == "followed_by") | .node | .made_at == .changed_at] == [true]'
 node_of R12 "$(block_ref "$list" "$item_paragraph")"
-get "/api/v1/references?from=$(q "$list")"
+get "/api/v2/references?from=$(q "$list")"
 want_status 200 R12 "?from=list.md answers"
 expect R12 "R7's mention starts at a block carrying the block's own facts" "[$node]" \
   --arg spec "$spec" \
-  "$defs"'[.edges[] | select(.kind == "mentions" and .node.ref == $spec) | .block | same]'
+  "$defs"'[.items[] | select(.kind == "mentions" and .node.ref == $spec) | .block | same]'
 node_of R12 "$rollout"
 rollout_node="$node"
 node_of R12 "$spec"
 spec_node="$node"
 node_of R12 "$(block_ref "$spec" hold_line)"
 hold_node="$node"
-get "/api/v1/block-links?from=$(q "$rollout")&to=$(q "$spec")"
+get "/api/v2/block-links?from=$(q "$rollout")&to=$(q "$spec")"
 want_status 200 R12 "block-links rollout.md -> spec answers"
 expect R12 "block-links' from is rollout.md as its own reference reads it" "$rollout_node" \
   "$defs .from | same"
 expect R12 "block-links' to is the spec as its own reference reads it" "$spec_node" \
   "$defs .to | same"
 expect R12 "every link's two ends carry all six facts" true \
-  '[.links[] | .from, .to | has("made_by") and has("made_at") and has("changed_by")
+  '[.items[] | .from, .to | has("made_by") and has("made_at") and has("changed_by")
     and has("changed_at") and has("parent") and has("parent_version")] | length == 4 and all'
 expect R12 "the link to hold_line ends at the block as its own reference reads it" "[$hold_node]" \
-  "$defs"'[.links[] | select(.to.block_id == "hold_line") | .to | same]'
+  "$defs"'[.items[] | select(.to.block_id == "hold_line") | .to | same]'
 
 component_node() {
   local component_ref="dispatch://$component_project/component/$component"
@@ -600,7 +606,7 @@ component_node() {
   node_of R12 "$component_parent_ref"
   component_parent_node="$node"
   of_parent="$(parent_of component "$component_project/$component_parent" "$component_parent_ref")"
-  get "/api/v1/references?to=$(q "$component_ref")"
+  get "/api/v2/references?to=$(q "$component_ref")"
   want_status 200 R12 "?to=$component_ref answers"
   if [[ "$1" == recorded ]]; then
     expect R12 "component $component carries its facts, its times recorded at the import" \
@@ -613,10 +619,10 @@ component_node() {
         parent_version,
         times: [has("made_at"), has("changed_at")]}'
   fi
-  get "/api/v1/references?from=$(q "$component_ref")&kind=part_of"
+  get "/api/v2/references?from=$(q "$component_ref")&kind=part_of"
   want_status 200 R12 "?from=$component_ref&kind=part_of answers"
   expect R12 "component $component is part of $component_parent as its own reference reads it" \
-    "[$component_parent_node]" "$defs"'[.edges[] | select(.kind == "part_of") | .node | same]'
+    "[$component_parent_node]" "$defs"'[.items[] | select(.kind == "part_of") | .node | same]'
 }
 
 read_source_projects() {
@@ -714,10 +720,10 @@ node_line R12 "dispatch read --issue $child prints its facts" \
   "Node: issue $child_ref · made by session $session" " · changed by session $session" \
   " · part of dispatch://$key"
 
-get "/api/v1/artifacts/$spec_id/references"
-want_status 200 older-route "GET /artifacts/<spec>/references answers"
-expect older-route "referenced_by keeps rollout.md" 1 \
-  --arg d "$rollout_id" '[.referenced_by[] | select(.kind == "artifact" and .id == $d)] | length'
+get "/api/v2/artifacts/$spec_id/references?direction=in"
+want_status 200 document-route "GET /artifacts/<spec>/references?direction=in answers"
+expect document-route "it lists rollout.md" 1 \
+  --arg d "$rollout_id" '[.items[] | select(.kind == "artifact" and .id == $d)] | length'
 
 agent_actor="$(jq -cn --arg s "$session" '{kind: "session", id: $s}')"
 run A7 "comment X of two paragraphs" comment --issue "$key" --body $'Alpha.\n\nBeta.'
@@ -734,28 +740,28 @@ posted A7 "reply to the whole of X" comment
 plain_reply="$posted"
 plain_reply_ref="dispatch://$key/comment/$plain_reply"
 
-get "/api/v1/references?to=$(q "$cx_b2")&kind=replies_to"
+get "/api/v2/references?to=$(q "$cx_b2")&kind=replies_to"
 want_status 200 A7 "?to=X#b-b2&kind=replies_to answers"
 expect A7 "?to=X#b-b2&kind=replies_to is the one reply naming b2" "[\"$block_reply\"]" \
-  '[.edges[].node.id]'
-get "/api/v1/references?to=$(q "$cx_ref")&kind=replies_to"
+  '[.items[].node.id]'
+get "/api/v2/references?to=$(q "$cx_ref")&kind=replies_to"
 want_status 200 A7 "?to=X&kind=replies_to answers"
 expect A7 "?to=X&kind=replies_to lists the reply naming b2 once, under b2, and the plain reply" \
   "$(jq -cn --arg b "$block_reply" --arg p "$plain_reply" '[[$b, "b2"], [$p, null]] | sort')" \
-  '[.edges[] | [.node.id, .block.block_id]] | sort'
-get "/api/v1/references?from=$(q "$plain_reply_ref")&kind=replies_to"
+  '[.items[] | [.node.id, .block.block_id]] | sort'
+get "/api/v2/references?from=$(q "$plain_reply_ref")&kind=replies_to"
 want_status 200 A7 "?from=<plain reply>&kind=replies_to answers"
 expect A7 "the plain reply's replies_to edge goes to X itself" "[[\"comment\",\"$cx\"]]" \
-  '[.edges[] | [.node.kind, .node.id]]'
-get "/api/v1/comments/$block_reply"
+  '[.items[] | [.node.kind, .node.id]]'
+get "/api/v2/comments/$block_reply"
 want_status 200 A7 "read the reply naming b2"
 expect A7 "the reply naming b2 carries reply_block b2 with its text" \
   "$(jq -cn --arg r "$cx_b2" '["b2", $r, "Beta.", false]')" \
-  '.comment.reply_block | [.block_id, .ref, .text, .removed]'
-get "/api/v1/comments/$plain_reply"
+  '.reply_block | [.block_id, .ref, .text, .removed]'
+get "/api/v2/comments/$plain_reply"
 want_status 200 A7 "read the plain reply"
 expect A7 "the plain reply's reply_block is null" "[\"$cx\",null]" \
-  '[.comment.reply_to, .comment.reply_block]'
+  '[.reply_to, .reply_block]'
 run A7 "dispatch read --ref <reply naming b2>" read --ref "$block_reply_ref"
 grep -qxF 'Re: block b2: Beta.' "$work/out" ||
   fail A7 "dispatch read --ref <reply naming b2> prints Re: block b2: Beta." "$(<"$work/out")"
@@ -781,17 +787,17 @@ run A7 "message reply to the whole of M" message --issue "$key" --in-reply-to "$
 posted A7 "message reply to the whole of M" message
 message_plain_reply="$posted"
 
-get "/api/v1/references?to=$(q "$mx_b2")&kind=replies_to"
+get "/api/v2/references?to=$(q "$mx_b2")&kind=replies_to"
 want_status 200 A7 "?to=M#b-b2&kind=replies_to answers"
 expect A7 "?to=M#b-b2&kind=replies_to is the one message reply naming b2" \
-  "[\"$message_block_reply\"]" '[.edges[].node.id]'
-get "/api/v1/references?to=$(q "$mx_ref")&kind=replies_to"
+  "[\"$message_block_reply\"]" '[.items[].node.id]'
+get "/api/v2/references?to=$(q "$mx_ref")&kind=replies_to"
 want_status 200 A7 "?to=M&kind=replies_to answers"
 expect A7 "?to=M&kind=replies_to lists the reply naming b2 once, under b2, and the plain reply" \
   "$(jq -cn --arg b "$message_block_reply" --arg p "$message_plain_reply" \
     '[[$b, "b2", "block"], [$p, null, "message"]] | sort')" \
-  '[.edges[] | [.node.id, .block.block_id, .node.parent.kind]] | sort'
-get "/api/v1/messages/$mx"
+  '[.items[] | [.node.id, .block.block_id, .node.parent.kind]] | sort'
+get "/api/v2/messages/$mx"
 want_status 200 A7 "read M's thread"
 expect A7 "the message reply naming b2 carries reply_block b2, the plain one none" \
   "$(jq -cn --arg r "$mx_b2" '[["b2", $r, "Delta.", false], null]')" \
@@ -804,12 +810,12 @@ grep -qxF 'Re: block b2: Delta.' "$work/out" ||
     "$(<"$work/out")"
 pass A7 "dispatch read --ref <message reply naming b2> prints Re: block b2: Delta."
 
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg x "$cx" --argjson a "$agent_actor" \
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg x "$cx" --argjson a "$agent_actor" \
   '{body: "On a block X lacks.", reply_to: $x, reply_to_block: "b9", actor: $a}')"
 want_status 400 A7 "a reply_to_block of b9"
 expect A7 "a reply_to_block of b9 answers 400 INVALID_COMMENT naming b9" true \
   '.code == "INVALID_COMMENT" and (.error | contains("reply_to_block b9 "))'
-send POST "/api/v1/issues/$key/messages" "$(jq -cn --arg m "$mx" --argjson a "$agent_actor" \
+send POST "/api/v2/issues/$key/messages" "$(jq -cn --arg m "$mx" --argjson a "$agent_actor" \
   '{body: "On a block M lacks.", in_reply_to: $m, in_reply_to_block: "b9", actor: $a}')"
 want_status 400 A7 "an in_reply_to_block of b9"
 expect A7 "an in_reply_to_block of b9 answers 400 INVALID_MESSAGE naming b9" true \
@@ -819,17 +825,17 @@ run "A10 comment" "comment citing the spec from its second paragraph" comment --
   --body "$(printf 'This paragraph cites nothing.\n\nThis one cites %s' "$spec")"
 posted "A10 comment" "comment citing the spec from its second paragraph" comment
 citing="$posted"
-get "/api/v1/references?from=$(q "dispatch://$key/comment/$citing")"
+get "/api/v2/references?from=$(q "dispatch://$key/comment/$citing")"
 want_status 200 "A10 comment" "?from=<comment> answers"
 expect "A10 comment" "?from=<comment> lists its mention of the spec, starting at block b2" \
   "$(jq -cn --arg s "$spec" --arg c "$citing" '[[$s, "b2", $c]]')" \
-  '[.edges[] | select(.kind == "mentions") | [.node.ref, .block.block_id, .block.parent.id]]'
-get "/api/v1/references?to=$(q "$spec")"
+  '[.items[] | select(.kind == "mentions") | [.node.ref, .block.block_id, .block.parent.id]]'
+get "/api/v2/references?to=$(q "$spec")"
 want_status 200 "A10 comment" "?to=<spec> answers"
 expect "A10 comment" "?to=<spec> lists block b2 of the comment, part of the comment" \
   "$(jq -cn --arg c "$citing" '[["mentions", "block", "comment/\($c)#b2", "b2"]]')" \
   --arg c "$citing" \
-  '[.edges[] | select(.node.parent.id == $c) | [.kind, .node.kind, .node.id, .node.block_id]]'
+  '[.items[] | select(.node.parent.id == $c) | [.kind, .node.kind, .node.id, .node.block_id]]'
 
 node_facts "block b2 of comment X" "$cx_b2" \
   "$(wanted "$me" "$me" "$(parent_of comment "$cx" "$cx_ref")" 1)" A11
@@ -843,19 +849,19 @@ node_facts "the message reply naming b2 of M" "$message_block_reply_ref" \
   "$(wanted "$me" "$me" "$(parent_of block "message/$mx#b2" "$mx_b2")" null)" A11
 
 node_of A11 "$cx_b2"
-get "/api/v1/references?from=$(q "$block_reply_ref")&kind=replies_to"
+get "/api/v2/references?from=$(q "$block_reply_ref")&kind=replies_to"
 want_status 200 A11 "?from=<reply naming b2>&kind=replies_to answers"
 expect A11 "?from=<reply naming b2>'s block end is b2 as its own reference reads it" "[$node]" \
-  "$defs"'[.edges[] | select(.node.kind == "block") | .node | same]'
-get "/api/v1/references?to=$(q "$cx_ref")&kind=part_of"
+  "$defs"'[.items[] | select(.node.kind == "block") | .node | same]'
+get "/api/v2/references?to=$(q "$cx_ref")&kind=part_of"
 want_status 200 A11 "?to=X&kind=part_of answers"
 expect A11 "?to=X&kind=part_of lists b2 as its own reference reads it" "[$node]" \
-  "$defs"'[.edges[] | select(.node.block_id == "b2") | .node | same]'
+  "$defs"'[.items[] | select(.node.block_id == "b2") | .node | same]'
 node_of A11 "$mx_ref#b-b1"
-get "/api/v1/references?to=$(q "$mx_ref")&kind=part_of"
+get "/api/v2/references?to=$(q "$mx_ref")&kind=part_of"
 want_status 200 A11 "?to=M&kind=part_of answers"
 expect A11 "?to=M&kind=part_of lists b1 as its own reference reads it" "[$node]" \
-  "$defs"'[.edges[] | select(.node.block_id == "b1") | .node | same]'
+  "$defs"'[.items[] | select(.node.block_id == "b1") | .node | same]'
 
 run A11 "dispatch read --ref <X#b-b2>" read --ref "$cx_b2"
 grep -qxF "Block b2 of comment $cx (changed in revision 1):" "$work/out" ||
@@ -872,7 +878,7 @@ if [[ -n "$dev_login" ]]; then
 fi
 
 person_comment() {
-  person_send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg b "$3" '{body: $b}')"
+  person_send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg b "$3" '{body: $b}')"
   want_status 201 "$1" "$2"
   expect "$1" "$2, as $dev_login" "$(jq -cn --arg l "$dev_login" '["user", $l]')" \
     '[.author.kind, .author.id]'
@@ -880,7 +886,7 @@ person_comment() {
 }
 
 edit_comment() {
-  get "/api/v1/comments/$3/blocks"
+  comment_blocks "$3"
   want_status 200 "$1" "read comment $3's blocks before: $2"
   jq -ce --arg body "$4" --argjson starts "$5" '
     select(.indexed) | (.blocks | map({key: .id, value: .text}) | from_entries) as $texts
@@ -889,35 +895,35 @@ edit_comment() {
          | {id: .key, from: ($body | index($start))}] | sort_by(.from))}
     | select(all(.blocks[]; .from != null))' "$work/body" >"$work/edit.json" ||
     fail "$1" "$2" "cannot carry $5 into the new body from: $(body)"
-  person_send PATCH "/api/v1/comments/$3" "$(<"$work/edit.json")"
+  person_send PATCH "/api/v2/comments/$3" "$(<"$work/edit.json")"
   want_status 200 "$1" "$2"
   expect "$1" "$2: the comment holds the new body" "$(jq -cn --arg b "$4" '$b')" '.body'
-  get "/api/v1/comments/$3/blocks"
+  comment_blocks "$3"
   want_status 200 "$1" "read comment $3's blocks after: $2"
   revision="$(jq -er 'select(.indexed) | .revision' "$work/body")" ||
     fail "$1" "read comment $3's blocks after: $2" "not indexed: $(body)"
 }
 
 reply_block_is() {
-  get "/api/v1/comments/$a13_reply"
+  get "/api/v2/comments/$a13_reply"
   want_status 200 A13 "read the reply after $1"
   expect A13 "after $1 the reply names b2: \"$2\", removed $3" \
     "$(jq -cn --arg t "$2" --argjson r "$3" '["b2", $t, $r]')" \
-    '.comment.reply_block | [.block_id, .text, .removed]'
+    '.reply_block | [.block_id, .text, .removed]'
 }
 
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: A13 PATCH /api/v1/comments/{id} is sent only by the comment author, and the comments A13 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A13\n'
+  printf 'SKIP: A13 PATCH /api/v2/comments/{id} is sent only by the comment author, and the comments A13 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A13\n'
 else
   person_comment A13 "the person writes a comment of three paragraphs" \
     $'First.\n\nSecond.\n\nThird.'
   person_cited="$posted"
-  get "/api/v1/comments/$person_cited/blocks"
+  comment_blocks "$person_cited"
   want_status 200 A13 "read the comment's blocks"
   expect A13 "GET …/blocks gives revision 1 and each block's id, UTF-16 range and text" \
     '[1,[["b1",0,6,"First."],["b2",8,15,"Second."],["b3",17,23,"Third."]]]' \
     '[.revision, [.blocks[] | [.id, .from, .to, .text]]]'
-  send POST "/api/v1/issues/$key/comments" \
+  send POST "/api/v2/issues/$key/comments" \
     "$(jq -cn --arg c "$person_cited" --argjson a "$agent_actor" \
       '{body: "On the second paragraph.", reply_to: $c, reply_to_block: "b2", actor: $a}')"
   want_status 201 A13 "an agent replies to block b2 of the person's comment"
@@ -963,80 +969,80 @@ else
     '{"b1": null, "b2": null, "b3": null, "b4": null}'
   expect A13 "block HTML added elsewhere keeps b2's changed revision $b2_changed" \
     "[$b2_changed]" '[.blocks[] | select(.id == "b2") | .changed_revision]'
-  get "/api/v1/comments/$person_cited"
+  get "/api/v2/comments/$person_cited"
   want_status 200 A13 "read the comment holding block HTML"
   expect A13 "the edited body holding block HTML reads back byte for byte" \
-    "$(jq -cn --arg b "$html_body" '$b')" '.comment.body'
+    "$(jq -cn --arg b "$html_body" '$b')" '.body'
   reply_block_is "block HTML was added" "Second," false
 
   html_comment_body=$'Above.\n\n<div>\nx\n</div>\n\nBelow.'
   person_comment A13 "the person writes a comment holding block HTML" "$html_comment_body"
   html_comment="$posted"
-  get "/api/v1/comments/$html_comment"
+  get "/api/v2/comments/$html_comment"
   want_status 200 A13 "read the comment holding block HTML"
   expect A13 "a body holding block HTML reads back byte for byte" \
-    "$(jq -cn --arg b "$html_comment_body" '$b')" '.comment.body'
-  get "/api/v1/comments/$html_comment/blocks"
+    "$(jq -cn --arg b "$html_comment_body" '$b')" '.body'
+  comment_blocks "$html_comment"
   want_status 200 A13 "read the blocks of the comment holding block HTML"
   expect A13 "a body holding block HTML splits at blank lines into text blocks" \
     "$(jq -cn '[["text", "Above."], ["text", "<div>\nx\n</div>"], ["text", "Below."]]')" \
     '[.blocks[] | [.type, .text]]'
 
-  get "/api/v1/comments/$person_cited/blocks"
+  comment_blocks "$person_cited"
   want_status 200 A13 "read the comment's revision"
-  person_send PATCH "/api/v1/comments/$person_cited" \
+  person_send PATCH "/api/v2/comments/$person_cited" \
     "$(jq -c '{body: "Unknown.", base_revision: .revision, blocks: [{id: "b9", from: 0}]}' \
       "$work/body")"
   want_status 400 A13 "a blocks entry with an unknown id"
   expect A13 "a blocks entry with an unknown id answers 400 INVALID_COMMENT naming b9" true \
     '.code == "INVALID_COMMENT" and (.error | contains("\"b9\""))'
-  get "/api/v1/comments/$person_cited"
+  get "/api/v2/comments/$person_cited"
   want_status 200 A13 "read the comment after the refused edit"
   expect A13 "the refused edit leaves the body" "$(jq -cn --arg b "$html_body" '$b')" \
-    '.comment.body'
+    '.body'
 fi
 
-get "/api/v1/references?to=$(q "$mx_ref#b-b1@v1")"
+get "/api/v2/references?to=$(q "$mx_ref#b-b1@v1")"
 want_status 400 "A15 comment" "?to=<message block>@v1"
 expect "A15 comment" "a pinned message block on ?to= answers 400 INVALID_REFERENCE" \
   '"INVALID_REFERENCE"' '.code'
 if [[ -z "$dev_login" ]]; then
-  printf 'SKIP: A15 comment PATCH /api/v1/comments/{id} is sent only by the comment author, and the comments A15 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A15 comment\n'
+  printf 'SKIP: A15 comment PATCH /api/v2/comments/{id} is sent only by the comment author, and the comments A15 edits are ones a person wrote, and this server has no dev sign-in: DEV_SIGNIN_LOGIN is unset; on a server with /auth/_dev/signin, set it to a login to run A15 comment\n'
 else
   person_comment "A15 comment" "the person writes comment Y of two paragraphs" $'Alpha.\n\nBeta.'
   y="$posted"
   y_b2="dispatch://$key/comment/$y#b-b2"
-  get "/api/v1/comments/$y/blocks"
+  comment_blocks "$y"
   want_status 200 "A15 comment" "read Y's revision"
   y_version="$(jq -er '.revision' "$work/body")" || fail "A15 comment" "read Y's revision" "$(body)"
   y_pin="$y_b2@v$y_version"
   run "A15 comment" "an agent's comment links Y's b2 unpinned and pinned" comment --issue "$key" \
     --body "Unpinned $y_b2, pinned $y_pin."
-  get "/api/v1/references?to=$(q "$y_pin")"
+  get "/api/v2/references?to=$(q "$y_pin")"
   want_status 200 "A15 comment" "?to=Y#b-b2@vN answers"
   expect "A15 comment" "?to=Y#b-b2@vN has pin.state unchanged at revision $y_version" \
     "$(jq -cn --argjson n "$y_version" '["unchanged", $n, "Beta."]')" \
     '[.node.pin.state, .node.pin.version, .node.pin.text]'
   expect "A15 comment" "?to=Y#b-b2@vN lists the agent's one mention" 1 \
-    '[.edges[] | select(.kind == "mentions")] | length'
+    '[.items[] | select(.kind == "mentions")] | length'
 
   edit_comment "A15 comment" "reword Y's b2" "$y" $'Alpha.\n\nBeta, reworded.' \
     '{"b1": null, "b2": "Beta, reworded."}'
-  get "/api/v1/references?to=$(q "$y_pin")"
+  get "/api/v2/references?to=$(q "$y_pin")"
   want_status 200 "A15 comment" "?to=Y#b-b2@vN answers after the reword"
   expect "A15 comment" "?to=Y#b-b2@vN has pin.state changed with revision $y_version's text" \
     "$(jq -cn --argjson n "$y_version" '["changed", $n, "Beta."]')" \
     '[.node.pin.state, .node.pin.version, .node.pin.text]'
   expect "A15 comment" "?to=Y#b-b2@vN has the unpinned text the new text" '"Beta, reworded."' \
     '.node.text'
-  get "/api/v1/references?to=$(q "$y_b2")"
+  get "/api/v2/references?to=$(q "$y_b2")"
   want_status 200 "A15 comment" "?to=Y#b-b2 answers after the reword"
   expect "A15 comment" "?to=Y#b-b2 reads the new text and no pin" '["Beta, reworded.",null]' \
     '[.node.text, .node.pin]'
 
   edit_comment "A15 comment" "delete Y's b2" "$y" 'Alpha.' '{"b1": null}'
   y_removed_in="$revision"
-  get "/api/v1/references?to=$(q "$y_pin")"
+  get "/api/v2/references?to=$(q "$y_pin")"
   want_status 200 "A15 comment" "?to=Y#b-b2@vN answers after the deletion"
   expect "A15 comment" "?to=Y#b-b2@vN has pin.state removed with removed_version $y_removed_in" \
     "[\"removed\",$y_removed_in]" '[.node.pin.state, .node.pin.removed_version]'
@@ -1045,7 +1051,7 @@ else
     fail "A15 comment" "dispatch read --ref Y#b-b2@vN prints Removed in revision" \
       "$(<"$work/out")"
   pass "A15 comment" "dispatch read --ref Y#b-b2@vN prints Removed in revision $y_removed_in"
-  get "/api/v1/references?to=$(q "$y_b2")"
+  get "/api/v2/references?to=$(q "$y_b2")"
   want_status 404 "A15 comment" "?to=Y#b-b2 of the deleted block"
   pass "A15 comment" "?to=Y#b-b2 of the deleted block is 404"
 fi
@@ -1065,7 +1071,7 @@ ask_parts() {
 }
 
 part_node() {
-  get "/api/v1/references?to=$(q "$4")"
+  get "/api/v2/references?to=$(q "$4")"
   want_status 200 "$1" "$2"
   expect "$1" "$2" \
     "$(jq -cn --arg a "$3" --arg b "$5" --arg r "$4" --arg t "$6" --argjson v "$parts_revision" \
@@ -1106,15 +1112,15 @@ pass A6 "the ask's read names each option's part ($monday_part, $tuesday_part) a
 monday_ref="$(block_ref "$parts_ref" "$monday_part")"
 tuesday_ref="$(block_ref "$parts_ref" "$tuesday_part")"
 
-get "/api/v1/references?to=$(q "$parts_ref")&kind=part_of"
+get "/api/v2/references?to=$(q "$parts_ref")&kind=part_of"
 want_status 200 A6 "?to=<ask>&kind=part_of answers"
 expect A6 "?to=<ask>&kind=part_of lists its two options and one part more, its question" \
   "$(jq -cnS --arg m "$monday_part" --arg t "$tuesday_part" '{parts: 3, options: [$m, $t] | sort}')" \
   --arg m "$monday_part" --arg t "$tuesday_part" \
-  '[.edges[] | select(.kind == "part_of") | .node.block_id] as $ids
+  '[.items[] | select(.kind == "part_of") | .node.block_id] as $ids
    | {parts: ($ids | length), options: ($ids | map(select(. == $m or . == $t)) | sort)}'
 question_part="$(jq -er --arg m "$monday_part" --arg t "$tuesday_part" \
-  'first(.edges[] | select(.kind == "part_of") | .node.block_id | select(. != $m and . != $t))' \
+  'first(.items[] | select(.kind == "part_of") | .node.block_id | select(. != $m and . != $t))' \
   "$work/body")" ||
   fail A6 "the question is a part of the ask" "the parts are $(body)"
 question_ref="$(block_ref "$parts_ref" "$question_part")"
@@ -1131,11 +1137,11 @@ run A6 "a comment citing the first option" comment --issue "$child" \
 posted A6 "a comment citing the first option" comment
 citing="$posted"
 citing_ref="$child_ref/comment/$citing"
-get "/api/v1/references?to=$(q "$monday_ref")"
+get "/api/v2/references?to=$(q "$monday_ref")"
 want_status 200 A6 "?to=<first option> answers"
 expect A6 "?to=<first option> lists the comment's block, part of the comment" \
   "$(jq -cn --arg c "$citing" '[["mentions", "block", "comment/\($c)#b1", $c]]')" \
-  '[.edges[] | [.kind, .node.kind, .node.id, .node.parent.id]]'
+  '[.items[] | [.kind, .node.kind, .node.id, .node.parent.id]]'
 
 run A6 "dispatch read --ref <ask>" read --ref "$parts_ref"
 grep -qxF -- "- $monday ($monday_ref)" "$work/out" ||
@@ -1171,12 +1177,12 @@ asked_facts="$(wanted "$me" "$me" "$of_parts_ask" 1)"
 node_facts "the first option" "$monday_ref" "$asked_facts" A11
 node_facts "the question" "$question_ref" "$asked_facts" A11
 node_of A11 "$monday_ref"
-get "/api/v1/references?from=$(q "$citing_ref")&kind=mentions"
+get "/api/v2/references?from=$(q "$citing_ref")&kind=mentions"
 want_status 200 A11 "?from=<citing comment>&kind=mentions answers"
 expect A11 "the mention's other end is the option as its own reference reads it" "[$node]" \
-  "$defs"'[.edges[] | select(.kind == "mentions") | .node | same]'
+  "$defs"'[.items[] | select(.kind == "mentions") | .node | same]'
 
-get "/api/v1/references?to=$(q "$(block_ref "$parts_ref" b9)")"
+get "/api/v2/references?to=$(q "$(block_ref "$parts_ref" b9)")"
 want_status 404 R10 "?to=<ask>#b-b9"
 expect R10 "?to=<ask>#b-b9 is 404 NOT_FOUND naming the part and the ask" true \
   --arg a "$parts_ask" '.code == "NOT_FOUND" and (.error | contains("no part \"b9\" in ask \($a)"))'
@@ -1186,17 +1192,17 @@ run R11 "a reply naming the first option" comment --issue "$child" --reply-to-as
 [[ "$(<"$work/out")" =~ Replied\ on\ ask\ $parts_ask\ \(comment\ ([0-9a-f-]{36}) ]] ||
   fail R11 "a reply naming the first option" "no reply id in: $(<"$work/out")"
 part_reply="${BASH_REMATCH[1]}"
-get "/api/v1/comments/$part_reply"
+get "/api/v2/comments/$part_reply"
 want_status 200 R11 "read the reply naming the option"
 expect R11 "the reply is under the ask and names the option, with the option's text" \
   "$(jq -cn --arg a "$parts_ask" --arg b "$monday_part" --arg r "$monday_ref" --arg t "$monday" \
     '[$a, $b, $r, $t, false]')" \
-  '[.comment.ask_id, .comment.reply_block.block_id, .comment.reply_block.ref,
-    .comment.reply_block.text, .comment.reply_block.removed]'
-get "/api/v1/references?to=$(q "$monday_ref")&kind=replies_to"
+  '[.ask_id, .reply_block.block_id, .reply_block.ref,
+    .reply_block.text, .reply_block.removed]'
+get "/api/v2/references?to=$(q "$monday_ref")&kind=replies_to"
 want_status 200 R11 "?to=<first option>&kind=replies_to answers"
 expect R11 "?to=<first option>&kind=replies_to is the one reply naming it" \
-  "[[\"comment\",\"$part_reply\"]]" '[.edges[] | [.node.kind, .node.id]]'
+  "[[\"comment\",\"$part_reply\"]]" '[.items[] | [.node.kind, .node.id]]'
 run R11 "dispatch read --ref <reply naming the option>" read --ref "$child_ref/comment/$part_reply"
 grep -qxF "Re: block $monday_part: $monday" "$work/out" ||
   fail R11 "dispatch read --ref <reply> quotes the part it answers" "$(<"$work/out")"
@@ -1213,13 +1219,13 @@ check, which reads how often one link counts." \
 r7_ask="${BASH_REMATCH[1]}"
 r7_ref="$child_ref/ask/$r7_ask"
 ask_parts "R7 ask" "read the parts of the ask naming the target" "$r7_ask"
-get "/api/v1/references?from=$(q "$r7_ref")&kind=mentions"
+get "/api/v2/references?from=$(q "$r7_ref")&kind=mentions"
 want_status 200 "R7 ask" "?from=<ask>&kind=mentions answers"
 expect "R7 ask" "the ask's two links start at its question and at the option holding one" \
   "$(jq -cn --arg a "$r7_ask" --arg o "${option_parts[0]}" --arg n "$named_ask" \
     '[["block", "ask/\($a)#b1", "b1", "ask", $n], ["block", "ask/\($a)#\($o)", $o, "ask", $n]]
       | sort')" \
-  '[.edges[] | select(.kind == "mentions")
+  '[.items[] | select(.kind == "mentions")
     | [.block.kind, .block.id, .block.block_id, .node.kind, .node.id]] | sort'
 get "/api/v1/asks/$named_ask"
 want_status 200 "R7 ask" "read the named ask"
@@ -1247,13 +1253,13 @@ else
     "$(wanted "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
       "$(jq -cn --arg l "$dev_login" '[{kind: "user", id: $l}]')" \
       "$(parent_of ask "$r7_ask" "$r7_ref")" "$parts_revision")" A11
-  get "/api/v1/references?from=$(q "$r7_ref")&kind=mentions"
+  get "/api/v2/references?from=$(q "$r7_ref")&kind=mentions"
   want_status 200 "R7 ask" "?from=<answered ask>&kind=mentions answers"
   expect "R7 ask" "the three links start at the question, the option and the answer" \
     "$(jq -cn --arg a "$r7_ask" --arg o "${option_parts[0]}" --arg w "$answer_part" --arg n "$named_ask" \
       '[["ask/\($a)#b1", "b1", $n], ["ask/\($a)#\($o)", $o, $n], ["ask/\($a)#\($w)", $w, $n]]
         | sort')" \
-    '[.edges[] | select(.kind == "mentions") | [.block.id, .block.block_id, .node.id]] | sort'
+    '[.items[] | select(.kind == "mentions") | [.block.id, .block.block_id, .node.id]] | sort'
   get "/api/v1/asks/$named_ask"
   want_status 200 "R7 ask" "read the named ask after the answer"
   expect "R7 ask" "the named ask counts the three written links once each" 3 \
@@ -1263,13 +1269,13 @@ fi
 tuesday_pin="$tuesday_ref@v1"
 run "A15 ask" "a comment linking the second option bare and pinned" comment --issue "$child" \
   --body "Unpinned $tuesday_ref, pinned $tuesday_pin."
-get "/api/v1/references?to=$(q "$tuesday_pin")"
+get "/api/v2/references?to=$(q "$tuesday_pin")"
 want_status 200 "A15 ask" "?to=<second option>@v1 answers"
 expect "A15 ask" "?to=<second option>@v1 has pin.state unchanged at revision 1 with its text" \
   "$(jq -cn --arg t "$tuesday" '["unchanged", 1, $t]')" \
   '[.node.pin.state, .node.pin.version, .node.pin.text]'
 expect "A15 ask" "?to=<second option>@v1 lists the one mention: the two forms are one target" 1 \
-  '[.edges[] | select(.kind == "mentions")] | length'
+  '[.items[] | select(.kind == "mentions")] | length'
 
 run "A15 ask" "reword the second option" edit-ask --ask "$parts_ask" \
   --option "Monday: Ship at the start of the week." \
@@ -1281,11 +1287,11 @@ ask_parts "A15 ask" "read the ask after the reword" "$parts_ask"
   fail "A15 ask" "the reworded option keeps its part id" \
     "it is now ${option_parts[1]-none}, was $tuesday_part"
 pass "A15 ask" "the reworded option keeps its part id at revision 2"
-get "/api/v1/references?to=$(q "$tuesday_ref")"
+get "/api/v2/references?to=$(q "$tuesday_ref")"
 want_status 200 "A15 ask" "?to=<second option> answers after the reword"
 expect "A15 ask" "?to=<second option> reads the new text and no pin" \
   "$(jq -cn --arg t "$reworded_tuesday" '[$t, null]')" '[.node.text, .node.pin]'
-get "/api/v1/references?to=$(q "$tuesday_pin")"
+get "/api/v2/references?to=$(q "$tuesday_pin")"
 want_status 200 "A15 ask" "?to=<second option>@v1 answers after the reword"
 expect "A15 ask" "?to=<second option>@v1 has pin.state changed with revision 1's text" \
   "$(jq -cn --arg t "$tuesday" '["changed", 1, $t]')" \
@@ -1299,12 +1305,12 @@ ask_parts "A15 ask" "read the ask after the drop" "$parts_ask"
 dropped_in="$parts_revision"
 [[ "${#option_parts[@]}" == 1 && "${option_parts[0]}" == "$monday_part" ]] ||
   fail "A15 ask" "the drop leaves the first option alone" "its options are ${option_parts[*]-none}"
-get "/api/v1/references?to=$(q "$tuesday_pin")"
+get "/api/v2/references?to=$(q "$tuesday_pin")"
 want_status 200 "A15 ask" "?to=<second option>@v1 answers after the drop"
 expect "A15 ask" "?to=<second option>@v1 has pin.state removed with removed_version $dropped_in" \
   "[\"removed\",$dropped_in]" '[.node.pin.state, .node.pin.removed_version]'
-expect "A15 ask" "?to=<second option>@v1 lists no edge for the dropped part" 0 '.edges | length'
-get "/api/v1/references?to=$(q "$tuesday_ref")"
+expect "A15 ask" "?to=<second option>@v1 lists no edge for the dropped part" 0 '.items | length'
+get "/api/v2/references?to=$(q "$tuesday_ref")"
 want_status 404 "A15 ask" "?to=<second option> of the dropped option"
 pass "A15 ask" "?to=<second option> of the dropped option is 404"
 run "A15 ask" "dispatch read --ref <second option>@v1" read --ref "$tuesday_pin"
@@ -1336,18 +1342,18 @@ printf '%s' "$a8_body" >"$work/a8-body.md"
 run A8 "a comment of 48,000 characters" comment --issue "$key" --body-file "$work/a8-body.md"
 posted A8 "a comment of 48,000 characters" comment
 a8_comment="$posted"
-get "/api/v1/comments/$a8_comment"
+get "/api/v2/comments/$a8_comment"
 want_status 200 A8 "read the 48,000-character comment back"
 expect A8 "the comment reads back whole, every one of its 48,000 characters" '[48000,true]' \
-  --rawfile want "$work/a8-body.md" '[(.comment.body | length), (.comment.body == $want)]'
+  --rawfile want "$work/a8-body.md" '[(.body | length), (.body == $want)]'
 
 run A8 "a message of 48,000 characters" message --issue "$key" --body-file "$work/a8-body.md"
 posted A8 "a message of 48,000 characters" message
 a8_message="$posted"
-get "/api/v1/messages/$a8_message"
+get "/api/v2/messages/$a8_message"
 want_status 200 A8 "read the 48,000-character message back"
 expect A8 "the message reads back whole, every one of its 48,000 characters" '[48000,true]' \
-  --rawfile want "$work/a8-body.md" '[(.message.body | length), (.message.body == $want)]'
+  --rawfile want "$work/a8-body.md" '[(.body | length), (.body == $want)]'
 
 a8_over="$a8_paragraph"
 while ((${#a8_over} < 32001)); do a8_over+="$a8_paragraph"; done

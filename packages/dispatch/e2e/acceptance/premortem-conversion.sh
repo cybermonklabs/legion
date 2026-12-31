@@ -76,7 +76,7 @@ send() {
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
 
 references() {
-  send GET "/api/v1/references?$3=$(q "$4")${5:+&kind=$5}"
+  send GET "/api/v2/references?$3=$(q "$4")${5:+&kind=$5}"
   want_status 200 "$1" "$2"
 }
 
@@ -350,10 +350,10 @@ expect C2 "$lens1 carries the verdict and the artifact's two closing sections, w
 expect C2 "$lens1 answers the kind pre-mortem" '"pre-mortem"' '.kind.id'
 references C2 "read the has_kind tuples of $lens1" from "$lens1" has_kind
 expect C2 "$lens1 answers kind pre-mortem through its has_kind tuple to $lens_kind" \
-  "[[\"has_kind\",\"lens_kind\",\"$lens_kind\"]]" '[.edges[] | [.kind, .node.kind, .node.ref]]'
+  "[[\"has_kind\",\"lens_kind\",\"$lens_kind\"]]" '[.items[] | [.kind, .node.kind, .node.ref]]'
 references C2 "read the part_of tuple of $lens1" from "$lens1" part_of
 expect C2 "$lens1 hangs under $key1 through its part_of tuple" "[[\"issue\",\"dispatch://$key1\"]]" \
-  '[.edges[] | [.node.kind, .node.ref]]'
+  '[.items[] | [.node.kind, .node.ref]]'
 
 risk_count="$(jq '.risks | length' "$work/lens1.json")"
 missing="$(jq -r --slurpfile e "$work/expected-risks.json" '[$e[0][].heading] - [.risks[].heading] | join("; ")' "$work/lens1.json")"
@@ -363,7 +363,7 @@ missing="$(jq -r --slurpfile e "$work/expected-risks.json" '[$e[0][].heading] - 
 pass C2 "eleven risk nodes hang under $lens1, risk 0 and the ten numbered risks"
 references C2 "read the backlinks of $lens1" to "$lens1" part_of
 expect C2 "the backlinks of $lens1 hold the eleven risks through their part_of tuples" \
-  "$(jq -cS '[.risks[].address] | sort' "$work/lens1.json")" '[.edges[] | select(.node.kind == "risk") | .node.ref] | sort'
+  "$(jq -cS '[.risks[].address] | sort' "$work/lens1.json")" '[.items[] | select(.node.kind == "risk") | .node.ref] | sort'
 
 for number in $(jq -r '.[].number' "$work/expected-risks.json"); do
   heading="$(heading_of "$number")"
@@ -376,7 +376,7 @@ for number in $(jq -r '.[].number' "$work/expected-risks.json"); do
   references C2 "read the tuples out of risk $number, $address" from "$address"
   expect C2 "risk $number hangs flat under $lens1: its parent is the lens, and its one part_of tuple points there" \
     "$(jq -cn --arg l "$lens1" '{parent: $l, part_of: [$l]}')" \
-    '{parent: .node.parent.ref, part_of: [.edges[] | select(.kind == "part_of") | .node.ref]}'
+    '{parent: .node.parent.ref, part_of: [.items[] | select(.kind == "part_of") | .node.ref]}'
 done
 
 
@@ -390,7 +390,7 @@ for number in $(jq -r '.[].number' "$work/expected-risks.json"); do
   expect C3 "risk $number answers at $address, which the store gave it" \
     "$(jq -cn --arg a "$address" '{kind: "risk", ref: $a}')" '.node | {kind, ref}'
   numbered="dispatch://$key1/premortem#risk-$number"
-  send GET "/api/v1/references?to=$(q "$numbered")"
+  send GET "/api/v2/references?to=$(q "$numbered")"
   want_status 400 C3 "Dispatch refuses $numbered as a reference"
   expect C3 "risk $number answers at no address $numbered, which Dispatch refuses as a reference" \
     '"INVALID_REFERENCE"' '.code'
@@ -401,14 +401,14 @@ risk3="$(<"$work/risk1-3")"
 readonly risk8 risk3
 references C3 "read the prevented_by tuples of risk 8, $risk8" from "$risk8" prevented_by
 expect C3 "the prevented_by tuple of risk 8 reaches the check the map file names, $check" "[\"$check\"]" \
-  '[.edges[] | .node.ref]'
+  '[.items[] | .node.ref]'
 references C3 "read $check" to "$check"
 expect C3 "$check exists: a live block of $verification" \
   "$(jq -cnS --arg d "$verification" '{document: $d, kind: "block", state: "live"}')" '.node | {document, kind, state}'
 expect C3 "the backlinks of $check hold risk 8 through its prevented_by tuple" "[[\"prevented_by\",\"$risk8\"]]" \
-  '[.edges[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
+  '[.items[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
 references C3 "read the prevented_by tuples of risk 3, $risk3" from "$risk3" prevented_by
-expect C3 "risk 3 reads as prevented by nothing" '[]' '[.edges[] | .node.ref]'
+expect C3 "risk 3 reads as prevented by nothing" '[]' '[.items[] | .node.ref]'
 cp "$work/lens1.json" "$work/body"
 expect C3 "the lens read answers risk 8 prevented by $check and every other risk, risk 3 among them, by nothing" \
   "$(jq -cn --arg r "$risk8" --arg c "$check" '[[$r, [$c]]]')" \
@@ -539,7 +539,7 @@ expect R3 "$lens2 carries the verdict of $lens1, and the same eleven risks with 
   "$(jq -cS "$lens_content" "$work/lens1.json")" "$lens_content"
 references R3 "read the has_kind tuples of $lens2" from "$lens2" has_kind
 expect R3 "$lens2 answers kind pre-mortem through its has_kind tuple to $lens_kind, as $lens1 does" \
-  "[[\"has_kind\",\"lens_kind\",\"$lens_kind\"]]" '[.edges[] | [.kind, .node.kind, .node.ref]]'
+  "[[\"has_kind\",\"lens_kind\",\"$lens_kind\"]]" '[.items[] | [.kind, .node.kind, .node.ref]]'
 cp "$work/lens2.json" "$work/body"
 expect R3 "the route's nodes are new: $lens2 is not $lens1, and no risk of either is the other's" true \
   --slurpfile one "$work/lens1.json" \

@@ -351,16 +351,16 @@ LINES
   fail check "the check's head carries every attribute" "$(sed -n '1,8p' "$work/out")"
 pass check "the check's head carries every attribute, in the order its type declares them"
 
-get "/api/v1/references?to=$(q "$root_spec#b-r1")"
+get "/api/v2/references?to=$(q "$root_spec#b-r1")"
 want_status 200 check "?to=r1 answers"
 expect check "?to=r1 lists the serves edge from the check" \
   "$(jq -cn --arg k "$root" '[["serves", "\($k)/verification-md#c1"]]')" \
-  '[.edges[] | select(.kind == "serves") | [.kind, .node.id]]'
+  '[.items[] | select(.kind == "serves") | [.kind, .node.id]]'
 
-get "/api/v1/references?from=$(q "$root_verification#b-cnone")"
+get "/api/v2/references?from=$(q "$root_verification#b-cnone")"
 want_status 200 check "?from=the check that serves nothing answers"
 expect check "the check that serves nothing writes no serves edge" 0 \
-  '[.edges[] | select(.kind == "serves")] | length'
+  '[.items[] | select(.kind == "serves")] | length'
 
 printf ':::check{#cwhen when="sometimes"}\nA check whose when the schema does not know.\n:::\n' \
   >"$work/bad-when.md"
@@ -384,11 +384,11 @@ edit pointer "a check serving r2, a requirement of its own issue, saves" "$root"
   "$(jq -cn --arg m ":::check{#c2 serves=\"$root_spec#b-r2\" surface=\"api\" run=\"curl the coverage route\"}
 The second requirement is proved.
 :::" '[{op: "insert", after: "end", markdown: $m}]')"
-get "/api/v1/references?to=$(q "$root_spec#b-r2")"
+get "/api/v2/references?to=$(q "$root_spec#b-r2")"
 want_status 200 pointer "?to=r2 answers"
 expect pointer "?to=r2 lists the serves edge from the saved check" \
   "$(jq -cn --arg k "$root" '[["serves", "\($k)/verification-md#c2"]]')" \
-  '[.edges[] | select(.kind == "serves") | [.kind, .node.id]]'
+  '[.items[] | select(.kind == "serves") | [.kind, .node.id]]'
 
 
 get "/api/v1/issues/$root/coverage"
@@ -415,25 +415,25 @@ A task that serves no requirement.
 PLAN
 upload plan "$root" plan.md "$work/root-plan.md"
 
-get "/api/v1/references?to=$(q "$root_spec#b-r1")"
+get "/api/v2/references?to=$(q "$root_spec#b-r1")"
 want_status 200 plan "?to=r1 answers"
 expect plan "?to=r1 lists the serves edge from the plan task beside the check's" \
   "$(jq -cn --arg k "$root" '[["serves", "\($k)/plan-md#t1"], ["serves", "\($k)/verification-md#c1"]] | sort')" \
-  '[.edges[] | select(.kind == "serves") | [.kind, .node.id]] | sort'
-get "/api/v1/references?from=$(q "$root_plan#b-t3")"
+  '[.items[] | select(.kind == "serves") | [.kind, .node.id]] | sort'
+get "/api/v2/references?from=$(q "$root_plan#b-t3")"
 want_status 200 plan "?from=the task that serves nothing answers"
 expect plan "the plan task that serves nothing writes no serves edge" 0 \
-  '[.edges[] | select(.kind == "serves")] | length'
+  '[.items[] | select(.kind == "serves")] | length'
 
 run plan "read the waiting task by its reference" read --ref "$root_plan#b-t2"
 grep -qxF "needs: $root_plan#b-t1" "$work/out" ||
   fail plan "the waiting task's head carries its needs" "$(<"$work/out")"
 pass plan "the waiting task's head carries needs: $root_plan#b-t1"
-get "/api/v1/references?to=$(q "$root_plan#b-t1")"
+get "/api/v2/references?to=$(q "$root_plan#b-t1")"
 want_status 200 plan "?to=the first task answers"
 expect plan "?to=the first task lists the needs edge from the second" \
   "$(jq -cn --arg k "$root" '[["needs", "\($k)/plan-md#t2"]]')" \
-  '[.edges[] | select(.kind == "needs") | [.kind, .node.id]]'
+  '[.items[] | select(.kind == "needs") | [.kind, .node.id]]'
 
 refused_edit plan "a needs naming a requirement, which is no plan task, is refused" "$root" plan.md \
   "$(jq -cn --arg m ":::plan_task{#t4 needs=\"$root_spec#b-r1\"}
@@ -483,13 +483,13 @@ get "/api/v1/issues/$root/coverage"
 want_status 200 move "the coverage route answers after the move"
 expect move "the requirements keep their ids in the new order" '["r3","r1","r2"]' \
   '[.requirements[].block_id]'
-get "/api/v1/references?to=$(q "$root_spec#b-r3")"
+get "/api/v2/references?to=$(q "$root_spec#b-r3")"
 want_status 200 move "?to=r3 answers after the move"
 expect move "r3 is read by the id it had before the move" '"r3"' '.node.block_id'
-get "/api/v1/references?to=$(q "$root_spec#b-r1")"
+get "/api/v2/references?to=$(q "$root_spec#b-r1")"
 want_status 200 move "?to=r1 answers after the move"
 expect move "r1 keeps both edges that serve it through the move" 2 \
-  '[.edges[] | select(.kind == "serves")] | length'
+  '[.items[] | select(.kind == "serves")] | length'
 
 
 hold_roles result "$root" "tester=$session"

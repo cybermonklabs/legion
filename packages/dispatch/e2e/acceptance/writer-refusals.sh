@@ -516,7 +516,7 @@ run_close() {
 
   local row="v1-patch-close"
   make_tree 1
-  send POST "/api/v1/issues/${tree_child}/messages" "$(jq -cn --argjson a "$(actor_json)" \
+  send POST "/api/v2/issues/${tree_child}/messages" "$(jq -cn --argjson a "$(actor_json)" \
     '{body: "Closing child via v1 PATCH.", actor: $a}')"
   fixture_want_status 201 "post closing reason on ${tree_child}"
   send PATCH "/api/v1/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
@@ -541,7 +541,7 @@ run_close() {
 
   row="v2-patch-close"
   make_tree 1
-  send POST "/api/v1/issues/${tree_child}/messages" "$(jq -cn --argjson a "$(actor_json)" \
+  send POST "/api/v2/issues/${tree_child}/messages" "$(jq -cn --argjson a "$(actor_json)" \
     '{body: "Closing child via v2 PATCH.", actor: $a}')"
   fixture_want_status 201 "post closing reason on ${tree_child} for v2"
   send PATCH "/api/v2/issues/${tree_child}" "$(jq -cn --argjson a "$(actor_json)" \
@@ -763,7 +763,7 @@ make_spec_fixture() {
   fi
 
   if ((with_suggestion == 1)); then
-    person_send POST "/api/v1/issues/${tree_child}/comments" "$(jq -cn \
+    person_send POST "/api/v2/issues/${tree_child}/comments" "$(jq -cn \
       --arg slug "$spec_doc_slug" \
       '{body: "Replace Alpha marker.", anchor: {artifact: $slug, quote: "Alpha marker sentence."}, suggestion: {replace_with: "Beta accepted sentence."}}')"
     fixture_want_status 201 "create suggestion on ${tree_child}'s ${spec_doc_name}"
@@ -908,15 +908,15 @@ check_ask_closed() {
 
 check_suggestion_decided() {
   local row="$1" doc_id="$2" comment_id="$3" want_accepted="$4" want_actor="${5:-session/${session}}"
-  get "/api/v1/comments/${comment_id}"
+  get "/api/v2/comments/${comment_id}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
   local got_resolved got_accepted got_actor
-  got_resolved="$(jq -r '.comment.resolved // false' "$work/body")"
-  got_accepted="$(jq -r '.comment.suggestion.accepted' "$work/body")"
-  got_actor="$(jq -r '"\(.comment.resolved_by.kind // "")/\(.comment.resolved_by.id // "")"' "$work/body")"
+  got_resolved="$(jq -r '.resolved // false' "$work/body")"
+  got_accepted="$(jq -r '.suggestion.accepted' "$work/body")"
+  got_actor="$(jq -r '"\(.resolved_by.kind // "")/\(.resolved_by.id // "")"' "$work/body")"
   if [[ "$got_resolved" != "true" || "$got_accepted" != "$want_accepted" ]]; then
     row_fail "$row" "$status" "ASSERT_SUGGESTION" "resolved=${got_resolved} accepted=${got_accepted}, want true/${want_accepted}"
     return 1
@@ -1323,11 +1323,11 @@ make_rename_fixture() {
 
 make_resolved_thread_fixture() {
   make_unmarked_tree 1
-  person_send POST "/api/v1/issues/${tree_child}/comments" \
+  person_send POST "/api/v2/issues/${tree_child}/comments" \
     "$(jq -cn --arg b "A thread of tree ${tree_seq} to reopen." '{body: $b}')"
   fixture_want_status 201 "create a comment thread on ${tree_child}"
   spec_comment_id="$(jq -er '.id' "$work/body")" || fixture_fail "read the thread's id" "$(body)"
-  person_send POST "/api/v1/comments/${spec_comment_id}/resolve" '{}'
+  person_send PUT "/api/v2/comments/${spec_comment_id}/state" '{"state":"resolved"}'
   fixture_want_status 200 "alice resolves thread ${spec_comment_id}"
 }
 
@@ -1348,12 +1348,12 @@ check_renamed() {
 
 check_reopened() {
   local row="$1" want_actor="$2" got
-  get "/api/v1/comments/${spec_comment_id}"
+  get "/api/v2/comments/${spec_comment_id}"
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
     return 1
   fi
-  got="$(jq -c '{resolved: .comment.resolved, resolved_by: .comment.resolved_by}' "$work/body")"
+  got="$(jq -c '{resolved, resolved_by}' "$work/body")"
   if [[ "$got" != '{"resolved":false,"resolved_by":null}' ]]; then
     row_fail "$row" "$status" "ASSERT_REOPENED" "thread ${got}, want open with no resolver"
     return 1
@@ -1493,9 +1493,9 @@ own_cli() {
 
 post_path() {
   if [[ "$1" == "comment" ]]; then
-    printf '/api/v1/comments/%s' "$2"
+    printf '/api/v2/comments/%s' "$2"
   else
-    printf '/api/v1/messages/%s' "$2"
+    printf '/api/v2/messages/%s' "$2"
   fi
 }
 
@@ -1507,17 +1507,17 @@ check_own_post() {
     row_fail_http "$row"
     return 1
   fi
-  got="$(jq -c --arg k "$kind" '.[$k].author | {kind, id, owner}' "$work/body")"
+  got="$(jq -c '.author | {kind, id, owner}' "$work/body")"
   want="$(jq -cn --arg s "${own_session[$cred]}" --argjson o "$owner" '{kind: "session", id: $s, owner: $o}')"
   if [[ "$got" != "$want" ]]; then
     row_fail "$row" "$status" "ASSERT_AUTHOR" "${kind} ${id} author ${got}, want ${want}"
     return 1
   fi
   if [[ "$op" == "edit" ]]; then
-    got="$(jq -c --arg k "$kind" '.[$k] | {body, edited: (.edited_at != null), deleted: (.deleted_at != null)}' "$work/body")"
+    got="$(jq -c '{body, edited: (.edited_at != null), deleted: (.deleted_at != null)}' "$work/body")"
     want="$(jq -cn --arg b "$corrected" '{body: $b, edited: true, deleted: false}')"
   else
-    got="$(jq -c --arg k "$kind" '.[$k] | {deleted: (.deleted_at != null), deleted_by: "\(.deleted_by.kind // "")/\(.deleted_by.id // "")"}' "$work/body")"
+    got="$(jq -c '{deleted: (.deleted_at != null), deleted_by: "\(.deleted_by.kind // "")/\(.deleted_by.id // "")"}' "$work/body")"
     want="$(jq -cn --arg s "session/${own_session[$cred]}" '{deleted: true, deleted_by: $s}')"
   fi
   if [[ "$got" != "$want" ]]; then
@@ -1557,7 +1557,7 @@ not_author_row() {
   local kind="$1" op="$2" via="$3" row="not-author-$2-$1-$3" rc=0 id text answered original got
   make_issue
   original="A ${kind} ${session} posts."
-  send POST "/api/v1/issues/${plain_issue}/${kind}s" "$(jq -cn --arg b "$original" --argjson a "$(actor_json)" \
+  send POST "/api/v2/issues/${plain_issue}/${kind}s" "$(jq -cn --arg b "$original" --argjson a "$(actor_json)" \
     '{body: $b, actor: $a}')"
   fixture_want_status 201 "post a ${kind} as ${session} on ${plain_issue}"
   id="$(jq -er '.id' "$work/body")" || fixture_fail "read the ${kind}'s id" "$(body)"
@@ -1598,7 +1598,7 @@ not_author_row() {
     row_fail_http "$row"
     return
   fi
-  got="$(jq -c --arg k "$kind" '.[$k] | {body, edited_at, deleted_at}' "$work/body")"
+  got="$(jq -c '{body, edited_at, deleted_at}' "$work/body")"
   if [[ "$got" != "$(jq -cn --arg b "$original" '{body: $b, edited_at: null, deleted_at: null}')" ]]; then
     row_fail "$row" "$status" "ASSERT_UNCHANGED" "the refused ${op} changed the ${kind}: ${got}"
     return
@@ -1741,7 +1741,7 @@ check_reads_alike() {
 
 reads_known_sessions() {
   make_issue
-  send POST "/api/v1/issues/${plain_issue}/messages" "$(jq -cn --argjson a "$(actor_json)" \
+  send POST "/api/v2/issues/${plain_issue}/messages" "$(jq -cn --argjson a "$(actor_json)" \
     '{body: "A record of ses-other.", actor: $a}')"
   fixture_want_status 201 "post a message as ${session} on ${plain_issue}"
   check_reads_alike "$1" "$2?id=$(q "$session")&id=ses-never-wrote" "$3"
@@ -2338,14 +2338,14 @@ kept_not_author() {
   local kind="$1" row="not-author-$1" corrected="The $1 ${session} corrected."
   make_issue
   kept_post "$kind" "$plain_issue"
-  send PATCH "/api/v1/${kind}s/${kept_post_id}" "$(jq -cn --argjson a "$(actor_json "$intruder_session")" \
+  send PATCH "/api/v2/${kind}s/${kept_post_id}" "$(jq -cn --argjson a "$(actor_json "$intruder_session")" \
     '{body: "Intruded.", actor: $a}')"
   kept_refused "$row" 403 NOT_AUTHOR || return 0
-  send PATCH "/api/v1/${kind}s/${kept_post_id}" "$(jq -cn --arg b "$corrected" --argjson a "$(actor_json)" \
+  send PATCH "/api/v2/${kind}s/${kept_post_id}" "$(jq -cn --arg b "$corrected" --argjson a "$(actor_json)" \
     '{body: $b, actor: $a}')"
   kept_admitted "$row" 200 || return 0
-  kept_holds "$row" "$(post_path "$kind" "$kept_post_id")" '.[$k].body == $b and .[$k].author.id == $s' \
-    --arg k "$kind" --arg b "$corrected" --arg s "$session" || return 0
+  kept_holds "$row" "$(post_path "$kind" "$kept_post_id")" '.body == $b and .author.id == $s' \
+    --arg b "$corrected" --arg s "$session" || return 0
   row_pass "$row"
 }
 
@@ -2354,12 +2354,12 @@ kept_actor_session_mismatch() {
   make_issue
   bun "$script_dir/broker-session.ts" mint "$work/broker.key" "$kept_broker_session" "$dev_login" "$project" \
     >"$work/broker.token" 2>"$work/curl" || fixture_fail "mint a broker token of ${kept_broker_session}" "$(<"$work/curl")"
-  request broker POST "/api/v1/issues/${plain_issue}/messages" "$(jq -cn --argjson a "$(actor_json)" "$post")"
+  request broker POST "/api/v2/issues/${plain_issue}/messages" "$(jq -cn --argjson a "$(actor_json)" "$post")"
   kept_refused "$row" 403 ACTOR_SESSION_MISMATCH || return 0
-  request broker POST "/api/v1/issues/${plain_issue}/messages" \
+  request broker POST "/api/v2/issues/${plain_issue}/messages" \
     "$(jq -cn --argjson a "$(actor_json "$kept_broker_session")" "$post")"
   kept_admitted "$row" 201 || return 0
-  kept_holds "$row" "/api/v1/messages/$(jq -r '.id' "$work/body")" '.message.author.id == $s' \
+  kept_holds "$row" "/api/v2/messages/$(jq -r '.id' "$work/body")" '.author.id == $s' \
     --arg s "$kept_broker_session" || return 0
   row_pass "$row"
 }
@@ -2370,12 +2370,12 @@ kept_read_only_token() {
   mint_personal_token kept-read '["read"]'
   mint_personal_token kept-write '[]'
   post="$(jq -cn --argjson a "$(actor_json)" '{body: "A message on a personal token.", actor: $a}')"
-  request bearer:kept-read POST "/api/v1/issues/${plain_issue}/messages" "$post"
+  request bearer:kept-read POST "/api/v2/issues/${plain_issue}/messages" "$post"
   kept_refused "$row" 403 READ_ONLY_TOKEN || return 0
-  request bearer:kept-write POST "/api/v1/issues/${plain_issue}/messages" "$post"
+  request bearer:kept-write POST "/api/v2/issues/${plain_issue}/messages" "$post"
   kept_admitted "$row" 201 || return 0
-  kept_holds "$row" "/api/v1/messages/$(jq -r '.id' "$work/body")" \
-    '.message.author.id == $s and .message.author.owner == $l' --arg s "$session" --arg l "$dev_login" || return 0
+  kept_holds "$row" "/api/v2/messages/$(jq -r '.id' "$work/body")" \
+    '.author.id == $s and .author.owner == $l' --arg s "$session" --arg l "$dev_login" || return 0
   row_pass "$row"
 }
 
@@ -2422,11 +2422,11 @@ kept_project_scope() {
   make_private "$side_project"
   make_issue
   mint_daemon_token "$project"
-  request broker:daemon POST "/api/v1/issues/${hidden}/messages" "$post"
+  request broker:daemon POST "/api/v2/issues/${hidden}/messages" "$post"
   kept_refused "$row" 403 PROJECT_SCOPE || return 0
-  request broker:daemon POST "/api/v1/issues/${plain_issue}/messages" "$post"
+  request broker:daemon POST "/api/v2/issues/${plain_issue}/messages" "$post"
   kept_admitted "$row" 201 || return 0
-  kept_holds "$row" "/api/v1/messages/$(jq -r '.id' "$work/body")" '.message.author.id == $s' \
+  kept_holds "$row" "/api/v2/messages/$(jq -r '.id' "$work/body")" '.author.id == $s' \
     --arg s "legion-daemon:${project}" || return 0
   row_pass "$row"
 }

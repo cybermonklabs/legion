@@ -50,7 +50,7 @@ readonly canon='([.. | strings | match("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9
 readonly lens_counts='{lenses: (.lenses | length), chains: [.chains[] | .lenses | length],
   each: [(if .lens then [.lens] else [] end), .lenses | .[]
     | {triggered: (.triggered | length), triggered_by: (.triggered_by | length), findings: (.findings | length), risks: (.risks | length)}]}'
-readonly edge_counts='{edges: (.edges | length), kinds: ([.edges[].kind] | sort)}'
+readonly edge_counts='{edges: .total, kinds: ([.items[].kind] | sort)}'
 readonly issue_counts='{referenced_by_count, last_seq, artifacts: (.artifacts | length), open_asks: (.open_asks | length),
   children: (.children | length)}'
 
@@ -105,15 +105,15 @@ seed() {
     request "cookie:$second" GET "/api/v1/lenses?on=$(q "$tradeoff")"
     want_status 200 "$section" "$second reads the trade-off analysis before the pre-mortem is written"
     keep before.lenses
-    request "cookie:$second" GET "/api/v1/references?to=$(q "$tradeoff")&kind=triggered_by"
+    request "cookie:$second" GET "/api/v2/references?to=$(q "$tradeoff")&kind=triggered_by"
     want_status 200 "$section" "$second reads the triggered_by tuples into the trade-off analysis before the pre-mortem is written"
     keep before.triggered
     for read in to from; do
-      request "cookie:$second" GET "/api/v1/references?$read=$(q "$lens_kind")"
+      request "cookie:$second" GET "/api/v2/references?$read=$(q "$lens_kind")&limit=200"
       want_status 200 "$section" "$second reads the tuples $read $lens_kind before the pre-mortem is written"
       keep "before.kind.$read"
     done
-    pass "$section" "before the pre-mortem is written, the trade-off analysis counts $(jq -r '.lens.triggered | length' "$work/before.lenses.json") lenses it triggered and $(jq -r '.edges | length' "$work/before.triggered.json") triggered_by tuples into it, read as $second"
+    pass "$section" "before the pre-mortem is written, the trade-off analysis counts $(jq -r '.lens.triggered | length' "$work/before.lenses.json") lenses it triggered and $(jq -r '.total' "$work/before.triggered.json") triggered_by tuples into it, read as $second"
 
     invoke "$section" "$first invokes the pre-mortem reserved for her, triggered by the trade-off analysis" "cookie:$first" \
       "$(lens_body pre-mortem "The verdict only the hidden lens carries: $hidden_word." \
@@ -147,10 +147,10 @@ seed() {
     want_status 201 "$section" "$first asks the command bar one question"
     run_id="$(jq -er '.id' "$work/body")" || fail "$section" "ask the command bar" "no id: $(body)"
     pass "$section" "$first's run $run_id is live until $(jq -r '.ends_at' "$work/body")"
-    request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body" "$run_id"
+    request "cookie:$first" POST "/api/v2/issues/$key/comments" "$comment_body" "$run_id"
     want_status 201 "$section" "$first writes a public comment on $key under her run, named in the Dispatch-Going-Run header"
   else
-    request "cookie:$first" POST "/api/v1/issues/$key/comments" "$comment_body"
+    request "cookie:$first" POST "/api/v2/issues/$key/comments" "$comment_body"
     want_status 201 "$section" "$first writes the same public comment on $key under no run"
   fi
   comment_id="$(jq -er '.id' "$work/body")" || fail "$section" "write the comment" "no id: $(body)"
@@ -210,7 +210,7 @@ as_first() {
 address_read() {
   case "$2" in
     on) printf '/api/v1/lenses?on=%s' "$(q "$1")" ;;
-    *) printf '/api/v1/references?%s=%s' "$2" "$(q "$1")" ;;
+    *) printf '/api/v2/references?%s=%s' "$2" "$(q "$1")" ;;
   esac
 }
 
@@ -374,17 +374,17 @@ for name in issue spec tradeoff inversion check comment; do
   esac
   for read in to from; do
     twin C4 "the tuples $read $address" "$edge_counts" \
-      "/api/v1/references?$read=$(q "$address")" "/api/v1/references?$read=$(q "$twin_address")"
+      "/api/v2/references?$read=$(q "$address")" "/api/v2/references?$read=$(q "$twin_address")"
   done
 done
 twin C4 "the part_of tuples to $spec" "$edge_counts" \
-  "/api/v1/references?to=$(q "$spec")&kind=part_of" "/api/v1/references?to=$(q "$twin_spec")&kind=part_of" \
-  '.edges |= sort_by([.kind, .node.kind, (.excerpt.text // "")])'
+  "/api/v2/references?to=$(q "$spec")&kind=part_of" "/api/v2/references?to=$(q "$twin_spec")&kind=part_of" \
+  '.items |= sort_by([.kind, .node.kind, (.excerpt.text // "")])'
 twin C4 "the issue, with its backlink count" "$issue_counts" "/api/v1/issues/$key" "/api/v1/issues/$twin_key" 'del(.number)'
 twin C4 "the lens read of the public inversion $inversion" "$lens_counts" \
   "/api/v1/lenses?on=$(q "$inversion")" "/api/v1/lenses?on=$(q "$twin_inversion")"
 for read in to from; do
-  request "cookie:$second" GET "/api/v1/references?$read=$(q "$lens_kind")"
+  request "cookie:$second" GET "/api/v2/references?$read=$(q "$lens_kind")&limit=200"
   want_status 200 C4 "$second reads the tuples $read $lens_kind"
   cp "$work/body" "$work/bob.json"
   no_leak C4 "$second's read of the tuples $read $lens_kind names no hidden node and carries none of their words, in no excerpt either" \
@@ -406,34 +406,34 @@ for read in to from; do
   pass C4 "$second's read of the tuples $read $lens_kind is, whole, the read he made before the pre-mortem was written"
 done
 
-as_first C4 "$first reads the part_of tuples to the spec" "/api/v1/references?to=$(q "$spec")&kind=part_of"
+as_first C4 "$first reads the part_of tuples to the spec" "/api/v2/references?to=$(q "$spec")&kind=part_of"
 expect C4 "the part_of tuples to the spec hold the pre-mortem's for $first, its excerpt carrying the pre-mortem's words" \
   true --arg p "$premortem" --arg w "$hidden_word" \
-  '[.edges[] | select(.kind == "part_of" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
-as_first C4 "$first reads the tuples to the trade-off analysis" "/api/v1/references?to=$(q "$tradeoff")"
+  '[.items[] | select(.kind == "part_of" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
+as_first C4 "$first reads the tuples to the trade-off analysis" "/api/v2/references?to=$(q "$tradeoff")"
 expect C4 "the tuples to the trade-off analysis hold the pre-mortem's triggered_by tuple for $first, its excerpt carrying the pre-mortem's words" \
   true --arg p "$premortem" --arg w "$hidden_word" \
-  '[.edges[] | select(.kind == "triggered_by" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
-as_first C4 "$first reads the tuples from the inversion" "/api/v1/references?from=$(q "$inversion")"
+  '[.items[] | select(.kind == "triggered_by" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
+as_first C4 "$first reads the tuples from the inversion" "/api/v2/references?from=$(q "$inversion")"
 expect C4 "the tuples from the inversion hold its triggered_by tuple to the pre-mortem for $first, its excerpt carrying the pre-mortem's words" \
   true --arg p "$premortem" --arg w "$hidden_word" \
-  '[.edges[] | select(.kind == "triggered_by" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
-as_first C4 "$first reads the tuples to the check" "/api/v1/references?to=$(q "$check")"
+  '[.items[] | select(.kind == "triggered_by" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
+as_first C4 "$first reads the tuples to the check" "/api/v2/references?to=$(q "$check")"
 expect C4 "the tuples to the check hold the risk's prevented_by tuple for $first, its excerpt carrying the risk's words" \
   true --arg r "$risk" --arg w "$risk_word" \
-  '[.edges[] | select(.kind == "prevented_by" and .node.ref == $r and (.excerpt.text | contains($w)))] | length == 1'
-as_first C4 "$first reads the tuples from the comment" "/api/v1/references?from=$(q "$comment")"
+  '[.items[] | select(.kind == "prevented_by" and .node.ref == $r and (.excerpt.text | contains($w)))] | length == 1'
+as_first C4 "$first reads the tuples from the comment" "/api/v2/references?from=$(q "$comment")"
 expect C4 "the tuples from the comment hold one changed_by_run tuple, to her interaction, its excerpt carrying the run's words" \
   "$(jq -cn --arg i "$interaction" --arg w "$run_word" '[["changed_by_run", $i, "interaction", true]]')" \
-  --arg w "$run_word" '[.edges[] | [.kind, .node.ref, .node.kind, (.excerpt.text | contains($w))]]'
+  --arg w "$run_word" '[.items[] | [.kind, .node.ref, .node.kind, (.excerpt.text | contains($w))]]'
 as_first C4 "$first reads the lens read of the trade-off analysis" "/api/v1/lenses?on=$(q "$tradeoff")"
 expect C4 "the trade-off analysis answers $first the pre-mortem among the lenses it triggered, in a chain of three" \
   "$(jq -cnS --arg a "$tradeoff" --arg b "$premortem" --arg c "$inversion" '{chains: [[$a, $b, $c]], triggered: [$b]}')" \
   '{triggered: .lens.triggered, chains: [.chains[] | [.lenses[].address]]}'
-as_first C4 "$first reads the tuples to $lens_kind" "/api/v1/references?to=$(q "$lens_kind")"
+as_first C4 "$first reads the tuples to $lens_kind" "/api/v2/references?to=$(q "$lens_kind")&limit=200"
 expect C4 "the tuples to $lens_kind hold the pre-mortem's has_kind tuple for $first, its excerpt carrying the pre-mortem's words" \
   true --arg p "$premortem" --arg w "$hidden_word" \
-  '[.edges[] | select(.kind == "has_kind" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
+  '[.items[] | select(.kind == "has_kind" and .node.ref == $p and (.excerpt.text | contains($w)))] | length == 1'
 
 
 path="$(address_read "$premortem" from)"
@@ -443,15 +443,15 @@ same_answer nobody.bob.premortem.from "$premortem_id" ||
     "HTTP $status, Content-Type $content_type: $(body)"
 pass C5 "the near end: $second's read of the tuples out of $premortem answers what an address nobody wrote answers, so the tuple is in none"
 twin C5 "the triggered_by tuples into the trade-off analysis" "$edge_counts" \
-  "/api/v1/references?to=$(q "$tradeoff")&kind=triggered_by" "/api/v1/references?to=$(q "$twin_tradeoff")&kind=triggered_by"
+  "/api/v2/references?to=$(q "$tradeoff")&kind=triggered_by" "/api/v2/references?to=$(q "$twin_tradeoff")&kind=triggered_by"
 cp "$work/bob.json" "$work/body"
-got="$(jq -c '[.edges[] | {kind, from: .node.ref}]' "$work/body")" || fail C5 "read the triggered_by tuples into the trade-off analysis" "unreadable: $(body)"
+got="$(jq -c '[.items[] | {kind, from: .node.ref}]' "$work/body")" || fail C5 "read the triggered_by tuples into the trade-off analysis" "unreadable: $(body)"
 [[ "$got" == "[]" ]] ||
   fail C5 "the far end: the triggered_by tuples $second reads into the trade-off analysis hold no tuple from $premortem" \
     "they hold $got"
 pass C5 "the far end: the triggered_by tuples $second reads into the trade-off analysis hold no tuple from $premortem"
-got="$(jq -r '.edges | length' "$work/body")" || fail C5 "count the triggered_by tuples into the trade-off analysis" "unreadable: $(body)"
-want="$(jq -r '.edges | length' "$work/before.triggered.json")" ||
+got="$(jq -r '.total' "$work/body")" || fail C5 "count the triggered_by tuples into the trade-off analysis" "unreadable: $(body)"
+want="$(jq -r '.total' "$work/before.triggered.json")" ||
   fail C5 "count the triggered_by tuples into the trade-off analysis before the pre-mortem was written" "unreadable: $(<"$work/before.triggered.json")"
 [[ "$got" == "$want" ]] ||
   fail C5 "$second counts the triggered_by tuples into the trade-off analysis he counted before the pre-mortem was written" \
@@ -468,11 +468,11 @@ want="$(jq -r '.lens.triggered | length' "$work/before.lenses.json")" ||
     "he reads $got ($(jq -c '.lens.triggered' "$work/body")), and read $want before"
 pass C5 "the count of triggered lenses $second reads on the trade-off analysis is $got, the count before the pre-mortem was written"
 as_first C5 "$first reads the triggered_by tuples into the trade-off analysis" \
-  "/api/v1/references?to=$(q "$tradeoff")&kind=triggered_by"
-expect C5 "the same read finds the pre-mortem's triggered_by tuple for $first" "[\"$premortem\"]" '[.edges[] | .node.ref]'
+  "/api/v2/references?to=$(q "$tradeoff")&kind=triggered_by"
+expect C5 "the same read finds the pre-mortem's triggered_by tuple for $first" "[\"$premortem\"]" '[.items[] | .node.ref]'
 as_first C5 "$first reads the tuples out of the pre-mortem" "$path"
 expect C5 "the tuples out of the pre-mortem hold its triggered_by tuple to the trade-off analysis for $first" "[\"$tradeoff\"]" \
-  '[.edges[] | select(.kind == "triggered_by") | .node.ref]'
+  '[.items[] | select(.kind == "triggered_by") | .node.ref]'
 
 
 request "cookie:$second" GET "/api/v1/issues/$key/events"
@@ -556,7 +556,7 @@ wider() {
     true --arg p "$5" '.code == "VISIBILITY_WIDER_THAN_PARENT" and any(.error | split(" ")[1:][] | rtrimstr(","); . == $p)'
   drawn="$(jq -er --arg d "$4" '.error | split(" ")[0] | select(startswith($d))' "$work/body")" ||
     fail C9 "$1 is refused naming first the node it drew, $4<uuid>" "$(body)"
-  request "cookie:$first" GET "/api/v1/references?to=$(q "$drawn")"
+  request "cookie:$first" GET "/api/v2/references?to=$(q "$drawn")"
   want_status 404 C9 "the node the refused write drew, $drawn, answers $first as no node, since nothing was stored"
   pass C9 "$1 is refused 400 VISIBILITY_WIDER_THAN_PARENT naming $drawn and $5, and $drawn answers $first HTTP 404"
 }

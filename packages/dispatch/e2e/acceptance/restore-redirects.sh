@@ -144,7 +144,7 @@ wait_settled() {
 }
 
 resolve() {
-  send agent GET "/api/v1/references?to=$(q "$2")"
+  send agent GET "/api/v2/references?to=$(q "$2")"
   want_status 200 "$1" "resolve $2"
 }
 
@@ -264,15 +264,15 @@ readonly collide_node="$issue_a/decisions-md#q-doc-collide"
 readonly nowhere_address="dispatch://$issue_a/spec#b-r-never-written"
 readonly nowhere_node="$issue_a/spec#r-never-written"
 
-send agent POST "/api/v1/issues/$issue_c/comments" \
+send agent POST "/api/v2/issues/$issue_c/comments" \
   "$(jq -cn --arg b "Issue C reads the answer of $moved_address." --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
 want_status 201 capture "a comment on $issue_c cites $moved_address through the base release"
 field capture "the comment's id" '.id'
 readonly comment_c="$value"
-send agent POST "/api/v1/issues/$issue_a/comments" \
+send agent POST "/api/v2/issues/$issue_a/comments" \
   "$(jq -cn --arg b "The line that names a moved block is settled in $collide_address." --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
 want_status 201 capture "a comment on $issue_a cites $collide_address through the base release"
-send agent POST "/api/v1/issues/$issue_a/comments" \
+send agent POST "/api/v2/issues/$issue_a/comments" \
   "$(jq -cn --arg b "No block was ever written at $nowhere_address." --argjson a "$(seed_actor)" '{body: $b, actor: $a}')"
 want_status 201 capture "a comment on $issue_a cites $nowhere_address through the base release"
 field capture "the comment's id" '.id'
@@ -287,24 +287,24 @@ printf 'captured citations of the moved set:\n%s\ncaptured citations of the retu
 
 resolve capture "$moved_address"
 expect capture "the references read answers the block in the decisions document" "\"$moved_node\"" '.node.id'
-expect capture "the references read lists its three citations" 3 '[.edges[] | select(.kind == "mentions")] | length'
+expect capture "the references read lists its three citations" 3 '[.items[] | select(.kind == "mentions")] | length'
 jq -j '.node.text' "$work/body" >"$work/capture/text"
-send agent GET "/api/v1/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/artifact/decisions-md")"
+send agent GET "/api/v2/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/artifact/decisions-md")"
 want_status 200 capture "read the block links from notes.md to decisions.md"
 expect capture "the block-links leg answers the citing block of notes.md and the cited block" "[\"$moved_node\"]" \
-  "[.links[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
-send agent GET "/api/v1/issues/$issue_c/references"
+  "[.items[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
+send agent GET "/api/v2/issues/$issue_c/references"
 want_status 200 capture "read the closure of $issue_c"
-readonly closure_filter='[.members[] | select(.depth == 1) | {ref_key: .artifact.ref_key, via: "\(.via.kind):\(.via.id)"}]'
+readonly closure_filter='[.items[] | {ref_key: .artifact.ref_key, via: "\(.via.kind):\(.via.id)"}]'
 expect capture "the closure of $issue_c answers the decisions document as the member the citation reaches" \
   "[{\"ref_key\":\"$issue_a/decisions-md\",\"via\":\"comment:$comment_c\"}]" "$closure_filter"
-send agent GET "/api/v1/references?to=$(q "$returning_address")"
+send agent GET "/api/v2/references?to=$(q "$returning_address")"
 want_status 404 capture "the old spec address of the main shape answers 404 before the restore"
 resolve capture "$collide_address"
 expect capture "the references read answers the colliding ask's block in the decisions document" "\"$collide_node\"" '.node.id'
-expect capture "the references read lists the one comment citing it" 1 '[.edges[] | select(.kind == "mentions")] | length'
+expect capture "the references read lists the one comment citing it" 1 '[.items[] | select(.kind == "mentions")] | length'
 jq -j '.node.text' "$work/body" >"$work/capture/collide-text"
-send agent GET "/api/v1/references?to=$(q "$nowhere_address")"
+send agent GET "/api/v2/references?to=$(q "$nowhere_address")"
 want_status 404 capture "$nowhere_address, which no document holds, answers 404"
 
 : >"$work/capture/sections"
@@ -350,21 +350,21 @@ query before "read the stored citation of $nowhere_address" \
      + (select count(*) from comment_block_refs where comment_id::text = '$comment_nowhere' and to_kind = 'block' and to_id = '$nowhere_node')"
 [[ "$answer" -gt 0 ]] ||
   fail before "the comment $comment_nowhere's citation of $nowhere_address stands where the counter reads citations" "refs and comment_block_refs hold none"
-send agent GET "/api/v1/references?to=$(q "$nowhere_address")"
+send agent GET "/api/v2/references?to=$(q "$nowhere_address")"
 want_status 404 before "$nowhere_address answers 404"
 expect before "$nowhere_address answers NOT_FOUND" '"NOT_FOUND"' '.code'
 pass before "the comment $comment_nowhere cites $nowhere_address, which resolves to nothing, as the store holds it ($answer rows), and the counter counts it in neither set"
 resolve before "$moved_address"
 expect before "the references read answers the block in the decisions document" "\"$moved_node\"" '.node.id'
-send agent GET "/api/v1/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/artifact/decisions-md")"
+send agent GET "/api/v2/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/artifact/decisions-md")"
 want_status 200 before "read the block links from notes.md to decisions.md"
 expect before "the block-links leg answers the cited block" "[\"$moved_node\"]" \
-  "[.links[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
-send agent GET "/api/v1/issues/$issue_c/references"
+  "[.items[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
+send agent GET "/api/v2/issues/$issue_c/references"
 want_status 200 before "read the closure of $issue_c"
 expect before "the closure answers the decisions document" \
   "[{\"ref_key\":\"$issue_a/decisions-md\",\"via\":\"comment:$comment_c\"}]" "$closure_filter"
-send agent GET "/api/v1/references?to=$(q "$returning_address")"
+send agent GET "/api/v2/references?to=$(q "$returning_address")"
 want_status 404 before "$returning_address answers 404 before the restore"
 expect before "$returning_address answers NOT_FOUND" '"NOT_FOUND"' '.code'
 pass before "the three resolvers answer, and $returning_address answers 404 NOT_FOUND, before one ask moves"
@@ -404,15 +404,15 @@ resolve after "$moved_address"
 expect after "the references read reaches the same ask at its new address" "\"$restored_node\"" '.node.id'
 jq -j '.node.text' "$work/body" >"$work/text.got"
 same_text after "the references read answers the captured text" "$work/capture/text" "$work/text.got" q-doc-plain q-doc-plain
-send agent GET "/api/v1/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/spec")"
+send agent GET "/api/v2/block-links?from=$(q "dispatch://$issue_a/artifact/notes-md")&to=$(q "dispatch://$issue_a/spec")"
 want_status 200 after "read the block links from notes.md to the spec"
 expect after "the block-links leg answers the citing block of notes.md and the restored ask's block" "[\"$restored_node\"]" \
-  "[.links[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
-field after "the reference of the block the block-links leg answers" '.links[0].to.ref'
+  "[.items[] | select(.from.id | startswith(\"$issue_a/notes-md#\")) | .to.id]"
+field after "the reference of the block the block-links leg answers" '.items[0].to.ref'
 resolve after "$value"
 jq -j '.node.text' "$work/body" >"$work/text.got"
 same_text after "the block the block-links leg answers holds the captured text" "$work/capture/text" "$work/text.got" q-doc-plain q-doc-plain
-send agent GET "/api/v1/issues/$issue_c/references"
+send agent GET "/api/v2/issues/$issue_c/references"
 want_status 200 after "read the closure of $issue_c"
 expect after "the closure answers the spec as the member the citation reaches" \
   "[{\"ref_key\":\"$issue_a/spec\",\"via\":\"comment:$comment_c\"}]" "$closure_filter"
@@ -492,7 +492,7 @@ census convert census-convert
 [[ "$moved" == 0 && "$returning" == 0 ]] ||
   fail convert "the counter reads zero in both sets after the conversion" "moved=$moved returning=$returning"
 pass convert "the counter reads zero in both sets after the conversion"
-send agent GET "/api/v1/references?to=$(q "$nowhere_address")"
+send agent GET "/api/v2/references?to=$(q "$nowhere_address")"
 want_status 404 convert "$nowhere_address still answers 404 after the conversion"
 expect convert "$nowhere_address still answers NOT_FOUND, uncounted by every census of this run" '"NOT_FOUND"' '.code'
 

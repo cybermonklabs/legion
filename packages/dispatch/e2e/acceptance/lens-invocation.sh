@@ -60,13 +60,13 @@ invoke_v2() {
 }
 
 references() {
-  person_send GET "/api/v1/references?$3=$(q "$4")${5:+&kind=$5}"
+  person_send GET "/api/v2/references?$3=$(q "$4")${5:+&kind=$5}"
   want_status 200 "$1" "$2"
 }
 
 tuples_out() {
   references "$1" "read the tuples out of $2" from "$2"
-  jq -cS '[.edges[] | {kind, to: (.node.ref // .node.id), created_at}] | sort' "$work/body" >"$3" ||
+  jq -cS '[.items[] | {kind, to: (.node.ref // .node.id), created_at}] | sort' "$work/body" >"$3" ||
     fail "$1" "read the tuples out of $2" "unreadable: $(body)"
 }
 
@@ -96,7 +96,7 @@ key="$(jq -er '.key' "$work/body")" || fail setup "create the issue" "no key: $(
 readonly spec="dispatch://$key/spec"
 pass setup "created $key in $project, whose spec is $spec"
 
-send POST "/api/v1/issues/$key/comments" "$(jq -cn --arg s "$session" \
+send POST "/api/v2/issues/$key/comments" "$(jq -cn --arg s "$session" \
   '{body: "A comment a lens is invoked on.", actor: {kind: "session", id: $s}}')"
 want_status 201 setup "write a comment on $key"
 comment_id="$(jq -er '.id' "$work/body")" || fail setup "write a comment on $key" "no id: $(body)"
@@ -204,7 +204,7 @@ for written in premortem tradeoff botec; do
   references L3 "read the tuples out of $address" from "$address"
   expect L3 "$address holds one part_of tuple, to the spec, and one has_kind tuple, to lens_kind $kind" \
     "$(jq -cn --arg s "$spec" --arg k "dispatch://lens_kind/$kind" '[["has_kind", "lens_kind", $k], ["part_of", "artifact", $s]]')" \
-    '[.edges[] | select(.kind == "part_of" or .kind == "has_kind") | [.kind, .node.kind, .node.ref]] | sort'
+    '[.items[] | select(.kind == "part_of" or .kind == "has_kind") | [.kind, .node.kind, .node.ref]] | sort'
 done
 
 
@@ -219,7 +219,7 @@ expect L4 "the comment answers the inversion invoked on it, and no other lens" \
 
 
 references L5 "read the trade-off analysis's part_of tuple before the retarget" from "$tradeoff" part_of
-jq -cS '[.edges[] | {kind, to: .node.ref, created_at}]' "$work/body" >"$work/tradeoff-part-of.json" ||
+jq -cS '[.items[] | {kind, to: .node.ref, created_at}]' "$work/body" >"$work/tradeoff-part-of.json" ||
   fail L5 "read the trade-off analysis's part_of tuple before the retarget" "unreadable: $(body)"
 [[ "$(jq 'length' "$work/tradeoff-part-of.json")" == 1 ]] ||
   fail L5 "the trade-off analysis holds one part_of tuple before the retarget" "$(<"$work/tradeoff-part-of.json")"
@@ -269,9 +269,9 @@ expect L5 "the trade-off analysis answers its new kind, reversibility" \
 references L5 "read the trade-off analysis's tuples after the retarget" from "$tradeoff"
 expect L5 "its references hold one has_kind tuple, to the new kind" \
   '[["lens_kind","dispatch://lens_kind/reversibility"]]' \
-  '[.edges[] | select(.kind == "has_kind") | [.node.kind, .node.ref]]'
+  '[.items[] | select(.kind == "has_kind") | [.node.kind, .node.ref]]'
 expect L5 "its part_of tuple to the spec is the one it had" \
-  "$(<"$work/tradeoff-part-of.json")" '[.edges[] | select(.kind == "part_of") | {kind, to: .node.ref, created_at}]'
+  "$(<"$work/tradeoff-part-of.json")" '[.items[] | select(.kind == "part_of") | {kind, to: .node.ref, created_at}]'
 
 
 tuples_out R1 "$botec" "$work/botec-before.json"

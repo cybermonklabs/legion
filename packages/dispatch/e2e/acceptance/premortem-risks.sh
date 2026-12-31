@@ -47,7 +47,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 references() {
-  send GET "/api/v1/references?$3=$(q "$4")${5:+&kind=$5}"
+  send GET "/api/v2/references?$3=$(q "$4")${5:+&kind=$5}"
   want_status 200 "$1" "$2"
 }
 
@@ -85,7 +85,7 @@ ends() {
   shift 3
   references "$section" "read the second risk's prevented_by tuples $when" from "$risk2" prevented_by
   want="$(jq -cn --arg h "$held" 'if $h == "" then [] else [$h] end')"
-  expect "$section" "$when the second risk is prevented by ${held:-nothing}" "$want" '[.edges[] | .node.ref]'
+  expect "$section" "$when the second risk is prevented by ${held:-nothing}" "$want" '[.items[] | .node.ref]'
   for check in "$@"; do
     references "$section" "read the backlinks of $check $when" to "$check"
     if [[ "$check" == "$held" ]]; then
@@ -94,7 +94,7 @@ ends() {
       want='[]'
     fi
     expect "$section" "$when the backlinks of $check hold $([[ "$want" == '[]' ]] && printf 'no risk' || printf 'the second risk')" \
-      "$want" '[.edges[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
+      "$want" '[.items[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
   done
 }
 
@@ -104,7 +104,7 @@ refused_far() {
   cp "$work/body" "$work/refusal.json"
   references "$section" "read the second risk's prevented_by tuples after $what" from "$risk2" prevented_by
   stored="$(jq -c --arg c "$check" --arg r "$risk2" \
-    '[.edges[] | select(.node.ref == $c) | {kind, from: $r, to: .node.ref, block_id: .node.block_id, created_at}]' \
+    '[.items[] | select(.node.ref == $c) | {kind, from: $r, to: .node.ref, block_id: .node.block_id, created_at}]' \
     "$work/body")" || fail "$section" "read the second risk's prevented_by tuples after $what" "unreadable: $(body)"
   [[ "$stored" == "[]" ]] ||
     fail "$section" "$what is refused" \
@@ -124,14 +124,14 @@ refused_risk() {
   refused_status="$status"
   references "$section" "read the lens's backlinks after the write of a risk prevented by $check" to "$lens"
   stored="$(jq -c --arg a "$risk1" --arg b "$risk2" \
-    '[.edges[] | select(.kind == "part_of" and .node.kind == "risk") | .node.ref] - [$a, $b]' "$work/body")" ||
+    '[.items[] | select(.kind == "part_of" and .node.kind == "risk") | .node.ref] - [$a, $b]' "$work/body")" ||
     fail "$section" "read the lens's backlinks" "unreadable: $(body)"
   [[ "$stored" == "[]" ]] ||
     fail "$section" "a risk prevented by $check, $words, is refused" \
       "the risk $stored was stored under $lens (HTTP $refused_status: $(<"$work/refusal.json"))"
   references "$section" "read the backlinks of $check after the write of a risk prevented by it" to "$check"
   expect "$section" "after the refusal the backlinks of $check hold no risk" '[]' \
-    '[.edges[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
+    '[.items[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
   cp "$work/refusal.json" "$work/body"
   status="$refused_status"
   want_status 400 "$section" "a risk prevented by $check, $words, is refused"
@@ -262,24 +262,24 @@ expect P1 "the pointer route answers the requirement's constrained_by tuple to t
 
 references P2 "read the tuples out of the first risk" from "$risk1"
 expect P2 "the first risk comes back with the first check as its prevented_by tuple" "[\"$check1\"]" \
-  '[.edges[] | select(.kind == "prevented_by") | .node.ref]'
+  '[.items[] | select(.kind == "prevented_by") | .node.ref]'
 expect P2 "the first risk's parent is the lens" "\"$lens\"" '.node.parent.ref'
 expect P2 "the first risk reaches the lens by its part_of tuple alone, no second pointer" \
   "$(jq -cn --arg l "$lens" '[["part_of", $l]]')" \
-  --arg l "$lens" '[.edges[] | select(.node.ref == $l) | [.kind, .node.ref]]'
+  --arg l "$lens" '[.items[] | select(.node.ref == $l) | [.kind, .node.ref]]'
 
 references P2 "read the lens's backlinks" to "$lens"
 expect P2 "the lens's backlinks hold both of its risks" \
   "$(jq -cn --arg a "$risk1" --arg b "$risk2" '[$a, $b] | sort')" \
-  '[.edges[] | select(.kind == "part_of" and .node.kind == "risk") | .node.ref] | sort'
+  '[.items[] | select(.kind == "part_of" and .node.kind == "risk") | .node.ref] | sort'
 
 references P2 "read the first check's backlinks" to "$check1"
 expect P2 "the first check's backlinks hold the one risk" "[[\"prevented_by\",\"$risk1\"]]" \
-  '[.edges[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
+  '[.items[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
 
 references P2 "read the tuples out of the second risk" from "$risk2"
 expect P2 "the second risk, which points at no check, comes back prevented by nothing" '[]' \
-  '[.edges[] | select(.kind == "prevented_by") | .node.ref]'
+  '[.items[] | select(.kind == "prevented_by") | .node.ref]'
 lenses_on P2 "read the pre-mortem" "$lens"
 expect P2 "the pre-mortem answers its two risks, the first prevented by the first check and the second by none" \
   "$(jq -cn --arg a "$risk1" --arg b "$risk2" --arg c "$check1" '[[$a, [$c]], [$b, []]]')" \
@@ -287,16 +287,16 @@ expect P2 "the pre-mortem answers its two risks, the first prevented by the firs
 
 references P2 "read the second check's backlinks" to "$check2"
 expect P2 "the second check, which serves a requirement and prevents no risk, shows no risk in its backlinks" '[]' \
-  '[.edges[] | select(.node.kind == "risk") | .node.ref]'
+  '[.items[] | select(.node.kind == "risk") | .node.ref]'
 references P2 "read the tuples out of the second check" from "$check2"
 expect P2 "the second check serves the requirement" "[\"$requirement\"]" \
-  '[.edges[] | select(.kind == "serves") | .node.ref]'
+  '[.items[] | select(.kind == "serves") | .node.ref]'
 
 
 references P3 "read the requirement's constrained_by tuples" from "$requirement" constrained_by
 expect P3 "the requirement holds one constrained_by tuple, to the first constraint" "[\"$standard_constraint\"]" \
-  '[.edges[] | .node.ref]'
-far="$(jq -r '.edges[0].node.ref' "$work/body")"
+  '[.items[] | .node.ref]'
+far="$(jq -r '.items[0].node.ref' "$work/body")"
 send GET "/api/v1/issues/$key/constraints"
 want_status 200 P3 "read the issue's constraints, the far end of the requirement's constrained_by tuple among them"
 got="$(jq -r --arg a "$far" '.constraints[] | select(.address == $a) | .reference' "$work/body")"
@@ -307,10 +307,10 @@ pass P3 "the requirement reads the standard's reference back character for chara
 
 references P3 "read the first constraint's backlinks" to "$standard_constraint"
 expect P3 "the first constraint's backlinks hold the requirement" "[[\"constrained_by\",\"$requirement\"]]" \
-  '[.edges[] | [.kind, .node.ref]]'
+  '[.items[] | [.kind, .node.ref]]'
 references P3 "read the unpointed constraint's backlinks" to "$measured_constraint"
 expect P3 "the unpointed constraint shows no requirement" '[]' \
-  '[.edges[] | select(.kind == "constrained_by") | .node.ref]'
+  '[.items[] | select(.kind == "constrained_by") | .node.ref]'
 
 
 cp "$work/catalogue.json" "$work/body"
@@ -333,7 +333,7 @@ cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 references P5 "read the inversion's backlinks" to "$inversion"
 expect P5 "after the refusal the inversion holds no risk" '[]' \
-  '[.edges[] | select(.node.kind == "risk") | .node.ref]'
+  '[.items[] | select(.node.kind == "risk") | .node.ref]'
 lenses_on P5 "read the inversion" "$inversion"
 expect P5 "the inversion answers no risk" '[]' '.lens.risks'
 cp "$work/refusal.json" "$work/body"
@@ -348,13 +348,13 @@ cp "$work/body" "$work/refusal.json"
 refused_status="$status"
 references P5 "read the requirement's constrained_by tuples after the write to the paragraph" from "$requirement" constrained_by
 stored="$(jq -c --arg p "$paragraph" --arg r "$requirement" \
-  '[.edges[] | select(.node.ref == $p) | {kind, from: $r, to: .node.ref, block_id: .node.block_id, created_at}]' \
+  '[.items[] | select(.node.ref == $p) | {kind, from: $r, to: .node.ref, block_id: .node.block_id, created_at}]' \
   "$work/body")" || fail P5 "read the requirement's constrained_by tuples" "unreadable: $(body)"
 [[ "$stored" == "[]" ]] ||
   fail P5 "a constrained_by tuple from the requirement to the paragraph is refused" \
     "the tuple to the paragraph's block $paragraph_id was stored: $stored (HTTP $refused_status: $(<"$work/refusal.json"))"
 expect P5 "after the refusal the requirement holds its one constrained_by tuple, to the first constraint" \
-  "[\"$standard_constraint\"]" '[.edges[] | .node.ref]'
+  "[\"$standard_constraint\"]" '[.items[] | .node.ref]'
 cp "$work/refusal.json" "$work/body"
 status="$refused_status"
 want_status 400 P5 "a constrained_by tuple from the requirement to the paragraph $paragraph_id is refused"
@@ -366,11 +366,11 @@ want_status 200 P6 "append a second prevented_by tuple from the first risk to th
 pass P6 "appended a prevented_by tuple from $risk1 to $check3"
 references P6 "read the first risk's prevented_by tuples" from "$risk1" prevented_by
 expect P6 "the first risk answers both checks" "$(jq -cn --arg a "$check1" --arg b "$check3" '[$a, $b] | sort')" \
-  '[.edges[] | .node.ref] | sort'
+  '[.items[] | .node.ref] | sort'
 for check in "$check1" "$check3"; do
   references P6 "read the backlinks of $check" to "$check"
   expect P6 "the first risk is in the backlinks of $check" "[[\"prevented_by\",\"$risk1\"]]" \
-    '[.edges[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
+    '[.items[] | select(.node.kind == "risk") | [.kind, .node.ref]]'
 done
 
 pointer "risk/$risk1_id" "$(jq -cn --arg f "$check1" --arg t "$check2" '{kind: "prevented_by", action: "retarget", from: $f, to: $t}')"
@@ -380,7 +380,7 @@ expect P6 "the retarget answers the move from the first check to the second" \
   '{action, from: .from.address, to: .to.address}'
 references P6 "read the first risk's prevented_by tuples after the retarget" from "$risk1" prevented_by
 expect P6 "the first risk answers the second and the third check" \
-  "$(jq -cn --arg a "$check2" --arg b "$check3" '[$a, $b] | sort')" '[.edges[] | .node.ref] | sort'
+  "$(jq -cn --arg a "$check2" --arg b "$check3" '[$a, $b] | sort')" '[.items[] | .node.ref] | sort'
 references P6 "read the first risk after the retarget" from "$risk1"
 expect P6 "the first risk still sits under the lens it sat under" "\"$lens\"" '.node.parent.ref'
 lenses_on P6 "read the pre-mortem after the retarget" "$lens"
@@ -388,7 +388,7 @@ expect P6 "the pre-mortem still answers the first risk among its risks" true \
   --arg r "$risk1" '[.lens.risks[].address] | index($r) != null'
 references P6 "read the first check's backlinks after the retarget" to "$check1"
 expect P6 "the first check no longer holds the risk in its backlinks" '[]' \
-  '[.edges[] | select(.node.kind == "risk") | .node.ref]'
+  '[.items[] | select(.node.kind == "risk") | .node.ref]'
 
 
 cat >"$work/verification-v2.md" <<VERIFICATION
@@ -409,9 +409,9 @@ pass P7 "wrote version $removed_in of $verification, which holds no third check"
 waited=0
 while true; do
   references P7 "read the first risk's prevented_by tuples after the removal" from "$risk1" prevented_by
-  [[ "$(jq -c '[.edges[] | .node.ref]' "$work/body")" != "[\"$check2\"]" ]] || break
+  [[ "$(jq -c '[.items[] | .node.ref]' "$work/body")" != "[\"$check2\"]" ]] || break
   [[ "$waited" -lt 60 ]] ||
-    fail P7 "the first risk answers the second check alone" "after 30 s it answers $(jq -c '[.edges[] | .node.ref]' "$work/body")"
+    fail P7 "the first risk answers the second check alone" "after 30 s it answers $(jq -c '[.items[] | .node.ref]' "$work/body")"
   sleep 0.5
   waited=$((waited + 1))
 done
@@ -425,15 +425,15 @@ expect P7 "the index pass marked the third check's block gone, removed in versio
   "$(jq -cn --argjson v "$removed_in" '{pin: {removed_version: $v, state: "removed"}, state: "gone"}')" \
   '.node | {state, pin: {state: .pin.state, removed_version: .pin.removed_version}}'
 expect P7 "no prevented_by tuple points at the removed block" '[]' \
-  '[.edges[] | select(.kind == "prevented_by") | .node.ref]'
+  '[.items[] | select(.kind == "prevented_by") | .node.ref]'
 
 upload P7 "write version 3 of the verification document, the third check restored" verification.md "$work/verification.md"
 references P7 "read the restored third check's backlinks" to "$check3"
 expect P7 "the restored third check is live" '"live"' '.node.state'
 expect P7 "the restored third check holds no prevented_by tuple: the index pass retracted it" '[]' \
-  '[.edges[] | select(.kind == "prevented_by") | .node.ref]'
+  '[.items[] | select(.kind == "prevented_by") | .node.ref]'
 references P7 "read the first risk's prevented_by tuples after the restore" from "$risk1" prevented_by
-expect P7 "the first risk still answers the second check alone" "[\"$check2\"]" '[.edges[] | .node.ref]'
+expect P7 "the first risk still answers the second check alone" "[\"$check2\"]" '[.items[] | .node.ref]'
 
 
 checked_issue P8 "$project" "Pre-mortem risks check: a second issue of $project"
@@ -479,7 +479,7 @@ refused_risk P8 "$far_check" "a check of $other_project"
 references P8 "read the lens's backlinks after the refused risk" to "$lens"
 expect P8 "after the refusal the lens's backlinks hold its two risks alone" \
   "$(jq -cn --arg a "$risk1" --arg b "$risk2" '[$a, $b] | sort')" \
-  '[.edges[] | select(.kind == "part_of" and .node.kind == "risk") | .node.ref] | sort'
+  '[.items[] | select(.kind == "part_of" and .node.kind == "risk") | .node.ref] | sort'
 
 
 cat >"$work/premortem.md" <<PREMORTEM

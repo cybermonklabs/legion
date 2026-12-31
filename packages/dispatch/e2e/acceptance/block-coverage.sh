@@ -67,8 +67,8 @@ while read -r id ref; do
   documents=$((documents + 1))
   get "/api/v1/artifacts/$id/blocks" "$work/body"
   blocks="$(jq 'length' "$work/body")"
-  get "/api/v1/references?to=$(q "$ref")&kind=part_of" "$work/body"
-  parts="$(jq '[.edges[] | select(.kind == "part_of")] | length' "$work/body")"
+  get "/api/v2/references?to=$(q "$ref")&kind=part_of" "$work/body"
+  parts="$(jq '.total' "$work/body")"
   if ((blocks > 0 && parts == 0)); then
     not_indexed+=("$ref")
   fi

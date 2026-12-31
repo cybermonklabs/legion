@@ -224,7 +224,7 @@ else
     -H 'Content-Type: application/json' \
     -H 'X-Dispatch-User: sjawhar' \
     --data "{\"body\":\"$message\"}" \
-    "$DISPATCH_URL/api/v1/issues/$ISSUE_KEY/messages" >/dev/null
+    "$DISPATCH_URL/api/v2/issues/$ISSUE_KEY/messages" >/dev/null
   await_steer "$message"
   printf 'E5 passed: role %s received message; transcript %s\n' "$role" "$transcript"
 fi

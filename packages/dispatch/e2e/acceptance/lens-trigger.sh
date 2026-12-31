@@ -172,13 +172,13 @@ expect T3 "the refusal is INVALID_POINTER, naming the trade-off analysis as both
   '{"code":"INVALID_POINTER","names_the_lens_twice":true}' --arg a "$tradeoff" \
   '{code, names_the_lens_twice: ((.error | indices($a) | length) >= 2)}'
 
-person_send GET "/api/v1/references?from=$(q "$tradeoff")&kind=triggered_by"
+person_send GET "/api/v2/references?from=$(q "$tradeoff")&kind=triggered_by"
 want_status 200 T3 "read the trade-off analysis's triggered_by tuples"
-expect T3 "the trade-off analysis holds no triggered_by tuple" '[]' '[.edges[] | .node.ref]'
-person_send GET "/api/v1/references?from=$(q "$third")&kind=triggered_by"
+expect T3 "the trade-off analysis holds no triggered_by tuple" '[]' '[.items[] | .node.ref]'
+person_send GET "/api/v2/references?from=$(q "$third")&kind=triggered_by"
 want_status 200 T3 "read the inversion's triggered_by tuples"
 expect T3 "the same read finds the inversion's triggered_by tuple, to the pre-mortem" "[\"$premortem\"]" \
-  '[.edges[] | .node.ref]'
+  '[.items[] | .node.ref]'
 lenses_on T3 "read the trade-off analysis at its own address" "$tradeoff"
 expect T3 "the trade-off analysis reads back triggered by no lens" '[]' '.lens.triggered_by'
 
@@ -196,9 +196,9 @@ invoke_kind T5 "invoke lens B, triggered by A" pre-mortem "$cycle_a"
 readonly cycle_b="$lens" cycle_b_id="$lens_id"
 
 tuples_of() {
-  person_send GET "/api/v1/references?from=$(q "$3")"
+  person_send GET "/api/v2/references?from=$(q "$3")"
   want_status 200 "$1" "$2"
-  jq -cS '[.edges[] | {kind, to: .node.ref}] | sort' "$work/body" >"$4" || fail "$1" "$2" "unreadable: $(body)"
+  jq -cS '[.items[] | {kind, to: .node.ref}] | sort' "$work/body" >"$4" || fail "$1" "$2" "unreadable: $(body)"
 }
 
 refused_trigger() {
@@ -209,7 +209,7 @@ refused_trigger() {
   refused_status="$status"
   tuples_of "$section" "read the tuples out of $node after $what" "$node" "$work/tuples-after.json"
   stored="$(jq -c --arg n "$node" --arg h "$held" \
-    '[.edges[] | select(.kind == "triggered_by" and .node.ref != $h) | {kind, from: $n, to: .node.ref, created_at}]' "$work/body")" ||
+    '[.items[] | select(.kind == "triggered_by" and .node.ref != $h) | {kind, from: $n, to: .node.ref, created_at}]' "$work/body")" ||
     fail "$section" "read the tuples out of $node after $what" "unreadable: $(body)"
   [[ "$stored" == "[]" ]] ||
     fail "$section" "$what is refused" \

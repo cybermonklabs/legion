@@ -164,7 +164,7 @@ comment() {
     payload="$(jq -cn --arg b "$text" --arg m "$mention" \
       '{body: $b} + (if $m == "" then {} else {mentions: [{target: $m}]} end)')"
   fi
-  request "$as" POST "/api/v1/issues/$key/comments" "$payload"
+  request "$as" POST "/api/v2/issues/$key/comments" "$payload"
   want_status 201 "$section" "$what"
   comment="$(jq -er '.id' "$work/body")" || fail "$section" "$what" "no comment id: $(body)"
   comment_at="$(jq -er '.created_at' "$work/body")" || fail "$section" "$what" "no created_at: $(body)"
@@ -172,7 +172,7 @@ comment() {
 }
 
 token_comment() {
-  request "token:$3" POST "/api/v1/issues/$key/comments" \
+  request "token:$3" POST "/api/v2/issues/$key/comments" \
     "$(jq -cn --arg b "$5" --arg s "$4" '{body: $b, actor: {kind: "session", id: $s}}')"
   want_status 201 "$1" "$2"
   comment="$(jq -er '.id' "$work/body")" || fail "$1" "$2" "no comment id: $(body)"
@@ -580,7 +580,7 @@ query G10 "read the event that routed $message_key" \
      and payload->>'route' = 'role:$message_role'"
 readonly route_event="$answer"
 [[ "$route_event" != 0 ]] || fail G10 "read the event that routed $message_key" "no issue.updated event routes it to role:$message_role"
-request "person:$person" POST "/api/v1/issues/$message_key/messages" \
+request "person:$person" POST "/api/v2/issues/$message_key/messages" \
   "$(jq -cn --arg b "A message for whoever holds $message_role." '{body: $b}')"
 want_status 201 G10 "post a message on $message_key"
 message="$(jq -er '.id' "$work/body")" || fail G10 "post a message on $message_key" "no message id: $(body)"
@@ -636,7 +636,7 @@ followed_session="019a1c09-8888-7000-8000-$(printf '%012d' "$$")"
 unseen_session="019a1c09-5555-7000-8000-$(printf '%012d' "$$")"
 readonly followed_session unseen_session
 for follower in "$session" "$followed_session"; do
-  request "person:$person" PUT "/api/v1/asks/$ask/followers/$follower"
+  request "person:$person" PUT "/api/v2/asks/$ask/followers/$follower"
   [[ "$status" == 200 || "$status" == 201 || "$status" == 204 ]] ||
     fail G11 "follow the ask as $follower" "HTTP $status: $(body)"
 done
@@ -649,14 +649,14 @@ query G11 "write a follower row as the release before the store writes one" \
   "insert into ask_followers (ask_id, session_id) values ('$ask', '$unseen_session')"
 want_value G11 "the store holds no node of the session it never recorded" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
-get "/api/v1/references?from=$(q "dispatch://$key/ask/$ask")&kind=followed_by"
+get "/api/v2/references?from=$(q "dispatch://$key/ask/$ask")&kind=followed_by"
 want_status 200 G11 "read the ask's followers through the graph"
 for recorded in "$session" "$followed_session"; do
   expect G11 "the recorded session $recorded answers a node" "[\"$recorded\"]" \
-    --arg id "$recorded" '[.edges[] | select(.node.id == $id) | .node.id]'
+    --arg id "$recorded" '[.items[] | select(.node.id == $id) | .node.id]'
 done
 expect G11 "a session the store never recorded answers no node at all" "[]" \
-  --arg id "$unseen_session" '[.edges[] | select(.node.id == $id) | .node.id]'
+  --arg id "$unseen_session" '[.items[] | select(.node.id == $id) | .node.id]'
 want_value G11 "the read wrote no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
 query G11 "remove the row written as the release before the store writes one" \
@@ -678,7 +678,7 @@ readonly answered_attempt="$answer"
 want_value G12 "the failed attempt earns no tuple" 0 \
   "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$unanswered_comment'
      and kind = 'delivered_to'"
-send POST "/api/v1/comments/$unanswered_comment/reply" \
+send POST "/api/v2/comments/$unanswered_comment/replies" \
   "$(jq -cn --arg s "$answering_session" --argjson a "$answered_attempt" \
     '{body: "The answer to a mention the listener never carried.", attempt: $a, actor: {kind: "session", id: $s}}')"
 want_status 201 G12 "the session answers the attempt the listener had not taken"

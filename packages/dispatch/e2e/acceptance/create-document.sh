@@ -165,7 +165,7 @@ if grep -qF 'Uploaded Launch notes' "$work/out"; then
 fi
 pass 2 "the line says Launch notes was made as an empty document, naming $made_ref"
 
-get "/api/v1/references?to=$(q "$made_ref")"
+get "/api/v2/references?to=$(q "$made_ref")"
 want_status 200 3 "read $made_ref"
 doc_id="$(jq -er '.node.id' "$work/body")" || fail 3 "read $made_ref" "no node id: $(body)"
 get "/api/v1/artifacts/$doc_id"
