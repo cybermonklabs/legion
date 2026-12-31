@@ -71,6 +71,7 @@ ask_rewrite_stream.go	askRewriteDrafts	asks
 ask_rewrite_stream.go	askRewriteDrafts.first	asks
 ask_rewrite_stream.go	askRewriteDrafts.put	asks
 ask_rewrite_stream.go	server.newAskRewriteDrafts	asks
+ask_threads.go	server.listIssueAskThreadsV2	asks
 auth_series.go	NameCredential	core/requestkit
 auth_series.go	authSecondsBuckets	core/requestkit
 auth_series.go	authSecondsMetric	core/requestkit
@@ -446,7 +447,7 @@ invocation_refusals.go	invocationStepsMember	core/requestkit
 invocation_refusals.go	server.addInvocationStepsToRefusals	usecases
 invocation_refusals.go	server.enrichInvocationRefusal	core/requestkit
 invocation_refusals.go	server.withInvocationRefusalSteps	core/requestkit
-issue_list_v2.go	server.V2IssueListTexts	issues
+issue_list_v2.go	server.V2IssueListTexts	api
 issue_state_recovery.go	server.replayIssueState	issues
 issue_state_v2.go	issueStateActor	core/requestkit
 issue_state_v2.go	issueStateArms	core/requestkit
@@ -559,8 +560,8 @@ module_routes.go	V1LegacyBindings	api
 module_routes.go	WriteRouteIndexOf	api
 module_routes.go	composedRoutes	api
 module_routes.go	registryRoutes	api
-mounted_paths.go	documentSocketPath	core/requestkit
-mounted_paths.go	liveSocketPath	core/requestkit
+mounted_paths.go	documentSocketPath	api
+mounted_paths.go	liveSocketPath	api
 near_copy_checks.go	NearCopyNotMadeReasons	graph
 near_copy_checks.go	NearCopyOutcomes	graph
 near_copy_checks.go	NearCopyReadStages	graph
@@ -716,7 +717,7 @@ ownerless_comment_guard.go	heldAnswer.Write	core/requestkit
 ownerless_comment_guard.go	heldAnswer.WriteHeader	core/requestkit
 ownerless_comment_guard.go	server.answerMessageIDAsMissing	core/requestkit
 ownerless_comment_guard.go	server.checkOwnerlessCommentAtBodyRead	core/requestkit
-ownerless_comment_guard.go	server.refuseOwnerlessCommentAfterDecoder	core/requestkit
+ownerless_comment_guard.go	server.refuseOwnerlessCommentAfterDecoder	api
 ownerless_comment_guard.go	unheldIDLike	core/requestkit
 ownerless_comment_guard.go	writesAComment	core/requestkit
 plan_document_authority.go	judgePlanSuggestionRemoval	core/requestkit
@@ -937,6 +938,7 @@ route_api_v2_asks_{id}_rewrites+post.go	plainRewriteBodyRefusal	asks
 route_api_v2_asks_{id}_rewrites_stream+get.go	_#1=/asks/{id}/rewrites/stream	asks
 route_api_v2_asks_{id}_state+put.go	_#1=/asks/{id}/state	asks
 route_api_v2_issues_{key}+get.go	_#1=/issues/{key}	usecases
+route_api_v2_issues_{key}_ask-threads+get.go	_#1=/issues/{key}/ask-threads	asks
 route_api_v2_issues_{key}_asks+get.go	_#1=/issues/{key}/asks	asks
 route_api_v2_issues_{key}_asks+post.go	_#1=/issues/{key}/asks	asks
 route_api_v2_issues_{key}_decisions+get.go	_#1=/issues/{key}/decisions	usecases
@@ -1129,7 +1131,7 @@ sight.go	privacyStoresReachRows	access
 sight.go	reachPath	core/requestkit
 sight.go	rowHeld	core/requestkit
 sight.go	server.documentSocketViewer	usecases
-sight.go	server.holdToSight	access
+sight.go	server.holdToSight	api
 sight.go	sightClassRefusal	access
 sight.go	sightClassRefusals	usecases
 sight.go	sightReadsPathRow	core/requestkit
