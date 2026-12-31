@@ -215,10 +215,13 @@ func cutShortStoppedBeforeTheResume(t *testing.T, by supervise.Asker, endFails, 
 			t.Fatalf("lines %q = %d after the stop asked by %s, want none\nlog:\n%s", line, got, by, r.logs.String())
 		}
 	}
-	for _, kind := range []supervise.TimerKind{supervise.TimerPause, supervise.TimerWake} {
+	for _, kind := range []supervise.TimerKind{supervise.TimerPause, supervise.TimerWake, supervise.TimerRelaunch} {
 		if live := r.clock.liveOfKind(kind); live != 0 {
 			t.Fatalf("after the stop asked by %s the implementer holds %d live %s timer(s), want none\nlog:\n%s", by, live, kind, r.logs.String())
 		}
+	}
+	if waiting := r.machine.View().WakeWaiting; waiting != nil {
+		t.Fatalf("after the stop asked by %s the implementer holds the paced wake %+v, want none\nlog:\n%s", by, waiting, r.logs.String())
 	}
 }
 
@@ -389,6 +392,9 @@ func rosterPassAfterAStopBeforeTheResume(t *testing.T, by supervise.Asker, stop,
 	}
 
 	if lift {
+		if c := m.Claim(); !c.StopHolds() {
+			t.Fatalf("the premise: before the lift the task worker's stop holds %t, want the stop asked by %s still held", c.StopHolds(), by)
+		}
 		if err := m.LiftStop(ctx); err != nil {
 			t.Fatalf("lift the stop asked by %s of the task worker: %v", by, err)
 		}
