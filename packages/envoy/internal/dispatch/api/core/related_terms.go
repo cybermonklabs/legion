@@ -13,12 +13,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -26,7 +25,13 @@ const (
 	relatedTermLimit   = 25
 	relatedMatchBudget = 3000
 	relatedCommonFloor = 10
+	relatedCountBound  = time.Second
 )
+
+type relatedTermReader interface {
+	Queryer
+	Begin(ctx context.Context) (pgx.Tx, error)
+}
 
 const SearchTermStatsInterval = 10 * time.Minute
 
@@ -287,9 +292,6 @@ select l.lexeme, l.tf, quote_literal(l.lexeme), coalesce(sf.word, '')
   from text_lexemes l
   left join surfaces sf on sf.lexeme = l.lexeme`
 
-var relatedTermRowReadable = searchBM25OwnerFilter(searchOneProject, "$6") + `
-       and ` + refs.VisibleEnd(SearchRowKinds, "s.node_kind", "s.node_id", true, "$5")
-
 var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
          or ($4::uuid is not null and (
                (s.kind = 'document' and s.id = $4::uuid::text)
@@ -299,14 +301,25 @@ var relatedTermRowOwn = `(coalesce(s.issue_key = $3, false)
                                            where k.id = ` + store.CastableUUID("s.id") + `
                                              and coalesce(k.artifact_id, k.block_artifact_id) = $4::uuid)))))`
 
-const relatedTermRowWorded = `length(s.search) > 0`
+const relatedProjectItemsEstimateSQL = `
+      select (c.reltuples * m.frequency)::int
+        from pg_class c
+        join pg_namespace n on n.oid = c.relnamespace
+        join pg_stats st on st.schemaname = n.nspname and st.tablename = c.relname and st.attname = 'project_key'
+       cross join lateral unnest(st.most_common_vals::text::text[], st.most_common_freqs) as m(project, frequency)
+       where c.oid = 'search_items'::regclass and m.project = $2`
 
 var relatedTermCountsSQL = `
-with total as materialized (
+with counted as materialized (
   select count(*)::int as items
-    from search_items s
-   where s.project_key = $2 and ` + relatedTermRowWorded + `
-     and ` + relatedTermRowReadable + `
+    from (select 1 from search_items s
+           where s.project_key = $2 and length(s.search) > 0
+           limit ` + strconv.Itoa(relatedMatchBudget+1) + `) held
+),
+total as materialized (
+  select case when c.items <= ` + strconv.Itoa(relatedMatchBudget) + ` then c.items
+              else greatest(c.items, (` + relatedProjectItemsEstimateSQL + `)) end as items
+    from counted c
 )
 select null::text, t.items from total t
 union all
@@ -314,11 +327,29 @@ select l.lexeme, (
   select count(*)::int from (
     select 1 from search_items s
      where s.search @@ quote_literal(l.lexeme)::tsquery and s.project_key = $2
-       and ` + relatedTermRowReadable + `
        and not ` + relatedTermRowOwn + `
      limit (select least(greatest(` + strconv.Itoa(relatedCommonFloor) + `, t.items / 10), ` +
 	strconv.Itoa(relatedMatchBudget) + `) + 1 from total t)) held)
   from unnest($1::text[]) l(lexeme)`
+
+var relatedTermSharesSQL = `
+with total as materialized (
+  select greatest(` + strconv.Itoa(relatedMatchBudget+1) + `, (` + relatedProjectItemsEstimateSQL + `)) as items
+),
+common as (
+  select m.word, m.frequency
+    from pg_class c
+    join pg_namespace n on n.oid = c.relnamespace
+    join pg_stats st on st.schemaname = n.nspname and st.tablename = c.relname and st.attname = 'search'
+   cross join lateral unnest(st.most_common_elems::text::text[], st.most_common_elem_freqs) as m(word, frequency)
+   where c.oid = 'search_items'::regclass
+)
+select null::text, t.items from total t
+union all
+select l.lexeme, greatest(1, (t.items * w.frequency)::int)
+  from total t
+ cross join unnest($1::text[]) l(lexeme)
+  left join common w on w.word = l.lexeme`
 
 var relatedTermReadOptions = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 
@@ -390,8 +421,8 @@ const (
 )
 
 func (s *Server) PickRelatedTerms(
-	ctx context.Context, q Queryer, project, text, title string, exclude relatedExclusion,
-	who model.Actor, viewer model.Viewer, drop bool,
+	ctx context.Context, q relatedTermReader, project, text, title string, exclude relatedExclusion,
+	viewer model.Viewer, drop bool,
 ) (relatedTerms, error) {
 	rows, err := q.Query(ctx, relatedTermsSQL, text, title)
 	if err != nil {
@@ -422,7 +453,7 @@ func (s *Server) PickRelatedTerms(
 	for index, candidate := range candidates {
 		lexemes[index] = candidate.Lexeme
 	}
-	items, df, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, who, viewer)
+	items, df, err := readRelatedTermCounts(ctx, q, project, lexemes, exclude, viewer)
 	if err != nil {
 		return relatedTerms{}, err
 	}
@@ -433,24 +464,36 @@ func (s *Server) PickRelatedTerms(
 }
 
 func readRelatedTermCounts(
-	ctx context.Context, q Queryer, project string, lexemes []string, exclude relatedExclusion,
-	who model.Actor, viewer model.Viewer,
+	ctx context.Context, q relatedTermReader, project string, lexemes []string, exclude relatedExclusion,
+	viewer model.Viewer,
 ) (int, map[string]int, error) {
 	if !viewer.Reads(project) {
 		return 0, nil, nil
 	}
 	arguments := []any{lexemes, project, exclude.issueKey, exclude.artifact()}
 	items, df, err := queryRelatedTermCounts(ctx, q, relatedTermSetSQL, append([]any{pgx.QueryExecModeCacheDescribe}, arguments...)...)
+	if err == nil && items == nil {
+		items, df, err = countRelatedTerms(ctx, q, arguments)
+		if ctx.Err() == nil && store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+			items, df, err = queryRelatedTermCounts(ctx, q, relatedTermSharesSQL, lexemes, project)
+		}
+	}
 	if err != nil {
 		return 0, nil, err
 	}
-	if items == nil {
-		items, df, err = queryRelatedTermCounts(ctx, q, relatedTermCountsSQL, append(arguments, refs.VisibilityArg(who), access.VisibilityArgument(viewer))...)
-		if err != nil {
-			return 0, nil, err
-		}
-	}
 	return *items, df, nil
+}
+
+func countRelatedTerms(ctx context.Context, q relatedTermReader, arguments []any) (*int, map[string]int, error) {
+	tx, err := q.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(relatedCountBound)); err != nil {
+		return nil, nil, err
+	}
+	return queryRelatedTermCounts(ctx, tx, relatedTermCountsSQL, arguments...)
 }
 
 func queryRelatedTermCounts(ctx context.Context, q Queryer, statement string, arguments ...any) (*int, map[string]int, error) {
