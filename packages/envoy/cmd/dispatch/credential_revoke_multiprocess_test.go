@@ -438,6 +438,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 				_, revoker = mintOn(t, admin, model.ScopePerson, model.ScopeApprove)
 			}
 			row := &revokeRow{name: "admin's " + how.name, bound: revokeBound, sockets: map[string]*revokeSocket{}}
+			row.sockets["document socket"] = openDocumentOn(t, b, specBy(t, a, owner), bearer)
 			if !slices.Contains(how.scopes, model.ScopeRead) {
 				row.sockets["live socket"] = openLiveOn(t, b, bearer)
 			}
