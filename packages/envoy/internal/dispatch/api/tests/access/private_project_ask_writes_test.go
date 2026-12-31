@@ -180,7 +180,11 @@ func requireAPrivateProjectsAskAnswersAsAMissingOne(t *testing.T, rig *testserve
 			hiddenID, missingID, controlID = c.hidden[:8], apitest.MissingAsk[:8], c.control[:8]
 		}
 		before := rig.AskWritten(t, c.issue, c.hidden)
-		hidden := rig.SendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
+		firstCaller := c.caller.Hidden
+		if index == 0 {
+			firstCaller = c.controlBy
+		}
+		hidden := rig.SendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, firstCaller, hiddenKey)
 		hiddenAgain := rig.SendWrite(c.write, c.issue, hiddenID, c.hiddenEvent, soon, c.caller.Hidden, hiddenKey)
 		after := rig.AskWritten(t, c.issue, c.hidden)
 		missing := rig.SendWrite(c.write, apitest.MissingIssue, missingID, c.hiddenEvent, soon, c.caller.Hidden, missingKey)
