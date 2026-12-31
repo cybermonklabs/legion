@@ -367,6 +367,10 @@ func (h *hubStack) apply(args *gcp.ClusteredNatsHubArgs) gcp.ClusteredNatsHubSet
 	return settings
 }
 
+func (h *hubStack) proofs(data map[string]any) {
+	h.api.put(proofsPath, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": natsproof.ProofsConfigMap, "namespace": "envoy"}, "data": data})
+}
+
 func (h *hubStack) preview() error {
 	ctx, cancel := context.WithTimeout(h.t.Context(), h.limit)
 	defer cancel()
@@ -451,7 +455,8 @@ func before(t *testing.T, writes []string, first, second string) {
 // A hub goes from no accounts to a file A with accounts, to B, back to A and to B again, each by an
 // ordinary deploy. A's object stands from its first deploy, or somebody has deleted it. The pod template
 // of A is the same each time, so a server that runs A does not restart for it. Pulumi deletes no file. A
-// partition that the stack sets on the StatefulSet holds in the first roll and in each later one. The old
+// partition that the stack sets on the StatefulSet holds in the first roll and in each later one. Each of
+// these deploys takes the proofs of the accounts away before it writes the StatefulSet. The old
 // place keeps its data from before the first accounts, through a changed value of the chart too.
 //
 // Where the object of the file in use is gone, a deploy alone does not bring it back. A refresh and a deploy
@@ -496,10 +501,14 @@ func hubFileForwardBackAndForwardAgain(t *testing.T) {
 			h.api.remove(files[step.file])
 		}
 		h.partition = 2 - i%3
+		h.proofs(map[string]any{natsproof.LayoutKey: "example", "other": "kept"})
 		configMap, authConf, writes := h.deploy(args)
 		require.Equal(t, map[string]any{"auth.conf": authConf}, h.api.data(configMap))
 		require.Equal(t, true, h.api.held(configMap)["immutable"])
 		before(t, writes, configMap, statefulSetPath)
+		before(t, writes, proofsPath, statefulSetPath)
+		require.NotContains(t, h.api.data(proofsPath), natsproof.LayoutKey)
+		require.Equal(t, "kept", h.api.data(proofsPath)["other"])
 		require.Equal(t, old["data"], h.api.data(sharedPath), "deploy %d leaves the old place as it is", i)
 		for _, write := range writes {
 			require.NotContains(t, write, "DELETE")
@@ -734,16 +743,13 @@ func hubFileLeavesTheOldPlaceAfterTheComparison(t *testing.T) {
 	h.refusedUnwritten(setting(accountsHub()), "dropSharedAuthConf", "has no key layout")
 	digest, err := natslayout.DeclaredGraphDigestOf([]byte(authConf))
 	require.NoError(t, err)
-	proofs := func(data map[string]any) {
-		h.api.put(proofsPath, map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": "envoy-deny-proofs", "namespace": "envoy"}, "data": data})
-	}
-	proofs(map[string]any{"layout": strings.Repeat("0", 64)})
+	h.proofs(map[string]any{"layout": strings.Repeat("0", 64)})
 	h.refusedUnwritten(setting(accountsHub()), "dropSharedAuthConf", "is not its digest")
-	proofs(map[string]any{"layout": digest})
+	h.proofs(map[string]any{"layout": digest})
 	h.deploy(setting(accountsHub()))
 	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
 	require.Contains(t, h.api.data(sharedPath), "nats.conf")
-	proofs(map[string]any{})
+	h.proofs(map[string]any{})
 	h.deploy(setting(accountsHub("example.later")))
 	require.NotContains(t, h.api.data(sharedPath), "auth.conf")
 

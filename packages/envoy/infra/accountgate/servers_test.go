@@ -55,6 +55,7 @@ func TestAccountGateCompareRefusesAServerThatRunsOtherAccounts(t *testing.T) {
 		{"an account too few", named("  EXAMPLE_B {\n", "  EXAMPLE_C {}\n  EXAMPLE_B {\n"), []string{"EXAMPLE_C"}},
 		{"an export too many", named(service, service+"      {\"accounts\": [\"EXAMPLE_B\"], \"service\": \"example.project-7.two\"}\n"), []string{"EXAMPLE_A", "export"}},
 		{"an import too few", named(stream, ""), []string{"EXAMPLE_B", "import"}},
+		{"a mapping too many", named(mapping, "    mappings: {\"example.project-7.old\": \"example.project-7.new\", \"example.project-7.older\": \"example.project-7.new\"}\n"), []string{"EXAMPLE_A", "mapping"}},
 		{"a mapping too few", named(mapping, ""), []string{"EXAMPLE_A", "mapping"}},
 	} {
 		s.Give(2, row.runs)
@@ -417,7 +418,8 @@ func TestAccountGateCompareAsksNothingOfAHubWithoutAccounts(t *testing.T) {
 
 // Where nothing is due, a server whose pod is away and comes back with the same template changes nothing:
 // its place is not below the partition, or no roll stands. One that came back with the older template, or
-// would, lacks the template of now also then.
+// would, lacks the template of now also then: the proofs go, and the deploy fails unless the setting holds
+// that server.
 func TestAccountGateCompareLeavesTheProofsWhileAPodIsAway(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -455,6 +457,15 @@ func TestAccountGateCompareLeavesTheProofsWhileAPodIsAway(t *testing.T) {
 	s.Put(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: accountgatetest.Members[0], Namespace: accountgatetest.Namespace, Labels: map[string]string{appsv1.ControllerRevisionHashLabelKey: "older"}}})
 	s.requireRefused(text, accountgatetest.Members[0])
 	require.Zero(t, s.Jobs())
+
+	s.SetProof(natsproof.LayoutKey, s.Digest(text))
+	s.SetProof(natsproof.ApartKey, "example")
+	require.NoError(t, s.gate(text, 1))
+	require.Zero(t, s.Jobs())
+	require.Len(t, s.lines, 1)
+	require.Contains(t, s.lines[0], accountgatetest.Members[0])
+	require.NotContains(t, s.lines[0], accountgatetest.Members[1])
+	require.Equal(t, map[string]string{"other": "kept"}, s.Proofs(accountgatetest.Namespace))
 }
 
 // Each write of the StatefulSet makes an update compare, also one that leaves the template as it is: another
