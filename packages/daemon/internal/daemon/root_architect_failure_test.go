@@ -1,0 +1,350 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+)
+
+// rootFailureLimit is the launch failure limit of the scenario: one refused launch reaches it.
+const rootFailureLimit = 1
+
+// rootFailureBound bounds each wait of the scenario. Every step it waits for follows from one decision the
+// daemon makes in its own process, so a step that has not happened in this time has not been decided.
+const rootFailureBound = 30 * time.Second
+
+// A root architect whose launches fail past the worker failure limit gets a next architect, that next
+// architect reads the failure of the launches that failed with its structured fields, and the controller
+// gets no copy of the failure. This holds wherever the root stands: outside its acceptance, and in its
+// acceptance while the root has a hold, as well as in its acceptance with no hold, the one standing in
+// which the daemon starts a failed root architect again today.
+func TestARootArchitectThatFailsPastTheLimitGetsANextArchitectWithItsFaultAndTheControllerNoCopy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		phase phase.Phase
+		hold  *record.Hold
+	}{
+		{name: "outside its acceptance, in implementing", phase: phase.Implementing},
+		{name: "in its acceptance while the root has an escalation hold", phase: phase.Held,
+			hold: &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}},
+		{name: "control: in its acceptance with no hold", phase: phase.Accepting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			failRootArchitectPastTheLimit(t, tc.phase, tc.hold)
+		})
+	}
+}
+
+// refusingArchitectRuntime refuses the first launches of one claim, as a cluster that cannot start its pane
+// does, and counts every launch of that claim, refused or not. It launches every other claim as the fake does.
+type refusingArchitectRuntime struct {
+	*fake.Runtime
+	architect claim.Token
+	fault     string
+
+	mu       sync.Mutex
+	refusals int
+	refused  int
+	launched []runtime.SpawnSpec
+}
+
+func (r *refusingArchitectRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := r.launch(spec); err != nil {
+		return runtime.Locator{}, err
+	}
+	return r.Runtime.Spawn(ctx, spec)
+}
+
+func (r *refusingArchitectRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if err := r.launch(spec); err != nil {
+		return runtime.Locator{}, err
+	}
+	return r.Runtime.Resume(ctx, prev, spec)
+}
+
+func (r *refusingArchitectRuntime) launch(spec runtime.SpawnSpec) error {
+	if spec.Claim != r.architect {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.refused < r.refusals {
+		r.refused++
+		return errors.New(r.fault)
+	}
+	r.launched = append(r.launched, spec)
+	return nil
+}
+
+// counts answers how many launches of the architect were refused and how many went through after them.
+func (r *refusingArchitectRuntime) counts() (refused, launched int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.refused, len(r.launched)
+}
+
+func (r *refusingArchitectRuntime) launches() []runtime.SpawnSpec {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]runtime.SpawnSpec(nil), r.launched...)
+}
+
+func rootFailureDispatch(t *testing.T, project, key string) string {
+	t.Helper()
+	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var answer any
+		switch {
+		case servedBootCall(t, w, r, project):
+			return
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/issues" || r.URL.Path == "/api/v2/issues"):
+			answer = []any{}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/outside-task-grants":
+			answer = map[string]any{"grants": []any{}}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow":
+			answer = map[string]any{"issue": key, "open": false}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key:
+			answer = map[string]any{"key": key, "project": project, "title": "the root whose architect fails", "status": "in_progress",
+				"rank": "U", "last_seq": 1, "resolved_repo": "acme/widgets", "claim": nil, "external_links": []any{}}
+		default:
+			t.Errorf("the rig's Dispatch board serves no %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			answer = map[string]string{"error": "not found"}
+		}
+		if err := json.NewEncoder(w).Encode(answer); err != nil {
+			t.Errorf("write the Dispatch answer to %s %s: %v", r.Method, r.URL.Path, err)
+		}
+	})
+}
+
+func failRootArchitectPastTheLimit(t *testing.T, at phase.Phase, hold *record.Hold) {
+	t.Helper()
+	listener := newNoticeListener()
+	server := httptest.NewServer(listener)
+	t.Cleanup(server.Close)
+	var key string
+	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
+		key = project + "-1"
+		return rootFailureDispatch(t, project, key)
+	})
+	cfg.EnvoyURL = server.URL
+	cfg.LaunchFailureLimit = rootFailureLimit
+	cfg.ControllerWakeInterval = time.Hour
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architect, err := claim.NewToken(project, key, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	architectTopic := notify.RoleTopicPrefix + string(architect)
+	controllerTopic := notify.RoleTopicPrefix + string(claim.ControllerToken(project))
+	fault := "the pane of the architect of " + key + " did not start: root-fault-" + strings.ToLower(string(at))
+	rt := &refusingArchitectRuntime{Runtime: fake.NewRuntime(), architect: architect, fault: fault, refusals: rootFailureLimit}
+	clock := &hourClock{}
+	o := fakeRuntime(rt, &built{})
+	o.clock = clock
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.controllerFirstWake = time.Hour
+	o.outboxSweep = 100 * time.Millisecond
+	var passes *owedPassTimer
+	o.owedPasses = func(timer *owedPassTimer) { passes = timer }
+	d := startDaemon(t, cfg, o)
+	registerProjectControllerAs(t, cfg.PostgresDSN, project, "ses-controller")
+	listener.holds(string(claim.ControllerToken(project)), "ses-controller")
+
+	raw, err := pgxpool.New(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the daemon's database: %v", err)
+	}
+	pool := testpg.ForProject(raw).(*store.Pool)
+	t.Cleanup(pool.Close)
+	owedAndPaid := func() (owed, paid uint64) {
+		passes.mu.Lock()
+		defer passes.mu.Unlock()
+		return passes.owed, passes.paid
+	}
+	_, paidBefore := owedAndPaid()
+	settled(t, d, "answer every delivery rank read it asked for and pay every admission pass it owes", func(s api.State) bool {
+		owed, paid := owedAndPaid()
+		quiet := paid == paidBefore && owed <= paid && s.Admission.Rank != nil && s.Admission.Rank.Unread == nil
+		paidBefore = paid
+		return quiet
+	})
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: key, Project: cfg.Project, Title: "the root whose architect fails", Phase: at, Hold: hold, Generation: 1, Status: "in_progress", Rank: "U",
+		}, at); err != nil {
+			return err
+		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		_, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityOperator)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the running root %s at %s with hold %+v: %v", key, at, hold, err)
+	}
+	hostWorkspace(t, cfg.StateDir, "acme/widgets", key)
+
+	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect}, true)
+	if status != http.StatusInternalServerError || !strings.Contains(string(body), fault) {
+		t.Fatalf("premise: the start of %s's architect answered %d %s, want its launch refused with %q", key, status, body, fault)
+	}
+
+	storedState := func() string {
+		var state string
+		if err := pool.QueryRow(context.Background(), "select state from claims where token = $1", string(architect)).Scan(&state); err != nil {
+			return "unread: " + err.Error()
+		}
+		return state
+	}
+	var heldUntil time.Time
+	launchHeld := func() bool {
+		status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		if status != http.StatusOK {
+			return false
+		}
+		var state api.State
+		if err := json.Unmarshal(body, &state); err != nil {
+			t.Fatalf("decode the state %s: %v", body, err)
+		}
+		for _, wake := range state.WakesWaiting {
+			if wake.Claim == architect && wake.Kind == supervise.WakeLaunchHeld {
+				heldUntil = wake.DueAt
+				return true
+			}
+		}
+		return false
+	}
+	if !testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
+		refused, _ := rt.counts()
+		return refused >= rootFailureLimit && (storedState() == string(supervise.StateFailed) || launchHeld())
+	}) {
+		refused, launched := rt.counts()
+		t.Fatalf("premise: after %d refused and %d launched launches the claim %s is stored %s and no launch of it is held; want its failure past the limit decided",
+			refused, launched, architect, storedState())
+	}
+	if !heldUntil.IsZero() {
+		t.Logf("the daemon holds the next launch of %s until %s, the end of the hour of its failed launches; the rig's clock passes that hour",
+			architect, heldUntil.Format(time.RFC3339Nano))
+		clock.passTheHold(heldUntil)
+	}
+
+	if !testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
+		_, launched := rt.counts()
+		return launched >= 1
+	}) {
+		refused, _ := rt.counts()
+		t.Errorf("no next architect: %d launch of %s's architect %s was refused with %q, past the limit of %d, and nothing launched an architect of %s again in %s; "+
+			"the claim is stored %s and %s's outbox holds the supervise rows %v",
+			refused, key, architect, fault, rootFailureLimit, key, rootFailureBound, storedState(), key, outboxPayloads(t, pool, key, record.OutboxKindSupervise))
+	}
+
+	faultTold := func() []listenerPublish {
+		var told []listenerPublish
+		for _, published := range listener.acceptedOn(architectTopic) {
+			if published.Message == "worker-died on "+key {
+				told = append(told, published)
+			}
+		}
+		return told
+	}
+	// The outbox runs on the wall clock, which the rig's hour did not move: a notice that waited for the held
+	// launch waits at most parkedWakeBound for its next try, so the rig makes each notice row of the root due now.
+	testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
+		if _, err := pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2`,
+			key, string(record.OutboxKindNotice)); err != nil {
+			t.Fatalf("make the notice rows of %s due: %v", key, err)
+		}
+		return len(faultTold()) > 0
+	})
+	told := faultTold()
+	if len(told) != 1 {
+		t.Errorf("%s's architect topic took the worker-died notices %+v, want the failure once for the next architect; its outbox holds the notices %v",
+			key, told, outboxPayloads(t, pool, key, record.OutboxKindNotice))
+	}
+	for _, published := range told {
+		var notice record.Notice
+		if err := json.Unmarshal([]byte(published.Payload), &notice); err != nil {
+			t.Fatalf("decode the notice %q told to %s's architect: %v", published.Payload, key, err)
+		}
+		if notice.Kind != "worker-died" || notice.Role != claim.RoleArchitect || notice.Failure == nil ||
+			notice.Failure.Cause != string(supervise.CauseLaunchRefused) || notice.Failure.StartFailure != fault ||
+			notice.Failure.LaunchFailures != (record.FailureBudget{Count: rootFailureLimit, Limit: rootFailureLimit}) {
+			t.Errorf("%s's next architect read %+v with failure %+v, want the architect's worker-died with cause %s, start failure %q and %d of %d launches failed",
+				key, notice, notice.Failure, supervise.CauseLaunchRefused, fault, rootFailureLimit, rootFailureLimit)
+		}
+	}
+
+	time.Sleep(time.Second)
+	if refused, launched := rt.counts(); launched > 1 {
+		t.Errorf("after %d refused launches %s's architect was launched %d times, want one next architect: %+v", refused, key, launched, rt.launches())
+	}
+	var copies []listenerPublish
+	for _, published := range append(listener.acceptedOn(controllerTopic), listener.refusedOn(controllerTopic)...) {
+		if published.Message == "worker-died on "+key || strings.Contains(published.Payload, fault) {
+			copies = append(copies, published)
+		}
+	}
+	var queued int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2
+		and (payload->>'kind' = 'worker-died' or payload::text like '%' || $3 || '%')`,
+		key, string(record.OutboxKindControllerNotice), "root-fault-").Scan(&queued); err != nil {
+		t.Fatalf("count the controller notices of %s: %v", key, err)
+	}
+	if len(copies) != 0 || queued != 0 {
+		t.Errorf("the controller's topic took %+v and %d controller notice rows of %s's failure wait, want no copy: the failure is its next architect's", copies, queued, key)
+	}
+}
+
+func outboxPayloads(t *testing.T, pool *store.Pool, issue string, kind record.OutboxKind) []string {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select payload::text from outbox where issue = $1 and kind = $2 order by id`, issue, string(kind))
+	if err != nil {
+		t.Fatalf("read the %s rows of %s: %v", kind, issue, err)
+	}
+	defer rows.Close()
+	var payloads []string
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("scan a %s row of %s: %v", kind, issue, err)
+		}
+		payloads = append(payloads, payload)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the %s rows of %s: %v", kind, issue, err)
+	}
+	return payloads
+}
