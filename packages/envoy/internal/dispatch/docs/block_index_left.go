@@ -3,11 +3,13 @@ package docs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -71,9 +73,15 @@ func NewLeftBlockIndexes() *LeftBlockIndexes {
 	return &LeftBlockIndexes{documents: map[string]struct{}{}, wake: make(chan struct{}, 1)}
 }
 
-// Notify takes the payload of BlockIndexOwedChannel.
-func (l *LeftBlockIndexes) Notify(artifactID string) {
-	l.add(artifactID)
+// Notify takes the payload of BlockIndexOwedChannel. One that is no document id would fail each pass that
+// it wakes, and the passes keep the names of a pass that failed.
+func (l *LeftBlockIndexes) Notify(payload string) {
+	id, err := uuid.Parse(payload)
+	if err != nil {
+		slog.Warn("dispatch: the channel of owed block indexes carried no document id", "error", err)
+		return
+	}
+	l.add(id.String())
 	select {
 	case l.wake <- struct{}{}:
 	default:

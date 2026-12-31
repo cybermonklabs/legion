@@ -114,6 +114,9 @@ func TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt(t *testing.T) {
 			running.Go(func() { service.RunBlockIndexReconciliation(ctx, leases, left, interval) })
 			waitFor(t, 10*time.Second, "the first tick to index the document", func() bool { return !owed() })
 
+			if _, err := database.Pool.Exec(ctx, `select pg_notify($1, 'no document id')`, BlockIndexOwedChannel); err != nil {
+				t.Fatalf("send the channel a payload that is no document id: %v", err)
+			}
 			test.write(t, service, document)
 			if text := string(series.Text(blockIndexLeftCounter)); !strings.Contains(text, blockIndexLeftCounter+test.counted) {
 				t.Fatalf("the write did not leave its index, want %s of\n%s", test.counted, text)
