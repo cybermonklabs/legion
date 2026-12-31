@@ -170,7 +170,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     return (
       <QueryError
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
+        onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
       />
     );

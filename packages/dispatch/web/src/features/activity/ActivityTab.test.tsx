@@ -4,7 +4,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { pressHeld } from "../../__tests__/held-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
@@ -366,6 +367,33 @@ test("Load older hands the focus to a control that stays when the older read fai
     expect(await screen.findByText("Could not load the activity.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Watch" })).toHaveFocus();
   });
+});
+
+test("Load older pressed without a connection hands the focus to the first row it adds", async () => {
+  const firstPage = Array.from({ length: 200 }, (_, index) => message(200 - index));
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) =>
+    options?.before === undefined ? firstPage : [message(0), message(-1)]
+  );
+  const view = render(
+    <main>
+      <button type="button">Watch</button>
+      <MemoryRouter>
+        <QueryClientProvider client={newQueryClient()}>
+          <ActivityTab issueKey="CORE-1" state={{}} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    </main>
+  );
+  try {
+    const older = await screen.findByRole("button", { name: "Load older" });
+    await pressWithoutConnection(userEvent.setup(), older, "Load older");
+    await waitFor(() => expect(older).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.querySelector('[data-event-seq="0"] button[aria-label="Pin"]')).toHaveFocus();
+  } finally {
+    view.unmount();
+    getIssueEvents.mockRestore();
+  }
 });
 
 test("rows that Load older adds leave the focus where the reader moved it during the read", async () => {

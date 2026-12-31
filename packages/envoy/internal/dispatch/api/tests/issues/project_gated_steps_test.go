@@ -15,7 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -111,7 +112,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	approvalAsk := apitest.DecodeBody[api.ApprovalRequestResponseForTest](t, approved).Ask
+	approvalAsk := apitest.DecodeBody[apiMoveDocuments.ApprovalRequestResponseForTest](t, approved).Ask
 	if approvalAsk == nil {
 		t.Fatalf("the approval request of the spec answered no ask: %s", approved.Body.String())
 	}
