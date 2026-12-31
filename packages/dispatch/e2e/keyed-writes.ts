@@ -70,7 +70,7 @@ export function watchWritesUnder(page: Page, roots: readonly string[]): PageWrit
   return writes;
 }
 
-export function distinctKeys(writes: readonly KeyedWrite<unknown>[]): (string | undefined)[] {
+export function distinctKeys(writes: readonly Pick<PageWrite, "key">[]): (string | undefined)[] {
   return [...new Set(writes.map((write) => write.key))];
 }
 

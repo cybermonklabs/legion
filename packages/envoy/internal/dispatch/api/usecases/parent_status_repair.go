@@ -31,7 +31,7 @@ func RunParentStatusRepairAtBootForAPI(ctx context.Context, deps core.Deps) (*co
 		return nil, nil
 	}
 	s := &Server{Server: &core.Server{Deps: deps}}
-	return s.Server, s.repairParentStatuses(ctx)
+	return s.Server, s.repairParentStatuses(context.WithValue(ctx, core.MountKey{}, &core.Mount{Version: core.ApiV1, Name: parentStatusRepairRoute}))
 }
 
 type parentStatusRepair struct {
