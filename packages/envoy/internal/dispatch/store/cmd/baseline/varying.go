@@ -253,13 +253,17 @@ type guard struct {
 }
 
 // guards declares the statements that a cut repeats in its baseline (guardStatements). pg_dump
-// writes each GRANT and REVOKE that a clean server shows, and the baseline repeats from the files
-// what no dump holds: the statements of 20261224052013_dispatch_reader_columns that make the role
-// dispatch_reader where the server has none and that revoke rights from it, the one of
-// 20261224031500_role_statement_timeout that gives the server's role its statement_timeout in the
-// database, the one of 20261230125920_one_process_maintenance that gives the database its
-// max_parallel_maintenance_workers (from the first cut that covers that file), and those of
-// 20261130131125_pull_request_texts that refuse a database of another encoding or collation.
+// writes each row policy, and each GRANT and REVOKE on an object in the database that a clean
+// server shows; the baseline repeats from the files what no dump holds, such as the statements
+// that make the roles dispatch_reader, dispatch_app and dispatch_row_limited where the server has
+// none, the one that lets the server's role act as dispatch_app, those that revoke rights from the
+// first two, the one of 20261224031500_role_statement_timeout that gives the server's role its
+// statement_timeout in the database, the one of 20261230125920_one_process_maintenance that gives
+// the database its max_parallel_maintenance_workers (from the first cut that covers that file),
+// and those of 20261130131125_pull_request_texts that refuse a database whose encoding is not
+// UTF8 or whose collation folds ASCII letters in another way than C. An entry with afterRights
+// runs after the dumped rights; of the others, one that names a role runs before the baseline's
+// first object, and one that names none after the baseline's objects and before those rights.
 var guards = []guard{
 	{
 		file: "20261130131125_pull_request_texts.up.sql",
