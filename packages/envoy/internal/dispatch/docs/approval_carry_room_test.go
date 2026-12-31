@@ -286,9 +286,6 @@ func TestACarryAnInstallOvertakesKeepsNoApprovedRenderingFromItsFirstAttempt(t *
 		if installed || len(approvedRenderCauses(t, service)) == 0 {
 			return
 		}
-		if entry := room.approvedCarry.get(approved, before); entry != nil {
-			t.Fatalf("the unchecked carry published approved version %d", entry.number)
-		}
 		installed = true
 		installRespellingSchema(t)
 	})

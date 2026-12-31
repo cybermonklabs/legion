@@ -76,6 +76,7 @@ func TestAnAgentEditRendersAStoredVersionForItsCauseAndARoomKeepsIt(t *testing.T
 		for _, row := range storedVersionRows() {
 			number++
 			artifactID := row.document().seed(t, service, number)
+			row.anchor(t, service, artifactID)
 			row.store(t, service, artifactID)
 			var want []string
 			if row.cause != "" {
@@ -88,8 +89,8 @@ func TestAnAgentEditRendersAStoredVersionForItsCauseAndARoomKeepsIt(t *testing.T
 			slices.Sort(want)
 			wholes := func() (causes []string) {
 				service.startBlockWork()
-				if answer := row.document().edit(service, artifactID); answer.err != nil {
-					t.Fatalf("%s room, %s: %v", room, row.name, answer.err)
+				if answer := row.document().edit(service, artifactID); answer.err != nil || !answer.changed {
+					t.Fatalf("%s room, %s: the edit answered %v and changed the document: %t", room, row.name, answer.err, answer.changed)
 				}
 				work, _ := editWork(t, service)
 				for _, whole := range work.Whole {
@@ -102,6 +103,7 @@ func TestAnAgentEditRendersAStoredVersionForItsCauseAndARoomKeepsIt(t *testing.T
 				t.Errorf("%s room, %s: the edit rendered whole for %q, want %q", room, row.name, got, want)
 			}
 			if room == "warm" && !row.wrote {
+				row.anchor(t, service, artifactID)
 				if got := wholes(); len(got) != 0 {
 					t.Errorf("warm room, %s: the same edit again rendered whole for %q, want no whole render", row.name, got)
 				}
@@ -122,26 +124,27 @@ func TestARoomRendersItsLatestAndItsApprovedVersionOnceEach(t *testing.T) {
 	artifactID := changes.document().seed(t, service, 1)
 	changes.store(t, service, artifactID)
 	approveStoredVersion(t, service.store, artifactID, latestVersionNumber(t, service, artifactID), "alice")
-	service.startBlockWork()
 	for _, edit := range []struct {
 		what    string
 		row     storedVersionRow
 		respell bool
-		renders int
+		want    []string
 	}{
-		{what: "an edit under an approved version", row: changes, renders: 1},
-		{what: "an edit that changes nothing of a later version", row: respells, respell: true, renders: 2},
-		{what: "an edit that writes a version", row: changes, renders: 2},
+		{what: "an edit under an approved version", row: changes, want: []string{wholeCauseOtherRenderer}},
+		{what: "an edit of an anchor alone on a later version", row: respells, respell: true, want: []string{wholeCauseOtherRenderer}},
+		{what: "an edit that writes a version", row: changes},
 	} {
+		edit.row.anchor(t, service, artifactID)
 		if edit.respell {
 			edit.row.store(t, service, artifactID)
 		}
+		service.startBlockWork()
 		if answer := edit.row.document().edit(service, artifactID); answer.err != nil || answer.wrote != edit.row.wrote {
 			t.Fatalf("%s answered %v and wrote a version: %t, want %t", edit.what, answer.err, answer.wrote, edit.row.wrote)
 		}
 		work, causes := editWork(t, service)
-		if len(work.Whole) != edit.renders || !slices.Equal(causes, []string{wholeCauseOtherRenderer}) {
-			t.Fatalf("after %s the room rendered whole %+v, want %d renders for %q", edit.what, work.Whole, edit.renders, wholeCauseOtherRenderer)
+		if len(work.Whole) != len(edit.want) || !slices.Equal(causes, edit.want) {
+			t.Fatalf("%s rendered whole %+v, want one render for each of %q", edit.what, work.Whole, edit.want)
 		}
 	}
 }

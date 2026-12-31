@@ -82,53 +82,25 @@ func (c *approvedCarryCache) causeFor(number int, schema pmdoc.Schema, cause str
 	return cause
 }
 
-type stagedApprovedCarry struct {
-	room  *approvedCarryCache
-	entry *approvedCarry
-}
-
-func (l *Ledger) heldApprovedCarry(artifactID string, room *approvedCarryCache, number int, schema pmdoc.Schema) *approvedCarry {
-	if l != nil && l.stepping {
-		if staged := l.staged.approvedCarries[artifactID]; staged.entry != nil && staged.entry.number == number && staged.entry.schema == schema {
-			return staged.entry
-		}
-	}
-	return room.get(number, schema)
-}
-
-func (l *Ledger) keepApprovedCarry(artifactID string, room *approvedCarryCache, entry *approvedCarry) {
-	if l != nil && l.stepping {
-		if l.staged.approvedCarries == nil {
-			l.staged.approvedCarries = map[string]stagedApprovedCarry{}
-		}
-		l.staged.approvedCarries[artifactID] = stagedApprovedCarry{room: room, entry: entry}
-		return
-	}
-	if entry.schema != (pmdoc.Schema{}) && pmdoc.ServedSchema() == entry.schema {
-		room.keep(entry)
-	}
-}
-
-func (l *Ledger) approvedCarryCause(artifactID string, room *approvedCarryCache, number int, schema pmdoc.Schema, cause string) string {
-	if l != nil && l.stepping && l.staged.overtakenCarries[artifactID] == number {
-		return wholeCauseSchemaInstall
-	}
-	return room.causeFor(number, schema, cause)
-}
-
-func approvedCarryRoom(ctx context.Context, artifactID string) *approvedCarryCache {
+func approvedCarriesOf(ctx context.Context, artifactID string) *approvedCarryCache {
 	ledger := ledgerFrom(ctx)
-	if ledger == nil || ledger.service == nil || ledger.service.srv == nil {
+	if ledger == nil {
 		return nil
 	}
-	live := ledger.service.srv.GetDoc(artifactID)
-	if live == nil {
-		return nil
+	if service := ledger.service; service != nil && service.srv != nil {
+		if live := service.srv.GetDoc(artifactID); live != nil {
+			if room := service.renderingOf(live); room != nil {
+				return &room.approvedCarry
+			}
+		}
 	}
-	if room := ledger.service.renderingOf(live); room != nil {
-		return &room.approvedCarry
+	if ledger.approvedCarries == nil {
+		ledger.approvedCarries = map[string]*approvedCarryCache{}
 	}
-	return nil
+	if ledger.approvedCarries[artifactID] == nil {
+		ledger.approvedCarries[artifactID] = &approvedCarryCache{}
+	}
+	return ledger.approvedCarries[artifactID]
 }
 
 func buildApprovedCarry(write *liveWrite, cause string, schema pmdoc.Schema, number int, stored string, stamp *int) (*approvedCarry, error) {
@@ -180,9 +152,8 @@ func approvedCarryOf(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifa
 	if number < 1 {
 		return nil, false, nil
 	}
-	ledger := ledgerFrom(ctx)
-	room := approvedCarryRoom(ctx, artifactID)
-	held := ledger.heldApprovedCarry(artifactID, room, number, schema)
+	kept := approvedCarriesOf(ctx, artifactID)
+	held := kept.get(number, schema)
 	var document bool
 	var stamp *int
 	var declared int
@@ -203,12 +174,12 @@ func approvedCarryOf(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifa
 	if err := stored.Admit(); err != nil {
 		return nil, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	cause := ledger.approvedCarryCause(artifactID, room, number, schema, wholeCauseApprovedVersion)
+	cause := kept.causeFor(number, schema, wholeCauseApprovedVersion)
 	entry, err := buildApprovedCarry(joinedLiveWrite(ctx, artifactID), cause, schema, number, stored.Text, stored.RendererVersion)
 	if err != nil {
 		return nil, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	ledger.keepApprovedCarry(artifactID, room, entry)
+	kept.keep(entry)
 	return entry, true, nil
 }
 
@@ -216,16 +187,15 @@ func storedVersionReadsAs(ctx context.Context, artifactID string, version versio
 	if version.Admit() != nil {
 		return false
 	}
-	ledger := ledgerFrom(ctx)
-	room := approvedCarryRoom(ctx, artifactID)
-	entry := ledger.heldApprovedCarry(artifactID, room, version.Number, schema)
+	kept := approvedCarriesOf(ctx, artifactID)
+	entry := kept.get(version.Number, schema)
 	if entry == nil || entry.storedSum != sha256.Sum256([]byte(version.Text)) {
 		var err error
-		cause = ledger.approvedCarryCause(artifactID, room, version.Number, schema, cause)
+		cause = kept.causeFor(version.Number, schema, cause)
 		if entry, err = buildApprovedCarry(joinedLiveWrite(ctx, artifactID), cause, schema, version.Number, version.Text, version.RendererVersion); err != nil {
 			return false
 		}
-		ledger.keepApprovedCarry(artifactID, room, entry)
+		kept.keep(entry)
 	}
 	return pmdoc.SameRendering(entry.text, markdown)
 }

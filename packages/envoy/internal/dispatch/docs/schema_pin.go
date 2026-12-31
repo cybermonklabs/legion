@@ -67,7 +67,7 @@ func underDocumentSchema[T any](ctx context.Context, artifactID string, step fun
 			ledger.applyStaged(err == nil)
 			return made, err
 		}
-		ledger.staged = ledger.staged.overtaken()
+		ledger.staged = stagedWrites{}
 		if err := ctx.Err(); err != nil {
 			var zero T
 			return zero, err
@@ -93,26 +93,13 @@ func (l *Ledger) beforeSchemaCheck() {
 }
 
 type stagedWrites struct {
-	removals         map[string]map[string]heldRemoval
-	captured         map[string]map[string]heldRemoval
-	capturing        bool
-	renamed          map[string]map[string]struct{}
-	carried          map[string]map[string]model.Actor
-	losses           map[string]*lossCheck
-	marks            map[string]*stagedMarks
-	approvedCarries  map[string]stagedApprovedCarry
-	overtakenCarries map[string]int
-}
-
-func (s stagedWrites) overtaken() stagedWrites {
-	var next stagedWrites
-	for artifactID, carry := range s.approvedCarries {
-		if next.overtakenCarries == nil {
-			next.overtakenCarries = make(map[string]int, len(s.approvedCarries))
-		}
-		next.overtakenCarries[artifactID] = carry.entry.number
-	}
-	return next
+	removals  map[string]map[string]heldRemoval
+	captured  map[string]map[string]heldRemoval
+	capturing bool
+	renamed   map[string]map[string]struct{}
+	carried   map[string]map[string]model.Actor
+	losses    map[string]*lossCheck
+	marks     map[string]*stagedMarks
 }
 
 func (l *Ledger) schemaOf(artifactID string) pmdoc.Schema {
@@ -236,9 +223,6 @@ func (l *Ledger) applyStaged(succeeded bool) {
 		if write := l.live[artifactID]; write != nil {
 			write.loss = check
 		}
-	}
-	for _, carry := range staged.approvedCarries {
-		carry.room.keep(carry.entry)
 	}
 }
 

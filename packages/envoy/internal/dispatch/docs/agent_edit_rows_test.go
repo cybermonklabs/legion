@@ -284,8 +284,9 @@ func agentEditRows(t *testing.T) []agentEditRow {
 }
 
 type agentEditAnswer struct {
-	err   error
-	wrote bool
+	err     error
+	changed bool
+	wrote   bool
 }
 
 // seed stores the row's document as a page leaves it, opens its room and settles it.
@@ -320,7 +321,8 @@ func (row agentEditRow) edit(service *Service, artifactID string) agentEditAnswe
 	var answer agentEditAnswer
 	answer.err = joinedWrite(service, func(ctx context.Context) error {
 		agent := model.Actor{Kind: "session", ID: "agent"}
-		if _, err := service.ApplyOps(ctx, artifactID, row.ops, agent, nil); err != nil {
+		outcome, err := service.ApplyOps(ctx, artifactID, row.ops, agent, nil)
+		if answer.changed = err == nil && outcome.Changed; !answer.changed {
 			return err
 		}
 		version, err := service.SnapshotVersion(ctx, artifactID, agent)
