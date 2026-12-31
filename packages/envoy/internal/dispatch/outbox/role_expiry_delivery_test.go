@@ -2,6 +2,8 @@ package outbox
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"maps"
 	"slices"
@@ -758,7 +760,7 @@ func TestAnExpiryNoticeWhoseEnvelopeIDOrKeyHoldsTextPostgreSQLDoesNotStoreIsRefu
 	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
 	kept := keepDelivery(t, rig, role, post)
 	const unstorable, tooLong = "holds text PostgreSQL does not store", "is longer than 512 bytes"
-	oversized := strings.Repeat("x", 6000)
+	oversized := incompressible(t, 6000)
 	for _, tc := range []struct {
 		name   string
 		forge  func(notice *envoybustest.KeptCopyExpiry)
@@ -786,6 +788,18 @@ func TestAnExpiryNoticeWhoseEnvelopeIDOrKeyHoldsTextPostgreSQLDoesNotStoreIsRefu
 	}
 }
 
+// incompressible is n bytes of random text, which PostgreSQL's compression of a long index entry
+// does not shrink (a run of one letter it does), so an index entry that holds it is longer than a
+// btree entry may be: 2704 bytes (SQLSTATE 54000).
+func incompressible(t *testing.T, n int) string {
+	t.Helper()
+	random := make([]byte, n)
+	if _, err := rand.Read(random); err != nil {
+		t.Fatalf("read random bytes: %v", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(random)[:n]
+}
+
 // ageOutCopies purges the stream through the message at through, as the stream's limits remove a
 // copy that has aged out, so the check of a notice's copy (noticedCopy) passes a notice that names
 // one of the copies it removed.
@@ -800,13 +814,13 @@ func ageOutCopies(t *testing.T, rig *roleRig, through uint64) {
 // only the checks of its identity stand between an expiry notice whose envelope id or dedupe key
 // PostgreSQL cannot store and a write that fails: one that holds a NUL (SQLSTATE 22021), or one
 // longer than an index entry holds (SQLSTATE 54000, "index row size exceeds btree version 4
-// maximum 2704"). The outbox passes such a notice over and settles nothing from it, the next
-// notice's attempts are settled, and the cursor moves past both. With the checks taken away, the
-// write of the envelope id fails, the pass reports a failure, and the cursor stays below the
-// notice; a notice whose dedupe key, which the settle of a delivery does not write, is past them
-// settles its copy's attempts.
+// maximum 2704"), here random text that PostgreSQL's compression does not shrink. The outbox
+// passes such a notice over and settles nothing from it, the next notice's attempts are settled,
+// and the cursor moves past both. With the checks taken away, the write of the envelope id fails,
+// the pass reports a failure, and the cursor stays below the notice; a notice whose dedupe key,
+// which the settle of a delivery does not write, is past them settles its copy's attempts.
 func TestAnExpiryNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCannotStoreHoldsNoLaterNoticeBack(t *testing.T) {
-	oversized := strings.Repeat("x", 6000)
+	oversized := incompressible(t, 6000)
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
 			name  string
@@ -867,12 +881,13 @@ func TestAnExpiryNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCanno
 // A forward notice whose copy has left the stream passes the check of the lane's copy
 // (noticedCopy), so only the checks of its identity stand between a forward notice whose session
 // or envelope id PostgreSQL cannot store and a write that fails: one that holds a NUL (SQLSTATE
-// 22021), or one longer than an index entry holds (SQLSTATE 54000). The outbox passes such a
+// 22021), or random text longer than an index entry holds (SQLSTATE 54000): the forward's record
+// keys its envelope id, and the attempts it delivers index their session. The outbox passes such a
 // notice over and settles nothing from it, the next forward notice is read, and the cursor moves
 // past both. With the checks taken away, the write fails, the pass reports a failure, and the
 // cursor stays below the notice.
 func TestAForwardNoticeOfACopyTheStreamNoLongerHoldsWhoseIdentityPostgreSQLCannotStoreHoldsNoLaterNoticeBack(t *testing.T) {
-	oversized := strings.Repeat("x", 6000)
+	oversized := incompressible(t, 6000)
 	for _, kind := range keptDeliveryKinds {
 		for _, tc := range []struct {
 			name  string

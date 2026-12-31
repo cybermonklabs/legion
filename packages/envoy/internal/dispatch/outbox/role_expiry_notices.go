@@ -172,9 +172,11 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 // maxKeptNoticeIdentity bounds, in bytes, each identity that a notice of a kept copy names and the
 // outbox writes: an expiry notice's role, envelope id and dedupe key, and a forward notice's role,
 // session and envelope id. PostgreSQL refuses a btree index entry larger than 2704 bytes (SQLSTATE
-// 54000). The keys of kept_delivery_expiries and kept_delivery_forwards each hold a role and an
-// envelope id, and the key of outbox_role_copy_expiries holds a role, so the write of a notice past
-// the bound can fail and stop its cursor at the notice. The listener mints each identity far below
+// 54000), also after it compresses a long entry. The keys of kept_delivery_expiries and
+// kept_delivery_forwards each hold a role and an envelope id, the key of outbox_role_copy_expiries
+// holds a role, and comment_deliveries and message_deliveries index the session that a forward
+// writes to the attempts it delivers, so the write of a notice past the bound can fail and stop its
+// cursor at the notice. The listener mints each identity far below
 // the bound, so a notice past it names no copy or session that Dispatch answers for.
 const maxKeptNoticeIdentity = 512
 
