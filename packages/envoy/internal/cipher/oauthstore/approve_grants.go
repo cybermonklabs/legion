@@ -27,11 +27,16 @@ func (s *Store) CreateApproveGrant(ctx context.Context, grant MintedGrant, crede
 	if err != nil {
 		return MintedGrant{}, fmt.Errorf("oauthstore: encode the approve grant's claims: %w", err)
 	}
-	if _, err := s.db(ctx).Exec(ctx, `insert into approve_grants
-		(id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		grant.ID, grant.PlaceholderSHA256, credentialID, grant.Subject, grant.Session, grant.Principal, grant.Scopes, extra, grant.EntryDigest, grant.ExpiresAt); err != nil {
-		return MintedGrant{}, fmt.Errorf("oauthstore: write the approve grant: %w", err)
+	if err := s.storeGrant(ctx, grant.Claims, func(ctx context.Context) error {
+		if _, err := s.db(ctx).Exec(ctx, `insert into approve_grants
+			(id, placeholder_sha256, credential_id, subject, session, principal, scopes, extra, entry_digest, expires_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			grant.ID, grant.PlaceholderSHA256, credentialID, grant.Subject, grant.Session, grant.Principal, grant.Scopes, extra, grant.EntryDigest, grant.ExpiresAt); err != nil {
+			return fmt.Errorf("oauthstore: write the approve grant: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return MintedGrant{}, err
 	}
 	return grant, nil
 }
