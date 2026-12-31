@@ -19,7 +19,7 @@ func TestAColdMigrationOfTheWholeSetStaysUnderTheBound(t *testing.T) {
 	if server == "" {
 		testdb.SkipOutsideCI(t, "set %s to the server to migrate on, as the target's postgres service does", databaseURLEnv)
 	}
-	t.Logf("the processor is %s", processor())
+	t.Logf("the processor is %s, and the load average is %s", processor(), loadAverage())
 	var stdout, stderr bytes.Buffer
 	code := run([]string{urlFlag, server}, &stdout, &stderr)
 	for _, out := range []*bytes.Buffer{&stdout, &stderr} {

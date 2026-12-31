@@ -39,7 +39,7 @@ func TestACalibrationIsRecordedWhereTheStoresTestsRun(t *testing.T) {
 	switch written, err := calibration.Read(text); {
 	case err != nil:
 		t.Errorf("baseline cut refuses the record: %v", err)
-	case written.Processor == "":
-		t.Error("the record names no processor")
+	case written.Processor == "" || written.Load == "":
+		t.Errorf("the record names the processor %q and the load %q; want both", written.Processor, written.Load)
 	}
 }

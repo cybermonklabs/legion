@@ -20,20 +20,23 @@ import (
 const tailFiles = 300
 
 func calibrate(ctx context.Context, serverURL, file, commit, job, runner string, stdout, stderr io.Writer) int {
+	before := loadAverage()
 	record, tail, err := measure(ctx, serverURL)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "calibration: no measurement: %v\n", err)
 		return exitUnmeasured
 	}
-	record.Commit, record.Job, record.Runner, record.Processor, record.Race = commit, job, runner, processor(), raceDetector
+	record.Commit, record.Job, record.Runner, record.Processor, record.Load, record.Race = commit, job, runner, processor(), before, raceDetector
 	for _, line := range []string{
 		fmt.Sprintf("the newest baseline of %s is %s", commit, record.Baseline),
 		fmt.Sprintf("the runner class is %s; the race detector is on: %t", record.Runner, record.Race),
 		fmt.Sprintf("the processor is %s, and the process can use %d of its CPUs", record.Processor, runtime.NumCPU()),
+		fmt.Sprintf("the load average before the measurement was %s", record.Load),
 		fmt.Sprintf("the set as built: %d migrations in %s s, %d blocks", record.Set.Files, seconds(record.Set.Time), record.Set.Blocks),
 		fmt.Sprintf("the whole set without its baselines: %d files in %s s, %d blocks", record.Replay.Files, seconds(record.Replay.Time), record.Replay.Blocks),
 		fmt.Sprintf("its newest %d files, %d to %d: %s s, %d blocks", record.Newest.Files, tail[0].Version, tail[len(tail)-1].Version, seconds(record.Newest.Time), record.Newest.Blocks),
 		fmt.Sprintf("c = %s s a block", strconv.FormatFloat(record.Cost(), 'g', -1, 64)),
+		fmt.Sprintf("the figures count each time %.3f times, for a machine as busy as that of the reference", record.LoadFactor()),
 		fmt.Sprintf("the 12 s figure is %d blocks; the 20 s figure is %d blocks", record.Figure(12), record.Figure(20)),
 	} {
 		_, _ = fmt.Fprintf(stdout, "calibration: %s\n", line)
@@ -125,6 +128,15 @@ func processor() string {
 		}
 	}
 	return "unknown"
+}
+
+func loadAverage() string {
+	text, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return "unknown"
+	}
+	lastMinute, _, _ := strings.Cut(string(text), " ")
+	return lastMinute
 }
 
 func seconds(d time.Duration) string {

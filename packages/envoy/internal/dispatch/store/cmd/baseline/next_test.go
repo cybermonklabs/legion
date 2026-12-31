@@ -152,6 +152,7 @@ func recordOf(baseline string, job int, setBlocks int64) calibration.Record {
 		Job:       fmt.Sprintf("https://example.com/job/%d", job),
 		Runner:    nextRunner,
 		Processor: nextProcessor,
+		Load:      "59.84",
 		Race:      true,
 		Set:       calibration.Migration{Files: 2, Time: 4 * time.Second, Blocks: setBlocks},
 		Replay:    calibration.Migration{Files: 9, Time: 12 * time.Second, Blocks: 900_000},
@@ -381,13 +382,14 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
-	lowest, unnamed := recordOf(nextName, 5, 400_000), recordOf(nextName, 6, 500_000)
-	lowest.Processor, unnamed.Processor = "Slower CPU", ""
-	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), recordOf(nextName, 2, 450_000), recordOf(nextName, 3, 450_000), recordOf(nextName, 4, 450_000), lowest, unnamed))
+	lowest := recordOf(nextName, 2, 450_000)
+	lowest.Processor, lowest.Load = "Quiet CPU", "0.31"
+	lowest.Replay.Time, lowest.Newest.Time = lowest.Replay.Time/2, lowest.Newest.Time/2
+	code, stdout, _ := c.run("--calibration", recordsIn(t, recordOf(nextName, 1, 500_000), lowest, recordOf(nextName, 3, 400_000)))
 	if code != exitDone {
-		t.Errorf("the run with six records exited %d; want %d", code, exitDone)
+		t.Errorf("the run with three records exited %d; want %d", code, exitDone)
 	}
-	requireWords(t, stdout, "job/1 on "+nextProcessor, "job/5 on Slower CPU", "job/6 on a processor that its record does not name")
+	requireWords(t, stdout, "job/1 on "+nextProcessor+", at a load average of 59.84\n", "job/2 on Quiet CPU, at a load average of 0.31\n")
 	recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path)))
 	if err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package calibration
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ func measured() Record {
 		Job:       "https://github.com/example/repository/actions/runs/1/job/2",
 		Runner:    "example-runner",
 		Processor: "Example CPU @ 2.70GHz",
+		Load:      "59.84",
 		Race:      true,
 		Set:       Migration{Files: 74, Time: 2_826_302_242, Blocks: 760_299},
 		Replay:    Migration{Files: 955, Time: 14_811_826_300, Blocks: 917_643},
@@ -25,10 +27,11 @@ func measured() Record {
 func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) {
 	t.Parallel()
 	of := func(set, replay, newest Migration) Record { return Record{Set: set, Replay: replay, Newest: newest} }
-	tailDearer := of(Migration{Time: 4 * time.Second, Blocks: 500_000}, Migration{Time: 12 * time.Second, Blocks: 900_000}, Migration{Time: 6 * time.Second, Blocks: 300_000})
+	tailDearer := of(Migration{Time: 4 * time.Second, Blocks: 500_000}, Migration{Time: 24 * time.Second, Blocks: 900_000}, Migration{Time: 12 * time.Second, Blocks: 300_000})
 	replayDearer := tailDearer
 	replayDearer.Newest.Time = 3 * time.Second
-	averageLower := of(Migration{Time: 4 * time.Second, Blocks: 500_000}, Migration{Time: 2 * time.Second, Blocks: 4_000_000}, Migration{Time: time.Second, Blocks: 1_000_000})
+	averageLower := replayDearer
+	averageLower.Set.Time = 16 * time.Second
 	for _, row := range []struct {
 		name    string
 		r       Record
@@ -36,11 +39,11 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 		seconds float64
 		figure  int64
 	}{
-		{"the tail dearer, 20 s", tailDearer, 20e-6, 20, 1_300_000},
-		{"the tail dearer, 12 s", tailDearer, 20e-6, 12, 900_000},
-		{"the tail dearer, a fractional block", tailDearer, 20e-6, 12.00001, 900_000},
-		{"the whole replay dearer, 20 s", replayDearer, 1.0 / 75_000, 20, 1_700_000},
-		{"the average lower, 20 s", averageLower, 1e-6, 20, 2_500_000},
+		{"the tail dearer, 20 s", tailDearer, 40e-6, 20, 900_000},
+		{"the tail dearer, 12 s", tailDearer, 40e-6, 12, 700_000},
+		{"the tail dearer, a fractional block", tailDearer, 40e-6, 12.00001, 700_000},
+		{"the whole replay dearer, 20 s", replayDearer, 1.0 / 37_500, 20, 1_100_000},
+		{"the average lower, 20 s", averageLower, 1.0 / 37_500, 20, 625_000},
 	} {
 		if cost := row.r.Cost(); cost != row.cost {
 			t.Errorf("%s: Cost() = %g s a block, want %g", row.name, cost, row.cost)
@@ -54,11 +57,64 @@ func TestTheFiguresPriceBlocksAboveTheCalibrationAtTheReplaysCost(t *testing.T) 
 func TestTheBoundIsTheTwentySecondFigureRoundedDown(t *testing.T) {
 	t.Parallel()
 	r := measured()
-	if figure := r.Figure(20); figure != 1_810_941 {
-		t.Errorf("the 20 s figure is %d blocks, want 1810941", figure)
+	if figure := r.Figure(20); figure != 1_506_894 {
+		t.Errorf("the 20 s figure is %d blocks, want 1506894", figure)
 	}
-	if bound := r.Bound(); bound != 1_810_000 {
-		t.Errorf("the bound is %d blocks, want 1810000", bound)
+	if bound := r.Bound(); bound != 1_506_000 {
+		t.Errorf("the bound is %d blocks, want 1506000", bound)
+	}
+}
+
+func TestTheFiguresOfAQuietAndOfABusyMachineAreThoseOfTheReference(t *testing.T) {
+	t.Parallel()
+	const ofTheReference = 1_382_036
+	for _, row := range []struct {
+		name   string
+		r      Record
+		factor float64
+		figure int64
+	}{
+		{"the reference", Record{
+			Set:    Migration{Files: 342, Time: 10_351_209_280, Blocks: 1_037_501},
+			Replay: Migration{Files: 1223, Time: 26_654_960_141, Blocks: 1_241_008},
+			Newest: Migration{Files: 300, Time: 8_612_781_696, Blocks: 307_542},
+		}, 1, ofTheReference},
+		{"a machine with a load average of 84.94", Record{
+			Set:    Migration{Files: 342, Time: 10_098_898_513, Blocks: 1_037_606},
+			Replay: Migration{Files: 1223, Time: 24_507_977_278, Blocks: 1_238_559},
+			Newest: Migration{Files: 300, Time: 7_835_342_375, Blocks: 303_617},
+		}, 1.0855, 1_360_255},
+		{"a machine with a load average of 59.84", Record{
+			Set:    Migration{Files: 342, Time: 8_285_729_338, Blocks: 1_044_888},
+			Replay: Migration{Files: 1223, Time: 18_058_814_049, Blocks: 1_230_478},
+			Newest: Migration{Files: 300, Time: 5_511_627_947, Blocks: 315_570},
+		}, 1.4635, 1_352_937},
+	} {
+		if factor := row.r.LoadFactor(); math.Abs(factor-row.factor) > 0.0001 {
+			t.Errorf("%s: LoadFactor() = %g, want %g", row.name, factor, row.factor)
+		}
+		figure := row.r.Figure(20)
+		if figure != row.figure {
+			t.Errorf("%s: the 20 s figure is %d blocks, want %d", row.name, figure, row.figure)
+		}
+		if away := math.Abs(float64(figure)/ofTheReference - 1); away >= 0.03 {
+			t.Errorf("%s: the 20 s figure is %d blocks, which is %.1f %% away from that of the reference; want less than 3 %%", row.name, figure, 100*away)
+		}
+	}
+}
+
+func TestAMachineSlowerThanTheReferenceKeepsItsOwnFigure(t *testing.T) {
+	t.Parallel()
+	slower := Record{
+		Set:    Migration{Files: 342, Time: 12_421_451_136, Blocks: 1_037_501},
+		Replay: Migration{Files: 1223, Time: 31_985_952_169, Blocks: 1_241_008},
+		Newest: Migration{Files: 300, Time: 10_335_338_035, Blocks: 307_542},
+	}
+	if factor := slower.LoadFactor(); factor != 1 {
+		t.Errorf("LoadFactor() = %g, want 1", factor)
+	}
+	if figure := slower.Figure(20); figure != 1_263_010 {
+		t.Errorf("the 20 s figure is %d blocks, want 1263010", figure)
 	}
 }
 
