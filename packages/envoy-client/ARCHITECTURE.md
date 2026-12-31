@@ -510,6 +510,8 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   Where `begin` rejects, nothing starts, and `effect` rejects with the same error.
 
 - `mayHaveSeen` also counts a step that has no saved end, and for a Retry such a step of an earlier attempt (`mayRepeat`).
+  The host asks it only where the record has no row, no owed answer and no end of the message.
+  It has to settle: the message, a Stop and the mail behind wait for it.
 
 - `wasRead` is true on Claude Code only for a row that a request carried.
 

@@ -1088,13 +1088,14 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       mail.givenAt === undefined &&
       native.messageIds.has(mail.id) &&
       (held.by === undefined || held.isUnfinished === true);
+    const by = isNamed ? "name" : held.by;
     const mayHaveBeenSeen =
       mail.givenAt === undefined &&
       (isOutsideRecord(mail) ||
         mail.isMarkedRepeat ||
         handOvers.some((begun) => isSameAttempt(begun, identity)) ||
-        (await bound(harness.mayHaveSeen(identity), signal)));
-    return { ...held, by: isNamed ? "name" : held.by, mayHaveBeenSeen };
+        (by === undefined && (await bound(harness.mayHaveSeen(identity), signal))));
+    return { ...held, by, mayHaveBeenSeen };
   };
   const openBefore = (entry: OpenMail): readonly OpenMail[] => {
     const all = [...open];

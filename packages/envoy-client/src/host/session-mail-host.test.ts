@@ -2402,6 +2402,29 @@ describe("a person's message", () => {
     expect(process.answerTo(key)).toBe("not-now");
   });
 
+  test("a Stop and the mail behind wait for no look of the program at a message that the record has", async () => {
+    const world = new World();
+    const process = await world.start();
+    await process.handle(personsMessage("m-1", "look"));
+    world.isBusy = true;
+    const ahead = process.give(message("m-2", "first"));
+    await world.settle();
+    world.mayHaveSeen = noWord();
+    const copies = ["m-1", "m-3"].map((id) => process.give(personsMessage(id, "look")));
+    await world.settle();
+    const ends: unknown[] = [];
+    void process.mail.stop().then((stopped) => ends.push(stopped));
+    await world.settle();
+    expect(ends).toEqual([[]]);
+    await world.becomeFree();
+    expect(process.answerTo(ahead)).toBe("handled");
+    expect(copies.map((key) => process.answerTo(key))).toEqual([
+      "handled-before",
+      "handled-before",
+    ]);
+    expect(world.read).toEqual(["turn: look", "first"]);
+  });
+
   test("a Stop says that it does not know of a message that the harness may still have", async () => {
     const world = new World();
     const process = await world.start();
