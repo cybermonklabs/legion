@@ -124,7 +124,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 	}
 	dispatchIssueConsumer := given.Consumer == dispatchConsumerName(g.spec.Project) ||
 		given.Consumer == consumernames.DaemonConsumerName(g.spec.Project, consumernames.DaemonPrivateDispatch)
-	if g.offerReplay != nil && dispatchIssueConsumer {
+	if g.offerReplay != nil && dispatchIssueConsumer && len(given.Payload) == 0 {
 		hint, ours, err := taskIssueHint(g.spec.Project, given.Subject, given.Payload, g.spec.OutsideIssue)
 		if err != nil {
 			return g.failed(ctx, replayed, err)
