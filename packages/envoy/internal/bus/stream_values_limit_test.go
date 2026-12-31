@@ -68,15 +68,17 @@ func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
 	for name, row := range map[string]struct {
+		subject string
 		answers answers
 		want    bus.StreamValue
 		err     error
 	}{
-		"a value that has come since":  {answers{missing, listed, value}, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, nil},
-		"a value that goes on missing": {answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
+		"a value that has come since":  {"s.a", answers{missing, listed, value}, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, nil},
+		"a value that goes on missing": {"s.a", answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
+		"one under a wildcard":         {"s.>", answers{missing, listed, missing, listed, missing}, bus.StreamValue{}, bus.ErrUnreadableSubject},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", "s.a", "test")
+			got, err := bus.LastValue(t.Context(), bus.JetStreamAPI{Requests: &row.answers}, "S", row.subject, "test")
 			require.ErrorIs(t, err, row.err)
 			require.Equal(t, row.want, got)
 			require.Empty(t, row.answers)

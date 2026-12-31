@@ -29,6 +29,7 @@ func TestTheOutputOfAMove(t *testing.T) {
 10:14:11Z place    480, confirmed by the server
 10:14:11Z topics   1 taken along, 1 refused: notifications.example.a..b
 10:14:11Z          From here the move goes only forward.
+10:14:11Z waits    for the listener to delete the old consumer. This has no time limit.
 10:14:31Z consumer deleted
 `)
 	requireText(t, "the result", out.Text, "handed over: native serves ses_moved after 480, change 1\n")
@@ -57,7 +58,7 @@ func TestAStoppedRunSaysWhereTheMoveStands(t *testing.T) {
 		when func(w *world) func() bool
 		text string
 	}{
-		{"before the move", func(*world) func() bool { return func() bool { return true } }, `stopped: no move of ses_moved was opened. Nothing was written.
+		{"before the move", func(*world) func() bool { return func() bool { return true } }, `stopped: no move of ses_moved is open. Nothing was written.
   The sign-in service says legacy. Run the same command again.
 `},
 		{"at the first request", func(w *world) func() bool { return w.asks(native.SideNative) }, `still open: stopped while move ` + hex("2") + ` waited for the old logins to end, since 10:02:11Z.
@@ -88,6 +89,96 @@ func TestAStoppedRunSaysWhereTheMoveStands(t *testing.T) {
 `)
 }
 
+func TestAnEndSpeaksFromTheStoredRecord(t *testing.T) {
+	t.Parallel()
+	const again = " Run the same command again: it says whether a move is open.\n"
+	ended := "taken over: run " + hex("3") + " has ended move " + hex("2") + ". The record says that native serves ses_moved.\n"
+	cut := func(w *world) {
+		w.on(w.step(native.TransferStepLogins), func() { panic(died{}) })
+		w.run(context.Background(), sessionmove.Command{})
+	}
+	aMinuteOn := func(w *world) func() bool {
+		began := w.clock.Now()
+		return func() bool { return w.clock.Now().Sub(began) > time.Minute }
+	}
+	whileOpen := func(change func(w *world)) func(*world, func()) {
+		return func(w *world, stop func()) { w.on(w.step(native.TransferStepLogins), func() { change(w); stop() }) }
+	}
+	for _, tc := range []struct {
+		name string
+		set  func(w *world, stop func())
+		text string
+	}{
+		{"an earlier run's move is open, and the sign-in service is closed", func(w *world, stop func()) {
+			cut(w)
+			w.Answers = func(*sessionmove.Request) error { return &sessionmove.Unanswered{Closed: true, Err: errDown} }
+			w.on(aMinuteOn(w), stop)
+		}, "still open: stopped while move " + hex("2") + " waited for the old logins to end, since 10:02:11Z.\n  The sign-in service has not named a side. Nobody serves ses_moved now. Run the same command again.\n"},
+		{"an earlier run's move is open, and its record is being read", func(w *world, stop func()) {
+			cut(w)
+			w.before("read the record", stop)
+		}, "still open: stopped while move " + hex("2") + " waited for the old logins to end, since 10:02:11Z.\n  The sign-in service says native. Nobody serves ses_moved now. Run the same command again.\n"},
+		{"the hub is gone at the first write", func(w *world, stop func()) {
+			w.before("write the record at ask", func() { w.unreadable = errDown })
+			w.on(aMinuteOn(w), stop)
+		}, "not known: the record of ses_moved cannot be read, so a move can be open.\n  record_unread: the hub did not answer the read of the record: no answer\n  The sign-in service says legacy." + again},
+		{"the first write has no answer", func(w *world, stop func()) {
+			w.unwritten = errDown
+			w.on(aMinuteOn(w), stop)
+		}, "not known: the record of ses_moved does not show the last write of this run, so a move can be open.\n  write_unanswered: the hub did not answer the write, so it can still go through\n  The sign-in service says legacy." + again},
+		{"a later run has ended the move during a pause", func(w *world, stop func()) {
+			w.on(w.step(native.TransferStepLogins), func() {
+				w.clock.asleep = func() { w.run(context.Background(), sessionmove.Command{}); stop() }
+			})
+		}, ended},
+		{"a later run has ended the move, and this one is refused", func(w *world, _ func()) {
+			w.before("ask for native", func() {
+				w.run(context.Background(), sessionmove.Command{})
+				w.Answers = func(*sessionmove.Request) error { return &sessionmove.Refused{Code: "not_operator"} }
+			})
+		}, ended},
+		{"the record is gone", whileOpen(func(w *world) { w.raw, w.revision = nil, 0 }),
+			"not known: the record of ses_moved is missing, so a move can be open.\n  record_gone: the record was there and is gone. That is damage in the store: recover the store first\n  The sign-in service says native." + again},
+		{"the record is damaged", whileOpen(func(w *world) { w.damage("{") }),
+			"not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode\n  The sign-in service says native." + again},
+		{"the record says unknown", whileOpen(func(w *world) { w.store(unknown()) }),
+			"not known: the record of ses_moved does not say who serves it, so a move can be open.\n  unknown_record: a recovery wrote that nobody can tell the side. The record waits for the command after a restore\n  The sign-in service says native." + again},
+		{"the login loses its right while the record cannot be read", func(w *world, _ func()) {
+			w.refusesFrom(w.step(native.TransferStepLogins), "not_operator")
+			w.on(w.step(native.TransferStepLogins), func() { w.unreadable = errDown })
+		}, "not known: the record of ses_moved cannot be read, so a move can be open.\n  not_operator: the login of this command may not move a session. Give it the right\n  record_unread: the hub did not answer the read of the record: no answer\n  The sign-in service says native." + again},
+	} {
+		w := newWorld(t)
+		ctx, stop := context.WithCancel(context.Background())
+		tc.set(w, stop)
+		out := w.run(ctx, sessionmove.Command{})
+		requireText(t, tc.name, out.Text, tc.text)
+		if out.Code != sessionmove.ExitOpen {
+			t.Errorf("%s: the exit code is %d", tc.name, out.Code)
+		}
+	}
+}
+
+func TestAWriteOfADamagedRecordThatHasNoAnswerIsNotKnown(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.Offered, w.unwritten = false, errDown
+	w.damage("{")
+	ctx, stop := context.WithCancel(context.Background())
+	w.on(func() bool { return w.clock.Now().After(morning.Add(time.Minute)) }, stop)
+	out := w.run(ctx, sessionmove.Command{Rewrite: true})
+	requireText(t, "the rewrite", out.Text, "not known: the record of ses_moved cannot be read, so a move can be open.\n  damaged_record: the stored record does not decode\n  The sign-in service says legacy. Run the same command again: it says whether a move is open.\n")
+}
+
+func TestARunSaysWhatItWaitsFor(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.movedBefore(morning.Add(-time.Minute))
+	if out := w.run(context.Background(), sessionmove.Command{}); strings.Count(out.progress, " waits    for the sign-in service: the path's last change is not over, which takes up to 12 minutes\n") != 1 {
+		t.Errorf("the progress was\n%s", out.progress)
+	}
+}
+
 func TestALaterRunTakesOver(t *testing.T) {
 	t.Parallel()
 	takenOver := func(what string, out output, text string) {
@@ -101,7 +192,7 @@ func TestALaterRunTakesOver(t *testing.T) {
 		w := newWorld(t)
 		var later output
 		w.on(w.step(native.TransferStepLogins), func() { later = w.run(context.Background(), sessionmove.Command{}) })
-		takenOver("the earlier run", w.run(context.Background(), sessionmove.Command{}), "taken over: run "+hex("3")+" took over and has ended move "+hex("2")+". The record says that native serves ses_moved.\n")
+		takenOver("the earlier run", w.run(context.Background(), sessionmove.Command{}), "taken over: run "+hex("3")+" has ended move "+hex("2")+". The record says that native serves ses_moved.\n")
 		if later.Code != sessionmove.ExitDone {
 			t.Errorf("the later run ended with\n%s", later.Text)
 		}
@@ -119,7 +210,7 @@ func TestALaterRunTakesOver(t *testing.T) {
 		w := newWorld(t)
 		var other output
 		w.before("write the record at ask", func() { other = w.run(context.Background(), sessionmove.Command{}) })
-		takenOver("the run that lost", w.run(context.Background(), sessionmove.Command{}), "taken over: run "+hex("3")+" took over and has ended move "+hex("4")+". The record says that native serves ses_moved.\n")
+		takenOver("the run that lost", w.run(context.Background(), sessionmove.Command{}), "taken over: run "+hex("3")+" has ended move "+hex("4")+". The record says that native serves ses_moved.\n")
 		if other.Code != sessionmove.ExitDone || len(w.Changes) != 1 {
 			t.Errorf("the run that won ended with\n%safter %d changes", other.Text, len(w.Changes))
 		}
@@ -142,7 +233,7 @@ func TestALaterRunTakesOver(t *testing.T) {
 				return w.raw != nil && w.record().State == native.TransferClosed && w.record().Run == hex("3")
 			}, func() { raw = string(w.raw) })
 			out := w.run(context.Background(), sessionmove.Command{})
-			takenOver("the earlier run", out, "taken over: run "+hex("3")+" took over and has ended move "+hex("2")+". The record says that legacy serves ses_moved.\n")
+			takenOver("the earlier run", out, "taken over: run "+hex("3")+" has ended move "+hex("2")+". The record says that legacy serves ses_moved.\n")
 			if string(w.raw) != raw || w.Path != "legacy" || len(w.Changes) != changes {
 				t.Errorf("the earlier run changed the ended move: the path is %s, and the record\n%s", w.Path, w.raw)
 			}

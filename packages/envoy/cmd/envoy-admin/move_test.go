@@ -39,7 +39,7 @@ const (
 	noticeLane   = contracts.LegionNoticeTopicPrefix + "example" + contracts.ControllerNoticeSuffix
 	legacyStays  = "refused: legacy serves ses_moved. Nothing was written.\n"
 	unreadStays  = "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n"
-	handedOver   = "handed over: native serves ses_moved after 480, change 1\n"
+	handedOver   = "handed over: native serves ses_moved after 2, change 1\n"
 	readsRecords = "$JS.API.STREAM.MSG.GET.KV_" + native.TransfersBucket
 	neverMoved   = "ses_moved has never moved. End each run for it, "
 )
@@ -68,7 +68,7 @@ func newMoveStand(t *testing.T, without string, also ...string) *moveStand {
 	}
 	s.Mail(t, livetest.Topic, livetest.Topic)
 	s.follows(t, livetest.Topic, refusedHere)
-	s.Note(t, bus.SessionResumeRecord{Floor: 480, StreamID: s.log})
+	s.Note(t, bus.SessionResumeRecord{Floor: 2, StreamID: s.log})
 	return s
 }
 
@@ -123,6 +123,7 @@ func (s *moveStand) start(t *testing.T, args ...string) *moveRun {
 		"session", "move", livetest.Session, "--to", "native", "--servers", s.servers, "--sign-in-url", s.address, "--token-file", s.token,
 	}, args...)...)}
 	m.command.Stdout, m.command.Stderr = &m.out, &m.errout
+	m.command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := m.command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +248,10 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a record that is not returned", set: func(t *testing.T, s *moveStand) { s.damage(t); s.unreadable(t) }, want: notReturned},
 		{name: "a record that is not returned, to be written anew", set: func(t *testing.T, s *moveStand) { s.damage(t); s.unreadable(t); s.signIn.Offered = false }, args: rewrite, want: notReturned},
 		{name: "native without a recorded move", set: func(_ *testing.T, s *moveStand) { s.signIn.Path = "native" }, want: "refused: native serves ses_moved. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
+		{name: "native by a new first path, after a move there and back", set: func(t *testing.T, s *moveStand) {
+			s.closed(t, native.SideLegacy, true)
+			s.signIn.Path, s.signIn.Link = "native", s.signIn.NewLink()
+		}, want: "refused: the sign-in service says native, the record of ses_moved says legacy. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
 		{name: "a record that disagrees", set: func(t *testing.T, s *moveStand) {
 			s.closed(t, native.SideNative, true)
 			s.signIn.Move("dddddddddddddddddddddddddddddddd", native.SideLegacy)
@@ -301,7 +306,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		progress := s.ends(t, "the move", handedOver, sessionmove.ExitDone)
 		if want := "TIME opened   move ID. Nobody serves ses_moved now. Its mail is kept.\n" +
 			"TIME path     native, change 1. Up to 12 minutes until the old logins end.\n" +
-			"TIME place    480, from the listener's note\n" +
+			"TIME place    2, from the listener's note\n" +
 			"TIME topics   1 taken along, 1 refused: " + refusedHere + "\n" +
 			"TIME          From here the move goes only forward.\n" +
 			"TIME consumer deleted\n"; progress != want {
@@ -373,7 +378,7 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		s.ends(t, "the second run", handedOver, sessionmove.ExitDone)
 		signals(t, first, syscall.SIGCONT)
 		result, _, exit := first.end(t)
-		if want := "taken over: run ID took over and has ended move ID. The record says that native serves ses_moved.\n"; result != want || exit != sessionmove.ExitOpen {
+		if want := "taken over: run ID has ended move ID. The record says that native serves ses_moved.\n"; result != want || exit != sessionmove.ExitOpen {
 			t.Errorf("the first run ended with %d and\n%s", exit, result)
 		}
 	})
@@ -575,7 +580,7 @@ func TestAWrongCallOfAMoveReachesNobody(t *testing.T) {
 		}
 	}
 	stdout, stderr, code := call("ses_moved")
-	if want := "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  no_hub: connect to the hub: "; code != sessionmove.ExitRefused || !strings.HasPrefix(stdout, want) || stderr != "" {
+	if want := "refused: the hub was not reached, so the record of ses_moved was not read, and a move can be open. Nothing was written.\n  no_hub: connect to the hub: "; code != sessionmove.ExitRefused || !strings.HasPrefix(stdout, want) || stderr != "" {
 		t.Errorf("without a hub the command ended with %d and\n%s%s", code, stdout, stderr)
 	}
 	var out, errout bytes.Buffer

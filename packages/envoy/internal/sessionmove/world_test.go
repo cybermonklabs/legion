@@ -1,6 +1,7 @@
 package sessionmove_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -52,6 +53,7 @@ type world struct {
 	raw        []byte
 	revision   uint64
 	unreadable error
+	unwritten  error
 	damaged    bool
 	decoded    native.Transfer
 	decodedAt  uint64
@@ -78,9 +80,16 @@ type world struct {
 	late    []func()
 }
 
-type ownTime struct{ *clocktest.Fake }
+type ownTime struct {
+	*clocktest.Fake
+	asleep func()
+}
 
 func (c *ownTime) Sleep(ctx context.Context, d time.Duration) error {
+	if do := c.asleep; do != nil {
+		c.asleep = nil
+		do()
+	}
 	if ctx.Err() == nil {
 		c.Advance(d)
 	}
@@ -94,7 +103,7 @@ type event struct {
 
 func newWorld(t testing.TB) *world {
 	w := &world{
-		t: t, clock: &ownTime{clocktest.New(morning)},
+		t: t, clock: &ownTime{Fake: clocktest.New(morning)},
 		log: "log-one", first: 100, last: 900, settled: 480, consumer: true, topics: []string{taken, malformed},
 		listenerTakes: 20 * time.Second,
 	}
@@ -235,7 +244,7 @@ func (r records) Write(_ context.Context, record native.Transfer, revision uint6
 		return 0, encodeErr
 	}
 	lost := r.call("write the record at "+string(record.Step), func() {
-		if err = r.unreadable; err != nil {
+		if err = cmp.Or(r.unreadable, r.unwritten); err != nil {
 			return
 		}
 		if revision != r.revision {

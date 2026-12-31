@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,7 +219,20 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 			s.Mail(t, topic)
 			s.Seen(t, time.Hour)
 		}, url: func(t *testing.T, s *livetest.Hub) string { return behind(t, s) }},
+		{name: "a message is confirmed after the first read of the log", want: place(2, native.StartSourceServer), set: func(t *testing.T, s *livetest.Hub) {
+			s.Mail(t, topic)
+			s.Consumer(t, livetest.FixedName(t), 1, 1)
+		}, url: func(t *testing.T, s *livetest.Hub) string { return confirmsOneMore(t, s) }},
+		{name: "a place past the end of the log, seen now", want: lost(native.FloorUnknownStreamReplaced), set: func(t *testing.T, s *livetest.Hub) {
+			pastTheEnd(t, s)
+			s.Seen(t, time.Hour)
+		}},
+		{name: "a place past the end of the log, seen by nobody", want: lost(native.FloorUnknownStreamReplaced), set: pastTheEnd},
+		{name: "a note past the end of the log", want: lost(native.FloorUnknownStreamReplaced), set: func(t *testing.T, s *livetest.Hub) {
+			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-time.Minute)})
+		}},
 		{name: "the listener's note", want: place(7, native.StartSourceNote), set: func(t *testing.T, s *livetest.Hub) {
+			s.Mail(t, slices.Repeat([]string{other}, 7)...)
 			s.Note(t, bus.SessionResumeRecord{Floor: 7, StreamID: "log-one", Since: time.Now().Add(-time.Minute)})
 		}},
 		{name: "a note that is too old", want: lost(native.FloorUnknownExpired), set: func(t *testing.T, s *livetest.Hub) {
@@ -275,6 +290,69 @@ func TestTheOldSideAtTheHub(t *testing.T) {
 				t.Errorf("the look gave\n%s\nwant\n%s", gotten, want)
 			}
 		})
+	}
+}
+
+func pastTheEnd(t *testing.T, s *livetest.Hub) {
+	t.Helper()
+	s.Mail(t, topic, other, topic)
+	if _, err := s.JS.AddConsumer(bus.Stream, &nats.ConsumerConfig{
+		Durable: livetest.FixedName(t), FilterSubjects: []string{topic}, AckPolicy: nats.AckExplicitPolicy, MemoryStorage: true,
+		DeliverPolicy: nats.DeliverByStartSequencePolicy, OptStartSeq: 50,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func confirmsOneMore(t *testing.T, s *livetest.Hub) string {
+	t.Helper()
+	name := livetest.FixedName(t)
+	reader, err := s.JS.PullSubscribe("", name, nats.Bind(bus.Stream, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := testwait.Context(t)
+	var once sync.Once
+	relay := testnats.StartPublishRewriteRelayOn(t, s.URL, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name, func(data []byte) (_ []byte, err error) {
+		once.Do(func() {
+			var messages []*nats.Msg
+			if _, err = s.JS.Publish(topic, []byte(livetest.Words)); err == nil {
+				messages, err = reader.Fetch(1, nats.Context(ctx))
+			}
+			for _, message := range messages {
+				err = message.AckSync(nats.Context(ctx))
+			}
+		})
+		return data, err
+	})
+	return relay.URL()
+}
+
+func TestAStoredValueThatDoesNotDecodeIsNotQuoted(t *testing.T) {
+	t.Parallel()
+	for what, damage := range map[string]func(t *testing.T, s *livetest.Hub){
+		"the listener's note": func(t *testing.T, s *livetest.Hub) {
+			if _, err := s.JS.Publish(bus.SessionResumeSubject(moved), []byte(livetest.Words)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"the name of the consumer": func(t *testing.T, s *livetest.Hub) {
+			s.Put(t, consumernames.SessionBucket, map[string]int{livetest.Words: 1})
+		},
+		"the topics": func(t *testing.T, s *livetest.Hub) {
+			s.Put(t, bus.InterestBucket, store.Interest{SessionID: livetest.Words, MachineID: "machine", UpdatedAt: 1})
+		},
+	} {
+		s := livetest.Start(t, "")
+		s.Put(t, bus.InterestBucket, store.Interest{SessionID: moved, MachineID: "machine", UpdatedAt: 1, Topics: []string{topic}})
+		damage(t, s)
+		state, err := open(t, s.URL).OldSide().Look(testwait.Context(t), moved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fault := errors.Join(state.PlaceErr, state.ListErr); fault == nil || !strings.HasSuffix(fault.Error(), ": the stored value does not decode") || strings.Contains(fault.Error(), livetest.Words) {
+			t.Errorf("%s gave %v", what, fault)
+		}
 	}
 }
 

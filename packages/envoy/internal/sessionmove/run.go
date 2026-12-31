@@ -36,13 +36,13 @@ type Command struct {
 }
 
 const (
-	pollLogins   = 15 * time.Second
-	pollOldSide  = 5 * time.Second
-	consumerBack = 15 * time.Second
-	retry        = 5 * time.Second
-	longestRetry = time.Minute
-	writeTimeout = 5 * time.Second
-	triesOfStop  = 3
+	pollLogins    = 15 * time.Second
+	pollOldSide   = 5 * time.Second
+	consumerBack  = 15 * time.Second
+	retry         = 5 * time.Second
+	longestRetry  = time.Minute
+	recordTimeout = 5 * time.Second
+	triesOfStop   = 3
 )
 
 type run struct {
@@ -53,7 +53,9 @@ type run struct {
 	path     string
 	record   native.Transfer
 	revision uint64
-	why      *Reason
+	unsure   bool
+	why      []Reason
+	behind   []behind
 	moved    bool
 	deleted  bool
 	excused  time.Duration
@@ -67,30 +69,32 @@ func (m Mover) Run(ctx context.Context, c Command) Result {
 	r := &run{Mover: m, Command: c, id: m.NewID()}
 	path, refusal, ok := r.awaitPath(ctx)
 	if !ok {
-		return r.stopped()
+		return *r.end(ctx, nil)
 	}
 	entry, err := r.awaitEntry(ctx)
-	if ctx.Err() != nil {
-		return r.stopped()
-	}
-	if err == nil && entry.Damage == nil && entry.Record.State == native.TransferOpen {
+	unread := err != nil || entry.Damage != nil
+	if !unread && entry.Record.State == native.TransferOpen {
 		r.hold(entry.Record, entry.Revision)
 	}
 	switch {
+	case ctx.Err() != nil:
+		return *r.end(ctx, nil)
+	case refusal != nil && unread:
+		return r.refuse(ctx, unreadRecord, refusalReason(refusal.Code, native.SideNative))
 	case refusal != nil:
-		return r.refuse("", refusalReason(refusal.Code, native.SideNative))
+		return r.refuse(ctx, "", refusalReason(refusal.Code, native.SideNative))
 	case err != nil:
-		return r.refuse(unreadRecord, recordFault(err))
+		return r.refuse(ctx, unreadRecord, recordFault(err))
 	case path.Link == "" && path.Path != PathNone:
-		return r.refuse("", Reason{"sign_in_too_old", "the sign-in service does not name the link of its path. Update the service first"})
+		return r.refuse(ctx, "", Reason{"sign_in_too_old", "the sign-in service does not name the link of its path. Update the service first"})
 	case c.Rewrite:
 		return r.rewrite(ctx, path, entry)
 	case entry.Damage != nil:
-		return r.refuse(unreadRecord, r.damage(path, entry))
+		return r.refuse(ctx, unreadRecord, r.damage(path, entry))
 	case r.record.State == native.TransferOpen:
 		return r.takeOver(ctx)
 	case entry.Record.State == native.TransferUnknown:
-		return r.refuse("does not say who serves it", unknownRecord)
+		return r.refuse(ctx, saysUnknown, unknownRecord)
 	}
 	return r.begin(ctx, path, entry)
 }
@@ -102,18 +106,18 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 	agree := newest == nil && change == nil ||
 		newest != nil && change != nil && newest.TransferID == change.TransferID && newest.Place == change.Place && newest.Side == change.Side
 	switch says := fmt.Sprintf("says %s", entry.side()); {
-	case path.Path == string(native.SideNative) && change == nil:
+	case path.Path == string(native.SideNative) && (change == nil || agree && change.Side == native.SideLegacy):
 		if entry.Revision == 0 {
 			says = ""
 		}
-		return r.refuse(says, Reason{"no_recorded_move", "it is on native, and no recorded move brought it there"})
-	case path.Path == string(native.SideNative) && agree && change.Side == native.SideNative:
-		return handedOver(entry.Record)
+		return r.refuse(ctx, says, Reason{"no_recorded_move", "it is on native, and no recorded move brought it there"})
+	case path.Path == string(native.SideNative) && agree:
+		return handedOver(entry.Record, nil)
 	case !agree || change != nil && change.Side == native.SideNative:
 		if entry.Revision == 0 {
 			says = "is missing"
 		}
-		return r.refuse(says, Reason{"record_disagrees", fmt.Sprintf("the sign-in service names %s, and the record %s", changeWords(newest), changeWords(recorded(change)))})
+		return r.refuse(ctx, says, Reason{"record_disagrees", fmt.Sprintf("the sign-in service names %s, and the record %s", changeWords(newest), changeWords(recorded(change)))})
 	}
 	var against []Reason
 	if path.Path == PathNone {
@@ -127,7 +131,7 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 	}
 	old, err := r.OldSide.Look(ctx, r.Session)
 	if ctx.Err() != nil {
-		return r.stopped()
+		return *r.end(ctx, nil)
 	}
 	var list topicList
 	switch err := cmp.Or(err, old.ListErr, old.PlaceErr); {
@@ -142,7 +146,7 @@ func (r *run) begin(ctx context.Context, path Path, entry Entry) Result {
 		against = append(against, list.against...)
 	}
 	if len(against) > 0 {
-		return r.refuse("", against...)
+		return r.refuse(ctx, "", against...)
 	}
 	if r.Check {
 		return Result{ExitDone, fmt.Sprintf("could start: %s serves %s. Nothing was written.\n  topics: %s\n", path.Path, r.Session, topicWords(list))}
@@ -181,7 +185,7 @@ func (r *run) takeOver(ctx context.Context) Result {
 func (r *run) goOn(ctx context.Context) Result {
 	for {
 		if ctx.Err() != nil && r.record.State == native.TransferOpen {
-			return r.stopped()
+			return *r.end(ctx, nil)
 		}
 		var end *Result
 		switch Next(r.record, r.now()) {
@@ -198,15 +202,22 @@ func (r *run) goOn(ctx context.Context) Result {
 		case ActOldSide:
 			end = r.endOnOldSide(ctx)
 		case ActNone:
-			if r.record.Change != nil && r.record.Change.Side == native.SideNative {
-				return handedOver(r.record)
-			}
-			return endedOnOldSide(r.record, r.moved, r.why)
+			return r.done()
 		}
 		if end != nil {
 			return *end
 		}
 	}
+}
+
+func (r *run) done() Result {
+	switch change := r.record.Change; {
+	case r.Rewrite:
+		return Result{ExitDone, fmt.Sprintf("written anew: legacy serves %s, and its record says so and names no change.\n", r.Session)}
+	case change != nil && change.Side == native.SideNative:
+		return handedOver(r.record, r.behind)
+	}
+	return endedOnOldSide(r.record, r.moved, r.why)
 }
 
 func (r *run) timeWasOver() Reason {
@@ -239,7 +250,7 @@ func (r *run) awaitLogins(ctx context.Context) *Result {
 func (r *run) apply(ctx context.Context, taken Taken, poll time.Duration) *Result {
 	before := r.record.Change
 	if taken.Why != nil {
-		r.why = taken.Why
+		r.why = []Reason{*taken.Why}
 	}
 	if end := r.write(ctx, taken.Record); end != nil {
 		return end
@@ -248,10 +259,12 @@ func (r *run) apply(ctx context.Context, taken Taken, poll time.Duration) *Resul
 		r.moved = true
 		r.say("path", fmt.Sprintf("%s, change %d. Up to 12 minutes until the old logins end.", now.Side, now.Place))
 	}
-	if taken.Person != nil {
-		return r.waitsForPerson(*taken.Person)
-	}
-	if taken.Again {
+	switch {
+	case taken.Person != nil:
+		return r.end(ctx, taken.Person)
+	case taken.Waits != nil:
+		r.waits(ctx, "the sign-in service", taken.Waits, poll)
+	case taken.Again:
 		r.pause(ctx, poll)
 	}
 	return nil
@@ -281,7 +294,7 @@ func (r *run) readOldSide(ctx context.Context) *Result {
 	}
 	list := r.Served.sort(r.Session, old)
 	if len(list.against) > 0 {
-		return r.back(ctx, list.against[0])
+		return r.back(ctx, list.against...)
 	}
 	outcome, ok := r.ask(ctx, native.SideNative)
 	if !ok {
@@ -305,9 +318,12 @@ func (r *run) permit(ctx context.Context, record native.Transfer, old OldState, 
 	return r.write(ctx, record)
 }
 
-func (r *run) back(ctx context.Context, why Reason) *Result {
-	r.why = &why
-	r.say("back", why.words()+". The sign-in service is asked for legacy.")
+func (r *run) back(ctx context.Context, why ...Reason) *Result {
+	r.why = why
+	for i, reason := range why {
+		r.say([]string{"back", ""}[min(i, 1)], reason.words()+".")
+	}
+	r.say("", "The sign-in service is asked for legacy.")
 	return r.write(ctx, turnBack(r.record))
 }
 
@@ -331,7 +347,9 @@ func (r *run) goForward(ctx context.Context) *Result {
 	}
 	r.why = nil
 	r.say("forward", refusalReason("old_path_ended", native.SideLegacy).Text+", so there is no way back.")
-	return r.permit(ctx, r.record, old, r.Served.sort(r.Session, old).fitted())
+	list := r.Served.sort(r.Session, old).fitted()
+	r.behind = list.behind
+	return r.permit(ctx, r.record, old, list)
 }
 
 func (r *run) awaitDelete(ctx context.Context) *Result {
@@ -341,6 +359,7 @@ func (r *run) awaitDelete(ctx context.Context) *Result {
 		return nil
 	}
 	if !gone {
+		r.tell("for the listener to delete the old consumer. This has no time limit.")
 		r.pause(ctx, pollOldSide)
 		return nil
 	}
@@ -363,15 +382,19 @@ func (r *run) awaitDelete(ctx context.Context) *Result {
 	newest := path.newest()
 	switch {
 	case isOldPath(path.Path):
-		return r.waitsForPerson(*wrongPath(path.Path, native.SideNative))
+		return r.end(ctx, wrongPath(path.Path, native.SideNative))
 	case newest == nil || newest.Side != native.SideNative:
-		return r.waitsForPerson(contradiction(*path))
+		return r.end(ctx, contradiction(*path, native.SideNative))
 	}
 	return r.write(ctx, closeNative(taken.Record, newest))
 }
 
-func contradiction(path Path) Reason {
-	return Reason{"path_disagrees", fmt.Sprintf("the sign-in service says %s and names %s", path.Path, changeWords(path.newest()))}
+func contradiction(path Path, wanted native.Side) *Reason {
+	other := native.SideLegacy
+	if wanted == other {
+		other = native.SideNative
+	}
+	return &Reason{"path_disagrees", fmt.Sprintf("the sign-in service says %s and names %s. Set the path to %s and then to %s with the operator's own entry, and run the same command again", path.Path, changeWords(path.newest()), other, wanted)}
 }
 
 func (r *run) endOnOldSide(ctx context.Context) *Result {
@@ -402,11 +425,11 @@ func (r *run) oldPath(ctx context.Context) (*Path, *Result) {
 	newest := path.newest()
 	switch {
 	case !isOldPath(path.Path):
-		return nil, r.waitsForPerson(*wrongPath(path.Path, native.SideLegacy))
+		return nil, r.end(ctx, wrongPath(path.Path, native.SideLegacy))
 	case newest == nil:
 		return path, nil
 	case newest.Side != native.SideLegacy:
-		return nil, r.waitsForPerson(contradiction(*path))
+		return nil, r.end(ctx, contradiction(*path, native.SideLegacy))
 	case !newest.Ended:
 		r.pause(ctx, pollLogins)
 		return nil, nil
@@ -442,24 +465,24 @@ func (r *run) rewrite(ctx context.Context, path Path, entry Entry) Result {
 	newest := path.newest()
 	switch {
 	case entry.Damage == nil && r.record.State == native.TransferOpen:
-		return *r.waitsForPerson(Reason{"record_readable", "the record is not damaged. The same command without --rewrite-record goes on with the move"})
+		return *r.end(ctx, &Reason{"record_readable", "the record is not damaged. The same command without --rewrite-record goes on with the move"})
 	case entry.Damage == nil && entry.Record.State == native.TransferUnknown:
-		return r.refuse("does not say who serves it", unknownRecord)
+		return r.refuse(ctx, saysUnknown, unknownRecord)
 	case entry.Damage == nil && entry.Revision == 0:
-		return r.refuse("", Reason{"no_record", "it has no record, so none is damaged"})
+		return r.refuse(ctx, "", Reason{"no_record", "it has no record, so none is damaged"})
 	case entry.Damage == nil:
-		return r.refuse("says "+string(entry.side()), Reason{"record_readable", "the record is not damaged"})
+		return r.refuse(ctx, "says "+string(entry.side()), Reason{"record_readable", "the record is not damaged"})
 	case entry.later || entry.namesChange || newest != nil || !isOldPath(path.Path) || path.Offered:
-		return r.refuse(unreadRecord, r.damage(path, entry))
+		return r.refuse(ctx, unreadRecord, r.damage(path, entry))
 	}
 	old, err := r.OldSide.Look(ctx, r.Session)
 	switch err := cmp.Or(err, old.PlaceErr); {
 	case ctx.Err() != nil:
-		return r.stopped()
+		return *r.end(ctx, nil)
 	case errors.Is(err, ErrDenied):
-		return r.refuse(unreadRecord, recordFault(err))
+		return r.refuse(ctx, unreadRecord, recordFault(err))
 	case err != nil:
-		return r.refuse(unreadRecord, Reason{"old_side_unread", err.Error()})
+		return r.refuse(ctx, unreadRecord, Reason{"old_side_unread", err.Error()})
 	}
 	if r.Check {
 		return Result{ExitDone, fmt.Sprintf("could write the record of %s anew: %s serves it. Nothing was written.\n", r.Session, native.SideLegacy)}
@@ -471,7 +494,7 @@ func (r *run) rewrite(ctx context.Context, path Path, entry Entry) Result {
 	}); end != nil {
 		return *end
 	}
-	return Result{ExitDone, fmt.Sprintf("written anew: legacy serves %s, and its record says so and names no change.\n", r.Session)}
+	return r.done()
 }
 
 func (r *run) damage(path Path, entry Entry) Reason {
@@ -498,8 +521,10 @@ func recordFault(err error) Reason {
 		return Reason{"no_records", "the hub has no bucket " + native.TransfersBucket}
 	case errors.Is(err, ErrNotReturned):
 		return Reason{"record_not_returned", "the store lists the record and does not return it. That is damage in the store: recover the store first"}
+	case errors.Is(err, ErrDenied):
+		return Reason{"no_right", err.Error()}
 	}
-	return Reason{"no_right", err.Error()}
+	return Reason{"record_unread", "the hub did not answer the read of the record: " + err.Error()}
 }
 
 func recorded(change *native.TransferChange) *Change {
@@ -516,24 +541,46 @@ func changeWords(change *Change) string {
 	return fmt.Sprintf("change %d to %s", change.Place, change.Side)
 }
 
-func (r *run) refuse(record string, reasons ...Reason) Result {
-	if r.record.State == native.TransferOpen {
-		return *r.waitsForPerson(reasons[0])
+func (r *run) refuse(ctx context.Context, record string, reasons ...Reason) Result {
+	if r.record.State == native.TransferOpen || r.unsure {
+		return *r.end(ctx, &reasons[0])
 	}
 	return refused(r.Session, r.path, record, reasons...)
 }
 
-func (r *run) waitsForPerson(why Reason) *Result {
-	result := stillOpen(r.record, r.path, &why, r.Clock.Now())
+func (r *run) end(ctx context.Context, why *Reason) *Result {
+	entry, err := r.readOnce(ctx)
+	record, held := entry.Record, r.record.State == native.TransferOpen
+	var result Result
+	switch {
+	case err != nil:
+		result = notKnown(r.Session, r.path, unreadRecord, why, recordFault(err))
+	case entry.Damage != nil:
+		result = notKnown(r.Session, r.path, unreadRecord, why, damagedRecord)
+	case record.State == native.TransferUnknown:
+		result = notKnown(r.Session, r.path, saysUnknown, why, unknownRecord)
+	case record.State == native.TransferOpen && (record.Run == r.id || r.record.Run != r.id):
+		result = stillOpen(record, r.path, why, r.Clock.Now())
+	case record.Run == r.id:
+		r.hold(record, entry.Revision)
+		result = r.done()
+	case record.State == native.TransferOpen, held && record.State == native.TransferClosed:
+		result = takenOver(record, r.path)
+	case r.unsure && entry.Revision == r.revision:
+		result = notKnown(r.Session, r.path, "does not show the last write of this run", why, unansweredWrite)
+	case held:
+		result = notKnown(r.Session, r.path, "is missing", why, recordGone)
+	default:
+		result = stoppedBeforeTheMove(r.Session, r.path)
+	}
 	return &result
 }
 
-func (r *run) stopped() Result {
-	if r.record.State != native.TransferOpen {
-		return stoppedBeforeTheMove(r.Session, r.path)
-	}
-	return stillOpen(r.record, r.path, nil, r.Clock.Now())
-}
+var (
+	damagedRecord   = Reason{"damaged_record", "the stored record does not decode"}
+	recordGone      = Reason{"record_gone", "the record was there and is gone. That is damage in the store: recover the store first"}
+	unansweredWrite = Reason{"write_unanswered", "the hub did not answer the write, so it can still go through"}
+)
 
 func (r *run) now() time.Time { return r.Clock.Now().Add(-r.excused) }
 
@@ -541,7 +588,7 @@ func (r *run) hold(record native.Transfer, revision uint64) {
 	if !record.StepSince.Equal(r.record.StepSince) && r.record.State != "" {
 		r.excused = 0
 	}
-	r.record, r.revision = record, revision
+	r.record, r.revision, r.unsure = record, revision, false
 }
 
 func (r *run) say(label, text string) {
@@ -554,14 +601,19 @@ func (r *run) waits(ctx context.Context, whom string, err error, d time.Duration
 	if ctx.Err() != nil {
 		return
 	}
-	if text := fmt.Sprintf("for %s: %v", whom, err); text != r.told {
-		r.told = text
-		r.say("waits", text)
-	}
+	r.tell(fmt.Sprintf("for %s: %v", whom, err))
 	r.pause(ctx, d)
 }
 
+func (r *run) tell(text string) {
+	if text != r.told {
+		r.told = text
+		r.say("waits", text)
+	}
+}
+
 func (r *run) signInWaits(ctx context.Context, asked time.Time, err error) {
+	r.path = ""
 	d, isClosed := retry, errors.Is(err, errUnknownPath)
 	var unanswered *Unanswered
 	if errors.As(err, &unanswered) {
@@ -579,6 +631,7 @@ func (r *run) signInWaits(ctx context.Context, asked time.Time, err error) {
 var (
 	errUnknownPath = errors.New("it cannot say the session's path now")
 	errOtherAnswer = errors.New("its answer names another change than the request")
+	errChangeOpen  = errors.New("the path's last change is not over, which takes up to 12 minutes")
 )
 
 func (r *run) ask(ctx context.Context, to native.Side) (Outcome, bool) {
@@ -599,9 +652,6 @@ func (r *run) ask(ctx context.Context, to native.Side) (Outcome, bool) {
 		err = errOtherAnswer
 	}
 	if err != nil {
-		if r.record.Request != nil {
-			r.path = ""
-		}
 		r.signInWaits(ctx, asked, err)
 		return Outcome{}, false
 	}
@@ -615,7 +665,8 @@ func (r *run) askPath(ctx context.Context) (*Path, *Result) {
 	case !ok:
 		return nil, nil
 	case refusal != nil:
-		return nil, r.waitsForPerson(refusalReason(refusal.Code, native.SideNative))
+		why := refusalReason(refusal.Code, native.SideNative)
+		return nil, r.end(ctx, &why)
 	}
 	return &path, nil
 }
@@ -667,7 +718,7 @@ func (r *run) write(ctx context.Context, record native.Transfer) *Result {
 	}
 	record.Run = r.id
 	if _, err := native.EncodeTransfer(record); err != nil {
-		result := r.refuse("", Reason{"record_invalid", err.Error()})
+		result := r.refuse(ctx, "", Reason{"record_invalid", err.Error()})
 		return &result
 	}
 	for tries := 1; ; tries++ {
@@ -677,17 +728,17 @@ func (r *run) write(ctx context.Context, record native.Transfer) *Result {
 			r.hold(record, revision)
 			return nil
 		case isRecordFault(err):
-			result := r.refuse(unreadRecord, recordFault(err))
+			result := r.refuse(ctx, unreadRecord, recordFault(err))
 			return &result
 		case err != nil:
 		case entry.Damage != nil:
-			result := r.refuse(unreadRecord, Reason{"damaged_record", entry.Damage.Error()})
+			result := r.refuse(ctx, unreadRecord, damagedRecord)
 			return &result
 		case entry.Revision == 0:
-			result := r.refuse("is missing", Reason{"record_gone", "the record was there and is gone. That is damage in the store: recover the store first"})
+			result := r.refuse(ctx, "is missing", recordGone)
 			return &result
 		case entry.Record.State == native.TransferUnknown:
-			result := r.refuse("does not say who serves it", unknownRecord)
+			result := r.refuse(ctx, saysUnknown, unknownRecord)
 			return &result
 		case entry.Record.Run != r.id:
 			result := takenOver(entry.Record, r.path)
@@ -697,25 +748,31 @@ func (r *run) write(ctx context.Context, record native.Transfer) *Result {
 			return nil
 		}
 		if ctx.Err() != nil && tries >= triesOfStop {
-			result := stillOpen(record, r.path, nil, r.Clock.Now())
-			return &result
+			return r.end(ctx, nil)
 		}
 		r.waits(context.WithoutCancel(ctx), "the records", err, retry)
 	}
 }
 
 func (r *run) writeOnce(ctx context.Context, record native.Transfer) (uint64, Entry, error) {
-	ctx, cancel := r.Clock.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	limited, cancel := r.Clock.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
-	revision, wrote := r.Records.Write(ctx, record, r.revision)
+	revision, wrote := r.Records.Write(limited, record, r.revision)
 	if wrote == nil || isRecordFault(wrote) {
 		return revision, Entry{}, wrote
 	}
-	entry, err := r.Records.Read(ctx, r.Session)
-	if err == nil && entry.Damage == nil && entry.Revision == r.revision {
+	entry, err := r.Records.Read(limited, r.Session)
+	if err == nil && entry.Revision == r.revision {
 		err = wrote
 	}
+	r.unsure = err != nil
 	return 0, entry, err
+}
+
+func (r *run) readOnce(ctx context.Context) (Entry, error) {
+	ctx, cancel := r.Clock.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	return r.Records.Read(ctx, r.Session)
 }
 
 func (r Reason) words() string { return strings.TrimPrefix(r.Code+": "+r.Text, ": ") }

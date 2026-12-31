@@ -172,6 +172,11 @@ func stories() []story {
 				w.on(w.step(native.TransferStepDelete), func() { w.Move(otherMove, legacy) })
 			},
 			person: func(w *world) { w.Move(strings.Repeat("d", 32), toSide) }},
+		{name: "the service is restored without the change after the permission", side: toSide, needs: "other_path", says: []string{"handed over: native serves ses_moved after 480, change 1\n"},
+			set: func(w *world) {
+				w.on(w.step(native.TransferStepDelete), w.restoreEndsTheRun(func() { w.Changes, w.Path, w.Link = nil, "legacy", w.NewLink() }))
+			},
+			person: func(w *world) { w.Move(strings.Repeat("d", 32), toSide) }},
 		{name: "another request sets native on the way back", side: legacy, needs: "other_path", says: []string{"went back: "},
 			set: func(w *world) {
 				w.turnsBack()
@@ -192,6 +197,12 @@ func stories() []story {
 		{name: "a role comes in", side: legacy, says: []string{"went back: ", "holds_role: reviewer"},
 			set: func(w *world) {
 				w.on(w.step(native.TransferStepLogins), func() { w.topics = append(w.topics, "notifications.role.reviewer") })
+			}},
+		{name: "a role and a topic that only the old path serves come in", side: legacy, says: []string{"went back: ", "  reason: only_old_path: ", "  reason: holds_role: reviewer"},
+			set: func(w *world) {
+				w.on(w.step(native.TransferStepLogins), func() {
+					w.topics = append(w.topics, "notifications.role.reviewer", "notifications.github.example.app.ci.>")
+				})
 			}},
 		{name: "the log is restored with the consumer", side: legacy, says: []string{"went back: ", "log_replaced"},
 			set: func(w *world) { w.on(w.step(native.TransferStepLogins), func() { w.log = "log-two" }) }},

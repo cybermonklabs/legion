@@ -67,10 +67,28 @@ func (o oldSide) topics(ctx context.Context, sessionID string) ([]string, error)
 		return store.ReadInterestRow(ctx, kv, sessionID)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the session's stored topics: %w", err)
+		return nil, readFault("the session's stored topics", err)
 	}
 	return row.Topics, nil
 }
+
+func readFault(what string, err error) error {
+	var form *json.SyntaxError
+	var kind *json.UnmarshalTypeError
+	if errors.As(err, &form) || errors.As(err, &kind) || errors.Is(err, consumernames.ErrMalformedRecord) || errors.Is(err, store.ErrInterestUnbound) {
+		return damaged{what, err}
+	}
+	return fmt.Errorf("read %s: %w", what, err)
+}
+
+type damaged struct {
+	what string
+	error
+}
+
+func (d damaged) Error() string { return d.what + ": the stored value does not decode" }
+
+func (d damaged) Unwrap() error { return d.error }
 
 func (o oldSide) names(ctx context.Context, sessionID string) (names []string, changing bool, err error) {
 	fixed, valid := bus.SessionConsumerName(sessionID)
@@ -82,7 +100,7 @@ func (o oldSide) names(ctx context.Context, sessionID string) (names []string, c
 	case errors.Is(err, consumernames.ErrNoRecord), errors.Is(err, consumernames.ErrRecordDeleted), errors.Is(err, consumernames.ErrNoStore):
 		return []string{fixed}, false, nil
 	case err != nil:
-		return nil, false, fmt.Errorf("read the name of the session's consumer: %w", err)
+		return nil, false, readFault("the name of the session's consumer", err)
 	}
 	if record.Current != "" && record.Current != fixed {
 		names = append(names, record.Current)
@@ -128,6 +146,9 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 			AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
 			OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream, NumAckPending: info.NumAckPending,
 		})}
+		if past, err := o.pastTheEnd(ctx, log, confirmed.Seq); err != nil || past {
+			return nil, native.FloorUnknownStreamReplaced, err
+		}
 		if info.NumPending != 0 || info.NumAckPending != 0 {
 			return confirmed, "", nil
 		}
@@ -140,14 +161,26 @@ func (o oldSide) place(ctx context.Context, sessionID string, names []string, lo
 		case !newer || reads == readsOfTheEnd:
 			return confirmed, "", nil
 		}
-		before := log.ID
-		if log, err = bus.ReadStreamSummary(ctx, o.hub.api(), bus.Stream); err != nil {
+		if log, err = o.again(ctx, log); err != nil {
 			return nil, "", err
 		}
-		if log.ID != before {
-			return nil, "", errors.New("the log was replaced while the place was read")
-		}
 	}
+}
+
+func (o oldSide) again(ctx context.Context, log bus.StreamSummary) (bus.StreamSummary, error) {
+	now, err := bus.ReadStreamSummary(ctx, o.hub.api(), bus.Stream)
+	if err == nil && now.ID != log.ID {
+		err = errors.New("the log was replaced while the place was read")
+	}
+	return now, err
+}
+
+func (o oldSide) pastTheEnd(ctx context.Context, log bus.StreamSummary, place uint64) (bool, error) {
+	if place <= log.LastSeq {
+		return false, nil
+	}
+	now, err := o.again(ctx, log)
+	return err == nil && place > now.LastSeq, err
 }
 
 func (o oldSide) holdsNewer(ctx context.Context, info *jetstream.ConsumerInfo) (bool, error) {
@@ -191,15 +224,18 @@ func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamSumma
 	}
 	var note bus.SessionResumeRecord
 	if err := json.Unmarshal(stored.Data, &note); err != nil {
-		return nil, "", fmt.Errorf("read the listener's note of the place: %w", err)
+		return nil, "", readFault("the listener's note of the place", err)
 	}
 	switch {
 	case note.StreamID == "":
 		return nil, native.FloorUnknownConsumerMissing, nil
 	case note.StreamID != log.ID:
 		return nil, native.FloorUnknownStreamReplaced, nil
-	case note.Counts(log.ID, o.hub.clock.Now()):
-		return &sessionmove.Place{Seq: note.Floor, Source: native.StartSourceNote}, "", nil
+	case !note.Counts(log.ID, o.hub.clock.Now()):
+		return nil, native.FloorUnknownExpired, nil
 	}
-	return nil, native.FloorUnknownExpired, nil
+	if past, err := o.pastTheEnd(ctx, log, note.Floor); err != nil || past {
+		return nil, native.FloorUnknownStreamReplaced, err
+	}
+	return &sessionmove.Place{Seq: note.Floor, Source: native.StartSourceNote}, "", nil
 }

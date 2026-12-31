@@ -58,12 +58,20 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"the login has no right at the sign-in", func(w *world) {
 			w.Answers = func(*sessionmove.Request) error { return &sessionmove.Refused{Code: "not_operator"} }
 		}, sessionmove.Command{}, "refused: the sign-in service has not named a side of ses_moved. Nothing was written.\n  not_operator: the login of this command may not move a session. Give it the right\n"},
+		{"the login has no right at the sign-in, and the record is damaged", func(w *world) {
+			w.damage("{")
+			w.Answers = func(*sessionmove.Request) error { return &sessionmove.Refused{Code: "not_operator"} }
+		}, sessionmove.Command{}, "refused: the sign-in service has not named a side of ses_moved, the record of ses_moved cannot be read. Nothing was written.\n  not_operator: the login of this command may not move a session. Give it the right\n"},
 		{"the login has no right to the records", func(w *world) { w.unreadable = sessionmove.ErrDenied }, sessionmove.Command{}, unread("no_right: the hub refused the call")},
 		{"the hub has no records", func(w *world) { w.unreadable = sessionmove.ErrNoRecords }, sessionmove.Command{}, unread("no_records: the hub has no bucket envoy_transfers")},
 		{"the record is not returned", func(w *world) { w.unreadable = sessionmove.ErrNotReturned }, sessionmove.Command{}, unread("record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first")},
 		{"the record is not returned, to be written anew", func(w *world) { bare(w); w.unreadable = sessionmove.ErrNotReturned }, rewrite, unread("record_not_returned: the store lists the record and does not return it. That is damage in the store: recover the store first")},
 		{"it is on native and has no record", func(w *world) { w.onNative(0) }, sessionmove.Command{}, "refused: native serves ses_moved. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
 		{"it has moved to native, and the record is missing", func(w *world) { w.onNative(1) }, sessionmove.Command{}, "refused: native serves ses_moved. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
+		{"it has moved back, and has begun anew on native", func(w *world) {
+			w.movedBefore(morning.Add(-oldLogins))
+			w.onNative(0)
+		}, sessionmove.Command{}, "refused: the sign-in service says native, the record of ses_moved says legacy. Nothing was written.\n  no_recorded_move: it is on native, and no recorded move brought it there\n"},
 		{"it has moved back, and the record is missing", func(w *world) { w.movedBefore(morning.Add(-oldLogins)); w.raw, w.revision = nil, 0 }, sessionmove.Command{}, "refused: the sign-in service says legacy, the record of ses_moved is missing. Nothing was written.\n  record_disagrees: the sign-in service names change 1 to legacy, and the record no change\n"},
 		{"the record says native, and the sign-in legacy", func(w *world) {
 			w.movedBefore(morning.Add(-oldLogins))
@@ -212,6 +220,25 @@ func TestTheServedRolesGoWithTheirSession(t *testing.T) {
 		if _, err := sessionmove.ReadRoles(text); err == nil {
 			t.Errorf("%q was read as roles", text)
 		}
+	}
+}
+
+func TestTheResultNamesWhatStaysBehind(t *testing.T) {
+	t.Parallel()
+	const role, full, empty = "notifications.role.reviewer", "lane.full", "lane.empty"
+	w := newWorld(t)
+	w.OldEnded = true
+	w.lanes = map[string]sessionmove.Lane{empty: {}}
+	listed := topicsOf(native.ListedTopicsMaxBytes)
+	w.on(w.step(native.TransferStepLogins), func() {
+		w.topics = append(listed, taken, malformed, role, "notifications.role.served", ciOfAll, full, empty)
+		w.lanes[full] = sessionmove.Lane{Held: 2}
+	})
+	out := w.run(context.Background(), sessionmove.Command{Served: roles(t, "served")})
+	requireText(t, "the result", out.Text, "handed over: native serves ses_moved after 480, change 1\n  left behind: "+
+		role+" (holds_role)\n  left behind: "+ciOfAll+" (only_old_path)\n  left behind: "+full+" (controller_lane)\n  left behind: "+taken+" (list_too_large)\n")
+	if topics := w.record().Change.Start.Topics; len(topics) != len(listed) {
+		t.Errorf("the record holds %d topics, want %d", len(topics), len(listed))
 	}
 }
 

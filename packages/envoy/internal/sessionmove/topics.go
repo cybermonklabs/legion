@@ -30,8 +30,11 @@ func ReadRoles(text string) (Roles, error) {
 
 type topicList struct {
 	taken, left []string
+	behind      []behind
 	against     []Reason
 }
+
+type behind struct{ topic, code string }
 
 func (r Roles) sort(sessionID string, old OldState) topicList {
 	var list topicList
@@ -43,13 +46,19 @@ func (r Roles) sort(sessionID string, old OldState) topicList {
 		}
 		seen[topic] = true
 		if role, named := roleframe.RoleOfTopic(topic); named {
-			if !r.All && !slices.Contains(r.Names, role) && !slices.Contains(roles, role) {
-				roles = append(roles, role)
+			if !r.All && !slices.Contains(r.Names, role) {
+				list.behind = append(list.behind, behind{topic, "holds_role"})
+				if !slices.Contains(roles, role) {
+					roles = append(roles, role)
+				}
 			}
 			list.left = append(list.left, topic)
 			continue
 		}
 		if lane, is := old.Lanes[topic]; is {
+			if lane.Err != nil || lane.Held > 0 {
+				list.behind = append(list.behind, behind{topic, "controller_lane"})
+			}
 			switch {
 			case lane.Err != nil:
 				lanes = append(lanes, fmt.Sprintf("nobody can tell how many messages the log holds on %s: %v", topic, lane.Err))
@@ -64,6 +73,7 @@ func (r Roles) sort(sessionID string, old OldState) topicList {
 			list.taken = append(list.taken, topic)
 		case native.OnlyOldPath:
 			onlyOld = append(onlyOld, topic)
+			list.behind = append(list.behind, behind{topic, "only_old_path"})
 			list.left = append(list.left, topic)
 		case native.NothingToday:
 			list.left = append(list.left, topic)
@@ -91,7 +101,7 @@ func (r Roles) sort(sessionID string, old OldState) topicList {
 
 func (l topicList) fitted() topicList {
 	size := 0
-	fits := topicList{left: slices.Clone(l.left)}
+	fits := topicList{left: slices.Clone(l.left), behind: slices.Clone(l.behind)}
 	for _, topic := range l.taken {
 		if needed := native.ListedTopicsSize([]string{topic}); size+needed <= native.ListedTopicsMaxBytes {
 			size += needed
@@ -99,6 +109,7 @@ func (l topicList) fitted() topicList {
 			continue
 		}
 		fits.left = append(fits.left, topic)
+		fits.behind = append(fits.behind, behind{topic, "list_too_large"})
 	}
 	return fits
 }

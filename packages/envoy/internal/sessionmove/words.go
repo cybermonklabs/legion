@@ -92,20 +92,36 @@ func refused(sessionID, path, record string, reasons ...Reason) Result {
 
 // NotReached is the result of a call that found no hub, for err.
 func NotReached(sessionID string, err error) Result {
-	return refused(sessionID, "", "", Reason{"no_hub", err.Error()})
+	why := Reason{"no_hub", err.Error()}
+	return Result{ExitRefused, fmt.Sprintf("refused: the hub was not reached, so the record of %s was not read, and a move can be open. Nothing was written.\n%s", sessionID, why.line())}
 }
 
-const unreadRecord = "cannot be read"
+const (
+	unreadRecord = "cannot be read"
+	saysUnknown  = "does not say who serves it"
+)
 
-func handedOver(record native.Transfer) Result {
-	change := record.Change
-	if change.Start.Reason != "" {
-		return Result{ExitDone, fmt.Sprintf("handed over: native serves %s from the oldest kept message, change %d\n  place: unknown (%s), so messages may be missing\n", record.SessionID, change.Place, change.Start.Reason)}
+func notKnown(sessionID, path, record string, why *Reason, fault Reason) Result {
+	reasons := fault.line()
+	if why != nil && why.Code != fault.Code {
+		reasons = why.line() + reasons
 	}
-	return Result{ExitDone, fmt.Sprintf("handed over: native serves %s after %d, change %d\n", record.SessionID, change.Start.Seq, change.Place)}
+	return Result{ExitOpen, fmt.Sprintf("not known: the record of %s %s, so a move can be open.\n%s  %s Run the same command again: it says whether a move is open.\n", sessionID, record, reasons, sideWords(path))}
 }
 
-func endedOnOldSide(record native.Transfer, moved bool, why *Reason) Result {
+func handedOver(record native.Transfer, left []behind) Result {
+	change := record.Change
+	text := fmt.Sprintf("handed over: native serves %s after %d, change %d\n", record.SessionID, change.Start.Seq, change.Place)
+	if change.Start.Reason != "" {
+		text = fmt.Sprintf("handed over: native serves %s from the oldest kept message, change %d\n  place: unknown (%s), so messages may be missing\n", record.SessionID, change.Place, change.Start.Reason)
+	}
+	for _, topic := range left {
+		text += fmt.Sprintf("  left behind: %s (%s)\n", topic.topic, topic.code)
+	}
+	return Result{ExitDone, text}
+}
+
+func endedOnOldSide(record native.Transfer, moved bool, why []Reason) Result {
 	var text string
 	switch {
 	case moved && record.Change != nil:
@@ -119,9 +135,11 @@ func endedOnOldSide(record native.Transfer, moved bool, why *Reason) Result {
 	case why == nil:
 		text += "  reason: an earlier run of this move ended it here, and its output says why\n"
 	case moved:
-		text += fmt.Sprintf("  reason: %s\n", why.words())
+		for _, reason := range why {
+			text += fmt.Sprintf("  reason: %s\n", reason.words())
+		}
 	default:
-		text += why.line()
+		text += lines(why)
 	}
 	if !record.Kept {
 		text += "  place: unknown, so the listener starts at the oldest kept message, and messages may be missing\n"
@@ -162,7 +180,7 @@ func stillOpen(record native.Transfer, path string, person *Reason, now time.Tim
 }
 
 func stoppedBeforeTheMove(sessionID, path string) Result {
-	return Result{ExitOpen, fmt.Sprintf("stopped: no move of %s was opened. Nothing was written.\n  %s Run the same command again.\n", sessionID, sideWords(path))}
+	return Result{ExitOpen, fmt.Sprintf("stopped: no move of %s is open. Nothing was written.\n  %s Run the same command again.\n", sessionID, sideWords(path))}
 }
 
 func takenOver(record native.Transfer, path string) Result {
@@ -173,7 +191,7 @@ func takenOver(record native.Transfer, path string) Result {
 	if record.Change != nil {
 		side = record.Change.Side
 	}
-	return Result{ExitOpen, fmt.Sprintf("taken over: run %s took over and has ended move %s. The record says that %s serves %s.\n", record.Run, record.TransferID, side, record.SessionID)}
+	return Result{ExitOpen, fmt.Sprintf("taken over: run %s has ended move %s. The record says that %s serves %s.\n", record.Run, record.TransferID, side, record.SessionID)}
 }
 
 func placeWords(start native.TransferStart) string {
