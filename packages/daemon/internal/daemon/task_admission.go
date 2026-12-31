@@ -264,11 +264,7 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 		target, position, err = w.consumers.ReconcileDispatch(read)
 		cancel()
 		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			w.log.Warn("could not read the Dispatch recovery barrier; recovery listings remain held", "error", err)
-			target, position = intake.RecoveryBarrier{}, intake.DispatchConsumerPosition{}
+			return err
 		}
 		if !position.Reached(target) {
 			withoutCatchUp := retained[:0]
