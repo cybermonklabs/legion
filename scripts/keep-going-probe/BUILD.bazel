@@ -25,3 +25,17 @@ harness_test(
     src = "passing.test.sh",
     tags = ["block-network"],
 )
+
+genrule(
+    name = "broken_input",
+    outs = ["broken_input.txt"],
+    cmd = "echo 'keep-going experiment, route new: this build step fails on purpose' >&2; exit 1",
+)
+
+harness_test(
+    name = "needs_broken_input_test",
+    size = "small",
+    src = "needs-broken-input.test.sh",
+    data = [":broken_input"],
+    tags = ["block-network"],
+)
