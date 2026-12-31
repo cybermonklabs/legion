@@ -400,14 +400,10 @@ func (s *tokenStream) openChild() {
 func (s *tokenStream) attributes(txn *crdt.Transaction, element *crdt.YXmlElement) error {
 	s.entries = s.entries[:0]
 	txn.EachXMLAttribute(element, s.collect)
-	for _, declaration := range nodeAttrCodecs[element.NodeName].decls {
-		if declaration.liveNone == nil {
-			continue
-		}
-		for index := range s.entries {
-			if s.entries[index].name == declaration.name && s.entries[index].value == declaration.liveNone {
-				s.entries[index].value = nil
-			}
+	liveNone := nodeAttrCodecs[element.NodeName].liveNone
+	for index := range s.entries {
+		if none, declared := liveNone[s.entries[index].name]; declared && s.entries[index].value == none {
+			s.entries[index].value = nil
 		}
 	}
 	typ, typed := typedBlock(element.NodeName)
