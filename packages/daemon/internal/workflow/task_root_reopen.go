@@ -123,7 +123,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		}
 		ids = append(ids, id)
 	}
-	if err := e.store.CarryDefects(ctx, tx, key, next, "", ids); err != nil {
+	if err := e.store.CarryDefects(ctx, tx, key, next, "", ids[:0]); err != nil {
 		return nil, err
 	}
 	checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, key)
