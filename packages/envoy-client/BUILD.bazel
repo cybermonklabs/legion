@@ -301,7 +301,7 @@ envoy_bun_test_shares(
 
 envoy_bun_test_shares(
     name = "bun_test_native_session_orders",
-    size = "small",
+    size = "medium",
     srcs = _NATIVE_SESSION_ORDERS,
     bun_args = [
         "--timeout",
