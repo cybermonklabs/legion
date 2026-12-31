@@ -109,6 +109,7 @@ func init() {
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)
 	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/issues/{key}/ask-threads", "/issues/$issue/ask-threads", `\bfrom\s+comments\s+c\s+where\s+c\.ask_id\s*=\s*a\.id\b`)
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)
 	read("/issues/{key}/handoffs", "/issues/$issue/handoffs", `\bfrom\s+handoffs\s+where\s+issue_key\s*=\s*\$1\s+and\b`)
 	read("/issues/{key}/messages", "/issues/$issue/messages", `\bfrom\s+messages\b`)
