@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 // The hold gate's readReserve keeps both times free after its question to Dispatch.
@@ -28,8 +29,11 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
 			return Decision{}, err
 		}
-		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Grant); err != nil {
+		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
 			return Decision{}, err
+		}
+		if admission.Path == sessionpath.Native {
+			decision.UnreadAuthority = nil
 		}
 		if refused := valid.refusal(deps.clock().Now()); refused != nil {
 			return Decision{}, refused
@@ -88,7 +92,20 @@ func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, en
 	return id, nil
 }
 
-func pathGrant(deps Deps, session string, admission sessionpath.Admission, today natsgrant.Permissions) (natsgrant.Permissions, error) {
+var errNoAuthority = errors.New("the broker's answer names no authority of the token")
+
+func (d answerDeadline) contextID() (string, error) {
+	switch {
+	case d.unread != nil:
+		return "", d.unread
+	case d.stated == nil:
+		return "", errNoAuthority
+	}
+	return d.stated.ContextID(d.answer.Session)
+}
+
+func pathGrant(deps Deps, valid answerDeadline, admission sessionpath.Admission, account string, today natsgrant.Permissions) (natsgrant.Permissions, error) {
+	session := valid.answer.Session
 	unknown := func(cause error) (natsgrant.Permissions, error) {
 		return natsgrant.Permissions{}, pathRefusal(session, sessionpath.RefusedTryAgain).because(cause)
 	}
@@ -107,8 +124,14 @@ func pathGrant(deps Deps, session string, admission sessionpath.Admission, today
 		return today, nil
 	case deps.NativeGrant == nil:
 		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))
+	case account == natslayout.ClientsAccount:
+		return unknown(errors.New("natscallout: the hub's layout step places a session on the path native in " + account))
 	}
-	grant, err := deps.NativeGrant(session)
+	contextID, err := valid.contextID()
+	if err != nil {
+		return unknown(fmt.Errorf("natscallout: no context for a session on the path native: %w", err))
+	}
+	grant, err := deps.NativeGrant(session, contextID)
 	if err != nil {
 		return unknown(err)
 	}
