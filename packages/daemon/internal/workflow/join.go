@@ -176,6 +176,29 @@ func (j joinedStep) head() string {
 	return cmp.Or(j.row.HandoffCommit, j.told)
 }
 
+// reviewed gives the reviewer's step of a join its review round r on the pull request pr: the step
+// waits while the round waits on GitHub's merge state or on Dispatch's answer and keeps the reviewer's
+// report, and it reads at pr's head where its approval stands there or waits for that answer.
+func (j joinedStep) reviewed(r round, pr *record.PullRequest) joinedStep {
+	j.review, j.reason = r.outcome, r.body
+	j.invalidated = r.invalidated
+	j.waiting = (r.waitsOnMergeState || r.forwardPending) && !r.invalidated
+	j.onItsWay = r.codeOnItsWay
+	if pr != nil {
+		j.told = pr.HeadSHA
+		if r.carried || r.forwardPending {
+			j.standsAt = pr.HeadSHA
+		}
+	}
+	return j
+}
+
+// staleAt says that the step must run again on the pull request pr: it read another head, or its
+// round set its report aside.
+func (j joinedStep) staleAt(pr *record.PullRequest) bool {
+	return pr != nil && (j.head() != pr.HeadSHA || j.invalidated)
+}
+
 func (w Walk) workFrom(from phase.Phase) (record.PlanStep, bool) {
 	at, _ := w.PlaceOf(from)
 	if w.Stored && w.Place.Kind == record.PlaceStep && w.placePhase() == from {
@@ -245,17 +268,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 			if err != nil {
 				return err
 			}
-			r := e.reviewRound(s.roundAt(), row, pulls)
-			steps[i].review, steps[i].reason = r.outcome, r.body
-			steps[i].invalidated = r.invalidated
-			steps[i].waiting = (r.waitsOnMergeState || r.forwardPending) && !r.invalidated
-			steps[i].onItsWay = r.codeOnItsWay
-			if pr != nil {
-				steps[i].told = pr.HeadSHA
-				if r.carried || r.forwardPending {
-					steps[i].standsAt = pr.HeadSHA
-				}
-			}
+			steps[i] = steps[i].reviewed(e.reviewRound(s.roundAt(), row, pulls), pr)
 		}
 		if !steps[i].passed() {
 			failed = append(failed, steps[i])
@@ -268,7 +281,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	}
 	var stale []joinedStep
 	for _, step := range steps {
-		if pr != nil && (step.head() != pr.HeadSHA || step.invalidated) {
+		if step.staleAt(pr) {
 			stale = append(stale, step)
 		}
 	}
