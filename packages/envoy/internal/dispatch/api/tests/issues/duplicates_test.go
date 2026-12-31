@@ -1219,7 +1219,7 @@ func TestACreatesLineNamesTheTimeOfItsNearCopyGateAndItsRelatedCheck(t *testing.
 		before := len(apitest.AccessLines(t, logged))
 		check(request())
 		line := apitest.OneAccessLogLine(t, logged, before)
-		if !strings.Contains(line, "route=/api/v1/issues ") {
+		if !strings.Contains(line, "route=/api/v2/issues ") {
 			t.Fatalf("%s: the line %q is no create's", what, line)
 		}
 		return line
