@@ -504,14 +504,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	switch {
 	case session.Instance != "":
 		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
+		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
 	case pane:
 		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
-	}
-	switch {
-	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
-	case session.Registrar != "":
-		decided.LegionOwner = legionOwner(p.exchange.Registry, p.exchange.Registry.PodPrincipal(session.Registrar))
 	}
 	var placeholderAnswer map[string]any
 	var resp oauth2.AccessResponder
@@ -786,23 +782,19 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	session.Subject, session.Username = claims.Principal, claims.Principal
 	session.Principal, session.Instance, session.Fleet = claims.Principal, claims.Instance, claims.Fleet
 	session.AccessLifetime = claims.Lifetime
-	written := subjectClaims
-	written.Session, written.Person, written.Service, written.Machine = claims.Session, claims.Person, claims.Service, claims.Actor
-	written.PersonPod = claims.PersonPod
-	written.SandboxUID = ""
+	written := oauthwire.Claims{
+		Session: claims.Session, Person: claims.Person, PersonPod: claims.PersonPod, Service: claims.Service, Machine: claims.Actor,
+		Introspectors: p.exchange.introspectorsOf(claims.Principal),
+		CredentialID:  subjectClaims.CredentialID, RecordID: subjectClaims.RecordID, Operator: subjectClaims.Operator, Host: subjectClaims.Host,
+		DispatchScopes: subjectClaims.DispatchScopes, Act: subjectClaims.Act,
+	}
 	if claims.PersonPod {
 		written.SandboxUID = claims.SandboxUID
 	}
-	written.Introspectors = p.exchange.introspectorsOf(claims.Principal)
-	written.AccountIssuer, written.AccountSubject, written.CredentialCreatedAt = "", "", 0
-	written.Path, written.PathProblem, written.Programs = "", "", nil
-	written.PersonSignInID, written.Registration, written.BindingID = "", "", ""
-	written.LegionOwner, written.ActorUID, written.Owner, written.BindingGeneration = "", "", "", 0
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err
 	}
 	session.IssueCreateEligible = claims.IssueCreate && !read
-	written.AsOf = ""
 	if !cut.IsZero() {
 		written.AsOf = cut.UTC().Format(cutLayout)
 	}
