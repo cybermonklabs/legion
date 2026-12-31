@@ -59,10 +59,11 @@ type place struct {
 }
 
 func (c *Context) place(s Side, t time.Time) place {
-	if boot := c.boot[s]; !boot.Started.IsZero() && !t.Before(boot.Started.Add(-windowSlack)) && !t.After(boot.Finished.Add(windowSlack)) {
+	spans := c.windows[s]
+	asked := len(spans) > 0 && !spans[0].Started.IsZero() && !t.Before(spans[0].Started.Truncate(time.Millisecond))
+	if boot := c.boot[s]; !asked && !boot.Started.IsZero() && !t.Before(boot.Started.Add(-windowSlack)) && !t.After(boot.Finished.Add(windowSlack)) {
 		return place{kind: during, at: AtBoot}
 	}
-	spans := c.windows[s]
 	if len(spans) == 0 || t.Before(spans[0].Started.Add(-windowSlack)) {
 		return place{kind: beforeRun}
 	}
