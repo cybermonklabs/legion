@@ -29,6 +29,11 @@ import (
 const taskRequestBudget = 12 * time.Second
 const taskCallIDLimit = 256
 
+// taskHoldFloor is the least time a hold gives its send, for a call that reaches the hold close to or
+// past its deadline; taskAnswerWriteBudget bounds the write that releases a hold or keeps the answer.
+const taskHoldFloor = 2 * time.Second
+const taskAnswerWriteBudget = 2 * time.Second
+
 type taskBinding struct {
 	Instance string
 	Digest   string
@@ -44,6 +49,11 @@ type taskClaim struct {
 	ReadOnly    bool
 	Claimed     bool
 	Answer      string
+	// ByMessage says a call sends the task as an ordinary message. The listener writes it before the
+	// send, so it stands also when the send stored the message and the answer was never written: the
+	// task is then never offered natively, and a later call sends it as a message again, which the
+	// stream keeps once.
+	ByMessage bool
 }
 
 func taskHex(text string) ([]byte, bool) {
@@ -190,7 +200,7 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			d.sendTaskAsMessage(ctx, w, r, logger, request, project, checkOnly, deadline)
 			return
 		}
-		d.serveTaskCall(ctx, w, logger, request, binding, project, checkOnly, deadline)
+		d.serveTaskCall(ctx, w, r, logger, request, binding, project, checkOnly, deadline)
 	}
 }
 
@@ -254,10 +264,16 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	}
 	// Hold the task by compare-and-set before sending it: a repeat or check of the same call that reads
 	// the hold answers that the outcome is not known yet, as for an open offer, and one that wrote first
-	// makes this write fail. The hold lapses at this call's deadline, so a call that stopped before it
-	// wrote its answer leaves the task to the next check.
+	// makes this write fail. The hold gives the send at least taskHoldFloor, also to a call that reached
+	// it late, and lapses after that, so a call that stopped before it wrote its answer leaves the task
+	// to the next call, which sends it as a message again because the hold says ByMessage.
+	claim.ByMessage = true
 	hold := claim
-	hold.ExpiresAt = deadline.UnixNano()
+	holdUntil := d.clk().Now().Add(taskHoldFloor)
+	if deadline.After(holdUntil) {
+		holdUntil = deadline
+	}
+	hold.ExpiresAt = holdUntil.Add(taskAnswerWriteBudget).UnixNano()
 	held, err := writeTaskClaim(ctx, store, key, hold, revision)
 	if err != nil {
 		writeTaskUnknown(w, taskID)
@@ -273,19 +289,28 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	send.URL.Path, send.URL.RawPath = sendRoute, ""
 	send.Body, send.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 	answer := &taskSendAnswer{header: http.Header{}}
-	sendHandler(d, logger).ServeHTTP(answer, send)
+	if d.aroundTaskMessageSend != nil {
+		d.aroundTaskMessageSend(answer, send, sendHandler(d, logger))
+	} else {
+		sendHandler(d, logger).ServeHTTP(answer, send)
+	}
+	// The hold's release and the answer are written even when the sender has gone, so that a gone
+	// sender leaves no hold that makes the next call wait.
+	writeCtx, cancel := clock.WithShownTimeout(d.clk(), context.WithoutCancel(ctx), taskAnswerWriteBudget)
+	defer cancel()
 	if answer.status < http.StatusOK || answer.status >= http.StatusMultipleChoices {
 		// Nothing was sent, so release the hold: the next repeat or check tries again at once.
 		hold.ExpiresAt = 0
-		if _, err := writeTaskClaim(ctx, store, key, hold, held); err != nil {
+		if _, err := writeTaskClaim(writeCtx, store, key, hold, held); err != nil {
 			logger.Warn("listener could not release a task it failed to send as a message", slog.String("task_id", taskID))
 		}
 		answer.relay(w)
 		return
 	}
 	claim.Answer = listenerwire.TaskSentAsMessage
-	if _, err := writeTaskClaim(ctx, store, key, claim, held); err != nil {
-		logger.Warn("listener could not keep the answer of a task sent as a message", slog.String("task_id", taskID))
+	if _, err := writeTaskClaim(writeCtx, store, key, claim, held); err != nil {
+		logger.Warn("listener could not keep the answer of a task sent as a message; the hold keeps it off the native route",
+			slog.String("task_id", taskID))
 	}
 	writeTaskAnswer(w, request.TargetSession, taskID, claim.Answer)
 }
@@ -391,7 +416,7 @@ func taskOfferReplyMatch(reply, project string) bool {
 	return ok && two && natsgrant.SessionToken(machine) && natsgrant.SessionToken(nonce)
 }
 
-func (d *listenerDeps) serveTaskCall(ctx context.Context, w http.ResponseWriter, logger *logging.Logger, request listenerwire.TaskSendRequest, binding taskBinding, project string, checkOnly bool, deadline time.Time) {
+func (d *listenerDeps) serveTaskCall(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, request listenerwire.TaskSendRequest, binding taskBinding, project string, checkOnly bool, deadline time.Time) {
 	hash := sha256.Sum256([]byte(request.SourceSession + "\x00" + request.CallID))
 	id := hex.EncodeToString(hash[:])
 	taskID, key := taskIDPrefix+id, project+"."+id
@@ -416,6 +441,12 @@ func (d *listenerDeps) serveTaskCall(ctx context.Context, w http.ResponseWriter,
 		}
 		if prior.Answer != "" {
 			writeTaskAnswer(w, request.TargetSession, taskID, prior.Answer)
+			return
+		}
+		if prior.ByMessage {
+			// A call sent this task as a message, or is sending it, so the recipient may hold it already:
+			// it is never offered natively, and only the message route answers or sends it again.
+			d.sendTaskAsMessage(ctx, w, r, logger, request, project, checkOnly, deadline)
 			return
 		}
 		if prior.ExpiresAt > d.clk().Now().UnixNano() {

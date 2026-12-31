@@ -81,6 +81,10 @@ type listenerDeps struct {
 	beforeUnsubscribeAnswer      func(sessionID string)
 	taskReplicas                 int
 	taskMachine                  string
+
+	// aroundTaskMessageSend, when a test sets it, runs in place of the send of a task as a message and
+	// decides whether and how to call the real send.
+	aroundTaskMessageSend func(w http.ResponseWriter, r *http.Request, send http.Handler)
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
