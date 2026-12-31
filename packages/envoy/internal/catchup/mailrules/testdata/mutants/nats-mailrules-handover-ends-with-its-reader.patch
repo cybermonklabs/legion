@@ -1,0 +1,14 @@
+# nats-mailrules-handover-ends-with-its-reader: a handover is not renewed once its reader is gone, however young that one's last entry is.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverIsRenewedOnceADay
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -35,7 +35,7 @@
+ 	age, gone := f.Now-f.LastWritten, f.Reader == "gone"
+ 	write := age >= handoverAgainMS
+ 	if gone {
+-		write = endsTooSoon(f.Now, f.LastWritten, f.ReaderEntry)
++		write = false
+ 	}
+ 	if !f.Leads || !write {
+ 		return HandoverRenewal{}

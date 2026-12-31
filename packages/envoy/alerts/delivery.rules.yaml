@@ -236,7 +236,7 @@ rules:
     params:
       cases:
         value: 0
-        reason: A handover is renewed once a day, and the log and the records keep it for 72 hours. After 48 hours one renewal has not come, and less than a day is left. The service finds it at each renewal that comes too late, so one count is a fault. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
+        reason: A handover is renewed once a day, and the log and the records keep it for 72 hours. After 48 hours one renewal has not come, and less than a day is left. The service counts it where such a late renewal fails too, so one count is a fault. A series that is younger than 10 minutes counts from 0, since its first sample can hold a case from before the first scrape.
 
   - name: envoy_catchup_value_too_large
     owner: catchup

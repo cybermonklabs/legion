@@ -1,0 +1,14 @@
+# nats-mailrules-names-wait-for-an-hours-rest: names wait until the entry is an hour old, so they end while a list changes more often than that.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheNamesOutliveTheLastEntry
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -53,7 +53,7 @@
+ // that are not 6 hours old wait. Names that are older than the entry do not wait for its hour, since an entry that changes
+ // often is never an hour old.
+ func RenewNames(now, names, entry int64) bool {
+-	return now-names >= namesAgainMS && (names < entry || endsTooSoon(now, names, entry))
++	return now-names >= namesAgainMS && endsTooSoon(now, names, entry)
+ }
+ 
+ func endsTooSoon(now, written, entry int64) bool {

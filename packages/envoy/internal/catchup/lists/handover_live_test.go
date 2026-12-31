@@ -362,9 +362,10 @@ func TestABrokenWayIsMadeStraight(t *testing.T) {
 func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
+	r.livesByItsClock()
 	seen := func(_ context.Context, session string) (Attendance, error) {
 		switch session {
-		case "ses_present", "ses_late":
+		case "ses_present":
 			return Attendance{Present: true}, nil
 		case "ses_unread":
 			return Attendance{}, errors.New("the presence cannot be read")
@@ -372,7 +373,7 @@ func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {
 		return Attendance{Last: r.clock.Now().Add(-time.Hour)}, nil
 	}
 	first := map[string]State{}
-	for _, reader := range []string{"ses_present", "ses_unread", "ses_gone", "ses_late"} {
+	for _, reader := range []string{"ses_present", "ses_unread", "ses_gone"} {
 		at, err := r.Settle(r.ctx(), r.store, reader, Ask{AllSlices: true})
 		require.NoError(t, err)
 		_, err = r.Write(r.ctx(), r.store, at, Next{List: list("one"), Kind: "list", Why: Change})
@@ -395,13 +396,13 @@ func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {
 	}
 	r.replaces("ses_to_present", "ses_behind")
 	r.heard.take()
-	r.clock.Advance(23 * time.Hour)
+	stood := names()
+	r.passes(23 * time.Hour)
 	require.Empty(t, renews("ses_present"))
-	r.clock.Advance(time.Hour + time.Minute)
-	require.Empty(t, renews("ses_gone"))
-	require.Len(t, r.entries("ses_to_gone"), 2)
+	require.Equal(t, HandedOver, renews("ses_gone"), "it was made in the hour after its reader's list")
+	require.Len(t, r.entries("ses_to_gone"), 3)
+	r.passes(time.Hour + time.Minute)
 	for day := 1; day <= 5; day++ {
-		stood := names()
 		for _, reader := range []string{"ses_present", "ses_unread"} {
 			require.Equal(t, HandedOver, renews(reader), "%s on day %d", reader, day)
 			_, copied := r.copyOf("ses_to" + reader[3:])
@@ -412,18 +413,82 @@ func TestAHandoverLivesWhileItsReaderDoes(t *testing.T) {
 			require.NoError(t, json.Unmarshal(copied.Newest.List, &body))
 			require.Equal(t, day < 3, body["topics"] != nil, "topics of %s on day %d", reader, day)
 		}
-		require.Greater(t, names(), stood, "the names behind it live as long, day %d", day)
+		written := names()
+		require.Greater(t, written, stood, "the names behind it live as long, day %d", day)
+		stood = written
 		cases, _, _ := r.heard.take()
-		if day == 1 {
-			require.Empty(t, cases)
-			r.clock.Advance(24*time.Hour + time.Minute)
-			require.Equal(t, HandedOver, renews("ses_late"))
-			cases, _, _ = r.heard.take()
-			require.Equal(t, []Case{HandoverOld}, cases)
-			continue
-		}
-		r.clock.Advance(24 * time.Hour)
+		require.Empty(t, cases, "day %d", day)
+		r.passes(24*time.Hour + time.Minute)
 	}
 	require.Empty(t, renews("ses_gone"))
-	require.Len(t, r.entries("ses_to_gone"), 2)
+	require.Len(t, r.entries("ses_to_gone"), 3)
+}
+
+func TestAHandoverOutlivesTheLastEntryOfAReaderThatIsGone(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.livesByItsClock()
+	const listed, ended, unknown, away = "ses_listed", "ses_ended", "ses_unknown", 2 * time.Hour
+	to := func(reader string) string { return "ses_to_" + reader[4:] }
+	r.stores(listed, "one")
+	r.stores(ended, "one")
+	for _, reader := range []string{listed, ended, unknown} {
+		r.stores(to(reader), "one")
+		r.handsOver(to(reader), reader)
+	}
+	r.passes(away)
+	r.stores(listed, "two")
+	at, err := r.Settle(r.ctx(), r.store, ended, Ask{AllSlices: true})
+	require.NoError(t, err)
+	_, err = r.Write(r.ctx(), r.store, at, Next{List: ownEnd(), Kind: "session_end", Why: Change})
+	require.NoError(t, err)
+
+	gone := as(Attendance{Last: r.clock.Now()})
+	for _, step := range []struct {
+		after time.Duration
+		want  Did
+	}{{50 * time.Minute, ""}, {20 * time.Minute, HandedOver}, {time.Hour, ""}, {30 * time.Hour, ""}} {
+		r.passes(step.after)
+		for _, reader := range []string{listed, ended} {
+			did, err := r.Renew(r.ctx(), r.store, to(reader), gone, false)
+			require.NoError(t, err)
+			require.Equal(t, step.want, did, "%s, %s later", reader, step.after)
+		}
+		did, err := r.Renew(r.ctx(), r.store, to(unknown), gone, false)
+		require.NoError(t, err)
+		require.Empty(t, did, "a reader without an entry")
+	}
+}
+
+func TestALateHandoverIsFoundOnlyWhereItCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	const back, left, young, stuck = "ses_back", "ses_left", "ses_young", "ses_stuck"
+	r.stores("ses_reader", "one")
+	for _, session := range []string{back, left, young, stuck} {
+		r.stores(session, "one")
+		r.handsOver(session, "ses_reader")
+	}
+	here, gone := Attendance{Present: true}, Attendance{Last: r.clock.Now().Add(-time.Hour)}
+	fails := func(session string, seen Attendance) []Case {
+		t.Helper()
+		stopped := r.losing(native.SessionListPrefix+session, 0)
+		did, err := stopped.Renew(r.short(), stopped.store, session, as(seen), false)
+		requireAgain(t, err)
+		require.Empty(t, did)
+		cases, _, _ := stopped.heard.take()
+		return cases
+	}
+
+	r.clock.Advance(25 * time.Hour)
+	require.Empty(t, fails(young, here), "one more day is left")
+	r.clock.Advance(25 * time.Hour)
+	require.Empty(t, fails(left, gone), "its reader is gone")
+	r.heard.take()
+	did, err := r.Renew(r.ctx(), r.store, back, as(here), false)
+	require.NoError(t, err)
+	require.Equal(t, HandedOver, did)
+	cases, _, _ := r.heard.take()
+	require.Empty(t, cases)
+	require.Equal(t, []Case{HandoverOld}, fails(stuck, here))
 }

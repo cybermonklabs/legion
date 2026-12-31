@@ -1,0 +1,14 @@
+# nats-lists-young-handover-is-left-alone: a handover that is younger than a day is not looked at, although its reader has gone.
+# package: ./internal/catchup/lists/
+# must fail: TestAHandoverOutlivesTheLastEntryOfAReaderThatIsGone
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -114,7 +114,7 @@
+ 		Now: k.settings.Clock.Now().UnixMilli(), LastWritten: at.Value.StoredAt.UnixMilli(), Since: list.Handover.Since, Leads: true,
+ 	}
+ 	if !mailrules.RenewHandover(facts).Write {
+-		if named, err := seen(ctx, list.Handover.To); err != nil || named.Present {
++		if named, err := seen(ctx, list.Handover.To); true || err != nil || named.Present {
+ 			return mailrules.HandoverRenewal{}, nil
+ 		}
+ 	}

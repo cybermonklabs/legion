@@ -1,0 +1,14 @@
+# nats-mailrules-handover-of-a-gone-reader-is-late: the last renewal for a reader that is gone counts as one that comes too late.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverIsRenewedOnceADay
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -43,7 +43,7 @@
+ 	return HandoverRenewal{
+ 		Write:      true,
+ 		DropTopics: f.Now-f.Since >= handoverTopicsMS,
+-		Late:       !gone && age > handoverOldMS,
++		Late:       age > handoverOldMS,
+ 	}
+ }
+ 

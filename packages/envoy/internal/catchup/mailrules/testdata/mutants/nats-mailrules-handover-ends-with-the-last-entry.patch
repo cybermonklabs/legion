@@ -1,0 +1,12 @@
+# nats-mailrules-handover-ends-with-the-last-entry: a handover that was written just after the reader's last entry is not written again.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAHandoverIsRenewedOnceADay
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -57,5 +57,5 @@
+ }
+ 
+ func endsTooSoon(now, written, entry int64) bool {
+-	return now-entry >= outlivesByMS && written < entry+outlivesByMS
++	return written < entry
+ }

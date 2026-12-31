@@ -1,0 +1,18 @@
+# nats-lists-late-handover-is-found-before-its-write: a late handover raises the alarm before it is written, so each session that comes back after two days raises one.
+# package: ./internal/catchup/lists/
+# must fail: TestALateHandoverIsFoundOnlyWhereItCannotBeWritten
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -63,10 +63,10 @@
+ 	}
+ 	did, written := Did(""), at.Value.StoredAt
+ 	if due {
+-		wrote, err := k.writeAgain(ctx, store, session, next)
+-		if err != nil && late {
++		if late {
+ 			k.settings.Found(HandoverOld, session)
+ 		}
++		wrote, err := k.writeAgain(ctx, store, session, next)
+ 		if err != nil || !wrote {
+ 			return "", err
+ 		}

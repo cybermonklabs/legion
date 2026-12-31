@@ -1,0 +1,14 @@
+# nats-lists-each-failed-handover-is-late: each handover that cannot be written raises the alarm, also where the next run comes in time.
+# package: ./internal/catchup/lists/
+# must fail: TestALateHandoverIsFoundOnlyWhereItCannotBeWritten
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -64,7 +64,7 @@
+ 	did, written := Did(""), at.Value.StoredAt
+ 	if due {
+ 		wrote, err := k.writeAgain(ctx, store, session, next)
+-		if err != nil && late {
++		if err != nil && (late || renews == HandedOver) {
+ 			k.settings.Found(HandoverOld, session)
+ 		}
+ 		if err != nil || !wrote {

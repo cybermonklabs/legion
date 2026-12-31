@@ -153,7 +153,45 @@ func TestTheReplacedNamesLiveAsLongAsTheList(t *testing.T) {
 	require.Equal(t, names.Value.Data, kept.Value.Data)
 	r.clock.Advance(12 * time.Hour)
 	passes(Attendance{Last: names.Value.StoredAt}, true)
-	require.Equal(t, kept.Value, written().Value, "names that outlive the list of a session that is gone")
+	require.Greater(t, written().Value.Seq, kept.Value.Seq, "names that end in the same hour as the list")
+}
+
+func TestTheReplacedNamesOutliveAnEnd(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.livesByItsClock()
+	r.stores("ses_a", "one")
+	r.replaces("ses_a", "ses_x")
+	r.passes(5*time.Hour + 30*time.Minute)
+	at, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
+	require.NoError(t, err)
+	_, err = r.Write(r.ctx(), r.store, at, Next{List: ownEnd(), Kind: "session_end", Why: Change})
+	require.NoError(t, err)
+	number := func() uint64 {
+		t.Helper()
+		at, _, err := r.store.ReadReplaced(r.ctx(), "ses_a")
+		require.NoError(t, err)
+		return at.Value.Seq
+	}
+	gone := as(Attendance{Last: r.clock.Now()})
+	for _, step := range []struct {
+		after time.Duration
+		what  string
+		wrote bool
+	}{
+		{35 * time.Minute, "older than the end", true},
+		{time.Hour, "not 6 hours old", false},
+		{5*time.Hour + 5*time.Minute, "written less than an hour after the end", true},
+		{7 * time.Hour, "written more than an hour after the end", false},
+	} {
+		before := number()
+		r.passes(step.after)
+		did, err := r.Renew(r.ctx(), r.store, "ses_a", gone, true)
+		require.NoError(t, err)
+		require.Empty(t, did)
+		require.Equal(t, step.wrote, number() > before, step.what)
+	}
+	require.Len(t, r.entries("ses_a"), 2, "the end itself is not renewed")
 }
 
 func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {

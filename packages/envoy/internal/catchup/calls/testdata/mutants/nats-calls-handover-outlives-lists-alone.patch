@@ -1,0 +1,14 @@
+# nats-calls-handover-outlives-lists-alone: a handover is not written once more after the reader's own end, although the reader's mail is kept for 72 hours after it.
+# package: ./internal/catchup/calls/
+# must fail: TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -130,7 +130,7 @@
+ 	if facts.Leads {
+ 		here, err := seen(ctx, end.End)
+ 		facts.Reader = mailrules.Whereabouts(mailrules.PresenceFacts{Live: here.Present, Unread: err != nil})
+-		if reader := way[len(way)-1]; !reader.Written.IsZero() {
++		if reader := way[len(way)-1]; reader.Entry.Kind == "list" {
+ 			facts.ReaderEntry = reader.Written.UnixMilli()
+ 		}
+ 	}

@@ -3,10 +3,10 @@
 # must fail: TestNewestNamesOnlyUnfinishedMailboxesThatLeadHere
 --- a/packages/envoy/internal/catchup/lists/chain.go
 +++ b/packages/envoy/internal/catchup/lists/chain.go
-@@ -28,6 +28,9 @@
- 	}
+@@ -32,6 +32,9 @@
  	if at.Newest != nil {
  		out.Number, out.FirstNumber, out.Entry = at.Newest.Number, at.Newest.FirstNumber, *at.Newest
+ 		out.Written = at.CopyAt.Value.StoredAt
 +	}
 +	if out.FirstNumber != 0 {
 +		out.Number = out.FirstNumber

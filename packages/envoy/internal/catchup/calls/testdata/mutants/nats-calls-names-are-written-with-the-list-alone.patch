@@ -1,0 +1,14 @@
+# nats-calls-names-are-written-with-the-list-alone: the names of the replaced sessions are written again only together with a list, so a session that comes back late loses them an hour or two after its return.
+# package: ./internal/catchup/calls/
+# must fail: TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands
+--- a/packages/envoy/internal/catchup/lists/renew.go
++++ b/packages/envoy/internal/catchup/lists/renew.go
+@@ -73,7 +73,7 @@
+ 		k.settings.Done(renews)
+ 		did, written = renews, k.settings.Clock.Now()
+ 	}
+-	if !replaced {
++	if !replaced || did == "" && last.Kind == "list" {
+ 		return did, nil
+ 	}
+ 	return did, k.keepReplaced(ctx, store, session, written)

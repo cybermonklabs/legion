@@ -1,0 +1,12 @@
+# nats-mailrules-names-end-with-the-last-entry: names that were written just after the last entry are not written again.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheNamesOutliveTheLastEntry
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -57,5 +57,5 @@
+ }
+ 
+ func endsTooSoon(now, written, entry int64) bool {
+-	return now-entry >= outlivesByMS && written < entry+outlivesByMS
++	return written < entry
+ }

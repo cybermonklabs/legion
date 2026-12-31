@@ -1,0 +1,12 @@
+# nats-calls-handover-ends-with-the-last-entry: a handover that was written just after the reader's last entry is not written again, so both end at once, and a reader that comes back in the last minutes loses the mail of those that it replaced.
+# package: ./internal/catchup/calls/
+# must fail: TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands
+--- a/packages/envoy/internal/catchup/mailrules/handover_renewal.go
++++ b/packages/envoy/internal/catchup/mailrules/handover_renewal.go
+@@ -57,5 +57,5 @@
+ }
+ 
+ func endsTooSoon(now, written, entry int64) bool {
+-	return now-entry >= outlivesByMS && written < entry+outlivesByMS
++	return written < entry
+ }

@@ -3,6 +3,7 @@ package lists
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -10,12 +11,14 @@ import (
 )
 
 // Link is one session on the way of a replaced session's mail. Entry is its last finished entry, and List the text of it.
+// Written is when the copy of that entry was last written. Without an entry it is zero.
 // Lost says that the log lacks an entry that goes back. Until it stands there again, no mailbox before it on the way is finished.
 type Link struct {
 	mailrules.HandoverNode
-	Entry mailrules.ListEntry
-	List  listentry.List
-	Lost  bool
+	Entry   mailrules.ListEntry
+	List    listentry.List
+	Written time.Time
+	Lost    bool
 }
 
 // LinkOf is a session as its last finished entry has it.
@@ -28,6 +31,7 @@ func LinkOf(at State) Link {
 	}
 	if at.Newest != nil {
 		out.Number, out.FirstNumber, out.Entry = at.Newest.Number, at.Newest.FirstNumber, *at.Newest
+		out.Written = at.CopyAt.Value.StoredAt
 	}
 	if list.Handover != nil {
 		out.To = list.Handover.To
