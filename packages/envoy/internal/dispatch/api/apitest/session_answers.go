@@ -70,7 +70,7 @@ func (*HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEn
 	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (*HeldRoles) LastSeen(string) int64 { return 0 }
+func (*HeldRoles) LastSeen(context.Context, string) int64 { return 0 }
 
 func (p *RecordingOutboxPublisher) CopiesOf(t *testing.T, eventType, id string) map[string]contracts.Envelope {
 	t.Helper()
