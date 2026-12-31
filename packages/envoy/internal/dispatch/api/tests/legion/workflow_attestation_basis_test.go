@@ -158,8 +158,9 @@ func checkReviewOnJoiningPull(t *testing.T, partialMerge bool) {
 		partial := r.Commit(t, left, "Join only the left input", map[string]string{"partial.txt": "partial\n"})
 		r.Open(t, partialPull, "partial", partial)
 		result := r.Run(t, "partial", "session-basis-partial", partial, partialPull, "{}")
-		workflow := r.Workflow(t)
-		if producer := workflow.MergeProducer(mergewindowtest.Repo, partialPull); producer == nil || producer.ID != result.Run {
+		producer := apitest.TaskAttemptIn(t, r.Workflow(t), result.Run)
+		if launch := producer.LatestLaunch(); launch == nil || launch.Placement == nil ||
+			launch.Placement.PullRequest != partialPull || producer.Report == nil || !producer.PassStands {
 			t.Fatalf("the other pull must bind the separately merging partial task: %+v", producer)
 		}
 	}
