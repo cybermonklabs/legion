@@ -147,7 +147,19 @@ enum What {
         /// Where it is moved to.
         to: Option<Vec<u8>>,
     },
+    /// The same where nothing is there, or what the kernel does not take away. By then somebody else can have put something there.
+    Stays {
+        path: Vec<u8>,
+        /// The errors with which the kernel refuses it, if all is as the recorder saw it.
+        errors: Vec<i32>,
+    },
 }
+
+/// The first and the last of the errors with which the kernel gives up a call that it makes again. No program sees them, but a tracer.
+const ERESTART_SYS: i64 = 512;
+const ERESTART_BLOCK: i64 = 516;
+
+const NOBODY_SAW: &str = "nobody could see whether the kernel took it away for this call";
 
 /// The calls that [`What`] is about.
 const ASKS: [c_long; 8] =
@@ -213,7 +225,8 @@ pub struct World {
     mark: Option<Mark>,
     /// How many calls stopped.
     pub calls: AtomicU64,
-    /// How many of them stopped once more, behind the call, since the unit was to take away what it did not make ([`What::Goes`]).
+    /// How many of them stopped once more, behind the call, since the unit was to take away what it did not make ([`What::Goes`],
+    /// [`What::Stays`]).
     pub twice: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
@@ -1551,6 +1564,22 @@ impl World {
         state.owned.races.means(&to, who.span);
     }
 
+    /// The call is to take away or to move what is at this path, and nothing is there, or the kernel does not do it. It says so with one of
+    /// these errors, if all is as it is now. Of what the unit made itself nobody asks that.
+    fn is_to_fail(&self, tid: i32, path: &[u8], is_there: bool, errors: &[i32]) {
+        let (mut state, at) = self.way_with(tid, path, false);
+        let Some(who) = state.doer(tid) else { return };
+        if is_there && matches!(state.owner(&at, LINK, who.span), Owner::Own) {
+            return;
+        }
+        // These the kernel can say before it looks at the name, and those of what it finds there, whatever that is.
+        let (first, any) = ([EROFS, EXDEV, EINVAL], [EPERM, EACCES, EBUSY]);
+        let errors = [errors, &first, if is_there { &any } else { &[] }].concat();
+        if let Some(call) = Doings::call() {
+            state.asks.insert(tid, Asks { call, by: who.span, what: What::Stays { path: path.to_vec(), errors } });
+        }
+    }
+
     /// The call takes away what is at `path`.
     fn take_away(&self, tid: i32, path: &[u8], is_rmdir: bool) {
         self.means(tid, path, false);
@@ -1558,7 +1587,10 @@ impl World {
             self.state().owned.turns_dir(path, Turn::Goes);
         }
         self.look_at(tid, path);
-        let Ok(there) = answer::stat(path, false) else { return };
+        let there = match answer::stat(path, false) {
+            Ok(there) => there,
+            Err(error) => return self.is_to_fail(tid, path, false, &[error, ENOENT]),
+        };
         self.right_beside(tid, path);
         let is_dir = there.st_mode & S_IFMT == S_IFDIR;
         if is_dir && is_rmdir {
@@ -1567,8 +1599,13 @@ impl World {
         // What the kernel refuses takes nothing away: `rmdir` anything but an empty directory, and `unlink` a directory.
         let has_any = || std::fs::read_dir(answer::path(path)).map(|mut names| names.next().is_some());
         let is_full = || looks::look(looks::NAMES, path, has_any).unwrap_or(false);
-        if is_dir != is_rmdir || is_dir && is_full() {
-            return;
+        let refuses = match (is_dir, is_rmdir) {
+            (true, false) => Some(EISDIR),
+            (false, true) => Some(ENOTDIR),
+            _ => (is_dir && is_full()).then_some(ENOTEMPTY),
+        };
+        if let Some(error) = refuses {
+            return self.is_to_fail(tid, path, true, &[error]);
         }
         let (mut state, at) = self.way_with(tid, path, false);
         let Some(who) = state.does(tid, &at.name) else { return };
@@ -1644,11 +1681,16 @@ impl World {
         }
         self.look_at(tid, from);
         self.look_at(tid, to);
-        let Ok(there) = answer::stat(from, false) else {
-            return;
-        }; // it moves nothing
+        let there = match answer::stat(from, false) {
+            Ok(there) => there,
+            // It moves nothing, and the kernel can say first what is wrong with the other name.
+            Err(error) => {
+                let other = answer::stat(to, false).err().unwrap_or(error);
+                return self.is_to_fail(tid, from, false, &[error, other, ENOENT]);
+            }
+        };
         if !replaces && answer::stat(to, false).is_ok() {
-            return; // the kernel refuses it: `mv` asks so first
+            return self.is_to_fail(tid, from, true, &[EEXIST]); // `mv` asks so first
         }
         let (is_dir, is_link) = (there.st_mode & S_IFMT == S_IFDIR, there.st_mode & S_IFMT == S_IFLNK);
         if answer::stat(to, false).is_ok_and(|other| (other.st_dev, other.st_ino) == (there.st_dev, there.st_ino)) {
@@ -2358,7 +2400,7 @@ impl World {
     /// number, so nothing may be found by that later.
     pub fn awaits(&self, tid: i32, nr: i32) -> Option<Asks> {
         let asks = ASKS.contains(&nr.into()).then(|| self.state().asks.remove(&tid)).flatten()?;
-        self.twice.fetch_add(u64::from(matches!(asks.what, What::Goes { .. })), Relaxed);
+        self.twice.fetch_add(u64::from(!matches!(asks.what, What::Address { .. })), Relaxed);
         self.doings.asks(tid, asks.by);
         Some(asks)
     }
@@ -2369,6 +2411,7 @@ impl World {
         let mut state = self.state();
         let what = match gave {
             Some(0) => return,
+            None => NOBODY_SAW,
             Some(gave) => {
                 let is_as_before = state.owned.stays(name, to, by);
                 // It found nothing there, though there is a directory to which it could have moved it.
@@ -2381,9 +2424,22 @@ impl World {
                 }
                 "somebody else took it away or changed it right before a call that was to take it away, and that call failed"
             }
-            None => "nobody could see whether the kernel took it away for this call",
         };
         state.spans.gap(by, "moved", path, what.to_owned());
+    }
+
+    /// The same for a call that the kernel was to refuse, as the recorder saw the place.
+    fn stayed(&self, by: usize, path: &[u8], errors: &[i32], gave: Option<i64>) {
+        let what = match gave {
+            Some(gave) if errors.iter().any(|error| gave == -i64::from(*error)) => return,
+            // A signal ended it before it did anything, and the kernel makes it again.
+            Some(gave) if (-ERESTART_BLOCK..=-ERESTART_SYS).contains(&gave) => return,
+            Some(_) => {
+                "somebody else put something else there right before a call that was to take it away, and that call did not find what was there before"
+            }
+            None => NOBODY_SAW,
+        };
+        self.state().spans.gap(by, "moved", path, what.to_owned());
     }
 
     /// The kernel gave up a call that counts as done.
@@ -2398,6 +2454,7 @@ impl World {
         self.surely(&asks.call, || match &asks.what {
             What::Address { peer, is_ours, is_low } => self.asked(asks, (peer, *is_ours, *is_low), gave),
             What::Goes { path, name, to } => self.went(asks.by, path, name, to.as_deref(), gave),
+            What::Stays { path, errors } => self.stayed(asks.by, path, errors, gave),
         });
     }
 
@@ -4431,34 +4488,51 @@ mod tests {
     /// there is no doing of the unit either, and what a stranger does to it after that counts.
     #[test]
     fn a_unit_is_not_kept_where_what_it_was_to_take_away_was_taken_from_it() {
-        /// Takes a file or an empty directory away.
-        fn takes(at: &std::path::Path) {
-            std::fs::remove_file(at).or_else(|_| std::fs::remove_dir(at)).unwrap();
+        /// Makes the `f` of a unit: a file, an empty directory, or one with a file in it.
+        fn puts(dir: &std::path::Path, what: &str) {
+            match what {
+                "file" => std::fs::write(dir.join("f"), "a").unwrap(),
+                _ => std::fs::create_dir(dir.join("f")).unwrap(),
+            }
+            if what == "full" {
+                std::fs::write(dir.join("f/x"), "a").unwrap();
+            }
         }
-        fn puts(dir: &std::path::Path, does: &str) {
-            let at = dir.join("f");
-            if does.starts_with("rmdir") { std::fs::create_dir(at) } else { std::fs::write(at, "a") }.unwrap();
+        fn takes(at: &std::path::Path) {
+            if at.is_dir() { std::fs::remove_dir_all(at) } else { std::fs::remove_file(at) }.unwrap();
         }
         fn may_write(dir: &std::path::Path, may: bool) {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if may { 0o755 } else { 0o555 })).unwrap();
         }
-        // What a unit does in its directory, by which path the call goes before which somebody else takes `f` away, how many calls stop
-        // twice, and whether the kernel has to refuse them. `look` asks for `f` by another name.
-        let is_root = unsafe { geteuid() } == 0; // the kernel refuses it nothing
+        // What a unit does in its directory, and what its `f` is there. `look` asks for `f` by another name.
+        // By which path the call goes before which somebody else comes, and whether that one takes `f` away, makes it, or empties it.
+        // Whether any call stops twice, and whether nobody may write to the directory.
+        let own = "echo a > g; rm g; mkdir e; echo b > e/x; mv e/x y; mv y z; rm -r e z; look";
         let units = [
-            ("rm f", Some("f"), 1, false),
-            ("mv f q", Some("f"), 1, false),
-            ("rm f; look", None, 1, false),
-            ("rm f; look", Some("f"), 1, false),
-            ("mv f q; look", None, 1, false),
-            ("mv f q; look", Some("f"), 1, false),
-            ("rmdir f; look", None, 1, false),
-            ("rmdir f; look", Some("f"), 1, false),
-            ("rm -f f; look", None, 1, true),
-            ("rm -f f; echo a > ../own; rm ../own; look", Some("../own"), 1, true),
-            ("echo a > g; rm g; mkdir e; echo b > e/x; mv e/x y; mv y z; rm -r e z; rm -f none; look", None, 0, false),
+            ("rm f", "file", Some(("f", "takes")), true, false),
+            ("mv f q", "file", Some(("f", "takes")), true, false),
+            ("rm f; look", "file", None, true, false),
+            ("rm f; look", "file", Some(("f", "takes")), true, false),
+            ("mv f q; look", "file", None, true, false),
+            ("mv f q; look", "file", Some(("f", "takes")), true, false),
+            ("rmdir f; look", "directory", None, true, false),
+            ("rmdir f; look", "directory", Some(("f", "takes")), true, false),
+            ("rm -f f; look", "file", None, true, true),
+            ("rm -f f; echo a > ../own; rm ../own; look", "file", Some(("../own", "takes")), true, true),
+            ("rm f; unlink ./f", "file", None, true, false),
+            ("rm f; unlink ./f", "file", Some(("./f", "makes")), true, false),
+            ("rm f; mv ./f q", "file", None, true, false),
+            ("rm f; mv ./f q", "file", Some(("./f", "makes")), true, false),
+            ("echo b > q; mv -n f q", "file", None, true, false),
+            ("rmdir f", "full", None, true, false),
+            ("rmdir f", "full", Some(("f", "empties")), true, false),
+            ("unlink f", "directory", None, true, false),
+            (own, "file", None, false, false),
         ];
+        // Such a rule is none for who may do all.
+        let may_all = unsafe { geteuid() } == 0;
+        let units: Vec<_> = units.into_iter().filter(|(.., is_refused)| !may_all || !is_refused).collect();
         let ways = if crate::notify::works() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] };
         let mut wrong = Vec::new();
         for way in ways {
@@ -4466,10 +4540,10 @@ mod tests {
             std::fs::create_dir_all(&root).unwrap();
             let root = root.canonicalize().unwrap();
             let mut line = String::new();
-            for (n, (does, .., is_refused)) in units.iter().enumerate() {
+            for (n, (does, what, .., is_refused)) in units.iter().enumerate() {
                 let dir = root.join(format!("d{n}"));
                 std::fs::create_dir(&dir).unwrap();
-                puts(&dir, does);
+                puts(&dir, what);
                 std::os::unix::fs::symlink(&dir, root.join(format!("l{n}"))).unwrap();
                 may_write(&dir, !is_refused);
                 let does = does.replace("look", &format!("test -e ../l{n}/f"));
@@ -4484,17 +4558,21 @@ mod tests {
             let mut watched = crate::start(&line, &root, &env, &settings, true).unwrap();
             let (mut to, from) = watched.pipes().unwrap();
             let mut from = std::io::BufReader::new(from);
-            for (n, (does, before, stops, is_refused)) in units.iter().enumerate() {
+            for (n, (does, what, before, asks, is_refused)) in units.iter().enumerate() {
                 let (dir, has_come) = (root.join(format!("d{n}")), Arc::new(AtomicBool::new(false)));
-                if let Some(path) = before {
+                if let Some((path, act)) = *before {
                     let (dir, came, is_refused) = (dir.clone(), has_come.clone(), *is_refused);
-                    let takes = move || {
+                    let acts = move || {
                         may_write(&dir, true);
-                        takes(&dir.join("f"));
+                        match act {
+                            "takes" => takes(&dir.join("f")),
+                            "makes" => puts(&dir, "file"),
+                            _ => takes(&dir.join("f/x")),
+                        }
                         may_write(&dir, !is_refused);
                         came.store(true, SeqCst);
                     };
-                    BETWEEN.lock().unwrap().push((watched.pid(), (*path).to_owned(), Box::new(takes)));
+                    BETWEEN.lock().unwrap().push((watched.pid(), path.to_owned(), Box::new(acts)));
                 }
                 let had = watched.world.twice.load(Relaxed);
                 to.write_all(b"\n").unwrap();
@@ -4505,7 +4583,7 @@ mod tests {
                 // All is as it was before the unit, so what the unit was the only one to change has to be kept.
                 may_write(&dir, true);
                 std::fs::read_dir(&dir).unwrap().for_each(|one| takes(&one.unwrap().path()));
-                puts(&dir, does);
+                puts(&dir, what);
                 may_write(&dir, !is_refused);
                 let holds = |(ask, got): &Fact| {
                     let at = |path: &String| root.join(path).to_str().unwrap().to_owned();
@@ -4521,9 +4599,9 @@ mod tests {
                 };
                 let other = seen.asked.iter().find(|fact| !holds(fact));
                 let is_kept = seen.gaps.is_empty() && other.is_none();
-                if (is_kept, twice) != (before.is_none(), *stops) && !(is_root && *is_refused) {
+                if (is_kept, twice > 0) != (before.is_none(), *asks) {
                     let says = format!("kept {is_kept}, {twice} stopped twice, {:?}, {other:?}", seen.gaps);
-                    wrong.push(format!("{way:?}, {does}, before {before:?}: {says}"));
+                    wrong.push(format!("{way:?}, {does} ({what}), before {before:?}: {says}"));
                 }
                 may_write(&dir, true);
             }
@@ -4532,6 +4610,31 @@ mod tests {
             std::fs::remove_dir_all(root).unwrap();
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// What the kernel says of a call that it was to refuse.
+    #[test]
+    fn a_call_that_was_to_fail_and_did_not_leaves_a_gap() {
+        for (gave, is_named) in [
+            (Some(-ENOENT), false),
+            (Some(-EROFS), false),
+            (Some(0), true),
+            (Some(-EACCES), true),
+            // A signal ended it, and it is made again.
+            (Some(-512), false),
+            (Some(-513), false),
+            (None, true),
+        ] {
+            let world = World::new(Settings::default(), &[], String::new());
+            let by = world.state().spans.targets.len();
+            world.state().spans.targets.push(Target::default());
+            let call = Call { tid: 1, nr: SYS_unlink as i32, arch: ARCH_X86_64, args: [0; 6] };
+            let what = What::Stays { path: b"/no/f".to_vec(), errors: vec![ENOENT, EROFS] };
+            world.ended(&Asks { call, by, what }, gave.map(i64::from));
+            let state = world.state();
+            let gaps: Vec<_> = state.spans.targets[by].gaps.keys().map(|gap| &gap.what).collect();
+            assert_eq!(gaps.len(), usize::from(is_named), "{gave:?}: {gaps:?}");
+        }
     }
 
     /// What the kernel says of a call that was to take away or to move what the unit did not make, by what is there behind it.

@@ -223,9 +223,10 @@ C files of one line and six headers each, compiled by `gcc -O1 -c` as units of o
 
 Such a compile makes about 2,000 calls that stop, and little else. Work that computes loses less.
 
-Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
-(`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
-notification. Where the work itself traces the thread, or the system has no more thread for the recorder, that is a named gap.
+Of a stopped call the recorder sees what it asks for, and not what it gets. In two cases it counts what the kernel gave: where
+the work asks for an address (`bind`, `listen`), and where it takes away or moves what the unit did not make (`unlink`, `rmdir`,
+`rename`). Then the thread is traced until the call has ended, also under notification. Where the work itself traces the thread, or
+the system has no more thread for the recorder, that is a named gap.
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
