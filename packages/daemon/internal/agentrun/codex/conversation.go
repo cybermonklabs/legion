@@ -281,7 +281,8 @@ func (a answer) tells(job string, ends map[string]*end) bool {
 			}
 		}
 	}
-	return !slices.Contains(all(number, a.said), e.process)
+	// The pattern is slow on a long answer, and most answers do not have the number.
+	return !strings.Contains(a.said, e.process) || !slices.Contains(all(number, a.said), e.process)
 }
 
 // plain takes the backslashes out of a text. JSON adds nothing else to a line, however often one is inside another.
