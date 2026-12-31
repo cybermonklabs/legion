@@ -160,18 +160,38 @@ def ch_string(value):
     return "'" + value.replace('\\', '\\\\').replace("'", "\\'") + "'"
 
 
+def psql_variables(values):
+    """psql's -v arguments for each name and value of values.
+
+    In a script psql reads, :'name' is the value as a string literal that psql writes itself with
+    libpq's PQescapeLiteral, which reads as written whatever the server's
+    standard_conforming_strings: a value with a backslash becomes an escape string, E'...'. So a
+    path never ends its literal early, as one written by doubling its quotes can where the server
+    reads a backslash as an escape. psql reads variables only in a script, not in -c, so a
+    statement that names one goes on standard input (-f -)."""
+    return [arg for name, value in values.items() for arg in ('-v', f'{name}={value}')]
+
+
 def ch_window(column, start, end):
     return (f"{column} >= toDateTime64('{sql_time(start)}', 6, 'UTC') AND "
             f"{column} < toDateTime64('{sql_time(end)}', 6, 'UTC')")
 
 
-def stream_rows(argv, name, *, env=None):
+def stream_rows(argv, name, *, env=None, script=None):
+    """Yield each JSON line argv writes. script, when given, is its standard input, written whole
+    before any output is read: a psql script of a few statements fits in the pipe's buffer."""
     try:
-        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                   text=True, env=env)
+        process = subprocess.Popen(argv, stdin=None if script is None else subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
     except OSError as exc:
         raise SourceError(f'{name}: cannot start {argv[0]}') from exc
     with process:
+        if script is not None:
+            try:
+                process.stdin.write(script)
+                process.stdin.close()
+            except BrokenPipeError:
+                pass  # the program stopped before it read the script; its exit status says so
         try:
             for line in process.stdout:
                 yield json.loads(line)

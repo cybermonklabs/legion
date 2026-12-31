@@ -286,13 +286,21 @@ def read_items(reader, wanted, slugs):
 
 
 def lit(value):
+    """value as SQL. Text becomes a string literal that reads as written whatever the server's
+    standard_conforming_strings, as libpq's PQescapeLiteral writes one: with that setting off a
+    backslash is an escape in a plain '...' literal, so text with a backslash is an escape string,
+    E'...', with each backslash doubled. The plan stays literals, not parameters: load-card-corpus
+    runs each of its statements as written, and plan-sql writes them into a .sql file psql runs."""
     if value is None:
         return "null"
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return str(value)
-    return "'" + str(value).replace("\x00", "").replace("'", "''") + "'"
+    text = str(value).replace("\x00", "").replace("'", "''")
+    if "\\" not in text:
+        return "'" + text + "'"
+    return " E'" + text.replace("\\", "\\\\") + "'"
 
 
 def jsonb(value):

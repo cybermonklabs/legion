@@ -12,7 +12,7 @@ from itertools import islice
 from pathlib import Path
 
 from episodes import TURN_START, LegionSessions
-from sources import (SourceError, ch_string, incomplete_instruction_text, instant,
+from sources import (SourceError, ch_string, incomplete_instruction_text, instant, psql_variables,
                      redact_credentials, sql_time, stream_rows, tq_stream)
 
 
@@ -889,21 +889,23 @@ def _legion(key, source, parse):
     if raw_file.startswith('/'):
         paths.add('abs:' + raw_file)
 
-    def quote(path):
-        return "'" + path.replace("'", "''") + "'"
-
-    names = ', '.join(map(quote, sorted(paths)))
-    chosen = (f'SELECT path FROM public.omp_session_files WHERE path IN ({names}) '
-              f'ORDER BY (path = {quote(raw_file)}) DESC, mtime_ms DESC LIMIT 1')
+    # psql writes each path as a literal itself (sources.psql_variables), so the statements go
+    # on standard input, where it reads variables, rather than in -c.
+    names = {f'path{index}': path for index, path in enumerate(sorted(paths))}
+    listed = ', '.join(f":'{name}'" for name in names)
+    chosen = (f'SELECT path FROM public.omp_session_files WHERE path IN ({listed}) '
+              "ORDER BY (path = :'raw_file') DESC, mtime_ms DESC LIMIT 1")
+    script = ''.join(statement + ';\n' for statement in (
+        'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
+        ("SELECT json_build_object('byte_len', byte_len, 'start_offset', 0, 'content', content) "
+         f'FROM public.omp_session_files WHERE path = ({chosen})'),
+        ("SELECT json_build_object('start_offset', start_offset, 'content', content) "
+         f'FROM public.omp_session_files_parts WHERE path = ({chosen}) ORDER BY start_offset'),
+        'COMMIT'))
     command = ['psql', '-w', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', f'FETCH_COUNT={_LEGION_FETCH_PARTS}',
-               '-c', 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',
-               '-c', ("SELECT json_build_object('byte_len', byte_len, 'start_offset', 0, 'content', content) "
-                      f'FROM public.omp_session_files WHERE path = ({chosen})'),
-               '-c', ("SELECT json_build_object('start_offset', start_offset, 'content', content) "
-                      f'FROM public.omp_session_files_parts WHERE path = ({chosen}) ORDER BY start_offset'),
-               '-c', 'COMMIT']
+               *psql_variables({**names, 'raw_file': raw_file}), '-f', '-']
     env = {**os.environ, 'PGSERVICE': source.services[host]}
-    rows = stream_rows(command, 'Legion Postgres', env=env)
+    rows = stream_rows(command, 'Legion Postgres', env=env, script=script)
     try:
         with io.BufferedReader(_LegionJournal(rows), _JOURNAL_READ_BLOCK) as stream:
             return parse(stream)

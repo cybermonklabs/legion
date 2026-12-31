@@ -12,7 +12,7 @@ import re
 from before_window import before_window, evidence_chars
 from pull import SCHEDULER, agent_written, direct_target, sender_needle, transcript_loads
 
-from sources import (WITHHELD_FIELD, SourceError, ch_string, ch_window, days, instant,
+from sources import (WITHHELD_FIELD, SourceError, ch_string, ch_window, days, instant, psql_variables,
                      redact_credentials, stream_rows, tq_stream, write_json, write_rows)
 
 ROW_FIELDS = "host, session_id, raw_file, raw_line, seq, toString(ts, 'UTC') AS ts, kind, role, text, tool_call_id"
@@ -110,16 +110,19 @@ class LegionSessions:
             paths.add('sessions/' + raw_file.split(relative, 1)[1])
         if raw_file.startswith('/'):
             paths.add('abs:' + raw_file)
-        values = ', '.join("'" + path.replace("'", "''") + "'" for path in sorted(paths))
+        # psql writes each path as a literal itself (sources.psql_variables).
+        names = {f'path{index}': path for index, path in enumerate(sorted(paths))}
+        values = ', '.join(f":'{name}'" for name in names)
         select = (f'SELECT path FROM public.omp_session_files WHERE path IN ({values}) '
-                  f'ORDER BY (path = \'{raw_file.replace(chr(39), chr(39) * 2)}\') DESC, mtime_ms DESC LIMIT 1')
+                  "ORDER BY (path = :'raw_file') DESC, mtime_ms DESC LIMIT 1")
         sql = (f'WITH chosen AS ({select}) '
                'SELECT row_to_json(p) FROM (SELECT 0 AS kind, 0 AS start_offset, content '
                'FROM public.omp_session_files JOIN chosen USING (path) UNION ALL '
                'SELECT 1, start_offset, content FROM public.omp_session_files_parts JOIN chosen USING (path) '
-               'ORDER BY kind, start_offset) p')
-        command = ['psql', '-w', '-XAt', '-v', 'ON_ERROR_STOP=1', '-c', sql]
-        data = join_parts(stream_rows(command, 'Legion Postgres', env=env))
+               'ORDER BY kind, start_offset) p;\n')
+        command = ['psql', '-w', '-XAt', '-v', 'ON_ERROR_STOP=1',
+                   *psql_variables({**names, 'raw_file': raw_file}), '-f', '-']
+        data = join_parts(stream_rows(command, 'Legion Postgres', env=env, script=sql))
         if not data:
             return None
         try:

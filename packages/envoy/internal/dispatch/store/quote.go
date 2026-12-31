@@ -2,8 +2,20 @@ package store
 
 import "strings"
 
+// QuoteLiteral writes s as a string literal that reads as s whatever the connection's
+// standard_conforming_strings, as libpq's PQescapeLiteral does. A connection can read with that
+// setting off (a DSN option, a role or database default, or a pooled server connection another
+// client left so), and then a backslash is an escape in a plain '…' literal: doubling the quotes
+// alone would let a backslash before a quote end the literal early and run the rest of s as SQL.
+// So a value that holds a backslash is written as an escape string, E'…', with each backslash
+// doubled and a space before the E, which keeps it from joining a word before it; a value without
+// one stays a plain '…' literal, which reads the same either way.
 func QuoteLiteral(s string) string {
-	return `'` + strings.ReplaceAll(s, `'`, `''`) + `'`
+	quoted := strings.ReplaceAll(s, `'`, `''`)
+	if !strings.Contains(s, `\`) {
+		return `'` + quoted + `'`
+	}
+	return ` E'` + strings.ReplaceAll(quoted, `\`, `\\`) + `'`
 }
 
 func QuoteLiterals(values []string) string {

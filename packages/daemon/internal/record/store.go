@@ -1003,7 +1003,19 @@ func pauseFreeClause(holds []pauseHold) string {
 				where pause.project = outbox.project and pause.ended_at is null))`
 }
 
-func sqlText(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+// sqlText writes s as an escape string literal, supervise.SQLLiteral's E'…' with each backslash
+// and each quote doubled, which reads as s whatever standard_conforming_strings the connection
+// has. A plain '…' literal with its quotes doubled does not: with the setting off a backslash
+// escapes, so a backslash before a quote ends the literal early and the rest of s runs as SQL.
+//
+// Each value is an outbox kind or op of this package, and it stays a literal, not a bound
+// parameter. The lifecycle kind list and the pause clause must match the predicates of the
+// partial indexes outbox_project_kind_due and outbox_pause_due, which a parameter cannot prove in
+// the generic plans these statements reuse. And outboxInOrder and the pause clause are parts of
+// statements whose parameters are numbered differently (outboxDueArgs gives the due, claim and
+// held statements $1 to $5, and the pause statements take $1 to $3), so a parameter of a part
+// would renumber the parameters of each statement it is in.
+func sqlText(s string) string { return supervise.SQLLiteral(s) }
 
 var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` and ` + outboxLaneFree + ` and ` + outboxPauseFree
 

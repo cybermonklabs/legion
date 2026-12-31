@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from native_replay import reconstruct_native
 from rerun import Uncaptured, gcs_reader, load_capture
+from sources import psql_variables
 
 
 def _sql_env(dsn_file):
@@ -26,17 +27,17 @@ def _sql_env(dsn_file):
                 PGSSLMODE=dict(parse_qsl(url.query)).get('sslmode', 'prefer'))
 
 
-def _literal(text):
-    return "'" + text.replace("'", "''") + "'"
-
-
 def read_journal(dsn_file, path):
-    """Join a journal's parts in order; refuse a gap, since a missing span is not an empty one."""
-    sql = (f"SELECT json_build_object('o',start_offset,'c',content) FROM public.omp_session_files_parts "
-           f"WHERE path={_literal(path)} ORDER BY start_offset")
-    out = subprocess.run(['psql', '-X', '--no-password', '-v', 'ON_ERROR_STOP=1', '-qAtc',
-                          f'BEGIN READ ONLY; SET LOCAL statement_timeout = 120000; {sql}; COMMIT'],
-                         env=_sql_env(dsn_file), text=True, check=True, capture_output=True).stdout
+    """Join a journal's parts in order; refuse a gap, since a missing span is not an empty one.
+
+    psql writes the path as a literal itself (sources.psql_variables), so the script goes on
+    standard input, where psql reads variables."""
+    script = ('BEGIN READ ONLY;\nSET LOCAL statement_timeout = 120000;\n'
+              "SELECT json_build_object('o',start_offset,'c',content) FROM public.omp_session_files_parts "
+              "WHERE path = :'path' ORDER BY start_offset;\nCOMMIT;\n")
+    out = subprocess.run(['psql', '-X', '--no-password', '-v', 'ON_ERROR_STOP=1', '-qAt',
+                          *psql_variables({'path': path}), '-f', '-'],
+                         input=script, env=_sql_env(dsn_file), text=True, check=True, capture_output=True).stdout
     parts, size = [], 0
     for line in out.splitlines():
         row = json.loads(line)
