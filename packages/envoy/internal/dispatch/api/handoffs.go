@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -192,12 +193,23 @@ func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	s.WriteHandoff(w, r, "handoff "+id+" not found", handoffByIDQuery, id)
+	s.writeHandoffByID(w, r, id, "handoff "+id+" not found")
 }
 
 const handoffByIDQuery = `
 		select ` + core.HandoffColumns + `, body from handoffs where id = $1
 	`
+
+var seenHandoffByIDQuery = handoffByIDQuery + ` and ` + access.ProjectClause(access.KeyProjectSQL("handoffs.issue_key"), "$2")
+
+func (s *server) writeHandoffByID(w http.ResponseWriter, r *http.Request, id, missing string) {
+	viewer, held := core.ViewerFrom(r.Context())
+	if !held || access.SeesEveryRow(viewer) {
+		s.WriteHandoff(w, r, missing, handoffByIDQuery, id)
+		return
+	}
+	s.WriteHandoff(w, r, missing, seenHandoffByIDQuery, id, access.VisibilityArgument(viewer))
+}
 
 func writeHandoffPhaseError(w http.ResponseWriter, r *http.Request, phase string) {
 	err := handoffPhaseError(phase)
