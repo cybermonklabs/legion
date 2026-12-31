@@ -1917,14 +1917,15 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             *(("legion", target, "v1:fixture") for target in targets), ("legion-smoke", "linux/amd64", "v1:fixture"),
         ]))
         [worker] = run.ledger("worker-input")
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "org.opencontainers.image.version=11.2.3"} <= set(worker))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9",
+                          "org.opencontainers.image.version=11.2.3"} <= set(worker))
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
         [dist] = run.ledger("dist-input")
         self.assertEqual(dist[1:3], (run.sha, run.sha))
         self.assertTrue(dist[3].startswith("worker-notice-sources="))
         self.assertIn(f"LEGION_REVISION={run.sha}", dist)
         self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6"} <= set(dist))
+        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
         self.assertEqual(run.ledger("dist-archive"), [("dist-archive", run.sha, run.sha, "11.2.3")])
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"
@@ -2392,6 +2393,40 @@ esac
                 else:
                     self.assertNotEqual(result.returncode, 0, result)
                     self.assertEqual(written, [view])
+
+    def test_pi_dispatch_superseded_or_deferred_blocks_worker_and_skipped_allows_it(self):
+        """Pi Dispatch is embedded in the worker image. When it is superseded
+        or deferred, legion_embed_ready is false and publish_worker must be
+        skipped.  When it is skipped (already at the right version),
+        legion_embed_ready remains true and publish_worker proceeds."""
+        for state, expect_worker in (
+            ("superseded", False),
+            ("deferred", False),
+            ("skipped", True),
+        ):
+            with self.subTest(state=state):
+                world = self.world(f"pi-dispatch-{state}")
+                kwargs = {state: ("pi_dispatch",)} if state != "skipped" else {"skipped": ("pi_dispatch",)}
+                run = WorkflowRun(f"pi-dispatch-{state}", world, **kwargs)
+                worker_result = run.job_results.get("publish/publish_worker", {}).get("result", "skipped")
+                if expect_worker:
+                    self.assertEqual(worker_result, "success", f"worker should publish when pi_dispatch is {state}")
+                else:
+                    self.assertEqual(worker_result, "skipped", f"worker must not publish when pi_dispatch is {state}")
+                    self.assertNotIn(("image", f"{WORKER_IMAGE}:11.2.3"), run.ledger("image"),
+                                     f"worker image must not be tagged when pi_dispatch is {state}")
+
+    def test_pi_dispatch_publication_failure_blocks_the_worker_gate(self):
+        """When the Pi Dispatch publish step fails, the worker gate condition
+        requires steps.pi_dispatch.outcome == 'success', so publish_worker
+        must be skipped."""
+        world = self.world("pi-dispatch-pub-fail")
+        run = WorkflowRun("pi-dispatch-pub-fail", world,
+                          failures=["publish/publish:pi_dispatch"])
+        worker_result = run.job_results.get("publish/publish_worker", {}).get("result", "skipped")
+        self.assertEqual(worker_result, "skipped",
+                         "worker must not publish when pi_dispatch publication fails")
+        self.assertNotIn(("image", f"{WORKER_IMAGE}:11.2.3"), run.ledger("image"))
 
     def test_unchanged_pack_decision_skips_release_and_mutation_outside_pack_stays_unchanged(self):
         """An unchanged content decision produces skip=true through production planning.
