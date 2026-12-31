@@ -1,48 +1,75 @@
 package workspace
 
 import (
-	"bytes"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwstest"
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-func readsIn(dir string) func(args ...string) (string, error) {
-	return func(args ...string) (string, error) {
-		command := exec.Command(args[0], args[1:]...)
-		command.Dir = dir
-		command.Env = setupEnvironment()
-		var stderr bytes.Buffer
-		command.Stderr = &stderr
-		out, err := command.Output()
-		if err != nil {
-			return "", fmt.Errorf("%v: %w: %s", args, err, stderr.String())
-		}
-		return strings.TrimSpace(string(out)), nil
+// jjOut runs jj on the repository at dir with no snapshot of a working copy and returns its
+// standard output.
+func jjOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	argv := slices.Concat([]string{"jj"}, args, []string{"--ignore-working-copy", "-R", dir})
+	return strings.TrimSpace(fixturegit.Runner{TB: t, Env: setupEnvironment()}.Out(dir, argv...))
+}
+
+// unreached lists the commits of the history of commit that refs do not reach in the clone's Git.
+// The read takes no shallow graft and fetches nothing, so a history the clone lacks fails the test.
+func unreached(t *testing.T, clone, commit string, refs ...string) []string {
+	t.Helper()
+	argv := slices.Concat([]string{"git", "--no-pager", "--no-lazy-fetch", "--shallow-file", "", "--git-dir=" + filepath.Join(clone, ".git"),
+		"rev-list", commit, "--not"}, refs)
+	return strings.Fields(fixturegit.Runner{TB: t, Env: setupEnvironment()}.Out(clone, argv...))
+}
+
+// requireOneCommitPastOrigin fails the test unless the clone's Git holds the commit and origin's
+// branches reach all of its history but the commit itself.
+func requireOneCommitPastOrigin(t *testing.T, clone, commit, what string) {
+	t.Helper()
+	if got := unreached(t, clone, commit, "--remotes=origin"); !slices.Equal(got, []string{commit}) {
+		t.Errorf("origin's branches leave %q of the history of %s, %s, unreached in the clone's Git; want %s alone", got, what, commit, commit)
 	}
 }
 
-func readableVirtual(t *testing.T, working Workspace) {
+// requireStartsAt fails the test unless the workspace's working copy is an empty commit with no
+// description whose one parent is the commit want.
+func requireStartsAt(t *testing.T, working Workspace, want, what string) {
 	t.Helper()
-	derived, err := layoutWorkspace(working.Dir)
-	if err != nil {
-		t.Fatal(err)
+	if empty := jjOut(t, working.Dir, "log", "-r", `@ & empty() & description(exact:"")`, "--no-graph", "-T", "commit_id"); empty == "" {
+		t.Errorf("%s's working copy holds a change or a description, want an empty commit", what)
 	}
-	if err := os.MkdirAll(filepath.Dir(derived.Clone), 0o755); err != nil {
-		t.Fatal(err)
+	if got := jjOut(t, working.Dir, "log", "-r", "parents(@)", "--no-graph", "-T", `commit_id ++ "\n"`); got != want {
+		t.Errorf("%s's working copy stands on %q, want %s", what, got, want)
 	}
-	if err := os.Symlink(working.Clone, derived.Clone); err != nil {
-		t.Fatal(err)
+}
+
+// requireVisible fails the test unless the commit is a visible commit of the repository at dir.
+func requireVisible(t *testing.T, dir, commit, what string) {
+	t.Helper()
+	if got := jjOut(t, dir, "log", "-r", "present(commit_id("+commit+")) & ::visible_heads()", "--no-graph", "-T", "commit_id"); got != commit {
+		t.Errorf("%s %s is no visible commit of %s", what, commit, dir)
 	}
+}
+
+// heldBy lists the commits of the given ones that a working copy, a bookmark or a tag of the
+// repository at dir reaches.
+func heldBy(t *testing.T, dir string, commits ...string) string {
+	t.Helper()
+	named := make([]string, len(commits))
+	for i, commit := range commits {
+		named[i] = "present(commit_id(" + commit + "))"
+	}
+	revset := "(" + strings.Join(named, " | ") + ") & ::(working_copies() | bookmarks() | tags())"
+	return jjOut(t, dir, "log", "-r", revset, "--no-graph", "-T", `commit_id ++ "\n"`)
 }
 
 func checkoutOf(t *testing.T, r *virtualRig, state string) Workspace {
@@ -68,20 +95,16 @@ func TestAVirtualProvisionFollowsARenamedDefaultBranch(t *testing.T) {
 	r.history.git("--git-dir="+r.run.remote, "symbolic-ref", "HEAD", "refs/heads/trunk")
 	r.history.git("push", "--quiet", "origin", ":main")
 	ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
-	if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
-		t.Fatalf("control: the checkout's read found work %v (%v), want none", work, err)
-	}
+	trunk := r.history.git("rev-parse", "trunk")
+	requireStartsAt(t, ordinary, trunk, "control: the checkout")
 	working, err := r.try()
 	if err != nil {
 		t.Fatalf("the virtual provision with the recorded default main, which GitHub renamed to trunk: %v", err)
 	}
-	readableVirtual(t, working)
 	if got := runSetup(t, working.Clone, "git", "rev-parse", "--abbrev-ref", "refs/remotes/origin/HEAD"); strings.TrimSpace(got) != "origin/trunk" {
 		t.Errorf("the virtual clone's origin/HEAD is %q, want origin/trunk, GitHub's HEAD", got)
 	}
-	if _, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil); err != nil || len(work) != 0 {
-		t.Errorf("the virtual workspace's read found work %v (%v), want none, as the checkout's", work, err)
-	}
+	requireStartsAt(t, working, trunk, "the virtual workspace")
 }
 
 func TestVirtualProvisionRestoresAgentMaintenanceOnItsExistingClone(t *testing.T) {
@@ -218,7 +241,6 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			t.Parallel()
 			r := tc.rig(t)
 			working := r.provision()
-			readableVirtual(t, working)
 			runSetup(t, working.Dir, "jj", "describe", "-m", "task work already on origin")
 			at := commitOf(t, working.Dir, "@")
 			const task = "legion/WIDGETS-42.d"
@@ -226,22 +248,20 @@ func TestAVirtualCloneHoldsTheIssuesTaskBranches(t *testing.T) {
 			runSetup(t, working.Clone, "git", "push", "--quiet", "file://"+r.run.remote, at+":refs/heads/"+task)
 			r.history.git("fetch", "--quiet", "origin", task)
 			r.history.on(task, "FETCH_HEAD")
-			r.history.write(map[string]*string{"next.txt": new("next\n")}, "the task moved on")
+			moved := r.history.write(map[string]*string{"next.txt": new("next\n")}, "the task moved on")
 			r.history.push(task)
 			if _, err := r.try(); err != nil {
 				t.Fatal(err)
 			}
 			ordinary := checkoutOf(t, r, filepath.Join(t.TempDir(), "ordinary"))
-			runSetup(t, ordinary.Dir, "jj", "new", "-r", at)
-			if _, _, work, err := ReadWork(readsIn(ordinary.Dir), "jj", ordinary.Dir, t.TempDir(), nil); err != nil || slices.Contains(work, at) {
-				t.Fatalf("control: the checkout's read found work %v (%v), want no %s", work, err, at)
-			}
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if slices.Contains(work, at) {
-				t.Errorf("the virtual workspace's read found work %v, which holds %s, a commit GitHub's task branch reaches", work, at)
+			for _, clone := range []struct{ name, dir string }{{"control: the checkout's clone", ordinary.Clone}, {"the virtual clone", working.Clone}} {
+				if got := strings.TrimSpace(runSetup(t, clone.dir, "git", "for-each-ref", "--format=%(objectname)", "refs/remotes/origin/"+task)); got != moved {
+					t.Errorf("%s holds origin's %s at %q, want %s, where GitHub's task branch is", clone.name, task, got, moved)
+					continue
+				}
+				if got := unreached(t, clone.dir, at, "refs/remotes/origin/"+task); len(got) != 0 {
+					t.Errorf("%s's origin/%s does not reach %q of the history of %s", clone.name, task, got, at)
+				}
 			}
 		})
 	}
@@ -261,7 +281,6 @@ func TestAVirtualProvisionDropsADeletedIssueBranch(t *testing.T) {
 			issue := r.history.write(map[string]*string{"issue.txt": new("pushed once\n")}, "issue commit")
 			r.history.push("legion/WIDGETS-42")
 			working := r.provision()
-			readableVirtual(t, working)
 			r.history.git("push", "--quiet", "origin", ":legion/WIDGETS-42")
 			if _, err := r.try(); err != nil {
 				t.Fatal(err)
