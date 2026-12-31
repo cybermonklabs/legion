@@ -3460,6 +3460,9 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now); err != nil {
 		return err
 	}
+	if err := a.rereadStrandedChildren(ctx, tx, root, issues); err != nil {
+		return err
+	}
 	if !root.MembersOwed {
 		return nil
 	}

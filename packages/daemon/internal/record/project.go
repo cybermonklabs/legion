@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -899,9 +898,7 @@ func hasQueuedRootPlace(issue Issue, lifecycle treelifecycle.Lifecycle, gate Tre
 	if !issue.HandedOver || !claim.IsTreeRoot(issue.Key, issue.Tree) || ran(issue, lifecycle, gate) || issue.AwaitingPerson() {
 		return false
 	}
-	activeReadmissionOwesPromotion := issue.MembersOwed && issue.ReadmittedGeneration == issue.Generation &&
-		issue.ReadmittedSeq > issue.TodoMoveSeq && dispatch.ActiveStatus(issue.Status)
-	return issue.Status == "todo" || activeReadmissionOwesPromotion
+	return issue.Status == "todo"
 }
 
 func ran(issue Issue, lifecycle treelifecycle.Lifecycle, gate TreeGate) bool {
