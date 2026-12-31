@@ -666,28 +666,22 @@ var (
 	unreachedReport = regexp.MustCompile(`^(?:Failed to connect to (\S+) port (\d+) after \d+ ms: |Could not resolve host: (\S+))`)
 )
 
-func gitsOwnReport(stderr string) string {
-	var own []string
+func gitsAccessReport(stderr string) (curl string, ok bool) {
 	for line := range strings.SplitSeq(stderr, "\n") {
 		for part := range strings.SplitSeq(line, "\r") {
 			if strings.HasPrefix(part, "remote:") {
 				return "", false
 			}
-			if own = append(own, part); strings.HasPrefix(part, "fatal: ") {
-				return strings.Join(own, "\n")
+			if strings.HasPrefix(part, "fatal: ") {
+				report := accessReport.FindStringSubmatch(part)
+				if report == nil {
+					return "", false
+				}
+				return report[1], true
 			}
 		}
 	}
-	return strings.Join(own, "\n")
-}
-
-func gitsAccessReport(stderr string) (curl string, ok bool) {
-	own := gitsOwnReport(stderr)
-	report := accessReport.FindStringSubmatch(own[strings.LastIndexByte(own, '\n')+1:])
-	if report == nil {
-		return "", false
-	}
-	return report[1], true
+	return "", false
 }
 
 func unreachedEndpointIn(stderr string) (unreachedEndpoint, bool) {

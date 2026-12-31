@@ -1098,9 +1098,49 @@ var fetchBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.
 const gitFatalExit = 128
 
 var (
-	causeLine     = regexp.MustCompile(`(?m)^(?:error: RPC failed; |fatal: unable to access '.*?': )(.*)`)
+	rpcFailure    = regexp.MustCompile(`^error: RPC failed; (.*)`)
+	httpRefusal   = regexp.MustCompile(`^fatal: (?:repository '.*' not found|Authentication failed for '.*')$`)
+	streamCut     = regexp.MustCompile(`^(?:fatal: (?:early EOF|the remote end hung up unexpectedly|protocol error: bad pack header)|[a-z-]+: unexpected disconnect while reading sideband packet)$`)
 	statusFailure = regexp.MustCompile(`(?:^HTTP |The requested URL returned error: )(\d+)`)
 )
+
+func gitsOwnParts(stderr string) (own []string, fatal string) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		afterServer := false
+		for part := range strings.SplitSeq(line, "\r") {
+			if strings.HasPrefix(part, "remote:") {
+				afterServer = true
+				continue
+			}
+			if own = append(own, part); !afterServer && strings.HasPrefix(part, "fatal: ") {
+				return own, part
+			}
+		}
+	}
+	return own, ""
+}
+
+type gitReport struct {
+	cause       string
+	caused, cut bool
+}
+
+func readGitsReport(stderr string) gitReport {
+	own, fatal := gitsOwnParts(stderr)
+	cut := slices.ContainsFunc(own, streamCut.MatchString)
+	if access := accessReport.FindStringSubmatch(fatal); access != nil {
+		return gitReport{cause: access[1], caused: true, cut: cut}
+	}
+	if httpRefusal.MatchString(fatal) {
+		return gitReport{}
+	}
+	for _, part := range own {
+		if rpc := rpcFailure.FindStringSubmatch(part); rpc != nil {
+			return gitReport{cause: rpc[1], caused: true, cut: cut}
+		}
+	}
+	return gitReport{cut: cut}
+}
 
 var curlNetworkFailures = []string{
 	"Failed to connect to",
@@ -1121,26 +1161,18 @@ var curlNetworkFailures = []string{
 	"Error in the push function",
 }
 
-var streamCuts = []string{
-	"early EOF",
-	"unexpected disconnect while reading sideband packet",
-	"the remote end hung up unexpectedly",
-	"protocol error: bad pack header",
-}
-
 func transientCloneFailure(result Result) bool {
 	if result.TimedOut || result.ExitCode != gitFatalExit {
 		return false
 	}
-	own := gitsOwnReport(result.Stderr)
-	cause := causeLine.FindStringSubmatch(own)
-	if cause == nil {
-		return containsAny(own, streamCuts)
+	report := readGitsReport(result.Stderr)
+	if !report.caused {
+		return report.cut
 	}
-	if status := statusFailure.FindStringSubmatch(cause[1]); status != nil {
+	if status := statusFailure.FindStringSubmatch(report.cause); status != nil {
 		return transientStatus(status[1])
 	}
-	return containsAny(cause[1], curlNetworkFailures)
+	return containsAny(report.cause, curlNetworkFailures)
 }
 
 func transientStatus(status string) bool {
@@ -1158,12 +1190,11 @@ func gitOriginFailure(stderr string) bool {
 	if containsAny(stderr, gitHubRefusals) {
 		return true
 	}
-	own := gitsOwnReport(stderr)
-	cause := causeLine.FindStringSubmatch(own)
-	if cause == nil {
-		return containsAny(own, streamCuts)
+	report := readGitsReport(stderr)
+	if !report.caused {
+		return report.cut
 	}
-	return statusFailure.MatchString(cause[1]) || containsAny(cause[1], curlNetworkFailures)
+	return statusFailure.MatchString(report.cause) || containsAny(report.cause, curlNetworkFailures)
 }
 
 func containsAny(text string, needles []string) bool {

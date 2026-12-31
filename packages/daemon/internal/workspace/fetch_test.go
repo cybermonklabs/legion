@@ -84,6 +84,12 @@ var gitFailures = func() []gitFailure {
 		{"a server's cut stream after git's report of its error", fatal("fatal: remote error: Negotiation failed.\nfatal: early EOF\n"), false, false},
 		{"a server's 503 after a carriage return, then git's 403", fatal("remote: Permission denied.\r" + access + "The requested URL returned error: 503\n" + access +
 			"The requested URL returned error: 403\n"), false, true},
+		{"a server's stream cut in git's report of its error", fatal("fatal: remote error: Negotiation failed: early EOF\n"), false, false},
+		{"a server's stream cut in a ref list git cannot read", fatal("fatal: invalid ls-refs response: malformed response: early EOF\n"), false, false},
+		{"a 404 body with curl's words after a carriage return", fatal("remote: Not found.\rerror: RPC failed; curl 56 Recv failure: Connection reset by peer\n" +
+			"fatal: repository 'https://github.com/acme/widgets/' not found\n"), false, false},
+		{"a connection reset after the server's progress", fatal("remote: Counting objects: 10%        \rerror: RPC failed; curl 56 Recv failure: Connection reset by peer\n" +
+			"fatal: expected 'packfile'\n"), true, true},
 		{"a clone that timed out", Result{ExitCode: -1, TimedOut: true}, false, true},
 	}
 }()
@@ -110,13 +116,15 @@ func TestAFailureOutsideTheVolumeIsReadFromGitsOutput(t *testing.T) {
 	}
 }
 
-func TestAServersWordsAfterGitsReportAreNoTransportFailure(t *testing.T) {
+func TestAServersWordsAreNoTransportFailure(t *testing.T) {
 	t.Parallel()
 	access := "fatal: unable to access 'https://github.com/acme/widgets/': "
 	for _, tc := range []struct{ name, said string }{
-		{"a refused connection", access + "Failed to connect to github.com port 443 after 1 ms: Couldn't connect to server"},
-		{"a cut stream", "fatal: early EOF"},
-		{"a 503", access + "The requested URL returned error: 503"},
+		{"a refused connection after the server's error", "Negotiation failed.\n" + access + "Failed to connect to github.com port 443 after 1 ms: Couldn't connect to server"},
+		{"a cut stream after the server's error", "Negotiation failed.\nfatal: early EOF"},
+		{"a 403 after the server's error", "Negotiation failed.\n" + access + "The requested URL returned error: 403"},
+		{"a cut stream in the server's error", "Negotiation failed: early EOF"},
+		{"a status in the server's error", "Negotiation failed: The requested URL returned error: 503"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -127,17 +135,17 @@ func TestAServersWordsAfterGitsReportAreNoTransportFailure(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
-				_, _ = io.WriteString(w, packetLine("ERR Negotiation failed.\n"+tc.said)+"0000")
+				_, _ = io.WriteString(w, packetLine("ERR "+tc.said)+"0000")
 			}))
 			t.Cleanup(server.Close)
-			env := merge(os.Environ(), []string{"no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull})
+			env := merge(os.Environ(), []string{"no_proxy=127.0.0.1", "NO_PROXY=127.0.0.1", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "LC_ALL=C"})
 			result, err := NewRunnerIn(procgroup.NoReaper, env, testTimeout, testTools(t)).Run(t.Context(), Command{Argv: []string{"git", "ls-remote", server.URL + "/acme/widgets"},
 				Dir: t.TempDir(), Timeout: time.Minute, Env: []string{"GIT_ALLOW_PROTOCOL=http"}})
-			if err != nil || result.ExitCode != gitFatalExit || !strings.Contains(result.Stderr, "fatal: remote error: Negotiation failed.\n"+tc.said+"\n") {
-				t.Fatalf("Run = exit %d, stderr %q, %v; want git's remote error with the server's line after it", result.ExitCode, result.Stderr, err)
+			if err != nil || result.ExitCode != gitFatalExit || !strings.Contains(result.Stderr, "fatal: remote error: "+tc.said+"\n") {
+				t.Fatalf("Run = exit %d, stderr %q, %v; want git's remote error with the server's words", result.ExitCode, result.Stderr, err)
 			}
 			if transientCloneFailure(result) || outsideVolumeFailure(result) || reviewTransportFailure(result) {
-				t.Fatalf("a server's line %q after git's report reads as a transport failure: transient %t, outside the volume %t, review %t",
+				t.Fatalf("the server's words %q read as a transport failure: transient %t, outside the volume %t, review %t",
 					tc.said, transientCloneFailure(result), outsideVolumeFailure(result), reviewTransportFailure(result))
 			}
 		})
