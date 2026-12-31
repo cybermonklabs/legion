@@ -250,6 +250,27 @@ export function unsaved(line: Line): boolean {
   return !sameWords(line, asSaved(line)) || changes(line);
 }
 
+export function isAtRest(line: Line): boolean {
+  return (
+    line.stored !== undefined &&
+    line.failed === undefined &&
+    line.edit === undefined &&
+    !unsaved(line)
+  );
+}
+
+export function withoutRested(lines: readonly Line[]): readonly Line[] {
+  const rows = new Map<string, string>();
+  for (const line of lines) {
+    if (line.stored !== undefined && isAtRest(line)) rows.set(line.key, storedRowId(line.stored));
+  }
+  if (rows.size === 0) return lines;
+  const standing = (place: string | null) => (place === null ? null : (rows.get(place) ?? place));
+  return lines
+    .filter((line) => !rows.has(line.key))
+    .map((line) => ({ ...line, after: standing(line.after), parent: standing(line.parent) }));
+}
+
 export function saysNeedsFailsWhen(line: Line): boolean {
   return line.tried === true && needsFailsWhen(line);
 }
@@ -505,7 +526,8 @@ export function linesOfKept(raw: string | null): readonly Line[] {
   if (raw === null) return [];
   try {
     const held: unknown = JSON.parse(raw);
-    return Array.isArray(held) ? (held as Line[]).filter((line) => isLineKey(line.key)) : [];
+    if (!Array.isArray(held)) return [];
+    return withoutRested((held as Line[]).filter((line) => isLineKey(line.key)));
   } catch {
     return [];
   }

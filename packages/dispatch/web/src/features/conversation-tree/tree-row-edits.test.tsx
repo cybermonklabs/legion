@@ -22,8 +22,8 @@ import {
   sampleNodes,
   treeNode,
 } from "./tree-fixtures";
-import { forgetTreeLineStores, resetTreeLineStores } from "./tree-line-store";
-import { keepLines, readLines } from "./tree-lines";
+import { forgetTreeLineStores, resetTreeLineStores, treeLineStore } from "./tree-line-store";
+import { keepLines, readLines, rowLineKey, type StoredNode } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -1052,4 +1052,47 @@ for (const { kind, row: id } of EDITS) {
         expect(noteOf(tree.row(id))).toBe("");
       }));
   }
+}
+
+for (const { kind, row: id } of EDITS) {
+  test(`a saved ${kind} opened in one tab is not seen by a second tab until a letter is typed, and the second tab never takes away a letter it has not read`, () => {
+    const node = nodesWithMyQuestion().find((each) => rowOf(each) === id);
+    if (node === undefined) throw new Error(`the fixture holds no ${id}`);
+    const [type, held] = id.split("/") as [StoredNode["kind"], string];
+    const line = {
+      after: null,
+      key: rowLineKey(id),
+      kind,
+      parent: null,
+      savedText: node.text,
+      stored: { id: held, kind: type },
+      text: node.text,
+    };
+    const entry = keptLinesEntry(READER.id, KEY);
+    const heard = () => window.dispatchEvent(new StorageEvent("storage", { key: entry }));
+    const first = treeLineStore(READER.id, KEY);
+    forgetTreeLineStores();
+    const second = treeLineStore(READER.id, KEY);
+    const textIn = (store: typeof first) => store.snapshot().lines.map((each) => each.text);
+
+    first.open(line);
+    heard();
+    expect(textIn(first)).toEqual([node.text]);
+    expect(textIn(second), "a row with nothing unsaved reached the second tab").toEqual([]);
+
+    first.type(line.key, "N");
+    heard();
+    expect(textIn(second)).toEqual(["N"]);
+
+    first.type(line.key, node.text);
+    heard();
+    expect(textIn(first), "the first tab lost its open row").toEqual([node.text]);
+    expect(textIn(second)).toEqual([]);
+
+    first.type(line.key, "Ne");
+    second.drop([line.key]);
+    heard();
+    expect(textIn(first), "the second tab took the letters away").toEqual(["Ne"]);
+    expect(textIn(second)).toEqual(["Ne"]);
+  });
 }

@@ -817,6 +817,46 @@ for (const what of ["post", "question"] as const) {
   });
 }
 
+for (const what of ["post", "question", "requirement", "check"] as const) {
+  // SLOW(>=2s): a seeded issue, two pages, two edits typed letter by letter and their reads.
+  test(`tree-edit-two-tabs: every letter typed into a saved ${what} stays and is stored while a second tab shows the same tree`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(DESK);
+    const seeded = await seedTree();
+    const id = await (async () => {
+      if (what === "requirement") return rowIdOf(seeded.second.address);
+      if (what === "check") return rowIdOf(seeded.only.address);
+      if (what === "post") {
+        return `comment/${(await createComment(seeded.key, { body: "The mirror reads last." })).id}`;
+      }
+      return `ask/${(await createAsk(seeded.key, { question: "Who reads the log first?" })).id}`;
+    })();
+    const path = `/issues/${seeded.key}/conversation?conversation=tree`;
+    await page.goto(path);
+    const other = await page.context().newPage();
+    await other.setViewportSize(DESK);
+    await other.goto(path);
+    await expect(rowOf(other, id)).toBeVisible();
+    await page.bringToFront();
+    const editor = page.locator(`[data-tree-editor="${id}"]`);
+    for (const words of ["The first words of one person.", "Other words, typed over them."]) {
+      await rowOf(page, id).locator("[data-tree-words]").click();
+      await page.keyboard.press("e");
+      await expect(editor).toBeFocused();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(words, { delay: 14 });
+      await expect(editor).toHaveValue(words);
+      await page.keyboard.press("Escape");
+      await expect
+        .poll(() => storedText(seeded.key, id), "the server holds each letter")
+        .toBe(words);
+      await expect(rowOf(page, id).locator("[data-tree-words]")).toHaveText(words);
+      await expect(rowOf(other, id).locator("[data-tree-words]")).toHaveText(words);
+    }
+  });
+}
+
 // SLOW(>=2s): a seeded issue, a held save, two saves of one row, typing at 100 ms a key, and their reads.
 test("tree-edit-again-alone: one person leaves a proposal, opens it again while its save is not answered, changes it again and goes on to the next row; both rows store the person's words and nothing is refused", async ({
   page,
