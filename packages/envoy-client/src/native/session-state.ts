@@ -106,7 +106,7 @@ export type SessionEvent =
   | {
       readonly kind: "heartbeat";
       readonly fence: HeartbeatFence;
-      readonly mail?: HeartbeatMail;
+      readonly mail?: HeartbeatMail | undefined;
     }
   | { readonly kind: "close" | "end"; readonly withinMs: number };
 
@@ -166,7 +166,7 @@ export interface Session {
   readonly version: number;
   readonly follows: Follows;
   readonly mailbox: Mailbox;
-  readonly awaitsHandled?: true;
+  readonly awaitsHandled?: true | undefined;
   readonly row: Row<Queued>;
   readonly refusals: Refusals;
   readonly calls: number;
@@ -187,17 +187,17 @@ export interface Session {
     readonly dropped: number;
     readonly reads: Readonly<Partial<Record<ReadReason, number>>>;
   };
-  readonly movedAt?: number;
-  readonly hostPause?: number;
+  readonly movedAt?: number | undefined;
+  readonly hostPause?: number | undefined;
   /** @internal When the host last put off each message. One whose five seconds are over leaves with the next put-off. */
   readonly putAside: ReadonlyMap<string, number>;
-  readonly gapDemand?: number;
-  readonly unknownSince?: number;
-  readonly offSince?: number;
-  readonly whole?: { readonly until?: number };
-  readonly saving?: { readonly id: number; readonly until?: number };
+  readonly gapDemand?: number | undefined;
+  readonly unknownSince?: number | undefined;
+  readonly offSince?: number | undefined;
+  readonly whole?: { readonly until?: number } | undefined;
+  readonly saving?: { readonly id: number; readonly until?: number } | undefined;
   readonly changeSince: ReadonlyMap<string, number>;
-  readonly mailHeldSince?: number;
+  readonly mailHeldSince?: number | undefined;
   readonly watched: SessionWatch;
   readonly quietBeats: number;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
@@ -222,7 +222,7 @@ export interface Session {
     readonly sent: boolean;
     readonly answered: boolean;
     readonly presence: boolean;
-    readonly listId?: string;
+    readonly listId?: string | undefined;
   };
   readonly ready: boolean;
 }

@@ -353,7 +353,7 @@ describe("one owner of a session's transport", () => {
       answer = reply;
     });
     await desk.start();
-    desk.library.order(Uint8Array.of(1), (given) => {
+    await desk.library.order(Uint8Array.of(1), (given) => {
       answers.push(`${desk.connections.length}: ${given[0]}`);
       return true;
     });
