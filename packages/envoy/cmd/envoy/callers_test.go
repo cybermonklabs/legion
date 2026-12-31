@@ -46,9 +46,10 @@ var (
 	placeholder     = regexp.MustCompile(`^<[A-Za-z][\w.-]*>`)
 	yamlRun         = regexp.MustCompile(`^([ \t]*(?:-[ \t]+)?)run:[ \t]+(.*)$`)
 	yamlBlock       = regexp.MustCompile(`^\|[1-9+-]{0,2}(?:[ \t]+#.*)?$`)
-	commandKey      = regexp.MustCompile(`(?:^|[,{])[ \t]*(?:-[ \t]+)?["']?(command|entrypoint)["']?[ \t]*:[ \t]*(\[?[ \t]*)(["']?)$`)
+	commandKey      = regexp.MustCompile(`(?m)(?:^|[,{])[ \t]*(?:-[ \t]+)?["']?(command|entrypoint)["']?[ \t]*:[ \t]*(\[[ \t\r\n]*|)(["']?)\z`)
 	siblingKey      = regexp.MustCompile(`^[ \t]*["']?([A-Za-z_][\w-]*)["']?[ \t]*:[ \t]*`)
 	blockValue      = regexp.MustCompile(`^([ \t]*)-[ \t]+(.*?)[ \t]*\r?$`)
+	literalEscapes  = strings.NewReplacer(`\\`, `\\`, `\n`, "\n ", `\t`, "\t ", `\"`, `"`)
 )
 
 const shellEnd = "`|;&)]}<>"
@@ -212,10 +213,8 @@ func (c formCheck) problem(words []word, strict bool) verdict {
 			continue
 		}
 		if w.opaque {
-			if cmd != c.root && cmd.Parent() == c.root {
-				if row, ok := c.row(cmd.Name()); ok {
-					return oldForm(row)
-				}
+			if row, ok := c.row(cmd.Name()); ok && cmd.Parent() == c.root {
+				return oldForm(row)
 			}
 			return verdict{}
 		}
@@ -532,6 +531,7 @@ type extraction struct {
 	end        int
 	flagStrict bool
 	rowsOnly   bool
+	strictEnd  int
 }
 
 func blockWords(text string, at, indent int) ([]word, int) {
@@ -556,26 +556,24 @@ func (f fileText) pairArguments(at, indent int, key string) extraction {
 		want = "command"
 	}
 	readValue := func(value string, offset int) extraction {
-		switch {
-		case strings.HasPrefix(value, "["):
+		if strings.HasPrefix(value, "[") {
 			return extraction{words: listWords(value, 0, f.yaml), end: offset, flagStrict: true}
-		case strings.TrimSpace(strings.SplitN(value, "\n", 2)[0]) == "":
-			first := strings.IndexByte(value, '\n')
-			if first >= 0 && f.yaml {
-				words, stop := blockWords(f.text, offset+first+1, indent)
-				return extraction{words: words, end: stop, flagStrict: true}
-			}
-		default:
-			line, _, _ := strings.Cut(value, "\n")
-			if isQuote(line[0]) {
-				if j := closeQuote(line, 0); j > 0 {
-					line = line[1:j]
-				}
-			}
-			words, stop := shellWords(line, 0)
-			return extraction{words: words, end: offset + stop, flagStrict: true}
 		}
-		return extraction{}
+		line, rest, multiline := strings.Cut(value, "\n")
+		if strings.TrimSpace(line) == "" {
+			if !f.yaml || !multiline {
+				return extraction{}
+			}
+			words, stop := blockWords(f.text, offset+len(value)-len(rest), indent)
+			return extraction{words: words, end: stop, flagStrict: true}
+		}
+		if isQuote(line[0]) {
+			if j := closeQuote(line, 0); j > 0 {
+				line = line[1:j]
+			}
+		}
+		words, stop := shellWords(line, 0)
+		return extraction{words: words, end: offset + stop, flagStrict: true}
 	}
 	if f.yaml {
 		i := 0
@@ -619,11 +617,11 @@ func (f fileText) pairArguments(at, indent int, key string) extraction {
 	return extraction{}
 }
 
-func (f fileText) keyedArguments(prefix string, e int) extraction {
-	start := max(0, len(prefix)-400)
-	window := prefix[start:]
+func (f fileText) keyedArguments(s, e int) extraction {
+	start := max(0, s-400)
+	window := f.text[start:s]
 	m := commandKey.FindStringSubmatchIndex(window)
-	if m == nil || (start > 0 && m[0] == 0 && !strings.ContainsRune(",{", rune(window[0]))) {
+	if m == nil || (start > 0 && m[0] == 0 && f.text[start-1] != '\n' && !strings.ContainsRune(",{", rune(window[0]))) {
 		return extraction{}
 	}
 	key := window[m[2]:m[3]]
@@ -633,7 +631,7 @@ func (f fileText) keyedArguments(prefix string, e int) extraction {
 		return extraction{}
 	}
 	if strings.HasPrefix(window[m[4]:m[5]], "[") {
-		tail, ok = strings.CutPrefix(strings.TrimLeft(tail, " \t"), "]")
+		tail, ok = strings.CutPrefix(strings.TrimLeft(tail, " \t\r\n"), "]")
 		if !ok {
 			return extraction{}
 		}
@@ -641,11 +639,16 @@ func (f fileText) keyedArguments(prefix string, e int) extraction {
 	if suffix := strings.TrimLeft(tail, " \t"); suffix != "" && !strings.ContainsRune(",\r\n#", rune(suffix[0])) {
 		return extraction{}
 	}
-	indent := start + m[2]
-	if indent > 0 && isQuote(prefix[indent-1]) {
-		indent--
+	keyStart := start + beforeKeyQuote(window, m[2])
+	_, lineStart, _ := f.line(keyStart)
+	return f.pairArguments(len(f.text)-len(tail), keyStart-lineStart, key)
+}
+
+func beforeKeyQuote(text string, start int) int {
+	if start > 0 && isQuote(text[start-1]) {
+		return start - 1
 	}
-	return f.pairArguments(len(f.text)-len(tail), indent, key)
+	return start
 }
 
 func atCommandPosition(prefix string) bool {
@@ -655,7 +658,7 @@ func atCommandPosition(prefix string) bool {
 	return commandPosition.MatchString(prefix)
 }
 
-func (f fileText) extract(s, e int) extraction {
+func (f fileText) extract(s, e, strictEnd int) extraction {
 	text := f.text
 	number, start, end := f.line(s)
 	prefix, lineText := text[start:s], text[start:end]
@@ -668,7 +671,7 @@ func (f fileText) extract(s, e int) extraction {
 	}
 	space := next == ' ' || next == '\t'
 	fenced := f.fenced[number]
-	sh := f.shell || f.shellLines[number]
+	sh := f.shell || f.shellLines[number] || e < strictEnd
 	inSpan := f.markdown && !fenced && strings.Count(prefix, "`")%2 == 1
 	before := prefix
 	if inSpan {
@@ -680,11 +683,15 @@ func (f fileText) extract(s, e int) extraction {
 		strict = strict || shellCommand.MatchString(text[max(0, open-200):open]) || (quote == '`' && open > start && text[open-1] == '$')
 		if j >= 0 && j <= end {
 			content := text[e:j]
-			if quote == '"' {
-				content = strings.ReplaceAll(content, `\"`, `"`)
+			usesShell := shellTrue.MatchString(text[j+1 : min(len(text), j+200)])
+			if quote == '"' || usesShell || (quote == '`' && open > start && text[open-1] == '$') {
+				content = literalEscapes.Replace(content)
 			}
 			words, stop := shellWords(content, 0)
-			return extraction{words: words, strict: strict || shellTrue.MatchString(text[j+1:min(len(text), j+200)]), end: e + stop, flagStrict: true}
+			if strict || usesShell {
+				return extraction{words: words, strict: true, end: e + stop, flagStrict: true, strictEnd: j}
+			}
+			return extraction{words: words, end: e + stop, flagStrict: true}
 		}
 		words, stop := shellWords(text[:end], e)
 		return extraction{words: words, strict: strict && sh && atCommandPosition(text[start:open]), end: stop, flagStrict: true}
@@ -708,11 +715,12 @@ func (f fileText) extract(s, e int) extraction {
 		if k < end && (isQuote(text[k]) || argumentStart.MatchString(text[k:k+1])) {
 			prefix := text[start:open]
 			command := atCommandPosition(prefix)
-			if text[s-1] == '/' && !command {
+			rowsOnly := !command && flagBefore.MatchString(prefix[max(0, len(prefix)-400):])
+			if text[s-1] == '/' && !command && !rowsOnly {
 				return extraction{}
 			}
 			words, stop := shellWords(text, k)
-			return extraction{words: words, strict: sh && command, end: stop, flagStrict: true, rowsOnly: !command && flagBefore.MatchString(prefix[max(0, len(prefix)-400):])}
+			return extraction{words: words, strict: sh && command, end: stop, flagStrict: true, rowsOnly: rowsOnly}
 		}
 		return extraction{}
 	}
@@ -720,10 +728,10 @@ func (f fileText) extract(s, e int) extraction {
 		words, stop := blockWords(text, end+1, len(m[1]))
 		if len(words) == 0 && f.yaml && number > 1 {
 			parent := strings.TrimRight(text[f.lineStart[number-2]:start-1], " \t\r")
-			if key := siblingKey.FindStringSubmatch(parent); key != nil && key[0] == parent && key[1] == "command" {
-				indent := len(parent) - len(strings.TrimLeft(parent, " \t"))
+			if key := commandKey.FindStringSubmatchIndex(parent); key != nil && parent[key[2]:key[3]] == "command" && key[4] == key[5] && key[6] == key[7] {
+				indent := beforeKeyQuote(parent, key[2])
 				if indent <= len(m[1]) {
-					return f.pairArguments(end, indent, key[1])
+					return f.pairArguments(end, indent, "command")
 				}
 			}
 		}
@@ -731,15 +739,35 @@ func (f fileText) extract(s, e int) extraction {
 	}
 	if prev == '/' {
 		token := strings.LastIndexAny(prefix, " \t\"'=(`[,") + 1
+		if isQuote(next) {
+			if open := strings.LastIndexByte(prefix, next); open >= 0 && prefix[open+1] == '/' {
+				token = open + 1
+			}
+		}
 		dir, lead := prefix[token:len(prefix)-1], prefix[:token]
+		if x := f.keyedArguments(start+token, e); len(x.words) > 0 {
+			return x
+		}
+		pathArgs := func(k int, bazel, rowsOnly bool) extraction {
+			if bazel {
+				rest := strings.TrimLeft(text[k:end], " \t")
+				if len(rest) > 2 && strings.HasPrefix(rest, "--") && strings.ContainsRune(" \t", rune(rest[2])) {
+					k = end - len(rest) + 2
+				}
+			}
+			words, stop := shellWords(text[:end], k)
+			return extraction{words: words, strict: sh || fenced || inSpan, end: stop, flagStrict: true, rowsOnly: rowsOnly}
+		}
 		if token > 0 && isQuote(prefix[token-1]) {
 			q := prefix[token-1]
-			position := atCommandPosition(lead[:len(lead)-1])
-			if position || binDirectory.MatchString(dir) || strings.HasPrefix(prefix[token:], "/") {
+			head := lead[:len(lead)-1]
+			position := atCommandPosition(head)
+			window := head[max(0, len(head)-400):]
+			if runner := runPath.FindStringSubmatch(window); next == q && runner != nil {
+				return pathArgs(e+1, runner[1] == "bazel", false)
+			}
+			if position || binDirectory.MatchString(dir) || strings.HasPrefix(prefix[token:], "/") || flagBefore.MatchString(window) {
 				if next == q {
-					if x := f.keyedArguments(lead, e); len(x.words) > 0 {
-						return x
-					}
 					return quoted(start + token - 1)
 				}
 				if space {
@@ -748,28 +776,24 @@ func (f fileText) extract(s, e int) extraction {
 			}
 			return extraction{}
 		}
-		runner := runPath.FindStringSubmatch(lead[max(0, len(lead)-400):])
-		if !space || !(atCommandPosition(lead) || strings.HasSuffix(lead, "`") || runner != nil) {
+		window := lead[max(0, len(lead)-400):]
+		runner := runPath.FindStringSubmatch(window)
+		position := atCommandPosition(lead) || strings.HasSuffix(lead, "`") || runner != nil
+		rowsOnly := !position && flagBefore.MatchString(window)
+		if !space || (!position && !rowsOnly) {
 			return extraction{}
 		}
-		k := e
-		if runner != nil && runner[1] == "bazel" {
-			rest := strings.TrimLeft(text[e:end], " \t")
-			if len(rest) > 2 && strings.HasPrefix(rest, "--") && strings.ContainsRune(" \t", rune(rest[2])) {
-				k = end - len(rest) + 2
-			}
-		}
-		words, stop := shellWords(text[:end], k)
-		return extraction{words: words, strict: sh || fenced || inSpan, end: stop, flagStrict: true}
+		return pathArgs(e, runner != nil && runner[1] == "bazel", rowsOnly)
 	}
-	if x := f.keyedArguments(prefix, e); len(x.words) > 0 {
+	if x := f.keyedArguments(s, e); len(x.words) > 0 {
 		return x
 	}
 	switch {
 	case prev == '"' && s >= 2 && text[s-2] == '\\' && strings.HasPrefix(text[e:end], `\"`):
 		rest := strings.TrimLeft(text[e+2:end], " \t")
 		if strings.HasPrefix(rest, ",") {
-			return extraction{words: listWords(strings.ReplaceAll(rest, `\"`, `"`), 0, false), end: e + 2, flagStrict: true}
+			decodedPrefix := strings.ReplaceAll(prefix, `\"`, `"`)
+			return extraction{words: listWords(strings.ReplaceAll(rest, `\"`, `"`), 0, false), end: e + 2, flagStrict: true, rowsOnly: listItemFlag(decodedPrefix, len(decodedPrefix))}
 		}
 	case isQuote(prev) && next == prev:
 		return quoted(s - 1)
@@ -788,7 +812,10 @@ func (f fileText) extract(s, e int) extraction {
 			if b := strings.IndexByte(rest, ']'); b >= 0 {
 				rest = rest[:b]
 			}
-			return extraction{words: itemWords(strings.Split(rest, ",")[1:]), end: e + len(rest), flagStrict: true}
+			prior := strings.TrimSpace(strings.TrimSuffix(before, ","))
+			previous := strings.Trim(strings.TrimSpace(prior[strings.LastIndexAny(prior, "[,")+1:]), `"'`)
+			rowsOnly := len(previous) > 1 && previous[0] == '-'
+			return extraction{words: itemWords(strings.Split(rest, ",")[1:]), end: e + len(rest), flagStrict: true, rowsOnly: rowsOnly}
 		}
 	}
 	if !space && next != '\\' && next != '\r' && next != '\n' {
@@ -812,7 +839,7 @@ func (f fileText) extract(s, e int) extraction {
 	}
 	tail = continuedLine.ReplaceAllString(tail, "  ")
 	words, stop := shellWords(tail, 0)
-	command := atCommandPosition(before)
+	command := atCommandPosition(before) || (e < strictEnd && strings.HasSuffix(before, `\n`))
 	strict := command && (sh || fenced || inSpan) && !wrapped
 	rowsOnly := !command && flagBefore.MatchString(before[max(0, len(before)-400):])
 	if wrapped {
@@ -834,7 +861,7 @@ func (f fileText) boundUses() []boundUse {
 		if !atCommandPosition(strings.TrimSuffix(text[start:s], `"`)) {
 			return
 		}
-		if x := f.extract(s, e); len(x.words) > 0 {
+		if x := f.extract(s, e, 0); len(x.words) > 0 {
 			uses = append(uses, boundUse{s, e, x})
 		}
 	}
@@ -945,6 +972,10 @@ func isRetiredScript(text string, s, e int) bool {
 func commandText(head string, words []word) string {
 	parts := []string{head}
 	for _, w := range words {
+		if w.quoted && (w.text == "" || strings.ContainsAny(w.text, " \t\r\n"+shellEnd)) {
+			parts = append(parts, fmt.Sprintf("%q", w.text))
+			continue
+		}
 		parts = append(parts, w.text)
 	}
 	return strings.Join(parts, " ")
@@ -967,7 +998,7 @@ func (c formCheck) text(path string, content []byte) textScan {
 		number, start, _ := f.line(s)
 		scan.forms = append(scan.forms, textForm{path, number, s - start, commandText(head, x.words), v.problem, v.replacements})
 	}
-	consumed := 0
+	consumed, strictEnd := 0, 0
 	for at := 0; ; {
 		k := strings.Index(text[at:], "envoy")
 		if k < 0 {
@@ -980,7 +1011,8 @@ func (c formCheck) text(path string, content []byte) textScan {
 			isRetiredScript(text, e-len(retiredScript), e) {
 			continue
 		}
-		x := f.extract(s, e)
+		x := f.extract(s, e, strictEnd)
+		strictEnd = max(strictEnd, x.strictEnd)
 		if len(x.words) == 0 {
 			continue
 		}
@@ -1007,7 +1039,7 @@ func (c formCheck) text(path string, content []byte) textScan {
 				if !isRetiredScript(text, s, e) {
 					continue
 				}
-				words := f.extract(e-len("envoy"), e).words
+				words := f.extract(e-len("envoy"), e, 0).words
 				invocation := commandText("envoy", words)
 				problem = retired + " is retired: use " + invocation + " from PATH"
 				if v := c.problem(words, true); v.problem != "" {
@@ -1229,6 +1261,7 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"the retired executable", "packages/example/README.md", "Send it with `bun bin/envoy-send.ts SESSION hello`.\n", 1, "envoy-send is retired: "},
 		{"the retired bash envoy", "scripts/example.sh", "#!/bin/sh\n~/.dotfiles/scripts/envoy session list\n", 2, "scripts/envoy is retired: "},
 		{"retired bash envoy with a retired subcommand", "docs/a.md", "Run `~/.dotfiles/scripts/envoy ps`.\n", 1, "scripts/envoy is retired: envoy ps "},
+		{"retired bash envoy keeps a quoted argument", "scripts/a.sh", `./scripts/envoy topic publish t --message "hello world"`, 1, `scripts/envoy is retired: use envoy topic publish t --message "hello world"`},
 		{"a shell variable that holds envoy", "scripts/example.sh", "#!/bin/sh\nenvoy_bin=envoy\n\"$envoy_bin\" ps --json\n", 3, "envoy ps "},
 		{"a shell variable named envoy", "scripts/example.sh", "#!/bin/bash\nreadonly envoy=\"${ENVOY_BIN:-envoy}\"\nif ${envoy} notify ops ready; then :; fi\n", 3, "envoy notify "},
 		{"a default of envoy", "scripts/example.sh", "#!/bin/sh\n\"${ENVOY_BIN:-envoy}\" send --message-file - \"$to\"\n", 2, "envoy send "},
@@ -1242,6 +1275,8 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"role with a placeholder", "docs/a.md", "Run `envoy role <role>`.\n", 1, "envoy role "},
 		{"second command in a span", "docs/a.md", "Run `envoy session list; envoy ps`.\n", 1, "envoy ps "},
 		{"second command in a Python shell string", "scripts/a.py", `subprocess.run("envoy session list --json && envoy ps --json", shell=True)`, 1, "envoy ps "},
+		{"second command after an escaped newline", "scripts/a.py", `subprocess.run("envoy session list\nenvoy ps", shell=True)`, 1, "envoy ps "},
+		{"unknown second command in a shell string", "scripts/a.py", `subprocess.run("envoy session list; envoy whoami", shell=True)`, 1, "envoy has no command whoami"},
 		{"second command in a Bun shell string", "src/a.ts", "await $`envoy session list --json; envoy ps --json`\n", 1, "envoy ps "},
 		{"second command in a sh -c string", "cmd/a/main.go", `exec.Command("sh", "-c", "envoy session list --json | envoy notify t hi")`, 1, "envoy notify "},
 		{"home path in a span", "docs/a.md", "Run `~/.local/bin/envoy ps --json`.\n", 1, "envoy ps "},
@@ -1249,11 +1284,13 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"go run package path", "docs/a.md", "Run `go run ./cmd/envoy ps --json` in packages/envoy.\n", 1, "envoy ps "},
 		{"bazel run target", "docs/a.md", "Run `bazel run //packages/envoy/cmd/envoy -- ps --json`.\n", 1, "envoy ps "},
 		{"go run with flags before the package", "scripts/a.sh", "go run -tags testhooks ./packages/envoy/cmd/envoy ps --json\n", 1, "envoy ps "},
+		{"go run with a quoted package path", "scripts/a.sh", "go run -trimpath './cmd/envoy' ps\n", 1, "envoy ps "},
 		{"bazel run with flags before the target", "docs/a.md", "Run `bazel run --config=ci //packages/envoy/cmd/envoy -- ps --json`.\n", 1, "envoy ps "},
 		{"bazel-bin path", "scripts/a.sh", "#!/bin/sh\nbazel-bin/packages/envoy/cmd/envoy/envoy_/envoy ps\n", 2, "envoy ps "},
 		{"Dockerfile shell path", "deploy/Dockerfile", "RUN /usr/local/bin/envoy config-check /etc/envoy/config.json\n", 1, "envoy config-check "},
 		{"Dockerfile argv path", "deploy/Dockerfile", `ENTRYPOINT ["/usr/local/bin/envoy", "ps", "--json"]`, 1, "envoy ps "},
 		{"Go argv path", "cmd/a/main.go", `out, err := exec.Command("/usr/local/bin/envoy", "ps", "--json").Output()`, 1, "envoy ps "},
+		{"quoted argv path containing a space", "cmd/a/main.go", `exec.Command("/opt/My Tools/envoy", "ps")`, 1, "envoy ps "},
 		{"TypeScript argv path", "src/a.ts", `spawn("/usr/local/bin/envoy", ["ps", "--json"])`, 1, "envoy ps "},
 		{"Python argv path", "scripts/a.py", `subprocess.run(["/usr/local/bin/envoy", "ps", "--json"])`, 1, "envoy ps "},
 		{"path in a quoted shell string", "scripts/a.py", `subprocess.run("/opt/tools/envoy ps", shell=True)`, 1, "envoy ps "},
@@ -1263,6 +1300,7 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"argv after kubectl separator", "cmd/a/main.go", `cmd := exec.Command("kubectl", "exec", "-n", ns, pod, "--", "envoy", "ps", "--json")`, 1, "envoy ps "},
 		{"shell after sudo -E", "scripts/a.sh", "#!/bin/sh\nsudo -E envoy notify ops \"deploy done\"\n", 2, "envoy notify "},
 		{"shell after kubectl separator", "scripts/a.sh", "#!/bin/sh\nkubectl exec -n envoy listener-0 -- envoy ps --json\n", 2, "envoy ps "},
+		{"path after kubectl separator", "scripts/a.sh", "kubectl exec pod -- ./tools/envoy ps\n", 1, "envoy ps "},
 		{"shell after xargs -0", "scripts/a.sh", "#!/bin/sh\nprintf '%s\\0' \"$@\" | xargs -0 envoy send ops\n", 2, "envoy send "},
 		{"command after an environment assignment", "scripts/a.sh", "#!/bin/sh\nENVOY_URL=http://127.0.0.1:9020 envoy whoami\n", 2, "envoy has no command whoami"},
 		{"command after timeout flags and duration", "scripts/a.sh", "#!/bin/sh\ntimeout --signal=KILL 5s envoy whoami\n", 2, "envoy has no command whoami"},
@@ -1280,6 +1318,9 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"Kubernetes flow command and args", "deploy/a.yaml", "command: [\"envoy\"]\nargs: [\"ps\", \"--json\"]\n", 1, "envoy ps "},
 		{"unquoted flow command and args", "deploy/a.yaml", "command: [envoy]\nargs: [ps, --json]\n", 1, "envoy ps "},
 		{"Kubernetes block command and args", "deploy/a.yaml", "command:\n  - envoy\nargs:\n  - ps\n  - --json\n", 2, "envoy ps "},
+		{"Kubernetes compact block command and args", "deploy/a.yaml", "containers:\n  - command:\n      - envoy\n    args:\n      - ps\n", 3, "envoy ps "},
+		{"multiline JSON command and args", "deploy/a.json", "{\"command\": [\n  \"envoy\"\n], \"args\": [\"ps\"]}", 2, "envoy ps "},
+		{"unquoted YAML command path and args", "deploy/a.yaml", "command: [/usr/local/bin/envoy]\nargs: [ps]\n", 1, "envoy ps "},
 		{"Compose entrypoint and command", "deploy/a.yaml", "services:\n  x:\n    entrypoint: envoy\n    command: ps --json\n", 3, "envoy ps "},
 		{"TypeScript command and args", "src/a.ts", `await host.exec({ command: "envoy", args: ["ps", "--json"] })`, 1, "envoy ps "},
 		{"unknown Makefile command", "Makefile", "who:\n\tenvoy whoami\n", 2, "envoy has no command whoami"},
@@ -1368,6 +1409,9 @@ func TestTheFormCheckPassesCurrentForms(t *testing.T) {
 		{"src/a.ts", `const components = ["envoy", "dispatch", "slack"];`},
 		{"cmd/a/main.go", `exec.Command("kubectl", "--namespace", "envoy", "get", "--output=json")`},
 		{"scripts/a.sh", "kubectl --namespace envoy get --output=json\n"},
+		{"scripts/a.sh", "other-program --workdir ./tools/envoy inspect --json\n"},
+		{"deploy/a.yaml", "values: [-i, envoy, get, --output=json]\n"},
+		{"src/a.ts", `const data = "[\"-i\", \"envoy\", \"get\", \"--output=json\"]"`},
 		{"scripts/a.py", `subprocess.run([shutil.which("envoy"), "unknown", "--flag"])`},
 		{"scripts/example.py", "ENVOY = \"envoy\"\nsubprocess.run([ENVOY, \"session\", \"list\", \"--json\"])\n"},
 	} {
