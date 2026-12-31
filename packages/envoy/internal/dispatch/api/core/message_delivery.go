@@ -98,6 +98,21 @@ func AttemptsAsCommitted(deliveries []model.MessageDelivery) []model.MessageDeli
 	}}
 }
 
+// ProjectKeptAttempt is the kept answer of one more attempt, as it was committed for a caller who may not read what became of it
+// (AttemptsWithheld), and whether that is so. An agent goes on reading the message that it wrote once the one that it wrote to is
+// hidden, so a repeat reaches the answer that was kept before.
+func ProjectKeptAttempt(ctx context.Context, q Queryer, stored []byte) (answer []byte, withheld bool, err error) {
+	var attempt model.MessageDelivery
+	if err := json.Unmarshal(stored, &attempt); err != nil {
+		return nil, false, fmt.Errorf("decode a kept attempt: %w", err)
+	}
+	if withheld, err = AttemptsWithheld(ctx, q, attempt.MessageID); err != nil || !withheld {
+		return stored, false, err
+	}
+	answer, err = json.Marshal(AttemptsAsCommitted([]model.MessageDelivery{attempt})[0])
+	return answer, true, err
+}
+
 // LoadMessageDeliveries reads the attempts of each message. A caller who may not read what became of them (access.AttemptClause)
 // gets them as they were committed.
 func (s *Server) LoadMessageDeliveries(ctx context.Context, q Queryer, messageIDs []string) (map[string][]model.MessageDelivery, error) {

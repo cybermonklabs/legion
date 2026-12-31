@@ -1043,7 +1043,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
-	if held.Response, err = s.keptAnswerFor(r, held); err != nil {
+	if held, err = s.keptAnswerFor(r, held); err != nil {
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
