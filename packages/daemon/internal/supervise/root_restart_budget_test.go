@@ -92,7 +92,10 @@ func TestARootArchitectsStartsAfterFailuresCountAgainOnceItIsReady(t *testing.T)
 			t.Fatalf("the start after failure %d leaves the claim %s with %d failed launches of the hour and budgets %+v, "+
 				"want it launching with one failed launch, its own, and nothing charged", failure, got.State, len(got.LaunchFailureTimes), got.Budgets)
 		}
-		h.wantCalls("Spawn", failure+1)
+		// The start resumes the architect's session, so a launch is a Spawn or a Resume.
+		if launches := len(h.calls("Spawn")) + len(h.calls("Resume")); launches != failure+1 {
+			t.Fatalf("after the start after failure %d the architect was launched %d times, want %d: the start was held", failure, launches, failure+1)
+		}
 		h.relaunched()
 		h.must(RequestDeliver{Claim: h.token, Task: providerErrorTaskText})
 		h.must(StreamTurnStart{Claim: h.token})
