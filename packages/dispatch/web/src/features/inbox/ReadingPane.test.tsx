@@ -59,7 +59,7 @@ import type {
 } from "../../api/types";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
-import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
+import { DOCUMENT_DRAWN_ATTRIBUTE, liveTextQueryOptions } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
@@ -4164,6 +4164,36 @@ test("a decision whose document's text cannot be read names the document and rea
     await drawnAt(runtime, "ship_it");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(getArtifact.mock.calls.length).toBe(reads);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("one press of Retry draws a decision's document whose text could not be opened and was then refused", async () => {
+  const user = userEvent.setup();
+  getArtifactText.mockRejectedValue(noAnswer());
+  const { client, runtime, view } = renderPane({
+    ask: decisionAsk(),
+    client: neverStale(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (seeded) => seedDocument(seeded, document()),
+  });
+  try {
+    await screen.findByText("Could not open spec.md.");
+    getArtifactText.mockRejectedValue(refusal());
+    const { queryKey } = liveTextQueryOptions("artifact-1");
+    await act(() => client.refetchQueries({ exact: true, queryKey }));
+    const failure = screen.getByRole("alert");
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    getArtifactText.mockResolvedValue({
+      markdown: "",
+      token: "",
+      unsettled: true,
+      version: null,
+    });
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await drawnAt(runtime, "ship_it");
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
   }

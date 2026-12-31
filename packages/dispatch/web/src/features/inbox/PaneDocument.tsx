@@ -230,7 +230,9 @@ function useDocumentAtBlock({
 
   const artifact = artifactQuery.data;
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
-  const failed = artifactRead.replaced || textRead.replaced || unavailable === artifactId;
+  const refused = artifactRead.replaced || textRead.replaced;
+  if (refused && unavailable !== undefined) setUnavailable(undefined);
+  const failed = refused || unavailable === artifactId;
   const showsDocument = !failed && artifact !== undefined;
 
   useEffect(() => {
