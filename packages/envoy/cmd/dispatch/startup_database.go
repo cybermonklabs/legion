@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -62,6 +62,7 @@ func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.L
 	if err != nil {
 		return nil, err
 	}
+	database.FileSearch = boot.FileSearch
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
@@ -146,6 +147,7 @@ func (startup *startupState) openDatabase() {
 	}
 
 	applyStagedSetting(boot)
+	pmdoc.CreateHeldPlanFields(boot.CreateHeldPlanFields)
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		startup.exitBoot()
@@ -232,8 +234,8 @@ func (startup *startupState) openDatabase() {
 
 func startIndexBuildOverdueCheck(ctx context.Context, runner *jobRunner, database *store.Store, boot bootConfig) {
 	runner.startJob(jobIndexBuildOverdueCheck, func() {
-		api.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, api.IndexBuildOverdueEvery),
-			cmp.Or(boot.IndexBuildOverdue, api.IndexBuildOverdueAfter))
+		platform.RunIndexBuildOverdueCheck(ctx, database, cmp.Or(boot.IndexBuildOverdueEvery, platform.IndexBuildOverdueEvery),
+			cmp.Or(boot.IndexBuildOverdue, platform.IndexBuildOverdueAfter))
 	})
 }
 
