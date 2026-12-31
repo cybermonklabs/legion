@@ -155,10 +155,11 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, spans map[*pmdoc.Node]pmd
 	}
 	last := len(lies) - 1
 	if unchanged {
-		return pmdoc.Range{
+		place := pmdoc.Range{
 			From: found.Range.From - lies[0].Content.From + standing[0].Content.From,
-			To:   found.Range.To - lies[last].Content.From + standing[last].Content.From,
-		}, true, nil
+			To:   min(found.Range.To-lies[last].Content.From+standing[last].Content.From, standing[last].Content.To),
+		}
+		return place, place.From < place.To, nil
 	}
 	lay := pmdoc.Range{From: lies[0].Content.From, To: lies[last].Content.To}
 	stand := pmdoc.Range{From: standing[0].Content.From, To: standing[last].Content.To}

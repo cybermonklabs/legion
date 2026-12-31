@@ -17,6 +17,7 @@ func TestAnUploadKeepsACommentBesideTypedText(t *testing.T) {
 		typed      []*pmdoc.Node
 		quote      string
 		occurrence *int
+		stored     string
 		upload     string
 	}{
 		{name: "a word that stands on both sides of a web address", typed: []*pmdoc.Node{text("here see https://example.com/a here")}, quote: "here", occurrence: new(1), upload: "last now"},
@@ -24,6 +25,7 @@ func TestAnUploadKeepsACommentBesideTypedText(t *testing.T) {
 		{name: "a web address", typed: []*pmdoc.Node{text("see https://example.com/a here")}, quote: "https://example.com/a", upload: "last now"},
 		{name: "a part of a web address", typed: []*pmdoc.Node{text("see https://example.com/a here")}, quote: "example", upload: "last now"},
 		{name: "a word before a line break at the end", typed: []*pmdoc.Node{text("here is the page here"), lineBreak()}, quote: "here", occurrence: new(1), upload: "last now"},
+		{name: "a word and the line break at the end", typed: []*pmdoc.Node{text("here is the page here"), lineBreak()}, quote: "here", occurrence: new(1), stored: "here\n", upload: "last now"},
 		{name: "a word beside an address, and the paragraph below gets it too", typed: []*pmdoc.Node{text("see https://example.com/a here")}, quote: "here", upload: "last here"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -34,6 +36,11 @@ func TestAnUploadKeepsACommentBesideTypedText(t *testing.T) {
 				return tree
 			})
 			placed := markOccurrence(t, service, artifactID, uploadCommentID(0), row.quote, row.occurrence)
+			if row.stored != "" {
+				if _, err := service.store.Pool.Exec(t.Context(), `update comments set anchor = jsonb_set(anchor, '{quote}', to_jsonb($2::text)) where id = $1`, placed.id, row.stored); err != nil {
+					t.Fatal(err)
+				}
+			}
 			before := liveTree(t, service, artifactID)
 			stood, _, _ := pmdoc.FindMark(before, string(MarkComment), placed.id)
 			markdown := "first\n\n" + typedAsWritten(t, before) + "\n\n" + row.upload + "\n"

@@ -32,6 +32,7 @@ func typedUploadRows() []typedUploadRow {
 		typedUploadRow{"two line breaks at the end", []*Node{typedText("a"), typedBreak(), typedBreak()}},
 		typedUploadRow{"a line break inside", []*Node{typedText("a"), typedBreak(), typedText("b")}},
 		typedUploadRow{"a line break inside, and one at the end", []*Node{typedText("a"), typedBreak(), typedText("b"), typedBreak()}},
+		typedUploadRow{"a line break inside bold text", []*Node{typedText("a", strong), typedBreak(), typedText("b", strong)}},
 		typedUploadRow{"an address before a line break", []*Node{typedText("see https://a.example/b"), typedBreak(), typedText("here")}},
 		typedUploadRow{"an address and a line break at the end", []*Node{typedText("see https://a.example/b"), typedBreak()}},
 		typedUploadRow{"an address in bold text", []*Node{typedText("see https://a.example/b here", strong)}},

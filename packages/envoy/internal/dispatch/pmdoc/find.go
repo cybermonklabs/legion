@@ -1753,10 +1753,3 @@ func StripAnchorMarks(node *Node) *Node {
 	}
 	return cloneNode(writtenTree(node, false, false))
 }
-
-func stripAnchorMarksShared(node *Node) *Node {
-	if node == nil {
-		return nil
-	}
-	return writtenTree(node, false, false)
-}
