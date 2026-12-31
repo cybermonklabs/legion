@@ -207,11 +207,11 @@ import type { HostFileSteps } from "./host-file-records"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
 import {
-  endPane,
   type LegionClaim,
   legionPane,
   logLegion,
   paneDaemonClient,
+  paneEnd,
   startLegionClaim,
   stopPane,
 } from "./legion-claim"
@@ -4872,6 +4872,7 @@ function pluginStateDirectory(): string {
 }
 
 export async function runEnvoyChannelServer(): Promise<void> {
+  const endPane = paneEnd()
   const directory = projectDirectory()
   const pane = await legionPane(process.env)
   let stopping = false
@@ -4879,7 +4880,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const logLegionLine = (line: string): void => {
     if (!stopping) logLegion(line)
   }
-  const paneServer = { stopping: () => stopping, log: logLegionLine }
+  const paneServer = { stopping: () => stopping, log: logLegionLine, end: endPane }
   const configFile = sessionConfigFile("claude", process.env)
   const currentSessionId = (): string => identity.id
   const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {

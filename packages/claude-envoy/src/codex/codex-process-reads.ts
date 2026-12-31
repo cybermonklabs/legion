@@ -152,6 +152,16 @@ export function processIdentity(pid: number): ProcessIdentity {
   return { pid, started }
 }
 
+export function endProcess({ pid, started }: ProcessIdentity): boolean {
+  if (/^[XZ]/.test(procStat(pid)?.[0] ?? "") || processStarted(pid) !== started) return false
+  try {
+    process.kill(pid, "SIGTERM")
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function hasProcessEnded({ pid, started }: ProcessIdentity): Promise<boolean> {
   if (!processExists(pid)) return true
   let state = procStat(pid)?.[0]

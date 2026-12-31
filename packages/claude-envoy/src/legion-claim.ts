@@ -12,6 +12,7 @@ import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
 import { configuredValue, findClaudeTranscript } from "./claude-session"
+import { endProcess, processStarted } from "./codex/codex-process-reads"
 import type { ChannelSession } from "./envoy-channel-server"
 import { paneReminderLog } from "./legion-phase-hook"
 import { logRoleClaimWarnings } from "./role-claim-warnings"
@@ -56,17 +57,25 @@ export function logLegion(line: string): void {
   process.stderr.write(`[legion] ${line}\n`)
 }
 
-export function endPane(): void {
-  process.kill(process.ppid, "SIGTERM")
+export function paneEnd(): () => void {
+  const pid = process.ppid
+  const started = pid > 1 ? processStarted(pid) : undefined
+  return () => {
+    if (started === undefined || !endProcess({ pid, started })) process.kill(process.pid, "SIGTERM")
+  }
 }
 
 export function stopPane(
   why: string,
-  server: { readonly stopping: () => boolean; readonly log: (line: string) => void },
+  server: {
+    readonly stopping: () => boolean
+    readonly log: (line: string) => void
+    readonly end: () => void
+  },
 ): void {
   if (server.stopping()) return
   server.log(`${why}; stopping the pane so the daemon launches it again`)
-  endPane()
+  server.end()
 }
 
 export type Delay = (ms: number, signal: AbortSignal) => Promise<void>

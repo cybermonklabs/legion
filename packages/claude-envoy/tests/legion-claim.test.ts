@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, expect, jest, mock, setDefaultTimeout, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -1160,7 +1160,7 @@ test("the pane's daemon client states this build's own daemon API contract on ev
 
 function paneServer() {
   let stopping = false
-  const kills = spyOn(process, "kill").mockImplementation(() => true)
+  const end = mock(() => undefined)
   const written = spyOn(process.stderr, "write").mockImplementation(() => true)
   return {
     server: {
@@ -1168,14 +1168,13 @@ function paneServer() {
       log: (line: string) => {
         if (!stopping) logLegion(line)
       },
+      end,
     },
     stop: () => {
       stopping = true
     },
-    kills,
     written,
     restore: () => {
-      kills.mockRestore()
       written.mockRestore()
     },
   }
@@ -1193,7 +1192,7 @@ test("stopPane says why on the pane's log and ends the pane", () => {
     expect(pane.written.mock.calls.map(([line]) => line)).toEqual([
       `[legion] ${INBOUND_OFF}; stopping the pane so the daemon launches it again\n`,
     ])
-    expect(pane.kills.mock.calls).toEqual([[process.ppid, "SIGTERM"]])
+    expect(pane.server.end).toHaveBeenCalledTimes(1)
   } finally {
     pane.restore()
   }
@@ -1206,7 +1205,7 @@ test("stopPane once the server's stop has begun writes nothing and ends nothing"
     stopPane(INBOUND_OFF, pane.server)
 
     expect(pane.written).not.toHaveBeenCalled()
-    expect(pane.kills).not.toHaveBeenCalled()
+    expect(pane.server.end).not.toHaveBeenCalled()
   } finally {
     pane.restore()
   }
