@@ -1322,6 +1322,7 @@ go_test(
         "private_records_test.go",
         "private_scope_hooks_test.go",
         "private_scope_test.go",
+        "private_stopped_sessions_test.go",
         "production_check_counters_probe_test.go",
         "production_check_counters_repair_rows_test.go",
         "production_check_counters_rig_test.go",
@@ -1445,6 +1446,7 @@ go_test(
         "relock_free_lock_test.go",
         "relock_handle_moved_test.go",
         "rename_fanout_test.go",
+        "renewal_retry_test.go",
         "repeat_answer_test.go",
         "repeat_unregistered_sender_test.go",
         "replicated_conflict_test.go",
@@ -1969,11 +1971,13 @@ go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
     of = "listener_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
     services = [],
     tag = "serverchange",
-    tags = [],
+    tags = [
+        "cpu:1",
+        "resources:memory:512",
+    ],
 )
 
 # A time limit of a few seconds, or a slow link beside one, decides these groups' cases, so each runs alone.
