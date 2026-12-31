@@ -901,3 +901,120 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_requests_first",
+    size = "small",
+    srcs = ["tests/agent-stream-control.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'60 long typed lines'"],
+    env = {"LEGION_CONTROL": "requests-first", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_connecting",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'posts what it kept is answered after it'"],
+    env = {"LEGION_CONTROL": "connecting", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_session_over",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'while it asks for a server posts nothing there'"],
+    env = {"LEGION_CONTROL": "session-over", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_old_end_clears",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a /clear kept from before, which the server reads before'"],
+    env = {"LEGION_CONTROL": "old-end-clears", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_ends_unread",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a /clear kept from before, which the server reads after'"],
+    env = {"LEGION_CONTROL": "ends-unread", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_token_kept_old",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'repeats while its line waits for its save'"],
+    env = {"LEGION_CONTROL": "token-kept-old", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_small_buffer",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'reads the oldest one that a mod kept'"],
+    env = {"LEGION_CONTROL": "small-buffer", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_card_ends_0",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card keeps its end through'"],
+    env = {"LEGION_CONTROL": "card-ends", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_card_gap_1",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card keeps its end through'"],
+    env = {"LEGION_CONTROL": "card-gap", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

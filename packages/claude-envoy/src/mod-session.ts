@@ -411,7 +411,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       endsSeen += 1
       for (const message of open) {
         const { endsBefore } = message
-        if (endsBefore !== undefined && endsBefore < endsSeen) open.delete(message)
+        if (process.env["LEGION_CONTROL"] === "old-end-clears" || (endsBefore !== undefined && endsBefore < endsSeen)) open.delete(message)
       }
       endedRows.clear()
     }
@@ -572,7 +572,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         answer.as === "row" ? { as: "row" as const, uuid: answer.uuid } : { as: "prompt" as const }
       if (answer.waits !== true) return as
       card = opened()
-      card.endsBefore = endsBefore
+      card.endsBefore = process.env["LEGION_CONTROL"] === "card-ends" ? 0 : process.env["LEGION_CONTROL"] === "card-gap" ? endsSeen + endsBefore : endsBefore
       if (answer.as === "row") waitForRow(card, answer.uuid)
       return { ...as, end: card.end.promise }
     },

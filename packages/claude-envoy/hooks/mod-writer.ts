@@ -1054,7 +1054,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, { name }] of storedPrompts) {
       if (isSame(name)) return { as: "row", uuid, waits: true }
     }
-    return isSame(enteredNames.get(key)) ? { as: "prompt", waits: true } : undefined
+    return (process.env["LEGION_CONTROL"] === "token-kept-old" ? enteredNames.has(key) : isSame(enteredNames.get(key))) ? { as: "prompt", waits: true } : undefined
   }
 
   const earlierWrite = async (
