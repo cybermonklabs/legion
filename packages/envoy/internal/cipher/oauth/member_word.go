@@ -2,12 +2,10 @@ package oauth
 
 import (
 	"context"
-	"errors"
 	"net/url"
 
 	"authelia.com/provider/oauth2"
 
-	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/login/people/rights"
@@ -33,14 +31,8 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	member, err := p.exchange.Member(read, decided.Person)
 	cancel()
-	switch {
-	case err == nil:
-		return string(member), nil
-	case errors.Is(err, dispatchread.ErrBrokerRefused):
-		return "", refusedByDispatch(err)
-	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
-		return "", unknownMemberKind(err)
-	default:
-		return "", unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
+	if err != nil {
+		return "", kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
 	}
+	return string(member), nil
 }
