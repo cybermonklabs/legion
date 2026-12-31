@@ -74,6 +74,7 @@ const AS_STORED: Readonly<Record<string, readonly string[]>> = {
     ...named(["controller.feed"], "write.actor"),
     ...named(["deploy.written"], "recorded_by.act.session", "recorded_by.origin.session_title"),
     ...named(["document.retired"], "superseded_approval.approved_by"),
+    ...named(["node.changed"], "nodes[].author"),
     ...named(["settings.architecture_source.updated"], "source.created_by"),
     ...named(["settings.repo_project.updated"], "mapping.created_by"),
     ...named(["settings.spec_source.updated"], "source.created_by"),
