@@ -917,6 +917,19 @@ pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     chain
 }
 
+/// Whether the thread's process or one above it holds the other end of the pseudo terminal with this number. Then the work made the pair:
+/// an end that it had from the start, or that somebody else gave to it, has a gap of its own.
+pub fn holds_other_end(tid: i32, number: u32) -> bool {
+    let is_it = |said: String| {
+        let mut all = said.lines().filter_map(|line| line.strip_prefix("tty-index:"));
+        all.any(|it| it.trim().parse() == Ok(number))
+    };
+    parents(tid).iter().any(|(pid, _)| {
+        let all = entries(&format!("/proc/{pid}/fd")).unwrap_or_default();
+        all.iter().any(|fd| text_of(format!("/proc/{pid}/fdinfo/{}", fd.display())).is_ok_and(is_it))
+    })
+}
+
 /// The names in a directory of `/proc`.
 pub fn entries(dir: &str) -> Result<Vec<std::ffi::OsString>, i32> {
     let names = || std::fs::read_dir(dir)?.map(|entry| Ok(entry?.file_name())).collect();

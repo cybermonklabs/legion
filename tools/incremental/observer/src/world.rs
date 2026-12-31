@@ -1797,8 +1797,20 @@ impl World {
         }
         // What stays in a file that is written in part goes into the result, so it is read too.
         let there = if reads || flags & O_TRUNC == 0 { self.content(tid, path) } else { answer::stat(path, true).ok() };
-        if there.is_some_and(|there| there.st_mode & S_IFMT == S_IFCHR && there.st_rdev == makedev(5, 0)) {
-            self.session_terminal(tid, path, reads);
+        if let Some(there) = there.filter(|there| there.st_mode & S_IFMT == S_IFCHR) {
+            match (major(there.st_rdev), minor(there.st_rdev)) {
+                (5, 0) => self.session_terminal(tid, path, reads),
+                // One below `/dev/pts`: what comes in there, and its size, are of whoever has the other end.
+                (136, number) if !mem::holds_other_end(tid, number) => {
+                    self.gap_at(
+                        tid,
+                        "device",
+                        path,
+                        "it is the terminal of somebody else, and nothing of it is in the record",
+                    );
+                }
+                _ => {}
+            }
         }
         if reads {
             self.right_at(tid, path, READ);

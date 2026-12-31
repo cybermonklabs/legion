@@ -310,6 +310,7 @@ unsafe fn hears(from: &str) {
                 if child == 0 {
                     handle(SIGINT, false);
                     setsid();
+                    close(keys);
                     must(open(name.as_ptr(), O_RDWR) as _, "its terminal");
                     looks();
                     _exit(0);

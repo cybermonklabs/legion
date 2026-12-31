@@ -17,6 +17,10 @@ fn terminal(rows: u16) -> (OwnedFd, OwnedFd) {
     let none = std::ptr::null_mut();
     let mut size = libc::winsize { ws_row: rows, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
     assert_eq!(unsafe { libc::openpty(&raw mut ours, &raw mut its, none, none.cast(), &raw mut size) }, 0);
+    // The work gets neither: it would hold the other end.
+    for one in [ours, its] {
+        assert_eq!(unsafe { libc::fcntl(one, libc::F_SETFD, libc::FD_CLOEXEC) }, 0);
+    }
     unsafe { (OwnedFd::from_raw_fd(ours), OwnedFd::from_raw_fd(its)) }
 }
 
@@ -123,4 +127,46 @@ fn the_fact_of_the_terminal_has_its_size() {
     println!("{facts:#?}");
     assert_eq!(facts.each_ref().map(|(_, said)| said.as_str()), ["24 80\n", "50 80\n"], "what the work finds");
     assert_ne!(facts[0].0, facts[1].0);
+}
+
+/// Whoever knows its name can open the terminal of somebody else. One that the work made itself has nothing from outside: what comes in
+/// there the work wrote to the other end.
+#[test]
+fn a_terminal_by_its_number_counts_only_where_the_work_made_it() {
+    let scratch = Scratch::new("tty-number");
+    let at = scratch.at.join("work");
+    std::fs::create_dir(&at).unwrap();
+    let (ours, its) = terminal(24);
+    let name = std::fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&its))).unwrap();
+    let name = name.to_str().unwrap();
+    assert!(name.starts_with("/dev/pts/"), "UNKNOWN: this terminal has no number: {name}");
+    std::os::unix::fs::symlink(name, at.join("link")).unwrap();
+    std::fs::write(at.join("there"), "").unwrap(); // the program below looks at it
+    let foreign = "it is the terminal of somebody else";
+    let mut wrong = Vec::new();
+    for (work, is_gap) in [
+        (format!(": < {name} && echo there > said"), true),
+        (format!(": > {name} && echo there > said"), true),
+        (format!("stty size < {name} > said"), true),
+        (": <> link && echo there > said".to_owned(), true),
+        // Its first process has the first end, and only the second one opens the other.
+        (format!("{} hears terminal && echo there > said", env!("CARGO_BIN_EXE_odd")), false),
+        // These open none.
+        (format!("ls -l {name} > said"), false),
+        (": < /dev/null && echo there > said".to_owned(), false),
+    ] {
+        std::fs::write(at.join("said"), "").unwrap();
+        let record = recorded(&scratch, &at, false, false, &format!("( {work} ) 2> /dev/null; :"));
+        assert_ne!(std::fs::read_to_string(at.join("said")).unwrap(), "", "UNKNOWN: this did nothing: {work}");
+        let of_device = record.matches("\"device").count();
+        println!("{work}: {} {of_device}", record.contains(foreign));
+        if record.contains(foreign) != is_gap || !is_gap && of_device != 0 {
+            wrong.push((work, record.contains(foreign), of_device));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // Work that has the other end from the start did not make the pair, and its record says so in another way.
+    assert_eq!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&ours), libc::F_SETFD, 0) }, 0);
+    let record = recorded(&scratch, &at, false, false, &format!("( : < {name} ) 2> /dev/null; :"));
+    assert!(record.contains("was open at the start: /dev/pts/ptmx") || record.contains(foreign), "{record}");
 }
