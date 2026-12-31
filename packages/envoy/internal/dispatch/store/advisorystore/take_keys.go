@@ -527,7 +527,7 @@ func (a *KeyAnswer) probe(results pgx.BatchResults) error {
 func (a *KeyAnswer) unrun(err error) {
 	var server *pgconn.PgError
 	ended := a.part.ended(err)
-	a.unread = err != nil && a.part.calls > 0 && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
+	a.unread = err != nil && a.part.calls > a.calls && !ended && !errors.As(err, &server) && a.conn != nil && !a.conn.IsClosed()
 	if ended {
 		a.attempt.cancel(a.state())
 		return
@@ -546,7 +546,7 @@ func (a *KeyAnswer) state() *connection {
 func (a *KeyAnswer) read(results pgx.BatchResults) error {
 	a.part.called()
 	rows, _ := results.Query()
-	if a.part != nil && !a.runs {
+	if a.probed && !a.runs {
 		rows.Close()
 		return a.part.read(&a.attempt, rows.Err())
 	}
