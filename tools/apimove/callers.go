@@ -11,7 +11,6 @@ import (
 	"go/token"
 	"go/types"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -174,23 +173,8 @@ func (rw *rewriter) rewriteCaller(caller *callerPackage, seen map[string][]byte,
 func (rw *rewriter) unseenCallers(moduleDir string, seen map[string][]byte) (map[string][]string, []string, error) {
 	byTags := map[string]map[string]bool{}
 	var uncovered []string
-	err := filepath.WalkDir(moduleDir, func(filename string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if filename == moduleDir {
-				return nil
-			}
-			if name := entry.Name(); name == "vendor" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
-				return filepath.SkipDir
-			}
-			if _, err := os.Stat(filepath.Join(filename, "go.mod")); err == nil {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if _, ok := seen[filename]; ok || !externalGoFile(entry.Name()) || filepath.Dir(filename) == rw.p.dir {
+	err := eachModuleFile(moduleDir, func(filename string) error {
+		if _, ok := seen[filename]; ok || filepath.Dir(filename) == rw.p.dir {
 			return nil
 		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), filename, nil, parser.ImportsOnly|parser.ParseComments|parser.SkipObjectResolution)

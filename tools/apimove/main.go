@@ -98,6 +98,15 @@ func run(args []string, diagnostic io.Writer) error {
 			return err
 		}
 		load.module = true
+		interfaces, err := rewrite.interfacesOfMovedMethods(dir)
+		if err != nil {
+			return err
+		}
+		for _, line := range interfaces {
+			fmt.Fprintln(diagnostic, line)
+		}
+	} else {
+		fmt.Fprintf(diagnostic, "%s is not at internal/dispatch/api of a module: its callers are not rewritten\n", p.path)
 	}
 	for _, line := range rewrite.requestTypeReport() {
 		fmt.Fprintln(diagnostic, line)
@@ -111,6 +120,9 @@ func run(args []string, diagnostic io.Writer) error {
 	}
 	if err := load.checkOutput(p.apiDir(), output); err != nil {
 		return err
+	}
+	for _, line := range rewrite.lostRegistrations(load.imports) {
+		fmt.Fprintln(diagnostic, line)
 	}
 	if *manifest != "" {
 		if err := writeManifest(*manifest, rewrite); err != nil {

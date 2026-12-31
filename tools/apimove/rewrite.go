@@ -270,8 +270,6 @@ func (rw *rewriter) embeddedShadows(existing map[string]map[string]bool) []strin
 	for _, m := range methods {
 		dest := rw.dest[m.d]
 		switch {
-		case dest == "core" && !rw.wrapper && !m.renamed:
-			// The method stays as it is, so whatever hides it hid it before the move.
 		case dest == "core":
 			for _, scope := range sorted(final) {
 				if other, ok := final[scope][m.name]; ok && scope != "core" && other != m.d {
@@ -455,6 +453,14 @@ func (rw *rewriter) fragment(d *decl, pkg string) (renderedDecl, error) {
 			piece.preserveFieldVisibility(node)
 		case *ast.CallExpr:
 			piece.adaptArguments(node)
+		case *ast.AssignStmt:
+			for _, target := range node.Lhs {
+				piece.keepReceiver(target)
+			}
+		case *ast.UnaryExpr:
+			if node.Op == token.AND {
+				piece.keepReceiver(node.X)
+			}
 		case *ast.ReturnStmt:
 			piece.wrapCoreTestServerReturn(node)
 			piece.unwrapReturnedServer(node)
@@ -641,6 +647,15 @@ func (f *fragmentRewrite) identifier(id *ast.Ident) {
 	}
 	if name != id.Name {
 		f.edit(id.Pos(), id.End(), name)
+	}
+}
+
+// keepReceiver refuses an assignment to the receiver of a method that leaves core, and its address: in
+// the new package both would reach the core.Server that the caller's Server embeds.
+func (f *fragmentRewrite) keepReceiver(expr ast.Expr) {
+	id, ok := ast.Unparen(expr).(*ast.Ident)
+	if ok && f.p.home() == "core" && f.p.info.Uses[id] != nil && f.hasWrapper(id, f.pkg) {
+		f.err = fmt.Errorf("%s: the method moves to %s, and it assigns its receiver %s or takes its address", moveLocation(f.d), f.pkg, id.Name)
 	}
 }
 

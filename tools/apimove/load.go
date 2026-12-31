@@ -85,6 +85,8 @@ type loader struct {
 	exports map[string]string
 	// module says that exports holds every package of the module, so checkOutput can read them all.
 	module bool
+	// imports holds what each package that checkOutput read imports after the move.
+	imports map[string][]string
 }
 
 func newLoader(dir string, tags []string) (*loader, error) {

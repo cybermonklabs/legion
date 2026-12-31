@@ -35,6 +35,7 @@ type outputChecker struct {
 	unchanged             map[string]bool
 	moved                 map[string]bool // whether importsMoved holds, by package path
 	failed                map[string]error
+	imports               map[string][]string
 	stack                 []string
 	faults                []error
 	blocked               []error
@@ -62,7 +63,9 @@ func (l *loader) checkOutput(root string, output fileChanges) error {
 		apiPath: apiPath, moduleDir: root, modulePath: apiPath, ctx: ctx, fset: l.fset,
 		staged: map[string][]string{l.path: nil}, changes: output,
 		overlay: map[string]*types.Package{}, unchanged: map[string]bool{}, moved: map[string]bool{}, failed: map[string]error{},
+		imports: map[string][]string{},
 	}
+	l.imports = check.imports
 	if dir, module, ok := moduleOf(root, apiPath); ok {
 		check.moduleDir, check.modulePath = dir, module
 	}
@@ -248,6 +251,7 @@ func (c *outputChecker) checkPackage(path, dir string) (*types.Package, error) {
 				continue
 			}
 			seen[dependency] = true
+			c.imports[path] = append(c.imports[path], dependency)
 			if _, err := c.Import(dependency); err != nil {
 				incomplete = true
 				pos := c.fset.Position(spec.Path.Pos())

@@ -41,21 +41,16 @@ func externalSource(filename string, out fileChanges) ([]byte, error) {
 	return os.ReadFile(filename)
 }
 
-func externalPackageFiles(dir string, out fileChanges) ([]string, error) {
+func externalPackageFiles(dir string) ([]string, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	files := map[string]bool{}
+	var files []string
 	for _, entry := range entries {
 		if entry.Type().IsRegular() && externalGoFile(entry.Name()) {
-			files[filepath.Join(dir, entry.Name())] = true
+			files = append(files, filepath.Join(dir, entry.Name()))
 		}
 	}
-	for filename := range out {
-		if filepath.Dir(filename) == dir && externalGoFile(filepath.Base(filename)) {
-			files[filename] = true
-		}
-	}
-	return sorted(files), nil
+	return files, nil
 }

@@ -187,7 +187,7 @@ func (c *issueKeyCensusTypes) existingDeclaration(key string) (string, error) {
 }
 
 func (c *issueKeyCensusTypes) readNamedTypes(dir, pkg string) (map[string]string, error) {
-	files, err := externalPackageFiles(dir, nil)
+	files, err := externalPackageFiles(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
