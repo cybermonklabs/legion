@@ -399,20 +399,21 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 	fullRead := []string{"lstat", "held", "read", "final"}
 	noRead := []string{"lstat", "held", "final"}
 	for _, tc := range []struct {
-		name       string
-		mode       fs.FileMode
-		mutation   string
-		every      bool
-		wantErr    error
-		refused    string
-		wantStages []string
+		name         string
+		mode         fs.FileMode
+		mutation     string
+		every        bool
+		wantErr      error
+		refused      string
+		wantStages   []string
+		wantLaunched bool
 	}{
 		{name: "execute-only", mode: 0o111, wantStages: noRead},
 		{name: "execute-only-swap-after-hold", mode: 0o111, mutation: "held-binary", every: true, wantErr: ErrReplaced,
 			wantStages: slices.Repeat(noRead, resolveAttempts)},
 		{name: "readable", mode: 0o755, mutation: "chmod", wantStages: fullRead},
 		{name: "stable", mode: 0o755, wantStages: fullRead},
-		{name: "double-wrapper", mode: 0o755, mutation: "fallback", wantStages: fullRead},
+		{name: "double-wrapper", mode: 0o755, mutation: "fallback", wantStages: fullRead, wantLaunched: true},
 		{name: "replace-link", mode: 0o755, mutation: "link", refused: unsafeInstallation, wantStages: []string{"lstat", "lstat"}},
 		{name: "replace-file", mode: 0o755, mutation: "binary", wantStages: append([]string{"lstat"}, fullRead...)},
 		{name: "replace-file-every-attempt", mode: 0o755, mutation: "binary", every: true, wantErr: ErrReplaced,
@@ -555,12 +556,13 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				}
 			}
 			type result struct {
-				path string
-				err  error
+				path     string
+				launched bool
+				err      error
 			}
 			resolve := func() result {
-				path, err := ResolveSessionAgent(entry)
-				return result{path, err}
+				path, launched, err := ResolveSessionAgentLaunch(entry)
+				return result{path, launched, err}
 			}
 			var got result
 			if tc.mutation == "fifo" {
@@ -579,25 +581,25 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				got = resolve()
 			}
 			wantPath := backing
-			if tc.mutation == "fallback" {
+			if tc.wantLaunched {
 				wantPath = fallback
 			}
 			switch {
 			case tc.refused != "":
-				if got.path != "" || got.err == nil || !strings.Contains(got.err.Error(), tc.refused) {
-					t.Errorf("resolve = (%q, %v), want a refusal that says %q", got.path, got.err, tc.refused)
+				if got.path != "" || got.launched || got.err == nil || !strings.Contains(got.err.Error(), tc.refused) {
+					t.Errorf("resolve = (%q, %t, %v), want a refusal that says %q", got.path, got.launched, got.err, tc.refused)
 				}
 			case tc.wantErr != nil:
-				if got.path != "" || !errors.Is(got.err, tc.wantErr) {
-					t.Errorf("resolve = (%q, %v), want (\"\", %v)", got.path, got.err, tc.wantErr)
+				if got.path != "" || got.launched || !errors.Is(got.err, tc.wantErr) {
+					t.Errorf("resolve = (%q, %t, %v), want (\"\", false, %v)", got.path, got.launched, got.err, tc.wantErr)
 				}
-			case got.path != wantPath || got.err != nil:
-				t.Errorf("resolve = (%q, %v), want (%q, <nil>)", got.path, got.err, wantPath)
+			case got.path != wantPath || got.launched != tc.wantLaunched || got.err != nil:
+				t.Errorf("resolve = (%q, %t, %v), want (%q, %t, <nil>)", got.path, got.launched, got.err, wantPath, tc.wantLaunched)
 			}
 			if tc.wantStages != nil && !slices.Equal(stages, tc.wantStages) {
 				t.Errorf("backing stages = %v, want %v", stages, tc.wantStages)
 			}
-			if tc.mutation != "fallback" && tc.mutation != "unreadable-fallback" && len(fallbackStages) != 0 {
+			if !tc.wantLaunched && tc.mutation != "unreadable-fallback" && len(fallbackStages) != 0 {
 				t.Errorf("resolver visited fallback after its first backing result: %v", fallbackStages)
 			}
 			if tc.mutation == "held-binary" && !errors.Is(dataErr, syscall.EACCES) {
@@ -658,17 +660,17 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, kernelErr := os.Stat(raw)
-			got, err := ResolveSessionAgent(raw)
+			got, launched, err := ResolveSessionAgentLaunch(raw)
 			if blocked {
 				if kernelErr == nil {
 					t.Skip("this process searches directories without search permission")
 				}
 				t.Logf("uid=%d, blocked mode=0600", os.Geteuid())
-				if !errors.Is(kernelErr, syscall.EACCES) || got != "" || !errors.Is(err, syscall.EACCES) {
-					t.Fatalf("raw traversal: kernel=%v, resolve=(%q, %v), want EACCES", kernelErr, got, err)
+				if !errors.Is(kernelErr, syscall.EACCES) || got != "" || launched || !errors.Is(err, syscall.EACCES) {
+					t.Fatalf("raw traversal: kernel=%v, resolve=(%q, %t, %v), want EACCES", kernelErr, got, launched, err)
 				}
-			} else if kernelErr != nil || got != entry+".real" || err != nil {
-				t.Fatalf("searchable traversal: kernel=%v, resolve=(%q, %v)", kernelErr, got, err)
+			} else if kernelErr != nil || got != entry+".real" || launched || err != nil {
+				t.Fatalf("searchable traversal: kernel=%v, resolve=(%q, %t, %v)", kernelErr, got, launched, err)
 			}
 		})
 	}
@@ -677,8 +679,8 @@ func TestResolveSessionAgentRepair(t *testing.T) {
 		if err := os.WriteFile(path, binary, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := ResolveSessionAgent(path); got != path || err != nil {
-			t.Fatalf("plain entry: resolve=(%q, %v), want %s", got, err, path)
+		if got, launched, err := ResolveSessionAgentLaunch(path); got != path || launched || err != nil {
+			t.Fatalf("plain entry: resolve=(%q, %t, %v), want %s", got, launched, err, path)
 		}
 	})
 }
