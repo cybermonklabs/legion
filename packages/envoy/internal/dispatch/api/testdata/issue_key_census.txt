@@ -1528,7 +1528,7 @@ checks.putArchitectureSourceInput actor.project none
 checks.putArchitectureSourceInput actor.proven none
 checks.putArchitectureSourceInput actor.service none
 checks.putArchitectureSourceInput branch none
-api.putLegionFenceInput epoch none
+core.PutLegionFenceInput epoch none
 legion.putLegionSettingInput actor.act.agent none
 legion.putLegionSettingInput actor.act.run none
 legion.putLegionSettingInput actor.act.scopes[] none

@@ -212,6 +212,7 @@ type Service struct {
 	beforeSettleCommit          func(room string)
 	afterSettleStamp            func(room string)
 	afterSettleCommitFailed     func(room string)
+	afterCommitFailed           func(room string)
 	beforeObserveUpdate         func(room string)
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
@@ -1474,7 +1475,8 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 			s.afterSettleCommitFailed(room)
 		}
 	}()
-	if flush := ledger.flushFor(room); flush != nil {
+	flush := ledger.flushFor(room)
+	if flush != nil {
 		appended = flush.appended(nil)
 		advanced = len(appended) > 0
 		exposedRepair = len(flush.repairs) > 0
@@ -1488,13 +1490,19 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 		s.beforeSettleCommit(room)
 	}
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
-	if err = s.commitConsuming(ctx, tx.Commit, captures, ended); err != nil {
+	if err = s.commitConsuming(ctx, tx.Commit, captures, func(err error) []roomFailure {
+		if ended != nil {
+			ended(err)
+		}
+		if err == nil || !advanced {
+			return nil
+		}
 		if !exposedRepair && store.CommitStoredNothing(err) {
-			return false, err
+			advanced = false
+			return nil
 		}
-		if advanced {
-			s.failRoom(room, fmt.Errorf("commit document updates and repairs: %w", err))
-		}
+		return []roomFailure{{room: room, state: flush.state, cause: fmt.Errorf("commit document updates and repairs: %w", err)}}
+	}); err != nil {
 		return advanced, err
 	}
 	resolveInFlightRuns(inFlight, true)

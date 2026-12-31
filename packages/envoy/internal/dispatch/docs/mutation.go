@@ -169,9 +169,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	if len(op.write.versions) == 0 {
 		s.hooks.parkAfterFirstAppend(s.logger, op.write.artifactID)
 	}
-	if err := op.write.state.failure(); err != nil {
-		s.log().Warn("dispatch: refuse a joined write on a failed document room",
-			"room", op.write.artifactID, "error", LoggedError(err))
+	if err := s.refuseFailedRoom(op.write.artifactID, op.write.state); err != nil {
 		return err
 	}
 	op.write.rendered, op.write.renderingStored = rendered, true
@@ -2439,7 +2437,9 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	if fromStore {
 		tree, err = s.storedTree(ctx, room)
 	} else if err = ledgerFrom(ctx).flushThrough(ctx, tx, room, point); err == nil {
-		tree, err = stateTree(read)
+		if err = s.refuseFailedRoom(room, state); err == nil {
+			tree, err = stateTree(read)
+		}
 	}
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2501,6 +2501,14 @@ func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdo
 	return askBlocksWithAnAsk(ctx, tx, artifactID, tree)
 }
 
+func (s *Service) refuseFailedRoom(room string, state *roomState) error {
+	err := state.failure()
+	if err != nil {
+		s.log().Warn("dispatch: refuse a joined write on a failed document room", "room", room, "error", LoggedError(err))
+	}
+	return err
+}
+
 func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
@@ -2508,6 +2516,9 @@ func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, writ
 	}
 	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
 		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
+	}
+	if err := s.refuseFailedRoom(room, write.state); err != nil {
+		return renderedTree{}, authorCapture{}, err
 	}
 	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
 	capture, err := s.capturePendingAuthors(ctx, tx, room, write, actor, bound)
