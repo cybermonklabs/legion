@@ -1,0 +1,16 @@
+# nats-people-late-failure-leaves-no-mark: a late write that fails leaves the older hold remembered.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestAWriteThatFailsAfterTheHandOutLeavesTheMarksOfAFailedWrite
+--- a/packages/envoy/internal/cipher/projectaccess/kept.go
++++ b/packages/envoy/internal/cipher/projectaccess/kept.go
+@@ -255,7 +255,9 @@
+ 	err := write(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer))
+ 	cancel()
+ 	c.mu.Lock()
+-	c.kept.settleLocked(person, answer, err)
++	if err == nil || answer.kind != MemberFull {
++		c.kept.settleLocked(person, answer, err)
++	}
+ 	c.mu.Unlock()
+ 	return err
+ }

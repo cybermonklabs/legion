@@ -21,6 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		CacheControl: "no-store",
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: projectExclusionRoster{}, NoETag: "Membership addresses are not cacheable."},
 		Refusals:     []apicode.Refusal{core.UndeclaredKeyRefusal, core.ServiceCallerRefusal, core.ActingSessionMismatchRefusal, core.ProjectMissingRefusal},
+		RefusalForm:  core.RefusalProblem,
 	}
 })
 
