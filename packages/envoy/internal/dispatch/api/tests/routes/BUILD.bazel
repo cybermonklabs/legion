@@ -178,6 +178,7 @@ go_test(
         "v2_project_reference_test.go",
         "v2_references_bound_test.go",
         "v2_references_pages_test.go",
+        "v2_references_together_test.go",
         "v2_refusal_documents_test.go",
         "v2_round_trips_test.go",
         "v2_route_answers_test.go",
