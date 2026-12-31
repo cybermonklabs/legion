@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/pace/result.go b/packages/envoy/internal/fanout/fanouttest/pace/result.go
 --- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
 +++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
-@@ -261,7 +261,7 @@
+@@ -253,7 +253,7 @@
  	default:
  		r.Failures = append(r.Failures, r.Judged.Failures...)
  	}
