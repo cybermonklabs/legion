@@ -3,6 +3,7 @@ package goingagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -69,10 +70,14 @@ func (w *Work) read(ctx context.Context, path string, query url.Values, into any
 }
 
 // Read reads a route of the plan's catalogue as the person. An answer the person may not have, a
-// 4xx, reads as nothing there.
+// 4xx, and a read the server refuses, such as one whose sources it cannot name, read as nothing
+// there.
 func (w *Work) Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error) {
 	answer, err := w.answer(ctx, path, query)
+	var refused *agentwire.Error
 	switch {
+	case errors.As(err, &refused) && refused.Code == apicode.AgentCallRefused.FrameName():
+		return nil, false, nil
 	case err != nil:
 		return nil, false, err
 	case answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError:

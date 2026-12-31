@@ -137,25 +137,31 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 func TestAReadThePersonMayNotHaveIsNothingThere(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		status int
-		found  bool
-		failed bool
+		status  int
+		refused string
+		found   bool
+		failed  string
 	}{
-		{http.StatusOK, true, false},
-		{http.StatusForbidden, false, false},
-		{http.StatusNotFound, false, false},
-		{http.StatusBadRequest, false, false},
-		{http.StatusInternalServerError, false, true},
+		{status: http.StatusOK, found: true},
+		{status: http.StatusForbidden},
+		{status: http.StatusNotFound},
+		{status: http.StatusBadRequest},
+		{status: http.StatusInternalServerError, failed: apicode.AgentCallFailed.FrameName()},
+		{refused: apicode.AgentCallRefused.FrameName()},
+		{refused: apicode.AgentGrantEnded.FrameName(), failed: apicode.AgentGrantEnded.FrameName()},
 	} {
 		wire := &fakeWire{answer: func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
+			if tc.refused != "" {
+				return agentwire.CallAnswer{}, &agentwire.Error{Code: tc.refused, Message: "refused for the test"}
+			}
 			return agentwire.CallAnswer{Status: tc.status, Body: []byte(`{"key":"DEMO-1"}`)}, nil
 		}}
 		w := &Work{a: &Agent{Wire: wire}, run: agentwire.ClaimedRun{ID: "run-read", LeaseToken: "lease-read"}}
 		body, found, err := w.Read(t.Context(), "/api/v2/issues/DEMO-1", nil)
 		var refusal *agentwire.Error
-		if found != tc.found || (err != nil) != tc.failed || tc.failed && (!errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName()) ||
+		if found != tc.found || (err != nil) != (tc.failed != "") || tc.failed != "" && (!errors.As(err, &refusal) || refusal.Code != tc.failed) ||
 			found && string(body) != `{"key":"DEMO-1"}` {
-			t.Errorf("a read answered %d gave %s, found %t, error %v", tc.status, body, found, err)
+			t.Errorf("a read answered %d, refused %q gave %s, found %t, error %v", tc.status, tc.refused, body, found, err)
 		}
 		if tc.status == http.StatusForbidden {
 			if _, found, err := w.Issue(t.Context(), "DEMO-1"); found || err != nil {
