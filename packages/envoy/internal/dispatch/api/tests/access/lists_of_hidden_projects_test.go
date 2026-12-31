@@ -178,7 +178,7 @@ func TestASpecSourceHidesItsWriterFromACallerWhoDoesNotSeeThatAgentsProject(t *t
 			}{
 				{"the list", http.MethodGet, sources, nil},
 				{"a save that changes nothing", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "main"}},
-				{"a save of another branch", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "next"}},
+				{"a save of another branch", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "release"}},
 				{"a save of the first branch again", http.MethodPut, sources + "/acme/seen", map[string]string{"branch": "main"}},
 			} {
 				response := apitest.DispatchRequest(t, rig.Handler, send.method, send.target, send.body, login)
