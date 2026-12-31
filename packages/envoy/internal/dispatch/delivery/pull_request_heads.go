@@ -506,16 +506,10 @@ func upsertPullRequestHeadAttempt(ctx context.Context, pool *store.Pool, broker 
 		}
 		return headWritten{}, nil
 	}
-	locks := &store.LockBatch{}
-	store.QueueLockDeliveryEvidence(locks)
-	queueLockHeadWrite(locks, head.Repo, head.Number)
-	if err := store.SendBatch(ctx, tx, locks); err != nil {
-		return headWritten{}, markHeadNotStored(fmt.Errorf("lock the delivery evidence and head of %s#%d: %w", head.Repo, head.Number, err))
-	}
 	var written headWritten
 	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
 		var err error
-		written, err = upsertPullRequestHeadLocked(ctx, tx, broker, head, ahead...)
+		written, err = upsertPullRequestHeadInTx(ctx, tx, broker, head, ahead...)
 		return err
 	})
 	if err != nil {
@@ -585,10 +579,6 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err := lockHeadWrite(ctx, tx, head.Repo, head.Number); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
-	return upsertPullRequestHeadLocked(ctx, tx, broker, head, ahead...)
-}
-
-func upsertPullRequestHeadLocked(ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, ahead ...store.Owner) (headWritten, error) {
 	if err := endCommitPullReads(ctx, tx, head.Repo, head.HeadSHA); err != nil {
 		return headWritten{}, markHeadNotStored(err)
 	}
@@ -1168,14 +1158,10 @@ func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int)
 	return store.SendBatch(ctx, tx, batch)
 }
 
-func queueLockHeadWrite(batch *store.LockBatch, repo string, number int) {
-	store.QueueLockWait(batch, "lock the pull request head", pullRequestHeadWriteLocks, repo, number)
-	batch.Queue(store.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
-}
-
 func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
 	batch := &store.LockBatch{}
-	queueLockHeadWrite(batch, repo, number)
+	store.QueueLockWait(batch, "lock the pull request head", pullRequestHeadWriteLocks, repo, number)
+	batch.Queue(store.PullRequestWritersMark, []string{repo}, []int64{int64(number)})
 	return store.SendBatch(ctx, tx, batch)
 }
 

@@ -53,9 +53,6 @@ func (a *Attributor) attributeTogetherAttempt(ctx context.Context, pool *store.P
 		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
-	}
 	found, err := a.judgeStoredPullRequests(ctx, tx, limit)
 	if err != nil {
 		return 0, 0, false, err
