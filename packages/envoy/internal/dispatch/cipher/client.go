@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -205,6 +206,20 @@ func (s signInRevoke) body() (json.RawMessage, error) {
 		return nil, fmt.Errorf("agent-secrets: encode sign-in revoke: %w", err)
 	}
 	return body, nil
+}
+
+// TellLosses tells the broker of losses. A nil error is the broker's yes to each of them, which is an
+// answer without a body: a page that something else answers in the broker's place is no yes.
+func (c *Client) TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error {
+	body, err := json.Marshal(losses)
+	if err != nil {
+		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
+	}
+	answer, err := c.do(ctx, http.MethodPost, "/v1/access-losses", body)
+	if err == nil && len(answer) > 0 {
+		return errors.New("agent-secrets: POST /v1/access-losses was answered with a body, want 204 with none")
+	}
+	return err
 }
 
 const metadataPath = "/.well-known/oauth-authorization-server"

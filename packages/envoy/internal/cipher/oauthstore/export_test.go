@@ -19,9 +19,12 @@ func SetSweepMaxBatches(t *testing.T, n int) {
 }
 
 const (
+	LossPlans          = lossPlans
 	SweepPlans         = sweepPlans
 	SweepRefreshDelete = sweepRefreshDelete
 )
+
+func EndLostStatements() []string { return endLost }
 
 func SweepStatements() map[string]string {
 	statements := map[string]string{}
