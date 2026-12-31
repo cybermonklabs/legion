@@ -183,7 +183,12 @@ func walkWithOtherProjectsHidden(t *testing.T, part int) {
 			}
 			walked[write] = true
 			again := repeatSeeingOnly(t, tour.Database, own, sent, func() *httptest.ResponseRecorder { return tour.Send(t, route, request, key) }, nil)
-			if !isKeptAnswer(again, step.Status) {
+			if strings.HasSuffix(route.Pattern, "/dry-run") {
+				if !apitest.Replayed(again) || again.Code != step.Status || !strings.Contains(again.Body.String(), contracts.IdempotencyAnswerNotKept) {
+					t.Errorf("the repeat of a dry run answers %d %s, want %s at %d, since its check can stand on a parent in a project that its caller no longer sees",
+						again.Code, again.Body.String(), contracts.IdempotencyAnswerNotKept, step.Status)
+				}
+			} else if !isKeptAnswer(again, step.Status) {
 				t.Errorf("the repeat answers %d %s, want the kept %d", again.Code, again.Body.String(), step.Status)
 			}
 		})
@@ -246,7 +251,9 @@ func firstRowReason(t *testing.T, body []byte) string {
 // TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees1 and the three tests after it each walk a quarter of the
 // tour's keyed writes as TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden does, but hide only the projects that a
 // request does not name. Its own project stays in its caller's sight, so the repeat passes every check of that project,
-// and it must still name no row of the others that the request does not send.
+// and it must still name no row of the others that the request does not send. The repeat of a result's dry run is
+// withheld instead of kept: its check can stand on the issue's parent, in a project that its caller no longer sees, and
+// its answer does not say where.
 func TestARepeatNamesNoOtherProjectThatItsCallerNoLongerSees1(t *testing.T) {
 	t.Parallel()
 	walkWithOtherProjectsHidden(t, 1)
