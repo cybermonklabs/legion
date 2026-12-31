@@ -66,6 +66,21 @@ func (r *runner) claim(line written) error {
 	return err
 }
 
+// findWriters looks who wrote the messages that nobody had found when the last launcher ended, because the program
+// sends the conversation again before anybody looks for them.
+func (r *runner) findWriters(conversation string) {
+	for _, id := range r.journal.Unproven(conversation) {
+		message := r.journal.Message(id)
+		if shown, there, _ := r.shows(id, conversation, message.Sent); there {
+			line := r.partOf(shown, nil)
+			line.Delivery, line.Actor, line.At = id, message.Actor, message.Went
+			r.mu.Lock()
+			r.remember(line)
+			r.mu.Unlock()
+		}
+	}
+}
+
 func (r *runner) again(update acpclient.Update) bool {
 	if update.Typed == nil || update.Typed.Update.UserMessageChunk == nil || update.Typed.Update.UserMessageChunk.MessageId == nil {
 		return false

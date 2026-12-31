@@ -395,6 +395,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
+	r.findWriters(r.settings.Conversation)
 	session, err := r.program.Open(ctx, conn, r.settings.Conversation)
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)

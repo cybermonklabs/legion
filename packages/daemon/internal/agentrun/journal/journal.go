@@ -637,6 +637,18 @@ func (j *Journal) Noted(sent string) bool {
 	return false
 }
 
+// Unproven gives the messages that went into this conversation and have no proof.
+func (j *Journal) Unproven(conversation string) (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Proof == "" && len(m.Sent) > 0 && m.Conversation == conversation {
+			messages = append(messages, id)
+		}
+	}
+	return messages
+}
+
 // Unread gives the messages of which Message says that they are unread.
 func (j *Journal) Unread() (messages []string) {
 	j.mu.Lock()

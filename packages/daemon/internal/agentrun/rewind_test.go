@@ -744,6 +744,35 @@ func TestAMessageOfTheSavedConversationIsTakenBack(t *testing.T) {
 	})
 }
 
+func TestAMessageThatTheDeadLauncherDidNotFindIsNamedWhenItGoes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := rewindable(t)
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do m-2." {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers())
+			return turn.Hold()
+		}
+		writer, other := r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		writer.sends("m-1")
+		writer.prompt("m-2", "Do m-2.")
+		other.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+		other.wantStates("m-3")
+		r.dies()
+		writer, other = r.viewAs(ana, "write"), r.viewAs(ben, "write")
+		if got, want := other.earlier(), "in from "+ben+": Do m-3."; !slices.Contains(got, want) {
+			t.Errorf("after the new start the clients have %q, want %q", got, want)
+		}
+		writer.earlier()
+		pass(time.Minute)
+		other.wantStates("m-3", "saved")
+		writer.gets(writer.takesBack("m-2"), rewound)
+		other.isTakenBack("m-3")
+	})
+}
+
 func TestTheEndOfAJobThatWasTakenBackDoesNotComeAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := withJobs(t)
