@@ -398,8 +398,10 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
 		oldest := ServingFloor
 		masked := 0
-		for _, band := range maskedBands() {
-			if stripContract(oldest) < band.below {
+		for _, narrowing := range stateNarrowings() {
+			if maskedAt(narrowing.contract, stripContract(oldest)) || slices.ContainsFunc(stateNarrowings(), func(outer stateNarrowing) bool {
+				return outer.contract < narrowing.contract && strings.HasPrefix(narrowing.dropped, outer.dropped+".")
+			}) {
 				masked++
 			}
 		}
