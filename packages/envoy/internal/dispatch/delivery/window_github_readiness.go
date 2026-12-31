@@ -418,9 +418,12 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 
 // windowCheckRecords holds the window's two stored records of one head's checks, each as its
 // table holds it: the legacy settlement (pull_request_window_checks) and the event view
-// (pull_request_event_window_checks). A nil field holds no record of that kind.
+// (pull_request_event_window_checks). A nil field holds no record of that kind. viewCurrent is
+// whether the event view is current (ci_window_evidence_current), as the window's snapshot needs
+// before it reads checks from the view.
 type windowCheckRecords struct {
 	settlement, view []byte
+	viewCurrent      bool
 }
 
 // readinessChecksNotBehind is whether checks, the GitHub head checks of a readiness observation

@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"sync"
 	"testing"
@@ -353,14 +354,16 @@ func TestANewerRequiredStatusInAChecksRecordDropsTheReadinessHeadChecks(t *testi
 	}
 }
 
-// TestReadinessChecksMatchTheStatusesOfTheRecordTheWindowJudgesBy: deploy is a required commit
+// TestReadinessChecksCompareStatusesOfBothRecordsAndTiesOfOne: deploy is a required commit
 // status that no rule pins to an App, and #7's readiness head checks show it passing as GitHub
-// created it at 09:04. The head checks are behind where they miss a newer deploy status, or one of
-// 09:04 in another state, in the record the window judges by: the event view where Dispatch's CI
-// lane serves (the readiness check then reads it), else the legacy record. The event store orders
-// statuses of one second by GitHub's id; the legacy record beside it can lag, and its reducer can
-// keep an older state of the same second, so it counts for nothing while the event view is read.
-func TestReadinessChecksMatchTheStatusesOfTheRecordTheWindowJudgesBy(t *testing.T) {
+// created it at 09:04. Each record keeps the time GitHub created a status, so a deploy status that
+// either record holds and that GitHub created after 09:04 makes the head checks behind until a
+// read of GitHub shows it. A deploy status of 09:04 in another state makes them behind only in
+// the record that decides a second: the event view where the check reads a current one (Dispatch's
+// CI lane serves, and ci_window_evidence_current holds), else the legacy record. The event store
+// orders statuses of one second by GitHub's id; the legacy record can keep an older state of the
+// same second. A status with no time counts only in the record that decides.
+func TestReadinessChecksCompareStatusesOfBothRecordsAndTiesOfOne(t *testing.T) {
 	t.Parallel()
 	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
 	rules := &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"deploy"}, Checks: mergewindow.BranchRules{Read: true}}
@@ -369,25 +372,36 @@ func TestReadinessChecksMatchTheStatusesOfTheRecordTheWindowJudgesBy(t *testing.
 		state string
 		at    time.Time
 	}
+	const current, stale = true, false
 	for _, row := range []struct {
 		name          string
 		legacy, event status
+		viewCurrent   bool
 		notBehind     bool
 	}{
-		{"a legacy success and an event success both at 09:04", status{"success", shown}, status{"success", shown}, true},
-		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, true},
-		{"a legacy success and an event failure both at 09:04", status{"success", shown}, status{"failure", shown}, false},
-		{"a newer legacy failure and an event success at 09:04", status{"failure", shown.Add(time.Minute)}, status{"success", shown}, true},
-		{"a legacy success at 09:04 and a newer event failure", status{"success", shown}, status{"failure", shown.Add(time.Minute)}, false},
-		{"a legacy success at 09:04 and an older event failure", status{"success", shown}, status{"failure", shown.Add(-time.Minute)}, true},
-		{"a legacy failure at 09:04 and no event view", status{"failure", shown}, status{}, false},
-		{"a newer legacy failure and no event view", status{"failure", shown.Add(time.Minute)}, status{}, false},
-		{"a legacy success at 09:04 and no event view", status{"success", shown}, status{}, true},
+		{"a legacy success and an event success both at 09:04", status{"success", shown}, status{"success", shown}, current, true},
+		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, current, true},
+		{"a legacy success and an event failure both at 09:04", status{"success", shown}, status{"failure", shown}, current, false},
+		{"a newer legacy failure and an event success at 09:04", status{"failure", shown.Add(time.Minute)}, status{"success", shown}, current, false},
+		{"a legacy success at 09:04 and a newer event failure", status{"success", shown}, status{"failure", shown.Add(time.Minute)}, current, false},
+		{"a legacy success at 09:04 and an older event failure", status{"success", shown}, status{"failure", shown.Add(-time.Minute)}, current, true},
+		{"a legacy failure at 09:04 and no event view", status{"failure", shown}, status{}, stale, false},
+		{"a newer legacy failure and no event view", status{"failure", shown.Add(time.Minute)}, status{}, stale, false},
+		{"a legacy success at 09:04 and no event view", status{"success", shown}, status{}, stale, true},
+		{"a legacy failure and a stale event success both at 09:04", status{"failure", shown}, status{"success", shown}, stale, false},
+		{"a legacy success and a stale event failure both at 09:04", status{"success", shown}, status{"failure", shown}, stale, true},
+		{"a legacy success at 09:04 and a newer stale event failure", status{"success", shown}, status{"failure", shown.Add(time.Minute)}, stale, false},
+		{"a legacy failure with no time and an event success at 09:04", status{"failure", time.Time{}}, status{"success", shown}, current, true},
+		{"a legacy failure with no time and no event view", status{"failure", time.Time{}}, status{}, stale, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			created := row.legacy.at.Format(time.RFC3339)
+			if row.legacy.at.IsZero() {
+				created = ""
+			}
 			settlement, err := json.Marshal(windowSettlement{Summary: cistore.Summary{Statuses: []cistore.StatusRef{
-				{Context: "deploy", State: row.legacy.state, CreatedAt: row.legacy.at.Format(time.RFC3339)}}}})
+				{Context: "deploy", State: row.legacy.state, CreatedAt: created}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -398,8 +412,90 @@ func TestReadinessChecksMatchTheStatusesOfTheRecordTheWindowJudgesBy(t *testing.
 					t.Fatal(err)
 				}
 			}
-			if got := readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement, view: view}); got != row.notBehind {
+			records := windowCheckRecords{settlement: settlement, view: view, viewCurrent: row.viewCurrent}
+			if got := readinessChecksNotBehind(checks, rules, records); got != row.notBehind {
 				t.Errorf("head checks showing deploy SUCCESS at 09:04 beside %s: not behind = %t, want %t", row.name, got, row.notBehind)
+			}
+		})
+	}
+}
+
+// TestAListenerChecksWriteJudgesASecondByTheLegacyRecordBesideAStaleEventView: Dispatch's CI lane
+// serves, #7's readiness head checks show deploy passing as GitHub created it at 09:04, and the CI
+// intake stores an event view of h1 that shows the same. The listener's checks delivery then
+// records a legacy record of h1 that holds deploy at 09:04 too. Where the event view is current,
+// it decides that second and the head checks stay. Where the view is no longer current (a newer
+// evidence generation of h1), the window reads no checks from it, so the legacy record decides
+// the second: its failure drops the head checks, and its success leaves them.
+func TestAListenerChecksWriteJudgesASecondByTheLegacyRecordBesideAStaleEventView(t *testing.T) {
+	t.Parallel()
+	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name   string
+		stale  bool
+		legacy string
+		drops  bool
+	}{
+		{"a legacy failure beside a current event view", false, "failure", false},
+		{"a legacy failure beside a stale event view", true, "failure", true},
+		{"a legacy success beside a stale event view", true, "success", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedApprovedSeven(t, ctx, pool, "h1")
+			observation := windowObservationValue("h1")
+			observation.Rules.Required = append(observation.Rules.Required, "deploy")
+			observation.HeadChecks.Contexts = append(observation.HeadChecks.Contexts,
+				mergewindow.GitHubCheckEvidence{Name: "deploy", State: "SUCCESS", At: shown})
+			if _, err := pool.Exec(ctx, `update pull_request_window_facts set github_readiness = $1
+				where repo = 'acme/widgets' and number = 7`, observation); err != nil {
+				t.Fatal(err)
+			}
+			cieventstest.ServeForTest(t, pool)
+			event, _ := windowNewerChecksRecords(t, false)
+			event.Statuses = []cievidence.Status{{ID: 1, Context: "deploy", State: cievidence.StateSuccess, CreatedAt: shown}}
+			ci := &windowTestCI{}
+			ci.set(event, true, nil)
+			if err := (CIWindow{Repos: []string{"acme/widgets"}}).RecordHead(ctx, pool, ci, "acme/widgets", "h1"); err != nil {
+				t.Fatalf("the CI intake's record: %v", err)
+			}
+			if checks, _ := readinessOfSeven(t, ctx, pool); !checks {
+				t.Fatal("control: the event view of the status the observation shows dropped its head checks")
+			}
+			if row.stale {
+				if _, err := pool.Exec(ctx, `insert into ci_head_evidence (repo, head_sha, generation) values ('acme/widgets', 'h1', 1000)
+					on conflict (repo, head_sha) do update set generation = excluded.generation`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var viewCurrent bool
+			if err := pool.QueryRow(ctx, `select ci_window_evidence_current(repo, head_sha, settlement) from pull_request_event_window_checks
+				where repo = 'acme/widgets' and number = 7 and head_sha = 'h1' and not unread`).Scan(&viewCurrent); err != nil {
+				t.Fatalf("control: read the event view of h1: %v", err)
+			}
+			if viewCurrent == row.stale {
+				t.Fatalf("control: the event view of h1 is current = %t, want %t", viewCurrent, !row.stale)
+			}
+			statuses, err := json.Marshal([]cistore.StatusRef{{Context: "deploy", State: row.legacy, CreatedAt: shown.Format(time.RFC3339)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := windowSource{repo: "acme/widgets", p: map[string]string{"kind": "checks", "repo": "acme/widgets", "number": "7", "sha": "h1"},
+				fields: map[string]json.RawMessage{"generation": json.RawMessage(`1`), "statuses": statuses}}
+			_, before := readinessOfSeven(t, ctx, pool)
+			if err := applyWindowSource(ctx, pool, nil, slog.Default(), source, nil); err != nil {
+				t.Fatalf("the listener's checks delivery: %v", err)
+			}
+			var legacyRows int
+			if err := pool.QueryRow(ctx, `select count(*) from pull_request_window_checks
+				where repo = 'acme/widgets' and number = 7 and head_sha = 'h1' and not unread`).Scan(&legacyRows); err != nil || legacyRows != 1 {
+				t.Fatalf("control: the listener's delivery left %d legacy checks rows of h1 (%v), want 1", legacyRows, err)
+			}
+			checks, after := readinessOfSeven(t, ctx, pool)
+			if checks == row.drops || after.After(before) != row.drops {
+				t.Errorf("%s left the observation's head checks readable=%t (invalidated %s, before %s); want them dropped=%t",
+					row.name, checks, after, before, row.drops)
 			}
 		})
 	}
