@@ -405,8 +405,9 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, login stri
 	if len(changes) == 0 {
 		return nil, nil
 	}
-	if _, err := tx.Exec(ctx, `update check_ins set session_id = $2, state = $3, anchor_at = $4, updated_at = $5 where id = $1`,
-		row.ID, row.SessionID, row.State, row.AnchorAt, now); err != nil {
+	if _, err := tx.Exec(ctx, `update check_ins set session_id = $2, state = $3, anchor_at = $4, updated_at = $5,
+			session_since = case when session_id = $2 then session_since else clock_timestamp() end
+		where id = $1`, row.ID, row.SessionID, row.State, row.AnchorAt, now); err != nil {
 		return nil, fmt.Errorf("change check-in %s: %w", row.ID, err)
 	}
 	for index := range changes {

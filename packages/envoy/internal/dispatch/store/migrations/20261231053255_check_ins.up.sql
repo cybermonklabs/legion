@@ -6,14 +6,17 @@
 -- with state 'removed', so its reminders stay in the thread; check_ins_one_per_thread holds one
 -- check-in for each thread among the rows that are not removed, so a person can turn on a new one
 -- after a removal. anchor_at is the time from which the next due time counts: the start, the end of
--- the last pause, the last reopen or the last reminder.
+-- the last pause, the last reopen or the last reminder. session_since is the database's clock at the
+-- start of the session's assignment: the create, the owner's change of the session or a takeover of
+-- the issue's claim. Only a reminder inserted at or after it counts toward the session's silence, so
+-- a change of the session ends the former session's silence, also when the check-in comes back to it.
 --
 -- A reminder is a record, not a comment. unique (check_in_id, due_at) holds Dispatch to one reminder
 -- for each due time. due_at and recorded_at are times of Dispatch's check-in clock; inserted_at is the
--- database's own, which compares with comments.created_at, so a reader orders a reminder against the
--- thread's posts by it. text is the issue's prompt at the time of the record, and event_id the
--- check_in.reminded event that the record wrote. check_in_reminders_since serves the read of a
--- session's newest reminder of a check-in.
+-- database's own, which compares with comments.created_at and check_ins.session_since, so a reader
+-- orders a reminder against the thread's posts and the session's assignment by it. text is the
+-- issue's prompt at the time of the record, and event_id the check_in.reminded event that the record
+-- wrote. check_in_reminders_since serves the read of a session's first reminder after its last post.
 --
 -- Locks: the foreign keys take SHARE ROW EXCLUSIVE on issues and comments, so a write of either waits
 -- for this short transaction, under the runner's lock_timeout (pgmigrate.LockTimeout). The tables are
@@ -34,6 +37,7 @@ create table public.check_ins (
   thread_id uuid not null references public.comments(id) on delete cascade,
   owner_login text not null,
   session_id text not null check (session_id <> ''),
+  session_since timestamptz not null default clock_timestamp(),
   state text not null check (state in ('active', 'paused', 'removed')),
   anchor_at timestamptz not null,
   created_at timestamptz not null,
@@ -63,7 +67,7 @@ begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (issue_key, prompt, interval_hours, updated_at, updated_by)
       on public.issue_check_in_settings to dispatch_reader;
-    grant select (id, issue_key, thread_id, owner_login, session_id, state, anchor_at, created_at, updated_at)
+    grant select (id, issue_key, thread_id, owner_login, session_id, session_since, state, anchor_at, created_at, updated_at)
       on public.check_ins to dispatch_reader;
     grant select (id, check_in_id, session_id, due_at, recorded_at, inserted_at, text, event_id)
       on public.check_in_reminders to dispatch_reader;

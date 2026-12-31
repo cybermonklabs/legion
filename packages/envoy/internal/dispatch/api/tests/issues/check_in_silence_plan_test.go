@@ -22,7 +22,7 @@ const silenceHistoryAnswered = 2000
 // control the plan check must fail.
 const silentSinceAntiJoinSQL = `(select min(r.recorded_at)
 	from public.check_in_reminders r
-	where r.check_in_id = ci.id and r.session_id = ci.session_id
+	where r.check_in_id = ci.id and r.session_id = ci.session_id and r.inserted_at >= ci.session_since
 	  and not exists (
 		select from public.comments c
 		where (c.id = ci.thread_id or c.reply_to = ci.thread_id)
@@ -59,6 +59,7 @@ func TestSilentSinceReadsALongHistoryOnce(t *testing.T) {
 	recordedAt := func(n int) time.Time { return recorded.Add(time.Duration(n) * 2 * time.Hour) }
 	after := insertedAt(reminders + 1)
 
+	apitest.SeedExec(t, f.Database, "the session's assignment before the history", `update check_ins set session_since = $2 where id = $1::uuid`, view.ID, posted)
 	apitest.SeedExec(t, f.Database, "the reminders", `insert into check_in_reminders (check_in_id, session_id, due_at, recorded_at, inserted_at, text, event_id)
 		select $1::uuid, $2, $3::timestamptz + n * interval '2 hours', $3::timestamptz + n * interval '2 hours',
 			$4::timestamptz + n * interval '10 minutes', 'Report.', 0

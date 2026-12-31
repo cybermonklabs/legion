@@ -338,6 +338,64 @@ func TestATakeoverMovesTheCheckInAndItsSilence(t *testing.T) {
 	}
 }
 
+func TestAnAgentChangeBackBringsNoFormerSilence(t *testing.T) {
+	t.Parallel()
+	for _, by := range []string{"the owner", "takeovers"} {
+		t.Run("by "+by, func(t *testing.T) {
+			t.Parallel()
+			var gone atomic.Value
+			gone.Store("")
+			f := newCheckInFixtureOn(t, checkInStart, nil, func(w http.ResponseWriter, r *http.Request) bool {
+				session := gone.Load().(string)
+				if session == "" || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/"+session {
+					return false
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"no live session ` + session + `"}`))
+				return true
+			})
+			f.claim(t, f.Issue, apitest.AnswersSession)
+			thread := f.thread(t, "Report here every two hours.")
+			view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+			target := "/api/v2/comments/" + thread + "/check-in"
+			move := func(from, to string) {
+				t.Helper()
+				if by == "the owner" {
+					requireStatus(t, "bob moves the check-in to "+to, f.send(t, http.MethodPut, target, map[string]any{"session_id": to}, "bob"), http.StatusOK, "")
+					return
+				}
+				gone.Store(from)
+				f.claim(t, f.Issue, to)
+				if last := f.lastChange(t, "the takeover by "+to); last.Change != model.CheckInChangeClaimTakeover || last.SessionID != to || last.PreviousSessionID != from {
+					t.Fatalf("the takeover by %s wrote %+v, want claim_takeover from %s", to, last, from)
+				}
+			}
+
+			f.clock.Advance(2 * time.Hour)
+			first := f.recorded(t, "the first agent's reminder", view.ID, apitest.AnswersSession)
+			if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent {
+				t.Fatalf("after a reminder with no post the check-in reads %+v, want silent since %s", got, first.Reminder.RecordedAt)
+			}
+			move(apitest.AnswersSession, apitest.AnswersOther)
+			if got := f.issueCheckIn(t, f.Issue, thread); got.SessionID != apitest.AnswersOther || got.Mark.Kind != "" {
+				t.Fatalf("after the agent change the check-in reads %+v, want %s and no mark", got, apitest.AnswersOther)
+			}
+			move(apitest.AnswersOther, apitest.AnswersSession)
+			got := f.issueCheckIn(t, f.Issue, thread)
+			if got.SessionID != apitest.AnswersSession || got.Mark.Kind != "" || got.NextDueAt == nil || !got.NextDueAt.After(got.Now) {
+				t.Fatalf("back on %s before the next due time the check-in reads %+v, want no mark: the reminder at %s went to its former assignment",
+					apitest.AnswersSession, got, first.Reminder.RecordedAt)
+			}
+
+			f.clock.Advance(2 * time.Hour)
+			second := f.recorded(t, "the first agent's reminder of its new assignment", view.ID, apitest.AnswersSession)
+			if got := f.issueCheckIn(t, f.Issue, thread); got.Mark.Kind != model.CheckInMarkSilent || got.Mark.Since == nil || !got.Mark.Since.Equal(second.Reminder.RecordedAt) {
+				t.Fatalf("after a reminder of the new assignment the check-in reads %+v, want silent since %s", got, second.Reminder.RecordedAt)
+			}
+		})
+	}
+}
+
 // agentCopies records the two ways an event reaches an agent: an envelope published on a test
 // NATS server, and a message the relay hands the stand-in listener for one session, which is how a
 // mention of the session reaches it.

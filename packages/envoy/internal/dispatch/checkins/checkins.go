@@ -69,21 +69,23 @@ func Judge(row Row, silent *time.Time, now time.Time) (model.CheckInMark, *time.
 }
 
 // SilentSinceSQL is the recorded_at of the first reminder of the check-in ci to its current
-// session that no comment of that session in the thread followed. A comment is ordered against a
-// reminder by inserted_at, the database's clock, which is the clock of comments.created_at.
+// session, since that session's assignment started (session_since), that no comment of that session
+// in the thread followed. A comment and the assignment are ordered against a reminder by inserted_at,
+// the database's clock, which is the clock of comments.created_at and check_ins.session_since.
 //
-// It reads the session's last post in the thread once, then the reminders at or after it: no post
-// came after a reminder exactly when the last post did not, and a post at the instant of a reminder
-// does not answer it. Thus the read does not hold each reminder against each post, whose cost grows
-// with the square of the history; check_in_reminders_since serves the reminders after the post.
+// It reads the session's last post in the thread once, then the reminders at or after it and the
+// start of the assignment: no post came after a reminder exactly when the last post did not, and a
+// post at the instant of a reminder does not answer it. Thus the read does not hold each reminder
+// against each post, whose cost grows with the square of the history; check_in_reminders_since serves
+// the reminders after the post.
 const SilentSinceSQL = `(select min(r.recorded_at)
 	from public.check_in_reminders r
 	where r.check_in_id = ci.id and r.session_id = ci.session_id
-	  and r.inserted_at >= coalesce((
+	  and r.inserted_at >= greatest(ci.session_since, (
 		select max(c.created_at) from public.comments c
 		where (c.id = ci.thread_id or c.reply_to = ci.thread_id)
 		  and c.author->>'kind' = 'session' and c.author->>'id' = ci.session_id
-	  ), '-infinity'))`
+	  )))`
 
 // Row is one check-in with its issue's prompt and interval, the defaults where the issue has no
 // settings.
@@ -132,11 +134,11 @@ func LoadForUpdate(ctx context.Context, tx pgx.Tx, id string) (Row, error) {
 
 // Reassign moves each check-in of issueKey that names the session previous and is not removed to
 // the session next, at a takeover of the issue's claim. It keeps each anchor, so the next due time
-// stays, and the silence of previous ends because a mark counts only the current session's
-// reminders. It answers one claim_takeover change for each check-in it moved.
+// stays, and it starts the assignment of next, so no reminder before the takeover counts toward a
+// silence. It answers one claim_takeover change for each check-in it moved.
 func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
 	changes, err := changedRows(ctx, tx, `with moved as (
-			update public.check_ins set session_id = $3, updated_at = $4
+			update public.check_ins set session_id = $3, session_since = clock_timestamp(), updated_at = $4
 			where issue_key = $1 and session_id = $2 and state <> 'removed'
 			returning id, thread_id, session_id, state)
 		select id::text, thread_id::text, session_id, state from moved order by id`,
