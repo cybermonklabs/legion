@@ -183,8 +183,13 @@ func TestARetiredDocumentsAddressResolvesToItsIssueInTheOneRoundTrip(t *testing.
 			for _, issue := range []string{"PUB-2", "PRIV-2"} {
 				node, found := nodes[[2]string{graphstore.KindArtifact, issue + "/retired"}]
 				want, seen := issues[[2]string{graphstore.KindIssue, issue}]
+				if seen {
+					if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where ref_key = $1`, issue+"/retired").Scan(&want.retiredDocument); err != nil {
+						t.Fatalf("read the id of %s's retired document: %v", issue, err)
+					}
+				}
 				if found != seen || !reflect.DeepEqual(node, want) {
-					t.Errorf("%s: the retired document of %s resolves to %+v (%t), want its issue %+v (%t)", reader.name, issue, node, found, want, seen)
+					t.Errorf("%s: the retired document of %s resolves to %+v (%t), want its issue with the document's id, %+v (%t)", reader.name, issue, node, found, want, seen)
 				}
 			}
 			for _, address := range []string{"PUB-2/retired-deleted", "PUB-2/deleted"} {
