@@ -391,7 +391,7 @@ func TestScratchTheSwitchFunctionsApplyBehindLaterMigrations(t *testing.T) {
 		t.Fatal(err)
 	}
 	switchExec(t, late.Pool, activateUpkeep)
-	requireSwitchText(t, late.Pool, "the later versions stand without this one", "13 later, this one false",
+	requireSwitchText(t, late.Pool, "the later versions stand without this one", "20 later, this one false",
 		`select count(*) filter (where version > 20261230232000) || ' later, this one ' || bool_or(version = 20261230232000) from schema_migrations`)
 	requireSwitchText(t, late.Pool, "the older triggers before", "true", keptTriggersStand)
 	if err := late.migrate(t.Context(), migrationsThrough(t, all)); err != nil {
