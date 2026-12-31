@@ -218,7 +218,6 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 	}
 }
 
-
 func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError(t *testing.T) {
 	t.Parallel()
 	const subject = "$JS.API.CONSUMER.LIST.envoy"

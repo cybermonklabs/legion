@@ -218,16 +218,15 @@ func refusedInTime(t *testing.T, relay *testnats.UnansweredRelay, owner *Client,
 	t.Helper()
 	return testwait.Until(t, "the "+what+" the grant refuses to end naming the refusal of "+subject, func() (error, bool) {
 		relay.Arm(0)
-		sentAt := time.Now()
 		called := runCall(func() (struct{}, error) { return struct{}{}, call() })
 		_, err := called.await(t, "the "+what+" the grant refuses to end, at its own wait")
 		refused := errors.Is(err, ErrPublishDenied)
 		switch {
 		case refused:
 		case unanswered(err):
-			testwait.Until(t, "the record of the refusal of "+subject+" that the "+what+" ended without", func() (bool, bool) {
-				held := owner.holdsRefusal(subject, sentAt)
-				return held, held
+			testwait.Until(t, "the client to handle the refusal of "+subject+" that the "+what+" ended without", func() (bool, bool) {
+				ran := owner.ranRefusalOf(owner.Connection(), subject)
+				return ran, ran
 			})
 		default:
 			t.Fatalf("the %s, whose own request %s the grant refuses, = %v, want ErrPublishDenied", what, subject, err)
