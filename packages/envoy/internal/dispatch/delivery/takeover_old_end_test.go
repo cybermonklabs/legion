@@ -509,12 +509,12 @@ func TestACIIntakeThatReadsAnOldEndOfTheStreamGoesOnAtItsPositionOnceTheTrueEndI
 }
 
 type countedTries struct {
-	DurableLeases
+	duty.HoldPool
 	tries atomic.Int64
 }
 
 func (l *countedTries) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	row := l.DurableLeases.QueryRow(ctx, sql, args...)
+	row := l.HoldPool.QueryRow(ctx, sql, args...)
 	if !strings.HasPrefix(sql, holdTake) {
 		return row
 	}
@@ -544,7 +544,7 @@ func TestACIIntakeKeepsItsHoldUntilItKnowsWhetherTheStreamLostMessages(t *testin
 	first, firstClient := r.newLane(cievidence.NotificationsDurable)
 	r.tuning = quick
 	second, secondClient := r.newLane(cievidence.NotificationsDurable)
-	tried := &countedTries{DurableLeases: second.leases}
+	tried := &countedTries{HoldPool: second.leases}
 	second.leases = tried
 	applied := calls.count()
 	r.run(first, firstClient)
