@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -158,9 +159,12 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 		return read, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	numbers := make([]int, 0, len(queued))
-	for number, head := range queued {
-		numbers = append(numbers, number)
+	// The facts rows lock in number order, as a staging's start (StartStaging) and a ruleset wake
+	// (writeRulesetWake) take them, so none of them waits for a row the other holds while it holds
+	// one the other waits for.
+	numbers := slices.Sorted(maps.Keys(queued))
+	for _, number := range numbers {
+		head := queued[number]
 		if _, err := tx.Exec(ctx, `
 			insert into pull_request_window_facts (repo, number, head_sha, queued, queue_head) values ($1, $2, $3, true, $3)
 			on conflict (repo, number) do update
