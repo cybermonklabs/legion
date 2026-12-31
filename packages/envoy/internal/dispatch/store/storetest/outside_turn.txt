@@ -85,10 +85,10 @@ internal/dispatch/delivery.RecordDeploy
 internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.applyWindowSourceTx
 internal/dispatch/delivery.fanOutBatch
+internal/dispatch/delivery.inRepositoryBranchWrite
 internal/dispatch/delivery.recordDeployedEvent
 internal/dispatch/delivery.recordWindowObservation
 internal/dispatch/delivery.upsertPullRequestHead
-internal/dispatch/delivery.writeRepositoryBranch
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
 internal/dispatch/docs.(*DecisionStep).restoreIssue
@@ -102,7 +102,7 @@ internal/dispatch/docs.(*Service).settleRetiredUnindexedWindows
 internal/dispatch/docs.(*Service).settleRoomWithin
 internal/dispatch/docs.(*Service).windowDocument
 internal/dispatch/docs.(*Service).windowItem
-internal/dispatch/docs.(*roomReread).tryUnderLock
+internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch

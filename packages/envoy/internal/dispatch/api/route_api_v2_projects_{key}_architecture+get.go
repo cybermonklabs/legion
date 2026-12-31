@@ -21,7 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"source, 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler:  (&server{Server: s}).getArchitectureTreeV2,
 		Resource: "architecture", Kind: core.KindReportForAPI,
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.ArchitectureTreeRead{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectHasNoSourceRefusal},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.ArchitectureTreeRead{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectHasNoSourceRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

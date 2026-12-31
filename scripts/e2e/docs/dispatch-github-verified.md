@@ -76,6 +76,7 @@ At the Dispatch commit it builds what CI's browser jobs run:
 - the verified profile's binaries into `packages/envoy/out/dispatch-verified-github`, each with cgo off by a `CGO_ENABLED=0` line with `-ldflags='-s -w'`, as `//packages/envoy:dispatch_e2e_binaries` and `//packages/envoy:dispatch_e2e_verified_github_binaries` build them:
   `dispatch` with `go build -tags testhooks`, the test server, as `//packages/envoy/cmd/dispatch:dispatch_test_plain` is built; `dev-oidc-issuer` and `natsd` with `go build`, untagged as Bazel builds them; `dispatch-iap-e2e`, the test-only signed-IAP server, with `go test -c -tags testhooks ./cmd/dispatch`; and `fixturebuckets` where the commit holds `internal/testnats/cmd/fixturebuckets`.
   A commit without it predates `e2e/run-github-listener.sh`'s provisioning of the stack's bus, and the run builds none there.
+  Where the commit holds `scripts/nats-server-stamp.sh`, `natsd`, `fixturebuckets` and `dispatch-iap-e2e` also take the flags it prints, in the same `-ldflags`; so does the ordinary profile's `natsd`.
 
 - the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by three `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch` with `-tags testhooks`, then `dev-oidc-issuer`, `requestseed` and `natsd` untagged, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
 
@@ -121,6 +122,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
 
 The checks' words name their specs and the profiles they run under, and no Go test.
 The Go steps run the supporting Go tests that these checks' before-merge results ran at the change's head, each in `packages/envoy` with the selection that result ran.
+`go-store` differs in the tests of the check rows: it runs `TestTheCheckRowsAgreeWithTheirGoCode`, or, on a serving commit from before that name, `TestEveryPredicateCheckAgreesWithItsGoCode` alone.
 A Go step fails unless `go test` exits 0 and prints at least one top-level `--- PASS` line and no `--- FAIL` line, since `go test` exits 0 for a `-run` that matches nothing.
 It also fails when a package it names ran no test, printed with `[no tests to run]` or `[no test files]`, or was not built or set up, printed as `FAIL <package> [build failed]` or `[setup failed]`, as a package whose directory does not exist is.
 A skipped Go test is printed and allowed, since a package run whole holds the opt-in tests that skip without their own setting.
@@ -139,11 +141,12 @@ Each spec runs under its check's profile:
 - ordinary, the `shard` job's profile: the static `dispatch` and `dev-oidc-issuer`, `DISPATCH_E2E_BROKER_BIN_DIR` naming `packages/envoy/out/dispatch-e2e-broker`, and the file store as `DISPATCH_E2E_FILE_STORE_ENDPOINT` (`http://127.0.0.1:15092`) and `DISPATCH_E2E_FILE_STORE_BUCKET` (`dispatch-e2e-files`)
 
 Every browser spec also gets `DISPATCH_E2E_PG_BIN` and `DISPATCH_E2E_PG_CONNECTIONS`.
+Each `go test` below also takes the flags that the commit's `scripts/nats-server-stamp.sh` prints, where the commit holds it.
 The steps, by check:
 
 - `c-snippet`
 
-  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestEveryCheckConstraintHasAKind$|^TestEveryEnumerationCheckMatchesItsGoSet$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
+  `go-store`, `go test -tags testhooks -count=1 -v -timeout 300s -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/ ./internal/dispatch/store/integration/`, which skips the one test its `Migration` also matches that `go-store-locale` runs on the same server (a serving commit without `store/integration` gets `./internal/dispatch/store/` alone);
   `go-store-locale`, `go test -tags testhooks -count=1 -v -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/`;
   `go-api-github`, `go test -tags testhooks -count=1 -v -run GitHub ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/delivery/ ./internal/dispatch/api/tests/github/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/legion/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;
   `go-api-read-class`, `go test -tags testhooks -count=1 -v -run 'EveryRead|ReadClass' ./internal/dispatch/api/tests/asks/ ./internal/dispatch/api/tests/checks/ ./internal/dispatch/api/tests/conversations/ ./internal/dispatch/api/tests/documents/ ./internal/dispatch/api/tests/issues/ ./internal/dispatch/api/tests/rest/ ./internal/dispatch/api/tests/routes/`;

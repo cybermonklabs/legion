@@ -95,18 +95,12 @@ func (w *Watcher) end(ctx context.Context) {
 }
 
 func takeWithin[T any](ctx context.Context, c <-chan T) (T, bool) {
-	return takeWithinAfter(ctx, c, nil)
-}
-
-func takeWithinAfter[T any](ctx context.Context, c <-chan T, ended func()) (T, bool) {
 	select {
 	case value := <-c:
 		return value, true
 	case <-ctx.Done():
 	}
-	if ended != nil {
-		ended()
-	}
+	beforeLastTake(ctx)
 	select {
 	case value := <-c:
 		return value, true

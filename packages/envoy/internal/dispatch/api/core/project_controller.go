@@ -44,14 +44,17 @@ func lockProjectStatusControllerMatch(ctx context.Context, q Queryer, writer Iss
 }
 
 func projectP0ControllerMatches(ctx context.Context, q Queryer, writer IssueWriter, project string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return projectControllerMatches(ctx, q, writer, project, controllerP0SessionSelect)
 }
 
 func LockProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect+` for share`, project, session)
 }
 
 func readProjectP0ControllerMatch(ctx context.Context, q Queryer, project, session string) (bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return queryProjectControllerMatch(ctx, q, controllerP0SessionSelect, project, session)
 }
 

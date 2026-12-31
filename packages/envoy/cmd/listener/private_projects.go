@@ -191,7 +191,7 @@ func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-const registrationRepairFailed = "registration_repair_failed"
+const registrationRepairFailed = listenerwire.CodeRegistrationRepairFailed
 
 // registrationRepairRefusal is that 503, with Retry-After: 1: the client's next registration
 // repairs what this one could not. It names no cause, which the listener logs.
@@ -208,7 +208,7 @@ const privateProjectsStale = 30 * time.Second
 
 const privateProjectsRefusalBackoff = bus.PrivateProjectsNoGrantBackoff
 
-const privateProjectsUnknown = "private_projects_unknown"
+const privateProjectsUnknown = listenerwire.CodePrivateProjectsUnknown
 
 const privateProjectsUnknownLogEvery = 30 * time.Second
 
@@ -297,6 +297,9 @@ func (p *privateProjects) unknown() int64 {
 	return 1
 }
 
+func (p *privateProjects) present() bool {
+	return p.fresh() != nil
+}
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {

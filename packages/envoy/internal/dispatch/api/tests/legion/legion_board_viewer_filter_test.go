@@ -9,15 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -50,10 +47,10 @@ func storeBoardTimelines(t *testing.T, eventStore *telemetrytest.Store, now time
 	}
 }
 
-func newBoardNumbersRig(t *testing.T) http.Handler {
+func newBoardNumbersRig(t *testing.T) (http.Handler, *store.Store, core.Deps) {
 	t.Helper()
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	eventStore.Migrate(t)
+	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	now := time.Now().UTC()
 	storeBoardTimelines(t, eventStore, now)
@@ -62,14 +59,6 @@ func newBoardNumbersRig(t *testing.T) http.Handler {
 	})
 	apitest.SeedLegionProjects(t, handler, "INFRA", "VAULT")
 	apitest.NameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
-	by := model.Actor{Kind: "user", ID: "alice"}
-	apitest.AccessWrite(t, database, "make VAULT private", func(tx pgx.Tx) error {
-		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "VAULT", by.ID, by); err != nil {
-			return err
-		}
-		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPrivate, by)
-		return err
-	})
 	testserver.SeedMember(t, database, deps, boardMember, "restricted", "INFRA")
 	for _, key := range []string{
 		apitest.SeedLegionIssue(t, database, "INFRA", 1, "INFRA's issue", "a", nil, ""),
@@ -78,7 +67,18 @@ func newBoardNumbersRig(t *testing.T) http.Handler {
 		apitest.SeedLegionObservation(t, database, "INFRA", key, legion.FieldPhase, `"`+legion.PhaseImplementing+`"`, now.Add(-time.Hour))
 	}
 	apitest.SeedLegionRead(t, database, "INFRA", now.Add(-time.Minute), "")
-	return handler
+	return handler, database, deps
+}
+
+func rowsByIssue(numbers core.LegionBoardTelemetryForTest) map[string]int {
+	rows := map[string]int{}
+	for _, segment := range numbers.Segments {
+		rows[segment.IssueKey]++
+	}
+	for _, stage := range numbers.Stages {
+		rows[stage.IssueKey]++
+	}
+	return rows
 }
 
 func boardIssueNumbers(t *testing.T, handler http.Handler, login string) map[string]int {
@@ -95,39 +95,34 @@ func boardIssueNumbers(t *testing.T, handler http.Handler, login string) map[str
 	if _, held := testserver.LegionCardHeld(board, "VAULT-1"); held != (login == "alice") {
 		t.Errorf("INFRA's board holds a card of VAULT-1 for %s: %t, want %t: only alice sees VAULT", login, held, !held)
 	}
-	rows := map[string]int{}
-	for _, segment := range board.Telemetry.Segments {
-		rows[segment.IssueKey]++
-	}
-	for _, stage := range board.Telemetry.Stages {
-		rows[stage.IssueKey]++
-	}
-	return rows
+	return rowsByIssue(board.Telemetry)
 }
 
-func hiddenIssueNumbers(t *testing.T, handler http.Handler) int {
+func requireVaultRows(t *testing.T, handler http.Handler, when, login string, want int) {
 	t.Helper()
-	rows := boardIssueNumbers(t, handler, boardMember)
+	rows := boardIssueNumbers(t, handler, login)
 	if rows["INFRA-1"] != 2 {
-		t.Errorf("INFRA's board shows %s %d rows of INFRA-1's numbers, want its segment and its stage visit", boardMember, rows["INFRA-1"])
+		t.Errorf("%s, INFRA's board shows %s %d rows of INFRA-1's numbers, want its segment and its stage visit", when, login, rows["INFRA-1"])
 	}
-	return rows["VAULT-1"]
+	if rows["VAULT-1"] != want {
+		t.Errorf("%s, INFRA's board shows %s %d rows of VAULT-1's numbers, want %d", when, login, rows["VAULT-1"], want)
+	}
 }
 
 // A limited member's board shows no number of a hidden project: boardMember, named on INFRA alone,
-// reads INFRA's board, whose daemon reports INFRA-1 and VAULT-1, an issue of VAULT, a private
-// project hidden from them, and the board carries INFRA-1's segment and stage visit and nothing of
-// VAULT-1; alice, who sees VAULT, reads VAULT-1's two rows on the same board, so it has numbers to
-// hide. The read reaches the event store as Dispatch's read login, and the viewer's projects reach
-// it in the board's statements alone.
+// reads INFRA's board, whose daemon reports INFRA-1 and VAULT-1, an issue of VAULT, a project hidden
+// from them, and the board carries INFRA-1's segment and stage visit and nothing of VAULT-1. While
+// VAULT is public, alice reads VAULT-1's two rows on the same board, so it has numbers to hide. Once
+// VAULT is private the board shows them to nobody: alice still sees the card, and reads INFRA-1's
+// rows alone. The read reaches the event store as Dispatch's read login, and the viewer's projects
+// reach it in the board's statements alone.
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestALimitedMembersBoardShowsNoNumberOfAHiddenProject(t *testing.T) {
-	handler := newBoardNumbersRig(t)
-	if hidden := hiddenIssueNumbers(t, handler); hidden != 0 {
-		t.Errorf("INFRA's board shows %s, a restricted member who does not see VAULT, %d rows of VAULT-1's numbers, want none", boardMember, hidden)
-	}
-	if rows := boardIssueNumbers(t, handler, "alice"); rows["VAULT-1"] != 2 {
-		t.Errorf("INFRA's board shows alice, who sees VAULT, %d rows of VAULT-1's numbers, want its segment and its stage visit", rows["VAULT-1"])
-	}
+	handler, database, deps := newBoardNumbersRig(t)
+	requireVaultRows(t, handler, "while VAULT is public", boardMember, 0)
+	requireVaultRows(t, handler, "while VAULT is public", "alice", 2)
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	requireVaultRows(t, handler, "once VAULT is private", boardMember, 0)
+	requireVaultRows(t, handler, "once VAULT is private", "alice", 0)
 }

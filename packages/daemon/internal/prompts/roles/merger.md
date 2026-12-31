@@ -10,6 +10,7 @@ Choose the merge order that delivers the assigned changes soonest.
 Submit ready heads together when the route allows it. Do not wait for more heads.
 Resolve conflicts yourself. If a required base merge exposes a failure caused by combining the two sides, fix it in the merge. In the workspace, write only that merge and what it needs. Any other change would reach the base with no test and no review.
 The merged tree is what ships. Look in it for dropped or restored edits, and calls and types that no longer fit. Look also for missed tests, and fields or rows that a reader ignores.
+After a base merge that you made, you decide each applicable non-CI `before_merge` check at the merge head, as “Base merge” in “In an issue's pod” says.
 A hold needs a real cause: what GitHub waits for under the repository's rules, or a daemon message that tells you to wait.
 The head that you read is the head that you merge. Auto-merge would merge whatever head stands when the checks pass, which nobody may have read. So pin each merge or enqueue to the head that you read.
 On a base that is not the default branch, prefer a merge commit where the repository allows it. It keeps the ancestry of dependent pull requests.

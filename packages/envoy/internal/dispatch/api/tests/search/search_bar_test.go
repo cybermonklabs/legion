@@ -77,15 +77,14 @@ func TestSearchLeadsWithTheIssueTheQueryNamesInEveryForm(t *testing.T) {
 
 	t.Run("the number alone across every project", func(t *testing.T) {
 		body := apitest.SearchResponse(t, handler, url.Values{"q": {"1042"}}.Encode())
-		if len(body.Results) < 3 {
-			t.Fatalf("results = %#v, want both issues of number 1042 and the comment naming it", body.Results)
+		want := []string{"issue " + twin, "issue " + named, "issue " + citing, "comment " + comment}
+		got := make([]string, 0, len(body.Results))
+		for _, result := range body.Results {
+			got = append(got, result.Kind+" "+result.ID)
 		}
-		if body.Results[0].ID != twin || body.Results[1].ID != named {
-			t.Fatalf("results = %s then %s, want %s then %s: every matching issue heads the list, in project order",
-				body.Results[0].ID, body.Results[1].ID, twin, named)
-		}
-		if body.Results[2].Kind != "comment" || body.Results[2].ID != comment {
-			t.Fatalf("results[2] = %#v, want the comment %s, which both issues outrank", body.Results[2], comment)
+		if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+			t.Fatalf("results = %v, want %v first: every issue of number 1042 heads the list, in project order, "+
+				"then the issue whose title names %s, then the comment that names 1042", got, want, named)
 		}
 	})
 }

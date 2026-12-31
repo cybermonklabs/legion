@@ -144,12 +144,13 @@ func TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects(t *testing.
 		t.Fatalf("the Keep after the reading's edit recorded the version %d on the row, want %d, the version d1's words last changed in, not %d, which moved only its reading",
 			again.changedVersion, changed, moved)
 	}
-	var payloadVersion int
+	var payload string
+	var whole bool
 	if err := database.Pool.QueryRow(ctx, `
-		select (payload->>'changed_version')::int from events
+		select payload::text, payload = jsonb_build_object('artifact_id', $1::text, 'block_id', 'd1', 'changed_version', $2::int) from events
 		where type = 'decision.kept' and payload->>'artifact_id' = $1 order by id desc limit 1
-	`, choices.Id).Scan(&payloadVersion); err != nil || payloadVersion != changed {
-		t.Fatalf("the Keep after the reading's edit recorded the version %d in its decision.kept (%v), want %d", payloadVersion, err, changed)
+	`, choices.Id, changed).Scan(&payload, &whole); err != nil || !whole {
+		t.Fatalf("the Keep after the reading's edit recorded the decision.kept %s (%v), want d1 of %s at the version %d alone", payload, err, choices.Id, changed)
 	}
 	kept = row()
 

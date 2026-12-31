@@ -4,6 +4,10 @@
 //	fixturebuckets -url nats://127.0.0.1:4222 [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
 //	FIXTUREBUCKETS_URL=nats://127.0.0.1:4222 fixturebuckets [-replicas 1] [-private-projects | -private-projects-synced] [-ci-evidence]
 //
+// A listener that serves callers without a login of their own reads the list of private projects.
+// Where a Dispatch writes that list, give -private-projects, which makes its bucket. Where none
+// runs, give -private-projects-synced, which also marks the list as finished, with no project in it.
+//
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
 // Set FIXTUREBUCKETS_NKEY_SEED_FILE to provision a fixture server that requires an NKey.
@@ -86,13 +90,13 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		if err != nil {
 			return err
 		}
-		if *privateProjects {
+		if *privateProjects || *privateProjectsSynced {
 			if err := bustest.ProvisionPrivateProjects(js, *replicas); err != nil {
 				return err
 			}
 		}
 		if *privateProjectsSynced {
-			if err := bustest.ProvisionSyncedPrivateProjects(js, *replicas); err != nil {
+			if err := bustest.MarkPrivateProjectsSynced(js); err != nil {
 				return err
 			}
 			made = fmt.Sprintf("%v, %s holding only %s", bus.CopiedBuckets(), bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)

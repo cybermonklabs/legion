@@ -55,12 +55,15 @@ func ProvisionSyncedPrivateProjects(js natsgo.JetStreamContext, replicas int) er
 	if err := ProvisionPrivateProjects(js, replicas); err != nil {
 		return fmt.Errorf("create %s with its %s marker: %w", topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, err)
 	}
+	return MarkPrivateProjectsSynced(js)
+}
+
+func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
 	if _, err := js.Publish(testnats.KVSubject(topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey), []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
-		return fmt.Errorf("create %s with its %s marker: %w", topology.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey, err)
+		return fmt.Errorf("put %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
 	}
 	return nil
 }
-
 func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
 	return ProvisionCIEvidenceWithLimit(js, replicas, 64<<20)
 }

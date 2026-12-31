@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -24,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,7 +163,7 @@ func (s *server) startGoingRun(ctx, answering context.Context, cancel context.Ca
 	finish := func(otherwise string) {
 		code := shortCardEnding(answering, otherwise)
 		if _, err := endGoingRun(storing, s.Deps.Store.Pool, request.ID, going.Fault(code)); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			slog.Warn("dispatch going: store the card's ending", "request", request.ID, "error", err)
+			slog.Warn("dispatch going: store the card's ending", append([]any{"request", request.ID}, apirefusal.LogFields(err)...)...)
 		}
 	}
 	hold := s.holdShortCard(answering, cancel, request)
@@ -337,6 +337,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 	after := goingResumeFrom(r)
+	r = core.ObserveAndClearAuthTime(r)
 	var answer *core.GoingAnswerTree
 	read := after
 	if texttrees.Wanted(r) {
@@ -346,8 +347,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	stream := http.NewResponseController(w)
-	if err := stream.Flush(); err != nil {
+	if err := http.NewResponseController(w).Flush(); err != nil {
 		return
 	}
 
@@ -361,6 +361,16 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer stopShutdown()
 	ctx, done := s.Clock().WithDeadline(reading, until)
 	defer done()
+	endWithdrawn := func(state goingRunState) {
+		ending, err := s.goingWithdrawal(ctx, id, state)
+		if err != nil {
+			slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)
+			return
+		}
+		if after < ending.Sequence {
+			s.sendGoingFrame(w, r, ending)
+		}
+	}
 	polls := cmp.Or[clock.Clock](s.Deps.GoingStreamPollClock, clock.Real())
 	for {
 		frames, state, err := s.readGoingStream(ctx, id, read)
@@ -375,35 +385,26 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		frames = slices.DeleteFunc(frames, func(frame core.GoingEvent) bool { return frame.Sequence <= after })
-		if !state.Withdrawn && len(frames) != 0 {
+		if s.CallerStillResolves(r) != nil {
+			return
+		}
+		if state.Withdrawn {
+			endWithdrawn(state)
+			return
+		}
+		for _, frame := range frames {
 			visible, err := s.canReplayShortCard(ctx, id, actor)
 			if err != nil {
 				return
 			}
-			state.Withdrawn = !visible
-		}
-		if state.Withdrawn {
-			ending, err := s.goingWithdrawal(ctx, id, state)
-			if err != nil {
-				slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)
+			if !visible {
+				endWithdrawn(state)
 				return
 			}
-			if after < ending.Sequence && writeGoingFrame(w, ending) == nil {
-				_ = stream.Flush()
-			}
-			return
-		}
-		for _, frame := range frames {
-			if err := writeGoingFrame(w, frame); err != nil {
+			if !s.sendGoingFrame(w, r, frame) || frame.Event.Terminal() {
 				return
 			}
 			after = frame.Sequence
-			if err := stream.Flush(); err != nil {
-				return
-			}
-			if frame.Event.Terminal() {
-				return
-			}
 		}
 		switch {
 		case state.Terminal > 0:
@@ -431,20 +432,17 @@ func goingResumeFrom(r *http.Request) int {
 	return resume
 }
 
-func writeGoingFrame(w http.ResponseWriter, frame core.GoingEvent) error {
+const goingFrameLines = "id: %d\nevent: %s\ndata: %s\n\n"
+
+func (s *server) sendGoingFrame(w http.ResponseWriter, r *http.Request, frame core.GoingEvent) bool {
 	data, err := json.Marshal(frame.Event.Data)
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", frame.Sequence, frame.Event.Name, data)
-	return err
+	return err == nil && s.sendFrame(w, r, goingFrameLines, frame.Sequence, frame.Event.Name, data)
 }
 
 func writeGoingRequestNotFound(w http.ResponseWriter, r *http.Request) {
 	core.WriteError(w, r, apicode.GoingRequestNotFound, "no answer run of that id is yours to read")
 }
 
-// test of a run's owner the stream and a write made for a run (withinGoingRun) both apply. It is
 func goingRunIsTheCallers(author, caller model.Actor) bool {
 	return graphstore.NamesCredential(author) && author.SameCredential(caller)
 }

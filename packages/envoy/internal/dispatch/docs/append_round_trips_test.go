@@ -118,7 +118,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	var runs [][]roundTrip
 	trips := r.recorded()
 	for index, trip := range trips {
-		if trip.prepare || !trip.batch || !trip.names(room) || oneLineSQL(trip.sql[0]) != "begin" {
+		if trip.prepare || !trip.batch || oneLineSQL(trip.sql[0]) != "begin" {
 			continue
 		}
 		run := []roundTrip{trip}
@@ -127,18 +127,22 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 				run = []roundTrip{before, trip}
 			}
 		}
+		locked := false
 		for _, later := range trips[index+1:] {
 			if later.conn != trip.conn {
 				continue
 			}
 			run = append(run, later)
+			locked = locked || !later.prepare && later.names(room) && statementLabel(oneLineSQL(later.sql[0])) == "pg_advisory_xact_lock"
 			if slices.ContainsFunc(later.sql, func(sql string) bool {
 				return isCommit(sql) || oneLineSQL(sql) == "rollback"
 			}) {
 				break
 			}
 		}
-		runs = append(runs, run)
+		if locked {
+			runs = append(runs, run)
+		}
 	}
 	return runs
 }
@@ -252,7 +256,7 @@ func tracedRoomService(t *testing.T) (*Service, string, *roundTripRecorder) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
+func TestAWarmBrowserKeystrokeFlushesInFourRoundTrips(t *testing.T) {
 	t.Parallel()
 	service, artifactID, recorder := tracedRoomService(t)
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
@@ -268,6 +272,7 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 	got := roundTripLabels(runs[0])
 	want := []string{
 		"the append's opening (one batch)",
+		"pg_advisory_xact_lock (one batch)",
 		"the append's writes (one batch)",
 		"commit",
 	}

@@ -28,7 +28,7 @@ func TestAMissingOrRefusedBucketAfterAListingIsAFailedRead(t *testing.T) {
 	t.Parallel()
 	writerSeed, writerPublic := testnats.User(t)
 	deniedSeed, deniedPublic := testnats.User(t)
-	denied := natsgrant.Listener("private-reader")
+	denied := natsgrant.Listener("private-reader", storeWords)
 	_, uri := testnats.StartConfig(t, testnats.GrantedUsersConfig(
 		testnats.StaticUser{NKey: writerPublic, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: deniedPublic, Publish: denied.Publish, Subscribe: denied.Subscribe},
