@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -11,6 +12,7 @@ const (
 	issuesSearchSpec        = 20261105145242
 	issuesSearchLatest      = 20261124034909
 	embeddingsEnqueueLatest = 20261128062654
+	issueSearchFromVersion  = 20261231024500
 )
 
 func seedIssueWithSpec(t *testing.T, ctx context.Context, store *Store, number int, title, spec string) string {
@@ -190,6 +192,88 @@ func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 				t.Errorf("the issue's vector after the insert is\n%s\nwant the one the schema before 20261124034909 wrote,\n%s", after, before)
 			}
 		})
+	}
+}
+
+// numberedWords gives a text whose vector takes 12 bytes a word of seven characters, so that a text
+// can stand just below the 1,048,575 bytes that PostgreSQL allows one vector.
+func numberedWords(prefix string, count, digits int) string {
+	var words strings.Builder
+	for i := range count {
+		fmt.Fprintf(&words, "%s%0*d ", prefix, digits, i)
+	}
+	return words.String()
+}
+
+func TestAnIssueHoldsTheVectorOfItsSpecInEveryForm(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	before := openMigratedTestStore(t, issueSearchFromVersion-1)
+	after := openMigratedTestStore(t, latestVersion)
+	for _, store := range []*Store{before, after} {
+		seedCoreWithADefaultAssignee(t, store)
+	}
+	const image = `insert into artifact_versions (artifact_id, number, mime, authors)
+		select a.id, 3, 'image/png', '[]' from artifacts a where a.issue_key = $1 and a.is_primary`
+	for i, test := range []struct {
+		name, title, spec, above string
+		cut                      bool
+	}{
+		{name: "prose", title: "Tide tables for the equinox", spec: "# Tide tables\n\nThe rhumb lines cross at Capo Testa, and the tables cross them.\n"},
+		{name: "a word that the title and the spec both hold", title: "Portolan of the portolan", spec: "The portolan names portolans.\n"},
+		{name: "an ask and a word of many joints", title: "Rename seg_seg", spec: ":::ask{id=a1}\nWhich equinox?\n:::\n\n" + strings.Repeat("seg_", 40) + "end\n"},
+		{name: "an empty spec", title: "Sailing directions"},
+		{name: "a spec of blanks", title: "Sailing directions", spec: "  \n\n"},
+		{name: "a spec longer than one vector holds", title: "Every word", spec: numberedWords("w", 120_000, 6), cut: true},
+		{name: "a spec that one vector holds only without the title", title: numberedWords("t", 150, 3), spec: numberedWords("w", 87_300, 6), cut: true},
+		{name: "a spec under an image", title: "Tide tables for the equinox", spec: "The rhumb lines cross.\n", above: image},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			write := func(t *testing.T, store *Store) (key, vector string) {
+				t.Helper()
+				key = seedIssueWithSpec(t, ctx, store, i+1, test.title, "Nothing of note.\n")
+				if test.above != "" {
+					if _, err := store.Pool.Exec(ctx, test.above, key); err != nil {
+						t.Fatalf("write the version above: %v", err)
+					}
+				}
+				if _, err := store.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+					select a.id, 2, $2, '[]' from artifacts a where a.issue_key = $1 and a.is_primary`, key, test.spec); err != nil {
+					t.Fatalf("write the version: %v", err)
+				}
+				if err := store.Pool.QueryRow(ctx, `select search::text from issues where key = $1`, key).Scan(&vector); err != nil {
+					t.Fatalf("read the issue's vector: %v", err)
+				}
+				return key, vector
+			}
+			_, want := write(t, before)
+			key, got := write(t, after)
+			if got != want {
+				t.Errorf("the issue's vector differs from the one that the schema before 20261231024500 writes: %d bytes, want %d", len(got), len(want))
+			}
+			if words := strings.Fields(test.spec); test.cut && matchesIssue(t, ctx, after, key, words[len(words)-1]) {
+				t.Error("the issue's vector holds the last word of the spec, so this case cuts nothing")
+			}
+		})
+	}
+}
+
+func TestAVersionOfASpecMakesOneVector(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedCoreWithADefaultAssignee(t, store)
+	key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables for the equinox", "Nothing of note.\n")
+	if _, err := store.Pool.Exec(ctx, `create or replace function public.issue_search_vector(p_key text, p_title text, p_spec text)
+		returns tsvector language plpgsql immutable as $$ begin raise exception 'the text was read a second time'; end $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, 2, 'The tables of the solstice.', '[]' from artifacts a where a.issue_key = $1 and a.is_primary`, key); err != nil {
+		t.Fatalf("write a version of a spec: %v; want the issue to take the vector that the version has", err)
+	}
+	if !matchesIssue(t, ctx, store, key, "solstice") {
+		t.Error("the version's words did not reach the issue's vector")
 	}
 }
 
