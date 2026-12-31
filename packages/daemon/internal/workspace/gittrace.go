@@ -89,7 +89,7 @@ const (
 var (
 	tracedAccess   = regexp.MustCompile(`^unable to access '.*?': (.*)`)
 	tracedCuts     = []string{"early EOF", "the remote end hung up unexpectedly", "protocol error: bad pack header"}
-	tracedRefusals = []string{"repository '%s' not found", "Authentication failed for '%s'"}
+	tracedRefusals = []string{}
 )
 
 func (t *gitTrace) report() gitReport {
