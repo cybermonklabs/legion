@@ -416,7 +416,7 @@ test("an inline conversation reply keeps the active picker option visible as its
   }
 });
 
-test("a stopped role's mention is stored as a link to the role and queued for the role, with no Retry", async ({
+test("a stopped role's mention is stored as a link to the role and fails at once, with Retry", async ({
   browser,
 }) => {
   const { issueKey, tokens } = await seedCollaboratorsFixture();
@@ -451,17 +451,14 @@ test("a stopped role's mention is stored as a link to the role and queued for th
     await expect(card.locator("[data-dispatch-missing]")).toHaveCount(0);
 
     const deliveries = card.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(
-      `Queued for role:${tokens.implementer}. No live session is its holder. The listener defers the message for its next holder, for one hour.`
-    );
-    await expect(deliveries).not.toContainText("failed");
-    await expect(deliveries).not.toContainText("no holder");
-    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
+    await expect(deliveries).toContainText(`role:${tokens.implementer} · failed`);
+    await expect(deliveries).toContainText(`no holder for role ${tokens.implementer}`);
+    await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     const stored = (await listComments(issueKey)).find((comment) =>
       comment.body.endsWith("please take the fix")
     );
     expect(stored?.deliveries).toMatchObject([
-      { error: null, session_id: null, state: "queued", target: `role:${tokens.implementer}` },
+      { error: `no holder for role ${tokens.implementer}`, state: "failed" },
     ]);
     const published = await getPublishedMessages();
     expect(published).toHaveLength(1);
