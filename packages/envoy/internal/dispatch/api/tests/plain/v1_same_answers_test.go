@@ -281,7 +281,7 @@ func seedV1DeploysAndResults(t *testing.T, w *testserver.DriveWorld, i int) {
 		count = apitest.V1SampleSize
 	}
 	for j := range count {
-		w.As(t, "alice", http.MethodPost, "/api/v1/deploys", map[string]string{
+		w.As(t, "alice", http.MethodPost, "/api/v2/deploys", map[string]string{
 			"repo": name, "program": fmt.Sprintf("program-%02d", j), "commit": commit,
 		}, http.StatusCreated)
 	}
@@ -483,8 +483,7 @@ func v1AnswerTargets(t *testing.T, world *testserver.DriveWorld, state v1AnswerS
 			}
 		}
 	}
-	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" || pattern == "/api/v1/definitions/{id}" ||
-		pattern == "/api/v1/definitions/{id}/stream" ||
+	caller := strings.HasPrefix(pattern, "/api/v1/me/") || pattern == "/api/v1/whoami" ||
 		query.Get("approver") == "me" || query.Get("assignee") == "me"
 	if caller {
 		selectors = append(selectors, "person")

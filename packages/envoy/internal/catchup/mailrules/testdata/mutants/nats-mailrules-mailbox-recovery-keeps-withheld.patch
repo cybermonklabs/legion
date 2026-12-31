@@ -1,0 +1,13 @@
+# nats-mailrules-mailbox-recovery-keeps-withheld: an unproved withheld copy survives recovery.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAMailboxRecoveryCutsEveryCopyField
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -98,6 +98,6 @@
+ 		}
+ 	}
+-	out.WithheldNewest = retainMailboxPosition(record.WithheldNewest, through)
++	out.WithheldNewest = record.WithheldNewest
+ 	out.PassedUnseen = retainMailboxPosition(record.PassedUnseen, through)
+ 	out.OthersPassedUnseen = retainMailboxPosition(record.OthersPassedUnseen, through)
+ 	return MailboxRecoveryDecision{Record: out, Write: true}

@@ -169,9 +169,9 @@ var (
 	//carry:part issues_codes.go
 
 	//carry:part identity_codes.go
-	PushOff                  = both("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
-	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
-	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
+	PushOff                  = v2Only("PUSH_OFF", http.StatusNotFound, "Push notifications are off on this deployment.")
+	PushEndpointRefused      = v2Only("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest, "The push subscription's endpoint does not name an allowed push service.")
+	PushSubscriptionNotFound = v2Only("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound, "The caller holds no push subscription with that id.")
 	//carry:part documents_codes.go
 
 	//carry:part legion_codes.go
@@ -250,8 +250,9 @@ var (
 	//carry:part identity_codes.go
 
 	// AsOfNotServed refuses an as_of sent to a row that holds no history (asOfGate), or a
-	// parameter that a read at a cut cannot answer (apiform.RefuseAtCut). A row whose query the decoder reads refuses as_of, unless it declares it,
-	// as it refuses any key it does not declare (QueryKeyUnknown).
+	// parameter that a read at a cut cannot answer (apiform.RefuseFormAtCut). A row whose query the
+	// decoder reads and that answers no past time refuses as_of as it refuses any key it does not
+	// declare (QueryKeyUnknown).
 	AsOfNotServed = both(contracts.DispatchAsOfNotServed, http.StatusBadRequest, "The read does not answer as_of, or it was sent with a parameter that a read at a cut cannot answer; send it without that parameter.")
 	//carry:part legion_codes.go
 

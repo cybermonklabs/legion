@@ -8,6 +8,7 @@ import (
 )
 
 func BelowHiddenIssues(ctx context.Context, q store.Queryer, named string) (map[string]bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	descendants, err := refs.IssueDescendantRows(ctx, q, named)
 	if err != nil || len(descendants) == 0 {
 		return nil, err
