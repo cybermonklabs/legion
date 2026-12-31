@@ -129,11 +129,13 @@ func TestABatchOfTheLargestGroupIsStoredFromItsStartToItsEnd(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					cooldown, err := s.StagingCooldown(t.Context(), batch.Repo, members)
+					// The landing keeps a cooldown for each member at its head: the last member is the
+					// one whose head the changed group moves.
+					cooldowns, err := s.StagingMemberCooldowns(t.Context(), batch.Repo, members)
 					if err != nil {
 						t.Fatal(err)
 					}
-					return hold.Count == 1 || cooldown.Active
+					return hold.Count == 1 || cooldowns[members[len(members)-1].Number].Active
 				}
 				changed := slices.Clone(batch.Members)
 				changed[size-1].Head = changed[0].Head
