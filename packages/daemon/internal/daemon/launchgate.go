@@ -57,6 +57,9 @@ func (s launchGatedStore) AdmitClaim(ctx context.Context, c supervise.Claim) (su
 }
 
 func releasedArchitectInWorkflow(ctx context.Context, client dispatch.Client, issue record.Issue) (bool, error) {
+	if client == nil {
+		return false, fmt.Errorf("read Dispatch before resuming the architect of %s: the daemon has no Dispatch client", issue.Key)
+	}
 	current, err := client.IssueRow(ctx, issue.Key)
 	var refusal *dispatch.Error
 	switch {
