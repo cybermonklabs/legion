@@ -479,6 +479,22 @@ func (s *server) replayedTestReport(ctx context.Context, source testReportSource
 	return replayReceipt(ctx, s.Deps.Store.Pool, report)
 }
 
+// testReportMarks marks each issue whose check states a new report can change: each issue it
+// binds, the issue of the pull request head it was bound to, and the issue of each member of the
+// merge bot staging whose push it tested.
+const testReportMarks = `select check_states_owe(issue_key) from (
+	select b.issue_key from test_report_bindings b where b.report_id = $1
+	union
+	select h.issue_key from pull_request_heads h
+	where $2 = 'pull_request' and lower(h.repo) = lower($3) and h.number = $4 and h.head_sha = $5
+	union
+	select h.issue_key from merge_bot_staging_pushes p
+	join merge_bot_stagings s on s.repo = p.repo and s.id = p.staging
+	cross join lateral jsonb_array_elements(s.members) m
+	join pull_request_heads h on lower(h.repo) = lower(s.repo) and h.number = (m->>'number')::int and h.head_sha = m->>'head'
+	where $2 = 'group' and lower(p.repo) = lower($3) and p.ref = $6 and s.sha = $7
+) issues where issue_key is not null`
+
 // storeTestReport stores the report and its bindings in one transaction, under a lock of its
 // repository, or answers the receipt of the same report that a concurrent delivery stored.
 func (s *server) storeTestReport(ctx context.Context, source testReportSource, input testreportwire.TestReportInput,
@@ -507,9 +523,19 @@ func (s *server) storeTestReport(ctx context.Context, source testReportSource, i
 	if report.Receipt, err = json.Marshal(receipt); err != nil {
 		return receipt, fmt.Errorf("encode the test report's receipt: %w", err)
 	}
-	id, _, err := testreport.Insert(ctx, tx, report, bindings)
+	id, inserted, err := testreport.Insert(ctx, tx, report, bindings)
 	if err != nil {
 		return receipt, err
+	}
+	if inserted {
+		var pull int
+		if match := pullRequestMergeRef.FindStringSubmatch(source.run.Ref); source.kind == testReportPullRequest && match != nil {
+			pull, _ = strconv.Atoi(match[1])
+		}
+		if _, err := tx.Exec(ctx, testReportMarks, id, source.kind, source.run.Repository, pull, source.commit,
+			strings.TrimPrefix(source.run.Ref, "refs/heads/"), source.run.SHA); err != nil {
+			return receipt, fmt.Errorf("mark the issues of test report %d: %w", id, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return receipt, err
