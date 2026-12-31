@@ -10,7 +10,10 @@
       "type": "string"
     },
     "reason": {
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "source": {
       "enum": [

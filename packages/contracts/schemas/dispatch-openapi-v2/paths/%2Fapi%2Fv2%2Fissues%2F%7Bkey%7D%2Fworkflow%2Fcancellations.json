@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Read the task cancellations recorded for one issue's plan writes, including reasons for tasks a later plan restored. Each row names the plan, source, generation, version and cancelled task. The version is zero for a default plan. Rows are ordered by generation, source, version, plan ID and task.",
+    "description": "Read the task cancellations of one issue's plan writes: each task that the selection of a plan version removed, also where a later plan restored the task. A plan write that replaces the slots of an earlier plan's tasks, as an owner's first plan replaces the tasks of the default plan, records each slot it replaces. Each row names the plan, source, generation, version and cancelled task, and the reason the write gave for the task, null where it gave none. The version is zero for a default plan. For a plan write made before Dispatch kept every cancellation (migration 20261231065703), only the tasks that the write named in its cancellations are listed, each with its reason. Rows are ordered by generation, source, version, plan ID and task.",
     "operationId": "getApiV2IssuesByKeyWorkflowCancellations",
     "parameters": [
       {
@@ -15,6 +15,15 @@
     "responses": {
       "default": {
         "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -25,6 +34,15 @@
       },
       "200": {
         "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -34,10 +52,28 @@
         }
       },
       "304": {
-        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body.",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       },
       "400": {
         "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -83,6 +119,7 @@
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
       "UNAUTHORIZED": 401
     }
   }

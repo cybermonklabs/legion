@@ -453,6 +453,7 @@ workflow_task_attempt_inputs open repositories
 workflow_task_attempt_keys link repositories
 workflow_task_attempt_keys_fill server repositories
 workflow_task_attempts open repositories
+workflow_task_cancellations project repositories
 workflow_task_carried_heads open repositories
 workflow_task_ci_failures open repositories
 workflow_task_defects open repositories

@@ -339,6 +339,12 @@ func taskWaitName(wait taskWait) string {
 // The stamp is set only here, where the slot is cancelled, so a slot already cancelled keeps the one
 // it has whatever later plan versions say. A restore clears it: the trigger of migration
 // 20261229185330 clears it on every write that leaves a slot not cancelled.
+//
+// The statement that cancels the slots also keeps each cancellation in workflow_task_cancellations
+// (migration 20261231065703): the slot's key, the removed task's id, the pair, the selected plan's
+// source and generation, and the task's reason, null where reasons gives none. Nothing clears or
+// changes that row, so a restore leaves it, and GET /api/v2/issues/{key}/workflow/cancellations
+// reads it. A second cancellation of one slot under the same pair keeps the first row.
 func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
 	if !selected.TaskForm() {
 		return nil
@@ -417,10 +423,16 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 			version = selected.Document.Version
 		}
 		_, err = tx.Exec(ctx, `
-			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
-				cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5
-			where issue_key = $1 and not cancelled and task_key = any($2::text[])
-		`, issue, removed, given, selected.ID, version)
+			with cancelled as (
+				update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
+					cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5
+				where issue_key = $1 and not cancelled and task_key = any($2::text[])
+				returning issue_key, task_key, task_id, cancel_reason
+			)
+			insert into workflow_task_cancellations (issue_key, task_key, plan_id, plan_version, task, source, generation, reason)
+			select issue_key, task_key, $4::uuid, $5, task_id, $6, $7, cancel_reason from cancelled
+			on conflict do nothing
+		`, issue, removed, given, selected.ID, version, selected.Source, selected.Generation)
 		if err != nil {
 			return err
 		}

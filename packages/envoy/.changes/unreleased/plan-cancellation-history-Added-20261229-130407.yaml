@@ -1,6 +1,11 @@
 kind: Added
 body: |-
   Readers who can see an issue can read its plan cancellation history at
-  `GET /api/v2/issues/{key}/workflow/cancellations`, including task cancellation reasons after a
-  later plan adds the tasks back.
+  `GET /api/v2/issues/{key}/workflow/cancellations`: each task that a plan version removed, also
+  after a later plan adds the task back, with the reason that the write gave, or a `null` reason
+  where the write gave none. It also lists each task that a plan replaced, as an owner's first plan
+  replaces the default plan's tasks. Dispatch keeps each cancellation in
+  the new table `workflow_task_cancellations` in the statement that cancels the task's slot. For a
+  plan write made before that table, the history lists only the tasks that the write named in its
+  cancellations.
 time: 2026-12-29T13:04:07Z

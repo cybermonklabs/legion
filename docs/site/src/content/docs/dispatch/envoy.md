@@ -663,8 +663,10 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 
 ## Plan cancellation history
 
-`GET /api/v2/issues/{key}/workflow/cancellations` lists the cancellations recorded for an issue's plans, including reasons for tasks a later plan adds back.
-Each entry gives the plan ID, source, generation, version, task, and reason.
+`GET /api/v2/issues/{key}/workflow/cancellations` lists each task that a plan version removed from an issue's plan, also after a later plan adds the task back.
+A plan that replaces the tasks of an earlier plan, as an owner's first plan replaces the tasks of the default plan, removes each of those tasks too.
+Each entry gives the plan ID, source, generation, version, task, and reason; the reason is `null` where the plan write gave none.
+For a plan write made before Dispatch kept every cancellation, the history lists only the tasks that the write named in its cancellations.
 The version is zero for a default plan.
 The history is available to readers who can see the issue.
 

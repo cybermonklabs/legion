@@ -1190,6 +1190,7 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_task_attempt_keys":             {Class: RowSecurityOpen},
 	"workflow_task_attempt_keys_fill":        {Class: RowSecurityOpen},
 	"workflow_task_attempts":                 {Class: RowSecurityOpen},
+	"workflow_task_cancellations":            {Class: RowSecurityOpen},
 	"workflow_task_carried_heads":            {Class: RowSecurityOpen},
 	"workflow_task_ci_failures":              {Class: RowSecurityOpen},
 	"workflow_task_defects":                  {Class: RowSecurityOpen},

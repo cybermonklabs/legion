@@ -124,11 +124,11 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				rig.Call(t, http.MethodGet, "/workflow/cancellations", testserver.TourPerson("alice"), nil), http.StatusOK)
 			history := apitest.DecodeBody[legion.PlanCancellationHistoryForTest](t, answer)
 			expected := []legion.PlanCancellationRecordForTest{
-				{PlanID: plan, Source: "default", Generation: 2, Version: 0, PlanTaskCancellation: core.PlanTaskCancellationForTest{Task: "drop", Reason: reason}},
-				{PlanID: plan, Source: "owner", Generation: 2, Version: 2, PlanTaskCancellation: core.PlanTaskCancellationForTest{Task: "drop", Reason: ownerReason}},
+				{PlanID: plan, Source: "default", Generation: 2, Version: 0, Task: "drop", Reason: new(reason)},
+				{PlanID: plan, Source: "owner", Generation: 2, Version: 2, Task: "drop", Reason: new(ownerReason)},
 			}
-			if !slices.Equal(history.Cancellations, expected) {
-				t.Errorf("history after the plan source changes = %+v, want %+v", history.Cancellations, expected)
+			if got, want := historyText(t, history.Cancellations), historyText(t, expected); got != want {
+				t.Errorf("history after the plan source changes = %s, want %s", got, want)
 			}
 		})
 	}
@@ -236,15 +236,15 @@ func TestPlanCancellationHistorySurvivesRestore(t *testing.T) {
 			record := func(cancellation core.PlanTaskCancellationForTest) legion.PlanCancellationRecordForTest {
 				return legion.PlanCancellationRecordForTest{
 					PlanID: plans[1], Source: test.source, Generation: generation, Version: version,
-					PlanTaskCancellation: cancellation,
+					Task: cancellation.Task, Reason: new(cancellation.Reason),
 				}
 			}
 			want := []legion.PlanCancellationRecordForTest{record(cancellations[0])}
 			if test.two {
 				want = append(want, record(cancellations[1]))
 			}
-			if !slices.Equal(history.Cancellations, want) {
-				t.Errorf("cancellation history = %+v, want %+v", history.Cancellations, want)
+			if got, wanted := historyText(t, history.Cancellations), historyText(t, want); got != wanted {
+				t.Errorf("cancellation history = %s, want %s", got, wanted)
 			}
 			if document == "" && len(history.Cancellations) == 1 {
 				wire := apitest.DecodeBody[struct {
@@ -281,6 +281,128 @@ func TestPlanCancellationHistorySurvivesRestore(t *testing.T) {
 	}
 }
 
+// TestPlanCancellationHistoryKeepsARemovalWithoutAReasonThatALaterPlanRestored removes two tasks
+// on one plan version and restores both on the next, with no read between the two writes. A task
+// that the removal names with no reason is listed with a null reason: alone, where the write named
+// no cancellation at all and so saved no answer, and beside a task that the same write cancelled
+// with a reason. After the restore no slot names a cancellation, so the history keeps both
+// cancellations whatever the slots now hold.
+func TestPlanCancellationHistoryKeepsARemovalWithoutAReasonThatALaterPlanRestored(t *testing.T) {
+	t.Parallel()
+	const reason = "The appendix is out of scope."
+	for _, test := range []struct {
+		name, source string
+		named        bool
+	}{
+		{name: "default plan without any reason", source: "default"},
+		{name: "owner plan with one reason of two", source: "owner", named: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			plans := [3]string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+			var document string
+			if test.source == "owner" {
+				plans[1], plans[2] = plans[0], plans[0]
+				const blocks = ":::plan_task{#keep}\nKeep the work.\n:::\n\n" +
+					":::plan_task{#drop}\nUpdate the index.\n:::\n\n" +
+					":::plan_task{#named}\nUpdate the appendix.\n:::\n"
+				document = apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+					blocks, blocks+"\nSecond selection.\n", blocks+"\nThird selection.\n")
+			}
+			keep := map[string]any{"id": "keep", "role": "implementer"}
+			all := []map[string]any{keep, {"id": "drop", "role": "implementer"}, {"id": "named", "role": "implementer"}}
+			generation, version := int64(2), int64(0)
+			if document != "" {
+				generation, version = 1, 2
+			}
+			selectPlan := func(position int, tasks []map[string]any, cancellations []core.PlanTaskCancellationForTest) {
+				t.Helper()
+				body := map[string]any{"source": test.source, "generation": position, "tasks": tasks}
+				if document != "" {
+					body["generation"], body["artifact_id"], body["version"] = 1, document, position
+				}
+				if len(cancellations) > 0 {
+					body["cancellations"] = cancellations
+				}
+				apitest.WantStatus(t, fmt.Sprintf("select plan %d", position),
+					rig.Call(t, http.MethodPut, "/plans/"+plans[position-1], rig.Daemon, body), http.StatusOK)
+			}
+			slots := func() map[string]report.TaskSlot {
+				t.Helper()
+				snapshot := apitest.DecodeBody[struct {
+					Tasks []report.TaskSlot `json:"tasks"`
+				}](t, apitest.WantStatus(t, "read the workflow snapshot",
+					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+				held := map[string]report.TaskSlot{}
+				for _, slot := range snapshot.Tasks {
+					held[slot.ID] = slot
+				}
+				return held
+			}
+
+			selectPlan(1, all, nil)
+			var named []core.PlanTaskCancellationForTest
+			if test.named {
+				named = []core.PlanTaskCancellationForTest{{Task: "named", Reason: reason}}
+			}
+			selectPlan(2, []map[string]any{keep}, named)
+			removed := slots()
+			if slot := removed["drop"]; !slot.Cancelled || slot.CancelReason != nil || slot.Cancellation == nil ||
+				slot.Cancellation.PlanID != plans[1] || slot.Cancellation.Version != version {
+				t.Fatalf("after the removal the drop slot reads cancelled=%t reason %v cancellation %+v, want it cancelled with no reason by version %d of plan %s",
+					slot.Cancelled, slot.CancelReason, slot.Cancellation, version, plans[1])
+			}
+			var answers int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_plan_cancellation_answers where plan_id = $1`,
+				plans[1]).Scan(&answers); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]int{false: 0, true: 1}[test.named]; answers != want {
+				t.Fatalf("the removal saved %d cancellation answers, want %d: an answer is saved only for a write that names a cancellation", answers, want)
+			}
+			selectPlan(3, all, nil)
+			for id, slot := range slots() {
+				if slot.Cancelled || slot.CancelReason != nil || slot.Cancellation != nil {
+					t.Fatalf("after the restore the %s slot reads cancelled=%t reason %v cancellation %+v, want it active and naming no cancellation",
+						id, slot.Cancelled, slot.CancelReason, slot.Cancellation)
+				}
+			}
+
+			reply := apitest.WantStatus(t, "read the issue's cancellation history",
+				rig.Call(t, http.MethodGet, "/workflow/cancellations", testserver.TourPerson("alice"), nil), http.StatusOK)
+			history := apitest.DecodeBody[legion.PlanCancellationHistoryForTest](t, reply)
+			want := []legion.PlanCancellationRecordForTest{
+				{PlanID: plans[1], Source: test.source, Generation: generation, Version: version, Task: "drop"},
+				{PlanID: plans[1], Source: test.source, Generation: generation, Version: version, Task: "named"},
+			}
+			if test.named {
+				want[1].Reason = new(reason)
+			}
+			if got, wanted := historyText(t, history.Cancellations), historyText(t, want); got != wanted {
+				t.Fatalf("cancellation history after the restore = %s, want %s", got, wanted)
+			}
+			wire := apitest.DecodeBody[struct {
+				Cancellations []map[string]json.RawMessage `json:"cancellations"`
+			}](t, reply)
+			if got, held := wire.Cancellations[0]["reason"]; !held || string(got) != "null" {
+				t.Errorf("the drop row answers reason %q (present=%t), want the member reason as JSON null", got, held)
+			}
+		})
+	}
+}
+
+// historyText spells records as the route's answer spells them, so two histories compare by that
+// JSON, and a null reason differs from an empty one.
+func historyText(t *testing.T, records []legion.PlanCancellationRecordForTest) string {
+	t.Helper()
+	text, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
 func TestPlanCancellationHistoryAnswersForHiddenIssueAsForMissing(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -302,8 +424,8 @@ func TestPlanCancellationHistoryAnswersForHiddenIssueAsForMissing(t *testing.T) 
 	allowed := rig.Send(t, apitest.NamingToken, http.MethodGet, path(issue), nil)
 	apitest.RequireTaken(t, "read the private history with access", allowed, http.StatusOK)
 	records := apitest.DecodeBody[legion.PlanCancellationHistoryForTest](t, allowed).Cancellations
-	if len(records) != 1 || records[0].PlanID != plan || records[0].Task != "drop" || records[0].Reason != reason {
-		t.Fatalf("the authorized history = %+v, want the private cancellation and its reason", records)
+	if len(records) != 1 || records[0].PlanID != plan || records[0].Task != "drop" || records[0].Reason == nil || *records[0].Reason != reason {
+		t.Fatalf("the authorized history = %s, want the private cancellation and its reason", historyText(t, records))
 	}
 	publicAnswer := rig.Send(t, apitest.NamingToken, http.MethodGet, path(public), nil)
 	apitest.RequireTaken(t, "read an empty history with the same credential that can see the private cancellation", publicAnswer, http.StatusOK)
