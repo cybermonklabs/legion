@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -268,7 +269,7 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	c := testserver.FileUpload{Handler: handler, Database: database, File: apitest.UploadedFiles[0], Owner: testserver.UploadOwners[0], Issue: issue}
 	artifactID, token := c.Create(t)
-	if sample := apitest.CounterSampleLine(t, registry, api.UnguardedFileReplacementsMetricForTest); sample != "" {
+	if sample := apitest.CounterSampleLine(t, registry, documents.UnguardedFileReplacementsMetricForTest); sample != "" {
 		t.Fatalf("after a first upload the counter reads %q, want no replacement counted", sample)
 	}
 	if guarded := c.Upload(t, c.File.Second, token); guarded.Code != http.StatusCreated {
@@ -277,10 +278,10 @@ func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
 	if unguarded := c.Upload(t, c.File.Third, ""); unguarded.Code != http.StatusCreated {
 		t.Fatalf("the replacement naming no token = %d (want 201), body=%s", unguarded.Code, unguarded.Body.String())
 	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedFileReplacementsMetricForTest), api.UnguardedFileReplacementsMetricForTest+" 1"; sample != want {
+	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedFileReplacementsMetricForTest), documents.UnguardedFileReplacementsMetricForTest+" 1"; sample != want {
 		t.Fatalf("the file counter reads %q, want %q: the one replacement naming no token", sample, want)
 	}
-	if sample, want := apitest.CounterSampleLine(t, registry, api.UnguardedReplacementsMetricForTest), api.UnguardedReplacementsMetricForTest+" 0"; sample != want {
+	if sample, want := apitest.CounterSampleLine(t, registry, documents.UnguardedReplacementsMetricForTest), documents.UnguardedReplacementsMetricForTest+" 0"; sample != want {
 		t.Fatalf("the documents' counter reads %q, want %q: no document replacement counted", sample, want)
 	}
 	logged := logs.Lines(core.UnguardedFileReplacementMessageForTest)
