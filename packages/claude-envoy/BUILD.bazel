@@ -895,3 +895,601 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_wake_timer",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is sent again after a pause while its card waits'"],
+    env = {"LEGION_CONTROL": "wake-timer", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_wake_idle",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a quote that an Escape drops is not sent again'"],
+    env = {"LEGION_CONTROL": "wake-idle", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_wake_most",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a quote that Claude Code always drops is sent four times'"],
+    env = {"LEGION_CONTROL": "wake-most", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_wake_taken",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'takes and starts no turn for is sent again'"],
+    env = {"LEGION_CONTROL": "wake-taken", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_needed",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'late one has read the card'"],
+    env = {"LEGION_CONTROL": "quote-needed", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_stands",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'late one has failed before its request'"],
+    env = {"LEGION_CONTROL": "quote-stands", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_deny",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'enters only after the model has read its card is refused'"],
+    env = {"LEGION_CONTROL": "quote-deny", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_abort_wake",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'aborts the turn of a prompt for an ended session is quoted'"],
+    env = {"LEGION_CONTROL": "abort-wake", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_end_row",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'answers while a turn ends is in the one quote after the'"],
+    env = {"LEGION_CONTROL": "end-row", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_end_escape",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'answers while an Escape ends its turn starts no turn'"],
+    env = {"LEGION_CONTROL": "end-escape", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_late_wake",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'answers only after an Escape starts no turn'"],
+    env = {"LEGION_CONTROL": "late-wake", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_late_gone",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'answers only after an Escape starts no turn'"],
+    env = {"LEGION_CONTROL": "late-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_late_held",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'answers while a turn ends by itself is quoted'"],
+    env = {"LEGION_CONTROL": "late-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_above_end",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card that comes while a quote starts its turn is quoted after that turn'"],
+    env = {"LEGION_CONTROL": "above-end", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_above_escape",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is not read by an Escape, and the next request reads that line'"],
+    env = {"LEGION_CONTROL": "above-escape", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_above_order",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'names below the answer of its turn'"],
+    env = {"LEGION_CONTROL": "above-order", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_above_answer",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'names above the answer of its turn'"],
+    env = {"LEGION_CONTROL": "above-answer", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_prompt_out",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose prompt is refused while another one waits is not read'"],
+    env = {"LEGION_CONTROL": "prompt-out", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_behind_prompt",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'message that is written as a turn ends, behind another message'"],
+    env = {"LEGION_CONTROL": "behind-prompt", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_behind_held",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card that is written again as a turn ends, behind another message'"],
+    env = {"LEGION_CONTROL": "behind-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_enter_ending",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'comes again after an Escape where the turn had no step'"],
+    env = {"LEGION_CONTROL": "enter-ending", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_above_any",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'two cards that wait at a turn'"],
+    env = {"LEGION_CONTROL": "above-any", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_deny_gone",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose row stands nowhere, since a compaction'"],
+    env = {"LEGION_CONTROL": "deny-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_check",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose row still waits at the turn'"],
+    env = {"LEGION_CONTROL": "counted-check", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_late",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'where its session is left while the turn'"],
+    env = {"LEGION_CONTROL": "counted-late", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_gone",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is gone, as after a compaction'"],
+    env = {"LEGION_CONTROL": "counted-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_lookup",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose row cannot be looked up'"],
+    env = {"LEGION_CONTROL": "counted-lookup", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_error",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'starts no turn where its turn ends by error'"],
+    env = {"LEGION_CONTROL": "counted-error", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_clear",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'where its session is left before its turn ends'"],
+    env = {"LEGION_CONTROL": "counted-clear", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_wake_total",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is quoted four times over all turns'"],
+    env = {"LEGION_CONTROL": "wake-total", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_order",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is quoted before one that came after it'"],
+    env = {"LEGION_CONTROL": "quote-order", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_wait_report",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'starts no further one, and is reported once'"],
+    env = {"LEGION_CONTROL": "wait-report", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_open_unread",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'neither withdraws nor forgets it'"],
+    env = {"LEGION_CONTROL": "open-unread", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_open_stop",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'neither withdraws nor forgets it'"],
+    env = {"LEGION_CONTROL": "open-stop", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_log_waiting",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'rows that wait though no further prompt quotes them'"],
+    env = {"LEGION_CONTROL": "log-waiting", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_wake_timer_0",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'after a typed turn, a direct message before its first step'"],
+    env = {"LEGION_CONTROL": "wake-timer", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_end_row_1",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'answers as its turn ends is in the one quote of that end'"],
+    env = {"LEGION_CONTROL": "end-row", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_end_row_2",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'drops as its turn ends becomes a row in the one quote'"],
+    env = {"LEGION_CONTROL": "end-row", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_late_gone_3",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'answers as an Escape takes its row out is written again'"],
+    env = {"LEGION_CONTROL": "late-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_late_held_4",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a held card that Claude Code answers as its turn ends is written once'"],
+    env = {"LEGION_CONTROL": "late-held", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_above_end_5",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is read only by a request that had it, where Claude Code names'"],
+    env = {"LEGION_CONTROL": "above-end", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_above_end_6",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'that stands below the answer at the turn'"],
+    env = {"LEGION_CONTROL": "above-end", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_check_7",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose row stands below that turn'"],
+    env = {"LEGION_CONTROL": "counted-check", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_check_8",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'the first step of a turn counted'"],
+    env = {"LEGION_CONTROL": "counted-check", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_check_9",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'a card after its second request is composed'"],
+    env = {"LEGION_CONTROL": "counted-check", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_counted_gone_10",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose row stands nowhere, since a compaction'"],
+    env = {"LEGION_CONTROL": "counted-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

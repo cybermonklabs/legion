@@ -408,7 +408,7 @@ export function modSession(options: ModSessionOptions): ModSession {
         else endRow(ended, rowEnd)
       }
     }
-    if (event.kind === "rows-waiting") {
+    if (!(process.env["LEGION_CONTROL"] === "log-waiting") && event.kind === "rows-waiting") {
       warn(
         `no further prompt quotes messages that no request has carried yet (rows ${event.uuids.join(", ")}); they come with the next prompt`,
       )
