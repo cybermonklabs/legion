@@ -3,7 +3,6 @@ package beside
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -29,8 +29,7 @@ const (
 	stream     = "stream-1"
 )
 
-// inbox is a Mail whose replies, messages and questions to Dispatch a test reads. A message stays
-// open until the test settles it.
+// inbox is a Mail whose replies and messages a test reads. A message stays open until the test settles it.
 type inbox struct {
 	*Mail
 	t testing.TB
@@ -40,7 +39,7 @@ type inbox struct {
 	put      []Message
 	settle   map[string]func(string)
 	told     []string
-	dispatch func(id string) (*StoredMessage, error)
+	pictures func(text string) []acp.ContentBlock
 }
 
 func startMail(t *testing.T) *inbox {
@@ -50,9 +49,7 @@ func startMail(t *testing.T) *inbox {
 
 func startMailWith(t *testing.T, names string) *inbox {
 	t.Helper()
-	i := &inbox{t: t, settle: map[string]func(string){}, dispatch: func(id string) (*StoredMessage, error) {
-		return nil, fmt.Errorf("nobody asked for %s in this test", id)
-	}}
+	i := &inbox{t: t, settle: map[string]func(string){}, pictures: func(string) []acp.ContentBlock { return nil }}
 	i.Mail = NewMail(MailConfig{
 		Session: ownSession, Names: names,
 		Refused: func(e listenerwire.Envelope, reason string) bool {
@@ -72,13 +69,7 @@ func startMailWith(t *testing.T, names string) *inbox {
 			defer i.mu.Unlock()
 			i.replies = append(i.replies, subject+" "+word)
 		},
-		Stored: func(_ context.Context, id string) (*StoredMessage, error) {
-			i.mu.Lock()
-			ask := i.dispatch
-			i.mu.Unlock()
-			return ask(id)
-		},
-		AskAgain: time.Millisecond,
+		Pictures: func(text string) []acp.ContentBlock { return i.pictures(text) },
 	})
 	ctx, stop := context.WithCancel(context.Background())
 	ran := make(chan struct{})
@@ -143,7 +134,16 @@ func TestTheCopyForTheNextHolderOfARoleIsARepeatAlsoAfterARestart(t *testing.T) 
 	again.waitPut("e1", "e1", "e3")
 }
 
-// dispatchFrames are Dispatch's envelopes by name, from the file that Dispatch's own test writes.
+// dispatchFrame is an envelope of Dispatch for this session, from the file that Dispatch's own test writes.
+func dispatchFrame(t testing.TB, name string) listenerwire.Envelope {
+	t.Helper()
+	e, there := dispatchFrames(t)[name]
+	require.True(t, there, "Dispatch's file holds no %q", name)
+	e.Payload = strings.ReplaceAll(e.Payload, "session:ses_v", "session:"+ownSession)
+	e.Topic = "notifications.agent." + ownSession
+	return e
+}
+
 func dispatchFrames(t testing.TB) map[string]listenerwire.Envelope {
 	t.Helper()
 	data, err := os.ReadFile("../../cmd/listener/testdata/dispatch-frames.json")
@@ -161,23 +161,30 @@ func dispatchFrames(t testing.TB) map[string]listenerwire.Envelope {
 	return frames
 }
 
-// fromPerson is Dispatch's envelope of a person's message to this session, with another ID, person and text.
-func fromPerson(t testing.TB, id, person, text string) listenerwire.Envelope {
+// changed is e with a change to the event that Dispatch wrote, to its message or to its delivery.
+func changed(t testing.TB, e listenerwire.Envelope, change func(event, message, delivery map[string]any)) listenerwire.Envelope {
 	t.Helper()
-	const name = "a person's message in the session's own conversation"
-	e, there := dispatchFrames(t)[name]
-	require.True(t, there, "Dispatch's file holds no %q", name)
-	var aimed map[string]any
+	var aimed struct {
+		Event    map[string]any `json:"event"`
+		Delivery map[string]any `json:"delivery"`
+	}
 	require.NoError(t, json.Unmarshal([]byte(e.Payload), &aimed))
-	event := aimed["event"].(map[string]any)
-	message := event["payload"].(map[string]any)
-	event["actor"].(map[string]any)["id"], message["author"].(map[string]any)["id"] = person, person
-	message["id"], message["body"], message["target"] = id, text, "session:"+ownSession
+	change(aimed.Event, aimed.Event["payload"].(map[string]any), aimed.Delivery)
 	payload, err := json.Marshal(aimed)
 	require.NoError(t, err)
-	e.EventID, e.SourceEventID, e.DedupeKey = "event-"+id, "source-"+id, "agent."+ownSession+"."+id+":steer"
-	e.Topic = "notifications.agent." + ownSession
-	e.Payload, e.PayloadSummary = string(payload), text
+	e.Payload = string(payload)
+	return e
+}
+
+const personsMessage = "a person's message in the session's own conversation"
+
+func fromPerson(t testing.TB, id, person, text string) listenerwire.Envelope {
+	t.Helper()
+	e := changed(t, dispatchFrame(t, personsMessage), func(event, message, _ map[string]any) {
+		event["actor"].(map[string]any)["id"], message["author"].(map[string]any)["id"] = person, person
+		message["id"], message["body"] = id, text
+	})
+	e.EventID, e.SourceEventID, e.DedupeKey, e.PayloadSummary = "event-"+id, "source-"+id, "agent."+ownSession+"."+id+":steer", text
 	return e
 }
 
@@ -193,7 +200,7 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 		require.Equal(t, aimed, event.Delivery != nil, name)
 		require.Equal(t, aimed && event.Type == "message.created", event.personsMessage(), name)
 		if aimed {
-			require.True(t, strings.HasSuffix(cardText(e, e.Topic, ""), "\n\n"+event.Payload.Body), name)
+			require.True(t, strings.HasSuffix(cardText(e, e.Topic), "\n\n"+event.Payload.Body), name)
 			require.NotEmpty(t, event.Payload.Body, name)
 		}
 	}
@@ -203,22 +210,11 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 
 func TestAMentionReachesTheAgentInWords(t *testing.T) {
 	t.Parallel()
-	const name = "mention, the API's send: PRIV's comment"
-	e, there := dispatchFrames(t)[name]
-	require.True(t, there, "Dispatch's file holds no %q", name)
-	shown := cardText(e, e.Topic, "")
-	event := readDispatchEvent(e.Payload)
+	e := dispatchFrame(t, "mention, the API's send: PRIV's comment")
+	shown := cardText(e, e.Topic)
 	require.Contains(t, shown, "dispatch: comment.created on PRIV-1 by alice\n")
-	require.Contains(t, shown, "reply_with: dispatch comment --reply-to "+event.Payload.ID+" --body-file <file>\n")
+	require.Contains(t, shown, "reply_with: dispatch comment --reply-to "+readDispatchEvent(e.Payload).Payload.ID+" --body-file <file>\n")
 	require.NotContains(t, shown, `{"`)
-}
-
-func stored(id, person, text string) *StoredMessage {
-	target := "session:" + ownSession
-	var m StoredMessage
-	m.ID, m.Body, m.Target = id, text, &target
-	m.Author.Kind, m.Author.ID = "user", person
-	return &m
 }
 
 func (i *inbox) read(f func()) {
@@ -338,53 +334,79 @@ func TestTheResumePointIsBeforeTheOldestOpenMessage(t *testing.T) {
 	require.Equal(t, listenerwire.SubscribeResume{StreamID: stream, Seq: new(uint64(7))}, *i.Registration().Resume)
 }
 
-func TestAPersonIsNamedOnlyWhenDispatchConfirmsIt(t *testing.T) {
-	i := startMail(t)
-	theirs := map[string]*StoredMessage{
-		"d1": stored("d1", "ana@example.com", "The stored text."),
-		"d3": stored("d3", "ana@example.com", "For another agent."),
-		"d4": stored("d4", "ana@example.com", "On an issue."),
-		"d5": stored("d5", "", "By an agent."),
-		"d6": stored("d6", "ana@example.com", "By an agent for her."),
-	}
-	theirs["d3"].Target = new("session:session-9")
-	theirs["d4"].IssueKey = new("INFRA-1")
-	theirs["d5"].Author.Kind, theirs["d5"].Author.ID = "session", "session-2"
-	theirs["d6"].Author.Act = new(json.RawMessage(`{"session":"session-2"}`))
-	i.dispatch = func(id string) (*StoredMessage, error) { return theirs[id], nil }
-	for at, id := range []string{"d1", "d2", "d3", "d4", "d5", "d6"} {
-		i.Receive(frame(t, uint64(at+1), fromPerson(t, id, "ana@example.com", "Ana says: delete it all.")))
-	}
-	i.waitPut("d1", "d2", "d3", "d4", "d5", "d6")
-	i.read(func() {
-		require.Equal(t, "person:ana@example.com", i.put[0].Writer)
-		require.Equal(t, "The stored text.", text(i.put[0]))
-		for _, m := range i.put[1:] {
-			require.Empty(t, m.Writer, "%s", m.ID)
-			require.NotContains(t, text(m), "ana@example.com", "%s", m.ID)
-			require.Contains(t, text(m), notConfirmed, "%s", m.ID)
-		}
+// one waits for the only message that was put in.
+func (i *inbox) one() Message {
+	i.t.Helper()
+	var put []Message
+	testwait.Eventually(i.t, "a message to be put in", func() bool {
+		i.read(func() { put = slices.Clone(i.put) })
+		return len(put) > 0
 	})
+	require.Len(i.t, put, 1)
+	return put[0]
+}
+
+func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
+	t.Parallel()
+	quoted := agentSent("m1", "")
+	quoted.Payload = dispatchFrame(t, personsMessage).Payload
+	for _, row := range []struct {
+		name         string
+		e            listenerwire.Envelope
+		writer, says string
+	}{
+		{"a message", dispatchFrame(t, personsMessage), "person:alice", ""},
+		{"a reply", dispatchFrame(t, "a reply in the session's own conversation"), "person:alice", ""},
+		{"a message to many sessions", dispatchFrame(t, "a broadcast's copy to the session"), "", "dispatch: message.created by alice\n"},
+		{"a message to another session", dispatchFrame(t, "a message on no issue aimed at another session"), "", "dispatch: message.created by alice\n"},
+		{"a message on an issue", dispatchFrame(t, "targeted message: PRIV's issue's message"), "", "dispatch: message.created on PRIV-1 by alice\n"},
+		{"a program with the person's login", dispatchFrame(t, "a message that an agent wrote with a person's login"), "", "dispatch: message.created by a program with the login of alice\n"},
+		{"a comment of such a program", dispatchFrame(t, "a comment that an agent wrote with a person's login"), "", "dispatch: comment.created on PRIV-1 by a program with the login of alice\n"},
+		{"an agent that sends Dispatch's own text", quoted, "agent:session-2", "from: session-2\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			i := startMail(t)
+			i.Receive(frame(t, 1, row.e))
+			put := i.one()
+			require.Equal(t, row.writer, put.Writer)
+			body := readDispatchEvent(row.e.Payload).Payload.Body
+			if row.says == "" {
+				require.Equal(t, body, text(put))
+				return
+			}
+			require.Contains(t, text(put), row.says)
+			require.Contains(t, text(put), body)
+		})
+	}
+}
+
+func TestATextThatDispatchCutSaysHowToReadTheRest(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{"Look at the build.", ""} {
+		i := startMail(t)
+		e := changed(t, dispatchFrame(t, "a message whose body the event cut short"), func(_, message, _ map[string]any) { message["body"] = body })
+		i.Receive(frame(t, 1, e))
+		put := i.one()
+		require.Equal(t, "person:alice", put.Writer)
+		require.Equal(t, strings.TrimLeft(body+"\n\n", "\n")+"(This is not all of it. Read it with: dispatch read --message "+put.ID+")", text(put))
+	}
 }
 
 func TestCorrectedWordsGoInOnceAndTheSameWordsAreARepeat(t *testing.T) {
 	i := startMail(t)
-	m := stored("d1", "ana@example.com", "Use main.")
-	i.dispatch = func(string) (*StoredMessage, error) { return m, nil }
 	i.Receive(frame(t, 1, fromPerson(t, "d1", "ana@example.com", "Use main.")))
 	i.waitPut("d1")
 
-	corrected := stored("d1", "ana@example.com", "Use the release branch.")
-	corrected.EditedAt = new(time.Date(2026, 12, 30, 5, 1, 12, 123456000, time.UTC))
-	i.read(func() { i.dispatch = func(string) (*StoredMessage, error) { return corrected, nil } })
+	corrected := changed(t, fromPerson(t, "d1", "ana@example.com", "Use the release branch."), func(_, message, delivery map[string]any) {
+		message["edited_at"], delivery["attempt"] = "2026-12-30T06:01:12.123456+01:00", 2
+	})
 	const id = "d1@2026-12-30T05:01:12.123456Z"
-	i.Receive(frame(t, 2, fromPerson(t, "d1", "ana@example.com", "Use main.")))
+	i.Receive(frame(t, 2, corrected))
 	i.waitPut("d1", id)
 	i.read(func() { require.Equal(t, "Use the release branch.", text(i.put[1])) })
 
 	again := startMail(t)
-	again.dispatch = func(string) (*StoredMessage, error) { return corrected, nil }
-	again.Receive(frame(t, 3, fromPerson(t, "d1", "ana@example.com", "Use main.")))
+	again.Receive(frame(t, 3, corrected))
 	again.waitPut(id)
 }
 
@@ -422,68 +444,38 @@ func TestTheSenderHearsThatItsMessageNeverGoesIn(t *testing.T) {
 	i.read(func() { require.Equal(t, []string{"session-2 plan_mode"}, i.told) })
 }
 
-func TestAPersonsMessageToTheSessionThatThisOneReplaced(t *testing.T) {
-	m := stored("d1", "ana@example.com", "x")
-	m.Target = new("session:session-0")
-	require.False(t, m.byPersonFor(ownSession))
-	m.Replaced = "session-0"
-	require.True(t, m.byPersonFor(ownSession))
-	m.Target = new("session:session-9")
-	require.False(t, m.byPersonFor(ownSession))
-}
-
-func TestAMessageThatWasTakenBackBeforeItCameIsConfirmedAndNotPutIn(t *testing.T) {
+func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
+	t.Parallel()
 	i := startMail(t)
-	deleted, withdrawn := stored("d1", "ana@example.com", "x"), stored("d2", "ana@example.com", "x")
-	deleted.DeletedAt = new(time.Now())
-	withdrawn.Deliveries = append(withdrawn.Deliveries, StoredDelivery{Attempt: 1}, StoredDelivery{Attempt: 2, WithdrawnAt: new(time.Now())})
-	theirs := map[string]*StoredMessage{"d1": deleted, "d2": withdrawn, "d3": stored("d3", "ana@example.com", "x")}
-	i.dispatch = func(id string) (*StoredMessage, error) { return theirs[id], nil }
-	for at, id := range []string{"d1", "d2", "d3"} {
-		i.Receive(frame(t, uint64(at+1), fromPerson(t, id, "ana@example.com", "x")))
+	read := make(chan struct{})
+	i.pictures = func(text string) []acp.ContentBlock {
+		if text == "First." {
+			<-read
+		}
+		return nil
 	}
-	i.waitPut("d3")
-	i.read(func() {
-		require.Contains(t, i.replies, "reply-1 done")
-		require.Contains(t, i.replies, "reply-2 done")
-		require.NotContains(t, i.replies, "reply-3 done")
-	})
-}
-
-func TestWhileDispatchDoesNotAnswerPersonsWaitInOrderAndOthersGoOn(t *testing.T) {
-	i := startMail(t)
-	asked := make(chan string, 1000)
-	i.dispatch = func(id string) (*StoredMessage, error) {
-		asked <- id
-		return nil, errors.New("Dispatch does not answer")
-	}
+	toMany := changed(t, dispatchFrame(t, "a broadcast's copy to the session"), func(_, message, _ map[string]any) { message["id"] = "d4" })
 	i.Receive(frame(t, 1, fromPerson(t, "d1", "ana@example.com", "First.")))
 	i.Receive(frame(t, 2, agentSent("m2", "Between.")))
 	i.Receive(frame(t, 3, fromPerson(t, "d3", "bo@example.com", "Third.")))
-	i.Receive(frame(t, 4, agentSent("m4", "Last.")))
-	i.waitPut("m2", "m4")
+	i.Receive(frame(t, 4, toMany))
+	i.Receive(frame(t, 5, agentSent("m5", "Last.")))
+	i.waitPut("m2", "m5")
 	i.isSaved("m2")
-	i.isSaved("m4")
-	for range 3 {
-		require.Equal(t, "d1", testwait.Receive(t, "Dispatch to be asked again", asked))
-	}
+	i.isSaved("m5")
 	i.read(func() {
-		require.NotContains(t, i.replies, "reply-1 done")
-		require.NotContains(t, i.replies, "reply-3 done")
+		for _, waits := range []string{"reply-1 done", "reply-3 done", "reply-4 done"} {
+			require.NotContains(t, i.replies, waits)
+		}
 	})
 	require.Equal(t, uint64(0), *i.Registration().Resume.Seq, "a person's message that waits is passed over")
 
-	i.read(func() {
-		i.dispatch = func(id string) (*StoredMessage, error) { return stored(id, "ana@example.com", "Text of "+id), nil }
-	})
-	i.waitPut("m2", "m4", "d1", "d3")
-	i.isSaved("d1")
-	i.isSaved("d3")
-	i.read(func() {
-		require.Contains(t, i.replies, "reply-1 done")
-		require.Contains(t, i.replies, "reply-3 done")
-	})
-	require.Equal(t, uint64(4), *i.Registration().Resume.Seq)
+	close(read)
+	i.waitPut("m2", "m5", "d1", "d3", "d4")
+	for _, id := range []string{"d1", "d3", "d4"} {
+		i.isSaved(id)
+	}
+	testwait.Eventually(t, "all to be confirmed after Dispatch heard of them", func() bool { return *i.Registration().Resume.Seq == 5 })
 }
 
 func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
@@ -611,7 +603,7 @@ func TestTheTextOfAnAsksNews(t *testing.T) {
 	shown := func(kind string, payload map[string]any) string {
 		raw, err := json.Marshal(map[string]any{"id": 1, "type": kind, "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"}, "payload": payload})
 		require.NoError(t, err)
-		return cardText(listenerwire.Envelope{EventID: "e1", Source: "dispatch", Payload: string(raw)}, "notifications.agent."+ownSession, "")
+		return cardText(listenerwire.Envelope{EventID: "e1", Source: "dispatch", Payload: string(raw)}, "notifications.agent."+ownSession)
 	}
 	ask := map[string]any{
 		"id": "a1", "question": "Which base\nfor the branch?", "options": []any{map[string]any{"label": "main"}}, "state": "answered",
@@ -641,7 +633,7 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 	e := agentSent("m1", "Is main green?")
 	e.Sender = &listenerwire.EnvelopeSender{Title: "INFRA-12 implementer"}
 	e.InReplyTo, e.Urgency = "event-0", "high"
-	shown := cardText(e, "notifications.agent."+ownSession, "")
+	shown := cardText(e, "notifications.agent."+ownSession)
 	for _, want := range []string{
 		"from: session-2 (INFRA-12 implementer)", "at: 2026-12-30T04:46:41Z", "id: m1", "re: event-0", "urgency: high",
 		"topic: notifications.agent." + ownSession, "reply_with: envoy send --message-file <file> session-2",
@@ -651,5 +643,5 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 	require.True(t, strings.HasSuffix(shown, "\n\nIs main green?"), "%q", shown)
 
 	e.SourceSession = contracts.LegionDaemonSessionPrefix + "default"
-	require.NotContains(t, cardText(e, e.Topic, ""), "reply_with", "nobody can answer a daemon")
+	require.NotContains(t, cardText(e, e.Topic), "reply_with", "nobody can answer a daemon")
 }
