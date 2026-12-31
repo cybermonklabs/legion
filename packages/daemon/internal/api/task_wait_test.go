@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,9 +14,14 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -256,4 +263,83 @@ func TestANativeTaskWaitIsRefusedForAnEarlierLaunchOrGenerationOrAnotherAttempt(
 		}
 		w.refusedWait(t, "by the next process while launch 1 is bound to the earlier one")
 	})
+}
+
+func TestNewsOfARetainedWaitWhoseIDHoldsASlashEndsOnlyThatWaitOnce(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	w := newNativeWaitWorker(t)
+	const id = "news/for-the-check"
+	pool := w.h.store.Pool()
+	if _, err := pool.Exec(ctx, `insert into step_starts (issue,generation,task,kind,attempt,claim,started_at,run,entry,branch,role,declared_wait)
+		values ($1,1,'default','step',row(1,1)::retained_attempt,$2,now(),'open',1,$3,'tester',
+			jsonb_build_object('id', $4::text, 'session', $5::text, 'waitingOn', 'the check result',
+				'wakeAt', now() + interval '1 hour', 'declaredAt', now(), 'takenEntry', 1))`,
+		nativeWaitIssue, w.worker.token, claim.IssueBranch(nativeWaitIssue), id, w.worker.session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, imported_at)
+		values ($1, 'LEGION', 'f0c3a8de-2a51-4a37-9d43-6c1f5b2e7a90', 1, '[]',
+			jsonb_build_object('runs', jsonb_build_array(jsonb_build_object('claim', $2::text, 'run', 'open',
+				'declared_wait', jsonb_build_object('id', $3::text, 'session', $4::text)))), now())`,
+		nativeWaitIssue, w.worker.token, id, w.worker.session); err != nil {
+		t.Fatal(err)
+	}
+	options := w.h.pauseOptions(w.h.svc)
+	options.Dispatch = w.authority
+	options.Handlers = []intake.Handler{workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)}
+	w.h.harness.serveWith(options)
+	type stored struct {
+		endedAt   *time.Time
+		cause, by string
+	}
+	read := func() stored {
+		t.Helper()
+		var s stored
+		if err := pool.QueryRow(ctx, `select (declared_wait->>'endedAt')::timestamptz, coalesce(declared_wait->>'endCause', ''),
+			coalesce(declared_wait->>'endedBy', '') from retained_runs where issue = $1 and claim = $2 and declared_wait->>'id' = $3`,
+			nativeWaitIssue, string(w.worker.token), id).Scan(&s.endedAt, &s.cause, &s.by); err != nil {
+			t.Fatalf("read the retained wait %q: %v", id, err)
+		}
+		return s
+	}
+	news := func(waitID string) WaitNewsResponse {
+		t.Helper()
+		response := w.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+			ClaimToken: w.worker.token, SessionID: w.worker.session, Secret: w.worker.secret, WaitID: waitID,
+		}, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("news of %q = %d: %s, want 200", waitID, response.Code, response.Body)
+		}
+		var answer WaitNewsResponse
+		decodeInto(t, response, &answer)
+		return answer
+	}
+	for _, other := range []string{"news", "news/for-another-check", id + "/more"} {
+		if answer := news(other); answer.Ended {
+			t.Fatalf("news of %q = %+v, want no wait ended: the retained wait's whole id is %q", other, answer, id)
+		}
+		if s := read(); s.endedAt != nil {
+			t.Fatalf("news of %q ended the retained wait %q: %+v", other, id, s)
+		}
+	}
+	if answer := news(id); !answer.Ended {
+		t.Fatalf("news of the whole retained id %q = %+v, want its wait ended", id, answer)
+	}
+	ended := read()
+	if ended.endedAt == nil || ended.cause != "news reached the session" || ended.by != "news:"+id {
+		t.Fatalf("the retained wait after its news is %+v, want %q ended by that news", ended, id)
+	}
+	for range 2 {
+		if answer := news(id); answer.Ended {
+			t.Fatalf("a retry of the news of %q = %+v, want no second end", id, answer)
+		}
+		if again := read(); again.endedAt == nil || !again.endedAt.Equal(*ended.endedAt) || again.by != ended.by {
+			t.Fatalf("a retry of the news of %q changed its end from %+v to %+v", id, ended, again)
+		}
+	}
+	if declared := w.authority.declarations(); len(declared) != 0 {
+		t.Fatalf("news of a retained wait declared %+v in Dispatch, want nothing", declared)
+	}
 }

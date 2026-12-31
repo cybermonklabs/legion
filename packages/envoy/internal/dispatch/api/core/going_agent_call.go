@@ -73,7 +73,7 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 	default:
 		return answer, GoingAgentRefusal(apicode.AgentBadRequest, "unsupported call kind %q", request.Kind)
 	}
-	if refusal != nil && refusal.Code == apicode.AgentRowWaits.FrameName() {
+	if refusal.HasCode(apicode.AgentRowWaits) {
 		return agentwire.CallAnswer{}, refusal
 	}
 	if _, lost := a.authorizeCall(ctx, request); lost != nil {
@@ -241,7 +241,7 @@ func (a *AgentListener) checkSavedRead(ctx context.Context, caller ResolvedCalle
 	req := agentwire.CallRequest{Run: run, Tool: tool, Arguments: args}
 	path, refusal := a.readPath(ctx, req)
 	if refusal != nil {
-		if refusal.Code != apicode.AgentBadRequest.FrameName() && refusal.Code != apicode.AgentUnknownTool.FrameName() {
+		if !refusal.HasCode(apicode.AgentBadRequest) && !refusal.HasCode(apicode.AgentUnknownTool) {
 			return refusal
 		}
 		return GoingAgentRefusal(apicode.AgentCallRefused, "saved evidence has no currently supported read source")
