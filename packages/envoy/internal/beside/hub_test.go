@@ -45,6 +45,7 @@ type hub struct {
 	never        map[string]string
 	sources      string
 	refuses      map[string]bool
+	closed       bool // Legion's daemon closed turn admission
 	fates        map[string]string
 	late         func(legionacp.SteeringResult)
 	clients      map[*hubClient]bool
@@ -300,6 +301,10 @@ func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
 		}
 		delete(h.clients, c)
 		_ = c.conn.Close()
+		return message, true
+	}
+	if h.closed {
+		c.reply(id, nil, acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed}))
 		return message, true
 	}
 	if reason := h.never[message]; reason != "" {

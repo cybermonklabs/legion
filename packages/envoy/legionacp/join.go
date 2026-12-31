@@ -133,6 +133,16 @@ const (
 	CodeNotAuthorized   = -32002
 )
 
+// CodeAdmissionClosed is the launcher's own error code, with the data {"reason": ReasonAdmissionClosed}:
+// Legion's daemon has closed turn admission before it suspends the agent's actor. The launcher answers it
+// to session/prompt and to MethodSteering, saves nothing of the message, adds no line for it and starts no
+// turn. The client keeps the message, does not confirm it to Envoy, and sends it again later with the same
+// KeyDeliveryID: the daemon opens admission after the resume, or when it calls the suspend off.
+const (
+	CodeAdmissionClosed   = -32003
+	ReasonAdmissionClosed = "admission_closed"
+)
+
 // AttachParams is MethodAttach's request. Without a SessionID it is the session that the agent has
 // open.
 type AttachParams struct {
