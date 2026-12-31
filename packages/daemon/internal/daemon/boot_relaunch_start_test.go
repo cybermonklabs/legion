@@ -708,10 +708,11 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 					if err := p.importWorkflow(); err != nil {
 						return err
 					}
-					if _, err := p.st.FollowTaskSession(p.ctx, p.launched()); err != nil {
+					followed, err := p.st.FollowTaskSession(p.ctx, p.launched())
+					if err != nil {
 						return err
 					}
-					return p.st.ClearUnstartedTaskProcess(p.ctx, p.worker, generation+1)
+					return p.st.ClearUnstartedTaskProcess(p.ctx, followed, generation+1)
 				}
 			}
 			m := p.relaunch()

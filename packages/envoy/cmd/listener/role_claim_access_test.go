@@ -283,6 +283,36 @@ func (c *accessCase) requireArrivesOnce(t *testing.T, role string, kept ...contr
 	c.requireNone(t)
 }
 
+// TestAMessageThatThePublisherRuleRefusesHoldsBackNoLaneOfAPrivateRole: the holder of a role of PRIV has
+// an entry that does not name PRIV. A message that names a publisher which did not send it stands on the
+// role's lane before a genuine one. A sweep of a listener with the publisher rule on ends the first and
+// stops at the second, and the holder gets that one once its entry names PRIV.
+func TestAMessageThatThePublisherRuleRefusesHoldsBackNoLaneOfAPrivateRole(t *testing.T) {
+	t.Parallel()
+	c, reads := newClaimCase(t, false)
+	c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
+	c.register(t, http.StatusOK, c.token("INFRA"), c.topics("INFRA")...)
+	c.requireNone(t)
+	c.skipClaimHandovers(t)
+	c.claimNotStored(t, reads)
+	forged := newEnvelope("github", contracts.RoleTopicPrefix+accessRole, "forged")
+	refused := sourceRuleStore(t, c.rig.harness.client, bus.KeptRoleSubject(accessRole), forged, "")
+	kept := c.keepForRole(t, accessRole)
+	checking := *c.rig.deps.delivery
+	checking.client = sourceRuleClient(t, c.rig.url, true)
+
+	sweepOnce(testwait.Context(t), checking)
+	c.requireWaits(t, accessRole)
+	head, err := readKeptLaneHead(testwait.Context(t), c.rig.harness.client, keptLane{role: accessRole})
+	if err != nil || head.cursor.Kept != refused {
+		t.Fatalf("the sweep left the lane's cursor at %d (%v), want it after the refused message at %d", head.cursor.Kept, err, refused)
+	}
+
+	requireStatus(t, c.private.claimAs(t, c.token("PRIV"), accessSession, accessRole), http.StatusOK, "the claim that names PRIV")
+	sweepOnce(testwait.Context(t), checking)
+	c.requireArrivesOnce(t, accessRole, kept)
+}
+
 // claimNotStored is a claim that takes accessRole with a token of PRIV, on a session whose entry the
 // server refuses to store once the claim has refreshed it.
 func (c *accessCase) claimNotStored(t *testing.T, reads *knownLeaderReads) {

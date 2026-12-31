@@ -698,7 +698,7 @@ func writeRows() []planRow {
 			return err
 		}),
 		one("internal/store Store.ClearUnstartedTaskProcess 1", byToken(), func(ctx context.Context, f *planFixture) error {
-			return f.st.ClearUnstartedTaskProcess(ctx, planToken, 1)
+			return unlessCustodyChanged(f.st.ClearUnstartedTaskProcess(ctx, noLaunch, 1))
 		}),
 		one("internal/store Store.FollowTaskSession 1", byToken(), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.FollowTaskSession(ctx, noLaunch)
