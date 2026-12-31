@@ -544,6 +544,14 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	}
 	m.settle(worker)
 	before := worker.machine.Claim()
+	if launch.ProcessGeneration == 0 && before.Locator != nil && before.ProcessEndedAt().IsZero() {
+		if err := errors.Join(m.claims.Store.BindTaskProcess(m.r.ctx, launch, before.Generation),
+			m.claims.Store.RecordTaskSession(m.r.ctx, launch, before.Session)); err != nil {
+			m.fail("bind %s's %s to its running process: %v", pathChild, step.Role, err)
+		}
+	}
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: before.Session,
+		Placement: &report.Placement{Workspace: "issue", PlaceKey: pathChild}}}
 	m.relaunches++
 	slot := dispatch.WorkflowTaskSlot{Key: launch.Task, TeamRun: launch.TeamRun, Attempt: launch.Attempt, LaunchReady: true,
 		ReadinessRevision: m.relaunches}
@@ -554,6 +562,7 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 	m.settle(worker)
 	after := worker.machine.Claim()
 	confirmed := board.confirmed.Load()
+	m.owedLaunch = confirmed == 0
 	switch held := before.Pending; {
 	case err != nil:
 	case before.State == supervise.StateWorking || held != nil && held.TaskLaunch == nil && !held.Relaunch():
@@ -563,8 +572,8 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 		}
 	case held == nil:
 		if confirmed != 1 || after.Pending == nil || after.Pending.TaskLaunch == nil || *after.Pending.TaskLaunch != launch.TaskLaunch {
-			m.fail("the relaunch of %s's %s, which was %s holding nothing, confirmed %d task launches and left it holding %+v, want launch %+v confirmed once and held for its agent",
-				pathChild, step.Role, before.State, confirmed, after.Pending, launch.TaskLaunch)
+			m.fail("the relaunch of %s's %s, which was %s holding nothing, confirmed %d task launches (running process %t, session %q) and left it holding %+v, want launch %+v confirmed once and held for its agent",
+				pathChild, step.Role, before.State, confirmed, before.Locator != nil, before.Session, after.Pending, launch.TaskLaunch)
 		}
 	}
 	var agents []string
@@ -576,7 +585,7 @@ func (m *newsModel) relaunch(step record.RunningStep) {
 		agents, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	})
-	if len(agents) != 0 {
+	if len(agents) != 0 && !m.rereading {
 		m.fail("the relaunch of %s's %s from the read of its tasks wrote the records of the agents %v, which only the entry of a step writes", pathChild, step.Role, agents)
 	}
 }
