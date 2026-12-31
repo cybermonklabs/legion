@@ -6,6 +6,7 @@ import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { PageHeader } from "../../components/PageHeader";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -15,7 +16,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -50,17 +50,11 @@ export function PersonPage(): ReactNode {
 
   return (
     <section aria-label="Person">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/">
-          ← Inbox
-        </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          {nodes.data.pages[0]?.person ?? login}
-        </h1>
+      <PageHeader back={{ to: "/", words: "Inbox" }} title={nodes.data.pages[0]?.person ?? login}>
         <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
           What this person wrote and what reached them, newest first.
         </p>
-      </header>
+      </PageHeader>
       {rows.length === 0 ? (
         <EmptyState
           label="Person empty state"
@@ -72,7 +66,7 @@ export function PersonPage(): ReactNode {
             const deleted = postDeletion(row);
             return (
               <li
-                className={`rounded-xl border p-3 ${card} ${borderDefault}`}
+                className={`rounded-lg border p-3 ${card} ${borderDefault}`}
                 key={`${row.kind}:${row.id}`}
               >
                 <div className={`flex flex-wrap items-center gap-2 text-xs ${textMutedOnCanvas}`}>
@@ -116,7 +110,7 @@ export function PersonPage(): ReactNode {
       <ShowMore
         fetching={nodes.isFetchingNextPage}
         hasMore={nodes.hasNextPage}
-        onFetch={() => void nodes.fetchNextPage()}
+        onFetch={() => nodes.fetchNextPage()}
       />
     </section>
   );
