@@ -807,7 +807,7 @@ func TestAMoveUnderAnotherParentGivesOnlyTheMovedIssuesProjectOneFeed(t *testing
 	requireFeedText(t, "a move under another parent", feeds[apitest.BrokerTestProject], child.Key+" now serves Work after the move")
 
 	since = newestEventID(t, rig.Database)
-	patchFeedIssue(t, rig, "the moved issue serves the old priority itself", child.Key, map[string]any{"advances": []string{"old-work", "new-work"}})
+	patchFeedIssue(t, rig, "the moved issue serves the old priority itself", child.Key, map[string]any{"advances": []string{"old-work"}})
 	feeds = requireOneFeedEach(t, rig.Database, "a priority served again", since, "issue.updated", sourceEventID(t, rig.Database, child.Key, "issue.updated"), "membership",
 		map[string][]string{apitest.BrokerTestProject: {child.Key, child.Key}})
 	requireFeedText(t, "a priority served again", feeds[apitest.BrokerTestProject], child.Key+" now serves Work after the move, Work before the move")
