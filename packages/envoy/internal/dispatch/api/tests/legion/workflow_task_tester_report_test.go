@@ -245,8 +245,12 @@ func TestTaskTesterReportEndsWhenItsPullClosesWithoutAMerge(t *testing.T) {
 	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the checks", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	f.RequireStoredDecision(t, receipt.ID, "waiting")
 	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "closed", f.Issue.Key)
+	// The publisher reads no check set for a closed pull request, so the head's set is dropped.
 	for range 2 {
-		f.PublishAt(t, apitest.TaskWorkflowHead, nil, pending)
+		if _, err := api.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0, *api.NewCheckStatesComputedForTest(
+			api.CheckStatesComputedFieldsForTest{Artifact: &f.Issue.Document, PullScopeOwed: f.ScopeMarks(t)})); err != nil {
+			t.Fatal(err)
+		}
 	}
 	after := f.Workflow(t)
 	if got := apitest.TaskAttemptIn(t, after, attempt); got.Decision == report.TaskWaiting || got.PassStands || !apitest.TaskSlotIn(t, after, "test").Ready {

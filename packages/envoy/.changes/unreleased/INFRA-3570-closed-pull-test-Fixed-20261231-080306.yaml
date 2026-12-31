@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A tester's report that waits on checks of a pull request that closes without a merge no longer stays in testing for ever. Dispatch ends the report as stale, the task can run again, and Dispatch tells the issue's architect once.
+time: 2026-12-31T08:03:06Z
+custom:
+  Issue: INFRA-3570

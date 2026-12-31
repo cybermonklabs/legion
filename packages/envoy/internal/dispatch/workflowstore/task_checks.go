@@ -262,8 +262,18 @@ func (w *TaskWorkflow) RetainProtectedTestEvidence(ctx context.Context, tx pgx.T
 	return nil
 }
 
-func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool) ([]string, error) {
+// ClosedTest is a tester's waiting report that SettleTaskChecks ended because each pull request it
+// tests closed without a merge.
+type ClosedTest struct {
+	Task, Receipt string
+}
+
+// SettleTaskChecks decides the reports whose check states changed. It also returns the waiting
+// tester reports it ended because their pull requests closed without a merge, since the checks
+// there are no longer published and can never decide them.
+func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedHead func(repo, head string) bool) ([]string, []ClosedTest, error) {
 	var changed []string
+	var closed []ClosedTest
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
 		latest := a.LatestLaunch()
@@ -292,13 +302,20 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		}
 		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
 		if err := w.SettleProducerCI(ctx, tx, a); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		saved := w.byAttempt[a.ID].decision
 		if !w.Open || !a.Current || latest.Retired || !PlanTask(a.Definition).Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
 		decision, serial, tested := w.TestingDecision(a, placement, head)
+		if decision == report.TaskWaiting && saved == report.TaskWaiting && w.testedPullsClosed(a, placement, head) {
+			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskStale, a.CheckSerial, nil, tested); err != nil {
+				return nil, nil, err
+			}
+			closed = append(closed, ClosedTest{Task: a.Task, Receipt: a.Report.ID})
+			continue
+		}
 		if decision == report.TaskWaiting || serial < a.CheckSerial || !w.testingInputsMatchPlan(a) {
 			continue
 		}
@@ -307,10 +324,22 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			continue
 		}
 		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, outcome.decision, outcome.serial, outcome.failed, tested); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return changed, TaskReadinessChanged(ctx, tx, w.Plan, changed)
+	return changed, closed, TaskReadinessChanged(ctx, tx, w.Plan, changed)
+}
+
+// testedPullsClosed reports whether each pull request that a's test reads at head closed without a merge.
+func (w *TaskWorkflow) testedPullsClosed(a *TaskAttempt, placement *report.Placement, head string) bool {
+	visited, closed := 0, 0
+	w.visitTestingCheckTargets(a, placement, head, func(_ string, pull *TaskPull, _ int) {
+		visited++
+		if pull != nil && pull.State == "closed" {
+			closed++
+		}
+	})
+	return visited != 0 && closed == visited
 }
 
 func (task PlanTask) ReviewsWork() bool {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1575,6 +1576,25 @@ func (s *server) noticeUntestedReport(ctx context.Context, tx pgx.Tx, issue stri
 	}
 	body := fmt.Sprintf("Tester report `%s` for task `%s` names no commit, and its launch gives no pull request head or revision to test, so the task stays in testing.", receipt, attempt.Task)
 	return appendTaskNotices(ctx, tx, s.Deps.Events, issue, []taskNoticeMessage{{session: architect, body: body}})
+}
+
+// noticeClosedTests tells the architect that Dispatch ended each tester's waiting report whose pull
+// requests closed without a merge. Settlement ends a report once, so it tells the architect once.
+func noticeClosedTests(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, tests []workflowstore.ClosedTest) ([]model.Event, error) {
+	if len(tests) == 0 {
+		return nil, nil
+	}
+	architect, err := core.CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	notices := make([]taskNoticeMessage, 0, len(tests))
+	for _, test := range tests {
+		notices = append(notices, taskNoticeMessage{session: architect, body: fmt.Sprintf(
+			"Tester report `%s` for task `%s` waited on checks of a pull request that closed without a merge, so Dispatch ended the report and the task can run again.",
+			test.Receipt, test.Task)})
+	}
+	return appendTaskNotices(ctx, tx, broker, issue, notices)
 }
 
 func requireTaskArchitect(ctx context.Context, q store.Queryer, issue, session string, attempt *workflowstore.TaskAttempt) error {
