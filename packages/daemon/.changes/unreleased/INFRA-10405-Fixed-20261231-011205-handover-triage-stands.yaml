@@ -6,12 +6,13 @@ body: >-
   the retry used to write `todo` again over the person's move. The outbox row now keeps the issue's
   sequence that its first attempt read (the new column `outbox.first_reading`), and the retry reads
   Dispatch's events after it. Intake deletes the first attempt's own-write record when it applies the
-  `todo`, often before the retry, so the record alone cannot answer. If the events show the root at
-  `todo`, the person's later move stands: the retry writes nothing and keeps the sequence of that
-  `todo` on the earlier attempt's record where it is still there. A retry that finds the root moved to
-  a third status keeps that sequence too. If the events do not show `todo`, as when the earlier
-  attempt never reached Dispatch, the retry writes the handover. A retry that cannot read the events
-  keeps its row.
+  `todo`, often before the retry, so the record alone cannot answer. A row whose first attempt the
+  release before made has only that record: the first retry that finds it keeps its sequence in the
+  column, so the sequence outlasts the record. If the events show the root at `todo`, the person's
+  later move stands: the retry writes nothing and keeps the sequence of that `todo` on the earlier
+  attempt's record where it is still there. A retry that finds the root moved to a third status keeps
+  that sequence too. If the events do not show `todo`, as when the earlier attempt never reached
+  Dispatch, the retry writes the handover. A retry that cannot read the events keeps its row.
 time: 2026-12-31T01:12:05Z
 custom:
     Issue: INFRA-10405

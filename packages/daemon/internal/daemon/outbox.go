@@ -1557,16 +1557,9 @@ func (r *outbox) earlierReadings(ctx context.Context, row record.OutboxRow, stat
 }
 
 func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) (int64, error) {
-	from, err := r.firstReading(ctx, row, read.LastSeq)
+	from, err := r.rowFirstReading(ctx, row, status, read.LastSeq)
 	if err != nil {
 		return 0, err
-	}
-	earlier, err := r.earlierReadings(ctx, row, status, read.LastSeq)
-	if err != nil {
-		return 0, err
-	}
-	if len(earlier) > 0 && earlier[0].ReadingSeq < from {
-		from = earlier[0].ReadingSeq
 	}
 	if from < 1 || from >= read.LastSeq {
 		return 0, nil
@@ -1580,6 +1573,17 @@ func (r *outbox) earlierAttemptReached(ctx context.Context, row record.OutboxRow
 		return 0, err
 	}
 	return reached, r.landEarlierReadings(ctx, row, status, reached)
+}
+
+func (r *outbox) rowFirstReading(ctx context.Context, row record.OutboxRow, status string, reading int64) (int64, error) {
+	earlier, err := r.earlierReadings(ctx, row, status, reading)
+	if err != nil {
+		return 0, err
+	}
+	if len(earlier) > 0 && earlier[0].ReadingSeq < reading {
+		reading = earlier[0].ReadingSeq
+	}
+	return r.firstReading(ctx, row, reading)
 }
 
 func (r *outbox) firstReading(ctx context.Context, row record.OutboxRow, reading int64) (int64, error) {
