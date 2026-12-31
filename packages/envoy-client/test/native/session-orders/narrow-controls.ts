@@ -105,7 +105,7 @@ export const NARROW_CONTROLS: readonly Control[] = [
       [
         "list-answer.ts",
         "return afterList(next, hostQuestion.taken, isKnown);",
-        "return afterList(isKnown ? next : { ...next, savedList: { topics: [] } }, hostQuestion.taken, isKnown);",
+        'return afterList(isKnown ? next : { ...next, savedList: { topics: [], at: { logId: "", listSeq: 0n, write: "" } } }, hostQuestion.taken, isKnown);',
       ],
     ],
     expects: /^follows: a topic is taken on without a saved list/,
