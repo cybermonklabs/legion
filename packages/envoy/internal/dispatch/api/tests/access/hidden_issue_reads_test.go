@@ -421,3 +421,46 @@ func TestAWriteOfTheBlockersKeepsTheOnesItsWriterDoesNotSee(t *testing.T) {
 		apitest.RequireTaken(t, "a member of HIDDEN puts the hidden blocker back", named(reads.Hidden.Issue, apitest.SightControl), http.StatusOK)
 	}
 }
+
+func TestTheAnswerOfAWriteAndItsRepeatNameNoHiddenBlocker(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	writes := []struct{ method, path, body string }{
+		{http.MethodPatch, "/api/v1/issues/ISSUE", `{"title":"Named again"}`},
+		{http.MethodPatch, "/api/v2/issues/ISSUE", `{"title":"Named once more"}`},
+		{http.MethodPost, "/api/v1/issues/ISSUE/claim", `{}`},
+		{http.MethodDelete, "/api/v1/issues/ISSUE/claim", ``},
+		{http.MethodPut, "/api/v2/issues/ISSUE/claim", `{}`},
+		{http.MethodDelete, "/api/v2/issues/ISSUE/claim", ``},
+		{http.MethodPost, "/api/v1/issues/ISSUE/status-change", `{"status":"backlog","reason":"later"}`},
+		{http.MethodPut, "/api/v2/issues/ISSUE/state", `{"state":"todo","reason":"now"}`},
+		{http.MethodPatch, "/api/v2/issues/ISSUE", `{"status":"backlog","include_children":true}`},
+		{http.MethodPatch, "/api/v2/issues/ISSUE", `{"status":"todo","include_children":true,"dry_run":true}`},
+	}
+	send := func(key string, check func(what, answer string)) {
+		for index, write := range writes {
+			path := strings.Replace(write.path, "ISSUE", reads.waitingChild, 1)
+			answer := reads.KeyedWrite(write.method, path, write.body, fmt.Sprintf("%s-%d", key, index), apitest.SightOutsider)
+			what := fmt.Sprintf("%s %s %s (%s)", write.method, path, write.body, key)
+			apitest.RequireTaken(t, what, answer, http.StatusOK)
+			check(what, answer.Body.String())
+		}
+	}
+	withoutTheHidden := func(what, answer string) {
+		if fields := apitest.LeakedFields(answer, reads.HiddenMarkers(), apitest.SightCall{}); len(fields) != 0 {
+			t.Errorf("%s names HIDDEN to an outsider in %v: %.900s", what, fields, answer)
+		}
+		if !strings.Contains(answer, `"blocked_by":["`+reads.belowHidden+`"]`) || !strings.Contains(answer, `"needs":["`+reads.belowHidden+`"]`) {
+			t.Errorf("%s answers without the blocker %s that an outsider sees: %.900s", what, reads.belowHidden, answer)
+		}
+	}
+	send("private", withoutTheHidden)
+	reads.HiddenNoLonger(t)
+	send("public", func(what, answer string) {
+		if !strings.Contains(answer, `"`+reads.Hidden.Issue+`"`) {
+			t.Errorf("%s leaves out the blocker %s, which everybody sees: %.900s", what, reads.Hidden.Issue, answer)
+		}
+	})
+	testserver.MakeProjectPrivate(t, reads.Rig.Database, reads.Rig.Deps, apitest.SightHidden)
+	send("public", withoutTheHidden)
+}
