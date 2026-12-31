@@ -106,6 +106,9 @@ pub struct Seen {
     /// [`Question::Place`] of the root. A client that knows what one of them does with that can judge whether the result
     /// holds in another checkout.
     pub knows_root: std::collections::BTreeSet<String>,
+    /// Each place that the unit changed by a call that the recorder saw, by its real path, with the moment of the last such call
+    /// there, in nanoseconds of the system clock ([`crate::message::Own::changed_at`]).
+    pub changed_at: Vec<(PathBuf, u64)>,
 }
 
 /// A way to start a program.
@@ -526,7 +529,12 @@ mod watched {
                     }
                 }
             }
-            Some(Seen { own, lists, names: seen.names, missing, moved, stamps, knows_root: seen.knows_root })
+            let real = |(path, at): (Vec<u8>, u64)| {
+                (PathBuf::from(<OsString as std::os::unix::ffi::OsStringExt>::from_vec(path)), at)
+            };
+            let changed_at = seen.changed_at.into_iter().map(real).collect();
+            let (names, knows_root) = (seen.names, seen.knows_root);
+            Some(Seen { own, lists, names, missing, moved, stamps, knows_root, changed_at })
         }
 
         fn whole(&mut self, parts: &[PathBuf]) -> Option<Seen> {
@@ -540,7 +548,16 @@ mod watched {
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
             let (names, knows_root) = (seen.names, seen.knows_root);
-            Some(Seen { own, lists, names, missing, moved, stamps: Stamps::default(), knows_root })
+            Some(Seen {
+                own,
+                lists,
+                names,
+                missing,
+                moved,
+                stamps: Stamps::default(),
+                knows_root,
+                changed_at: Vec::new(),
+            })
         }
 
         fn beside(&mut self) -> Vec<(Question, Answer)> {

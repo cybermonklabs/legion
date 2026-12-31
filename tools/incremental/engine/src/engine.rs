@@ -7107,8 +7107,10 @@ impl<'a> Engine<'a> {
                 // The run says that it got this answer too, so what came and went made no difference to it.
                 Some((Since::CannotTell, _)) if is_said(note) => {}
                 // The recorder saw the run get this answer and no other one, and it is the same still. So only the time is new, as
-                // where the run itself wrote anew what was there.
-                Some(_) if recorded.contains(note) && self.is_as_noted(*note) => {}
+                // where the run itself wrote anew what was there. What the run changed there itself must be as it left it: else
+                // somebody put back what it read, and a run on that would change it again.
+                Some(_)
+                    if recorded.contains(note) && self.is_as_noted(*note) && self.is_left_by(&unit, held, *note) => {}
                 Some((_, why)) => {
                     moved = true;
                     if matches!(*why.gap, Gap::Changed { .. }) {
@@ -7226,6 +7228,45 @@ impl<'a> Engine<'a> {
     fn is_as_noted(&self, note: NoteNo) -> bool {
         let note = self.store.facts.notes.get(note);
         self.world.answer_after(self.store.facts.questions.get(note.question)).as_ref() == Some(&note.answer)
+    }
+
+    /// Whether what this unit changed itself at the path of this note, or below it, is as the unit left it, so that only its time
+    /// can be new. It is so where the unit changed nothing there. The recorder says when the unit last changed each place
+    /// ([`Own::changed_at`]), and what is there has a time at most a tick after that. That time is read now, after the look of
+    /// [`Engine::is_as_noted`]: a time from before that look says nothing of what it found. What is gone counts by its directory.
+    /// A place that the unit changed and of which nobody says when is not taken as left by it.
+    fn is_left_by(&self, unit: &str, held: &Held, note: NoteNo) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let number = self.store.facts.notes.get(note).question;
+        let Some(path) = world::path_of(self.store.facts.questions.get(number)) else { return true };
+        let real = |path: &Path| path.canonicalize().ok();
+        let root = real(self.world.root()).unwrap_or_else(|| self.world.root().to_owned());
+        let place = self.world.place(path);
+        let in_its_directory = || Some(real(place.parent()?)?.join(place.file_name()?));
+        let places = [in_its_directory(), real(&place), Some(place.clone())];
+        let moments: Vec<(PathBuf, u64)> =
+            held.own.changed_at.iter().map(|(name, moment)| (root.join(name), *moment)).collect();
+        let is_there = |at: &Path| places.iter().flatten().any(|place| at.starts_with(place));
+        let its: Vec<&(PathBuf, u64)> = moments.iter().filter(|(at, _)| is_there(at)).collect();
+        if its.is_empty() {
+            return !self.is_own_doing(unit, number);
+        }
+        let tick = u64::try_from(clock::TICK.as_nanos()).unwrap_or(u64::MAX);
+        let changed = |meta: fs::Metadata| {
+            let seconds = u64::try_from(meta.ctime()).unwrap_or(0);
+            seconds.saturating_mul(1_000_000_000).saturating_add(u64::try_from(meta.ctime_nsec()).unwrap_or(0))
+        };
+        let moment_of = |at: &Path| moments.iter().find(|(one, _)| one == at).map(|(_, moment)| *moment);
+        let is_as_left = |at: &Path, moment: u64| match fs::symlink_metadata(at) {
+            Ok(meta) => changed(meta) <= moment.saturating_add(tick),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(dir) = at.parent() else { return false };
+                let Some(moment) = moment_of(dir) else { return false };
+                fs::symlink_metadata(dir).is_ok_and(|meta| changed(meta) <= moment.saturating_add(tick))
+            }
+            Err(_) => false,
+        };
+        its.iter().all(|(at, moment)| is_as_left(at, *moment))
     }
 
     /// Why this note may not be what the run got, where the engine found the answer: before the run where `is_before`, else

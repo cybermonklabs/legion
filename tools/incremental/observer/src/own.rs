@@ -20,6 +20,7 @@ use crate::span::{By, FILE, LINK, SHARED, right};
 use libc::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Who did something.
 #[derive(Clone, Copy)]
@@ -75,6 +76,9 @@ pub struct Owned {
     taken: HashMap<Vec<u8>, Doer>,
     /// Each place that the work changed, also by the number of a file, and for its rights ([`rights_of`]).
     changed: HashSet<Vec<u8>>,
+    /// When each span last made a call that changes a place, in nanoseconds of the system clock: by the place, which span and the
+    /// moment. The moment is taken before the kernel makes the call. A directory counts where a name came to it or went from it.
+    changed_at: HashMap<Vec<u8>, Vec<(usize, u64)>>,
     /// A clock of its own, which goes on at each listing and at each name that comes or goes.
     clock: usize,
     /// When a name came or went by the work, by which span, and whether it was there until then.
@@ -327,10 +331,35 @@ impl Owned {
         own
     }
 
+    /// For each place that a span changed of which `is_own` says yes, the moment of the last call of those spans that changed
+    /// it ([`Owned::changed_at`]).
+    pub fn changed_at(&self, is_own: &dyn Fn(usize) -> bool) -> Vec<(Vec<u8>, u64)> {
+        let last = |(path, all): (&Vec<u8>, &Vec<(usize, u64)>)| {
+            let at = all.iter().filter(|(span, _)| is_own(*span)).map(|(_, at)| *at).max()?;
+            Some((path.clone(), at))
+        };
+        let mut changed: Vec<(Vec<u8>, u64)> = self.changed_at.iter().filter_map(last).collect();
+        changed.sort_unstable();
+        changed
+    }
+
+    /// A call of this span is about to change what is at a path, or the names in its directory where `in_dir`.
+    fn changes_now(&mut self, name: &[u8], span: usize, in_dir: bool) {
+        let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = u64::try_from(since.as_nanos()).unwrap_or(u64::MAX);
+        let dir = in_dir.then(|| split(name).0);
+        for path in std::iter::once(name).chain(dir) {
+            let all = self.changed_at.entry(path.to_vec()).or_default();
+            all.retain(|(by, _)| *by != span);
+            all.push((span, now));
+        }
+    }
+
     /// The content of the file at a path is about to be another one. Each name of the file whose first content has a question
     /// has to be given.
     pub fn write(&mut self, name: &[u8], by: Doer) {
         self.races.note(name, by.span, CONTENT);
+        self.changes_now(name, by.span, false);
         self.changed.insert(name.to_vec());
         let maker = self.made.get(name).map(|made| made.by);
         let mut keys = vec![name.to_vec()];
@@ -361,6 +390,7 @@ impl Owned {
         if how & CONTENT != 0 && there.st_nlink > 1 {
             self.races.note_number(&number(there), name, by, how);
         }
+        self.changes_now(name, by, false);
         self.changed.insert(rights_of(name).to_vec());
         self.rights.insert(name.to_vec(), (by, was));
     }
@@ -368,6 +398,7 @@ impl Owned {
     /// What is at a path is about to go.
     pub fn take(&mut self, name: &[u8], by: Doer) {
         self.races.note(name, by.span, ENTRY);
+        self.changes_now(name, by.span, true);
         self.changed.insert(name.to_vec());
         self.mix(name, by);
         // Another file can get its number.
@@ -388,6 +419,7 @@ impl Owned {
     /// Something is about to be made at a path. `new` says that nothing is there now.
     pub fn make(&mut self, name: &[u8], by: Doer, new: bool, is_link: bool) {
         self.races.note(name, by.span, ENTRY);
+        self.changes_now(name, by.span, true);
         self.changed.insert(name.to_vec());
         self.mix(name, by);
         self.forget(name);
@@ -452,11 +484,18 @@ impl Owned {
             .collect();
         let taken: Vec<_> =
             self.taken.iter().filter(|(path, _)| is_below(path)).map(|(path, by)| (new(path), *by)).collect();
+        let changed_at: Vec<_> = self
+            .changed_at
+            .iter()
+            .filter(|(path, _)| is_below(path))
+            .map(|(path, all)| (new(path), all.clone()))
+            .collect();
         self.links.extend(links);
         self.mixed.extend(mixed);
         self.made.extend(made);
         self.written.extend(written);
         self.taken.extend(taken);
+        self.changed_at.extend(changed_at);
     }
 }
 

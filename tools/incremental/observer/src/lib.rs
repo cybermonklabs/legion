@@ -242,6 +242,11 @@ pub struct Seen {
     /// [`Ask::Told`] of the root; a client that knows what all of them do with the place can judge whether the results hold
     /// elsewhere. A program that nobody could tell is in it as an empty text.
     pub knows_root: std::collections::BTreeSet<String>,
+    /// Each place that the unit changed, by its real path, with the moment of its last call that changed it, in nanoseconds of the
+    /// system clock. The moment is taken before the kernel makes the call, so what the call changes has a time from then on. A
+    /// directory is one where a name came to it or went from it. A write to a file that is open already is no such call, nor a
+    /// write through a map: a file that the unit wrote to later than its last such call has a later time.
+    pub changed_at: Vec<(Vec<u8>, u64)>,
 }
 
 /// Another unit that changed what this one looked at while both ran.
