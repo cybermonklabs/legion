@@ -131,7 +131,7 @@ func (rig deliveryRig) message(body string) model.Event {
 func messageOn(key, body string) model.Event {
 	return model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new(key), Body: body}},
 	}
 }
 
