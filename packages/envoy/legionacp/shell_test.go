@@ -24,7 +24,7 @@ func TestTheReportOfACommand(t *testing.T) {
 	}
 	long := strings.Repeat("é", legionacp.ShellOutputMost)
 	require.Equal(t, "!x\n\n```\n"+long+"\n```\n\nThe output was cut at 8000 characters.",
-		legionacp.ShellEnded{Output: long, ExitCode: new(0), Ended: "exit"}.Report("!x"))
+		legionacp.ShellResult{Output: long, ExitCode: new(0), Ended: "exit"}.Report("!x"))
 	require.Equal(t, "!x\n\n```\n[31mred\tb\n```",
-		legionacp.ShellEnded{Output: "\x1b[31mred\tb\r\n", ExitCode: new(0), Ended: "exit"}.Report("!x"))
+		legionacp.ShellResult{Output: "\x1b[31mred\tb\r\n", ExitCode: new(0), Ended: "exit"}.Report("!x"))
 }

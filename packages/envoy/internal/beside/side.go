@@ -262,7 +262,7 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	case err != nil:
 		return "", fmt.Errorf("the command did not run: %w", err)
 	}
-	var result legionacp.ShellEnded
+	var result legionacp.ShellResult
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", fmt.Errorf("the launcher's answer to the command cannot be read: %w", err)
 	}
