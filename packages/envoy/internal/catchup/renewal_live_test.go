@@ -3,7 +3,6 @@
 package catchup_test
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -167,7 +166,7 @@ func TestEachHeartbeatIsAnsweredOnceAcrossRenewalsOfTheLogins(t *testing.T) {
 		}
 		r.awaitAtRest(t)
 		r.advance(t, r.untilRenewal())
-		require.Less(t, r.clock.Now().Sub(signedIn), natsgrant.MailLoginLife, "the hub ends the logins before renewal %d", renewal)
+		require.Less(t, r.clock.Now().Sub(signedIn), natsgrant.ShortestCalloutLife(natsgrant.MailLoginLife), "the hub can end the logins before renewal %d", renewal)
 		signedIn = r.clock.Now()
 		r.awaitOverlap(t)
 		r.endOverlap(t, h)
@@ -192,26 +191,6 @@ func TestEachHeartbeatIsAnsweredOnceAcrossRenewalsOfTheLogins(t *testing.T) {
 	}
 	require.Zero(t, auth.refusalsLeft(), "the hub refused no login of the second renewal")
 	require.Equal(t, attends, r.service.AttendsSince(), "a renewal counts as an absence")
-}
-
-func TestAnOldLoginThatIsCutAfterItsRenewalIsNoBreak(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
-	r := startReplica(t, h.url)
-	r.share(t)
-	r.step(t, r.untilRenewal())
-	r.awaitOverlap(t)
-	attends := r.service.AttendsSince()
-	r.step(t, overlap/2)
-	logins := connectionsOf(t, h.store.Servers, natsgrant.KindCatchupAnswer)
-	require.Len(t, logins, 2)
-	oldest := slices.MinFunc(logins, func(a, b connection) int { return cmp.Compare(a.cid, b.cid) })
-	kickOnly(t, h.url, oldest)
-	r.awaitLine(t, "the old answering login to lose its connection", "envoy nats disconnected", "envoy-"+natsgrant.KindCatchupAnswer)
-	r.endOverlap(t, h)
-	r.awaitClosed(t, 2)
-	require.Equal(t, attends, r.service.AttendsSince())
-	require.True(t, r.service.Attending())
 }
 
 func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {

@@ -57,8 +57,8 @@ const (
 	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
 	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
 	// hold costs it about a second. rereadMax, the cap, bounds how long after the horizon passes
-	// an event the fill can take to write its rows, and what a horizon held for long costs, one
-	// pass every 8 s for as long as the writer stays open.
+	// an event the fill can take to write its rows where no signal reaches it, and what a horizon
+	// that stands still costs, one pass every 8 s for as long as the writer stays open.
 	rereadFirst = time.Second
 	rereadMax   = 8 * time.Second
 	// progressEvery bounds the fill's progress line while it catches up, and the spec vector
@@ -68,9 +68,9 @@ const (
 
 var rereadBackoff = retry.Backoff{Base: rereadFirst, Cap: rereadMax}
 
-// fillHoldName is the name of the duty hold the fill runs under in a serving process, one process
+// HoldName is the name of the duty hold the fill runs under in a serving process, one process
 // at a time (duty.TryHold): each batch of a holder checks that duty_holds still names it.
-const fillHoldName = "search-text-versions-fill"
+const HoldName = "search-text-versions-fill"
 
 // The lines of the fill's batches that tests and measurements read: each batch's (filler.record),
 // each re-read batch's, and that of a batch that found the event log reset under the cursor.
@@ -92,7 +92,7 @@ type filler struct {
 	horizon *events.Horizon
 	logger  *slog.Logger
 	clock   clock.Clock
-	// holder is the holder of the hold fillHoldName the fill's batches run under: each batch
+	// holder is the holder of the hold HoldName the fill's batches run under: each batch
 	// checks that duty_holds still names holder for it, and writes holder into the cursor row.
 	// uuid.Nil runs with no hold.
 	holder uuid.UUID
@@ -643,11 +643,11 @@ func (f *filler) lockCursor(ctx context.Context, tx pgx.Tx) (lockedCursor, error
 func (f *filler) checkHoldAndLog(ctx context.Context, tx pgx.Tx, row lockedCursor, what string) (newest int64, reset bool, err error) {
 	if f.holder != uuid.Nil {
 		var holds bool
-		if err := tx.QueryRow(ctx, holdCheckQuery, fillHoldName, f.holder).Scan(&holds); err != nil {
-			return 0, false, fmt.Errorf("%s: check the hold %q: %w", what, fillHoldName, err)
+		if err := tx.QueryRow(ctx, holdCheckQuery, HoldName, f.holder).Scan(&holds); err != nil {
+			return 0, false, fmt.Errorf("%s: check the hold %q: %w", what, HoldName, err)
 		}
 		if !holds {
-			return 0, false, fmt.Errorf("%s: write a batch under the hold %q: %w", what, fillHoldName, duty.ErrHoldLost)
+			return 0, false, fmt.Errorf("%s: write a batch under the hold %q: %w", what, HoldName, duty.ErrHoldLost)
 		}
 	}
 	newest, atCursor, err := events.EventCursorCheck(ctx, tx, row.event)
