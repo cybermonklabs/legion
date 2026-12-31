@@ -18,9 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
+func holdListedProject(ctx context.Context, token *model.Credential, viewer model.Viewer, listed string) {
 	if lazy, carried := ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); carried {
-		core.HoldListed(lazy, viewer, listed)
+		core.HoldListed(lazy, token, viewer, listed)
 	}
 }
 
@@ -55,7 +55,6 @@ func RestrictedMember(ctx context.Context, database *store.Store, login string) 
 	return kind == model.MemberRestricted, err
 }
 
-// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
@@ -74,7 +73,8 @@ func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if resolved {
-				holdListedProject(r.Context(), viewer, listed)
+				caller, _, _ := core.AdmittedCallerOf(r)
+				holdListedProject(r.Context(), caller.Credential, viewer, listed)
 			}
 			next(w, r)
 			return
