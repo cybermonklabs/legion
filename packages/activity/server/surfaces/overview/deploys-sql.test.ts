@@ -109,6 +109,12 @@ afterAll(async () => {
   if (replay) replay.assertUsed();
   else if (process.env.ACTIVITY_RECORD_SYNTHETIC_SQL === "1") {
     await Bun.write(recordingsFile, `${JSON.stringify(recorder.recordings(), null, 2)}\n`);
+    const formatted = Bun.spawnSync(
+      ["bunx", "@biomejs/biome@2.5.15", "format", "--write", recordingsFile.pathname],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    if (!formatted.success)
+      throw new Error(`Biome could not format the recording: ${formatted.stderr.toString()}`);
   }
 });
 
