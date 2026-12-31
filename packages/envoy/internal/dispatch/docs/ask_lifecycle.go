@@ -115,6 +115,9 @@ func (s *Service) writeDocumentAskStates(
 		}
 		s.log().Warn("dispatch: leave the ask blocks of a document whose history cannot load as they are", logged...)
 		return nil
+	case errors.Is(err, ErrDocumentTooLarge):
+		s.log().Warn("dispatch: leave the ask blocks of a document at its size limit as they are", "artifact", artifactID, "error", LoggedError(err))
+		return nil
 	default:
 		return err
 	}

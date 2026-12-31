@@ -95,7 +95,7 @@ var (
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
-		core.EnvoyUnreachableRefusal,
+		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 	}, more...)
 }
 
@@ -140,8 +140,6 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
 	"the status and a status another writer sets is undone. 409 CLAIM_CONTENDED means the holder changed twice while " +
 	"the request ran, so nothing was applied and nobody's liveness was checked: read the issue and retry."
-
-var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
 	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}

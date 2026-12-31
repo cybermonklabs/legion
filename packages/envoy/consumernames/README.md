@@ -14,6 +14,9 @@ each creation, behind a logical name its readers know, so no consumer name is ev
 | Its reader of its project's public wakes | `legion-go-<project>-wake-project` | the logical name | the logical name: the auth service grants it no generation |
 | Its reader of its project's private wakes | `legion-go-<project>-private-wake` | the logical name | the logical name: the auth service also grants its generations, which no daemon of this release opens |
 
+Only an older Dispatch build creates `delivery-jobs`.
+The name stays, because that build needs it during a roll and after a rollback, and Dispatch's delivery reconcile deletes the consumer by it.
+
 ## The record
 
 Each logical name has one selection record (`Record`), kept with conditional writes on its
