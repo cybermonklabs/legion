@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -54,11 +56,16 @@ func (rig GoingRoutesRig) Answer(t *testing.T, target, lastEventID string, trees
 	return response
 }
 
-func (rig GoingRoutesRig) AnswerFrames(t *testing.T, target, lastEventID string, trees bool) []model.GraphFrame {
+func (rig GoingRoutesRig) AnswerFrames(t *testing.T, contract *TourContract, target, lastEventID string, trees bool) []model.GraphFrame {
 	t.Helper()
 	answer := rig.Answer(t, target, lastEventID, trees)
-	if strings.HasSuffix(target, "/stream") {
+	switch {
+	case strings.HasSuffix(target, "/stream"):
 		return apitest.StreamedFrames(t, answer.Body.String())
+	case strings.HasPrefix(target, "/api/v2/"):
+		contract.Hold(t, TableRoute(t, "GET /api/v2/references"), answer)
+		return apitest.DecodeBody[graph.ReferencesV2ForTest](t, answer).Node.Frames
+	default:
+		return apitest.DecodeBody[core.GraphReferencesReadForTest](t, answer).Node.Frames
 	}
-	return apitest.DecodeBody[model.GraphReferences](t, answer).Node.Frames
 }
