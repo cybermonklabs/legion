@@ -1173,6 +1173,7 @@ module deliveryPromise {
 
 
 module restoreStreamsDirectUnregisteredRow {
+  pure val projectionControl: int = "wrong type"
   import promise.*
 
   action init = initProfile("restoreStreamsDirectUnregistered")
