@@ -323,6 +323,9 @@ type SendRequest struct {
 	Project       string      `json:"project,omitempty"`
 }
 
+// ReviewSendPath publishes a direct review only through a listener that guards its original key.
+const ReviewSendPath = "/v1/messages/send-review"
+
 // ResolveReviewSendPath is the daemon-only endpoint for resolving a review's original direct send.
 const ResolveReviewSendPath = "/v1/messages/resolve-review-send"
 

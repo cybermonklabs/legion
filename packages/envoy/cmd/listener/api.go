@@ -644,6 +644,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		reviewAttempt := strings.HasPrefix(body.IdempotencyKey, reviewSendKeyPrefix)
+		if r.URL.Path == listenerwire.ReviewSendPath && !reviewAttempt {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "a review send requires its daemon's key")
+			return
+		}
 		var reviewCreated time.Time
 		if reviewAttempt {
 			project, sender := reviewSendCaller(r, body.IdempotencyKey)
@@ -4184,6 +4188,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(listenerwire.ReviewSendPath, sendHandler(d, logger))
 	v1.HandleFunc(listenerwire.ResolveReviewSendPath, resolveReviewSendHandler(d))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {

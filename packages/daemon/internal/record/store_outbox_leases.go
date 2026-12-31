@@ -171,7 +171,7 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 func (s *Postgres) ReplaceReviewDirectPublish(ctx context.Context, tx pgx.Tx, row OutboxRow, first FirstPublish) error {
 	tag, err := tx.Exec(ctx, `update outbox set first_publish = $3
 		where id = $1 and `+heldUnder("$2")+` and kind = $4 and payload->>'kind' = $5 and first_publish = $6`,
-		row.ID, row.LeaseToken, first, OutboxKindNotice, GitHubReviewNoticeKind, row.FirstPublish)
+		row.ID, row.LeaseToken, first, OutboxKindGitHubReviewNotice, GitHubReviewNoticeKind, row.FirstPublish)
 	if err != nil {
 		return err
 	}

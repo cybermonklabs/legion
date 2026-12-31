@@ -352,7 +352,13 @@ type CatchUpIssue struct {
 	Status   string      `json:"status"`
 }
 
-func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
+func (n Notice) OutboxKind() OutboxKind {
+	// An older daemon's notice lane cannot decode the review's saved payload.
+	if n.Kind == GitHubReviewNoticeKind {
+		return OutboxKindGitHubReviewNotice
+	}
+	return OutboxKindNotice
+}
 
 func (n Notice) Published(id int64) (Notice, string) {
 	n = n.WithPacingOf(Notice{})

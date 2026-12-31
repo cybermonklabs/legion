@@ -504,6 +504,14 @@ type Message struct {
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
+	return p.send(ctx, m, "/v1/messages/send")
+}
+
+func (p *HTTPPublisher) SendReview(ctx context.Context, m Message) error {
+	return p.send(ctx, m, listenerwire.ReviewSendPath)
+}
+
+func (p *HTTPPublisher) send(ctx context.Context, m Message, path string) error {
 	if m.SourceSession == "" {
 		m.SourceSession = p.sourceSession
 	}
@@ -527,7 +535,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if err != nil {
 		return fmt.Errorf("encode the message to %s: %w", m.Target, err)
 	}
-	route := p.baseURL + "/v1/messages/send"
+	route := p.baseURL + path
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build the message to %s: %w", m.Target, redact.RequestError(listenerServer, route, err))

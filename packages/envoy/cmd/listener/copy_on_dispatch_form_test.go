@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -175,6 +176,7 @@ func TestReviewSendResolutionEitherKeepsTheOriginalOrPrecludesALateSend(t *testi
 	send := func(key string) int {
 		t.Helper()
 		req := rig.sendRequestFrom(t, sender, target, map[string]any{"idempotency_key": key, "connected_only": true, "handoff": false})
+		req.URL.Path = listenerwire.ReviewSendPath
 		response := httptest.NewRecorder()
 		rig.mux.ServeHTTP(response, req.WithContext(withBrokerCaller(req.Context(), proven)))
 		return response.Code
@@ -198,6 +200,9 @@ func TestReviewSendResolutionEitherKeepsTheOriginalOrPrecludesALateSend(t *testi
 		if status == http.StatusOK && (json.Unmarshal(response.Body.Bytes(), &got) != nil || got.Accepted == nil || *got.Accepted != accepted) {
 			t.Fatalf("review resolve answered %s, want accepted=%t", response.Body, accepted)
 		}
+	}
+	if status := send("ordinary-key"); status != http.StatusForbidden {
+		t.Fatalf("a review send without a review key answered %d, want 403", status)
 	}
 	first := key(5501)
 	resolve(first, false, http.StatusForbidden, false)
@@ -232,6 +237,7 @@ func TestReviewSendResolutionReportsUnavailableHistory(t *testing.T) {
 	for _, age := range []time.Duration{time.Hour, 73 * time.Hour} {
 		key := fmt.Sprintf("legion-review:INFRA:5504:%d", time.Now().Add(-age).UnixMicro())
 		req := rig.sendRequestFrom(t, sender, target, map[string]any{"idempotency_key": key, "connected_only": true, "handoff": false})
+		req.URL.Path = listenerwire.ReviewSendPath
 		if got := call(req); got.Code != http.StatusConflict {
 			t.Errorf("the old direct key answered %d %s, want refusal without replay", got.Code, got.Body)
 		}

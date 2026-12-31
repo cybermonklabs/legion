@@ -69,6 +69,11 @@ func TestAnAcceptedReviewWithALostAnswerDoesNotReachTheArchitect(t *testing.T) {
 	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "lost-answer")
 }
 
+func TestAReviewKeepsItsOriginalKeyWhenTheListenerRollsBack(t *testing.T) {
+	t.Parallel()
+	testGitHubReviewNotice(t, "octocat", "COMMENTED", true, false, false, "predecessor-listener")
+}
+
 func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, outside bool, schedules ...string) {
 	t.Helper()
 	ctx := t.Context()
@@ -160,7 +165,8 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		schedule = schedules[0]
 	}
 	headMovesAfterPin := schedule == "head-moved-after-pin"
-	pinnedBeforeSend := schedule == "pinned" || schedule == "unknown-history" || headMovesAfterPin
+	predecessorListener := schedule == "predecessor-listener"
+	pinnedBeforeSend := schedule == "pinned" || schedule == "unknown-history" || headMovesAfterPin || predecessorListener
 	unknownHistory := schedule == "unknown-history"
 	wantFallback := schedule == "pinned" || schedule == "refused"
 	if headMovesAfterPin {
@@ -198,6 +204,13 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"holder": session, "holder_state": "live"})
+		case "/v1/messages/send-review":
+			if predecessorListener {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"not found"}`)
+				return
+			}
+			fallthrough
 		case "/v1/messages/send":
 			var got listenerwire.SendRequest
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.TargetSession != session || session == "" ||
@@ -225,6 +238,11 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 			_, _ = io.WriteString(w, `{}`)
 		case "/v1/messages/resolve-review-send":
 			resolutionAttempt.Add(1)
+			if predecessorListener {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"not found"}`)
+				return
+			}
 			var got listenerwire.ResolveReviewSendRequest
 			if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.TargetSession != session ||
 				got.IdempotencyKey != directKey.Load() || schedule == "" {
@@ -260,18 +278,18 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 	publisher := notify.New(server.URL, "")
 	runtime := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		projectID: rig.project, dispatchProject: "LEGION", log: quietLogger()}
-	send := publisher.Send
+	send := publisher.SendReview
 	if pinnedBeforeSend {
 		send = func(ctx context.Context, message notify.Message) error {
 			if cutBeforeSend.CompareAndSwap(false, true) {
 				directKey.Store(message.IdempotencyKey)
-				gone.Store(!headMovesAfterPin)
+				gone.Store(!headMovesAfterPin && !predecessorListener)
 				return io.ErrUnexpectedEOF
 			}
-			return publisher.Send(ctx, message)
+			return publisher.SendReview(ctx, message)
 		}
 	}
-	runtime.outbox = &outbox{pool: st.Pool(), records: runtime.records, dispatch: client, notices: publisher, reportSender: send,
+	runtime.outbox = &outbox{pool: st.Pool(), records: runtime.records, dispatch: client, notices: publisher, reviewSender: send,
 		resolveReviewSend: publisher.ResolveReviewSend, supervisor: rig.sup, project: rig.project,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
 	q, err := newTaskIssueQueue(runtime, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
@@ -283,25 +301,36 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 		if err := q.reconcile(ctx, hint); err != nil {
 			t.Fatal(err)
 		}
-		drained, _ := runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindNotice})
+		drained, _ := runtime.outbox.drain(ctx, custodyTestIssue, []record.OutboxKind{record.OutboxKindGitHubReviewNotice})
 		if pass == 0 && (pinnedBeforeSend || schedule == "lost-answer" || schedule == "refused" && !drained) {
 			var pending, pinned int
 			if err := st.Pool().QueryRow(ctx, `select count(*), count(first_publish) from outbox where issue=$1 and kind=$2`,
-				custodyTestIssue, record.OutboxKindNotice).Scan(&pending, &pinned); err != nil || pending != 1 || pinned != 1 {
+				custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &pinned); err != nil || pending != 1 || pinned != 1 {
 				t.Fatalf("the first run retained %d pending rows and %d first publications: %v", pending, pinned, err)
 			}
-			if _, err := st.Pool().Exec(ctx, `update outbox set next_at = now() where issue=$1 and kind=$2`, custodyTestIssue, record.OutboxKindNotice); err != nil {
+			if _, err := st.Pool().Exec(ctx, `update outbox set next_at = now() where issue=$1 and kind=$2`, custodyTestIssue, record.OutboxKindGitHubReviewNotice); err != nil {
 				t.Fatal(err)
 			}
-		} else if !drained && !unknownHistory {
+		} else if !drained && !unknownHistory && !predecessorListener {
 			t.Error("the review notice lane did not drain")
 		}
 	}
 	var pending int
 	var lastError string
 	if err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from outbox where issue=$1 and kind=$2`,
-		custodyTestIssue, record.OutboxKindNotice).Scan(&pending, &lastError); err != nil {
+		custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &lastError); err != nil {
 		t.Fatal(err)
+	}
+	if predecessorListener {
+		var kept string
+		err := st.Pool().QueryRow(ctx, `select first_publish->>'dedupe_key' from outbox where issue=$1 and kind=$2`,
+			custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&kept)
+		if err != nil || pending != 1 || kept != directKey.Load() || directAttempt.Load() != 0 ||
+			fallbackAttempt.Load() != 0 || len(sent) != 0 {
+			t.Fatalf("old listener must leave the original review pending: row key %q (%v), want %q; %d pending, %d generic sends, %d architect sends, recipients %v",
+				kept, err, directKey.Load(), pending, directAttempt.Load(), fallbackAttempt.Load(), sent)
+		}
+		return
 	}
 	if unknownHistory {
 		if pending != 1 || lastError != notify.ErrReviewSendUncertain.Error() || directAttempt.Load() != 0 ||
@@ -319,7 +348,7 @@ func testGitHubReviewNotice(t *testing.T, author, state string, held, stale, out
 				sent, directAttempt.Load(), resolutionAttempt.Load())
 		}
 		if err := st.Pool().QueryRow(ctx, `select count(*), coalesce(max(last_error), '') from outbox where issue=$1 and kind=$2`,
-			custodyTestIssue, record.OutboxKindNotice).Scan(&pending, &lastError); err != nil || pending != 1 || lastError != notify.ErrReviewSendUncertain.Error() {
+			custodyTestIssue, record.OutboxKindGitHubReviewNotice).Scan(&pending, &lastError); err != nil || pending != 1 || lastError != notify.ErrReviewSendUncertain.Error() {
 			t.Fatalf("the original unresolved review must remain pending after the ordinary notice: %d rows, %q, %v", pending, lastError, err)
 		}
 		return

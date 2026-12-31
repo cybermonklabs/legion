@@ -61,7 +61,7 @@ func (q *taskIssueQueue) queueGitHubReview(ctx context.Context, snapshot dispatc
 		if err := w.records.Enqueue(ctx, tx, row); err != nil {
 			return err
 		}
-		pg.OnCommit(ctx, func() { w.wakeOutbox(owner, record.OutboxKindNotice) })
+		pg.OnCommit(ctx, func() { w.wakeOutbox(owner, row.Kind) })
 		return nil
 	})
 }
@@ -126,7 +126,7 @@ func reviewTaskBranch(ctx context.Context, pool store.TxPool, snapshot dispatch.
 func (r *outbox) deliverGitHubReview(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
 	review := payload.GitHubReview
 	client, ok := r.dispatch.(dispatch.TaskWorkflowClient)
-	if !ok || r.supervisor == nil || r.supervisor.store == nil || r.notices == nil || r.reportSender == nil || r.resolveReviewSend == nil {
+	if !ok || r.supervisor == nil || r.supervisor.store == nil || r.notices == nil || r.reviewSender == nil || r.resolveReviewSend == nil {
 		return errors.New("a GitHub review notice requires Dispatch custody, supervision and an Envoy sender")
 	}
 	if row.FirstPublish != nil && row.FirstPublish.Topic == "" {
@@ -272,7 +272,7 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 			return nil
 		}
 		sent = true
-		return r.reportSender(ctx, notify.Message{Target: saved.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		return r.reviewSender(ctx, notify.Message{Target: saved.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text: payload.Reason, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: true})
 	})
 	if errors.Is(err, supervise.ErrMachineBusy) {

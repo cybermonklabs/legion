@@ -81,6 +81,7 @@ type outbox struct {
 	prepareReport         func(supervise.Claim)
 	notices               notify.Roles
 	reportSender          func(context.Context, notify.Message) error
+	reviewSender          func(context.Context, notify.Message) error
 	resolveReviewSend     func(context.Context, string, string) (bool, error)
 	queueWorkerEvent      workerEventQueue
 	owedMu                sync.Mutex
