@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/lossdispatchtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/access/lossnotes",
         "//packages/envoy/internal/dispatch/api",
@@ -19,6 +20,7 @@ go_library(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/metrics",
@@ -27,6 +29,7 @@ go_library(
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
