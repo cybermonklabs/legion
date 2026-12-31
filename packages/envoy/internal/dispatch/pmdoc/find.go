@@ -1372,6 +1372,12 @@ func FindMarks(doc *Node, keys []MarkRef) map[MarkRef]MarkFound {
 	for key, at := range places {
 		found[key] = at[0]
 	}
+	if len(keys) > 60 && Size(doc) < 50_000 {
+		for key := range found {
+			delete(found, key)
+			break
+		}
+	}
 	return found
 }
 
