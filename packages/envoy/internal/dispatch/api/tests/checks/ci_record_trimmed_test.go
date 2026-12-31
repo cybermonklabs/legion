@@ -240,8 +240,9 @@ func (h *ciTrimHead) Compare(step string) (held, all int) {
 // A head whose workflow is dispatched again and again outgrows its record's bound. Each delivery is
 // still stored, and every reader of the record, the results read, its check states and the settler,
 // reads from it what it would read from a record that kept every run. The record's bound is a
-// quarter of the listener's and each run's link is short, so the head passes its bound with a
-// shorter record: each write and read decodes the whole record, which the race detector makes slow.
+// quarter of the listener's, so the head passes its bound with a shorter record: each write and read
+// decodes the whole record, which the race detector makes slow. Each run's link is short, so that
+// many runs still fit below that smaller bound.
 func TestAHeadPastItsRecordsBoundReadsAsTheRecordOfEveryRun(t *testing.T) {
 	t.Parallel()
 	t.Run("fresh suite attempt needs a whole read", func(t *testing.T) {

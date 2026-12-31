@@ -21,8 +21,6 @@ const (
 	maxSettlementBytes = 1<<20 - 64<<10
 )
 
-// recordBytes is the byte bound of each head's record that the store writes: maxRecordBytes, which
-// a test build can replace with WithRecordBound.
 func (s *Store) recordBytes() int { return s.recordLimit(maxRecordBytes) }
 
 func (s *Store) write(ctx context.Context, identity State, b *batch) error {
