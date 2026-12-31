@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  One part of the notification stream that the leading NATS server cannot read, such as a storage block
+  that it cannot open, no longer holds up the messages that are kept for a role behind it. They go out
+  at once. The listener notes the unread part in the role's cursor and writes one ERROR line, and the
+  messages in it go out once another server leads the stream or this one can read them again. That
+  holds for a role whose cursor lies in that part too.
+  The listener also tells of a single kept message that the server counts and cannot read, with an ERROR
+  line and in `envoy_unreadable_subject_total`. Nobody hands that one over by itself.
+time: 2026-12-31T20:30:00Z
+custom:
+  Issue: INFRA-9913
