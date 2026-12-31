@@ -132,6 +132,7 @@ import {
   isBusUnanswered,
   LATE_ROLE_CLAIM_MS,
   listenerRoleKey,
+  listenerRoleName,
   mayActOnRoleRecord,
   mergeInterestSources,
   newClientInstanceID,
@@ -5464,20 +5465,20 @@ export async function executeEnvoyTool(
       return sessionsOnMachine(sessions, args.machine)
     }
     case EnvoyToolOperation.setRole: {
-      const args = parseArguments(spec, input)
-      refuseClaimWhileStopping(runtime.session, args.role)
-      refuseLegionRoleMove(runtime.session, args.role)
+      const role = listenerRoleName(parseArguments(spec, input).role)
+      refuseClaimWhileStopping(runtime.session, role)
+      refuseLegionRoleMove(runtime.session, role)
       const sessionID = identity.id
-      return await runtime.session.whileClaiming(args.role, async (released) => {
+      return await runtime.session.whileClaiming(role, async (released) => {
         const result = await runtime.client.setRole({
           sessionID,
-          role: args.role,
+          role,
           clientInstanceID: runtime.clientInstanceID,
         })
-        refuseClaimWhileStopping(runtime.session, args.role)
-        if (!result.claimed) throw new Error(`role ${args.role} is held by ${result.holder}`)
-        logRoleClaimWarnings(warnOnStderr, args.role, sessionID, result.warnings)
-        await runtime.session.rememberRole(args.role)
+        refuseClaimWhileStopping(runtime.session, role)
+        if (!result.claimed) throw new Error(`role ${role} is held by ${result.holder}`)
+        logRoleClaimWarnings(warnOnStderr, role, sessionID, result.warnings)
+        await runtime.session.rememberRole(role)
         return {
           ...result.interest,
           ...(released === undefined ? {} : { released }),

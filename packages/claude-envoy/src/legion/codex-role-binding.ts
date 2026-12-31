@@ -94,18 +94,31 @@ export interface CodexRoleAttachmentDeps {
 }
 
 export function codexRoleAttachment(deps: CodexRoleAttachmentDeps): () => Promise<void> {
-  let attachment: Promise<void> | undefined
+  let isAttached = false
+  let running: Promise<void> | undefined
+  let next: Promise<void> | undefined
+  const attempt = async (): Promise<void> => {
+    try {
+      isAttached = await attachCodexEnvoyRole(deps)
+    } catch (error) {
+      if (!deps.signal.aborted)
+        deps.log(`could not attach the Codex Legion role: ${messageFor(error)}`)
+    } finally {
+      running = undefined
+    }
+  }
+  const attach = async (): Promise<void> => {
+    if (isAttached) return
+    running ??= attempt()
+    await running
+  }
   return () => {
-    attachment ??= attachCodexEnvoyRole(deps).then(
-      (attached) => {
-        if (!attached) attachment = undefined
-      },
-      (error: unknown) => {
-        if (!deps.signal.aborted)
-          deps.log(`could not attach the Codex Legion role: ${messageFor(error)}`)
-      },
-    )
-    return attachment
+    if (running === undefined) return attach()
+    next ??= running.then(async () => {
+      next = undefined
+      await attach()
+    })
+    return next
   }
 }
 

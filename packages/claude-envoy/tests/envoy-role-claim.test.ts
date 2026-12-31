@@ -276,7 +276,7 @@ test("a session that takes another role gives the older one back once it has the
   const listener = roleListener("ses_current")
   const { session, take } = await listener.start(scratchState(), INSTANCE)
   try {
-    expect(await take("architect")).not.toHaveProperty("released")
+    expect(await take(" architect ")).not.toHaveProperty("released")
     expect(await take("reviewer")).toHaveProperty("released", "architect")
     expect(listener.calls).toEqual([
       "ask architect",

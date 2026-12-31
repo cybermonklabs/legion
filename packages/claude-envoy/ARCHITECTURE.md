@@ -48,7 +48,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A process leaves another process's note alone while it holds a role that it did not restore just before, since the writer may still run.
 
 - The role changes of a session run one after another in a queue of their own (`moveRole`), each from the look at the role held to its last save.
-  The queue is not `serialized`, since an answer can take minutes and the heartbeats go on meanwhile: a change enters `serialized` only to read and to save, and nothing in `serialized` waits for a change.
+  The queue is not `serialized`, since an answer can take minutes and the heartbeats go on meanwhile: a change enters `serialized` only to read, to save and to give a role back, and nothing in `serialized` waits for a change.
   Before the request and again once the listener has granted the role, `checkMove` asks whether the session is still the one that asked, is not stopping and has no other role from Legion.
   Where the second look or a save fails, the session keeps the role it had, `envoy_role_set` answers with the failure, and the granted role goes on the list of roles to give back, under the session id that asked for it.
   Where the session holds that role under its present session id, only the claim under the older id is given back.
@@ -347,6 +347,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Claude Code pane and a Codex thread claim through one function (`src/legion-role-claim.ts`), which keeps asking for a role that an earlier process of the same session still holds and gives up where another session holds it.
   A thread that ends or is left while its claim waits makes no further try, and a role that the listener grants it after that is given back.
   A thread that is resumed under the same id attaches its role again where the earlier claim did not land.
+  Where it is resumed before that claim has ended, it waits for the end, and claims once more if the thread has no role then.
   The role server prepares a working copy through the runtime's Legion executable using the branch of the authenticated claim's active task and the runtime's issue workspace.
   The fixed command and its subprocesses run under the native filesystem restrictions that protect the worker's claim and model credentials.
   Handoff snapshots the authenticated task's working copy and checks the pushed commit through the same launcher.

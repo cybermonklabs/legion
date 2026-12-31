@@ -8,7 +8,12 @@ import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import pkg from "../package.json" with { type: "json" }
 import type { ChannelSession } from "../src/envoy-channel-server"
-import { attachCodexEnvoyRole, codexRoleBindingPath } from "../src/legion/codex-role-binding"
+import {
+  attachCodexEnvoyRole,
+  type CodexRoleAttachmentDeps,
+  codexRoleAttachment,
+  codexRoleBindingPath,
+} from "../src/legion/codex-role-binding"
 import { startLegionClaim } from "../src/legion-claim"
 import { useScratchState, waitFor } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
@@ -67,13 +72,17 @@ const claimsInClaudeCode: LegionClaims = async (client, session) => {
   await claimed
 }
 
-const claimsInCodex: LegionClaims = async (client, session, ended = () => false) => {
+const codexAttachment = async (
+  client: EnvoyClient,
+  session: ChannelSession,
+  ended: () => boolean,
+): Promise<CodexRoleAttachmentDeps> => {
   const marker = join(scratchState(), "thread.json")
   const writePrivate = (file: string, content: object): Promise<void> =>
     writeFile(file, JSON.stringify(content), { mode: 0o600 })
   await writePrivate(marker, { threadId: SESSION, transcriptPath: `${marker}l` })
   await writePrivate(codexRoleBindingPath(marker), { threadId: SESSION, claimToken: GIVEN })
-  await attachCodexEnvoyRole({
+  return {
     marker,
     sessionID: () => SESSION,
     ended,
@@ -83,7 +92,11 @@ const claimsInCodex: LegionClaims = async (client, session, ended = () => false)
     signal: new AbortController().signal,
     timeoutMs: 5_000,
     log: () => undefined,
-  })
+  }
+}
+
+const claimsInCodex: LegionClaims = async (client, session, ended = () => false) => {
+  await attachCodexEnvoyRole(await codexAttachment(client, session, ended))
 }
 
 const HOSTS = [
@@ -186,6 +199,35 @@ test("a role of Legion that the listener grants once the Codex thread has ended 
     await claiming
     expect(listener.holders()).toEqual({ architect: INSTANCE })
     expect(session.role()).toBe("held")
+  } finally {
+    listener.endCuts()
+    await session.shutdown()
+  }
+})
+
+test("a Codex thread that is resumed while Legion's role, granted after its end, is given back claims it once more", async () => {
+  const listener = roleListener(SESSION)
+  const { session, take } = await listener.start(scratchState(), INSTANCE)
+  try {
+    await take("architect")
+    let hasEnded = false
+    const attach = codexRoleAttachment(
+      await codexAttachment(listener.client, session, () => hasEnded),
+    )
+    const granted = listener.cutAt("answer", GIVEN)
+    const first = attach()
+    await Promise.race([granted, first])
+    hasEnded = true
+    const givingBack = listener.cutAt("give back", GIVEN)
+    listener.resume()
+    await Promise.race([givingBack, first])
+    hasEnded = false
+    const resumed = [attach(), attach()]
+    listener.resume()
+    await Promise.all([first, ...resumed])
+    expect(listener.holders()).toEqual({ [GIVEN]: INSTANCE })
+    expect(session.role()).toBe("held")
+    expect(listener.calls.filter((call) => call === `ask ${GIVEN}`)).toHaveLength(2)
   } finally {
     listener.endCuts()
     await session.shutdown()

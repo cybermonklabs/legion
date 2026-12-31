@@ -9,6 +9,9 @@ body: |-
   If the listener refuses a role without naming its holder, the agent now hears
   that another session holds it. After a kill, a session returns only to the role
   that it left itself, not to one that it was giving back for another process.
+  A Codex thread that ended before it got its Legion role asks for that role
+  again each time it is resumed, also where the listener refused it before.
+  `envoy_role_set` now leaves out spaces around a role's name, as Envoy does.
 time: 2026-12-31T22:30:00Z
 custom:
     Issue: INFRA-8612
