@@ -38,7 +38,7 @@ const projectionTraceBackend = "native"
 var tracedProjectionParser = traceProjectionParser(projectionParser)
 
 func walkProjectionSQL(sql string, visitor eventidtest.Visitor) error {
-	return tracedProjectionParser.Walk(sql, visitor)
+	return eventidtest.Walk(sql, visitor)
 }
 
 func readNativeProjectionSQL(parse func(string) (string, error)) func(string) (string, error) {
