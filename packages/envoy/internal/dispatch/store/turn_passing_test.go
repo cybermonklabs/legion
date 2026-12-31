@@ -1,0 +1,210 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+func awaitLineFor(t *testing.T, database *Store, process *turnProcess, lock AdvisoryLock) {
+	t.Helper()
+	reads := turnBackground(t)
+	testwait.Eventually(t, process.name+" to stand in line for "+lock.Arg, func() bool {
+		var stands bool
+		if err := database.Pool.QueryRow(reads, `select exists (select 1 from pg_locks l join pg_stat_activity a on a.pid = l.pid
+			where a.application_name = $2 and l.locktype = 'advisory' and not l.granted and l.objid::bigint = (`+lock.Key+`)::bigint & 4294967295)`,
+			lock.Arg, process.name).Scan(&stands); err != nil {
+			t.Fatalf("read who stands in line: %v", err)
+		}
+		return stands
+	})
+}
+
+func TestAWriteOfAFreeIssueGoesWhileTwoStepsWaitBeforeIt(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(2)
+	held, free := issues[0], issues[1]
+	limits := quickTurns
+	limits.GiveWay, limits.Round = -1, time.Hour
+	process := newTurnProcess(t, database, "step-behind-step", limits)
+	release := holdOutside(t, database, held)
+	first := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "deploy-fan-out", Opening: func(ctx context.Context, tx pgx.Tx, _ int) error { return LockOwners(ctx, tx, issues...) }, Work: noWork,
+	})
+	process.awaitCounts("the first step in line for the held issue", turnCounts{inLine: 1})
+	asked := make(chan error, 1000)
+	second := process.startStep(turnBackground(t), BackgroundStep{Name: "stored-attribution", Work: noWork, Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+		err := LockOwner(ctx, tx, free)
+		asked <- err
+		return err
+	}})
+	_ = testwait.Receive(t, "the second step to ask for the free issue", asked)
+	write := process.start(turnRequestContext(t), "a write of the free issue", lockEach(free))
+	requireTurnCommit(t, process.granted(write, "the write of the free issue while the other one is held"))
+	requireStep(t, "the second step", second)
+	release()
+	requireStep(t, "the first step", first)
+	process.requireNobodyLeft()
+}
+
+func TestAStepThatStandsForItsFirstLockLetsAWriteOfItsOtherOneGo(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	limits := quickTurns
+	limits.Round = time.Hour
+	process := newTurnProcess(t, database, "step-first-lock", limits)
+	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
+	releaseIssue := holdOutside(t, database, issues[0])
+	step := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "pull-request-heads", GiveWay: -1, Work: noWork,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := LockAdvisory(ctx, tx, pull); err != nil {
+				return err
+			}
+			return LockOwner(ctx, tx, issues[0])
+		},
+	})
+	process.awaitCounts("the step in line for the held issue", turnCounts{inLine: 1})
+	releasePull := standOutside(t, database, pull)
+	awaitLineFor(t, database, process, pull)
+	releaseIssue()
+	write := process.start(turnRequestContext(t), "a write of the free issue", lockEach(issues[0]))
+	requireTurnCommit(t, process.granted(write, "the write of the free issue while another process has the pull request"))
+	releasePull()
+	requireStep(t, "the step", step)
+	process.requireNobodyLeft()
+}
+
+func TestAStepThatLearnsASecondLockOfAListTakesThemInTheOrderOfTheirKeys(t *testing.T) {
+	t.Parallel()
+	const pulls, branches = "hashtext('pull-request:' || $1)", "hashtext('branch:' || $1)"
+	for _, test := range []struct {
+		name string
+		lock func(ctx context.Context, tx pgx.Tx, heads []string) error
+	}{
+		{"alone", func(ctx context.Context, tx pgx.Tx, heads []string) error {
+			return LockAdvisories(ctx, tx, pulls, heads)
+		}},
+		{"shared", func(ctx context.Context, tx pgx.Tx, heads []string) error {
+			return LockAdvisoriesShared(ctx, tx, pulls, heads)
+		}},
+		{"behind the branches of their repositories", func(ctx context.Context, tx pgx.Tx, heads []string) error {
+			if err := LockAdvisoriesShared(ctx, tx, branches, heads); err != nil {
+				return err
+			}
+			return LockAdvisories(ctx, tx, pulls, heads)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			later, earlier := AdvisoryLock{Key: pulls}, AdvisoryLock{Key: pulls}
+			if err := database.Pool.QueryRow(turnBackground(t), `
+				select x.n::text, y.n::text from generate_series(1, 50) as x(n), generate_series(1, 50) as y(n)
+				where hashtext('pull-request:' || y.n::text) < hashtext('pull-request:' || x.n::text) limit 1`).Scan(&later.Arg, &earlier.Arg); err != nil {
+				t.Fatalf("find two pull requests: %v", err)
+			}
+			limits := quickTurns
+			limits.GiveWay, limits.Round, limits.Partial = -1, time.Hour, time.Hour
+			process := newTurnProcess(t, database, "step-list", limits)
+			releaseLater := holdAdvisoryOutside(t, database, later)
+			var learns atomic.Bool
+			step := process.startStep(turnBackground(t), BackgroundStep{
+				Name: "stored-attribution", Hold: -1, Work: noWork,
+				Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+					heads := []string{later.Arg}
+					if learns.Load() {
+						heads = append(heads, earlier.Arg)
+					}
+					return test.lock(ctx, tx, heads)
+				},
+			})
+			process.awaitCounts("the step in line for its first pull request", turnCounts{inLine: 1})
+			learns.Store(true)
+			own := poolguard.ForConcurrentWorker(turnBackground(t))
+			other, err := database.Pool.Begin(own)
+			if err != nil {
+				t.Fatalf("open the other process's transaction: %v", err)
+			}
+			defer func() { _ = other.Rollback(context.Background()) }()
+			if err := LockAdvisory(own, other, earlier); err != nil {
+				t.Fatalf("lock the first pull request in the other process: %v", err)
+			}
+			releaseLater()
+			awaitLineFor(t, database, process, earlier)
+			if err := LockAdvisory(own, other, later); err != nil {
+				t.Errorf("the other process, which takes the pull requests in the order of their keys: %v", err)
+			}
+			_ = other.Rollback(context.Background())
+			requireStep(t, "the step of two pull requests", step)
+			process.requireNobodyLeft()
+		})
+	}
+}
+
+func TestAWriteGoesBeforeAStepWhoseRowIsBusy(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(1)
+	if _, err := database.Pool.Exec(turnBackground(t), `create table step_rows as select 1 as id`); err != nil {
+		t.Fatalf("make the step's row: %v", err)
+	}
+	limits := quickTurns
+	limits.GiveWay = -1
+	process := newTurnProcess(t, database, "step-row", limits)
+	releaseIssue := holdOutside(t, database, issues[0])
+	step := process.startStep(turnBackground(t), BackgroundStep{
+		Name: "deployed-event", Work: noWork,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if _, err := LockRows(ctx, tx, `select id from step_rows for share`); err != nil {
+				return err
+			}
+			return LockOwner(ctx, tx, issues[0])
+		},
+	})
+	process.awaitCounts("the step in line", turnCounts{inLine: 1})
+	write := process.start(turnRequestContext(t), "a write of the issue", lockEach(issues[0]))
+	process.awaitCounts("the write behind the step", turnCounts{inLine: 1, inMemory: 1})
+	releaseRow := holdLockedOutside(t, database, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select id from step_rows for update`)
+		return err
+	})
+	releaseIssue()
+	requireTurnCommit(t, process.granted(write, "the write of the free issue while the step's row is busy"))
+	releaseRow()
+	requireStep(t, "the step", step)
+	process.requireNobodyLeft()
+}
+
+func TestARefusalNamesTheIssueThatIsBusyAtTheEnd(t *testing.T) {
+	t.Parallel()
+	database, issues := openTestStore(t), turnIssues(2)
+	var inOrder bool
+	if err := database.Pool.QueryRow(turnBackground(t), `select hashtext($1) < hashtext($2)`, issues[0].LockKey(), issues[1].LockKey()).Scan(&inOrder); err != nil {
+		t.Fatalf("read the order of the two issues' locks: %v", err)
+	}
+	busy, freed := issues[0], issues[1]
+	if !inOrder {
+		busy, freed = freed, busy
+	}
+	limits := refusingTurnLimits
+	limits.Wait = 2 * time.Second
+	process := newTurnProcess(t, database, "write-names", limits)
+	defer holdOutside(t, database, busy)()
+	releaseFreed := holdOutside(t, database, freed)
+	write := process.start(turnRequestContext(t), "a write", func(ctx context.Context, tx pgx.Tx) error { return LockOwners(ctx, tx, freed, busy) })
+	process.awaitCounts("the write in line", turnCounts{inLine: 1})
+	releaseFreed()
+	result := testwait.Receive(t, "the write to be refused", write)
+	var refused *TurnRefusedError
+	if !errors.As(result.err, &refused) || refused.Owner != busy {
+		t.Errorf("the write got %v, want a refusal that names %s, the issue that is still busy", result.err, busy.LockKey())
+	}
+	process.requireNobodyLeft()
+}

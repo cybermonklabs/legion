@@ -1111,8 +1111,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
-  A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  When it gives back locks that it held while it waited for another one, each write that waits for one of them goes before it takes them again.
+  A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
+  When it gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
+  The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
   `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.

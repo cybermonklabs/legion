@@ -690,17 +690,37 @@ func TestTheWorkOfAStepLeavesTimeForItsCommit(t *testing.T) {
 	}
 }
 
-func TestAStepWaitsWithSomeOfItsLocksForHalfOfItsHoldAtMost(t *testing.T) {
+func TestAStepOfSeveralLocksLeavesTheLineInTime(t *testing.T) {
 	t.Parallel()
-	for hold, want := range map[time.Duration]time.Duration{
-		0: defaultTurnLimits.Hold / 2, 2 * time.Second: time.Second, time.Minute: defaultTurnLimits.Partial, -1: defaultTurnLimits.Partial,
+	const hour = time.Hour
+	ago := func(past time.Duration) time.Time { return time.Now().Add(-past) }
+	for _, test := range []struct {
+		name  string
+		knows int
+		asks  int
+		hold  time.Duration
+		lined time.Duration
+		held  time.Time
+		want  time.Duration
+	}{
+		{"with no lock yet", 2, 1, 2 * hour, 0, time.Time{}, 5 * hour},
+		{"with no lock yet, for several at once", 2, 2, 2 * hour, 0, time.Time{}, hour},
+		{"with some of its locks", 2, 1, 4 * hour, 0, ago(hour), hour},
+		{"with some of its locks, without a hold", 2, 1, -1, 0, ago(hour), 5 * hour},
+		{"with the hold of the server", 2, 1, 0, 0, ago(hour), 3 * hour},
+		{"with a lock that it got late", 2, 1, -1, 4 * hour, ago(0), hour},
+		{"with its only lock", 1, 1, 2 * hour, 6 * hour, time.Time{}, 0},
 	} {
-		w := &turnWriter{
-			queue: &turnQueue{}, turn: &turn{known: map[turnLock]turnMode{{owner: IssueOwner("TRN-1")}: turnExclusive, {owner: IssueOwner("TRN-2")}: turnExclusive}}, limits: defaultTurnLimits,
-			step: &stepWait{step: BackgroundStep{Hold: hold}, tries: time.Now()},
+		known := map[turnLock]turnMode{}
+		for _, issue := range turnIssues(test.knows) {
+			known[turnLock{owner: issue}] = turnExclusive
 		}
-		if got, limited := w.partialLeft(2); got != want || !limited {
-			t.Errorf("a step that may hold its locks for %s waits with some of them for %s (limited: %t), want %s", hold, got, limited, want)
+		w := &turnWriter{
+			queue: &turnQueue{}, turn: &turn{known: known}, limits: TurnLimits{Round: 10 * hour, Partial: 5 * hour, Hold: 8 * hour}, firstHeld: test.held,
+			step: &stepWait{step: BackgroundStep{Hold: test.hold}, tries: ago(0), lined: ago(test.lined)},
+		}
+		if got, limited := w.partialLeft(test.asks); got > test.want || got < test.want-time.Minute || limited != (test.knows > 1) {
+			t.Errorf("a step that stands in line %s may stay for %s more (limited: %t), want %s", test.name, got, limited, test.want)
 		}
 	}
 }
@@ -909,16 +929,16 @@ func (g *lineGate) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBa
 
 func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) {
 	t.Parallel()
+	const partial = 200 * time.Millisecond
 	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7002"}
 	for _, row := range []struct {
-		name    string
-		partial time.Duration
-		step    func([]Owner) func(context.Context, pgx.Tx, int) error
-		write   func([]Owner) func(context.Context, pgx.Tx) error
-		scene   func(t *testing.T, database *Store, issues []Owner) (gate *lineGate, untilWrite, afterWrite func())
+		name  string
+		step  func([]Owner) func(context.Context, pgx.Tx, int) error
+		write func([]Owner) func(context.Context, pgx.Tx) error
+		scene func(t *testing.T, database *Store, issues []Owner) (gate *lineGate, untilWrite, afterWrite func())
 	}{
 		{
-			name: "both locks in one statement", partial: 200 * time.Millisecond,
+			name: "both locks in one statement",
 			step: func(issues []Owner) func(context.Context, pgx.Tx, int) error {
 				return func(ctx context.Context, tx pgx.Tx, _ int) error { return LockOwners(ctx, tx, issues...) }
 			},
@@ -938,7 +958,7 @@ func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) 
 			},
 		},
 		{
-			name: "each lock in its own statement, with no time left for the second", partial: time.Nanosecond,
+			name: "each lock in its own statement, with no time left for the second",
 			step: func(issues []Owner) func(context.Context, pgx.Tx, int) error {
 				return func(ctx context.Context, tx pgx.Tx, _ int) error {
 					if err := LockAdvisory(ctx, tx, pull); err != nil {
@@ -951,8 +971,8 @@ func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) 
 				return func(ctx context.Context, tx pgx.Tx) error { return LockAdvisory(ctx, tx, pull) }
 			},
 			scene: func(t *testing.T, database *Store, issues []Owner) (*lineGate, func(), func()) {
-				ends, startsAgain := lineMoment{line: 1, ended: true}, lineMoment{line: 2}
-				gate := newLineGate([]string{pull.Arg}, ends, startsAgain)
+				ends, startsAgain, endsAgain := lineMoment{line: 1, ended: true}, lineMoment{line: 2}, lineMoment{line: 2, ended: true}
+				gate := newLineGate([]string{pull.Arg}, ends, startsAgain, endsAgain)
 				releaseIssue := holdOutside(t, database, issues[1])
 				releasePull := func() {}
 				return gate, func() {
@@ -962,8 +982,11 @@ func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) 
 						gate.await(t, startsAgain)
 					}, func() {
 						releasePull()
-						releaseIssue()
 						gate.await(t, startsAgain)()
+						let := gate.await(t, endsAgain)
+						time.Sleep(partial)
+						releaseIssue()
+						let()
 					}
 			},
 		},
@@ -979,7 +1002,7 @@ func TestAWriteThatWaitedForALockOfAStepGoesBeforeTheStepsNextTry(t *testing.T) 
 				slices.Reverse(issues)
 			}
 			limits := quickTurns
-			limits.GiveWay, limits.Round, limits.Partial = -1, time.Hour, row.partial
+			limits.GiveWay, limits.Round, limits.Partial = -1, time.Hour, partial
 			gate, untilWrite, afterWrite := row.scene(t, database, issues)
 			process := newTracedTurnProcess(t, database, "step-line", limits, gate)
 			defer gate.open()
