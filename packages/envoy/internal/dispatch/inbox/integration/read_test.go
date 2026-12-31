@@ -422,8 +422,8 @@ func TestSeenConversationsAreTheMessageRules(t *testing.T) {
 		}
 	}
 	const answered = "It is at nine."
-	exec(t, s.db, `insert into messages (author, body, in_reply_to)
-		select jsonb_build_object('kind', 'session', 'id', substr(m.target, 9)), $2, m.id from messages m where m.id = any($1::uuid[])`, slices.Collect(maps.Keys(names)), answered)
+	exec(t, s.db, `insert into messages (author, body, target, in_reply_to)
+		select jsonb_build_object('kind', 'session', 'id', substr(m.target, 9)), $2, m.target, m.id from messages m where m.id = any($1::uuid[])`, slices.Collect(maps.Keys(names)), answered)
 	exec(t, s.db, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
 		select 'message', m.id::text, 'message', 'project', 'live', m.created_at, m.author, 0, began.parties
 		from messages m join graph_nodes began on began.kind = 'message' and began.id = m.in_reply_to::text where m.body = $1`, answered)
