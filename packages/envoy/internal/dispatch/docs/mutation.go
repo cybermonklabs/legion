@@ -1965,7 +1965,11 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	}
 	working := s.stillWorkingIn(ctx)
 	if !precondition.ChecksContent() {
-		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, working)
+		removal := model.RemovalNeedsNoToken
+		if precondition != nil {
+			removal = precondition.Removal
+		}
+		return s.applyOpsUnconditional(ctx, artifactID, ops, actor, removal, working)
 	}
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
 		return EditOutcome{}, err
@@ -2162,7 +2166,7 @@ func splicedRendering(previous func() (*pmdoc.RenderedDocument, error), after *p
 	return renderedTree{tree: after, markdown: markdown, offsets: offsets, layout: layout, runs: runs}, spliced && before.Schema == pmdoc.ServedSchema()
 }
 
-func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, working stillWorking) (EditOutcome, error) {
+func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, removal model.RemovalRule, working stillWorking) (EditOutcome, error) {
 	if len(ops) == 0 {
 		token, err := s.currentToken(ctx, artifactID)
 		if err != nil {
@@ -2180,7 +2184,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		}
 		tree := start.node
 		stamped := stampAskBlockIDs(tree)
-		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
+		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, removal, working); err != nil {
 			return err
 		}
 		if write.outcome, write.valid, write.written, err = s.finishBatch(ctx, artifactID, write.batch, len(ops), dropperOf(ctx, actor), write.previous, working); err != nil {

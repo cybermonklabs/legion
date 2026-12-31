@@ -817,6 +817,9 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	out := cloneNode(doc)
 	item := nodeAtPath(out, path)
 	anchor := nodeAtPath(out, found.path)
+	if anchor == item {
+		return out, true, nil
+	}
 	list := anchor
 	if anchor.Type == "list_item" {
 		list = nodeAtPath(out, found.path[:len(found.path)-1])

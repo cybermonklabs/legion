@@ -541,6 +541,7 @@ func isEditRefusal(err error) bool {
 	var branches *ErrInvalidCheckBranches
 	var crossed *ErrFindCrossesSpan
 	var doesNotFit *ErrInsertDoesNotFit
+	var missing *ErrPreconditionMissing
 	return errors.Is(err, pmdoc.ErrTargetNotFound) ||
 		errors.Is(err, pmdoc.ErrTargetSpansBlocks) ||
 		errors.Is(err, pmdoc.ErrTableWidth) ||
@@ -550,7 +551,8 @@ func isEditRefusal(err error) bool {
 		errors.As(err, &ciCheck) ||
 		errors.As(err, &branches) ||
 		errors.As(err, &crossed) ||
-		errors.As(err, &doesNotFit)
+		errors.As(err, &doesNotFit) ||
+		errors.As(err, &missing)
 }
 
 func IsProposalRefusal(err error) bool {
@@ -567,6 +569,76 @@ type ErrInvalidPrecondition struct {
 
 func (e *ErrInvalidPrecondition) Error() string {
 	return "invalid document edit precondition: " + e.Reason
+}
+
+// ErrPreconditionMissing refuses an edit under model.RemovalNeedsToken that carries no token and has an
+// operation that removes text it does not quote. Item is the quote of a list item that a delete picks by
+// its marker, else Block is the block that loses the text.
+type ErrPreconditionMissing struct {
+	opIndex
+	Op    string
+	Block string
+	Item  string
+}
+
+func (e *ErrPreconditionMissing) Error() string {
+	const read = ", so it needs the token of a read. Nothing was written. Read the document with dispatch doc-read or " +
+		"GET /api/v2/artifacts/{id}?include=text, check what the operation removes, and send the edit again with the " +
+		"document token of that read in precondition.document."
+	if e.Item != "" {
+		return fmt.Sprintf("%sa delete that picks the list item %q by its marker removes the whole item, with all that it holds%s "+
+			"A list item has no token of its own.", e.prefix(), e.Item, read)
+	}
+	removes := map[string]string{
+		"delete":        "a delete of block %q removes all that the block holds",
+		"delete_row":    "a delete_row of block %q removes a whole row of the table",
+		"delete_column": "a delete_column of block %q removes a whole column of the table",
+		"retype":        "a retype of block %q removes each attribute that it does not carry",
+		"replace":       "a replace that rewrites block %q around its quote removes the attributes that the block has now",
+	}[e.Op]
+	return e.prefix() + fmt.Sprintf(removes, e.Block) + read + " Or send in precondition.blocks the token of each block that the " +
+		"edit names, removes or rewrites, from dispatch doc-read --blocks or ?include=blocks."
+}
+
+// RemovesByBlock reports whether an operation names the block that it removes text from, which
+// model.RemovalNeedsToken can refuse without a token.
+func RemovesByBlock(ops []model.EditOp) bool {
+	return slices.ContainsFunc(ops, func(op model.EditOp) bool {
+		switch op.Op {
+		case "delete", "delete_row", "delete_column", "retype":
+			return op.Block != ""
+		}
+		return false
+	})
+}
+
+func unquotedRemoval(tree *batchTree, op model.EditOp) error {
+	switch op.Op {
+	case "delete":
+		if target, err := resolveDelete(tree, op); err == nil && target.block != "" {
+			return &ErrPreconditionMissing{Op: op.Op, Block: op.Block, Item: op.Find}
+		}
+	case "delete_row", "delete_column":
+		return &ErrPreconditionMissing{Op: op.Op, Block: op.Block}
+	case "retype":
+		typed := false
+		pmdoc.Walk(tree.node, func(node *pmdoc.Node) bool {
+			typed = typed || node.ID() == op.Block && pmdoc.IsTypedBlock(node.Type)
+			return !typed
+		})
+		if typed {
+			return &ErrPreconditionMissing{Op: op.Op, Block: op.Block}
+		}
+	case "replace":
+		r, at, _, byMarker, err := findEditQuote(tree, op)
+		if err != nil {
+			return nil
+		}
+		if typed, err := rewrittenTypedBlock(tree, at, r, op, byMarker); err == nil && typed != nil {
+			return &ErrPreconditionMissing{Op: op.Op, Block: typed.ID()}
+		}
+	}
+	return nil
 }
 
 var ErrPreconditionBusy = errors.New("document conditional edit queue is full")
@@ -2152,10 +2224,25 @@ func verifyTableAnchorSnapshots(tree *pmdoc.Node, ops []model.EditOp, snapshots 
 	return nil
 }
 
-func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, working stillWorking) (editBatch, error) {
-	return applyBatch(tree, ops, func(tree *batchTree, op model.EditOp) error {
+func (s *Service) applyOperations(ctx context.Context, artifactID string, tree *batchTree, ops []model.EditOp, removal model.RemovalRule, working stillWorking) (editBatch, error) {
+	var refused error
+	operation := -1
+	batch, err := applyBatch(tree, ops, func(tree *batchTree, op model.EditOp) error {
+		operation++
+		if removal == model.RemovalNeedsToken && refused == nil {
+			if err := unquotedRemoval(tree, op); err != nil {
+				refused = stampOperation(operation, err)
+			}
+		}
 		return s.validateTableEditAnchors(ctx, artifactID, tree, op)
 	}, "", working)
+	if err == nil {
+		err = refused
+	}
+	if err != nil {
+		return editBatch{}, err
+	}
+	return batch, nil
 }
 
 func (s *Service) validateTableEditAnchors(ctx context.Context, artifactID string, tree *batchTree, op model.EditOp) error {
