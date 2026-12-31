@@ -43,14 +43,14 @@ func BenchmarkEscapeDecisionsOfTheTypingDocument(b *testing.B) {
 		}
 		rose := liveHeapBytes() - before
 		charged, held := decisions.Held()
-		b.ReportMetric(float64(held), "decisions")
-		b.ReportMetric(float64(charged), "charged-bytes")
-		b.ReportMetric(float64(rose), "heap-rise-bytes")
 		b.ReportAllocs()
 		for b.Loop() {
 			if _, _, err := decisions.RenderWithBlockOffsets(tree); err != nil {
 				b.Fatal(err)
 			}
 		}
+		b.ReportMetric(float64(held), "decisions")
+		b.ReportMetric(float64(charged), "charged-bytes")
+		b.ReportMetric(float64(rose), "heap-rise-bytes")
 	})
 }
