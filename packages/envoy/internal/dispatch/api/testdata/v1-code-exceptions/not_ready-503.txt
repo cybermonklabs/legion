@@ -1,0 +1,2 @@
+NOT_READY 503
+a code of main's readiness gate (#6949), which answers every path while the server is still starting, unchanged

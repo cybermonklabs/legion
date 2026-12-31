@@ -949,6 +949,19 @@ function completionRow(outcome: CompletionPayload["outcome"]): RowReference | un
     : undefined;
 }
 
+export function showsAgain(
+  view: RecordView,
+  { id, body }: { readonly id: string; readonly body: string }
+): boolean {
+  if (body.startsWith("/")) return false;
+  return view.completions.some(
+    ({ identity: { person }, outcome }) =>
+      person?.id === id &&
+      (outcome.kind === "conversation" ||
+        (outcome.kind === "legacy-unknown" && outcome.evidence.kind === "conversation"))
+  );
+}
+
 export interface PreparedRecordBatch {
   commit(): HostRead<RecordView>;
 }

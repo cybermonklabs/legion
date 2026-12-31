@@ -1,5 +1,13 @@
 # shellcheck shell=bash
 
+nats_server_stamp() {
+  if [ -f "$1/scripts/nats-server-stamp.sh" ]; then
+    "$1/scripts/nats-server-stamp.sh" "${@:2}"
+  elif [ "$#" -gt 1 ]; then
+    printf '%s\n' "-ldflags=${*:2}"
+  fi
+}
+
 build_nats_server() {
   local envoy=$1 version=$2 out=$3 goroot pinned
   goroot=$(go -C "$envoy" env GOROOT) || return 1
@@ -9,7 +17,7 @@ build_nats_server() {
     return 1
   fi
   case $out in /*) ;; *) out=$PWD/$out ;; esac
-  GOWORK=off GOFLAGS=-mod=readonly GOROOT=$goroot "$goroot/bin/go" -C "$envoy" build -o "$out" github.com/nats-io/nats-server/v2
+  GOWORK=off GOFLAGS=-mod=readonly GOROOT=$goroot "$goroot/bin/go" -C "$envoy" build $(nats_server_stamp "$envoy") -o "$out" github.com/nats-io/nats-server/v2
 }
 
 require_nats_server() {
