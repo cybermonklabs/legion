@@ -341,10 +341,10 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 	var account string
 	switch user {
 	case natscred.ServiceUser:
-		if held && layout.Step != natslayout.StepNone {
-			phase = natsgrant.OperatorPhasePrepare
-		}
 		grant = natsgrant.Operator(phase)
+		if held && layout.Step != natslayout.StepNone {
+			phase, grant = natsgrant.OperatorPhasePrepare, natsgrant.HeldClientsOperator()
+		}
 		if held && layout.Step == natslayout.StepNone {
 			rows, err := globalSourceRows()
 			if err != nil {
@@ -374,9 +374,6 @@ func operatorDecision(entry config.NATSService, user string, layout natslayout.L
 
 func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, user string, layout natslayout.Layout, expiry, received time.Time) (Decision, error) {
 	phase, holdErr := deps.Hold.phase(ctx)
-	if holdErr != nil {
-		phase = natsgrant.OperatorPhaseReleased
-	}
 	decision, admitted, err := operatorDecision(entry, user, layout, phase)
 	if err != nil {
 		return Decision{}, err
@@ -407,16 +404,16 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // but those two makes or changes a stream, and only the operator's removes one, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
-// phase's (decideOperator), and every other client it would admit is refused while the hold row
-// cannot be read (outsideTheHold); either reads the row once, after the credential verified, so a
-// client refused for its credential costs the broker's Postgres nothing. A session's answer is
-// held to its deadline after each later step of its decision that can wait: that read, the read of
-// its path, and on sessionpath.Native the store of its list (answerDeadline). An answer that ran
-// out in one of them admits nobody, since the decision's 1.5 s budget is longer than an answer of
-// one second holds. The grant it answers is not yet checked, nor its user's end told by the hub's
-// clock: every answer passes the guard and loginEnd in admit (callout.go), whatever decided it.
-// Each answer it admits is placed in the account the layout step of req's server gives its
-// occupant (requestLayout).
+// phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no
+// phase, and every other client it would admit is refused (outsideTheHold). Either reads the row
+// once, after the credential verified, so a client refused for its credential costs the broker's
+// Postgres nothing. A session's answer is held to its deadline after each later step of its
+// decision that can wait: that read, the read of its path, and on sessionpath.Native the store of
+// its list (answerDeadline). An answer that ran out in one of them admits nobody, since the
+// decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
+// not yet checked, nor its user's end told by the hub's clock: every answer passes the guard and
+// loginEnd in admit (callout.go), whatever decided it. Each answer it admits is placed in the
+// account the layout step of req's server gives its occupant (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	if req.Received.IsZero() {
 		return Decision{}, errors.New("the request names no time of receipt: Request.Received is set where the service takes the hub's request")

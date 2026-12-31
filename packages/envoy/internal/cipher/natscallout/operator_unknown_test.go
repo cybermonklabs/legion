@@ -126,7 +126,7 @@ func TestAPostgresOutageRefusesOnlyWhileItLasts(t *testing.T) {
 	phase.Store(1)
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
-	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
+	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), "")
 	operator.Close()
 	testwait.Until(t, "connections during the outage", func() (int64, bool) {
 		ended := during.refused.Load() + during.admitted.Load()
@@ -223,7 +223,11 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	require.Equal(t, 1, refused, "the replica counted: %s", decisionCounts(t, r.registry))
 	seen := r.decisions.count(operatorName)
 	operator := r.connectOperator(t, hourLong(operatorAccount))
-	requireOperatorDecision(t, r.decisions.after(t, operatorName, seen), natsgrant.OperatorPhaseReleased)
+	missing := r.decisions.after(t, operatorName, seen)
+	for _, store := range roleServiceStores {
+		require.False(t, matchesAny(missing.Grant.Publish, "$JS.API.STREAM.DELETE."+store, false), "the operator may delete %s while the hold row is missing", store)
+	}
+	requireOperatorDecision(t, missing, "")
 
 	table.write(t, 4, natsgrant.OperatorPhaseHeld, "hold-1")
 	seen = r.decisions.count(operatorName)
