@@ -238,10 +238,10 @@ func TestTheLauncherMakesADirectoryOfTheRolesEnvironmentOnlyWhereTheRoleItselfCa
 					t.Fatal(err)
 				}
 			}
-			roleText := filepath.Join(volume, "role.md")
-			if err := os.WriteFile(roleText, []byte("You implement."), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "role.md"), []byte("You implement."), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			roleText := filepath.Join(generationDir(filepath.Join(r.m.cfg.fixedRoot(), RolePrivateDir), 5), "role.md")
 			scratch := filepath.Join(volume, "scratch")
 			if err := os.Symlink(target, scratch); err != nil {
 				t.Fatal(err)
