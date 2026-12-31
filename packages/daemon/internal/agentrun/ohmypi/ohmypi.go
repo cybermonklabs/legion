@@ -176,6 +176,9 @@ func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Sign
 // Extension has nothing to say, for the same reason.
 func (o *OhMyPi) Extension(string, json.RawMessage) agentrun.Signal { return agentrun.Signal{} }
 
+// Background is empty: Oh My Pi 18 says nothing over ACP of the jobs that its agent left running.
+func (o *OhMyPi) Background() []agentrun.Job { return nil }
+
 // Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
 
